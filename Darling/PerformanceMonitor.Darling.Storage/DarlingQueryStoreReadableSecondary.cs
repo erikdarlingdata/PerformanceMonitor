@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage.FinOps;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -25,7 +26,8 @@ public static class DarlingQueryStoreReadableSecondary
 {
     /// <summary>
     /// The facts <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> judges, in one round trip ($1 server_id).
-    /// The newest capture time is read once and every part uses that value (#8570).
+    /// The newest capture time is read once and every part uses that value (#8570). The role is the one FinOps shows
+    /// (<see cref="DarlingFinOpsInventoryReader.NewestAgRoleJoin"/>, #13684). With no properties row there is no role.
     /// </summary>
     public const string FactsSql = @"
 WITH newest AS (
@@ -36,7 +38,14 @@ counts AS (
     FROM v_query_store_health AS h
     WHERE h.server_id = $1 AND h.capture_time = (SELECT n.capture_time FROM newest AS n) AND h.database_name <> 'tempdb' AND UPPER(COALESCE(h.actual_state, '')) <> 'OFF')
 SELECT
-    (SELECT sp.ag_replica_role FROM server_properties AS sp WHERE sp.server_id = $1 ORDER BY sp.collection_time DESC LIMIT 1),
+    (SELECT COALESCE(ag_role.ag_replica_role, props.ag_replica_role)
+     FROM (
+        SELECT sp.server_id, sp.collection_time, sp.ag_replica_role
+        FROM server_properties AS sp
+        WHERE sp.server_id = $1
+        ORDER BY sp.collection_time DESC
+        LIMIT 1) AS props
+" + DarlingFinOpsInventoryReader.NewestAgRoleJoin + @"),
     (SELECT COALESCE(NULLIF(btrim(c.query_store_replica), ''), NULL) FROM config.config_monitored_servers AS c WHERE c.server_id = $1),
     counts.health_databases,
     counts.health_secondary_databases,
@@ -222,17 +231,22 @@ LEFT JOIN LATERAL (
 
     /// <summary>
     /// #8361: <see cref="FactsSql"/> for a set of servers in one statement, $1 an integer array of server ids: one row per id, with
-    /// the newest <c>ag_replica_role</c>, whether a <c>query_store_replica</c> is named, and the newest capture's counts (0 and 0 for
+    /// the replica role by the rule of <see cref="FactsSql"/>, whether a <c>query_store_replica</c> is named, and the newest capture's counts (0 and 0 for
     /// a server with no capture). One command for the whole fleet because the fleet form of <c>get_collection_health</c> answers outside
     /// admission. #8570: each server's newest capture is one index probe, not a grouping of every capture.
     /// </summary>
     public const string FleetFactsSql = @"
 WITH ids AS (SELECT unnest($1::integer[]) AS server_id),
 role AS (
-    SELECT DISTINCT ON (sp.server_id) sp.server_id, sp.ag_replica_role
-    FROM server_properties AS sp
-    JOIN ids ON ids.server_id = sp.server_id
-    ORDER BY sp.server_id, sp.collection_time DESC),
+    SELECT props.server_id, COALESCE(ag_role.ag_replica_role, props.ag_replica_role) AS ag_replica_role
+    FROM ids
+    CROSS JOIN LATERAL (
+        SELECT sp.server_id, sp.collection_time, sp.ag_replica_role
+        FROM server_properties AS sp
+        WHERE sp.server_id = ids.server_id
+        ORDER BY sp.collection_time DESC
+        LIMIT 1) AS props
+" + DarlingFinOpsInventoryReader.NewestAgRoleJoin + @"),
 newest AS (
     SELECT ids.server_id, nw.capture_time
     FROM ids

@@ -381,6 +381,77 @@ public sealed class QueryStoreHintsSecondaryGateLiveTests
         });
     }
 
+    /// <summary>The local replica's row of an Availability Group snapshot, as the <c>ag_replica_states</c> collector writes it.</summary>
+    private static Task SnapshotAsync(NpgsqlConnection c, int id, string name, string group, string role, DateTime at, CancellationToken ct) =>
+        ExecAsync(c,
+            "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1, $2, $3, $4, $5, $4, $6, TRUE)",
+            ct, CollectionIdGenerator.Next(), Naive(at), id, name, group, role);
+
+    /// <summary>The gate, the read of one server and the fleet read, which must agree: true when the server is judged a readable secondary.</summary>
+    private static async Task<bool> JudgedSecondaryAsync(NpgsqlDataSource postgres, int id, string name, bool captureRefreshes, CancellationToken ct)
+    {
+        var worker = DailyRunKit.MakeWorker(new DailyRunLogger());
+        worker.StoreForTests = postgres;
+        worker.ScheduleOverridesForTest = captureRefreshes
+            ? Array.Empty<ScheduleOverride>()
+            : new[] { new ScheduleOverride(id, QueryStoreHealthCollector.Instance.Name, null, null, false) };
+        var server = DailyRunKit.MakeServer(id, Hints);
+        var gate = await worker.QueryStoreHintsStandsDownAsync(server, server.Runtime!, ct);
+        var read = await DarlingQueryStoreReadableSecondary.MessageAsync(postgres, id, name, captureRefreshes, 30, ct) is not null;
+        var fleet = await DarlingQueryStoreReadableSecondary.MessagesAsync(
+            postgres, new[] { new DarlingQueryStoreReadableSecondary.FleetServer(id, name, captureRefreshes) }, 30, ct);
+        Assert.Equal((gate, gate), (read, fleet.ContainsKey(id)));
+        return gate;
+    }
+
+    /// <summary>#13684: with no database in the capture the role decides, and it is the one of the newest Availability Group snapshot since the
+    /// properties row. RESOLVING answers nothing, the primary of any group is a primary, and a snapshot older than the row or without one is not used.</summary>
+    [Theory]
+    [InlineData("Primary", 5, "SECONDARY", null, true)]
+    [InlineData("Secondary", 5, "PRIMARY", null, false)]
+    [InlineData("Secondary", 5, "PRIMARY", "SECONDARY", false)]
+    [InlineData("Primary", 5, "SECONDARY", "RESOLVING", true)]
+    [InlineData("Primary", 240, "SECONDARY", null, false)]
+    [InlineData(null, 5, "SECONDARY", null, false)]
+    public Task AnEmptyCapture_TakesTheRoleOfTheNewestSnapshotSinceThePropertiesRow(string? storedRole, int minutesBack, string role, string? otherGroup, bool secondary) =>
+        RunAsync(async (connection, postgres, ct) =>
+        {
+            const int id = 13_684_01;
+            const string name = "qs-role-empty-capture";
+            await RegisterAsync(connection, id, name, ct);
+            if (storedRole is not null)
+            {
+                await RoleAsync(connection, id, name, storedRole, TimeSpan.FromHours(3), ct);
+            }
+
+            /* One snapshot holds every group under one collection_time. */
+            var snapshot = DateTime.UtcNow.AddMinutes(-minutesBack);
+            await SnapshotAsync(connection, id, name, "ag", role, snapshot, ct);
+            if (otherGroup is not null)
+            {
+                await SnapshotAsync(connection, id, name, "ag2", otherGroup, snapshot, ct);
+            }
+
+            Assert.Equal(secondary, await JudgedSecondaryAsync(postgres, id, name, captureRefreshes: true, ct));
+        });
+
+    /// <summary>#13684: a frozen capture is overruled by the role after a failover, not by the role from before it.</summary>
+    [Theory]
+    [InlineData("Secondary", "PRIMARY", 8, false)]
+    [InlineData("Primary", "SECONDARY", 0, true)]
+    public Task AFrozenCapture_IsOverruledByTheRoleAfterTheFailover(string storedRole, string role, int readonlyReason, bool secondary) =>
+        RunAsync(async (connection, postgres, ct) =>
+        {
+            const int id = 13_684_02;
+            const string name = "qs-role-frozen-capture";
+            await RegisterAsync(connection, id, name, ct);
+            await CaptureAsync(connection, id, name, "db1", readonlyReason, TimeSpan.FromDays(19), ct);
+            await RoleAsync(connection, id, name, storedRole, TimeSpan.FromHours(3), ct);
+            await SnapshotAsync(connection, id, name, "ag", role, DateTime.UtcNow.AddMinutes(-5), ct);
+
+            Assert.Equal(secondary, await JudgedSecondaryAsync(postgres, id, name, captureRefreshes: false, ct));
+        });
+
     [Fact]
     public async Task TheQueryStoreReads_ReachTheGatesVerdict_OnAFrozenCapture_EitherWay()
     {
