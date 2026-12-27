@@ -27,9 +27,10 @@ public sealed class PgIoTimingHistoryLiveTests
     private static readonly DateTime T0 = new(2026, 3, 5, 10, 0, 0);
 
     /// <summary>I/O snapshots every 10 minutes from 10:00 to 13:00, 100 reads and 10 writes each. <paramref name="timed"/> says which intervals took time
-    /// (2 ms a read), <paramref name="settings"/> is the settings history, in minutes from 10:00.</summary>
+    /// (2 ms a read or write), <paramref name="walTimed"/> adds a WAL row of 30 writes each and says which took time (4 ms a write), <paramref name="settings"/> is the settings history, in minutes from 10:00.</summary>
     private static async Task<JsonElement> TrendAsync(
-        Func<DateTime, bool> timed, (int Minute, string Value)[] settings, int bucketMinutes = 10, bool checkpointer = false, bool stats = false)
+        Func<DateTime, bool> timed, (int Minute, string Value)[] settings, int bucketMinutes = 10, bool checkpointer = false, bool stats = false,
+        Func<DateTime, bool>? walTimed = null)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O timing history tests.");
@@ -50,7 +51,7 @@ public sealed class PgIoTimingHistoryLiveTests
                 T0.AddMinutes(minute), ServerId, ServerName, value == "on" ? "off" : "on");
         }
 
-        double time = 0;
+        double time = 0, walTime = 0;
         for (var i = 0; i <= 18; i++)
         {
             var at = T0.AddMinutes(i * 10);
@@ -63,6 +64,18 @@ public sealed class PgIoTimingHistoryLiveTests
                 (long)(i + 1), at, ServerId, ServerName, checkpointer ? "checkpointer" : "client backend",
                 checkpointer ? DBNull.Value : 100L * i, checkpointer ? DBNull.Value : time, 10L * i, time / 10,
                 checkpointer ? DBNull.Value : 819_200m * i, 81_920m * i);
+            if (walTimed is null)
+            {
+                continue;
+            }
+
+            walTime += i > 0 && walTimed(at) ? 120 : 0;
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context,
+                    reads, read_time_ms, writes, write_time_ms, extends, extend_time_ms, hits, evictions, reuses, write_bytes)
+                VALUES ($1, $2, $3, $4, 'client backend', 'wal', 'normal', 0, 0, $5, $6, 0, 0, 0, 0, 0, $7)
+                """,
+                100L + i, at, ServerId, ServerName, 30L * i, walTime, 245_760m * i);
         }
 
         var json = stats
@@ -122,17 +135,103 @@ public sealed class PgIoTimingHistoryLiveTests
     }
 
     [Fact]
-    public async Task NotKnownBeforeTheFirstSettingsSnapshot_IsSaidAndNotGuessed()
+    public async Task NotKnownBeforeTheFirstSettingsSnapshot_ARecordedTimeCounts_AndTheNoteSaysSo()
     {
-        var root = await TrendAsync(_ => true, [(60, "on"), (120, "on")]);
+        /* Untimed for the first half hour, which only the zero times can say. */
+        var root = await TrendAsync(at => at > T0.AddMinutes(30), [(60, "on"), (120, "on")]);
 
-        Assert.Equal([.. Enumerable.Repeat<double?>(null, 6), .. Enumerable.Repeat<double?>(2.0, 12)], Latencies(root));
+        Assert.Equal([.. Enumerable.Repeat<double?>(null, 3), .. Enumerable.Repeat<double?>(2.0, 15)], Latencies(root));
         Assert.Contains("not known before 2026-03-05T11:00:00.0000000Z", Note(root), StringComparison.Ordinal);
         Assert.DoesNotContain("switched", Note(root), StringComparison.Ordinal);
 
         /* Past the newest snapshot, reads without any time mean that timing may be off by now. */
         var since = await TrendAsync(at => at <= T0.AddMinutes(120), [(0, "on"), (60, "on")]);
         Assert.Equal([.. Enumerable.Repeat<double?>(2.0, 12), .. Enumerable.Repeat<double?>(null, 6)], Latencies(since));
+
+        /* The grid's rows sum both parts, so a setting that is off in the known part leaves them without a time. */
+        var stats = await TrendAsync(at => at <= T0.AddMinutes(50), [(60, "off"), (120, "off")], stats: true);
+        Assert.Equal(JsonValueKind.Null, stats.GetProperty("combinations")[0].GetProperty("avg_read_ms").ValueKind);
+        Assert.True(stats.GetProperty("io_timing_part_only").GetBoolean());
+        Assert.Contains("not known before 2026-03-05T11:00:00.0000000Z", Note(stats), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SettingNeverStored_TheRecordedTimesDecide_InTheTrendAndTheGrid(bool timed)
+    {
+        double? expected = timed ? 2.0 : null;
+        var trend = await TrendAsync(_ => timed, []);
+        Assert.All(Latencies(trend), v => Assert.Equal(expected, v));
+        Assert.Equal(timed, trend.GetProperty("io_timing_tracked").GetBoolean());
+        Assert.Contains("not known", Note(trend), StringComparison.Ordinal);
+
+        var stats = await TrendAsync(_ => timed, [], stats: true);
+        var avg = stats.GetProperty("combinations")[0].GetProperty("avg_read_ms");
+        Assert.Equal(expected, avg.ValueKind == JsonValueKind.Null ? null : avg.GetDouble());
+        Assert.Equal(timed, stats.GetProperty("io_timing_tracked").GetBoolean());
+        Assert.Contains("not known", Note(stats), StringComparison.Ordinal);
+    }
+
+    /// <summary>PostgreSQL 18 times WAL I/O under <c>track_wal_io_timing</c>, so its rows are timed or not whatever the data files are.</summary>
+    [Theory]
+    [InlineData("on", false, 2.0)]
+    [InlineData("off", true, 4.0)]
+    [InlineData("on", true, 3.5)]
+    [InlineData("off", false, null)]
+    public async Task WalFollowsItsOwnSetting_AndUntimedWritesStayOutOfTheLatency(string setting, bool walTimed, double? expected)
+    {
+        (int, string)[] settings = [(-30, setting), (90, setting)];
+        var trend = await TrendAsync(_ => setting == "on", settings, walTimed: _ => walTimed);
+        Assert.All(Latencies(trend, "avg_write_ms"), v => Assert.Equal(expected, v));
+        Assert.Equal(setting == "on", trend.GetProperty("io_timing_tracked").GetBoolean());
+
+        var rows = (await TrendAsync(_ => setting == "on", settings, stats: true, walTimed: _ => walTimed)).GetProperty("combinations").EnumerateArray().ToArray();
+        double? WriteTime(string type)
+        {
+            var value = rows.Single(r => r.GetProperty("object_type").GetString() == type).GetProperty("write_time_ms");
+            return value.ValueKind == JsonValueKind.Null ? null : value.GetDouble();
+        }
+
+        Assert.Equal(setting == "on" ? 360 : null, WriteTime("relation"));
+        Assert.Equal(walTimed ? 2_160 : null, WriteTime("wal"));
+    }
+
+    [Fact]
+    public async Task OffAndOnAgainBetweenTwoSettingsSnapshots_TheUntimedPointsHaveNoLatency()
+    {
+        var root = await TrendAsync(at => at <= T0.AddMinutes(70) || at > T0.AddMinutes(90), [(0, "on"), (60, "on"), (120, "on"), (180, "on")]);
+
+        Assert.Equal([.. Enumerable.Repeat<double?>(2.0, 7), null, null, .. Enumerable.Repeat<double?>(2.0, 9)], Latencies(root));
+    }
+
+    [Fact]
+    public async Task WithAChange_TheRowWithTheMostReadsLeads_WhateverTookTime()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O timing history tests.");
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath });
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        for (var i = 0; i <= 1; i++)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting) VALUES (1, $1, $2, $3, 'track_io_timing', $4)",
+                T0.AddMinutes(60 * i), ServerId, ServerName, i == 0 ? "on" : "off");
+            await DarlingMcpTestData.ExecAsync(connection, ct, """
+                INSERT INTO pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context,
+                    reads, read_time_ms, writes, write_time_ms, extends, extend_time_ms, hits, evictions, reuses)
+                SELECT $1, $2, $3, $4, b.name, 'relation', 'normal', b.reads * $5, b.time * $5, 0, 0, 0, 0, 0, 0, 0
+                FROM (VALUES ('client backend', 900, 0.0), ('autovacuum worker', 10, 50.0)) AS b(name, reads, time)
+                """, (long)(i + 1), T0.AddMinutes(60 * i), ServerId, ServerName, i);
+        }
+
+        using var doc = JsonDocument.Parse(await DarlingMcpPgIoTools.GetPgIoStats(postgres, ServerName, 2, limit: 1, as_of: "2026-03-05T11:30:00Z", cancellationToken: ct));
+        Assert.Equal("reads_desc", doc.RootElement.GetProperty("order").GetString());
+        Assert.Equal("client backend", doc.RootElement.GetProperty("combinations")[0].GetProperty("backend_type").GetString());
+        Assert.Equal("client backend/relation/normal", doc.RootElement.GetProperty("busiest_by_read_time").GetString());
     }
 
     [Fact]

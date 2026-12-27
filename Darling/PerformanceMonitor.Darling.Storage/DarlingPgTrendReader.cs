@@ -1177,13 +1177,14 @@ public static class DarlingPgTrendReader
     }
 
     /// <param name="IntervalSeconds">The interval this point covers, not uniform, so the rates need it.</param>
-    /// <param name="AvgReadMs">Null when nothing was read, and and over the intervals with <c>track_io_timing</c> on only (#13450).</param>
+    /// <param name="AvgReadMs">Over the reads that the server timed, and null without one (#13450).</param>
     /// <param name="WriteCountersTracked">False on Amazon Aurora, whose backends do not write data files, so the write zeros
     /// mean unmeasured (#8092: gated on the engine kind as well as the column).</param>
     /// <param name="BytesMeasured">PostgreSQL 18's measured read bytes are present. <paramref name="BytesEstimable"/> is the
     /// pre-18 estimate, <c>op_bytes</c> times operations, which undercounts on 18.</param>
     /// <param name="WriteBytesMeasured">The same for the write bytes, which the checkpointer has without read bytes (#13527).</param>
     /// <param name="CoveredFromUtc">The snapshot the point's first interval starts at. Its last one ends at <paramref name="CoveredToUtc"/>.</param>
+    /// <param name="DataFilesTimed">A time was recorded for something other than WAL, so <c>track_io_timing</c> was on for a part.</param>
     /// <param name="CounterResets">How many of the point's intervals spanned a reset (#3897).</param>
     /// <param name="Intervals">How many differenced intervals the point summarizes (#3897).</param>
     /// <param name="PeakReadsPerSecond">The busiest single interval's read rate (#3897).</param>
@@ -1222,7 +1223,8 @@ public static class DarlingPgTrendReader
         double? PeakReadMs = null,
         bool WriteBytesMeasured = false,
         DateTime? CoveredFromUtc = null,
-        DateTime? CoveredToUtc = null);
+        DateTime? CoveredToUtc = null,
+        bool DataFilesTimed = false);
 
     /// <param name="RollbackPct">Null, not zero, for an interval with no completed transactions.</param>
     /// <param name="CacheHitPct">This interval's hit ratio, not the cumulative lifetime ratio of <c>pg_stat_database</c>.</param>
@@ -1291,7 +1293,7 @@ public static class DarlingPgTrendReader
     /// was reset.</para>
     /// <para>A combination first seen mid-window contributes zero to that interval, not its cumulative value.</para>
     /// <para>Bucketed (#3897). $1 server_id, $2 backend_type, $3 context, $4/$5 window (naive UTC), $6 bucket minutes,
-    /// $7/$8/$9 the timed stretches (<see cref="DarlingPgIoTiming.TimedSpans"/>), outside which a latency is NULL.</para>
+    /// $7/$8 the stretches (<see cref="DarlingPgIoTiming.TimedSpans"/>) in which a recorded time counts.</para>
     /// </summary>
     public const string IoTrendSql = $"""
         WITH bounded AS (
@@ -1349,6 +1351,8 @@ public static class DarlingPgTrendReader
                 /* The checkpointer writes and never reads, so its read_bytes is NULL beside a real write_bytes (#13527). */
                 (write_bytes IS NOT NULL) AS write_bytes_measured,
                 (op_bytes IS NOT NULL)   AS bytes_estimable,
+                object_type,
+                LAG(collection_time) OVER series AS previous_time,
                 {StatsResetHereSql} AS reset_here,
                 {StampHeldSql} AS stamp_held
             FROM bounded
@@ -1392,6 +1396,14 @@ public static class DarlingPgTrendReader
                 bytes_measured,
                 write_bytes_measured,
                 bytes_estimable,
+                object_type = 'wal' AS is_wal,
+                /* #13450: whether a time recorded over this step counts. WAL has a setting of its own (track_wal_io_timing), so only
+                   its time can say. The others also need the whole step inside a stretch, else a change could lie in it. */
+                (object_type = 'wal' OR EXISTS (
+                    SELECT 1
+                    FROM unnest($7::timestamp[], $8::timestamp[]) AS span(from_time, to_time)
+                    WHERE previous_time   >= span.from_time
+                    AND   collection_time <= span.to_time)) AS time_counts,
                 /* LEAST ignores NULLs, so an Aurora target's absent write side does not mask a rewind on the
                    read side, and the first sample of a series - every raw NULL - yields NULL rather than
                    false, which the coalesce below turns into "no reset seen". */
@@ -1418,6 +1430,12 @@ public static class DarlingPgTrendReader
                 coalesce(SUM(d.d_read_time_ms), 0)              AS read_time_ms,
                 CAST(coalesce(SUM(d.d_writes), 0) AS bigint)    AS writes,
                 coalesce(SUM(d.d_write_time_ms), 0)             AS write_time_ms,
+                /* The latency's own sums: operations without a time were not timed, and would only water it down. */
+                SUM(d.d_reads)         FILTER (WHERE d.time_counts AND d.d_read_time_ms > 0)  AS timed_reads,
+                SUM(d.d_read_time_ms)  FILTER (WHERE d.time_counts AND d.d_read_time_ms > 0)  AS timed_read_time_ms,
+                SUM(d.d_writes)        FILTER (WHERE d.time_counts AND d.d_write_time_ms > 0) AS timed_writes,
+                SUM(d.d_write_time_ms) FILTER (WHERE d.time_counts AND d.d_write_time_ms > 0) AS timed_write_time_ms,
+                coalesce(bool_or(d.time_counts AND NOT d.is_wal AND (d.d_read_time_ms > 0 OR d.d_write_time_ms > 0)), false) AS data_files_timed,
                 CAST(coalesce(SUM(d.d_extends), 0) AS bigint)   AS extends,
                 CAST(coalesce(SUM(d.d_hits), 0) AS bigint)      AS hits,
                 CAST(coalesce(SUM(d.d_evictions), 0) AS bigint) AS evictions,
@@ -1481,8 +1499,12 @@ public static class DarlingPgTrendReader
             CASE WHEN interval_seconds > 0 THEN hits::double precision / interval_seconds END        AS hits_per_second,
             CASE WHEN interval_seconds > 0 THEN read_bytes::double precision / interval_seconds END  AS read_bytes_per_second,
             CASE WHEN interval_seconds > 0 THEN write_bytes::double precision / interval_seconds END AS write_bytes_per_second,
-            CASE WHEN reads  > 0 THEN read_time_ms / reads   ELSE NULL END AS avg_read_ms,
-            CASE WHEN writes > 0 THEN write_time_ms / writes ELSE NULL END AS avg_write_ms,
+            timed_reads,
+            timed_read_time_ms,
+            timed_writes,
+            timed_write_time_ms,
+            data_files_timed,
+            timed_read_time_ms / NULLIF(timed_reads, 0)::double precision AS avg_read_ms,
             /* Scoped to this (backend_type, context) pair, which is the only scope where it means anything.
                Null, not zero, when nothing was accessed at all. */
             CASE WHEN hits + reads > 0
@@ -1494,16 +1516,7 @@ public static class DarlingPgTrendReader
             write_bytes_measured,
             bytes_estimable,
             counter_reset,
-            previous_time,
-            /* #13450: the whole interval lies where track_io_timing was on ($7 from, $8 to). Past the newest settings
-               snapshot ($9 false) a zero time beside real I/O can mean that it was switched off since. */
-            EXISTS (
-                SELECT 1
-                FROM unnest($7::timestamp[], $8::timestamp[], $9::boolean[]) AS span(from_time, to_time, confirmed)
-                WHERE previous_time   >= span.from_time
-                AND   collection_time <= span.to_time
-                AND   (span.confirmed OR read_time_ms + write_time_ms > 0)
-            ) AS timed
+            previous_time
         FROM per_snapshot
         )
         /* #3897: the intervals above, gathered into buckets of $6 minutes. Every count is summed; every rate is
@@ -1531,8 +1544,8 @@ public static class DarlingPgTrendReader
             CASE WHEN SUM(interval_seconds) > 0 THEN SUM(hits)::double precision / SUM(interval_seconds) END AS hits_per_second,
             CASE WHEN SUM(interval_seconds) > 0 THEN SUM(read_bytes)::double precision / SUM(interval_seconds) END AS read_bytes_per_second,
             CASE WHEN SUM(interval_seconds) > 0 THEN SUM(write_bytes)::double precision / SUM(interval_seconds) END AS write_bytes_per_second,
-            SUM(read_time_ms) FILTER (WHERE timed) / NULLIF(SUM(reads) FILTER (WHERE timed), 0)::double precision AS avg_read_ms,
-            SUM(write_time_ms) FILTER (WHERE timed) / NULLIF(SUM(writes) FILTER (WHERE timed), 0)::double precision AS avg_write_ms,
+            SUM(timed_read_time_ms) / NULLIF(SUM(timed_reads), 0)::double precision AS avg_read_ms,
+            SUM(timed_write_time_ms) / NULLIF(SUM(timed_writes), 0)::double precision AS avg_write_ms,
             CASE WHEN SUM(hits) + SUM(reads) > 0
                  THEN SUM(hits)::double precision / (SUM(hits) + SUM(reads)) * 100
                  ELSE NULL
@@ -1544,10 +1557,11 @@ public static class DarlingPgTrendReader
             COUNT(*) FILTER (WHERE counter_reset) AS counter_resets,
             COUNT(*) AS intervals,
             MAX(reads_per_second) AS peak_reads_per_second,
-            MAX(avg_read_ms) FILTER (WHERE timed) AS peak_read_ms,
+            MAX(avg_read_ms) AS peak_read_ms,
             bool_or(write_bytes_measured) AS write_bytes_measured,
             MIN(previous_time) AS covered_from,
-            MAX(collection_time) AS covered_to
+            MAX(collection_time) AS covered_to,
+            bool_or(data_files_timed) AS data_files_timed
         FROM per_interval
         GROUP BY 1
         ORDER BY 1
@@ -2173,7 +2187,6 @@ public static class DarlingPgTrendReader
         command.Parameters.AddWithValue(bucketMinutes);
         command.Parameters.AddWithValue(spans.Select(p => DateTime.SpecifyKind(p.FromUtc, DateTimeKind.Unspecified)).ToArray());
         command.Parameters.AddWithValue(spans.Select(p => DateTime.SpecifyKind(p.ToUtc, DateTimeKind.Unspecified)).ToArray());
-        command.Parameters.AddWithValue(spans.Select(p => p.Confirmed).ToArray());
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -2215,7 +2228,8 @@ public static class DarlingPgTrendReader
                 reader.IsDBNull(27) ? (double?)null : reader.GetDouble(27),
                 !reader.IsDBNull(28) && reader.GetBoolean(28),
                 reader.IsDBNull(29) ? null : reader.GetDateTime(29),
-                reader.IsDBNull(30) ? null : reader.GetDateTime(30)));
+                reader.IsDBNull(30) ? null : reader.GetDateTime(30),
+                !reader.IsDBNull(31) && reader.GetBoolean(31)));
         }
 
         /* #8092: on an Aurora target the write side is unmeasured whatever the engine wrote into the counter, the

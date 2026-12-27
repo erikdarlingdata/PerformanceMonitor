@@ -70,7 +70,36 @@ public static class DarlingPgIoReader
         /// <summary>The bytes written, and null too where the engine has no write counters.</summary>
         public decimal? WriteVolume => !WriteCountersTracked ? null : WriteBytesTracked ? WriteBytes : Estimated(Writes);
 
+        /// <summary>WAL I/O, which <c>track_wal_io_timing</c> times and not <c>track_io_timing</c>.</summary>
+        public bool IsWal => ObjectType == "wal";
+
         private decimal? Estimated(long operations) => !AnyBytesTracked && OpBytes > 0 ? (decimal)operations * OpBytes : null;
+    }
+
+    /// <summary>
+    /// Which times of a page are measured, one rule for <c>get_pg_io_stats</c> and the Viewer's grid (#13450, #13527). A row sums the whole
+    /// window, so <c>track_io_timing</c> has to hold for all of it. Operations with a zero time were not timed.
+    /// </summary>
+    /// <param name="Timed">The times of everything but WAL count.</param>
+    /// <param name="PartOnly">They do not, because the server took them for a part of the window only.</param>
+    public sealed record PgIoTimes(bool Timed, bool PartOnly)
+    {
+        public static PgIoTimes Of(IReadOnlyList<PgIoRow> rows, bool? setting, DarlingPgIoTiming.Summary? timing)
+        {
+            var recorded = rows.Any(r => !r.IsWal && (r.ReadTimeMs > 0 || r.WriteTimeMs > 0 || r.ExtendTimeMs > 0));
+            return new(
+                setting ?? recorded,
+                timing is { Changes.Count: > 0 } || (setting == false && recorded && timing is { HasUnknownPart: true }));
+        }
+
+        public double? ReadMs(PgIoRow row) => Measured(row, row.ReadTimeMs, row.Reads);
+
+        public double? WriteMs(PgIoRow row) => Measured(row, row.WriteTimeMs, row.Writes);
+
+        public double? ExtendMs(PgIoRow row) => Measured(row, row.ExtendTimeMs, row.Extends);
+
+        private double? Measured(PgIoRow row, double timeMs, long operations) =>
+            timeMs > 0 ? (Timed || row.IsWal ? timeMs : null) : Timed && !row.IsWal && operations == 0 ? 0 : null;
     }
 
     /// <summary>
@@ -94,7 +123,16 @@ public static class DarlingPgIoReader
     /// whole window (#3541 A7). They are appended LAST so the positional reader's ordinals stand.</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap.</para>
     /// </summary>
-    public const string PgIoSql = """
+    public const string PgIoSql = PgIoBodySql + ByReadTimeSql;
+
+    /// <summary><see cref="PgIoSql"/> with the most reads first, for a window whose read times do not count.</summary>
+    public const string PgIoByReadsSql = PgIoBodySql + ByReadsSql;
+
+    internal const string ByReadTimeSql = "\nORDER BY coalesce(SUM(d_read_time_ms), 0) DESC, coalesce(SUM(d_reads), 0) DESC\nLIMIT $4";
+
+    internal const string ByReadsSql = "\nORDER BY coalesce(SUM(d_reads), 0) DESC, coalesce(SUM(d_hits), 0) DESC\nLIMIT $4";
+
+    private const string PgIoBodySql = """
         WITH differenced AS (
             SELECT
                 backend_type,
@@ -166,8 +204,6 @@ public static class DarlingPgIoReader
            (#3536), and dropping the second key would make the untracked case effectively unordered. */
         HAVING coalesce(SUM(d_reads), 0) + coalesce(SUM(d_writes), 0)
              + coalesce(SUM(d_extends), 0) + coalesce(SUM(d_hits), 0) > 0
-        ORDER BY coalesce(SUM(d_read_time_ms), 0) DESC, coalesce(SUM(d_reads), 0) DESC
-        LIMIT $4
         """;
 
     /// <summary>The rows alone — the WPF Viewer's grid, which has no column for the window totals.</summary>
@@ -176,13 +212,19 @@ public static class DarlingPgIoReader
         CancellationToken cancellationToken = default) =>
         (await GetPgIoPageAsync(postgres, serverId, startUtc, endUtc, limit, cancellationToken)).Rows;
 
+    /// <summary>The page with the most read time first.</summary>
+    public static Task<PgIoPage> GetPgIoPageAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
+        CancellationToken cancellationToken = default) =>
+        GetPgIoPageAsync(postgres, serverId, startUtc, endUtc, limit, byReads: false, cancellationToken);
+
     /// <summary>
-    /// The paged read: <paramref name="limit"/> rows, busiest first, and the whole window's reads and read
+    /// The paged read: <paramref name="limit"/> rows, busiest first (by read time, or by reads with <paramref name="byReads"/>), and the whole window's reads and read
     /// time beside them. The MCP tool asks for <c>limit + 1</c> so it can OBSERVE truncation rather than infer it.
     /// </summary>
     public static async Task<PgIoPage> GetPgIoPageAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        CancellationToken cancellationToken = default)
+        bool byReads, CancellationToken cancellationToken = default)
     {
         /* #5495: a long window reads whole hours from collect.pg_io_stats_hourly and only its two edges from raw rows. One
            REPEATABLE READ transaction holds the count guard and the stitched read on one snapshot. Any other outcome (a store below V170, a
@@ -193,7 +235,7 @@ public static class DarlingPgIoReader
         PgIoPage? fromRollup = null;
         try
         {
-            fromRollup = await TryReadFromRollupAsync(connection, serverId, start, end, limit, cancellationToken);
+            fromRollup = await TryReadFromRollupAsync(connection, serverId, start, end, limit, byReads, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -209,7 +251,7 @@ public static class DarlingPgIoReader
 
         async Task<PgIoPage> ReadRawAsync()
         {
-            await using var command = new NpgsqlCommand(PgIoSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
+            await using var command = new NpgsqlCommand(byReads ? PgIoByReadsSql : PgIoSql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
             command.Parameters.AddWithValue(serverId);
             /* Kind-Unspecified at the BIND, per the store's naive-UTC discipline: a Kind=Utc DateTime makes
                Npgsql infer timestamptz, and PostgreSQL then resolves the comparison against these naive
@@ -251,7 +293,7 @@ public static class DarlingPgIoReader
     /// other fault throws, and the caller reads raw.
     /// </summary>
     private static async Task<PgIoPage?> TryReadFromRollupAsync(
-        NpgsqlConnection connection, int serverId, DateTime start, DateTime end, int limit, CancellationToken cancellationToken)
+        NpgsqlConnection connection, int serverId, DateTime start, DateTime end, int limit, bool byReads, CancellationToken cancellationToken)
     {
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         DateTime h1, h2;
@@ -270,7 +312,7 @@ public static class DarlingPgIoReader
             h2 = span.GetDateTime(1);
         }
 
-        await using var stitched = new NpgsqlCommand(PgIoStatsHourly.StitchedReadSql, connection, transaction) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
+        await using var stitched = new NpgsqlCommand(byReads ? PgIoStatsHourly.StitchedByReadsSql : PgIoStatsHourly.StitchedReadSql, connection, transaction) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds };
         stitched.Parameters.AddWithValue(serverId);
         stitched.Parameters.AddWithValue(start);
         stitched.Parameters.AddWithValue(end);

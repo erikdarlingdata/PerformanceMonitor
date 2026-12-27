@@ -243,9 +243,15 @@ const scenarios = {
       steady: await note({ io_timing_changes: null }),
     };
   },
+  /* A new server with timing off, whose first I/O snapshot is older than its first settings snapshot. */
+  ioTimingOffUnknownBefore: async () => {
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "the target's own track_io_timing, as collected into pg_server_config", io_timing_unknown_before: "2026-03-05T10:00:00Z", bytes_source: "measured" } };
+    const root = await build("io");
+    return { empties: texts(root, "strip empty") };
+  },
   /* The setting was never collected, so io_timing_tracked false cannot say the setting is off. */
   ioTimingInferred: async () => {
-    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "unknown - no settings snapshot of this server covers the window", bytes_source: "estimated_from_block_size" } };
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "inferred from the data - no settings snapshot of this server covers the window", bytes_source: "estimated_from_block_size" } };
     const root = await build("io");
     return { titles: titles(), empties: texts(root, "strip empty") };
   },

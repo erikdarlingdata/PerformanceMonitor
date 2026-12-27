@@ -485,6 +485,39 @@ AND   NOT (c.bt = 'startup' AND t < '{Ts(Late)}')";
         });
     }
 
+    /// <summary>#13527: a volume that an operation does not count is NULL in the raw row and in the rollup hour, and both reads flag it by its own column.</summary>
+    [Fact]
+    public async Task ARowWithoutReadOrExtendBytes_KeepsAFlagForEachVolume_OnTheRollupRoute()
+    {
+        await RunLiveAsync(async (scratch, connection, dataSource, ct) =>
+        {
+            await ExecAsync(connection,
+                "INSERT INTO collect.pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, read_time_ms, writes, write_time_ms, write_bytes) "
+                + "SELECT 999990000 + n, '2026-03-18 02:00:00'::timestamp + n * interval '10 minutes', 1, 'srv1', 'walwriter', 'wal', 'normal', 0, 0, n * 3, n * 6, n * 24576 "
+                + "FROM generate_series(0, 200) AS n", ct);
+            await ExecAsync(connection, "TRUNCATE collect.pg_io_stats_hourly, collect.pg_io_stats_hourly_state", ct);
+            await PgIoStatsHourlyBuilder.RunTickAsync(dataSource, Now, NullLogger.Instance, ct);
+
+            var start = Now.AddHours(-48);
+            var parts = Assert.Single(await RowsAsync(connection, Fix(PgIoStatsHourly.GuardSql), 1, Unspec(start), Unspec(Now))).Split('|');
+            foreach (var (rawSql, stitchedSql) in new[]
+            {
+                (DarlingPgIoReader.PgIoSql, PgIoStatsHourly.StitchedReadSql), (DarlingPgIoReader.PgIoByReadsSql, PgIoStatsHourly.StitchedByReadsSql),
+            })
+            {
+                var stitched = await RowsAsync(connection, Fix(stitchedSql), 1, Unspec(start), Unspec(Now), 1000,
+                    DateTime.Parse(parts[0], CultureInfo.InvariantCulture), DateTime.Parse(parts[1], CultureInfo.InvariantCulture));
+                Assert.Equal(await RowsAsync(connection, rawSql, 1, Unspec(start), Unspec(Now), 1000), stitched);
+                Assert.EndsWith("|True|False", Assert.Single(stitched, r => r.StartsWith("walwriter|", StringComparison.Ordinal)), StringComparison.Ordinal);
+                Assert.EndsWith("|True|True", Assert.Single(stitched, r => r.StartsWith("client backend|", StringComparison.Ordinal)), StringComparison.Ordinal);
+            }
+
+            var wal = Assert.Single((await DarlingPgIoReader.GetPgIoPageAsync(dataSource, 1, start, Now, 1000, ct)).Rows, r => r.IsWal);
+            Assert.Null(wal.ReadVolume);
+            Assert.Equal(200 * 24_576m, wal.WriteVolume);
+        });
+    }
+
     [Fact]
     public async Task AStoreBelowTheRung_HasNoRollupTables_AndTheReaderStillAnswersFromRaw()
     {

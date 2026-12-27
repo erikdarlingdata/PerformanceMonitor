@@ -2141,16 +2141,16 @@ public partial class ViewerServerTab
     {
         /* #8918: PostgreSQL 15 has no pg_stat_io, so there is nothing to read and the note says so instead of calling the window idle. */
         var ioGatedOff = PgCollectorIsGatedOff("pg_io_stats");
-        using var readFanOut = ViewerReadFanOut.Of(2);
+        using var readFanOut = ViewerReadFanOut.Of(3);
         var dataStartTask = ioGatedOff ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL io stats data start read", StartPgDataStartProbe("pg_io_stats", startUtc, endUtc));
         var rowsTask = ioGatedOff
             ? Task.FromResult(new List<DarlingPgIoReader.PgIoRow>())
             : Timed(timer, "PostgreSQL I/O read", _dataService.GetPgIoAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
-        await AwaitReadWatchingProbeAsync(rowsTask, dataStartTask, "PostgreSQL I/O Stats");
-        var rows = rowsTask.Result;
-        var timing = rows.Count == 0
-            ? DarlingPgIoTiming.Summary.Unknown
-            : await Timed(timer, "PostgreSQL I/O timing setting read", _dataService.GetPgIoTimingAsync(_server.ServerId, startUtc, endUtc));
+        var timingTask = ioGatedOff
+            ? Task.FromResult(DarlingPgIoTiming.Summary.Unknown)
+            : Timed(timer, "PostgreSQL I/O timing setting read", _dataService.GetPgIoTimingAsync(_server.ServerId, startUtc, endUtc));
+        await AwaitReadWatchingProbeAsync(Task.WhenAll(rowsTask, timingTask), dataStartTask, "PostgreSQL I/O Stats");
+        var (rows, timing) = (rowsTask.Result, timingTask.Result);
         readFanOut.Release();
 
         ClientStep(timer, "PostgreSQL I/O stats grid build", () => PgIoStatsGrid.ItemsSource = PgDisplay.IoRows(rows, timing));

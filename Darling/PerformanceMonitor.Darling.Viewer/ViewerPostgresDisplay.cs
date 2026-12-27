@@ -563,86 +563,93 @@ internal static class PgDisplay
     {
         ArgumentNullException.ThrowIfNull(rows);
 
-        var timed = IoTimed(rows, timing);
+        var times = DarlingPgIoReader.PgIoTimes.Of(rows, timing.OnThroughout, timing);
         var totalReadTime = rows.Sum(r => r.ReadTimeMs);
-        /* The read ranks by read time, which a window with a change in it has and does not show. */
-        var ranked = timing.Changes.Count > 0 ? rows.OrderByDescending(r => r.Reads) : rows.AsEnumerable();
-        return ranked.Select(r => Io(r, totalReadTime, timed)).ToList();
+        /* The read ranks by read time, which cannot rank rows that do not show it. */
+        var ranked = times.Timed ? rows.AsEnumerable() : rows.OrderByDescending(r => r.Reads);
+        return ranked.Select(r => Io(r, totalReadTime, times)).ToList();
     }
 
-    /// <summary>Whether the grid's times are measured, the rule of <c>get_pg_io_stats</c>: the setting when it is known, else whether any row has time.</summary>
-    private static bool IoTimed(IReadOnlyList<DarlingPgIoReader.PgIoRow> rows, DarlingPgIoTiming.Summary timing) =>
-        timing.OnThroughout ?? rows.Any(r => r.ReadTimeMs > 0 || r.WriteTimeMs > 0);
-
-    /// <summary>Why the grid shows no times, or null when it shows them or has no rows.</summary>
+    /// <summary>What the grid's times rest on: why there are none, or the part of the window whose setting is not known. Null when neither applies.</summary>
     internal static string? IoTimingNote(IReadOnlyList<DarlingPgIoReader.PgIoRow> rows, DarlingPgIoTiming.Summary timing)
     {
-        if (rows.Count == 0 || IoTimed(rows, timing))
+        if (rows.Count == 0)
         {
             return null;
         }
 
-        return timing.ChangeSentence(t => Timestamp(t)) is { } change
-            ? change + " These rows cover both sides of that, so no time is shown."
-            : timing.Known
-                ? "No read, write or extend time is shown because track_io_timing is off."
-                : "No read, write or extend time was recorded, and it is not known whether track_io_timing is on.";
+        var times = DarlingPgIoReader.PgIoTimes.Of(rows, timing.OnThroughout, timing);
+        var unknown = timing.UnknownSentence(t => Timestamp(t));
+        var wal = rows.Any(r => r.IsWal && (!times.Timed || (r.Reads > 0 && times.ReadMs(r) is null) || (r.Writes > 0 && times.WriteMs(r) is null)))
+            ? "WAL rows follow track_wal_io_timing instead, and show a time only when one was recorded."
+            : null;
+        string?[] parts = times.PartOnly
+            ? [timing.ChangeSentence(t => Timestamp(t)) ?? unknown + " It was off in the rest, and times were recorded all the same.",
+                "These rows cover both sides of that, so no time is shown.", wal]
+            : times.Timed ? [unknown, wal]
+            : timing.Known ? ["No read, write or extend time is shown because track_io_timing is off.", unknown, wal]
+            : ["No read, write or extend time was recorded.", unknown, wal];
+        var note = string.Join(" ", parts.Where(p => p is not null));
+        return note.Length == 0 ? null : note;
     }
 
     /// <summary>A byte volume. Null is an operation this row does not count, or a server without byte counters.</summary>
     private static string Volume(DarlingPgIoReader.PgIoRow row, decimal? bytes) =>
         bytes is not { } value ? "not measured" : Bytes((long)value) + (row.AnyBytesTracked ? "" : " (est.)");
 
-    internal static IoRow Io(DarlingPgIoReader.PgIoRow row, double totalReadTimeMs = 0, bool timed = true) => new()
+    internal static IoRow Io(DarlingPgIoReader.PgIoRow row, double totalReadTimeMs = 0, DarlingPgIoReader.PgIoTimes? times = null)
     {
-        BackendType = row.BackendType ?? "",
-        ObjectType = row.ObjectType ?? "",
-        Context = row.Context ?? "",
-        ContextMeaning = DarlingPgIoReader.ContextMeaning(row.Context),
-        Reads = Count(row.Reads),
-        ReadTimeMs = timed ? Math.Round(row.ReadTimeMs, 1) : null,
-        AvgReadMs = timed && row.Reads > 0
-            ? string.Create(CultureInfo.CurrentCulture, $"{row.ReadTimeMs / row.Reads:N3}")
-            : NotApplicableText,
-        Hits = Count(row.Hits),
-        HitPct = Percent(row.Hits, row.Hits + row.Reads),
-        PctOfTotalReadTime = timed && totalReadTimeMs > 0
-            ? string.Create(CultureInfo.CurrentCulture, $"{row.ReadTimeMs / totalReadTimeMs * 100:N1}%")
-            : NotApplicableText,
-        Extends = Count(row.Extends),
-        ExtendTimeMs = timed ? string.Create(CultureInfo.CurrentCulture, $"{Math.Round(row.ExtendTimeMs, 1):N1}") : NotApplicableText,
-        Evictions = Count(row.Evictions),
-        Reuses = Count(row.Reuses),
-        /* "not tracked", not 0. On Aurora the whole pg_stat_io write side is NULL because backends there
-           do not write data files, and the read carries WriteCountersTracked precisely so this cell can
-           tell that apart from a server that wrote nothing. */
-        Writes = row.WriteCountersTracked ? Count(row.Writes) : "not tracked",
-        WriteTimeMs = !row.WriteCountersTracked ? "not tracked"
-            : timed ? Math.Round(row.WriteTimeMs, 1).ToString("N1", CultureInfo.CurrentCulture)
-            : NotApplicableText,
-        OpSize = row.AnyBytesTracked ? "N/A" : Bytes(row.OpBytes),
-        /* Measured beats derived, and the estimate is labelled rather than silently equated with one.
-           "not measured" is the third state: a server with neither op_bytes nor the 18 columns, which is
-           not the same as having moved no bytes. */
-        ReadVolume = Volume(row, row.ReadVolume),
-        WriteVolume = Volume(row, row.WriteVolume),
-        StatsReset = Timestamp(row.StatsReset),
-        StatsResetUtc = row.StatsReset,
-        ReadsSort = Raw(row.Reads),
-        AvgReadMsSort = timed && row.Reads > 0 ? row.ReadTimeMs / row.Reads : null,
-        HitsSort = Raw(row.Hits),
-        HitPctSort = PercentValue(row.Hits, row.Hits + row.Reads),
-        PctOfTotalReadTimeSort = timed && totalReadTimeMs > 0 ? row.ReadTimeMs / totalReadTimeMs * 100 : null,
-        ExtendsSort = Raw(row.Extends),
-        ExtendTimeMsSort = timed ? Math.Round(row.ExtendTimeMs, 1) : null,
-        EvictionsSort = Raw(row.Evictions),
-        ReusesSort = Raw(row.Reuses),
-        WritesSort = row.WriteCountersTracked ? Raw(row.Writes) : null,
-        WriteTimeMsSort = timed && row.WriteCountersTracked ? Math.Round(row.WriteTimeMs, 1) : null,
-        OpSizeSort = row.AnyBytesTracked ? null : Raw(row.OpBytes),
-        ReadVolumeSort = (long?)row.ReadVolume,
-        WriteVolumeSort = (long?)row.WriteVolume,
-    };
+        times ??= new DarlingPgIoReader.PgIoTimes(Timed: true, PartOnly: false);
+        var (readMs, writeMs, extendMs) = (times.ReadMs(row), row.WriteCountersTracked ? times.WriteMs(row) : null, times.ExtendMs(row));
+        var share = times.Timed && totalReadTimeMs > 0 ? readMs / totalReadTimeMs * 100 : null;
+        var avgReadMs = row.Reads > 0 ? readMs / row.Reads : null;
+        return new()
+        {
+            BackendType = row.BackendType ?? "",
+            ObjectType = row.ObjectType ?? "",
+            Context = row.Context ?? "",
+            ContextMeaning = DarlingPgIoReader.ContextMeaning(row.Context),
+            Reads = Count(row.Reads),
+            ReadTimeMs = readMs is { } read ? Math.Round(read, 1) : null,
+            AvgReadMs = avgReadMs is { } avg ? string.Create(CultureInfo.CurrentCulture, $"{avg:N3}") : NotApplicableText,
+            Hits = Count(row.Hits),
+            HitPct = Percent(row.Hits, row.Hits + row.Reads),
+            PctOfTotalReadTime = share is { } pct ? string.Create(CultureInfo.CurrentCulture, $"{pct:N1}%") : NotApplicableText,
+            Extends = Count(row.Extends),
+            ExtendTimeMs = extendMs is { } extend ? string.Create(CultureInfo.CurrentCulture, $"{Math.Round(extend, 1):N1}") : NotApplicableText,
+            Evictions = Count(row.Evictions),
+            Reuses = Count(row.Reuses),
+            /* "not tracked", not 0. On Aurora the whole pg_stat_io write side is NULL because backends there
+               do not write data files, and the read carries WriteCountersTracked precisely so this cell can
+               tell that apart from a server that wrote nothing. */
+            Writes = row.WriteCountersTracked ? Count(row.Writes) : "not tracked",
+            WriteTimeMs = !row.WriteCountersTracked ? "not tracked"
+                : writeMs is { } write ? Math.Round(write, 1).ToString("N1", CultureInfo.CurrentCulture)
+                : NotApplicableText,
+            OpSize = row.AnyBytesTracked ? "N/A" : Bytes(row.OpBytes),
+            /* Measured beats derived, and the estimate is labelled rather than silently equated with one.
+               "not measured" is the third state: a server with neither op_bytes nor the 18 columns, which is
+               not the same as having moved no bytes. */
+            ReadVolume = Volume(row, row.ReadVolume),
+            WriteVolume = Volume(row, row.WriteVolume),
+            StatsReset = Timestamp(row.StatsReset),
+            StatsResetUtc = row.StatsReset,
+            ReadsSort = Raw(row.Reads),
+            AvgReadMsSort = avgReadMs,
+            HitsSort = Raw(row.Hits),
+            HitPctSort = PercentValue(row.Hits, row.Hits + row.Reads),
+            PctOfTotalReadTimeSort = share,
+            ExtendsSort = Raw(row.Extends),
+            ExtendTimeMsSort = extendMs is { } extendSort ? Math.Round(extendSort, 1) : null,
+            EvictionsSort = Raw(row.Evictions),
+            ReusesSort = Raw(row.Reuses),
+            WritesSort = row.WriteCountersTracked ? Raw(row.Writes) : null,
+            WriteTimeMsSort = writeMs is { } writeSort ? Math.Round(writeSort, 1) : null,
+            OpSizeSort = row.AnyBytesTracked ? null : Raw(row.OpBytes),
+            ReadVolumeSort = (long?)row.ReadVolume,
+            WriteVolumeSort = (long?)row.WriteVolume,
+        };
+    }
 
     internal sealed class SlotRow
     {

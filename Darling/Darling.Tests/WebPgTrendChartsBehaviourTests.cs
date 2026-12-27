@@ -191,6 +191,10 @@ public sealed class WebPgTrendChartsBehaviourTests
         Assert.Contains("setting is not known before", r.GetProperty("unknown").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("switched", r.GetProperty("steady").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("not known", r.GetProperty("steady").GetString(), StringComparison.Ordinal);
+
+        /* A new server stores its first I/O snapshot before its first settings snapshot, and with timing off the reason is still the setting. */
+        var latency = Strings(Run("ioTimingOffUnknownBefore").GetProperty("empties")).Single(e => e.StartsWith("No read latency", StringComparison.Ordinal));
+        Assert.Contains("has track_io_timing off", latency, StringComparison.Ordinal);
     }
 
     /* The setting was never collected: io_timing_tracked false is only what the data showed, so the page names both causes and asserts neither. */

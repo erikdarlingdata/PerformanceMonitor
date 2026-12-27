@@ -17,8 +17,9 @@ namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
 /// The target's <c>track_io_timing</c> over a window, from the settings snapshots <c>get_pg_server_config_changes</c> reads (#13450).
-/// <para>A snapshot proves the value at its own time only. Two equal neighbours prove it for the time between them, and two that differ leave
+/// <para>A snapshot proves the value at its own time only. Two equal neighbours are taken to hold between them, and two that differ leave
 /// that time undecided. The newest snapshot speaks for the time after it, up to <see cref="DarlingPgServerConfigReader.BaselineReach"/>.</para>
+/// <para>It governs every object of <c>pg_stat_io</c> but <c>wal</c>, which follows <c>track_wal_io_timing</c>.</para>
 /// </summary>
 public sealed class DarlingPgIoTiming
 {
@@ -28,8 +29,8 @@ public sealed class DarlingPgIoTiming
     /// <summary>The value moved to <paramref name="On"/> somewhere between two snapshots.</summary>
     public readonly record struct Change(DateTime AfterUtc, DateTime SeenUtc, bool On);
 
-    /// <summary>A stretch with timing on. <paramref name="Confirmed"/> is false where only an earlier snapshot says so.</summary>
-    public readonly record struct TimedSpan(DateTime FromUtc, DateTime ToUtc, bool Confirmed);
+    /// <summary>A stretch in which a recorded time counts.</summary>
+    public readonly record struct TimedSpan(DateTime FromUtc, DateTime ToUtc);
 
     /// <summary>The first and last snapshot of each run of equal values, oldest first. $1 server_id, $2/$3 window, $4/$5 how far before and
     /// after it a neighbouring snapshot is looked for (naive UTC). The row filters are <see cref="DarlingPgServerConfigReader.ConfigChangesSql"/>'s.</summary>
@@ -108,29 +109,47 @@ public sealed class DarlingPgIoTiming
 
     private DateTime KnownToUtc => _snapshots[^1].TimeUtc + DarlingPgServerConfigReader.BaselineReach;
 
-    /// <summary>The stretches with timing on.</summary>
-    public IReadOnlyList<TimedSpan> TimedSpans()
+    /// <summary>The runs of snapshots with timing on, each from its first to its last snapshot.</summary>
+    private IEnumerable<(int First, int Last)> OnRuns()
     {
-        var spans = new List<TimedSpan>();
-        var from = 0;
+        var first = 0;
         for (var i = 0; i < _snapshots.Count; i++)
         {
-            var last = i == _snapshots.Count - 1;
-            if (!last && _snapshots[i + 1].On == _snapshots[i].On)
+            if (i < _snapshots.Count - 1 && _snapshots[i + 1].On == _snapshots[i].On)
             {
                 continue;
             }
 
             if (_snapshots[i].On)
             {
-                spans.Add(new TimedSpan(_snapshots[from].TimeUtc, _snapshots[i].TimeUtc, true));
-                if (last)
-                {
-                    spans.Add(new TimedSpan(_snapshots[from].TimeUtc, KnownToUtc, false));
-                }
+                yield return (first, i);
             }
 
-            from = i + 1;
+            first = i + 1;
+        }
+    }
+
+    /// <summary>The stretches in which a recorded time counts: where timing was on, and where the setting is not known. A time above zero
+    /// proves there that the server took it. Open ends are <see cref="DateTime.MinValue"/> and <see cref="DateTime.MaxValue"/>.</summary>
+    public IReadOnlyList<TimedSpan> TimedSpans()
+    {
+        if (_snapshots.Count == 0)
+        {
+            return [new TimedSpan(DateTime.MinValue, DateTime.MaxValue)];
+        }
+
+        var last = _snapshots.Count - 1;
+        var spans = OnRuns().Select(r => new TimedSpan(
+            r.First == 0 ? DateTime.MinValue : _snapshots[r.First].TimeUtc,
+            r.Last == last ? DateTime.MaxValue : _snapshots[r.Last].TimeUtc)).ToList();
+        if (!_snapshots[0].On)
+        {
+            spans.Add(new TimedSpan(DateTime.MinValue, _snapshots[0].TimeUtc));
+        }
+
+        if (!_snapshots[last].On)
+        {
+            spans.Add(new TimedSpan(KnownToUtc, DateTime.MaxValue));
         }
 
         return spans;
@@ -157,7 +176,8 @@ public sealed class DarlingPgIoTiming
         return new Summary(
             Known: true,
             On: _snapshots.LastOrDefault(s => s.TimeUtc <= toUtc).On,
-            EverOn: TimedSpans().Any(s => s.FromUtc < toUtc && s.ToUtc > fromUtc),
+            EverOn: OnRuns().Any(r => _snapshots[r.First].TimeUtc < toUtc
+                && (r.Last == _snapshots.Count - 1 ? KnownToUtc : _snapshots[r.Last].TimeUtc) > fromUtc),
             Changes: changes,
             UnknownBeforeUtc: _snapshots[0].TimeUtc > fromUtc ? _snapshots[0].TimeUtc : null,
             UnknownAfterUtc: KnownToUtc < toUtc ? KnownToUtc : null);
@@ -165,7 +185,7 @@ public sealed class DarlingPgIoTiming
 
     /// <param name="Known">False when no snapshot speaks for any part of the time asked about.</param>
     /// <param name="On">The newest value at the end of it.</param>
-    /// <param name="EverOn">Timing was on for some part of it.</param>
+    /// <param name="EverOn">A snapshot says that timing was on for some part of it.</param>
     /// <param name="Changes">Oldest first.</param>
     /// <param name="UnknownBeforeUtc">The first snapshot, when the time asked about starts before it.</param>
     /// <param name="UnknownAfterUtc">Where the newest snapshot stops speaking, when the time asked about ends after it.</param>
@@ -173,6 +193,9 @@ public sealed class DarlingPgIoTiming
         bool Known, bool On, bool EverOn, IReadOnlyList<Change> Changes, DateTime? UnknownBeforeUtc, DateTime? UnknownAfterUtc)
     {
         public static Summary Unknown { get; } = new(false, false, false, Array.Empty<Change>(), null, null);
+
+        /// <summary>Some part of the time, or all of it, has no known setting.</summary>
+        public bool HasUnknownPart => !Known || UnknownBeforeUtc is not null || UnknownAfterUtc is not null;
 
         /// <summary>For figures summed over the whole time: null when not known, and true only when timing was on without a change.</summary>
         public bool? OnThroughout => Known ? On && Changes.Count == 0 : null;

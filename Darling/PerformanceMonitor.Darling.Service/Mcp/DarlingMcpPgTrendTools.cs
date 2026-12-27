@@ -494,32 +494,34 @@ public sealed class DarlingMcpPgTrendTools
     internal static string IoTrendTimingNote(DarlingPgIoTiming.Summary timing)
     {
         static string Time(DateTime utc) => McpHelpers.FormatUtcInstant(utc);
+        const string wal = " WAL I/O follows track_wal_io_timing instead, and operations without a recorded time are never in a latency.";
         var unknown = timing.UnknownSentence(Time);
         if (!timing.Known)
         {
-            return unknown + " avg_read_ms and avg_write_ms are NULL throughout for that reason. get_collection_health shows whether pg_server_config runs.";
+            return unknown + " avg_read_ms and avg_write_ms come only from the intervals with a recorded time, and are NULL in the others. "
+                + "get_collection_health shows whether pg_server_config runs." + wal;
         }
 
+        var there = unknown is null ? "" : " " + unknown + " There they come only from the intervals with a recorded time.";
         if (timing.ChangeSentence(Time) is { } change)
         {
             return change + " avg_read_ms and avg_write_ms come only from the intervals with the setting on, and are NULL where it was off or "
-                + "where the change falls between two settings snapshots." + (unknown is null ? "" : " " + unknown + " They are NULL there too.");
+                + "where the change falls between two settings snapshots." + there + wal;
         }
 
-        var note = timing.On
+        return (timing.On
             ? "avg_read_ms and avg_write_ms are measured per-operation latencies: this server has "
               + "track_io_timing on."
-            : "avg_read_ms and avg_write_ms are NULL because this server does not "
-              + "measure I/O time. track_io_timing is off by DEFAULT in PostgreSQL, so this is the "
+            : "avg_read_ms and avg_write_ms are NULL for data files because this server does not "
+              + "measure their I/O time. track_io_timing is off by DEFAULT in PostgreSQL, so this is the "
               + "ordinary configuration rather than a fault - but it means the volume figures below "
-              + "are the only I/O evidence here, and nothing in this store can say whether the "
+              + "are the only evidence of data file I/O here, and they cannot say whether the "
               + "storage is slow. Turning it on costs a clock read per operation; measure that on "
-              + "the platform before enabling it fleet-wide.";
-        return unknown is null ? note : note + " " + unknown + " They are NULL there.";
+              + "the platform before enabling it fleet-wide.") + there + wal;
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_io_trend"), Description("Gets a time series for ONE PostgreSQL (backend_type, context) pair from pg_stat_io: read/write/extend rates per second, cache-hit ratio, per-op latency, bucketed to as_of. Requires PostgreSQL 16+. avg_read_ms/avg_write_ms are null, never 0.000, when track_io_timing is off. Write fields are null, not 0, on Amazon Aurora (no write counters). Byte rates: measured (18+), estimated (earlier), or null. Empty: no pair was active, or the window holds one snapshot (a trend needs two to difference). A point spanning a stats reset reports everything since the reset, not a quiet interval. <<GUIDE>> Gets a time series for ONE PostgreSQL (backend_type, context) pair from pg_stat_io, in time buckets: read, write and extend rates per second, the buffer-cache hit ratio for each point, and per-operation latency where the server measures it. hours_back reaches 720 (30 days). Use get_pg_io_stats first to see which combinations are busy, then this to see whether one is growing or slowing. The subject is a PAIR because a hit ratio summed across contexts is meaningless - bulkread is a sequential scan deliberately bypassing the buffer pool with a ring buffer, so averaging its misses with the normal context's understates both and they have opposite remedies. Object types are summed together, which cannot distort the ratio because WAL rows report no buffer hits. Reports whether the server tracks I/O TIMING at all: track_io_timing is OFF by default in PostgreSQL, and its zero read_time would otherwise divide out to a latency of 0.000 ms that reads as an impossibly fast disk rather than an unmeasured one. Each point follows the setting at its own time, from the settings history: io_timing_changes lists each change in the window (switched_on, and the two settings snapshots it happened between), io_timing_unknown_before and io_timing_unknown_after bound the part with no settings snapshot, and a latency is null in every interval that was not wholly timed. Also reports whether byte volumes are MEASURED (PostgreSQL 18's read_bytes/write_bytes) or ESTIMATED as operations x block size (pre-18) - the two are different quantities and 18 moves several blocks per operation, so the older estimate undercounts there. Write counters are null rather than zero on Amazon Aurora, where backends do not write data files and the engine reports the write side as NULL on some majors and as 0 on others; write_counters_tracked carries the answer, so a zero never reads as idle there. A point holding an interval that spans a pg_stat_reset_shared('io') or a restart is flagged and reports everything since the reset, rather than the quiet interval that clamping the difference at zero would show. A counter that fell while stats_reset stood still came back from a saved copy (AlloyDB does this at a restart): it counts nothing for that interval and still sets counter_reset. Requires PostgreSQL 16 or later; valid on a standby. On backend_type: Naming this alone follows the busiest CONTEXT for that backend; omit both to follow whichever pair moved the most I/O." + McpHelpers.UtcCollectionTimeDescription)]
+    [McpServerTool(Name = "get_pg_io_trend"), Description("Gets a time series for ONE PostgreSQL (backend_type, context) pair from pg_stat_io: read/write/extend rates per second, cache-hit ratio, per-op latency, bucketed to as_of. Requires PostgreSQL 16+. avg_read_ms/avg_write_ms are null, never 0.000, when track_io_timing is off. Write fields are null, not 0, on Amazon Aurora (no write counters). Byte rates: measured (18+), estimated (earlier), or null. Empty: no pair was active, or the window holds one snapshot (a trend needs two to difference). A point spanning a stats reset reports everything since the reset, not a quiet interval. <<GUIDE>> Gets a time series for ONE PostgreSQL (backend_type, context) pair from pg_stat_io, in time buckets: read, write and extend rates per second, the buffer-cache hit ratio for each point, and per-operation latency where the server measures it. hours_back reaches 720 (30 days). Use get_pg_io_stats first to see which combinations are busy, then this to see whether one is growing or slowing. The subject is a PAIR because a hit ratio summed across contexts is meaningless - bulkread is a sequential scan deliberately bypassing the buffer pool with a ring buffer, so averaging its misses with the normal context's understates both and they have opposite remedies. Object types are summed together, which cannot distort the ratio because WAL rows report no buffer hits. Reports whether the server tracks I/O TIMING at all: track_io_timing is OFF by default in PostgreSQL, and its zero read_time would otherwise divide out to a latency of 0.000 ms that reads as an impossibly fast disk rather than an unmeasured one. Each point follows the setting at its own time, from the settings history: io_timing_changes lists each change in the window (switched_on, and the two settings snapshots it happened between), io_timing_unknown_before and io_timing_unknown_after bound the part with no settings snapshot, and a latency is null in every interval that was not wholly timed. Where the setting is not known, a recorded time above zero counts. WAL I/O follows track_wal_io_timing instead. Operations without a recorded time stay out of the latency, so untimed WAL writes do not lower it. Also reports whether byte volumes are MEASURED (PostgreSQL 18's read_bytes/write_bytes) or ESTIMATED as operations x block size (pre-18) - the two are different quantities and 18 moves several blocks per operation, so the older estimate undercounts there. Write counters are null rather than zero on Amazon Aurora, where backends do not write data files and the engine reports the write side as NULL on some majors and as 0 on others; write_counters_tracked carries the answer, so a zero never reads as idle there. A point holding an interval that spans a pg_stat_reset_shared('io') or a restart is flagged and reports everything since the reset, rather than the quiet interval that clamping the difference at zero would show. A counter that fell while stats_reset stood still came back from a saved copy (AlloyDB does this at a restart): it counts nothing for that interval and still sets counter_reset. Requires PostgreSQL 16 or later; valid on a standby. On backend_type: Naming this alone follows the busiest CONTEXT for that backend; omit both to follow whichever pair moved the most I/O." + McpHelpers.UtcCollectionTimeDescription)]
     public static Task<string> GetPgIoTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -697,10 +699,11 @@ public sealed class DarlingMcpPgTrendTools
                 /* Named at the top rather than only per point: a caller has to know which of these are
                    measured before it draws any conclusion from a number below. */
                 write_counters_tracked = writesTracked,
-                io_timing_tracked = timing.EverOn,
+                io_timing_tracked = timing.EverOn || points.Any(p => p.DataFilesTimed),
                 io_timing_source = timing.Known
                     ? "the target's own track_io_timing, as collected into pg_server_config"
-                    : "unknown - no settings snapshot of this server covers the window",
+                    : "inferred from the data - no settings snapshot of this server covers the window, so io_timing_tracked "
+                      + "says only whether any data file I/O time was recorded in it",
                 io_timing_changes = DarlingMcpPgIoTools.TimingChanges(timing),
                 io_timing_unknown_before = McpHelpers.FormatUtcInstant(timing.UnknownBeforeUtc),
                 io_timing_unknown_after = McpHelpers.FormatUtcInstant(timing.UnknownAfterUtc),

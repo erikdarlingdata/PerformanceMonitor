@@ -733,6 +733,20 @@ public sealed class ViewerPostgresTabsTests
         Assert.Equal(5, PgDisplay.IoRows(timed, Timing(true))[0].ReadTimeMs);
         Assert.Contains("switched on between", PgDisplay.IoTimingNote(timed, Timing(false, true)), StringComparison.Ordinal);
         Assert.All(PgDisplay.IoRows(timed, Timing(false, true)), r => Assert.Null(r.ReadTimeMs));
+
+        /* WAL follows a setting of its own: untimed beside timed data files, and timed while they are not. */
+        var wal = reader with { BackendType = "walwriter", ObjectType = "wal", Reads = 0 };
+        var untimedWal = PgDisplay.IoRows([timed[0], wal], Timing(true));
+        Assert.Equal(6.0.ToString("N1", System.Globalization.CultureInfo.CurrentCulture), untimedWal[0].WriteTimeMs);
+        Assert.Equal(PgDisplay.NotApplicableText, untimedWal[1].WriteTimeMs);
+        Assert.Contains("track_wal_io_timing", PgDisplay.IoTimingNote([timed[0], wal], Timing(true)), StringComparison.Ordinal);
+        var onlyWal = PgDisplay.IoRows([reader, wal with { WriteTimeMs = 6 }], Timing(false));
+        Assert.Equal(PgDisplay.NotApplicableText, onlyWal[0].WriteTimeMs);
+        Assert.Equal(6.0.ToString("N1", System.Globalization.CultureInfo.CurrentCulture), onlyWal[1].WriteTimeMs);
+
+        /* No settings snapshot at all: the recorded times are shown, and the note says that the setting is not known. */
+        Assert.Equal(5, PgDisplay.IoRows(timed, DarlingPgIoTiming.Summary.Unknown)[0].ReadTimeMs);
+        Assert.Contains("not known", PgDisplay.IoTimingNote(timed, DarlingPgIoTiming.Summary.Unknown), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1158,6 +1172,7 @@ public sealed class ViewerPostgresTabsTests
             ["PgIoRow.ExtendBytes"] = "not shown: Extends carries the count, and extend VOLUME has no reading the other two do not already give",
             ["PgIoRow.WriteBytesTracked"] = "WriteVolume — whether the server measures it for this row (#13527)",
             ["PgIoRow.ExtendBytesTracked"] = "not shown, like ExtendBytes",
+            ["PgIoRow.IsWal"] = "ObjectType — the same fact, and the time cells and the note use it (#13450)",
             ["PgIoRow.AnyBytesTracked"] = "OpSize / ReadVolume / WriteVolume — a measured row has no block size and no '(est.)'",
             ["PgIoRow.ByteCountersTracked"] = "ReadVolume / WriteVolume — they read '(est.)' or 'not measured' rather than passing an estimate off as a measurement",
 
