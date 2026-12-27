@@ -68,6 +68,8 @@ public partial class ServerTab : UserControl
     private readonly StripGridReads _queryStoreGridReads = new();
     private readonly StripGridReads _blockedProcessReads = new();
     private readonly StripGridReads _deadlockReads = new();
+    /// <summary>#13502: the order of the heatmap's loads and metric picks. It has no strip.</summary>
+    private readonly StripGridReads _heatmapReads = new();
 
     /// <summary>#13019: a test answers the reads that go through <see cref="StripReadAsync"/> by hand. Null in the app.</summary>
     internal Func<string, DateTime?, System.Threading.Tasks.Task<object>>? StripReadsOverride { get; set; }

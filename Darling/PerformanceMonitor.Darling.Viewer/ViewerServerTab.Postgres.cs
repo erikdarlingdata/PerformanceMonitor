@@ -993,7 +993,8 @@ public partial class ViewerServerTab
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await LoadPgActivityAsync();
+            /* #13502: through the refresh pass, so an older read cannot end after this one. */
+            await RefreshActiveInnerTabAsync();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

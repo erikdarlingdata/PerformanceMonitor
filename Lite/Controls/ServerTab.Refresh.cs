@@ -982,15 +982,7 @@ public partial class ServerTab : UserControl
                     await LoadQueryStoreRegressionsAsync(hoursBack, fromDate, toDate);
                     break;
                 case 6: // Query Heatmap
-                    var hmMetric = (HeatmapMetric)HeatmapMetricCombo.SelectedIndex;
-                    var hmData = await Task.Run(() => _dataService.GetQueryHeatmapAsync(_serverId, hmMetric, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
-                    AppLogger.Info("ServerTab", $"[{_server.DisplayName}] Heatmap: {hmData.TimeBuckets.Length} time buckets, {hmData.Intensities.GetLength(0)}x{hmData.Intensities.GetLength(1)} grid");
-                    /* #11264: the read ends here, so the "First load of ..." line does not count the chart build or the banner probe as read time. */
-                    TabFirstLoad.RowsHanded();
-                    UpdateQueryHeatmapChart(hmData);
-                    /* #4966: where the stored query_stats rows start, over the SAME UTC window the heatmap read, worded from the
-                       first column of the chart just drawn. */
-                    await RefreshQueryHeatmapBannerAsync(hmData, hoursBack, fromDate, toDate);
+                    await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate);
                     break;
             }
         }

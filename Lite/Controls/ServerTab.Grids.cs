@@ -140,51 +140,71 @@ public partial class ServerTab : UserControl
     {
         if (QueryStatsGrid.SelectedItem is not QueryStatsRow row || string.IsNullOrEmpty(row.QueryHash))
         {
-            if (!_isRefreshing) QueryStatsSlicer.ClearOverlay();
+            if (!_isRefreshing)
+            {
+                _loads.Claim(nameof(QueryStatsGrid_SelectionChanged));
+                QueryStatsSlicer.ClearOverlay();
+            }
+
             return;
         }
 
+        var gen = _loads.Claim(nameof(QueryStatsGrid_SelectionChanged));
         try
         {
             var hoursBack = GetHoursBack();
             var (fromDate, toDate) = GetCurrentViewDates();
-            var history = await Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, row.DatabaseName, row.QueryHash, hoursBack, fromDate, toDate));
+            var history = await StripReadAsync("QueryStatsOverlay", fromDate, () => Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, row.DatabaseName, row.QueryHash, hoursBack, fromDate, toDate)));
 
+            if (_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) return;
             var points = ComputeQueryOverlayPoints(history, _queryStatsSlicerMetric);
             QueryStatsSlicer.SetOverlay(points, row.QueryHash);
         }
-        catch { QueryStatsSlicer.ClearOverlay(); }
+        catch { if (!_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) QueryStatsSlicer.ClearOverlay(); }
     }
 
     private async void ProcedureStatsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (ProcedureStatsGrid.SelectedItem is not ProcedureStatsRow row || string.IsNullOrEmpty(row.ObjectName))
         {
-            if (!_isRefreshing) ProcStatsSlicer.ClearOverlay();
+            if (!_isRefreshing)
+            {
+                _loads.Claim(nameof(ProcedureStatsGrid_SelectionChanged));
+                ProcStatsSlicer.ClearOverlay();
+            }
+
             return;
         }
 
+        var gen = _loads.Claim(nameof(ProcedureStatsGrid_SelectionChanged));
         try
         {
             var hoursBack = GetHoursBack();
             var (fromDate, toDate) = GetCurrentViewDates();
             var history = await Task.Run(() => _dataService.GetProcedureStatsHistoryAsync(_serverId, row.DatabaseName, row.SchemaName, row.ObjectName, hoursBack, fromDate, toDate));
 
+            if (_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) return;
             var points = ComputeProcOverlayPoints(history, _procStatsSlicerMetric);
             var label = row.ObjectName.Length > 30 ? row.ObjectName[..30] + "..." : row.ObjectName;
             ProcStatsSlicer.SetOverlay(points, label);
         }
-        catch { ProcStatsSlicer.ClearOverlay(); }
+        catch { if (!_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) ProcStatsSlicer.ClearOverlay(); }
     }
 
     private async void QueryStoreGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (QueryStoreGrid.SelectedItem is not QueryStoreRow row)
         {
-            if (!_isRefreshing) QueryStoreSlicer.ClearOverlay();
+            if (!_isRefreshing)
+            {
+                _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
+                QueryStoreSlicer.ClearOverlay();
+            }
+
             return;
         }
 
+        var gen = _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
         try
         {
             var hoursBack = GetHoursBack();
@@ -216,9 +236,10 @@ public partial class ServerTab : UserControl
             var qsLabel = !string.IsNullOrWhiteSpace(row.ModuleName)
                 ? row.ModuleName
                 : $"Query {row.QueryId} / Plan {row.PlanId}";
+            if (_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) return;
             QueryStoreSlicer.SetOverlay(points, qsLabel);
         }
-        catch { QueryStoreSlicer.ClearOverlay(); }
+        catch { if (!_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) QueryStoreSlicer.ClearOverlay(); }
     }
 
     private void QueryStatsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)

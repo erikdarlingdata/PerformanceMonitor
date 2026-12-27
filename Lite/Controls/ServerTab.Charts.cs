@@ -1515,17 +1515,28 @@ public partial class ServerTab : UserControl
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
-            var metric = (HeatmapMetric)HeatmapMetricCombo.SelectedIndex;
-            var result = await System.Threading.Tasks.Task.Run(() => _dataService.GetQueryHeatmapAsync(_serverId, metric, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
-            UpdateQueryHeatmapChart(result);
-            /* #4966: the metric re-reads over the tab's current window, so the banner is asked over it too, and is handed the
-               result just drawn: the notice names that chart's first column. */
-            await RefreshQueryHeatmapBannerAsync(result, hoursBack, fromDate, toDate);
+            await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] HeatmapMetric_SelectionChanged failed: {ex.Message}");
         }
+    }
+
+    /// <summary>Reads and draws the heatmap of the picked metric. Only the newest load draws (#13502).</summary>
+    private async System.Threading.Tasks.Task LoadQueryHeatmapAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    {
+        var mine = BeginLoad(_heatmapReads, hoursBack, fromDate, toDate);
+        var metric = (HeatmapMetric)HeatmapMetricCombo.SelectedIndex;
+        var result = await StripReadAsync("QueryHeatmap", fromDate, () => System.Threading.Tasks.Task.Run(() => _dataService.GetQueryHeatmapAsync(_serverId, metric, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
+        AppLogger.Info("ServerTab", $"[{_server.DisplayName}] Heatmap: {result.TimeBuckets.Length} time buckets, {result.Intensities.GetLength(0)}x{result.Intensities.GetLength(1)} grid");
+        /* #11264: the read ends here, so the "First load of ..." line does not count the chart build or the banner probe as read time. */
+        TabFirstLoad.RowsHanded();
+        if (!mine.IsNewest) return;
+        UpdateQueryHeatmapChart(result);
+        /* #4966: where the stored query_stats rows start, over the SAME UTC window the heatmap read, worded from the
+           first column of the chart just drawn. */
+        await RefreshQueryHeatmapBannerAsync(result, hoursBack, fromDate, toDate, mine);
     }
 
     /// <summary>

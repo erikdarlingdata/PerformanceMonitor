@@ -648,6 +648,45 @@ public sealed class ViewerOlderAnswerTests
         Assert.Equal(Day.AddHours(2), Assert.Single(drawn.TimeBuckets));
     });
 
+    /// <summary>#13502: the System Events Refresh button is pressed again while its first read still runs, and the first read ends last if it can.</summary>
+    [Fact]
+    public void AnOlderSystemEventsRefresh_DoesNotStayOverTheNewerOne() => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var reads = new List<TaskCompletionSource<List<SchedulerIssueRow>>>();
+        tab.SchedulerIssuesReadOverride = () =>
+        {
+            reads.Add(new TaskCompletionSource<List<SchedulerIssueRow>>());
+            return reads[^1].Task;
+        };
+        ((TabControl)tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.SystemEventsInnerTabIndex;
+        ((TabControl)tab.FindName("SystemEventsSubTabControl")).SelectedIndex = 2;
+        var grid = (DataGrid)tab.FindName("SchedulerIssuesGrid");
+        object? Row() => grid.ItemsSource is IEnumerable rows ? rows.Cast<object>().SingleOrDefault() : null;
+        void Click() => typeof(ViewerServerTab).GetMethod("SystemEventsRefresh_Click", Private)!.Invoke(tab, [null, new RoutedEventArgs()]);
+        bool Queued() => (bool)typeof(ViewerServerTab).GetField("_refreshRequested", Private)!.GetValue(tab)!;
+        SchedulerIssueRow older = NewIssue(), newer = NewIssue();
+
+        Click();
+        await UntilAsync(() => reads.Count == 1);
+        Click();
+        await UntilAsync(() => reads.Count == 2 || Queued());
+        if (reads.Count == 2)
+        {
+            reads[1].SetResult([newer]);
+            await UntilAsync(() => ReferenceEquals(Row(), newer));
+        }
+
+        reads[0].SetResult([older]);
+        await UntilAsync(() => reads.Count == 2);
+        reads[1].TrySetResult([newer]);
+        await UntilAsync(() => ReferenceEquals(Row(), newer));
+        await SettleAsync();
+        Assert.Same(newer, Row());
+    });
+
+    private static SchedulerIssueRow NewIssue() => new(new SchedulerIssueRecord { EventTime = Day });
+
     /// <summary>#13502: a drag on the Active Queries strip during a slower refresh keeps its rows.</summary>
     [Fact]
     public void AnOlderActiveQueriesRefresh_LeavesTheRowsOfTheDrag() => RunThemed(async () =>
