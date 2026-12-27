@@ -77,11 +77,12 @@ public static class BlockedProcessReportMerge
     /// <summary>
     /// #12630: the alert read over one blocking source, one row per wait with no row cap, because the alert's count is the
     /// number of waits in the hour. <paramref name="source"/> selects the alert row's columns, with
-    /// <c>blocked_process_report_xml</c> (NULL for a source that has none). Only the newest <see cref="DefaultCap"/> waits
+    /// <c>blocked_process_report_xml</c> (NULL for a source that has none), and <c>session_scope</c>, what a session id is unique
+    /// in: waits of two scopes stay apart. Only the newest <see cref="DefaultCap"/> waits
     /// carry that XML, which is what the card attaches.
     /// </summary>
     public static string AlertWaitsSql(PerformanceMonitor.Common.BlockingWaits.SqlDialect dialect, string source) => @"
-WITH " + PerformanceMonitor.Common.BlockingWaits.WaitsCteSql(dialect, "w", source) + @"
+WITH " + PerformanceMonitor.Common.BlockingWaits.WaitsCteSql(dialect, "w", source, ["session_scope"]) + @"
 SELECT
     event_time,
     database_name,
@@ -93,7 +94,8 @@ SELECT
     blocking_sql_text,
     CASE WHEN ROW_NUMBER() OVER (ORDER BY event_time DESC) <= " + DefaultCap.ToString(System.Globalization.CultureInfo.InvariantCulture) + @"
          THEN blocked_process_report_xml END AS blocked_process_report_xml,
-    contentious_object
+    contentious_object,
+    session_scope
 FROM w
 ORDER BY event_time DESC";
 

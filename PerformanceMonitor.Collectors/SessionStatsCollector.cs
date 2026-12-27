@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -18,6 +19,7 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// Per-application session statistics from sys.dm_exec_sessions, grouped by program_name. Extracted verbatim from Lite's
 /// RemoteCollectorService.SessionStats.cs.
+/// <para>On Azure SQL Database one run reads every database and stores one row per program over all of them.</para>
 /// </summary>
 public sealed class SessionStatsCollector : CollectorDefinitionBase<SessionStatsCollector.Row>
 {
@@ -96,6 +98,44 @@ OPTION(RECOMPILE);";
     public override string Name => "session_stats";
 
     public override string TargetTable => "session_stats";
+
+    /// <summary>
+    /// Azure SQL Database shows only the connected database's sessions, so the statement runs once in each database (#13667).
+    /// A server added with a database name has a list of that one database.
+    /// </summary>
+    public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
+
+    /// <summary>A pass over many databases stops starting new ones here, and its note says so. The first database is always read.</summary>
+    public override TimeSpan? PassWallClockBudget => TimeSpan.FromSeconds(40);
+
+    /// <summary>The databases of one pass are added up, so they are one write.</summary>
+    public override bool StoresPassAsOneBatch => true;
+
+    /// <summary>A database monitored as its own server is counted there.</summary>
+    public override bool SkipsSeparatelyMonitoredDatabases => true;
+
+    /// <summary>
+    /// One row per program over all databases, largest first as in the statement. Names compare without case, as the server
+    /// collation of Azure SQL Database does. A sum is NULL only when it is NULL in every database.
+    /// </summary>
+    public override List<Row> MergePassRows(List<Row> rows) =>
+        rows.GroupBy(r => r.ProgramName, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new Row(
+                g.Key,
+                g.Sum(r => r.ConnectionCount),
+                g.Sum(r => r.RunningCount),
+                g.Sum(r => r.SleepingCount),
+                g.Sum(r => r.DormantCount),
+                SumOrNull(g.Select(r => r.TotalCpuTimeMs)),
+                SumOrNull(g.Select(r => r.TotalReads)),
+                SumOrNull(g.Select(r => r.TotalWrites)),
+                SumOrNull(g.Select(r => r.TotalLogicalReads))))
+            .OrderByDescending(r => r.ConnectionCount)
+            .ToList();
+
+    /* Enumerable.Sum over nullable values answers 0, not NULL, when every value is NULL. */
+    private static long? SumOrNull(IEnumerable<long?> values) =>
+        values.Aggregate((long?)null, (sum, value) => value is null ? sum : (sum ?? 0) + value);
 
     public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
 
