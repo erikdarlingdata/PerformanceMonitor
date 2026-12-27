@@ -111,10 +111,14 @@ VALUES ($1, $2, $3, 'fixed-drives', 'db', 1, 'ROWS', 'db', 'D:\data\db.mdf', 100
     });
 
     [Fact]
-    public Task AServerWithNoSizeCollection_ListsEveryDrive_AndOneWithNoRunListsNone() => RunAsync(async (connection, ct) =>
+    public Task AServerWithNoSizeCollection_ListsNoDrive_AndOneWithNoRunListsNone() => RunAsync(async (connection, ct) =>
     {
         await DriveAsync(connection, ct, ServerId, Newest, @"C:\", 100m);
 
+        /* Nothing says yet that C: holds no files. */
+        Assert.Empty(await FixedDriveReader.ReadNewestAsync(connection, ServerId, 30, ct));
+
+        await FileAsync(connection, ct, ServerId, Newest, @"D:\", 1000m);
         Assert.Equal(@"C:\", Assert.Single(await FixedDriveReader.ReadNewestAsync(connection, ServerId, 30, ct)).DrivePath);
         Assert.Empty(await FixedDriveReader.ReadNewestAsync(connection, OtherServerId, 30, ct));
     });

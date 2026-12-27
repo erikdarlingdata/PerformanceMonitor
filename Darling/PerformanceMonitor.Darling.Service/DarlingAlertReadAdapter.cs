@@ -1285,7 +1285,12 @@ ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
             return newest;
         });
 
-        /* Checked again here, because the drives of a failed read can be older than the volumes. */
+        /* #13309: with no volume, nothing says which drives hold database files. */
+        if (items.Count == 0)
+        {
+            return items;
+        }
+
         var volumePaths = items.ConvertAll(v => v.MountPoint);
         foreach (var drive in await ReadFixedDrivesAsync(connection, serverId, serverKey, cancellationToken))
         {
@@ -1308,7 +1313,7 @@ ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
     private readonly ConcurrentDictionary<int, IReadOnlyList<FixedDriveFreeSpace>> _lastFixedDrives = new();
 
     /// <summary>
-    /// The server's fixed drives that hold no database files (#13309). A failed read answers with the drives of the last good one,
+    /// The server's fixed drives, with or without database files (#13309). A failed read answers with the drives of the last good one,
     /// so it neither loses the volumes read before it nor resolves an open alert for a drive.
     /// </summary>
     private async Task<IReadOnlyList<FixedDriveFreeSpace>> ReadFixedDrivesAsync(
@@ -1317,7 +1322,7 @@ ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            return _lastFixedDrives[serverId] = await FixedDriveReader.ReadNewestAsync(
+            return _lastFixedDrives[serverId] = await FixedDriveReader.ReadAllNewestAsync(
                 connection, serverId, AlertPassCommandTimeoutSeconds, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)

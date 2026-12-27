@@ -41,13 +41,15 @@ public sealed class FixedDriveAlertReadLiveTests
         var key = Server.ToString(CultureInfo.InvariantCulture);
         var at = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Unspecified);
 
+        var adapter = new DarlingAlertReadAdapter(dataSource);
+        await InsertDriveAsync(connection, at.AddMinutes(1), @"C:\", 3072m, ct);
+        await InsertDriveAsync(connection, at.AddMinutes(1), @"d:", 51200m, ct);
+        /* No size collection yet, so nothing says which drive holds database files. */
+        Assert.Empty(await adapter.GetVolumeFreeSpaceAsync(key, ct));
+
         await ExecAsync(connection, @"
 INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, volume_mount_point, volume_total_mb, volume_free_mb)
 VALUES (1, $1, $2, 'sentinel', 'D:\', 102400, 51200)", ct, at, Server);
-        await InsertDriveAsync(connection, at.AddMinutes(1), @"C:\", 3072m, ct);
-        await InsertDriveAsync(connection, at.AddMinutes(1), @"D:\", 51200m, ct);
-
-        var adapter = new DarlingAlertReadAdapter(dataSource);
         var volumes = await adapter.GetVolumeFreeSpaceAsync(key, ct);
         Assert.Equal([@"C:\", @"D:\"], volumes.Select(v => v.MountPoint).Order(StringComparer.Ordinal));
         var drive = volumes.Single(v => v.MountPoint == @"C:\");
