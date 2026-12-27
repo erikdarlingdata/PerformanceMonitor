@@ -197,6 +197,35 @@ public partial class ServerTab : UserControl
         }
     }
 
+    /// <summary>
+    /// #13522: a current range that was not watched as a whole gets its note on the banner, and the rows without executions in it are GONE only when
+    /// it was (<see cref="ComparisonBaselineNote.NoteCurrent"/>). Call it after the rows are bound, as <see cref="NoteBaseline"/>. False once
+    /// <paramref name="superseded"/>, and then nothing is written.
+    /// </summary>
+    private async Task<bool> NoteCurrentAsync(
+        System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, string collectorName, (DateTime From, DateTime To) current,
+        DataGrid grid, TextBlock banner, Func<bool> superseded)
+    {
+        if (items.Count == 0)
+        {
+            return true;
+        }
+
+        var zone = GetPickerZone();
+        var overRows = ComparisonBaselineNote.RangeHasRows(items);
+        var verdict = await JudgeOrUnknownAsync(() => Task.Run(async () => (WatchVerdict?)await _dataService.JudgeWatchedRangeAsync(
+            _serverId, collectorName, current.From, current.To, t => DisplayZone.Format(t, zone, BaselineTimeFormat), overRows,
+            spokenName: ComparisonBaselineNote.SpokenCollector(collectorName))));
+        if (superseded())
+        {
+            return false;
+        }
+
+        banner.Text += ComparisonBaselineNote.NoteCurrent(items, verdict ?? WatchVerdict.Unknown);
+        grid.Items.Refresh();
+        return true;
+    }
+
     private void SetQueryStatsComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
     {
         QueryStatsGrid.Visibility = active ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
@@ -251,6 +280,8 @@ public partial class ServerTab : UserControl
             if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
             ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote, emptyText, hasRows: false);
         }
+
+        if (!await NoteCurrentAsync(items, "query_stats", (currentStart, currentEnd), QueryStatsComparisonGrid, QueryStatsComparisonBanner, () => _loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen))) return;
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "query_stats", QueryWindowRelation.QueryStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
@@ -310,6 +341,8 @@ public partial class ServerTab : UserControl
             if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
             ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote, emptyText, hasRows: false);
         }
+
+        if (!await NoteCurrentAsync(items, "procedure_stats", (currentStart, currentEnd), ProcStatsComparisonGrid, ProcStatsComparisonBanner, () => _loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen))) return;
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "procedure_stats", QueryWindowRelation.ProcedureStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
@@ -380,6 +413,8 @@ public partial class ServerTab : UserControl
             await ShowEmptyTextAsync(ComparisonBaselineNote.NoRowsInEither);
             if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
         }
+
+        if (!await NoteCurrentAsync(items, "query_store", (currentStart, currentEnd), QueryStoreComparisonGrid, QueryStoreComparisonBanner, () => _loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen))) return;
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "query_store", QueryWindowRelation.QueryStoreStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;

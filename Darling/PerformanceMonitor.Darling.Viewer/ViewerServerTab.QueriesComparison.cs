@@ -184,7 +184,8 @@ public partial class ViewerServerTab
     /// held length on the rows (<see cref="ComparisonBaselineNote.StampHeldPart"/>). Call it after the rows are bound: until then, and when
     /// that read fails, the grid and the banner stay as they are. A baseline with no rows says why, and its rows are NEW only when
     /// it was watched and is held in full (<see cref="ComparisonBaselineNote.NoteEmpty"/>, #13253). The load does not wait for it (#13344), so it
-    /// never throws, and it writes nothing once another load or pick has the grid.
+    /// never throws, and it writes nothing once another load or pick has the grid. The current range is judged too, and named when it was not
+    /// watched as a whole (<see cref="ComparisonBaselineNote.NoteCurrent"/>, #13522).
     /// </summary>
     private async Task NoteBaselineAsync<T>(
         ComparisonRead<T> comparison, List<T> items, DataGrid comparisonGrid, TextBlock banner, string collectorName, StripGridReads.Ticket mine)
@@ -219,11 +220,37 @@ public partial class ViewerServerTab
         /* Judged by this object and not by the ticket: when a newer load fails before it takes the grid, this comparison stays and keeps its note. */
         var load = _comparisonLoads[comparisonGrid];
         var started = comparison.BaselineDataStart?.Invoke();
-        if (ComparisonBaselineNote.HasNoBaselineData(items))
-        {
-            var (verdict, start) = await (QueriesReadsOverride?.EmptyBaseline?.Invoke(comparison.BaselineFrom, comparison.BaselineTo)
+        var emptyBaseline = ComparisonBaselineNote.HasNoBaselineData(items)
+            ? QueriesReadsOverride?.EmptyBaseline?.Invoke(comparison.BaselineFrom, comparison.BaselineTo)
                 ?? _dataService.JudgeEmptyBaselineAsync(
-                    _server.ServerId, collectorName, comparison.BaselineFrom, comparison.BaselineTo, started, ViewerReadScope.Current));
+                    _server.ServerId, collectorName, comparison.BaselineFrom, comparison.BaselineTo, started, ViewerReadScope.Current)
+            : null;
+        if (items.Count > 0)
+        {
+            try
+            {
+                var current = await (QueriesReadsOverride?.ComparedRange?.Invoke(comparison.CurrentStart, comparison.CurrentEnd)
+                    ?? _dataService.JudgeComparedRangeAsync(_server.ServerId, collectorName, comparison.CurrentStart, comparison.CurrentEnd,
+                        comparison.CurrentReadsRaw(), ComparisonBaselineNote.RangeHasRows(items), ViewerReadScope.Current));
+                if (!ReferenceEquals(_comparisonLoads[comparisonGrid], load))
+                {
+                    _ = emptyBaseline is null ? null : ViewerDataService.ObserveAsync(emptyBaseline);
+                    return;
+                }
+
+                banner.Text += ComparisonBaselineNote.NoteCurrent(items, current);
+                comparisonGrid.Items.Refresh();
+            }
+            catch
+            {
+                _ = emptyBaseline is null ? null : ViewerDataService.ObserveAsync(emptyBaseline);
+                throw;
+            }
+        }
+
+        if (emptyBaseline is not null)
+        {
+            var (verdict, start) = await emptyBaseline;
             if (!ReferenceEquals(_comparisonLoads[comparisonGrid], load))
             {
                 return;
@@ -277,6 +304,9 @@ public partial class ViewerServerTab
         /// <summary>#13201: the read of where the baseline's source starts, once <see cref="Read"/> is done. Null when none was started.</summary>
         public Func<Task<DateTime?>?>? BaselineDataStart { get; init; }
 
+        /// <summary>#13522: whether raw rows alone answered the current window, once <see cref="Read"/> is done.</summary>
+        public Func<bool> CurrentReadsRaw { get; init; } = () => true;
+
         /// <summary>#13342: the windows of finished intervals <see cref="Read"/> covered, once it is done. Null for a read that covers the picked windows.</summary>
         public Func<(QueryStoreFinishedIntervals.Window Window, (DateTime From, DateTime To) Baseline)?>? Finished { get; init; }
 
@@ -297,12 +327,14 @@ public partial class ViewerServerTab
 
         var databases = SelectedDatabaseFilter;
         Task<DateTime?>? dataStart = null;
+        var fromRollup = false;
         return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
             ?? _dataService.GetQueryStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
-                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read))))
+                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly))))
         {
             BaselineDataStart = () => dataStart,
+            CurrentReadsRaw = () => !fromRollup,
         };
     }
 
@@ -387,12 +419,14 @@ public partial class ViewerServerTab
 
         var databases = SelectedDatabaseFilter;
         Task<DateTime?>? dataStart = null;
+        var fromRollup = false;
         return new ComparisonRead<ProcedureStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.ProcStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
             ?? _dataService.GetProcedureStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
-                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read))))
+                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly))))
         {
             BaselineDataStart = () => dataStart,
+            CurrentReadsRaw = () => !fromRollup,
         };
     }
 
@@ -502,7 +536,7 @@ public partial class ViewerServerTab
                 return;
             }
 
-            comparison = comparison with { CurrentStart = cut.Window.Start, CurrentEnd = cut.Window.End, BaselineFrom = cut.Baseline.From, BaselineTo = cut.Baseline.To };
+            comparison = comparison with { CurrentStart = cut.Window.Start, CurrentEnd = cut.Window.End, BaselineFrom = cut.Baseline.From, BaselineTo = cut.Baseline.To, CurrentReadsRaw = () => readRaw };
         }
 
         QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStoreComparisonBanner.Text, items);

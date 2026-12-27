@@ -57,7 +57,7 @@ public abstract class ComparisonItemBase
     /// <summary>The column tooltip for Exec Delta (#11995).</summary>
     public const string ExecutionDeltaToolTip =
         "Change in executions between the window and the baseline. When the baseline is shorter than the window "
-        + "(Past week against Yesterday) or only a part of it is stored, the delta compares executions per hour of each, and the counts shown stay the raw totals.";
+        + "(Past week against Yesterday) or only a part of one of them is known, the delta compares executions per hour of each, and the counts shown stay the raw totals.";
 
     /// <summary>
     /// #11995: records the lengths of the two windows a comparison read covered, so the execution delta compares like with like
@@ -92,18 +92,30 @@ public abstract class ComparisonItemBase
     /// <summary>#13253: true while nothing shows that the baseline was watched and is still stored, so a row without one is not NEW.</summary>
     public bool BaselineUnknown { get; set; }
 
+    /// <summary>#13522: true while nothing shows that the whole current range was watched, so a query without a row in it is not GONE and has no change.</summary>
+    public bool CurrentUnknown { get; set; }
+
+    /// <summary>#13522: true when only a part of the current range was watched and its length is not known, so its count compares with nothing.</summary>
+    public bool ExecutionsUnknown { get; set; }
+
+    private bool OnlyInBaseline => ExecutionCount == 0 && BaselineExecutionCount > 0;
+
+    /// <summary>The baseline has this query, and nobody knows whether it ran in the current range.</summary>
+    private bool NotKnownGone => OnlyInBaseline && CurrentUnknown;
+
     // Flags
     public bool IsNew => ExecutionCount > 0 && BaselineExecutionCount == 0 && !BaselineUnknown;
-    public bool IsGone => ExecutionCount == 0 && BaselineExecutionCount > 0;
+    public bool IsGone => OnlyInBaseline && !CurrentUnknown;
 
-    // Delta percentages (null when baseline is zero or item is new/gone)
-    public double? DurationDeltaPct => ComputeDelta(AvgDurationMs, BaselineAvgDurationMs);
-    public double? CpuDeltaPct => ComputeDelta(AvgCpuMs, BaselineAvgCpuMs);
-    public double? ReadsDeltaPct => ComputeDelta(AvgReads, BaselineAvgReads);
+    // Delta percentages (null when the baseline is zero, or when the current range is not known to hold none)
+    public double? DurationDeltaPct => NotKnownGone ? null : ComputeDelta(AvgDurationMs, BaselineAvgDurationMs);
+    public double? CpuDeltaPct => NotKnownGone ? null : ComputeDelta(AvgCpuMs, BaselineAvgCpuMs);
+    public double? ReadsDeltaPct => NotKnownGone ? null : ComputeDelta(AvgReads, BaselineAvgReads);
     /* #11995: a baseline shorter than the window (Yesterday against Past week) holds fewer executions of even a steady
        query, so lengths that differ compare executions per hour. Equal lengths, or lengths not known, compare the counts. */
     public double? ExecutionDeltaPct =>
-        WindowHours > 0 && BaselineWindowHours > 0 && Math.Abs(WindowHours - BaselineWindowHours) > 1e-9
+        NotKnownGone || ExecutionsUnknown ? null
+        : WindowHours > 0 && BaselineWindowHours > 0 && Math.Abs(WindowHours - BaselineWindowHours) > 1e-9
             ? ComputeDelta(ExecutionCount / WindowHours, BaselineExecutionCount / BaselineWindowHours)
             : ComputeDelta(ExecutionCount, BaselineExecutionCount);
 
@@ -115,8 +127,8 @@ public abstract class ComparisonItemBase
 
     public string StatusBadge => IsNew ? "NEW" : IsGone ? "GONE" : "";
 
-    // Sort key: NEW at top (0), normal by delta (1), GONE at bottom (2)
-    public int SortGroup => IsNew ? 0 : IsGone ? 2 : 1;
+    // Sort key: NEW at top (0), normal by delta (1), rows of the baseline alone at the bottom (2), GONE or not, so a late verdict moves none
+    public int SortGroup => IsNew ? 0 : OnlyInBaseline ? 2 : 1;
     public double SortableDurationDelta => DurationDeltaPct ?? (IsNew ? double.MaxValue : double.MinValue);
 
     // What each change says (a rise over the threshold is worse, a drop over it is better)

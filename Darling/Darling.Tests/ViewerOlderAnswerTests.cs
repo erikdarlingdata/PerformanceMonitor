@@ -391,6 +391,7 @@ public sealed class ViewerOlderAnswerTests
                 starts.Add(new());
                 return starts[^1].Task;
             },
+            ComparedRange = (_, _) => Task.FromResult(new WatchVerdict(WatchKind.AllClear, null)),
         };
         tab.SetCompareSelectionWithoutReload(2);
         var banner = (TextBlock)tab.FindName(grid + "ComparisonBanner");

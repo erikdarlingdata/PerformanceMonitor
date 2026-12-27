@@ -15,7 +15,7 @@ using PerformanceMonitor.Common.QueryTags;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// What the Compare grids (Top Queries, Top Procedures, Query Store) say about a baseline that is empty or held only in part. When no
+/// What the Compare grids (Top Queries, Top Procedures, Query Store) say about a baseline that is empty or held only in part, and about a current range that was not watched as a whole. When no
 /// row has a baseline, the rows are NEW only when the baseline was watched and is still stored (#13253).
 /// </summary>
 public static class ComparisonBaselineNote
@@ -108,12 +108,53 @@ public static class ComparisonBaselineNote
 
     /// <summary>
     /// #13253: the banner text as the rows are bound. With no baseline row at all, no row is NEW until <see cref="NoteEmpty"/> has the
-    /// verdict on the baseline.
+    /// verdict on the baseline, and no row is GONE until <see cref="NoteCurrent"/> has the one on the current range (#13522).
     /// </summary>
     public static string Bind(string bannerText, IReadOnlyCollection<ComparisonItemBase> items)
     {
+        SetCurrentUnknown(items, true);
         SetBaselineUnknown(items, HasNoBaselineData(items));
         return items.Any(i => i.AvgReads is null || i.BaselineAvgReads is null) ? bannerText + NoReads : bannerText;
+    }
+
+    /// <summary>
+    /// #13522: the banner note for a current range that was not watched as a whole, or null. Rows without executions in it are GONE only when it was.
+    /// A part watched without a gap has a known length, so Exec Delta compares executions per hour. Any other part has none, so it is blank.
+    /// </summary>
+    public static string? NoteCurrent(IReadOnlyCollection<ComparisonItemBase> items, WatchVerdict verdict)
+    {
+        SetCurrentUnknown(items, !verdict.IsAllClear);
+        if (items.Count == 0 || verdict.IsAllClear)
+        {
+            return null;
+        }
+
+        var hours = WatchedHours(verdict);
+        var counted = verdict.Kind is WatchKind.NotHeld or WatchKind.Unknown;
+        foreach (var item in items.Where(i => i.ExecutionCount > 0 && !counted))
+        {
+            item.ExecutionsUnknown = hours is null || item.WindowHours <= 0 || item.BaselineWindowHours <= 0;
+            item.WindowHours = Math.Min(item.WindowHours, hours ?? item.WindowHours);
+        }
+
+        return $" - current range: {verdict.Sentence}"
+            + (items.Any(i => i.ExecutionCount == 0 && i.BaselineExecutionCount > 0) ? " A query without executions in it is not known to be gone, so its changes are blank." : "")
+            + (counted || !RangeHasRows(items) ? "" : hours is null ? " Exec Delta is blank." : " Exec Delta compares executions per hour.");
+    }
+
+    /// <summary>The hours of the one stretch that was watched, or null when there is none or it has gaps.</summary>
+    private static double? WatchedHours(WatchVerdict verdict) =>
+        verdict is { Kind: WatchKind.PartlyWatched, ReadInPart: false, OnlyOlderPartUnknown: false, FromUtc: { } from, ToUtc: { } to }
+            && verdict.LongestGap == TimeSpan.Zero && to > from
+            ? (to - from).TotalHours
+            : null;
+
+    private static void SetCurrentUnknown(IEnumerable<ComparisonItemBase> items, bool unknown)
+    {
+        foreach (var item in items)
+        {
+            item.CurrentUnknown = unknown;
+        }
     }
 
     /// <summary>#13253: the banner note for a baseline with no rows. Marks the rows NEW when <see cref="NewStands"/>.</summary>
@@ -172,8 +213,9 @@ public static class ComparisonBaselineNote
         hasBaselineRows && dataStart is { } start && start < baseline.To && isTruncated(start, baseline.From) ? start : null;
 
     /// <summary>#13201: the text for a baseline held from <paramref name="heldFrom"/> on, added to the banner.</summary>
-    public static string PartlyHeld(string heldFrom) =>
-        $" - baseline data starts at {heldFrom}, so the baseline figures and NEW cover only the part after it, and Exec Delta compares executions per hour";
+    public static string PartlyHeld(string heldFrom, bool comparesExecutions = true) =>
+        $" - baseline data starts at {heldFrom}, so the baseline figures and NEW cover only the part after it"
+            + (comparesExecutions ? ", and Exec Delta compares executions per hour" : "");
 
     /// <summary>
     /// #13201: for a baseline held in part (<see cref="HeldFrom"/>), stamps the held length on the rows, so Exec Delta divides by the
@@ -195,6 +237,6 @@ public static class ComparisonBaselineNote
         }
 
         ComparisonItemBase.StampHeldFrom(items, current, baseline, heldFrom);
-        return PartlyHeld(format(heldFrom));
+        return PartlyHeld(format(heldFrom), !items.Any(i => i.ExecutionsUnknown));
     }
 }

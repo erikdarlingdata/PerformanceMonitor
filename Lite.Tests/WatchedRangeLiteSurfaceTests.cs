@@ -488,6 +488,11 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 Assert.Equal((System.Windows.Visibility.Collapsed, 0.0, System.Windows.Visibility.Visible), (message.Visibility, stripMessage.Opacity, note.Visibility));
                 Assert.NotEqual("", stripMessage.Text);
                 Assert.Equal((stripMessage.Text, System.Windows.Visibility.Visible), (noteText.Text, noteText.Visibility));
+                /* #13522: the range was not watched as a whole, so the row of the baseline alone is not GONE, and the banner names the range. */
+                var alone = Assert.IsAssignableFrom<PerformanceMonitor.Ui.ComparisonItemBase>(
+                    Assert.Single(Find<System.Windows.Controls.DataGrid>(name + "ComparisonGrid").ItemsSource.Cast<object>()));
+                Assert.Equal(("", null), (alone.StatusBadge, alone.ExecutionDeltaPct));
+                Assert.Contains("current range: ", Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Text, StringComparison.Ordinal);
 
                 /* #13253: one row in the window only, against a day that was not watched to its start: the banner says why, and the row is not NEW. */
                 await _seed.ExecuteAsync($"UPDATE {table} SET collection_time = $1 WHERE server_id = $2", from.AddHours(1), _serverId);

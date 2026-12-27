@@ -1475,7 +1475,7 @@ public sealed partial class ViewerDataService
     /// <para>#11952: each window reads the io hourly rollup for its whole hours when it can (<see cref="PlanQueryStatsComparisonWindowAsync"/>).
     /// When neither window can, the raw statement (<see cref="QueryStatsComparisonSql"/>) answers. <paramref name="sourceNote"/> receives what served
     /// the read, for the slow-load line. <paramref name="baselineDataStart"/> receives the read of where the baseline's source starts (#13201),
-    /// started beside the comparison's.</para>
+    /// started beside the comparison's, and <paramref name="currentReadsRollup"/> whether hourly rows answer the current window (#13522).</para>
     /// </summary>
     public async Task<List<QueryStatsComparisonItem>> GetQueryStatsComparisonAsync(
         int serverId,
@@ -1484,11 +1484,13 @@ public sealed partial class ViewerDataService
         IReadOnlyList<string>? databaseNames = null,
         Action<string>? sourceNote = null,
         Action<Task<DateTime?>>? baselineDataStart = null,
+        Action<bool>? currentReadsRollup = null,
         CancellationToken cancellationToken = default)
     {
         var current = await PlanQueryStatsComparisonWindowAsync(currentStart, currentEnd, cancellationToken);
         var baseline = await PlanQueryStatsComparisonWindowAsync(baselineStart, baselineEnd, cancellationToken);
         var routed = current.UsesRollup || baseline.UsesRollup;
+        currentReadsRollup?.Invoke(current.UsesRollup);
         sourceNote?.Invoke($"current {current.Describe()}, baseline {baseline.Describe()}");
         StartBaselineStartRead(baselineDataStart, baseline, "query_stats", serverId, GetQueryStatsWindowFloorAsync, cancellationToken);
 
