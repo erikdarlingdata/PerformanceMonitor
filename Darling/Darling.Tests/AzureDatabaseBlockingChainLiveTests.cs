@@ -65,7 +65,7 @@ public sealed class AzureDatabaseBlockingChainLiveTests
 
             var levels = (await DrillDownAsync(postgres, Context(ct)))
                 .Select(c => Assert.Single(c.GetProperty("levels").EnumerateArray()))
-                .Select(l => (l.GetProperty("wait_time_ms").GetInt64(), l.GetProperty("blocked_sql").GetString(), l.GetProperty("blocking_sql").GetString()))
+                .Select(l => (l.GetProperty("wait_time_ms").GetInt64(), l.GetProperty("blocked_sql").GetString()!, l.GetProperty("blocking_sql").GetString()!))
                 .OrderBy(l => l.Item1)
                 .ToArray();
             Assert.Equal(new[] { (4_000L, "SELECT 'StockDb'", "UPDATE StockDb"), (5_000L, "SELECT 'SalesDb'", "UPDATE SalesDb") }, levels);

@@ -76,6 +76,7 @@ LIMIT {LIMIT}")
 
     private async Task CollectTopBlockingChains(AnalysisFinding finding, AnalysisContext context)
     {
+        var sessionScope = await new LocalDataService(_duckDb).SessionScopeAsync(context.ServerId);
         var plan = await _duckDb.PlanArchiveReadAsync("dmv_blocking_snapshots", "collection_time", context.TimeRangeStart, context.CancellationToken);
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
@@ -94,23 +95,23 @@ LIMIT {LIMIT}")
            seconds, each with a longer wait_time_ms, and a DMV snapshot sees a wait once per sample, so a list of
            reports ordered by wait time was five escalating reports of one wait under a finding that counted it once.
            A row is the wait's longest report, and wait_reports is how many reports it collapsed. */
-        cmd.CommandText = (@"
+        cmd.CommandText = sessionScope(@"
 WITH " + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.DuckDb, "xe_waits",
-            @"SELECT collection_time, database_name, blocked_spid, blocking_spid, event_time,
+            @"SELECT /*SCOPE:ev.*/ AS session_scope, collection_time, database_name, blocked_spid, blocking_spid, event_time,
            wait_time_ms, lock_mode,
            blocked_sql_text AS blocked_sql,
            blocking_sql_text AS blocking_sql,
            contentious_object
-    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time <= $3 AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + "{SCOPE}") + @" AS ev", reportCount: true) + "," + BlockingWaits.WaitsCteSql(
+    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time <= $3 AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + "{SCOPE}") + @" AS ev", new[] { "session_scope" }, reportCount: true) + "," + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.DuckDb, "dmv_waits",
-            @"SELECT collection_time, database_name, blocked_spid, blocking_spid, event_time,
+            @"SELECT /*SCOPE:*/ AS session_scope, collection_time, database_name, blocked_spid, blocking_spid, event_time,
            wait_time_ms, lock_mode,
            blocked_sql_text AS blocked_sql,
            blocking_sql_text AS blocking_sql,
            contentious_object
     FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3 AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + "{SCOPE}", reportCount: true) + @"
+    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3 AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + "{SCOPE}", new[] { "session_scope" }, reportCount: true) + @"
 SELECT collection_time, database_name, blocked_spid, blocking_spid,
        wait_time_ms, lock_mode, blocked_sql, blocking_sql, contentious_object, wait_reports
 FROM

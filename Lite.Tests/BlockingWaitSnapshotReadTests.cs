@@ -7,8 +7,10 @@
  */
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Tests;
@@ -56,7 +58,7 @@ public sealed class BlockingWaitSnapshotReadTests : IClassFixture<SharedDuckDbFi
     private static DateTime SecondFloor(DateTime t) =>
         DateTime.SpecifyKind(new DateTime(t.Ticks - (t.Ticks % TimeSpan.TicksPerSecond)), DateTimeKind.Unspecified);
 
-    private async Task SeedAsync(DateTime collectionTime, int blockedSpid, long waitTimeMs, int serverId = ServerId)
+    private async Task SeedAsync(DateTime collectionTime, int blockedSpid, long waitTimeMs, int serverId = ServerId, string database = "StackOverflow")
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -71,7 +73,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
         cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
         cmd.Parameters.Add(new DuckDBParameter { Value = "TestSrv" });
         cmd.Parameters.Add(new DuckDBParameter { Value = collectionTime });
-        cmd.Parameters.Add(new DuckDBParameter { Value = "StackOverflow" });
+        cmd.Parameters.Add(new DuckDBParameter { Value = database });
         cmd.Parameters.Add(new DuckDBParameter { Value = blockedSpid });
         cmd.Parameters.Add(new DuckDBParameter { Value = blockedSpid + 100 });
         cmd.Parameters.Add(new DuckDBParameter { Value = waitTimeMs });
@@ -110,6 +112,33 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
         Assert.NotNull(result);
         Assert.Equal(30_000L, result!.Value.TotalWaitMs);
         Assert.Equal(1, result.Value.BlockedSessionCount);
+    }
+
+    /// <summary>#13667: two databases of an Azure SQL Database server use one session id at the same time. Elsewhere it is one session.</summary>
+    [Theory]
+    [InlineData(5, 2)]
+    [InlineData(3, 1)]
+    public async Task TheSameSessionIdInTwoDatabases_IsTwoWaitsOnlyOnAzureSqlDatabase(int edition, int waits)
+    {
+        await SeedAsync(NewestSnapshot, blockedSpid: 55, waitTimeMs: 10_000, database: "shop");
+        await SeedAsync(NewestSnapshot, blockedSpid: 55, waitTimeMs: 10_000, database: "ledger");
+        using (_duckDb.AcquireReadLock())
+        {
+            using var cmd = (await SeedConnectionAsync()).CreateCommand();
+            cmd.CommandText = "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES (1, $1, $2, 'TestSrv', 'E', '16.0.1000.6', 'RTM', $3, 0)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = NewestSnapshot });
+            cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = edition });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var data = new LocalDataService(_duckDb);
+        Assert.Equal(waits, AlertContextBuilders.BlockingWaitRows(await data.GetBlockingAlertWaitsAsync(ServerId, hoursBack: 1), []).Count);
+
+        var current = await data.GetCurrentBlockingWaitAsync(ServerId);
+        Assert.Equal(waits, current!.Value.BlockedSessionCount);
+        Assert.Equal(20_000L, current.Value.TotalWaitMs);
+        Assert.Equal(edition == 5 ? new[] { "ledger", "shop" } : [], current.Value.BlockedDatabases.Order(StringComparer.Ordinal));
     }
 
     [Fact]
