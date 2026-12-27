@@ -49,7 +49,33 @@ internal static class SelectedRowProbe
     }
 
     /// <summary>The pages are never shown: their columns move to a grid with the same styles.</summary>
-    internal static Reading Read(params DependencyObject[] pages)
+    internal static Reading Read(params DependencyObject[] pages) => Read(StatusRow(), pages);
+
+    /// <summary>The FinOps cells whose text takes its color from a verdict, a score or a severity.</summary>
+    internal static readonly string[] FinOpsStatusColumns = ["StatusDisplay", "ProvisioningDisplay", "ImpactScore", "HealthDisplay", "Severity"];
+
+    /// <summary>The texts of an unselected row in each state of those cells: good, warning, bad, and no score.</summary>
+    internal static List<(string State, Text Text)> ReadFinOpsStates(Func<DependencyObject> page)
+    {
+        var texts = new List<(string, Text)>();
+        foreach (var (state, verdict, score, severity) in new[]
+                 {
+                     ("good", "RIGHT_SIZED", "#27AE60", "Low"), ("warning", "OVER_PROVISIONED", "#F39C12", "Medium"),
+                     ("bad", "UNDER_PROVISIONED", "#E74C3C", "High"), ("no score", "", "#7F8C8D", ""),
+                 })
+        {
+            var row = StatusRow();
+            IDictionary<string, object?> cells = row;
+            cells["Status"] = cells["ProvisioningStatus"] = verdict;
+            cells["ImpactScoreColor"] = cells["HealthScoreColor"] = score;
+            cells["Severity"] = severity;
+            texts.AddRange(Read(row, page()).Unselected.Select(t => (state, t)));
+        }
+
+        return texts;
+    }
+
+    private static Reading Read(ExpandoObject row, params DependencyObject[] pages)
     {
         var reading = new Reading([], []);
         var window = new Window { Width = 1600, Height = 200, Left = 0, Top = 0 };
@@ -60,7 +86,7 @@ internal static class SelectedRowProbe
             {
                 foreach (var source in Grids(page).ToList())
                 {
-                    Read(page.GetType().Name + "." + (source.Name.Length > 0 ? source.Name : "(no name)"), source, window, reading);
+                    Read(page.GetType().Name + "." + (source.Name.Length > 0 ? source.Name : "(no name)"), source, row, window, reading);
                 }
             }
         }
@@ -72,11 +98,10 @@ internal static class SelectedRowProbe
         return reading;
     }
 
-    private static void Read(string where, DataGrid source, Window window, Reading reading)
+    private static void Read(string where, DataGrid source, ExpandoObject row, Window window, Reading reading)
     {
         var columns = source.Columns.ToList();
         source.Columns.Clear();
-        var row = StatusRow();
         var grid = new DataGrid { AutoGenerateColumns = false, IsReadOnly = true, EnableColumnVirtualization = false, EnableRowVirtualization = false };
         /* A page can paint its rows and cells with styles of its own, and the selection with them. */
         if (source.Style is { } gridStyle)

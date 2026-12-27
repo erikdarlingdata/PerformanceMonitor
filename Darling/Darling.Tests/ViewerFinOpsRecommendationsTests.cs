@@ -68,7 +68,7 @@ public sealed class ViewerFinOpsRecommendationsTests
         var rec = Assert.Single(recs);
         Assert.Equal("High", rec.Severity);
         Assert.Equal("Medium", rec.Confidence);
-        Assert.Equal("Enterprise Edition: no database uses TDE (only TDE was checked)", rec.Finding);
+        Assert.Equal("Enterprise Edition: no database uses TDE (no other feature was checked)", rec.Finding);
         Assert.Equal(400m, rec.EstMonthlySavings);
         Assert.Contains("Transparent Data Encryption", rec.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("Basic Availability Groups", rec.Detail, StringComparison.Ordinal);

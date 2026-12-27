@@ -50,6 +50,43 @@ public sealed class DarlingBlockingReaderServerClockTests
         return DarlingBlockingReader.MapDmvRow(reader, clock);
     }
 
+    /// <summary>#13737: a snapshot row does not collect these four figures, a report that says 0 keeps its 0.</summary>
+    [Fact]
+    public void LogAndTransactionCount_AreNullOnASnapshotRow_AndZeroOnAReportThatSaysZero()
+    {
+        var dmv = DmvTable();
+        AddRow(dmv, (0, Naive(2026, 6, 1, 15)));
+        var service = ReadDmv(dmv, Eastern(snapshotOffsetMinutes: -240));
+        Assert.Null((object?)service.BlockedLogUsed);
+        Assert.Null((object?)service.BlockedTransactionCount);
+        Assert.Null((object?)service.BlockedPriority);
+        Assert.Null((object?)service.BlockingPriority);
+
+        var viewerTable = ViewerBlockingHeadColumnsTests.DmvTable();
+        var values = viewerTable.NewRow();
+        values[0] = Naive(2026, 6, 1, 15);
+        viewerTable.Rows.Add(values);
+        using var reader = viewerTable.CreateDataReader();
+        Assert.True(reader.Read());
+        var viewer = PerformanceMonitor.Darling.Viewer.ViewerDataService.MapDmvRow(reader);
+        Assert.Null((object?)viewer.BlockedLogUsed);
+        Assert.Null((object?)viewer.BlockedTransactionCount);
+        Assert.Null((object?)viewer.BlockedPriority);
+        Assert.Null((object?)viewer.BlockingPriority);
+
+        var xe = XeTable();
+        xe.Columns[11].DataType = typeof(long);
+        xe.Columns[12].DataType = typeof(int);
+        xe.Columns[31].DataType = typeof(int);
+        xe.Columns[32].DataType = typeof(int);
+        AddRow(xe, (0, Naive(2026, 6, 1, 15)), (11, 0L), (12, 0), (31, 0));
+        var report = ReadXe(xe, Eastern(snapshotOffsetMinutes: -240));
+        Assert.Equal(0L, report.BlockedLogUsed);
+        Assert.Equal(0, report.BlockedTransactionCount);
+        Assert.Equal(0, report.BlockedPriority);
+        Assert.Null((object?)report.BlockingPriority);
+    }
+
     /// <summary>A report row whose six stamps are stored at 08:01 to 08:13 server-local on the given day.</summary>
     private static DataTable XeRowOn(int year, int month, int day)
     {

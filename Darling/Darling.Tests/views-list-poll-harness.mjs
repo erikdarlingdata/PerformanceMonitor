@@ -111,6 +111,7 @@ const definitions = {
   3: { panels: [{ viz: "pie" }, { viz: "pie" }, { viz: "stat" }] },
 };
 let listFails = false;
+let nameTaken = false;
 let sessionFails = false;
 const fleet = [{ server_id: 1, server_name: "SQL01", display_name: "SQL01" }, { server_id: 2, server_name: "SQL02", display_name: "SQL02" }];
 const fetches = [];
@@ -124,6 +125,7 @@ globalThis.fetch = async (url, init) => {
   if (u === "/api/fleet") return reply({ cards: fleet.slice() });
   if (u === "/api/views" && init && init.method === "POST") {
     posted.push(JSON.parse(init.body));
+    if (nameTaken) return reply({ error: "conflict" }, 409);
     return reply({ id: 900 + posted.length }, 201);
   }
   if (u === "/api/views") {
@@ -359,6 +361,40 @@ try {
   await page.renderViewList(main4, { poll: true });
   await settle();
   out.engines.engineLearned = await offers(hero(main4));
+
+  /* #13732: a server whose display name is not its address. Every button is clicked in the row and in the menu, then once with the name taken. */
+  out.named = {};
+  for (const [engine, kind] of [["sqlserver", null], ["postgres", "aurora-postgres"]]) {
+    setFleet({ ...card(4, "10.0.0.4", kind), display_name: "Orders" });
+    await page.renderViewList(main4, { poll: true });
+    await settle();
+    const from = posted.length;
+    await offers(hero(main4));
+    const made = posted.slice(from);
+    nameTaken = true;
+    fire(withClass(main4, "hero-chip")[0], "click");
+    await settle();
+    nameTaken = false;
+    out.named[engine] = {
+      texts: made.flatMap((v) => [v.name, v.description]),
+      servers: made.flatMap((v) => v.definition.panels.map((p) => p.params.server)),
+      taken: errorStrips(starterRow(hero(main4))).join(" "),
+    };
+  }
+
+  /* Two databases of one server, added without a name: both show the host. The names are long, because a view's name has a limit. */
+  const host = "h".repeat(52);
+  const shared = ["Orders", "Stock"].map((name) => host + ":" + name + "_".repeat(72 - name.length));
+  setFleet(...shared.map((address, i) => ({ ...card(5 + i, address), display_name: host })));
+  await page.renderViewList(main4, { poll: true });
+  await settle();
+  out.sharedName = [];
+  for (const address of shared) {
+    pick(hero(main4), address);
+    const from = posted.length;
+    await clickAll(starterRow(hero(main4)), "hero-chip");
+    out.sharedName.push(posted.slice(from).map((v) => v.name));
+  }
 
   /* The line panels of the PostgreSQL dashboards, for the live tests of the reads they draw. */
   const { DASHBOARD_TEMPLATES } = await import(pathToFileURL(path.join(scratch, "view-templates.js")).href);

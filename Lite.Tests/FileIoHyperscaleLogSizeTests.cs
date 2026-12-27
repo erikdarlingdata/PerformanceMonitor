@@ -71,6 +71,18 @@ public sealed class FileIoHyperscaleLogSizeTests : IClassFixture<SharedDuckDbFix
     }
 
     [Fact]
+    public void ARow_WithNoReadsOrNoWrites_HasNoLatencyForThatSide()
+    {
+        var noReads = new FileIoRow { DeltaWrites = 5, DeltaStallWriteMs = 10, SampleIntervalSeconds = 60 };
+        var noWrites = new FileIoRow { DeltaReads = 10, DeltaStallReadMs = 50, SampleIntervalSeconds = 60 };
+
+        Assert.Null(noReads.AvgReadLatencyMs);
+        Assert.Equal(2.0, noReads.AvgWriteLatencyMs);
+        Assert.Equal(5.0, noWrites.AvgReadLatencyMs);
+        Assert.Null(noWrites.AvgWriteLatencyMs);
+    }
+
+    [Fact]
     public async Task TheLatestRead_KeepsANullSizeNull_AndSaysWhyInsteadOfANumber()
     {
         var at = Truncate(DateTime.UtcNow.AddMinutes(-5));
