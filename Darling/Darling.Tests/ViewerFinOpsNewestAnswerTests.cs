@@ -327,6 +327,35 @@ public sealed class ViewerFinOpsNewestAnswerTests
         });
     }
 
+    /// <summary>While the new server is read, no grid says that there is no data: nothing was read yet.</summary>
+    [Theory]
+    [InlineData(10)]
+    [InlineData(11)]
+    public void WhileTheNewServerIsRead_NoGridSaysThatItHasNoData(int subTab)
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore();
+            var tab = NewTab(store, subTab);
+            var held = store.Hold();
+
+            tab.SelectServer(Second.ServerId);
+            var refresh = tab.RefreshActiveSubTabAsync();
+            await Within(held.Reached);
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+
+            Assert.DoesNotContain(TextsIn(tab), t => t.Visibility == Visibility.Visible && t.Text == PerformanceMonitor.Ui.EmptyState.DefaultGridText);
+
+            store.LetThrough();
+            held.Open();
+            await Within(refresh);
+        });
+    }
+
+    private static IEnumerable<TextBlock> TextsIn(DependencyObject parent) =>
+        LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>().SelectMany(c => c is TextBlock text ? [text] : TextsIn(c));
+
     /// <summary>Ten switches while the first read is out leave one load, the last one, also when it is of the server the first read was for.</summary>
     [Fact]
     public void FastSwitches_LeaveOneLoad()
