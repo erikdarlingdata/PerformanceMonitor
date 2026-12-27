@@ -115,8 +115,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
     /// #11340: the interval-table read for an <c>as_of</c> end before the table's applied point. The table keeps an interval's newest
     /// snapshot, so a row collected after the end must not answer. <c>asof_late</c> reads each such interval at its newest raw snapshot in
     /// $4 to $5.
-    /// Where raw holds none and does not reach the end, the table row stands, marked <c>from_after_end</c>. Where raw reaches the end and
-    /// holds none, the interval is left out, as in the raw read. Same rules as
+    /// Where raw holds none, the table row stands, marked <c>from_after_end</c>, unless raw reaches the end and also reaches back before the
+    /// interval's start (#13435): then the interval is left out, as in the raw read. Same rules as
     /// <see cref="QueryStoreRegressionBaseline.AsOfLateSetSql"/>, with a raw probe per row, since one query has few late rows. The probe has a literal and a per-row floor (both
     /// less <c>AsOfProbeClockSlack</c>). The per-row one excludes raw chunks at run time. Both clocks are UTC, so the
     /// slack is far smaller than the wide gate's. <paramref name="moreColumns"/> are the snapshot columns <paramref name="selectList"/>
@@ -147,7 +147,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                     WHERE h.server_id = $1
                     AND   h.collection_time <= $5
                     AND   h.collection_time > $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
-                ) AS covers
+                ) AS covers,
+                {{QueryStoreIntervalWide.AsOfRawFloorSql("query_store_stats", "$1", "$5")}} AS raw_floor
             ) AS c
             LEFT JOIN LATERAL (
                 SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan{{probe}}
@@ -171,7 +172,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             AND   w.collection_time > $5
             AND   w.first_execution_time >= $5 - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
             AND   w.first_execution_time <= $5 + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
-            AND   (r.found OR (NOT c.covers AND w.first_execution_time <= $5))
+            AND   (r.found OR (w.first_execution_time <= $5
+                               AND NOT (c.covers AND COALESCE(c.raw_floor <= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}, FALSE))))
         )
         SELECT {{selectList}}
         FROM (

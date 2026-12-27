@@ -120,4 +120,52 @@ public sealed class DailySummaryWatchedLiveTests
             gated.GetProperty("data_note").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("Blocking: ", gated.GetProperty("data_note").GetString(), StringComparison.Ordinal);
     }
+
+    /// <summary>#13486: 60 blocking events in the two hours that their own collector watched are 30 an hour, also when the other collector
+    /// watched the whole day and saw nothing.</summary>
+    [Fact]
+    public async Task TheBlockingRate_DividesByTheHoursOfTheCollectorThatGaveTheCount()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live daily summary watch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var today = DateTime.UtcNow.Date;
+        var (byReports, bySnapshots) = (today.AddDays(-12), today.AddDays(-6));
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await WindowFloorLiveHarness.SeedServerAsync(connection, Server, today.AddDays(-40), "wait_stats", null, 1, today, [], ct);
+            foreach (var (day, counted, quiet, table, idColumn) in new[]
+            {
+                (byReports, "blocked_process_report", "dmv_blocking_snapshot", "blocked_process_reports", "blocked_report_id"),
+                (bySnapshots, "dmv_blocking_snapshot", "blocked_process_report", "dmv_blocking_snapshots", "collection_id"),
+            })
+            {
+                await WindowFloorLiveHarness.SeedWatchedAsync(connection, Server, counted, day.AddHours(9), day.AddHours(11), ct);
+                await WindowFloorLiveHarness.SeedWatchedAsync(connection, Server, quiet, day, day.AddDays(1).AddMinutes(-1), ct);
+                await WindowFloorLiveHarness.SeedWatchedAsync(connection, Server, "deadlocks", day, day.AddDays(1).AddMinutes(-1), ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct, $@"
+INSERT INTO {table} ({idColumn}, collection_time, event_time, server_id, server_name, database_name, wait_time_ms, blocked_spid, blocking_spid, blocking_status)
+SELECT n, $1::timestamp + n * interval '1 minute', $1::timestamp + n * interval '1 minute', $2, $3, 'db', 1000, 100 + n, 51, 'suspended'
+FROM generate_series(1, 60) AS n",
+                    DarlingMcpTestData.Naive(day.AddHours(9).AddMinutes(10)), ServerIdHelper.GetDeterministicHashCode(Server), Server);
+            }
+        }
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        foreach (var day in new[] { byReports, bySnapshots })
+        {
+            var tool = WindowFloorLiveHarness.Parse(await DarlingMcpHealthTools.GetDailySummary(
+                store, Server, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), cancellationToken: ct));
+            Assert.Equal("Critical", tool.GetProperty("health_band").GetString());
+
+            var row = (await viewer.GetDailySummaryAsync(ServerIdHelper.GetDeterministicHashCode(Server), day, ct))!;
+            Assert.Equal(60, row.BlockingEvents);
+            Assert.Equal(DailyHealthBand.Critical, row.HealthBand);
+            Assert.Equal(TimeSpan.FromHours(2), row.ToSignals().BlockingWatched);
+            Assert.Null(row.Watch!.Sentence);
+        }
+    }
 }

@@ -511,6 +511,19 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
         Assert.DoesNotContain("7 days", storage.Detail, StringComparison.Ordinal);
     }
 
+    /// <summary>#13487: the log file of the seeded database has writes and no reads, and slow writes there keep the database off the list.</summary>
+    [Fact]
+    public async Task SlowWritesOfAFileThatIsNeverRead_GiveNoStorageTierAdvice()
+    {
+        var recs = await RunRecommendationsAsync(async s =>
+        {
+            await s.SeedLowIoLatencyAsync();
+            await s.SeedIoLatencyAsync(totalReads: 0, stallReadMs: 0, totalWrites: 200_000, stallWriteMs: 4_000_000);
+        });
+
+        Assert.DoesNotContain(recs, r => r.Category == "Storage");
+    }
+
     /* ── Right-sizing advice: no "X to X", and the window the data covers ── */
 
     /// <summary>Seeds a 32-core host with the given RAM, <paramref name="cpuSamples"/> CPU samples

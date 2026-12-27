@@ -279,6 +279,9 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         /// arm reads. <c>null</c> on a hand-built row, which carries no snapshot arm.</summary>
         public long? PeakSnapshotWaitMs { get; init; }
 
+        /// <summary>How many of <see cref="BlockingEvents"/> came from blocked process reports (#13486). The rest came from DMV snapshots.</summary>
+        public long BlockingReportWaits { get; init; }
+
         /// <summary>What the blocking and deadlock collectors watched of the day (#13018), or null when nobody asked or the read failed.</summary>
         public DailySummaryWatch? Watch { get; init; }
 
@@ -591,7 +594,7 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
                 onFailure: ex => logger?.LogWarning(ex, "Daily summary for server {ServerId}: which part of each day was watched could not be read", serverId),
                 cancellationToken: cancellationToken);
             results = results.Select(row => watches.TryGetValue(row.SummaryDate.Date, out var watch)
-                ? row with { Watch = watch, DataState = DailySummaryRetention.WithWatch(row.DataState, watch) }
+                ? row with { Watch = watch.CountedFrom(row.BlockingReportWaits > 0, row.BlockingEvents > row.BlockingReportWaits), DataState = DailySummaryRetention.WithWatch(row.DataState, watch) }
                 : row).ToList();
         }
 
@@ -743,5 +746,6 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         SignalSourcesPresent = reader.IsDBNull(13) ? 0 : Convert.ToInt32(reader.GetValue(13)),
         /* #7028: the snapshot arm the band reads, after signal_sources_present. */
         PeakSnapshotWaitMs = reader.IsDBNull(14) ? 0L : Convert.ToInt64(reader.GetValue(14)),
+        BlockingReportWaits = reader.IsDBNull(15) ? 0L : Convert.ToInt64(reader.GetValue(15)),
     };
 }
