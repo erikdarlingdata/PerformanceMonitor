@@ -86,10 +86,16 @@ public sealed class McpPvsTools
                 if (serverRows is { Count: > 0 })
                 {
                     var listed = await dataService.GetPvsListedDatabasesAsync(resolved.ServerId, names!, asOfUtc);
+                    /* The exclusion list is in memory and is today's, so a past snapshot is not judged by it. */
+                    var excluded = asOfUtc is null
+                        ? serverManager.GetEnabledServers().FirstOrDefault(s =>
+                            RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(s)) == resolved.ServerId)?.ExcludedDatabases
+                        : null;
+                    var notCollected = names!.Where(n => DatabaseNamePattern.MatchesAny(excluded, n)).ToList();
                     return McpHelpers.WithSecondaryReplicaNote(McpHelpers.StatusForDatabase("empty",
                         $"No PVS rows for {McpDatabaseSelection.Scope(names)} on {resolved.DisplayName} in the snapshot taken at "
                         + $"{serverRows[0].CollectionTime:o}, though it holds {CountText.Plural(serverRows.Count, "other database")}. "
-                        + PvsSecondaryNote.EmptyReason(names!, listed, secondaryCopies),
+                        + PvsSecondaryNote.EmptyReason(names!, listed, secondaryCopies, notCollected),
                         McpDatabaseSelection.Describe(names)),
                         secondaryNote)!;
                 }

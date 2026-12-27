@@ -10,5 +10,5 @@ using System;
 
 namespace PerformanceMonitor.Common;
 
-/// <summary>#13738: one chosen database as the newest <c>database_config</c> capture has it. <paramref name="IsAdrOn"/> is null when the capture does not say.</summary>
-public sealed record PvsListedDatabase(string DatabaseName, bool? IsAdrOn, DateTime CaptureTime);
+/// <summary>#13738: one chosen database as the newest <c>database_config</c> capture has it. A null value is one the capture does not say.</summary>
+public sealed record PvsListedDatabase(string DatabaseName, bool? IsAdrOn, string? StateDesc, DateTime CaptureTime);

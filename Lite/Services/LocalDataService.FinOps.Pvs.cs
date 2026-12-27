@@ -249,7 +249,7 @@ AND   d.database_name IS NOT NULL";
             using var command = connection.CreateCommand();
             var dbClause = BuildDbInClause(names, "database_name", asOfUtc is null ? 2 : 3, out var dbValues);
             command.CommandText = $@"
-SELECT database_name, is_accelerated_database_recovery_on, capture_time
+SELECT database_name, is_accelerated_database_recovery_on, state_desc, capture_time
 FROM v_database_config
 WHERE server_id = $1
 AND   capture_time = (SELECT MAX(x.capture_time) FROM v_database_config AS x WHERE x.server_id = $1{(asOfUtc is null ? "" : " AND x.capture_time <= $2")}){dbClause}";
@@ -262,7 +262,8 @@ AND   capture_time = (SELECT MAX(x.capture_time) FROM v_database_config AS x WHE
             while (await reader.ReadAsync())
             {
                 listed.Add(new PvsListedDatabase(
-                    reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetBoolean(1), DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc)));
+                    reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetBoolean(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2), DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)));
             }
 
             return listed;

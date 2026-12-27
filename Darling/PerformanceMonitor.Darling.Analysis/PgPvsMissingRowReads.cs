@@ -22,9 +22,8 @@ namespace PerformanceMonitor.Darling.Analysis;
 public static class PgPvsMissingRowReads
 {
     /// <summary>
-    /// The local databases of each group that is the SECONDARY member of a distributed availability group, from the newest snapshots between
-    /// $3 and $2 ($1 server_id). On a distributed group's row the member's name is the local group's name. The role is read from the newest
-    /// link snapshot, so a forwarder that became the global primary has no row here.
+    /// The local databases of each group that is the SECONDARY member of a distributed availability group, from the newest snapshots
+    /// between $3 and $2 ($1 server_id). On a distributed group's row the member's name is the local group's name.
     /// </summary>
     public const string ForwarderDatabasesSql = @"
 SELECT DISTINCT d.database_name
@@ -44,7 +43,7 @@ AND   d.database_name IS NOT NULL";
 
     /// <summary>The rows of the names in $2 in the server's newest <c>database_config</c> capture, or with $3 its newest at or before that time.</summary>
     public const string ListedDatabasesSql = @"
-SELECT c.database_name, c.is_accelerated_database_recovery_on, c.capture_time
+SELECT c.database_name, c.is_accelerated_database_recovery_on, c.state_desc, c.capture_time
 FROM v_database_config AS c
 WHERE c.server_id = $1
 AND   c.capture_time = (SELECT MAX(x.capture_time) FROM v_database_config AS x WHERE x.server_id = $1 AND ($3::timestamp IS NULL OR x.capture_time <= $3))
@@ -94,7 +93,8 @@ AND   c.database_name = ANY($2)";
             while (await reader.ReadAsync(cancellationToken))
             {
                 listed.Add(new PvsListedDatabase(
-                    reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetBoolean(1), DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc)));
+                    reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetBoolean(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2), DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)));
             }
 
             return listed;

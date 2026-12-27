@@ -222,6 +222,7 @@ VALUES ($1,$2,$3,$4,'master',1,TRUE,10,1000)",
         var (rows, note) = await viewer.GetPvsStatsLatestWithNoteAsync(Server(), cancellationToken: ct);
         Assert.Single(rows);
         Assert.StartsWith("1 database", note, StringComparison.Ordinal);
+        Assert.Contains("global primary", note, StringComparison.Ordinal);
 
         var (none, filtered) = await viewer.GetPvsStatsLatestWithNoteAsync(Server(), new[] { "AgDb" }, ct);
         Assert.Empty(none);
