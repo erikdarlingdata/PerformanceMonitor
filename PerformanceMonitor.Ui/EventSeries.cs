@@ -50,7 +50,7 @@ internal static class EventSeries
 
     /// <summary>
     /// The points to draw for <paramref name="events"/> (ascending). An event stamped before <paramref name="start"/>, the minute the range begins
-    /// in, is drawn at the start. <paramref name="unwatched"/> comes from <see cref="UnwatchedSpans"/>.
+    /// in, is drawn at the start, which can be seconds before the next one. <paramref name="unwatched"/> comes from <see cref="UnwatchedSpans"/>.
     /// </summary>
     internal static (double[] Xs, double[] Ys, Coordinates[] Events) Points(
         IReadOnlyList<(double X, double Y)> events, double start, double end, IReadOnlyList<(double From, double To)> unwatched)
@@ -58,6 +58,7 @@ internal static class EventSeries
         var real = events.Select(e => new Coordinates(Math.Clamp(e.X, start, Math.Max(start, end)), e.Y)).ToArray();
         var taken = real.Select(e => e.X).ToHashSet();
         var zeros = real.SelectMany(e => new[] { e.X - SpikeHalfWidth, e.X + SpikeHalfWidth })
+            .Concat(real.Zip(real.Skip(1)).Where(p => p.Second.X - p.First.X <= SpikeHalfWidth).Select(p => (p.First.X + p.Second.X) / 2))
             .Concat(unwatched.SelectMany(g => new[] { g.From, g.To }))
             .Append(start)
             .Append(end)
@@ -88,22 +89,23 @@ internal static class EventSeries
     {
         var ordered = events.OrderBy(e => e.Time).Select(e => (e.Time.ToOADate(), e.Value)).ToArray();
         var (xs, ys, real) = Points(ordered, start.ToOADate(), end.ToOADate(), unwatched ?? []);
-        var line = new EventScatter(xs, ys, real, dots) { Color = Color.FromHex(colorHex), MarkerSize = 0, LineWidth = dots ? 2 : 1 };
+        var stored = ordered.Select(e => new Coordinates(e.Item1, e.Value)).ToArray();
+        var line = new EventScatter(xs, ys, real, stored, dots) { Color = Color.FromHex(colorHex), MarkerSize = 0, LineWidth = dots ? 2 : 1 };
         plot.PlottableList.Add(line);
         return ChartAxisStart.PaddedFrom(line, real.Length > 0 ? real[0].X : double.NaN);
     }
 
-    /// <summary>The points of <paramref name="scatter"/> that hold data: an export leaves out the zeros drawn between events.</summary>
+    /// <summary>The points of <paramref name="scatter"/> that hold data, at their stored times: an export leaves out the zeros drawn between events.</summary>
     internal static IEnumerable<Coordinates> DataPoints(Scatter scatter) =>
-        scatter is EventScatter events ? events.Events : scatter.Data.GetScatterPoints();
+        scatter is EventScatter events ? events.Stored : scatter.Data.GetScatterPoints();
 
-    private sealed class EventScatter(double[] xs, double[] ys, Coordinates[] events, bool dots) : Scatter(new EventSource(xs, ys, events))
+    private sealed class EventScatter(double[] xs, double[] ys, Coordinates[] events, Coordinates[] stored, bool dots) : Scatter(new EventSource(xs, ys, events))
     {
         private const float DotSize = 5;
 
         private readonly Coordinates[] _dots = dots ? events : [.. events.Where(e => IsAlone(xs, ys, e.X))];
 
-        internal Coordinates[] Events => events;
+        internal Coordinates[] Stored => stored;
 
         public override void Render(RenderPack rp)
         {
@@ -116,7 +118,7 @@ internal static class EventSeries
 
         private static bool IsAlone(double[] xs, double[] ys, double x)
         {
-            var i = Array.IndexOf(xs, x);
+            var i = Array.BinarySearch(xs, x);
             return (i == 0 || double.IsNaN(ys[i - 1])) && (i == ys.Length - 1 || double.IsNaN(ys[i + 1]));
         }
     }

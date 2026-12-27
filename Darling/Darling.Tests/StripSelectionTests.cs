@@ -276,7 +276,12 @@ public sealed class StripSelectionTests
         plot.GetImage(800, 400);
         Assert.False(line.Data.GetNearest(new(start.AddMinutes(60).ToOADate(), 0), plot.LastRender).IsReal);
         Assert.Equal(40, line.Data.GetNearest(new(start.AddMinutes(120).ToOADate(), 40), plot.LastRender).Y);
-        Assert.Equal(events.Select(e => e.Value), EventSeries.DataPoints(line).Select(p => p.Y));
+        Assert.Equal(events.Select(e => (e.Time.ToOADate(), e.Value)), EventSeries.DataPoints(line).Select(p => (p.X, p.Y)));
+
+        /* A range that begins 5 seconds before the next minute draws its first two events 5 seconds apart. */
+        var late = start.AddSeconds(25);
+        var close = EventSeries.Points([(start.AddSeconds(-30).ToOADate(), 7), (late.AddSeconds(5).ToOADate(), 9)], late.ToOADate(), end.ToOADate(), []);
+        Assert.Equal(new double[] { 7, 0, 9, 0 }, close.Ys.Take(4));
     }
 
     /// <summary>
