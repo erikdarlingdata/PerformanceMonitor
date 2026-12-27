@@ -20,10 +20,10 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// hold only an interval's newest snapshot. Rows stored at or before the end are taken as they are. Each row stored after it (the
 /// late set, <c>late_t</c>) takes the newest raw <c>query_store_stats</c> snapshot at or before the end. Where raw has none:
 /// <list type="bullet">
-/// <item><description>raw holds a snapshot of the server in the margin before the end: the interval was not collected by then, so it is
-/// left out,</description></item>
-/// <item><description>raw holds none there (aged past the end): the table row stands if its interval began by the end, with a collection
-/// caveat (the reader repeats the <see cref="ReachesTheEnd"/> test).</description></item>
+/// <item><description>raw holds a snapshot of the server in the margin before the end, and one from before the interval began (#13435):
+/// the interval was not collected by the end, so it is left out,</description></item>
+/// <item><description>otherwise its snapshot can have been purged: the table row stands if its interval began by the end, with a collection
+/// caveat (the reader repeats the test with <see cref="RawFloor"/>).</description></item>
 /// </list>
 /// #13282: raw is read once (<c>late_raw</c>) and joined, since a lookup per late row unpacks a compressed batch for each row. That read is
 /// bounded by the reach test's margin and by the late set's own first-execution bounds, so it cannot walk raw back to the window
@@ -38,6 +38,10 @@ internal static class QueryStoreAsOfSplit
     /// <summary>True when raw holds any snapshot of the server in the margin before <paramref name="end"/>.</summary>
     internal static string ReachesTheEnd(string rawRelation, string server, string end) =>
         $"EXISTS (SELECT 1 FROM {rawRelation} WHERE server_id = {server} AND collection_time <= {end} AND collection_time >= {LowerBound(end)})";
+
+    /// <summary>The server's oldest raw snapshot, or NULL where raw does not reach <paramref name="end"/> (<see cref="ReachesTheEnd"/>).</summary>
+    internal static string RawFloor(string rawRelation, string server, string end) =>
+        $"SELECT CASE WHEN {ReachesTheEnd(rawRelation, server, end)} THEN {QueryStoreIntervalWide.AsOfRawFloorSql(rawRelation, server, end)} END AS raw_floor";
 
     /// <summary>
     /// #11358: the margin the late set's table rows and raw read floor <c>first_execution_time</c> by, below the end. As written it is
@@ -109,7 +113,7 @@ internal static class QueryStoreAsOfSplit
         var slack = QueryStoreIntervalWide.AsOfProbeClockSlackSql;
         return $@"late_reach AS MATERIALIZED
 (
-    SELECT {ReachesTheEnd(rawRelation, server, end)} AS ok
+    {RawFloor(rawRelation, server, end)}
 ),
 late_t AS MATERIALIZED
 (
@@ -164,14 +168,47 @@ late AS MATERIALIZED
     AND  p.query_id = t.query_id
     AND  p.replica_role IS NOT DISTINCT FROM t.replica_role
     AND  p.first_execution_time = t.first_execution_time{typeMatch}
-    -- Raw holds no snapshot at or before the end: left out while raw reaches the end, standing once raw has aged past it.
+    -- Raw holds no snapshot at or before the end: left out while raw reaches from before the interval's start to the end, standing otherwise.
     -- The clock slack only widens what the raw read may find: a row that began after the end stands on nothing but the table's say-so, so it is left out.
-    WHERE p.found OR (t.first_execution_time <= {end} AND NOT (SELECT ok FROM late_reach))
+    WHERE p.found OR (t.first_execution_time <= {end} AND NOT COALESCE((SELECT raw_floor FROM late_reach) <= t.first_execution_time - {slack}, FALSE))
 )";
     }
 
     /// <summary>The caveat read's second half: whether the table holds a row stored after the end that the late set would carry. Asked only where raw does not reach the end, where every such row stands.</summary>
     /// <remarks>#11347: the first row that matches sits near the end of the (server_id, first_execution_time) index while the rows before it fail the collection_time test. EXISTS drops ORDER BY and LIMIT, so the planner walked the index from the floor and read the whole span. Asked as a scalar subquery with ORDER BY first_execution_time DESC LIMIT 1, the walk starts at the end and stops at the first match. The answer is the same.</remarks>
     internal static string LateRowsExist(string tableRelation, string server, string end, string tableFilter) =>
-        $"SELECT (SELECT 1 FROM {tableRelation} WHERE server_id = {server} AND collection_time > {end} AND first_execution_time <= {end} AND {tableFilter} ORDER BY first_execution_time DESC LIMIT 1) IS NOT NULL";
+        $"SELECT (SELECT 1 FROM {tableRelation} WHERE server_id = {server} AND collection_time > {end} AND first_execution_time <= {end} AND {tableFilter} {PgSecondaryReplicaScope.Marker} ORDER BY first_execution_time DESC LIMIT 1) IS NOT NULL";
+
+    /// <summary>
+    /// #13435: <see cref="LateRowsExist"/> where raw reaches the end. Only an interval begun before raw's floor (plus the clock slack) stands
+    /// on its table row, and only when raw holds no snapshot of it. <paramref name="outcome"/> is the raw snapshot's outcome test
+    /// (alias <c>s</c>, table row <c>t</c>).
+    /// </summary>
+    internal static string LateRowsExistNearFloor(string rawRelation, string tableRelation, string server, string end, string tableFilter, string outcome) => $@"SELECT EXISTS
+(
+    SELECT 1
+    FROM {tableRelation} AS t
+    WHERE server_id = {server}
+    AND   collection_time > {end}
+    AND   first_execution_time <= {end}
+    AND   first_execution_time >= {end} - {QueryStoreIntervalWide.PurgeEdgeMarginSql} - {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
+    AND   first_execution_time < {QueryStoreIntervalWide.AsOfRawFloorSql(rawRelation, server, end)} + {QueryStoreIntervalWide.AsOfProbeClockSlackSql}
+    AND   {tableFilter}
+    {PgSecondaryReplicaScope.Marker}
+    AND   NOT EXISTS
+    (
+        SELECT 1
+        FROM {rawRelation} AS s
+        WHERE s.server_id = {server}
+        AND   s.collection_time <= {end}
+        AND   s.collection_time >= {LowerBound(end)}
+        AND   s.database_name = t.database_name
+        AND   s.query_id = t.query_id
+        AND   s.plan_id = t.plan_id
+        AND   s.runtime_stats_interval_id = t.runtime_stats_interval_id
+        AND   s.first_execution_time = t.first_execution_time
+        AND   s.replica_role IS NOT DISTINCT FROM t.replica_role
+        AND   {outcome}
+    )
+)";
 }

@@ -14,6 +14,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
@@ -97,6 +98,7 @@ per_relation AS (
            MIN(sample_rate)                                                        AS sample_rate,
            MAX(worst_estimate_error_ratio)                                         AS worst_estimate_error_ratio,
            string_agg(column_name, ', ' ORDER BY selectivity DESC, column_name)    AS predicate_columns,
+           array_agg(column_name::text ORDER BY selectivity DESC, column_name)     AS predicate_column_names,
            COUNT(*)                                                                AS predicate_column_count
     FROM newest
     GROUP BY query_id, database_name, schema_name, table_name
@@ -141,7 +143,8 @@ SELECT c.query_id,
        w.worst_estimate_error_ratio,
        w.predicate_columns,
        COALESCE(h.heap_bytes, z.heap_bytes) AS heap_bytes,
-       CASE WHEN h.heap_bytes IS NOT NULL THEN 1 ELSE z.relations_named END AS relations_named
+       CASE WHEN h.heap_bytes IS NOT NULL THEN 1 ELSE z.relations_named END AS relations_named,
+       w.predicate_column_names
 FROM candidates AS c
 LEFT JOIN witness AS w
   ON w.query_id = c.query_id
@@ -505,7 +508,8 @@ LIMIT $5";
     /// but the pair's identity is null when its source had no row.</summary>
     internal sealed record SeqScanWitnessRow(
         long QueryId, string TableName, string? DatabaseName, string? SchemaName, double? Selectivity, long? RowsEvaluated, long? RowsFiltered,
-        double? SampleRate, double? WorstEstimateErrorRatio, string? PredicateColumns, long? HeapBytes, long? RelationsNamed);
+        double? SampleRate, double? WorstEstimateErrorRatio, string? PredicateColumns, long? HeapBytes, long? RelationsNamed,
+        IReadOnlyList<string>? PredicateColumnNames = null);
 
     /// <summary>One ranked pair, ready for the fact: the aggregate, its witnesses, and the rate over observed hours.</summary>
     internal sealed record SeqScanPair(SeqScanAggregate Scan, SeqScanWitnessRow? Witness, double CapturesPerHour)
@@ -613,6 +617,9 @@ LIMIT $5";
             Value = top.RankScore,
             ServerId = context.ServerId,
             ObjectName = string.IsNullOrEmpty(top.Witness?.PredicateColumns) ? top.QualifiedRelation : top.QualifiedRelation + " (" + top.Witness!.PredicateColumns + ")",
+            Relation = new PgRelationName(
+                top.Witness?.SchemaName, top.Scan.RelationName,
+                top.Witness?.PredicateColumnNames is { Count: > 0 } names ? string.Join(", ", names.Select(PgCommandName.Quote)) : null),
             DatabaseName = top.Witness?.DatabaseName,
             Metadata =
             {
@@ -974,7 +981,8 @@ LIMIT $5";
                 WorstEstimateErrorRatio: reader.IsDBNull(8) ? null : Convert.ToDouble(reader.GetValue(8)),
                 PredicateColumns: reader.IsDBNull(9) ? null : reader.GetString(9),
                 HeapBytes: reader.IsDBNull(10) ? null : ToInt64(reader.GetValue(10)),
-                RelationsNamed: reader.IsDBNull(11) ? null : ToInt64(reader.GetValue(11))));
+                RelationsNamed: reader.IsDBNull(11) ? null : ToInt64(reader.GetValue(11)),
+                PredicateColumnNames: reader.IsDBNull(12) ? null : reader.GetFieldValue<string[]>(12)));
         }
 
         return rows;

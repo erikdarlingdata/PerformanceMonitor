@@ -1195,13 +1195,10 @@ public sealed class DarlingAnalysisService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            /* #4203: cancellation (an abandoned web/MCP read) must reach the caller as
-               OperationCanceledException, not be swallowed into an empty result and logged as a fault —
-               this method has no per-pass budget of its own, so the only source of a cancelled
-               context.CancellationToken is the caller's own token. */
+            /* #13508: the caller words the failure. No facts would read as nothing to audit. */
             _logger?.LogError("[DarlingAnalysisService] Config-audit fact collection failed for {Server}: {Message}",
                 serverName, ex.Message);
-            return [];
+            throw;
         }
     }
 

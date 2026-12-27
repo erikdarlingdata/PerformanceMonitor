@@ -213,7 +213,7 @@ public partial class CollectorScheduleEditorWindow : Window
     private void LoadServerSchedule()
     {
         bool usesDefault = !_scheduleManager.HasServerOverride(_serverId!);
-        UseDefaultCheckBox.IsChecked = usesDefault;
+        SetUseDefault(usesDefault);   // a load is not an edit, so the box's handler asks nothing (#13518)
 
         _editingSchedules = CloneScheduleList(_scheduleManager.GetSchedulesForServer(_serverId!));
         _shownCells = CellsAsText();

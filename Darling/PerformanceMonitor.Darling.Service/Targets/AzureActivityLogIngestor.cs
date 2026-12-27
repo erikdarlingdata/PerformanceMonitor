@@ -75,7 +75,7 @@ internal sealed class AzureActivityLogIngestor
         var now = UtcNow();
         /* The newest stored event would grow the window to two weeks on a quiet server, and the log is full of entries that are not kept. */
         var lastRun = await store.TimeAsync(() => GetLastSuccessAsync(_postgres, into, serverId, cancellationToken));
-        var start = RdsEventsReader.StartFor(lastRun, now);
+        var start = RdsEventsReader.StartFor(lastRun, now, await store.TimeAsync(() => GetFirstLookbackAsync(_postgres, into, serverId, lastRun, cancellationToken)));
         /* The request carries whole seconds, so the stored keys are read from the same second. */
         var from = new DateTime(start.Ticks - start.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
 
@@ -108,6 +108,23 @@ internal sealed class AzureActivityLogIngestor
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(collector.Name);
         return await command.ExecuteScalarAsync(cancellationToken) is DateTime last ? DateTime.SpecifyKind(last, DateTimeKind.Utc) : null;
+    }
+
+    /// <summary>How far back a read asks when the log holds no run that worked: as far as a catching-up run for a server with a stored event, since its
+    /// runs stopped longer ago than the log goes (#13524), and null, one day, for a new server. The Google twin reads it too.</summary>
+    internal static async Task<TimeSpan?> GetFirstLookbackAsync(
+        NpgsqlDataSource postgres, ICollectorSchemaInfo collector, int serverId, DateTime? lastRun, CancellationToken cancellationToken)
+    {
+        if (lastRun is not null)
+        {
+            return null;
+        }
+
+        await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var command = new NpgsqlCommand($"SELECT EXISTS (SELECT 1 FROM collect.{collector.TargetTable} WHERE server_id = $1)", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true ? CollectorWatchRules.MaxCatchup(collector.Name) : null;
     }
 
     internal static List<PgInstanceEventsCollector.Row> Parse(string json, string sourceId, bool isHorizonDb = false)

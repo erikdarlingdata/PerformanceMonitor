@@ -402,6 +402,7 @@ export const READ_FIELDS = {
         { key: "xmin_age", label: "xmin Age", format: "int" },
         { key: "peak_xmin_age", label: "Peak Age", format: "int" },
         { key: "holder", label: "Holder", wrap: true },
+        { key: "peak_holder", label: "Peak Holder", wrap: true },
         { key: "detail", label: "Detail", wrap: true },
       ],
     },
@@ -588,6 +589,8 @@ export const READ_FIELDS = {
   get_pg_patroni: {
     table: {
       rowsKey: "members",
+      stampKey: "collected_at",
+      noteQuiet: true,
       emptyText: "No Patroni member is stored for this server.",
       columns: [
         { key: "name", label: "Member" },

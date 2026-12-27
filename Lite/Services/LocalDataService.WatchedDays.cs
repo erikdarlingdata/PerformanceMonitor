@@ -133,7 +133,11 @@ LEFT JOIN prior_lost ON prior_lost.k = asked.k";
                 : (s_dayWatchCollectors[0], s_dayWatchCollectors[1]);
             return verdicts.Keys.Select(key => key.StartUtc).Distinct().ToDictionary(day => day, day => new DailySummaryWatch(
                 WatchVerdict.Either(Verdict(day, first), Verdict(day, second)),
-                Verdict(day, s_dayWatchCollectors[2])));
+                Verdict(day, s_dayWatchCollectors[2]))
+            {
+                BlockingReports = Verdict(day, s_dayWatchCollectors[0]),
+                BlockingSnapshots = Verdict(day, s_dayWatchCollectors[1]),
+            });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -59,7 +59,8 @@ public sealed class PlanNavigationController
     /// Fetches a collected/cached plan via <paramref name="fetchPlanXml"/> and opens it in the viewer.
     /// Shows a friendly message when no plan is available.
     /// </summary>
-    public async Task ViewPlanAsync(Func<Task<string?>> fetchPlanXml, string label, string? queryText)
+    /// <param name="labelNote">Read after the fetch and added to the label: what the fetch found out about the plan (#13520).</param>
+    public async Task ViewPlanAsync(Func<Task<string?>> fetchPlanXml, string label, string? queryText, Func<string?>? labelNote = null)
     {
         string? planXml;
         try
@@ -90,7 +91,8 @@ public sealed class PlanNavigationController
         }
 
         _setStatus?.Invoke("Ready");
-        await _showPlan(planXml, label, queryText);
+        var note = labelNote?.Invoke();
+        await _showPlan(planXml, string.IsNullOrEmpty(note) ? label : $"{label} - {note}", queryText);
     }
 
     /// <summary>

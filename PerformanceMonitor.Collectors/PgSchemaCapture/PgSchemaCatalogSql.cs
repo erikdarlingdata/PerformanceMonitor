@@ -46,12 +46,12 @@ public static class PgSchemaCatalogSql
     }
 
     /// <summary>Every role and database of the server with its hash and a NULL definition.</summary>
-    public static string ServerHashes(int majorVersion) => Batch(majorVersion, "", Hashes(RoleBody(""), DatabaseBody("")));
+    public static string ServerHashes(int majorVersion) => Batch(majorVersion, "", Hashes(RoleBody(majorVersion, ""), DatabaseBody("")));
 
     /// <summary>The roles or databases whose oid is in <c>@oids</c> (<c>bigint[]</c>), with hash and definition.</summary>
     public static string ServerDefinitions(int majorVersion, string kind) => Batch(majorVersion, "", Definitions(kind switch
     {
-        "role" => RoleBody(" AND r.oid::bigint = ANY(@oids)"),
+        "role" => RoleBody(majorVersion, " AND r.oid::bigint = ANY(@oids)"),
         "database" => DatabaseBody(" AND d.oid::bigint = ANY(@oids)"),
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Not a kind of a server object."),
     }));
@@ -308,7 +308,7 @@ public static class PgSchemaCatalogSql
                        'settings', (SELECT pg_catalog.jsonb_agg(pg_catalog.split_part(s.item, '=', 1) ORDER BY pg_catalog.split_part(s.item, '=', 1) COLLATE "C")
                                     FROM pg_catalog.unnest(p.proconfig) AS s(item)),
                        'body', pg_catalog.md5(pg_catalog.jsonb_build_array(p.prosrc, p.probin, {sqlBody})::pg_catalog.text)
-                   )::pg_catalog.text END AS definition
+                   ) || {SettingHashes("p.proconfig")} END::pg_catalog.text AS definition
             FROM pg_catalog.pg_proc AS p
             JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
             JOIN pg_catalog.pg_language AS l ON l.oid = p.prolang
@@ -317,11 +317,18 @@ public static class PgSchemaCatalogSql
             """);
     }
 
-    /* pg_roles, never pg_authid: a plain login reads it, and it holds no password hash. Setting values are left out. */
-    private static string RoleBody(string rows) => HashedByDefinition($"""
+    /* A setting's value can be private, so only its md5 is read. An object without settings gets no key, and keeps its hash. */
+    private static string SettingHashes(string config) => $"""
+        CASE WHEN {config} IS NULL THEN '{"{}"}'::pg_catalog.jsonb ELSE pg_catalog.jsonb_build_object('setting_hashes',
+            (SELECT pg_catalog.jsonb_object_agg(pg_catalog.split_part(s.item, '=', 1), pg_catalog.md5(s.item)) FROM pg_catalog.unnest({config}) AS s(item))) END
+        """;
+
+    /* pg_roles, never pg_authid: a plain login reads it, and it holds no password hash.
+       PostgreSQL 16+ holds one membership row per grantor, so an option counts when any of them has it. */
+    private static string RoleBody(int majorVersion, string rows) => HashedByDefinition($"""
         SELECT 'role' AS kind, r.oid::pg_catalog.int8 AS oid, ''::pg_catalog.text AS schema, r.rolname::pg_catalog.text AS name,
                NULL::pg_catalog.int8 AS parent_oid, NULL::pg_catalog.text AS parent_name,
-               pg_catalog.jsonb_build_object(
+               (pg_catalog.jsonb_build_object(
                    'superuser', r.rolsuper,
                    'inherit', r.rolinherit,
                    'create_role', r.rolcreaterole,
@@ -334,16 +341,23 @@ public static class PgSchemaCatalogSql
                    'member_of', m.member_of,
                    'settings', (SELECT pg_catalog.jsonb_agg(pg_catalog.split_part(s.item, '=', 1) ORDER BY pg_catalog.split_part(s.item, '=', 1) COLLATE "C")
                                 FROM pg_catalog.unnest(r.rolconfig) AS s(item))
+               ) || {SettingHashes("r.rolconfig")}
+                 || CASE WHEN m.member IS NULL THEN '{"{}"}'::pg_catalog.jsonb ELSE pg_catalog.jsonb_build_object('member_options', m.member_options) END
                )::pg_catalog.text AS definition
         FROM pg_catalog.pg_roles AS r
         LEFT JOIN
         (
-            SELECT g.member, pg_catalog.jsonb_agg(g.name ORDER BY g.name COLLATE "C") AS member_of
+            SELECT g.member, pg_catalog.jsonb_agg(g.name ORDER BY g.name COLLATE "C") AS member_of,
+                   pg_catalog.jsonb_object_agg(g.name, g.options) AS member_options
             FROM
             (
-                SELECT DISTINCT am.member, gr.rolname::pg_catalog.text AS name
+                SELECT am.member, gr.rolname::pg_catalog.text AS name,
+                       pg_catalog.concat_ws(', ', CASE WHEN pg_catalog.bool_or(am.admin_option) THEN 'admin' END{(majorVersion >= 16
+                           ? ", CASE WHEN pg_catalog.bool_or(am.inherit_option) THEN 'inherit' END, CASE WHEN pg_catalog.bool_or(am.set_option) THEN 'set' END"
+                           : "")}) AS options
                 FROM pg_catalog.pg_auth_members AS am
                 JOIN pg_catalog.pg_roles AS gr ON gr.oid = am.roleid
+                GROUP BY am.member, gr.rolname
             ) AS g
             GROUP BY g.member
         ) AS m ON m.member = r.oid

@@ -79,6 +79,14 @@ public sealed class FindDatabaseLiveTests
         Assert.False(matches[1].GetProperty("snapshot_current").GetBoolean());
         Assert.Equal(3, found.GetProperty("servers_searched").GetInt32());
 
+        /* #13444: a list that holds two names that differ by case answers with the one asked for. */
+        await SnapshotAsync(connection, a, "fd-a", TimeSpan.FromMinutes(5), ct, "Orders", "orders");
+        foreach (var name in new[] { "Orders", "orders" })
+        {
+            var twin = JsonDocument.Parse(await DarlingMcpFindDatabaseTools.FindDatabase(dataSource, name, ct)).RootElement;
+            Assert.Equal(name, Assert.Single(twin.GetProperty("matches").EnumerateArray()).GetProperty("database_name").GetString());
+        }
+
         var none = JsonDocument.Parse(await DarlingMcpFindDatabaseTools.FindDatabase(dataSource, "NoSuchDb", ct)).RootElement;
         Assert.Equal("empty", none.GetProperty("status").GetString());
         Assert.Contains("NoSuchDb", none.GetProperty("message").GetString(), StringComparison.Ordinal);

@@ -431,7 +431,7 @@ LIMIT 25";
     /// Each database's sessions established, abandoned, fatal and killed over the window (#12769). $1 server_id, $2/$3 window (UTC).
     /// The rules of <see cref="DarlingPgTrendReader.DatabaseTrendSql"/>, for every database in one pass: the session counters are
     /// differenced between filled rows only, and a fallen counter, or a restart on any row since the last filled one, takes the new value whole
-    /// unless <see cref="DarlingPgTrendReader.StampHeldSql"/> says that nothing was reset.
+    /// unless <see cref="DarlingPgTrendReader.StampHeldSql"/> says that nothing was reset. A step to another node since the last filled row counts nothing (#13421).
     /// </summary>
     public const string PgTargetSessionEndingsSql = @"
 WITH stepped AS (
@@ -443,6 +443,7 @@ WITH stepped AS (
                           temp_files - LAG(temp_files) OVER series, temp_bytes - LAG(temp_bytes) OVER series,
                           deadlocks - LAG(deadlocks) OVER series) < 0, false) AS fell,
            " + DarlingPgTrendReader.StampHeldSql + @" AS stamp_held,
+           " + PostmasterRestart.OtherNodeByStatsResetSql + @" AS other_node,
            COUNT(tup_returned) OVER series - CASE WHEN tup_returned IS NULL THEN 0 ELSE 1 END AS segment
     FROM pg_database_stats
     WHERE server_id = $1
@@ -452,7 +453,7 @@ WITH stepped AS (
 ),
 segments AS (
     /* A segment is the rows after one filled row up to and including the next, so it holds one filled row at most. */
-    SELECT database_name, segment, bool_or(fell AND NOT stamp_held) AS rewound, bool_and(stamp_held) AS stamp_held,
+    SELECT database_name, segment, bool_or(fell AND NOT stamp_held) AS rewound, bool_and(stamp_held) AS stamp_held, bool_or(other_node) AS other_node,
            max(sessions) FILTER (WHERE filled) AS sessions,
            max(sessions_abandoned) FILTER (WHERE filled) AS abandoned,
            max(sessions_fatal) FILTER (WHERE filled) AS fatal,
@@ -461,7 +462,7 @@ segments AS (
     GROUP BY database_name, segment
 ),
 steps AS (
-    SELECT database_name, rewound, stamp_held, sessions, abandoned, fatal, killed,
+    SELECT database_name, rewound, stamp_held, other_node, sessions, abandoned, fatal, killed,
            sessions - LAG(sessions) OVER series AS d_sessions,
            abandoned - LAG(abandoned) OVER series AS d_abandoned,
            fatal - LAG(fatal) OVER series AS d_fatal,
@@ -470,15 +471,16 @@ steps AS (
     WINDOW series AS (PARTITION BY database_name ORDER BY segment)
 )
 SELECT database_name,
-       CAST(coalesce(SUM(CASE WHEN d_sessions IS NULL THEN NULL WHEN rewound OR (d_sessions < 0 AND NOT stamp_held) THEN sessions ELSE GREATEST(d_sessions, 0) END), 0) AS bigint),
-       CAST(coalesce(SUM(CASE WHEN d_abandoned IS NULL THEN NULL WHEN rewound OR (d_abandoned < 0 AND NOT stamp_held) THEN abandoned ELSE GREATEST(d_abandoned, 0) END), 0) AS bigint),
-       CAST(coalesce(SUM(CASE WHEN d_fatal IS NULL THEN NULL WHEN rewound OR (d_fatal < 0 AND NOT stamp_held) THEN fatal ELSE GREATEST(d_fatal, 0) END), 0) AS bigint),
-       CAST(coalesce(SUM(CASE WHEN d_killed IS NULL THEN NULL WHEN rewound OR (d_killed < 0 AND NOT stamp_held) THEN killed ELSE GREATEST(d_killed, 0) END), 0) AS bigint)
+       CAST(coalesce(SUM(CASE WHEN d_sessions IS NULL THEN NULL WHEN other_node THEN 0 WHEN rewound OR (d_sessions < 0 AND NOT stamp_held) THEN sessions ELSE GREATEST(d_sessions, 0) END), 0) AS bigint),
+       CAST(coalesce(SUM(CASE WHEN d_abandoned IS NULL THEN NULL WHEN other_node THEN 0 WHEN rewound OR (d_abandoned < 0 AND NOT stamp_held) THEN abandoned ELSE GREATEST(d_abandoned, 0) END), 0) AS bigint),
+       CAST(coalesce(SUM(CASE WHEN d_fatal IS NULL THEN NULL WHEN other_node THEN 0 WHEN rewound OR (d_fatal < 0 AND NOT stamp_held) THEN fatal ELSE GREATEST(d_fatal, 0) END), 0) AS bigint),
+       CAST(coalesce(SUM(CASE WHEN d_killed IS NULL THEN NULL WHEN other_node THEN 0 WHEN rewound OR (d_killed < 0 AND NOT stamp_held) THEN killed ELSE GREATEST(d_killed, 0) END), 0) AS bigint)
 FROM steps
 GROUP BY database_name";
 
     /// <summary>
-    /// The three largest users and applications of the connection capture nearest $4, at or before the window's end, then the capture's totals.
+    /// The three largest users and applications of the connection capture nearest $4, at or before the window's end, then the capture's totals
+    /// and the connections in the row that holds the groups past the collector's cap (#13474).
     /// $1 server_id, $2/$3 window (UTC).
     /// </summary>
     public const string PgTargetSaturationHoldersSql = @"
@@ -502,7 +504,10 @@ UNION ALL
  FROM groups WHERE NOT is_other GROUP BY 2 ORDER BY 3 DESC, 2 LIMIT 3)
 UNION ALL
 (SELECT 'total', '', c.total_connections::bigint, coalesce((SELECT sum(long_idle_connections) FROM groups), 0)::bigint
- FROM capture AS c)";
+ FROM capture AS c)
+UNION ALL
+(SELECT 'unnamed', '', sum(connections)::bigint, coalesce(sum(long_idle_connections), 0)::bigint
+ FROM groups WHERE is_other HAVING sum(connections) > 0)";
 
     /// <summary>Names the holders on the saturation fact (#12769). No capture leaves the fact as it is.</summary>
     private async Task ReadSaturationHoldersAsync(NpgsqlConnection connection, AnalysisContext context, Fact fact, DateTime peakAt)
@@ -524,6 +529,10 @@ UNION ALL
                 {
                     fact.Metadata[PgTargetConnectionNames.HoldersTotal] = held;
                     fact.Metadata[PgTargetConnectionNames.HoldersLongIdle] = idle;
+                }
+                else if (kind == "unnamed")
+                {
+                    fact.Metadata[PgTargetConnectionNames.HoldersUnnamed] = held;
                 }
                 else
                 {

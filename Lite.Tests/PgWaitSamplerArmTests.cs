@@ -473,11 +473,11 @@ public sealed class PgWaitSamplerArmTests
     }
 
     /// <summary>
-    /// #12233: a key the tally cap dropped and the window sees again is written from its new count, not from the count it had
-    /// before it was dropped. A new key that the cap drops at once is not written, and the capture falls back to the heartbeat.
+    /// #13411: at the cap a new series takes the place of one that did not move, however few samples it has, and grows from there. A series the
+    /// cap dropped is written from its new count when it is seen again (#12233).
     /// </summary>
     [Fact]
-    public async Task AReturningEvictedKey_IsEmittedFromItsNewCount()
+    public async Task AtTheCap_ANewSeriesReplacesAQuietOne_AndADroppedSeriesRestarts()
     {
         var tally = new Dictionary<(string, string, long?), long>();
         for (var i = 0; i < PgWaitSamplingCollector.SamplerTallyCap; i++)
@@ -492,28 +492,33 @@ public sealed class PgWaitSamplerArmTests
             [PgWaitSamplingCollector.SamplerFullAtStateKey] = T0.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
         };
 
-        /* One sample is below every carried count, so the cap drops the key as it arrives and the capture is a heartbeat. */
-        var dropped = await SamplerCycle(stored, T0.AddMinutes(5), Snap("IO", "DataFileRead", 9999, 100));
-        var droppedTally = PgWaitSamplingCollector.ParseTally(dropped.Context.PendingState[PgWaitSamplingCollector.TallyStateKey]);
-        Assert.False(droppedTally.ContainsKey(("IO", "DataFileRead", 9999)));
-        var heartbeat = Assert.Single(dropped.Rows);
-        Assert.Equal("Lock", heartbeat.EventType);
-        Assert.Equal(0, heartbeat.BackendCount);
-        stored = Stored(stored, dropped.Context);
+        var arrived = await SamplerCycle(stored, T0.AddMinutes(5), Snap("IO", "DataFileRead", 9999, 100));
+        Assert.Equal((9999L, 1L), Assert.Single(arrived.Rows.Select(r => (r.QueryId!.Value, r.SampleCount))));
+        stored = Stored(stored, arrived.Context);
 
-        /* Twelve samples in one snapshot outrank the lightest carried key, which the cap now drops instead. */
-        var returning = Enumerable.Range(0, 12).Select(p => Snap("IO", "DataFileRead", 9999, 100 + p)).ToArray();
-        var (rows, context) = await SamplerCycle(stored, T0.AddMinutes(10), returning);
+        /* A second new series: the first one is quiet in this capture, but moved later than every carried one, so it stays. */
+        var second = await SamplerCycle(stored, T0.AddMinutes(10), Snap("IO", "DataFileRead", 8888, 100));
+        stored = Stored(stored, second.Context);
 
-        var io = Assert.Single(rows);
-        Assert.Equal("IO", io.EventType);
-        Assert.Equal(9999, io.QueryId);
-        Assert.Equal(12, io.SampleCount);
-        Assert.Equal(12, io.BackendCount);
+        var (rows, context) = await SamplerCycle(stored, T0.AddMinutes(15), Snap("IO", "DataFileRead", 9999, 100), Snap("Lock", "relation", 0, 7));
+
+        Assert.Equal(new[] { (0L, 1L), (9999L, 2L) }, rows.Select(r => (r.QueryId!.Value, r.SampleCount)).OrderBy(r => r.Item1).ToArray());
         var after = PgWaitSamplingCollector.ParseTally(context.PendingState[PgWaitSamplingCollector.TallyStateKey]);
         Assert.Equal(PgWaitSamplingCollector.SamplerTallyCap, after.Count);
-        Assert.False(after.ContainsKey(("Lock", "relation", 0)));
-        Assert.Equal(12, after[("IO", "DataFileRead", 9999)]);
+        Assert.Equal(1, after[("IO", "DataFileRead", 8888)]);
+        Assert.False(after.ContainsKey(("Lock", "relation", 2)));
+    }
+
+    /// <summary>#13411: a capture that moves more series than the tally keeps writes them all and carries the cap.</summary>
+    [Fact]
+    public async Task ACaptureThatMovesMoreSeriesThanTheCap_WritesThemAll()
+    {
+        var seen = PgWaitSamplingCollector.SamplerTallyCap + 3;
+        var (rows, context) = await SamplerCycle(null, T0, Enumerable.Range(0, seen).Select(i => Snap("Lock", "relation", i, i)).ToArray());
+
+        Assert.Equal(seen, rows.Count);
+        Assert.Equal(PgWaitSamplingCollector.SamplerTallyCap,
+            PgWaitSamplingCollector.ParseTally(context.PendingState[PgWaitSamplingCollector.TallyStateKey]).Count);
     }
 
     /// <summary>

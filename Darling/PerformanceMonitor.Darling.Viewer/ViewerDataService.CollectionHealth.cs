@@ -589,9 +589,8 @@ public sealed partial class ViewerDataService
         {
             var readings = await CollectorRunTimeReads.ReadAsync(
                 _dataSource, serverId, rows.Select(r => new CollectorLastRunRow(r.CollectorName, r.LastRunTime, r.FrequencyMinutes)).ToList(),
-                DateTime.UtcNow, CollectorRunTimeReads.LastRunLookback, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
-                async token => DarlingServerClocksReader.ClockFor(
-                    await DarlingServerClocksReader.GetAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, token), serverId).ToUtc,
+                DateTime.UtcNow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+                async token => (await GetRunTimeClockAsync(serverId, token) ?? PerformanceMonitor.Analysis.Baselines.ServerClock.Utc).ToUtc,
                 () => System.Diagnostics.Trace.TraceWarning("#12805 the viewer role cannot read config.config_collector_run_times (42501), so collector run times are not shown."),
                 ViewerReadScope.Effective(cancellationToken));
             ApplyRunTimes(rows, readings);
@@ -672,9 +671,10 @@ public sealed partial class ViewerDataService
         List<(CollectorHealthRow Row, double Avg, double P95, double Max)> costs, int serverId,
         IReadOnlyList<CollectorScheduleRow> scheduleOverrides, IReadOnlySet<string>? engineGated)
     {
-        var running = engineGated is null || engineGated.Count == 0
-            ? costs
-            : costs.Where(c => !engineGated.Contains(c.Row.CollectorName)).ToList();
+        /* #13511: a collector switched off on this server keeps its old runs in the window and costs the next sweep nothing. */
+        var running = costs
+            .Where(c => engineGated?.Contains(c.Row.CollectorName) != true && !IsSwitchedOff(c.Row.CollectorName, serverId, scheduleOverrides))
+            .ToList();
 
         /* A name the catalog does not know is left unstamped (frequency 0), which the ranking and the roll-up both skip: the service's rule. */
         ApplyScheduledFrequencies(
@@ -683,6 +683,17 @@ public sealed partial class ViewerDataService
         /* The statement's p95 is always the upper bound of a duration bucket (P95Bucketed), as the service's reader marks it. */
         return SweepPressureReport.Build(running.Select(c =>
             new SweepCollectorCost(c.Row.CollectorName, c.Avg, c.P95, P95Bucketed: true, c.Max, c.Row.FrequencyMinutes)));
+    }
+
+    private static bool IsSwitchedOff(string collectorName, int serverId, IReadOnlyList<CollectorScheduleRow> overrides)
+    {
+        if (!CollectorScheduleDefaults.All.TryGetValue(collectorName, out var shipped))
+        {
+            return false;
+        }
+
+        var (perServer, fleet) = CollectorScheduleDefaults.SelectScheduleOverrides(collectorName, serverId, overrides);
+        return !(perServer?.Enabled ?? fleet?.Enabled ?? shipped.DefaultEnabled);
     }
 
     /// <summary>

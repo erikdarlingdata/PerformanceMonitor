@@ -511,6 +511,38 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
         Assert.DoesNotContain("7 days", storage.Detail, StringComparison.Ordinal);
     }
 
+    /// <summary>#13487: the log file of the seeded database has writes and no reads, and slow writes there keep the database off the list.</summary>
+    [Fact]
+    public async Task SlowWritesOfAFileThatIsNeverRead_GiveNoStorageTierAdvice()
+    {
+        var recs = await RunRecommendationsAsync(async s =>
+        {
+            await s.SeedLowIoLatencyAsync();
+            await s.SeedIoLatencyAsync(totalReads: 0, stallReadMs: 0, totalWrites: 200_000, stallWriteMs: 4_000_000);
+        });
+
+        Assert.DoesNotContain(recs, r => r.Category == "Storage");
+    }
+
+    /// <summary>#13588: the days in the text run from the first to the last sample with reads, as the sample count does.</summary>
+    [Fact]
+    public async Task ASampleWithWritesOnly_DoesNotStretchTheStorageTierSpan()
+    {
+        var recs = await RunRecommendationsAsync(async s =>
+        {
+            await s.SeedLowIoLatencyAsync();
+            using var readLock = _duckDb.AcquireReadLock();
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE file_io_stats SET collection_time = collection_time - INTERVAL 3 DAY WHERE delta_reads = 0";
+            Assert.True(await command.ExecuteNonQueryAsync() > 0);
+        });
+
+        var storage = Assert.Single(recs, r => r.Category == "Storage");
+        Assert.Contains("16 samples over 3 hours", storage.Detail, StringComparison.Ordinal);
+    }
+
     /* ── Right-sizing advice: no "X to X", and the window the data covers ── */
 
     /// <summary>Seeds a 32-core host with the given RAM, <paramref name="cpuSamples"/> CPU samples

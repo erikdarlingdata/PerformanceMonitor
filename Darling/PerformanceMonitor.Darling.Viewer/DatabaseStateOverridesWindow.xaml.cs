@@ -52,6 +52,8 @@ public partial class DatabaseStateOverridesWindow : Window
         /// <summary>What the row's list offers. "Not set" is a choice only while no state is stored, because a save cannot remove one.</summary>
         public IReadOnlyList<string> Choices => IsNotSet(OriginalExpected) ? [DatabaseStateTokens.NotSetText, .. States] : States;
 
+        public bool IsDeviating => DatabaseStateTokens.Deviates(CurrentState, ExpectedState);
+
         public string SourceLabel =>
             IsNotSet(ExpectedState) ? "Pending"
             : string.Equals(ExpectedState, DatabaseStateTokens.Ignore, StringComparison.Ordinal) ? "Ignored"
@@ -330,8 +332,7 @@ public partial class DatabaseStateOverridesWindow : Window
             }
 
             StatesGrid.ItemsSource = _rows;
-            var deviating = _rows.Count(r => !IsNotSet(r.ExpectedState) && !string.Equals(r.ExpectedState, DatabaseStateTokens.Ignore, StringComparison.Ordinal)
-                && !string.Equals(r.CurrentState, r.ExpectedState, StringComparison.Ordinal));
+            var deviating = _rows.Count(r => r.IsDeviating);
             StatusText.Text = (gap ?? $"{CountText.Plural(_rows.Count, "database")}; {deviating} currently deviating from expected.")
                 + (_dataService.IsReadOnly ? "  Read-only connection." : "");
         }
