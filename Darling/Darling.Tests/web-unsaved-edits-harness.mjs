@@ -546,6 +546,27 @@ const scenarios = {
     out.sameServer = strips().filter((t) => !before.includes(t)).length;
     return out;
   },
+  /* SRV2 leaves the server list after its page showed an answer, and the redraw moves the page to another server. */
+  async adminAnswerServerGone() {
+    window.confirm = () => true;
+    const strips = () => all(main).filter((n) => /(^| )strip( |$)/.test(n.className)).map((n) => n.textContent);
+    const reset = async () => { all(main).find((n) => /^reset-/.test(n.attrs["data-action"] || "")).fire("click"); await flush(); };
+    const gone = async (act, status) => {
+      serverList = ["SRV1", "SRV2"];
+      await redraw();
+      await pick("SRV2");
+      const before = strips();
+      const added = () => strips().filter((t) => !before.includes(t));
+      putStatus = status;
+      await act();
+      putStatus = 200;
+      const own = added();
+      serverList = ["SRV1"];
+      await redraw();
+      return { own, server: picker().value, after: added() };
+    };
+    return { done: await gone(reset, 200), refused: await gone(reset, 400), noEdits: await gone(save, 200) };
+  },
   async adminResetOtherField() {
     window.confirm = () => true;
     type(FIRST);

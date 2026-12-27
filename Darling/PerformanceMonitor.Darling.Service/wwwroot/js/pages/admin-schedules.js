@@ -75,8 +75,8 @@ export function writeOutcome(res, saved) {
   return { message: sentence || "The change could not be saved (HTTP " + res.status + ").", isError: true };
 }
 
-/* Sends one write for `server` ("" is all servers) and keeps its answer. After another server was picked, a success is not
-   shown and a failure names its server (#13630). */
+/* Sends one write for `server` ("" is all servers) and keeps its answer with that server. After another server was picked, a
+   success does not replace what that server's page says (#13630). */
 async function send(state, server, method, path, payload, saved) {
   state.writing++;
   state.stale = true;
@@ -87,8 +87,7 @@ async function send(state, server, method, path, payload, saved) {
     state.writing--;
   }
   const out = writeOutcome(res, saved);
-  if (state.server === server) state.message = out;
-  else if (out.isError) state.message = { message: (server || "All servers") + ": " + out.message, isError: true };
+  if (out.isError || state.server === server) state.message = { ...out, server };
   return out;
 }
 
@@ -100,7 +99,14 @@ function settle(state, readAfterWrites, dropEqual) {
   dropEqual();
 }
 
-const statusNode = (out) => (!out ? null : out.isError ? errorStrip(out.message) : noticeStrip(out.message));
+/* The last message on the page of the server drawn. On another server's page a success is not shown and a failure names its
+   server (#13630, #13709). */
+function statusNode(out, server) {
+  if (!out) return null;
+  const own = out.server === server;
+  if (out.isError) return errorStrip(own ? out.message : (out.server || "All servers") + ": " + out.message);
+  return own ? noticeStrip(out.message) : null;
+}
 
 /* Draws the tab again after a write and brings a refusal into view. */
 async function redraw(state, repaint) {
@@ -158,7 +164,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
   if (server !== from && states.draft.size) return buildDatabaseStates(body, isCurrent, repaint);
   states.server = server;
 
-  states.shown = statusNode(states.message);
+  states.shown = statusNode(states.message, server);
   const head = [
     captionStrip("The alert fires when a database leaves its expected state. Set (ignore) to never alert."),
     el("div", { class: "tag-field" }, [
@@ -287,7 +293,7 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
   find.value = schedules.find;
   const disabledOnly = el("input", { type: "checkbox", "data-field": "schedule-disabled-only" });
   disabledOnly.checked = schedules.disabledOnly;
-  schedules.shown = statusNode(schedules.message);
+  schedules.shown = statusNode(schedules.message, server);
   const head = [
     captionStrip("How often each metric is collected, and how long it is kept."),
     el("div", { class: "tag-field" }, [
@@ -404,8 +410,8 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     const sent = [...schedules.draft];
     const built = sent.map(([collector, draft]) => scheduleChange(collector, draft));
     const refused = built.find((b) => b.error);
-    if (refused) schedules.message = { message: refused.error, isError: true };
-    else if (built.length === 0) schedules.message = { message: "Nothing to save.", isError: false };
+    if (refused) schedules.message = { message: refused.error, isError: true, server };
+    else if (built.length === 0) schedules.message = { message: "Nothing to save.", isError: false, server };
     else if (!keepsHistory(built.map((b) => b.change), res.data.collectors)) return;
     else {
       const out = await post("PUT", "/api/collector-schedules", { ...scopeBody, changes: built.map((b) => b.change) }, "Saved. The service applies it on its next reload.");
