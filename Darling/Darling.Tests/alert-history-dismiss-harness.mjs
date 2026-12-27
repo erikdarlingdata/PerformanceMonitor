@@ -295,7 +295,7 @@ try {
       const main = newMain(); await renderAlerts(main);
       const tr = bodyRows(main)[0];
       const tbody = main.all("table")[0].children[1];
-      tbody.fire("click", { target: { closest: () => tr.children[2] } });
+      tbody.fire("click", { target: tr.children[2] });
       button(main, "Copy all").fire("click"); await tick();
       button(main, "Copy row").fire("click"); await tick();
       out.copyAll = texts[0];
