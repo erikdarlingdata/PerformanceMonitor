@@ -220,6 +220,15 @@ public sealed class ViewsListPollBehaviourTests
     }
 
     [Fact]
+    public void TwoServersWithOneDisplayName_GetDashboardsWithDifferentNames()
+    {
+        var names = Strings(Run().GetProperty("sharedName"));
+        Assert.Equal(2, names.Distinct().Count());
+        Assert.Contains("Orders", names[0], System.StringComparison.Ordinal);
+        Assert.Contains("Stock", names[1], System.StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void APollThatLeavesTheEngineAlone_KeepsTheDashboardButtons() =>
         Assert.True(Run().GetProperty("engines").GetProperty("chipKept").GetBoolean());
 

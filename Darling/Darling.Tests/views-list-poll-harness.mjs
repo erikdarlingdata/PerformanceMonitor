@@ -382,6 +382,19 @@ try {
     };
   }
 
+  /* Two databases of one server, added without a name: both show the host. */
+  setFleet({ ...card(5, "sql.example:Orders"), display_name: "sql.example" }, { ...card(6, "sql.example:Stock"), display_name: "sql.example" });
+  await page.renderViewList(main4, { poll: true });
+  await settle();
+  out.sharedName = [];
+  for (const address of ["sql.example:Orders", "sql.example:Stock"]) {
+    pick(hero(main4), address);
+    const from = posted.length;
+    fire(withClass(main4, "hero-chip")[0], "click");
+    await settle();
+    out.sharedName.push(...posted.slice(from).map((v) => v.name));
+  }
+
   /* The line panels of the PostgreSQL dashboards, for the live tests of the reads they draw. */
   const { DASHBOARD_TEMPLATES } = await import(pathToFileURL(path.join(scratch, "view-templates.js")).href);
   out.postgresLines = DASHBOARD_TEMPLATES.filter((t) => t.engine === "postgres")
