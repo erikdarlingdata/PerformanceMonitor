@@ -15,23 +15,25 @@ import { gatedEmptyStrip } from "./gate.js";
 
 const HOURS = 24;
 
+const AVG_HINT = "Average over every capture of the server in the window. A capture without this application counts as 0.";
+
 export const COLUMNS = [
   { key: "application_name", label: "Application" },
-  { key: "avg_connections", label: "Avg connections", format: "int" },
+  { key: "avg_connections", label: "Avg connections", format: "num1", hint: AVG_HINT },
   { key: "max_connections", label: "Max connections", format: "int" },
-  { key: "avg_running", label: "Avg running", format: "int" },
+  { key: "avg_running", label: "Avg running", format: "num1", hint: AVG_HINT },
   { key: "max_running", label: "Max running", format: "int" },
-  { key: "avg_sleeping", label: "Avg sleeping", format: "int" },
+  { key: "avg_sleeping", label: "Avg sleeping", format: "num1", hint: AVG_HINT },
   { key: "max_sleeping", label: "Max sleeping", format: "int" },
-  { key: "avg_dormant", label: "Avg dormant", format: "int" },
+  { key: "avg_dormant", label: "Avg dormant", format: "num1", hint: AVG_HINT },
   { key: "max_dormant", label: "Max dormant", format: "int" },
-  { key: "avg_cpu_time_ms", label: "Avg CPU", format: "ms" },
+  { key: "avg_cpu_time_ms", label: "Avg CPU", format: "ms", hint: AVG_HINT },
   { key: "max_cpu_time_ms", label: "Max CPU", format: "ms" },
-  { key: "avg_reads", label: "Avg reads", format: "avgreads" },
+  { key: "avg_reads", label: "Avg reads", format: "avgreads", hint: AVG_HINT },
   { key: "max_reads", label: "Max reads", format: "int" },
-  { key: "avg_writes", label: "Avg writes", format: "int" },
+  { key: "avg_writes", label: "Avg writes", format: "int", hint: AVG_HINT },
   { key: "max_writes", label: "Max writes", format: "int" },
-  { key: "avg_logical_reads", label: "Avg logical reads", format: "avgreads" },
+  { key: "avg_logical_reads", label: "Avg logical reads", format: "avgreads", hint: AVG_HINT },
   { key: "max_logical_reads", label: "Max logical reads", format: "int" },
   { key: "sample_count", label: "Samples", format: "int" },
   { key: "first_seen_utc", label: "First seen", format: "time" },
