@@ -265,8 +265,8 @@ CROSS JOIN LATERAL
 WHERE s.is_enabled
 AND   {SqlServerCollectedTargetSql}";
 
-    /// <summary>Blocking in the window per server, on the blocking alerts' measures (#7028, #5644): each hour takes XE
-    /// waits, else DMV snapshot waits. <c>peak_snapshot_wait_ms</c> is DMV only. $1 window start, $2 window end,
+    /// <summary>Blocking in the window per server, on the blocking alerts' measures (#7028, #5644): each hour (on Azure SQL
+    /// Database each database and hour) takes XE waits, else DMV snapshot waits. <c>peak_snapshot_wait_ms</c> is DMV only. $1 window start, $2 window end,
     /// $3 the <see cref="EventWindowFloor"/> for $1, which bounds the partition column (#3895). All naive UTC.
     /// Hours are bucketed back from $2.</summary>
     public static readonly string FleetBlockingSql = BuildFleetBlockingSql(singleBucket: false, serverWhere: "", xeWhere: "", serverIdSql: null);
@@ -296,7 +296,7 @@ AND   {SqlServerCollectedTargetSql}";
        #7028: the band reads these waits too (it read report rows, #5644 review), so the tier numbers mean what
        blocking.count_threshold means. A window longer than one hour is chosen hour by hour
        (BlockingWaits.HourlyChosenWaitsSql), so an hour that paged on DMV waits alone counts in its window even when
-       another hour holds blocked-process reports. The count is the sum of the chosen waits and the band divides it by
+       another hour, or on Azure SQL Database another database (#13667), holds blocked-process reports. The count is the sum of the chosen waits and the band divides it by
        the window hours (the average, not the worst hour: a day with one paging hour in 24 is 1/24 of that hour's rate).
 
        #6705: both reads leave a parallel query waiting on itself out (BlockingWaits.NotSelfWaitSql).
@@ -332,7 +332,7 @@ dmv_reports AS (
         "SELECT * FROM xe_reports", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
         "SELECT * FROM dmv_reports", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.HourlyChosenWaitsSql(
-        "chosen", "xe_waits", "dmv_waits", "$2", singleBucket, new[] { "server_id" }) + ","
+        "chosen", "xe_waits", "dmv_waits", "$2", singleBucket, new[] { "server_id", "session_scope" }) + ","
         + DailySummarySql.BlockingSnapshotGateSql("snapshot_gated", "$1", "$2", true, serverIdSql, "$3", "dmv_src") + @",
 band AS (
     SELECT server_id, COUNT(*) AS band_count, MAX(wait_time_ms) AS band_max_wait
@@ -2959,7 +2959,7 @@ public sealed class FleetServerCard
 
     /// <summary>Blocking WAITS in the window (#5644 W1: a blocked session, its blocker and the wait's start): what the
     /// card, the totals and the MCP counts show, and what <c>blocking_severity</c> bands on (#7028). In each hour of the
-    /// window the waits are the XE blocked-process waits when the hour has any, else the DMV snapshot waits, as the
+    /// window (on Azure SQL Database in each database and hour) the waits are the XE blocked-process waits when the hour has any, else the DMV snapshot waits, as the
     /// blocking alerts choose for their rolling hour; the count is the sum over the hours.</summary>
     [JsonPropertyName("blocking_count")]
     public int BlockingCount { get; init; }

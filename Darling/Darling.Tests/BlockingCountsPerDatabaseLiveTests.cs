@@ -34,6 +34,7 @@ public sealed class BlockingCountsPerDatabaseLiveTests
     private const int Reports = 13667_01;
     private const int Snapshots = 13667_02;
     private const int Mixed = 13667_03;
+    private const int ReportWaitMs = 6000;
     private static readonly int[] ReportsOnly = [Reports];
     private static readonly string[] BothDatabases = ["alpha", "beta"];
 
@@ -60,12 +61,13 @@ public sealed class BlockingCountsPerDatabaseLiveTests
             foreach (var database in BothDatabases)
             {
                 await ReportAsync(connection, Reports, at, database, ct);
-                await SnapshotAsync(connection, Snapshots, at, database, ct);
+                await SnapshotAsync(connection, Snapshots, at, database, ReportWaitMs, ct);
             }
 
-            /* The report saw one database's pair and the snapshot the other's, in the same minute. */
+            /* The report saw one database's pair and the snapshot the other's, in the same minute. The snapshot's wait is twice as long,
+               so the longest wait in units of the report's is 2 when both count and 1 when only the report does. */
             await ReportAsync(connection, Mixed, at, "alpha", ct);
-            await SnapshotAsync(connection, Mixed, at, "beta", ct);
+            await SnapshotAsync(connection, Mixed, at, "beta", 2 * ReportWaitMs, ct);
 
             /* The blocking fact needs a watched window: wait samples in it, and one from before it. */
             foreach (var minutes in new[] { -4320, -20, -15, -10, -5, 0, 5 })
@@ -84,10 +86,10 @@ public sealed class BlockingCountsPerDatabaseLiveTests
             "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocking_status) VALUES ($1, $2, $3, $4, $2, $5, 82, 90, 6000, 'S', 'sleeping')",
             CollectionIdGenerator.Next(), at, id, Name(id), database);
 
-    private static Task SnapshotAsync(NpgsqlConnection connection, int id, DateTime at, string database, CancellationToken ct) =>
+    private static Task SnapshotAsync(NpgsqlConnection connection, int id, DateTime at, string database, int waitMs, CancellationToken ct) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
-            "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocking_status) VALUES ($1, $2, $3, $4, $2, $5, 82, 90, 6000, 'S', 'sleeping')",
-            CollectionIdGenerator.Next(), at, id, Name(id), database);
+            "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocking_status) VALUES ($1, $2, $3, $4, $2, $5, 82, 90, $6, 'S', 'sleeping')",
+            CollectionIdGenerator.Next(), at, id, Name(id), database, waitMs);
 
     /// <summary>Every read is compared at once, so a failure names each read that is wrong.</summary>
     private static void AssertCounts(long expected, List<(string Read, long Count)> counts) =>
@@ -111,6 +113,13 @@ public sealed class BlockingCountsPerDatabaseLiveTests
         var fleet = await DarlingFleetReader.GetFleetOverviewAsync(postgres, start, end, end, cancellationToken: ct);
         counts.Add(("fleet reports", fleet.Cards.Single(c => c.ServerId == Reports).BlockingCount));
         counts.Add(("fleet snapshots", fleet.Cards.Single(c => c.ServerId == Snapshots).BlockingCount));
+
+        /* A report in one database and a snapshot in the other: each database has its own source. */
+        var mixedCard = fleet.Cards.Single(c => c.ServerId == Mixed);
+        counts.Add(("summary mixed", (await DarlingHealthReader.GetServerSummaryAsync(postgres, Mixed, null, null, null, ct)).BlockingCount));
+        counts.Add(("summary mixed at a time", (await DarlingHealthReader.GetServerSummaryAsync(postgres, Mixed, end, null, null, ct)).BlockingCount));
+        counts.Add(("fleet mixed", mixedCard.BlockingCount));
+        counts.Add(("fleet mixed longest wait", (mixedCard.MaxBlockingWaitMs ?? 0) / ReportWaitMs));
 
         counts.Add(("merged list", (await DarlingBlockingReader.GetRecentBlockedProcessReportsAsync(postgres, Mixed, start, end, 50, ct)).Count));
 
@@ -159,6 +168,38 @@ public sealed class BlockingCountsPerDatabaseLiveTests
     [Theory]
     [InlineData(5, 2)]
     [InlineData(3, 1)]
+    public async Task TheActiveQueriesFact_CountsOneSessionIdInTwoDatabases(int edition, int expected) => await WithStoreAsync(edition, async (cs, at, ct) =>
+    {
+        await using (var connection = new NpgsqlConnection(cs))
+        {
+            await connection.OpenAsync(ct);
+            foreach (var database in BothDatabases)
+            {
+                /* The row without a session id is no session. */
+                foreach (var session in new[] { "57", "57", "NULL" })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, total_elapsed_time_ms, program_name) VALUES ($1, $2, $3, $4, " + session + ", $5, 'SELECT 1', 'running', 1000, 'Orders.Api')",
+                        CollectionIdGenerator.Next(), at, Reports, Name(Reports), database);
+                }
+            }
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(cs);
+        var context = new AnalysisContext
+        {
+            ServerId = Reports, ServerName = Name(Reports), TimeRangeStart = at.AddMinutes(-20), TimeRangeEnd = at.AddMinutes(5),
+            ServerUtcOffset = TimeSpan.Zero, CancellationToken = ct
+        };
+        var fact = (await new PgFactCollector(postgres).CollectFactsAsync(context)).Single(f => f.Key == "ACTIVE_QUERIES");
+
+        Assert.Equal(6, (int)fact.Metadata["total_snapshots"]);
+        Assert.Equal(expected, (int)fact.Metadata["distinct_sessions"]);
+    });
+
+    [Theory]
+    [InlineData(5, 2)]
+    [InlineData(3, 1)]
     public async Task TheViewer_CountsOnePairInTwoDatabases(int edition, int expected) => await WithStoreAsync(edition, async (cs, at, ct) =>
     {
         await using var viewer = new ViewerDataService(cs);
@@ -166,7 +207,7 @@ public sealed class BlockingCountsPerDatabaseLiveTests
         var end = at.AddMinutes(5);
         var counts = new List<(string Read, long Count)>();
         var cards = (await viewer.GetServerSummariesAsync(
-            new[] { Reports, Snapshots }.Select(id => new DarlingServer(id, Name(id), Name(id), true, null)).ToList(), DateTime.UtcNow, null, ct)).Cards;
+            new[] { Reports, Snapshots, Mixed }.Select(id => new DarlingServer(id, Name(id), Name(id), true, null)).ToList(), DateTime.UtcNow, null, ct)).Cards;
 
         foreach (var id in new[] { Reports, Snapshots })
         {
@@ -181,8 +222,16 @@ public sealed class BlockingCountsPerDatabaseLiveTests
 
         counts.Add(("merged list", (await viewer.GetRecentBlockedProcessReportsAsync(Mixed, start, end, cancellationToken: ct)).Count));
 
-        /* The total adds the mixed server's one report to the two servers above. */
-        counts.Add(("fleet total", ((await viewer.GetFleetTotalsAsync(start, end, ct)).TotalBlockingEvents - 1) / 2));
+        /* A report in one database and a snapshot in the other: each database has its own source. */
+        var mixedCard = await viewer.GetServerSummaryAsync(Mixed, Name(Mixed), null, ct);
+        counts.Add(("card mixed", mixedCard.BlockingCount));
+        counts.Add(("card mixed longest wait", mixedCard.MaxBlockingWaitMs / ReportWaitMs));
+        counts.Add(("fleet card mixed", cards[Mixed].BlockingCount));
+        counts.Add(("fleet card mixed longest wait", cards[Mixed].MaxBlockingWaitMs / ReportWaitMs));
+        counts.Add(("calendar mixed", (await viewer.GetDailySummaryRangeAsync(Mixed, at.Date, at.Date.AddDays(1), ct)).Sum(r => (long)r.BlockingEvents)));
+
+        /* The total holds the three servers, which count the same. */
+        counts.Add(("fleet total of three", (await viewer.GetFleetTotalsAsync(start, end, ct)).TotalBlockingEvents / 3));
 
         AssertCounts(expected, counts);
     });

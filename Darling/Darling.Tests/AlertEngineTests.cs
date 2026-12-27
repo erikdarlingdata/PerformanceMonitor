@@ -2224,6 +2224,47 @@ public sealed class AlertEngineTests
         Assert.Single(h.Resolutions);
     }
 
+    /// <summary>
+    /// #13667: a restart forgets which database was blocked. On Azure SQL Database the open alert then clears once every listed database was
+    /// read after the restart, or at the 30-minute limit. An engine whose run reads the whole server clears at once.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, 5, false)]
+    [InlineData(true, true, 5, true)]
+    [InlineData(true, false, 31, true)]
+    [InlineData(false, false, 5, true)]
+    public async Task BlockingWait_AfterARestart_ClearsOnceEveryDatabaseWasRead(bool azure, bool ledgerRead, int minutesLater, bool clears)
+    {
+        var h = new Harness();
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingWaitSecondsThreshold = 60;
+        var beforeRestart = h.Now.AddSeconds(-5);
+        var newestRun = beforeRestart;
+        var ledgerReadAt = beforeRestart;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, newestRun, 1,
+            azure ? new Dictionary<string, DateTime?> { ["shop"] = newestRun, ["ledger"] = ledgerReadAt } : null);
+        h.Adapter.BlockingWait = new CurrentBlockingWaitResult(beforeRestart, 600_000, 2, true, 1) { BlockedDatabases = azure ? ["shop"] : [] };
+        await h.Build().EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal("Blocking Wait Time", Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        /* The first check after the restart comes before any new run: the last snapshot is stale and nothing was read again. */
+        h.Now = h.Now.AddMinutes(5);
+        var restarted = h.Build();
+        h.Adapter.BlockingWait = h.Adapter.BlockingWait with { SnapshotIsFresh = false };
+        await restarted.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Empty(h.Resolutions);
+
+        h.Now = h.Now.AddMinutes(minutesLater);
+        newestRun = h.Now.AddSeconds(-5);
+        if (ledgerRead)
+        {
+            ledgerReadAt = newestRun;
+        }
+
+        await restarted.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal(clears ? 1 : 0, h.Resolutions.Count);
+    }
+
     /// <summary>#13667: session 82 blocked in one database and session 82 blocking in another are two waits of one session each, not a chain.</summary>
     [Theory]
     [InlineData("shop", "ledger", 1)]
