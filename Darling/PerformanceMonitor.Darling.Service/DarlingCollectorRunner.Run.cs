@@ -602,6 +602,9 @@ public sealed partial class DarlingCollectorRunner
         long sqlMs = 0;
         long storageMs = 0;
         var rowsWritten = 0;
+        /* #13785: the databases of an enumerated run and those it read. Both stay empty when one statement reads the server. */
+        IReadOnlyList<string> itemsListed = [];
+        IReadOnlyList<string> itemsRead = [];
 
         /* #2851: whether the server-scoped branch ran at all. The phase values live on the context, beside PerItemOpenMs, so
            the stamps are property setters a reachability pin can see. Only this flag needs method scope, because the success
@@ -1477,6 +1480,7 @@ public sealed partial class DarlingCollectorRunner
                 var items = enumeration.Items;
                 collectionNote = enumeration.Note;
                 LogEnumerationProbeFailures(definition, server, enumeration.ProbeFailures);
+                itemsListed = [.. items, .. enumeration.ProbeFailures.Select(f => f.Item)];
 
                 if (items.Count == 0)
                 {
@@ -1484,6 +1488,7 @@ public sealed partial class DarlingCollectorRunner
                        empty-enumeration breadcrumb, the probe-failure summary, or both) rides onto the
                        collection_log row so it is distinguishable from a healthy collector whose databases
                        were simply quiet (#1837). Mirrors Lite's _lastCollectionNote. */
+                    SnapshotPassReach.For(definition.Name)?.PassEnded(server.ServerId, itemsListed, [], collectionTime, storedRows: false);
                     return new CollectorRunResult(0, sqlMs, 0, CollectorContext.NoMeasurements, enumeration.Note);
                 }
 
@@ -2102,6 +2107,7 @@ public sealed partial class DarlingCollectorRunner
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(driverResult.FirstError!).Throw();
                 }
 
+                itemsRead = driverResult.ItemsRead(items);
                 rowsWritten = driverResult.Rows;
                 sqlMs += driverResult.SqlMs;
                 storageMs += driverResult.StorageMs;
@@ -2529,10 +2535,10 @@ public sealed partial class DarlingCollectorRunner
             await DarlingXeSessions.RecreateLongQuerySessionsBelowSettingAsync(server, this, context.SessionRecreates, _logger, cancellationToken);
         }
 
-        /* #13784: the whole server was read in one statement and stored. An abandoned or failed run does not get here. */
+        /* #13784: the whole server was read in one statement, or item by item (#13785), and stored. An abandoned or failed run does not get here. */
         if (!definition.RunsPerDatabase(context.Target))
         {
-            SnapshotPassReach.For(definition.Name)?.PassEnded(server.ServerId, [], [], collectionTime, storedRows: rowsWritten > 0);
+            SnapshotPassReach.For(definition.Name)?.PassEnded(server.ServerId, itemsListed, itemsRead, collectionTime, storedRows: rowsWritten > 0);
         }
 
         _logger?.LogDebug("Collected {RowCount} {Collector} rows for server '{Server}'",
