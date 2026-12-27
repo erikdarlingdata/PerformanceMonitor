@@ -932,7 +932,7 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #8361: whether the server's role leaves <c>query_store_hints</c> nothing to read: every Query Store database in its newest
-    /// <c>query_store_health</c> capture is a readable secondary, or, with none, its newest <c>ag_replica_role</c> is Secondary. Never
+    /// <c>query_store_health</c> capture is a readable secondary, or, with none, its newest stored replica role is Secondary. Never
     /// when a <c>query_store_replica</c> is set. Same store facts as <see cref="DarlingQueryStoreReadableSecondary"/>.
     /// With the <c>query_store_health</c> collector disabled the capture is frozen (#8402): a PRIMARY or SECONDARY role overrules it,
     /// else the newest query_store run decides. #8541: the collector's newest run that stored no row keeps the gate closed for an hour
