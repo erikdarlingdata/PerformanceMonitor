@@ -942,7 +942,7 @@ export function chartStartNotes() {
 /*
  * The partial-window facts of a read that stopped at its row limit (#5644 W12), or null. Two shapes carry them: the server's
  * window-floor fields (`window_truncated` with `oldest_shown_utc`: the reads WebDataStartNote lists, rewritten by readTool), and a
- * newest-first page that says it was cut (`truncated: true` with `oldest_returned_collection_time` and an `*_desc` order: the
+ * newest-first page that says it was cut (`truncated: true` with `oldest_returned_collection_time` and a time order: the
  * active-query page, whose cap of 50 rows covers about an hour of a "last 24 hours" panel). A cut that names no time (a list
  * ranked by something other than time) is not a partial window, so it gets nothing. `{ text, oldest }`: the sentence for a
  * strip above the panel, and the page's oldest instant.
@@ -955,7 +955,7 @@ export function cappedReadNote(data, desc) {
   if (data.truncated !== true) return null;
   const oldest = data.oldest_returned_collection_time;
   if (typeof oldest !== "string" || !parseUtc(oldest)) return null;
-  if (!/_desc$|newest/.test(String(data.order == null ? "" : data.order))) return null;
+  if (!/^collection_time_desc$|newest/.test(String(data.order == null ? "" : data.order))) return null;
   const noun = desc && desc.viz === "line" ? "chart" : "grid";
   const shown = Number(data.snapshots_returned);
   const total = Number(data.total_snapshots);
