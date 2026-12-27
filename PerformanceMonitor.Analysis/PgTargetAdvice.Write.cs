@@ -484,7 +484,7 @@ public static partial class PgTargetAdvice
                       "get_pg_write_stats over a busy window for wal_bytes and the requested-vs-timed split. ").Append(UnmeasuredWalSteps);
         }
 
-        sb.Append("max_wal_size is reloadable (no restart; on a managed service it is changed " + ManagedSettings + "). Counter-objectives: pg_wal " +
+        sb.Append("The setting is reloadable (no restart; on a managed service it is changed " + ManagedSettings + "). Counter-objectives: pg_wal " +
                   "grows to roughly the new size on disk, and crash recovery replays up to that much WAL, size the volume and " +
                   "the recovery-time expectation with it. wal_compression trades CPU for fewer full-page-image bytes and is the " +
                   "other lever on the same ratio.");
