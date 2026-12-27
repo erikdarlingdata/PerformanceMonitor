@@ -390,6 +390,12 @@ VALUES ($1, $2, $3, $4, $5,
         Assert.Null(notChecked.EstMonthlySavings);
         Assert.Contains("NewDb", notChecked.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("scratch_1", notChecked.Detail, StringComparison.Ordinal);
+
+        /* #13646: the only encrypted database of the newest capture was dropped after it. That is no secondary copy, so the advice stays. */
+        foreach (var (database, encrypted) in new[] { ("tempdb", false), ("Sales", false), ("Dropped", true) })
+            await InsertConfigAsync(connection, ct, now.AddDays(-1), database, encrypted);
+        await StatesAsync(now.AddMinutes(-5), listed);
+        Assert.Equal(400m, (await LicensingAsync()).EstMonthlySavings);
     }
 
     /* #13610: the captured row belongs to the dropped database of that name, so its encryption flag says nothing about the new one. */

@@ -396,7 +396,7 @@ public sealed class DarlingMcpServerTrendTools
            precondition with the one message the Collection Health row and get_tempdb_trend carry, not "check that
            collection is running". tempdb_file_io is asked about too: its rows arrive with the same tempdb read. */
         if (metric is "tempdb_size" or "tempdb_file_io"
-            && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.ServerName, "tempdb_stats", cancellationToken) is { } refused)
+            && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.ServerName, "tempdb_stats", (start, end), cancellationToken) is { } refused)
         {
             return refused;
         }

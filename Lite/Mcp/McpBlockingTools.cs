@@ -46,7 +46,7 @@ public sealed class McpBlockingTools
                        read's own miss. A deadlock capture the collector cannot read returns zero rows
                        forever, which is byte-identical to a server that simply did not deadlock — the one
                        answer nobody should be given without being told. */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     /* #10250: no run of the collector ever logged is not an all-clear, so it is `unavailable`, not the healthy empty below; an
                        offline server's answer still comes first (NeverRanAsync leaves anything but an empty answer alone). */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks",
@@ -180,7 +180,7 @@ public sealed class McpBlockingTools
                 var quiet = "No deadlock XML available in this window.";
                 return RingBufferLossAnswer.AttachToEvents(await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "deadlocks")
                     /* #10204: the collector's newest run recorded a named skip: that is the answer, as get_deadlocks gives it. Darling's twin. */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Darling's twin. */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks",
                     await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", quiet,
@@ -477,7 +477,7 @@ public sealed class McpBlockingTools
                 return RingBufferLossAnswer.AttachToEvents(await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "blocked_process_report")
                     /* #2546: same order and same reason as get_deadlocks — a blocked-process capture the
                        collector cannot read is indistinguishable here from a server that never blocked. */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Darling's twin. */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report",
                     await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", quiet,
@@ -632,7 +632,7 @@ public sealed class McpBlockingTools
                 }
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Darling's twin. */
-                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report") is { } precondition)
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report", range: (anchorEnd.AddHours(-hours_back), anchorEnd)) is { } precondition)
                 {
                     return precondition;
                 }
@@ -706,7 +706,7 @@ public sealed class McpBlockingTools
                 }
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer, asked before the empty and unavailable words. Darling's twin. */
-                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks") is { } precondition)
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", range: (windowEnd.AddHours(-hours_back), windowEnd)) is { } precondition)
                 {
                     return precondition;
                 }
@@ -796,7 +796,7 @@ public sealed class McpBlockingTools
                 }
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
-                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats");
+                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "wait_stats", range: (windowEnd.AddHours(-hours_back), windowEnd));
                 if (precondition != null)
                 {
                     return precondition;

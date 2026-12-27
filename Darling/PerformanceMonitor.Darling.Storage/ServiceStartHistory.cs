@@ -219,7 +219,7 @@ DELETE FROM collect.service_start_rung_objects AS o
 USING gone
 WHERE o.start_id = gone.start_id;";
 
-    /// <summary>The newest starts, newest first, with the current flag. $1 limit, $2 host filter (null for every host), $3 earliest process start (naive UTC, null for no bound).</summary>
+    /// <summary>The newest starts, newest first, with the current flag. $1 limit, $2 host filter (null for every host), $3 earliest process start (naive UTC, null for no bound), $4 starts to skip.</summary>
     public const string SelectStartsSql = @"
 SELECT s.start_id, s.service_host, s.product_version, s.commit_id, s.process_started_at, s.schema_version_before, s.schema_version_after,
        s.store_ready_at, s.previous_stop_at, s.last_flush_at, s.error_count, s.warn_count, s.first_errors, s.first_warns,
@@ -230,7 +230,7 @@ FROM collect.service_starts AS s
 WHERE ($2::text IS NULL OR s.service_host = $2::text)
 AND   ($3::timestamp IS NULL OR s.process_started_at >= $3::timestamp)
 ORDER BY s.process_started_at DESC, s.start_id
-LIMIT $1;";
+LIMIT $1 OFFSET $4;";
 
     /// <summary>
     /// The starts since $1 (naive UTC) whose build differs from the same host's previous start, oldest first. The previous start is found among all
@@ -333,11 +333,11 @@ ORDER BY r.start_id, r.attempt, r.started_at, r.rung_version;";
     /// </summary>
     public static Task<IReadOnlyList<ServiceStartRecord>> ReadAsync(
         NpgsqlDataSource dataSource, int limit, string? serviceHost, CancellationToken cancellationToken = default)
-        => ReadAsync(dataSource, limit, serviceHost, sinceUtc: null, cancellationToken);
+        => ReadAsync(dataSource, limit, serviceHost, sinceUtc: null, offset: 0, cancellationToken);
 
-    /// <summary>The starts that began at or after <paramref name="sinceUtc"/> (all of them when null), as <see cref="ReadAsync(NpgsqlDataSource, int, string?, CancellationToken)"/> returns them.</summary>
+    /// <summary>The starts that began at or after <paramref name="sinceUtc"/> (all of them when null) after the newest <paramref name="offset"/>, as <see cref="ReadAsync(NpgsqlDataSource, int, string?, CancellationToken)"/> returns them.</summary>
     public static async Task<IReadOnlyList<ServiceStartRecord>> ReadAsync(
-        NpgsqlDataSource dataSource, int limit, string? serviceHost, DateTime? sinceUtc, CancellationToken cancellationToken = default)
+        NpgsqlDataSource dataSource, int limit, string? serviceHost, DateTime? sinceUtc, int offset, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
 
@@ -348,6 +348,7 @@ ORDER BY r.start_id, r.attempt, r.started_at, r.rung_version;";
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
             command.Parameters.Add(Nullable(NpgsqlDbType.Text, serviceHost));
             command.Parameters.Add(Nullable(NpgsqlDbType.Timestamp, sinceUtc is { } since ? Naive(DateTime.SpecifyKind(since, DateTimeKind.Utc)) : null));
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = offset });
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {

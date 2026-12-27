@@ -908,6 +908,10 @@ public sealed class DarlingMcpHostService : BackgroundService
                         ? DarlingServerConnector.ResolveConnectionString(server, _logger)
                         : null;
                 },
+                /* #13652: this host holds no connected runtime, so the edition is the one the worker stored at its last connect. */
+                async (serverId, cancellationToken) =>
+                    (await DarlingEngineCapability.ReadServerEngineAsync(postgres, serverId, cancellationToken)).EngineEdition
+                        == CollectorEngineCapability.AzureSqlDatabaseEngineEdition,
                 _logger);
 
             /* #4286 review, Low 1: with no EnvironmentName set here, an ASPNETCORE_ENVIRONMENT or

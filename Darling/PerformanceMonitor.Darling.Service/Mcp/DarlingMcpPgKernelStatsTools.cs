@@ -66,7 +66,7 @@ public sealed class DarlingMcpPgKernelStatsTools
                 var bare = await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_kernel_stats", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_kernel_stats", cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_kernel_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (bare is not null)
                 {
                     return bare;

@@ -1221,7 +1221,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL instance cluster grid build", () => PgInstanceClusterGrid.ItemsSource = clusterRows);
 
         /* #13135: the members are stored even when AWS refuses the maintenance call, so an empty list then is not a count of none. */
-        var notRead = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(cluster.CollectionTimeUtc, timer) : null;
+        var notRead = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(cluster.CollectionTimeUtc, endUtc, timer) : null;
 
         ShowNote(PgInstanceClusterNote, GoogleInstancesNameNote(_server, clusterRows.Count) ?? await WatchedPanelNotePartsAsync("pg_instance_cluster", clusterRows.Count,
             "No cluster snapshot was stored in this window.",
@@ -2424,10 +2424,10 @@ public partial class ViewerServerTab
             "This server has no logical replication subscription in this window, so there is no subscriber to fall behind. Zero rows is the healthy answer here, not a missing read.");
         ShowNote(PgSubscriptionsNote, rows.Count == 0
             ? PanelNoteParts("pg_subscription_stats", 0, subscriptionShort, subscriptionFull)
-            : new PanelNoteText($"{CountText.Plural(rows.Count, "subscription")}, {stalled} with no apply worker or with errors in the window"
+            : new PanelNoteText($"{CountText.Plural(rows.Count, "subscription")}, {stalled} with no apply worker or with errors that continue"
               + (stalled == 0 ? "" : " (tinted, listed first)")
               + ". A blank error count means the server is older than PostgreSQL 15, so it is unknown.",
-                "Errors are counted across the window. A disabled subscription is not flagged unless it logged errors."));
+                "The error columns count the whole window. A subscription whose errors stopped is not flagged, and a disabled one is flagged only when it logged errors."));
     }
 
     /// <summary>
@@ -2757,8 +2757,10 @@ public partial class ViewerServerTab
 
         if (await Timed(timer, "PostgreSQL pg_cron hidden jobs read", _dataService.GetPgCronJobsHiddenAsync(_server.ServerId, startUtc, endUtc)))
         {
+            var past = WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow);
             ShowNote(PgCronJobsNote, new PanelNoteText(
-                (rows.Count == 0 ? string.Empty : counts) + "Jobs of other logins may be hidden.", PgCronJobRunsCollector.JobsHiddenNote));
+                (rows.Count == 0 ? string.Empty : counts) + (past ? "Jobs of other logins may have been hidden in this range." : "Jobs of other logins may be hidden."),
+                past ? PgCronJobRunsCollector.JobsHiddenThenNote : PgCronJobRunsCollector.JobsHiddenNote));
             return;
         }
 

@@ -65,7 +65,7 @@ public sealed class DarlingMcpLatchSpinlockTools
             if (rows.Count == 0)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "latch_stats", cancellationToken)
                     /* #10212: the collector's newest run recorded a named precondition: say what to fix, before the window notice. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "latch_stats", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "latch_stats", (windowStart, windowEnd), cancellationToken)
                     /* #7010: an answer with no rows over a window the store may not reach back to is not a true negative, so the window
                        keys ride on it under hints, as get_waiting_tasks writes them. A failed probe leaves the hints off. */
                     ?? McpHelpers.Status("unavailable", "No latch statistics available in the requested time range.",
@@ -171,7 +171,7 @@ public sealed class DarlingMcpLatchSpinlockTools
             if (rows.Count == 0)
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "spinlock_stats", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "spinlock_stats", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "spinlock_stats", (windowStart, windowEnd), cancellationToken)
                     /* #7010: an answer with no rows over a window the store may not reach back to is not a true negative, so the window
                        keys ride on it under hints, as get_waiting_tasks writes them. A failed probe leaves the hints off. */
                     ?? McpHelpers.Status("unavailable", "No spinlock statistics available in the requested time range.",

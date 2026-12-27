@@ -374,6 +374,55 @@ GROUP BY database_name, query_hash", connection);
         return string.Join("; ", parts);
     }
 
+    /// <summary>#13522: a query tag cuts both windows before their first 100 are picked, in the daily table, the hourly rollup and the interval table alike.</summary>
+    [Fact]
+    public async Task AQueryTag_PicksItsFirst100AmongTheTagsOwnRows_FromEverySourceOfTheRead()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13522 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var loadedLegDeadline = LoadedLegDeadline();
+        await using var scratch = await QueryStoreComparisonHourlyReadLiveTests.BuiltDays.CloneAsync(baseCs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await ExecAsync(connection, "SET search_path = collect, config, public", ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        var current = (From: SeedFrom.AddDays(6).AddMinutes(380), To: End);
+        var baseline = (From: SeedFrom.AddDays(2).AddMinutes(380), To: SeedFrom.AddDays(5).AddMinutes(1220));
+        var margin = QueryStoreIntervalWide.PurgeEdgeMargin;
+        List<Item> every;
+        await using (var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct))
+        {
+            foreach (var (from, to) in new[] { current, baseline })
+            {
+                var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(connection, transaction, ServerId, from, to, margin, ct, useDailyTable: true, longestSpan: TimeSpan.FromHours(1));
+                Assert.True(plan is { SummaryDays.Count: > 0, SummaryHours.Count: > 0, WideRanges.Count: > 0 });
+            }
+
+            /* The oracle: the interval-table read with no cut to speak of. */
+            var uncut = ViewerDataService.QueryStoreComparisonTableSql(true, margin, true, margin).Replace("LIMIT 100", "LIMIT 100000", StringComparison.Ordinal);
+            await using var command = new NpgsqlCommand(uncut, connection, transaction);
+            ViewerDataService.AddComparisonParameters(command, ServerId, current.From, current.To, baseline.From, baseline.To);
+            command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
+            every = Sorted(await ViewerDataService.ReadComparisonRowsAsync(command, ct));
+        }
+
+        async Task<List<Item>> ReadAsync(string? tag) => Sorted(await viewer.GetQueryStoreComparisonAsync(
+            ServerId, current.From, current.To, baseline.From, baseline.To, null, null, ct, tags: await viewer.ResolveQueryTagFilterAsync(tag, ct)));
+        var all = await ReadAsync(null);
+        var shown = all.Select(i => i.Hash).ToHashSet(StringComparer.Ordinal);
+        var outside = every.First(i => i.Hash.Length > 0 && i.Exec > 0 && i.BExec > 0 && !shown.Contains(i.Hash)).Hash;
+        var top = all.Where(i => i.Hash.Length > 0 && i.BExec > 0).MaxBy(i => i.Exec)!.Hash;
+        await QueryTagReadsTierLiveTests.TagAsync(connection, ServerId, "hash", "CompareTag", [outside, top], ct);
+
+        Assert.Equal(every.Where(i => i.Hash == outside || i.Hash == top), await ReadAsync("CompareTag"));
+        var untagged = await ReadAsync(ViewerDataService.UntaggedChoice);
+        Assert.True(untagged.Count >= 100, $"untagged answered {untagged.Count} rows");
+        Assert.DoesNotContain(untagged, i => i.Hash == outside || i.Hash == top);
+        Assert.Null(viewer.LastComparisonTableReadFailure);
+    }
+
     /// <summary>The store that <see cref="SeedAsync"/> fills, built once and cloned per test. The hourly read's tests build on it too.</summary>
     internal static readonly PreparedStore SeededStore = new(parent: null, async (_, connectionString, ct) =>
     {

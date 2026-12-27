@@ -77,31 +77,31 @@ public sealed class FileIoDatabaseFilterLiveTests
             await SeedAsync(cs!, ct);
 
             /* The newest capture holds A and C only (B was in the older ones), so it is the same capture for every filter. */
-            var all = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, ServerId, DatabaseFilter.All, ct);
+            var all = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, ServerId, DatabaseFilter.All, cancellationToken: ct);
             Assert.Equal(new[] { DbA, DbA, DbC }, all.Rows.Select(r => r.DatabaseName).Order().ToArray());
             var viaDefault = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, ServerId, cancellationToken: ct);
             Assert.Equal(all.Rows.Count, viaDefault.Rows.Count);
 
-            var ab = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, ServerId, DatabaseFilter.Of([DbA, DbB]), ct);
+            var ab = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, ServerId, DatabaseFilter.Of([DbA, DbB]), cancellationToken: ct);
             Assert.Equal(new[] { DbA, DbA }, ab.Rows.Select(r => r.DatabaseName).ToArray());
             Assert.Equal(all.CapturedAt, ab.CapturedAt);
 
-            var bc = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, ServerId, DatabaseFilter.Of([DbB, DbC]), ct);
+            var bc = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, ServerId, DatabaseFilter.Of([DbB, DbC]), cancellationToken: ct);
             Assert.Equal(new[] { DbC }, bc.Rows.Select(r => r.DatabaseName).ToArray());
             Assert.Equal(all.CapturedAt, bc.CapturedAt);
 
             /* B has rows in the store but none in the newest capture: the filtered snapshot is empty, the capture is not. */
-            var b = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, ServerId, DatabaseFilter.One(DbB), ct);
+            var b = await DarlingDataReader.GetLatestFileIoStatsAsync(postgres, ServerId, DatabaseFilter.One(DbB), cancellationToken: ct);
             Assert.True(b.IsEmpty);
-            Assert.NotNull(await DarlingDataReader.GetLatestFileIoCaptureAsync(postgres, ServerId, ct));
-            Assert.Null(await DarlingDataReader.GetLatestFileIoCaptureAsync(postgres, EmptyServerId, ct));
+            Assert.NotNull(await DarlingDataReader.GetLatestFileIoCaptureAsync(postgres, ServerId, cancellationToken: ct));
+            Assert.Null(await DarlingDataReader.GetLatestFileIoCaptureAsync(postgres, EmptyServerId, cancellationToken: ct));
 
             /* The tool overload: the page holds only the chosen databases and names them. */
-            var page = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.Of([DbA, DbB]), ct)).RootElement;
+            var page = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.Of([DbA, DbB]), cancellationToken: ct)).RootElement;
             Assert.Equal("the chosen databases", page.GetProperty("database_name").GetString());
             Assert.Equal(DateTime.SpecifyKind(all.CapturedAt!.Value, DateTimeKind.Utc).ToString("o"), page.GetProperty("captured_at").GetString());
             Assert.All(page.GetProperty("files").EnumerateArray(), f => Assert.Equal(DbA, f.GetProperty("database_name").GetString()));
-            var one = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.One(DbC), ct)).RootElement;
+            var one = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.One(DbC), cancellationToken: ct)).RootElement;
             Assert.Equal(DbC, one.GetProperty("database_name").GetString());
             var every = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName)).RootElement;
             Assert.Equal(JsonValueKind.Null, every.GetProperty("database_name").ValueKind);
@@ -109,13 +109,13 @@ public sealed class FileIoDatabaseFilterLiveTests
 
             /* Empty path: the newest capture exists and holds none of the chosen databases. A true negative, not "unavailable",
                and the sentence names the database (one) or the set (two or more), never the server. */
-            var emptyOne = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.One(DbB), ct)).RootElement;
+            var emptyOne = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.One(DbB), cancellationToken: ct)).RootElement;
             Assert.Equal("empty", emptyOne.GetProperty("status").GetString());
             Assert.Contains("for the database " + DbB, emptyOne.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Equal(DbB, emptyOne.GetProperty("database_name").GetString());
             /* The advice word follows the count: one name says "The name", two or more say "The names". */
             Assert.Contains("The name must match", emptyOne.GetProperty("message").GetString(), StringComparison.Ordinal);
-            var emptyMany = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.Of([DbB, "NoSuchDb"]), ct)).RootElement;
+            var emptyMany = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, ServerName, DatabaseFilter.Of([DbB, "NoSuchDb"]), cancellationToken: ct)).RootElement;
             Assert.Equal("empty", emptyMany.GetProperty("status").GetString());
             Assert.Contains("for the chosen databases", emptyMany.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Equal("the chosen databases", emptyMany.GetProperty("database_name").GetString());
@@ -124,7 +124,7 @@ public sealed class FileIoDatabaseFilterLiveTests
 
             /* Unavailable path: a server with no file I/O row at all stays "not collected" under a filter, and says which
                databases the call was limited to. */
-            var never = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, EmptyServerName, DatabaseFilter.Of([DbA, DbB]), ct)).RootElement;
+            var never = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, EmptyServerName, DatabaseFilter.Of([DbA, DbB]), cancellationToken: ct)).RootElement;
             Assert.NotEqual("empty", never.GetProperty("status").GetString());
             Assert.Equal("the chosen databases", never.GetProperty("database_name").GetString());
             var neverAll = JsonDocument.Parse(await DarlingMcpDataTools.GetFileIoStats(postgres, EmptyServerName)).RootElement;

@@ -3370,7 +3370,7 @@ internal static class PgDisplay
         public long SyncSeqErrorsSort { get; init; }
         public string CaptureTime { get; init; } = "";
         public DateTime CaptureTimeUtc { get; init; }
-        /// <summary>True for a subscription the analysis flags: enabled with no apply worker, or with errors in the window. The row is tinted.</summary>
+        /// <summary>True for a subscription the analysis flags: no apply worker, or errors that continue. The row is tinted.</summary>
         public bool IsStalled { get; init; }
         /// <summary>True when the lag is at or over the replay lag at which a standby counts as stalled. The row is tinted.</summary>
         public bool IsLagging { get; init; }

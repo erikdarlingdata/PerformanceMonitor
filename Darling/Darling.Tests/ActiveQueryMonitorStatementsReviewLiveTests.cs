@@ -95,7 +95,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
     }
 
     /* The wait drill-down's chain view walks the Viewer's snapshot read to find each waiter's head blocker. The monitor's session 50 heads the chain and the
-       application's session 60 waits on it. The grid read leaves 50 out, so the walk finds no head; the chain walk passes includeMonitor and reaches 50. */
+       application's session 60 waits on it. The grid read leaves 50 out, so the walk cannot see its request; the chain walk passes includeMonitor and reaches 50. */
     [Fact]
     public async Task TheWaitDrillDownChainWalk_ReachesAHeadBlockerThatIsAMonitorSession()
     {
@@ -122,12 +122,67 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
             var (_, grid) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct);
             var waiters = grid.Select(Info).ToList();
             Assert.Equal(60, Assert.Single(waiters).SessionId);
-            Assert.Empty(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, waiters));
+            /* Without the monitor's rows the head looks like a session that runs nothing (#13459). */
+            Assert.Contains("no running request", Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, waiters)).BlockingPath, StringComparison.Ordinal);
 
             var (_, all) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct, includeMonitor: true);
             var head = Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, all.Select(Info)));
             Assert.Equal(50, head.SessionId);
             Assert.Equal(1, head.BlockedSessionCount);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #13459: 1,100 cheap requests, one a second, over the newest 20 minutes, and one snapshot 30 minutes ago. In it session 60 has two requests
+    /// with a grant of their own and the highest CPU, 61 waits for 62, and 62 waits for 63, which has no request there.
+    /// </summary>
+    private static async Task SeedBusyRangeAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        await using var seed = postgres.CreateCommand($"""
+            INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, blocking_session_id, wait_type, cpu_time_ms, request_id, requested_memory_mb, program_name)
+            SELECT 134590000 + n, date_trunc('second', now() AT TIME ZONE 'UTC') - make_interval(secs => 60 + n), {ServerId}, '{ServerName}', 1000 + n, 'AppDb', 'SELECT 1', 'running', 0, NULL, 10, 0, 1, 'Orders.Api'
+            FROM generate_series(1, 1100) AS n
+            UNION ALL
+            SELECT 134595000 + v.id, date_trunc('second', now() AT TIME ZONE 'UTC') - INTERVAL '30 minutes', {ServerId}, '{ServerName}', v.session_id, 'AppDb', 'SELECT 1', 'running', v.blocker, v.wait, v.cpu, v.request_id, v.grant_mb, 'Orders.Api'
+            FROM (VALUES (1, 60, 0, NULL, 90000, 0, 10), (2, 60, 0, NULL, 80000, 1, 20), (3, 61, 62, 'LCK_M_X', 5, 0, 0), (4, 62, 63, 'LCK_M_S', 5, 0, 0)) AS v (id, session_id, blocker, wait, cpu, request_id, grant_mb)
+            """);
+        await seed.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>#13459: the Viewer's drill-down over the same range as the MCP answer's test.</summary>
+    [Fact]
+    public async Task TheWaitDrillDown_ReadsTwoRequestsOfASession_AHeadWithoutARequest_AndTheHighestRowsPastTheCap()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+        try
+        {
+            using var connection = await OpenAndResetAsync(cs!, ct);
+            await using var postgres = NpgsqlDataSource.Create(cs!);
+            await SeedBusyRangeAsync(postgres, ct);
+            /* Two snapshots after it, session 70 has a request that waits for 71 and one that does not, and 71 runs. */
+            var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await InsertAsync(connection, end.AddMinutes(-25), 71, "Orders.Api", 0, "SELECT head", ct);
+            await InsertAsync(connection, end.AddMinutes(-25), 70, "Orders.Api", 71, "SELECT victim", ct);
+            await InsertAsync(connection, end.AddMinutes(-25), 70, "Orders.Api", 0, "SELECT other", ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE query_snapshots SET wait_type = 'LCK_M_X' WHERE server_id = $1 AND query_text = 'SELECT victim'", ServerId);
+
+            await using var viewer = new ViewerDataService(cs!);
+            var (total, rows) = await viewer.GetRankedQuerySnapshotsAsync(ServerId, end.AddHours(-1), end, "CpuTimeMs", ct);
+            Assert.Equal(1107, total);
+            Assert.Equal(1000, rows.Count);
+            Assert.Equal(new[] { (60, 0), (60, 1) }, rows.Take(2).Select(r => (r.SessionId, r.RequestId)));
+
+            var (_, heads) = await viewer.GetHeadBlockersAsync(ServerId, "LCK_M_X", end.AddHours(-1), end, ct);
+            Assert.Equal(new[] { (71, "running", 1), (63, "no running request", 1) }, heads.Select(h => (h.SessionId, h.Status, h.BlockedSessionCount)));
+            Assert.Equal("SELECT head", heads[0].QueryText);
             bodySucceeded = true;
         }
         finally

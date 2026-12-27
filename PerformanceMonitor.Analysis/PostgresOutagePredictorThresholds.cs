@@ -94,8 +94,8 @@ public static class PostgresOutagePredictorThresholds
     /// </summary>
     public const int XminMinimumObservations = 5;
 
-    /* Replication slots. No byte threshold for the terminal states — `lost` and `unreserved` are failures
-       that have already happened, at any size. For a slot merely retaining WAL, 10 GB is the point where
+    /* Replication slots. No byte threshold for `lost` (the WAL is gone) and `unreserved` (the next
+       checkpoint can remove it), at any size. For a slot merely retaining WAL, 10 GB is the point where
        an unbounded pile stops being noise on any volume worth monitoring; growth is what escalates it,
        since max_slot_wal_keep_size defaults to -1 and nothing will stop it. */
 

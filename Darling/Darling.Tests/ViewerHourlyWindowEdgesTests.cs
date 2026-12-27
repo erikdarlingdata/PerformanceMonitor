@@ -120,6 +120,27 @@ public sealed class ViewerHourlyWindowEdgesTests
         Assert.Null(Coverage().HourlyEndCeiling(TimescaleSupport.QueryStatsIoHourlyView, Aligned));
     }
 
+    /// <summary>#13522: past raw retention a comparison window takes each hour that starts in it, the last one whole, up to the rollup's ceiling. Raw rows
+    /// follow only from there on. Hours count from the aligned one.</summary>
+    [Theory]
+    [InlineData(0.0, 1.0, 9, 0, 1, false)]
+    [InlineData(0.5, 1.5, 9, 1, 2, false)]
+    [InlineData(0.0, 2.0, 9, 0, 2, false)]
+    [InlineData(0.5, 8.5, 6, 1, 6, true)]
+    public void AComparisonWindowPastRaw_TakesTheHoursTheGridTakes(double from, double to, int ceiling, int first, int end, bool rawAfter)
+    {
+        const string View = TimescaleSupport.QueryStatsIoHourlyView;
+        var coverage = Coverage(
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [View] = Aligned.AddDays(-1) },
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [View] = Aligned.AddHours(ceiling) });
+
+        var window = ViewerDataService.PlanComparisonWindow(
+            RollupAvailability.All, coverage, RetentionTier.Hourly, View, TimescaleSupport.QueryStatsHourlyView, Aligned.AddHours(from), Aligned.AddHours(to));
+
+        Assert.Equal((Aligned.AddHours(first), Aligned.AddHours(end)), window.Whole);
+        Assert.Equal((false, rawAfter), (window.RawBefore, window.RawAfter));
+    }
+
     [Fact]
     public void HourlyEdgesNote_NamesACeilingTheFloorAndAnUnalignedEnd_AndSaysNothingWhenNoEdgeMoved()
     {

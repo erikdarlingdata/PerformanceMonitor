@@ -82,31 +82,68 @@ AND   capture_time = (SELECT MAX(capture_time) FROM v_query_store_health WHERE s
 AND   ($2::text[] IS NULL OR database_name = ANY($2))
 ORDER BY lower(database_name), database_name";
 
+    /// <summary><see cref="LatestQueryStoreStatesSql"/> as of the end of a range that ends in the past (#13447). $3 is that end.</summary>
+    public const string QueryStoreStatesAsOfSql = @"
+SELECT database_name, actual_state, capture_time, interval_length_minutes, readonly_reason::integer
+FROM v_query_store_health
+WHERE server_id = $1
+AND   capture_time = (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1 AND capture_time <= $3)
+AND   ($2::text[] IS NULL OR database_name = ANY($2))
+ORDER BY lower(database_name), database_name";
+
     /// <summary>
     /// The <c>precondition</c> envelope when the collector serving this read recorded one on its most recent run, else <c>null</c>
     /// and the caller falls through to its own <c>empty</c>/<c>unavailable</c> miss.
+    /// </summary>
+    public static Task<string?> StatusAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        CancellationToken cancellationToken = default) =>
+        StatusAsync(postgres, serverId, serverName, collectorName, null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="StatusAsync(NpgsqlDataSource, int, string, string, CancellationToken)"/> for a read over <paramref name="range"/>. When it ends in
+    /// the past, only its own newest run counts, and a range with no run gets null (#13447). Every read that takes <c>as_of</c> passes its range.
     /// </summary>
     public static async Task<string?> StatusAsync(
         NpgsqlDataSource postgres,
         int serverId,
         string serverName,
         string collectorName,
+        (DateTime StartUtc, DateTime EndUtc)? range,
         CancellationToken cancellationToken = default)
     {
-        var (message, status) = await ReadMessageAsync(postgres, serverId, serverName, collectorName, cancellationToken);
-        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message));
+        var (message, status) = await ReadMessageAsync(postgres, serverId, serverName, collectorName, range, cancellationToken);
+        if (message is null)
+        {
+            return null;
+        }
+
+        /* #13524: the page words a structured reason itself and would leave out the time no run can read any more, so that answer has none. */
+        return range is { } asked && await CollectorWatchReader.PartReadNoteAsync(postgres, serverId, collectorName, asked.StartUtc, asked.EndUtc, cancellationToken: cancellationToken) is { } lost
+            ? McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, $"{lost} {message}")
+            : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message, WatchedRange.IsPast(range)));
     }
 
     /// <summary>
-    /// #12273: the message of <see cref="StatusAsync"/> without its envelope, for a composite answer that carries its own status word per
+    /// #12273: the message of <see cref="StatusAsync(NpgsqlDataSource, int, string, string, CancellationToken)"/> without its envelope, for a composite answer that carries its own status word per
     /// part. Null when the collector recorded no precondition on its most recent run, or the read failed.
     /// </summary>
-    public static async Task<string?> MessageAsync(
+    public static Task<string?> MessageAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken = default) =>
-        (await ReadMessageAsync(postgres, serverId, serverName, collectorName, cancellationToken)).Message;
+        MessageAsync(postgres, serverId, serverName, collectorName, null, cancellationToken);
+
+    /// <summary>The same over a range, see <see cref="StatusAsync(NpgsqlDataSource, int, string, string, ValueTuple{DateTime, DateTime}?, CancellationToken)"/>.</summary>
+    public static async Task<string?> MessageAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range,
+        CancellationToken cancellationToken = default) =>
+        (await ReadMessageAsync(postgres, serverId, serverName, collectorName, range, cancellationToken)).Message;
 
     private static async Task<(string? Message, string? Status)> ReadMessageAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string serverName, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range,
+        CancellationToken cancellationToken)
     {
         string? status;
         string? errorMessage;
@@ -115,7 +152,7 @@ ORDER BY lower(database_name), database_name";
         try
         {
             (status, errorMessage, observedUtc) =
-                await ReadLatestOutcomeAsync(postgres, serverId, collectorName, cancellationToken);
+                await ReadOutcomeForAsync(postgres, serverId, collectorName, range, cancellationToken);
         }
         catch (Exception)
         {
@@ -125,7 +162,7 @@ ORDER BY lower(database_name), database_name";
         var isCloudSql = CollectorRuntimePrecondition.IsNamedSkip(status)
             && CollectorRuntimePrecondition.MsdbGrantsByCollector.ContainsKey(collectorName)
             && await IsCloudSqlAsync(postgres, serverId, cancellationToken);
-        return (CollectorRuntimePrecondition.CollectionOutcomeMessage(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql), status);
+        return (CollectorRuntimePrecondition.CollectionOutcomeMessage(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql, WatchedRange.IsPast(range)), status);
     }
 
     /// <summary>Whether the last connect found the server to be Google Cloud SQL (<c>servers.is_cloud_sql</c>, #13192). NULL and a failed read are false: no claim.</summary>
@@ -146,14 +183,19 @@ ORDER BY lower(database_name), database_name";
 
     /// <summary>
     /// #8982: the status of <paramref name="collectorName"/>'s newest <c>collection_log</c> run on this server, or null when it has none or the read fails.
-    /// For a caller that must tell one named skip from another, which <see cref="StatusAsync"/>'s composed answer does not expose.
+    /// For a caller that must tell one named skip from another, which <see cref="StatusAsync(NpgsqlDataSource, int, string, string, CancellationToken)"/>'s composed answer does not expose.
     /// </summary>
+    public static Task<string?> LatestStatusAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken = default) =>
+        LatestStatusAsync(postgres, serverId, collectorName, null, cancellationToken);
+
+    /// <summary>The same over a range: the newest run inside it when it ends in the past, else the newest run of all (#13447).</summary>
     public static async Task<string?> LatestStatusAsync(
-        NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range, CancellationToken cancellationToken = default)
     {
         try
         {
-            var (status, _, _) = await ReadLatestOutcomeAsync(postgres, serverId, collectorName, cancellationToken);
+            var (status, _, _) = await ReadOutcomeForAsync(postgres, serverId, collectorName, range, cancellationToken);
             return status;
         }
         catch (Exception)
@@ -175,7 +217,7 @@ ORDER BY lower(database_name), database_name";
         LIMIT 1
         """;
 
-    /// <summary><see cref="LatestStatusAsync"/> for the runs in (<paramref name="windowStartUtc"/>, <paramref name="windowEndUtc"/>].</summary>
+    /// <summary><see cref="LatestStatusAsync(NpgsqlDataSource, int, string, CancellationToken)"/> for the runs in (<paramref name="windowStartUtc"/>, <paramref name="windowEndUtc"/>].</summary>
     public static async Task<string?> LatestStatusInWindowAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken = default)
     {
@@ -295,7 +337,7 @@ ORDER BY lower(database_name), database_name";
     /// <summary>
     /// #6453: the sentence for a read with no rows while its collector's newest run is <c>SUCCESS</c> with no note, so the
     /// server answered and had nothing, and the caller answers <c>empty</c>. Null otherwise or when the log read fails.
-    /// Call after <see cref="StatusAsync"/> and the engine gate, which are stronger answers.
+    /// Call after <see cref="StatusAsync(NpgsqlDataSource, int, string, string, CancellationToken)"/> and the engine gate, which are stronger answers.
     /// </summary>
     public static async Task<string?> HealthyEmptyMessageAsync(
         NpgsqlDataSource postgres,
@@ -320,18 +362,26 @@ ORDER BY lower(database_name), database_name";
         string? status;
         string? errorMessage;
         DateTime? observedUtc;
+        var quoteRun = true;
 
         try
         {
             (status, errorMessage, observedUtc) =
-                await ReadLatestOutcomeAsync(postgres, serverId, collectorName, cancellationToken);
+                await ReadOutcomeForAsync(postgres, serverId, collectorName, range, cancellationToken);
+            /* #13447: no run in the range answers (there is none, or its refusal was outweighed), so the newest run of all says whether
+               the collector is healthy. For a past range its time is not quoted. */
+            if (status is null && range is not null)
+            {
+                quoteRun = !WatchedRange.IsPast(range);
+                (status, errorMessage, observedUtc) = await ReadLatestOutcomeAsync(postgres, serverId, collectorName, cancellationToken);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return null;
         }
 
-        var message = CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        var message = CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, quoteRun: quoteRun);
         if (message is null || range is not { } asked)
         {
             return message is null ? null : new HealthyEmpty(message, null);
@@ -341,7 +391,7 @@ ORDER BY lower(database_name), database_name";
         var watched = await CollectorWatchReader.JudgeAsync(
             postgres, serverId, null, collectorName, asked.StartUtc, asked.EndUtc, cancellationToken: cancellationToken);
         return new HealthyEmpty(
-            CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, watched)!,
+            CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, watched, quoteRun)!,
             watched.IsAllClear ? null : watched.State);
     }
 
@@ -426,7 +476,7 @@ ORDER BY lower(database_name), database_name";
     /// <summary>
     /// The <c>precondition</c> envelope when the collector's <c>AppliesTo</c> gate is off while the server collects normally,
     /// else <c>null</c>. A collector not yet due gets <c>unavailable</c> (<see cref="CollectorRuntimePrecondition.GatedOffStatusWord"/>).
-    /// Call after <see cref="StatusAsync"/>, never instead of it: a recorded denial is better evidence.
+    /// Call after <see cref="StatusAsync(NpgsqlDataSource, int, string, string, CancellationToken)"/>, never instead of it: a recorded denial is better evidence.
     /// </summary>
     /// <param name="gateCandidates">Operator-facing text naming what could switch this collector off. The
     /// deciding facts are not persisted, so the caller supplies the candidates.</param>
@@ -483,11 +533,21 @@ ORDER BY lower(database_name), database_name";
     /// when at least one database in scope is READ_WRITE (Query Store collects somewhere the read could have looked, so the emptiness has another cause),
     /// and the precondition envelope when every database in scope reports not collecting. <see cref="DatabaseFilter.All"/> reads every database's state.
     /// </summary>
+    public static Task<string?> QueryStoreStatusAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        DatabaseFilter databases,
+        CancellationToken cancellationToken = default) =>
+        QueryStoreStatusAsync(postgres, serverId, serverName, databases, null, cancellationToken);
+
+    /// <summary>The same for a read up to <paramref name="endUtc"/>: a past end is answered by the configuration stored then, not by today's (#13447).</summary>
     public static async Task<string?> QueryStoreStatusAsync(
         NpgsqlDataSource postgres,
         int serverId,
         string serverName,
         DatabaseFilter databases,
+        DateTime? endUtc,
         CancellationToken cancellationToken = default)
     {
         List<CollectorRuntimePrecondition.QueryStoreDatabaseState> states;
@@ -496,15 +556,18 @@ ORDER BY lower(database_name), database_name";
         try
         {
             (states, observedUtc) =
-                await ReadQueryStoreStatesAsync(postgres, serverId, databases, cancellationToken);
+                await ReadQueryStoreStatesAsync(postgres, serverId, databases, endUtc, cancellationToken);
         }
         catch (Exception)
         {
             return null;
         }
 
-        var message = CollectorRuntimePrecondition.QueryStoreDisabledMessage(serverName, states, observedUtc);
-        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.QueryStoreDisabledStatusWord(states), message);
+        var past = endUtc is { } end && WatchedRange.EndsInThePast(end, DateTime.UtcNow);
+        var message = CollectorRuntimePrecondition.QueryStoreDisabledMessage(
+            serverName, states, observedUtc, past);
+        return message is null ? null : McpHelpers.Status(
+            CollectorRuntimePrecondition.QueryStoreDisabledStatusWord(states), message, past ? new { past_range = true } : null);
     }
 
     /// <summary>
@@ -537,7 +600,7 @@ ORDER BY lower(database_name), database_name";
     {
         try
         {
-            var (states, observedUtc) = await ReadQueryStoreStatesAsync(postgres, serverId, databases, cancellationToken);
+            var (states, observedUtc) = await ReadQueryStoreStatesAsync(postgres, serverId, databases, null, cancellationToken);
             var (status, _, _) = await ReadLatestOutcomeAsync(postgres, serverId, "query_store", cancellationToken);
             return CollectorRuntimePrecondition.QueryStoreFirstIntervalMessage(serverName, states, status, observedUtc);
         }
@@ -557,7 +620,7 @@ ORDER BY lower(database_name), database_name";
     {
         try
         {
-            var (states, observedUtc) = await ReadQueryStoreStatesAsync(postgres, serverId, databases, cancellationToken);
+            var (states, observedUtc) = await ReadQueryStoreStatesAsync(postgres, serverId, databases, null, cancellationToken);
             return CollectorRuntimePrecondition.QueryStoreNotWritingHint(states, observedUtc);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -579,7 +642,7 @@ ORDER BY lower(database_name), database_name";
     {
         try
         {
-            var (states, observedUtc) = await ReadQueryStoreStatesAsync(postgres, serverId, databases, cancellationToken);
+            var (states, observedUtc) = await ReadQueryStoreStatesAsync(postgres, serverId, databases, null, cancellationToken);
             return CollectorRuntimePrecondition.QueryStoreErrorNote(states, observedUtc, rowDatabases);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -620,28 +683,13 @@ ORDER BY lower(database_name), database_name";
         return McpHelpers.AppendToMessage(answer, await QueryStoreNotWritingHintAsync(postgres, serverId, databases, cancellationToken));
     }
 
-    private static async Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> ReadLatestOutcomeAsync(
-        NpgsqlDataSource postgres,
-        int serverId,
-        string collectorName,
-        CancellationToken cancellationToken)
-    {
-        await using var command = postgres.CreateCommand(LatestCollectorOutcomeSql);
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddInt(command, serverId);
-        DarlingMcpReadParameters.AddText(command, collectorName);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+    private static Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> ReadLatestOutcomeAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, CancellationToken cancellationToken) =>
+        ReadOutcomeForAsync(postgres, serverId, collectorName, null, cancellationToken);
 
-        if (!await reader.ReadAsync(cancellationToken))
-        {
-            return (null, null, null);
-        }
-
-        return (
-            reader.IsDBNull(0) ? null : reader.GetString(0),
-            reader.IsDBNull(1) ? null : reader.GetString(1),
-            reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
-    }
+    private static Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> ReadOutcomeForAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range, CancellationToken cancellationToken) =>
+        CollectorOutcomeStatements.ReadOutcomeAsync(postgres, serverId, collectorName, range, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /// <summary>
     /// #6932: when the newest collecting service process started, from the <c>config.service_version</c> row each service host writes at startup,
@@ -685,15 +733,22 @@ ORDER BY lower(database_name), database_name";
             NpgsqlDataSource postgres,
             int serverId,
             DatabaseFilter databases,
+            DateTime? endUtc,
             CancellationToken cancellationToken)
     {
+        var pastEnd = endUtc is { } end && WatchedRange.EndsInThePast(end, DateTime.UtcNow) ? endUtc : null;
         var states = new List<CollectorRuntimePrecondition.QueryStoreDatabaseState>();
         DateTime? observedUtc = null;
 
-        await using var command = postgres.CreateCommand(LatestQueryStoreStatesSql);
+        await using var command = postgres.CreateCommand(pastEnd is null ? LatestQueryStoreStatesSql : QueryStoreStatesAsOfSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
         command.Parameters.Add(databases.Parameter());
+        if (pastEnd is { } bound)
+        {
+            DarlingMcpReadParameters.AddTimestamp(command, bound);
+        }
+
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         while (await reader.ReadAsync(cancellationToken))

@@ -64,7 +64,7 @@ public sealed class DarlingMcpPgPredicateTools
                 var bare = await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (bare is not null)
                 {
                     return bare;

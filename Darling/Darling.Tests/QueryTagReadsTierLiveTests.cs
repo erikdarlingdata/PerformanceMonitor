@@ -48,7 +48,7 @@ public sealed class QueryTagReadsTierLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task TagAsync(NpgsqlConnection connection, int serverId, string kind, string tagName, string[] keys, CancellationToken ct)
+    internal static async Task TagAsync(NpgsqlConnection connection, int serverId, string kind, string tagName, string[] keys, CancellationToken ct)
     {
         await ExecAsync(connection, "INSERT INTO config.query_tags (name) VALUES ($1)", ct, tagName);
         foreach (var key in keys)

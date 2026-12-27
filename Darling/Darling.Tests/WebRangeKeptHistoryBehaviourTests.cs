@@ -454,7 +454,7 @@ public sealed class WebRangeKeptHistoryBehaviourTests
     }
 
     /// <summary>#8630: an alert notebook for an alert a day old carries <c>as_of</c> on every read cell. A read whose tool takes no <c>as_of</c>
-    /// (the server summary, the collection health) shows the present, so its cell says so and draws no "Pinned" badge. A read that takes one
+    /// (in this catalog the server summary and the collection health) shows the present, so its cell says so and draws no "Pinned" badge. A read that takes one
     /// (CPU utilization) keeps its badge.</summary>
     [Fact]
     public void AnAlertNotebookCell_WhoseReadTakesNoAsOf_SaysCurrentState_AndNeverPinned()

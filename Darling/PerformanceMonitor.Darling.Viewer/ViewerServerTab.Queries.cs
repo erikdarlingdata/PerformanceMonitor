@@ -205,6 +205,7 @@ public partial class ViewerServerTab
         public Func<DateTime, DateTime, DateTime, DateTime, Task<List<QueryStatsComparisonItem>>>? QueryStoreComparison { get; init; }
         /* #13344: why a baseline has no rows and where the stored ones start, handed (baseline start, baseline end). */
         public Func<DateTime, DateTime, Task<(WatchVerdict Verdict, DateTime? DataStart)>>? EmptyBaseline { get; init; }
+        public Func<DateTime, DateTime, Task<WatchVerdict>>? ComparedRange { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? RegressionsDataStart { get; init; }
         public Func<DateTime, DateTime, Task<ViewerQueryStoreRegressionsRead>>? Regressions { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? ClutterDataStart { get; init; }
@@ -294,7 +295,7 @@ public partial class ViewerServerTab
         var slicerTask = Timed(timer, "slicer read", QueriesReadsOverride?.TopQueriesSlicer?.Invoke(startUtc, endUtc) ?? _dataService.GetQueryStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         /* #11493: the comparison read uses neither the grid's answer nor the slicer's, so it starts beside them (null when Compare is None) and
            is awaited where it was before. It used to start only once both were in, which put its whole round trip behind theirs. */
-        var comparison = StartQueryStatsComparison(startUtc, endUtc, timer);
+        var comparison = StartQueryStatsComparison(startUtc, endUtc, tagFilter, timer);
         try
         {
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Query Stats");
@@ -448,7 +449,7 @@ public partial class ViewerServerTab
         var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopProceduresGrid?.Invoke(startUtc, endUtc) ?? _dataService.GetTopProceduresByCpuRoutedAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter), read => read.Rows.Count);
         var slicerTask = Timed(timer, "slicer read", QueriesReadsOverride?.TopProceduresSlicer?.Invoke(startUtc, endUtc) ?? _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         /* #11493: the comparison read starts beside the grid and slicer reads (see LoadTopQueriesAsync). */
-        var comparison = StartProcStatsComparison(startUtc, endUtc, timer);
+        var comparison = StartProcStatsComparison(startUtc, endUtc, tagFilter, timer);
         try
         {
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Procedure Stats");
@@ -538,7 +539,7 @@ public partial class ViewerServerTab
         /* Walk finding D15: the slicer's read starts beside the grid's (see LoadTopQueriesAsync). */
         var slicerTask = Timed(timer, "slicer read", QueriesReadsOverride?.QueryStoreSlicer?.Invoke(startUtc, endUtc) ?? _dataService.GetQueryStoreSlicerWithReachAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         /* #11493: the comparison read starts beside the grid and slicer reads (see LoadTopQueriesAsync). */
-        var comparison = StartQueryStoreComparison(startUtc, endUtc, timer);
+        var comparison = StartQueryStoreComparison(startUtc, endUtc, tagFilter, timer);
         try
         {
             await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, EmptyFailedQueryStoreGrid, mine.EmptiesGridAfterFailure);
@@ -1217,7 +1218,7 @@ public partial class ViewerServerTab
             var floorTask = _dataService.GetQueryStatsWindowFloorAsync(_server.ServerId, e.StartUtc, e.EndUtc);
             var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopQueriesGrid?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.GetTopQueriesByCpuRoutedAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter));
             /* #11493: the comparison read starts beside the grid's, not after it. */
-            comparison = StartQueryStatsComparison(e.StartUtc, e.EndUtc);
+            comparison = StartQueryStatsComparison(e.StartUtc, e.EndUtc, tagFilter);
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Query Stats");
             var read = dataReadTask.Result;
             var rows = read.Rows;
@@ -1302,7 +1303,7 @@ public partial class ViewerServerTab
             var floorTask = _dataService.GetProcedureStatsWindowFloorAsync(_server.ServerId, e.StartUtc, e.EndUtc);
             var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopProceduresGrid?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.GetTopProceduresByCpuRoutedAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter));
             /* #11493: the comparison read starts beside the grid's, not after it. */
-            comparison = StartProcStatsComparison(e.StartUtc, e.EndUtc);
+            comparison = StartProcStatsComparison(e.StartUtc, e.EndUtc, tagFilter);
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Procedure Stats");
             var read = dataReadTask.Result;
             var rows = read.Rows;
@@ -1419,7 +1420,7 @@ public partial class ViewerServerTab
             /* #3953 clause 4: a slicer selection is always a literal, user-drawn sub-range, never a preset. */
             var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.QueryStoreGrid?.Invoke(e.StartUtc, e.EndUtc) ?? _dataService.GetQueryStoreTopQueriesWithReachAsync(_server.ServerId, e.StartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, literalEndUtc: e.EndUtc, tags: tagFilter));
             /* #11493: the comparison read starts beside the grid's, not after it. */
-            comparison = StartQueryStoreComparison(e.StartUtc, e.EndUtc);
+            comparison = StartQueryStoreComparison(e.StartUtc, e.EndUtc, tagFilter);
             await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, EmptyFailedQueryStoreGrid, mine.EmptiesGridAfterFailure);
             var (rows, widePlan) = dataReadTask.Result;
             if (!mine.TakeGrid())

@@ -174,6 +174,24 @@ public static class CollectorRunTime
         return nowUtc <= latest + Grace ? nowUtc : SlotUtc(latestDate.AddDays(days), runAtMinute, serverId, localToUtc);
     }
 
+    /// <summary>How far back a last run can still decide the next one: the interval plus a day, the room its slot's spread, grace
+    /// and a 25-hour day need. An older run counts as never run (#13609).</summary>
+    public static TimeSpan LastRunFloor(int intervalMinutes) => TimeSpan.FromMinutes(intervalMinutes) + TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// <see cref="NextDue"/> from a stored last run (#13609). The run counts until the slot one interval after it, plus the grace,
+    /// has passed. That slot was then missed, and the next day's slot is due. The answer does not depend on when it is asked, so the
+    /// service's seed and a later read of the same run name the same slot.
+    /// </summary>
+    public static DateTime NextDueFromStoredRun(DateTime nowUtc, DateTime? lastRunUtc, int runAtMinute, int intervalMinutes, int serverId,
+        Func<DateTime, DateTime> localToUtc)
+    {
+        var counts = lastRunUtc is { } lastRun
+            && lastRun >= nowUtc - LastRunFloor(intervalMinutes)
+            && nowUtc <= NextDue(lastRun, lastRun, runAtMinute, intervalMinutes, serverId, localToUtc) + Grace;
+        return NextDue(nowUtc, counts ? lastRunUtc : null, runAtMinute, intervalMinutes, serverId, localToUtc);
+    }
+
     /// <summary>How far ahead of now a due time from <see cref="NextDue"/> can sit, for the clock-step check
     /// (<see cref="CollectorCadence.ClampDue"/>): the interval, plus an hour for the spread, plus an hour for a
     /// 25-hour autumn day. Pass it as the clamp's interval for a collector that has a run time; the plain interval

@@ -96,27 +96,31 @@ public sealed class McpServerInfoTools
     }
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
-    [McpServerTool(Name = "get_database_sizes"), Description("Gets database file sizes, space usage, and volume free space. Shows each database file with total size, used space, auto-growth settings, and the underlying volume's capacity. Use for capacity planning and identifying space pressure. LATEST IS A TIME: this reads the newest size snapshot, not a window, and captured_at is the instant it was collected - a volume's free space here is what it was AT that stamp, and a file that grew since is not reflected until the next collection.")]
+    [McpServerTool(Name = "get_database_sizes"), Description("Gets database file sizes, space usage, and volume free space. Shows each database file with total size, used space, auto-growth settings, and the underlying volume's capacity. Use for capacity planning and identifying space pressure. LATEST IS A TIME: this reads the newest size snapshot (with as_of, the newest at or before it), not a window, and captured_at is the instant it was collected - a volume's free space here is what it was AT that stamp, and a file that grew since is not reflected until the next collection.")]
     public static async Task<string> GetDatabaseSizes(
         LocalDataService dataService,
         ServerManager serverManager,
         [Description("Server name or display name.")] string? server_name = null,
-        [Description("Limit to one database. Omit for all databases.")] string? database_name = null)
+        [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null)
     {
         var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
         if (error != null) return error;
+
+        var asOfError = AsOfSnapshot.Resolve(as_of, out var asOfUtc);
+        if (asOfError != null) return asOfError;
 
         try
         {
             /* #5244: database_name appended LAST (H1). A blank is "no filter"; any other value is kept exactly (no trim) and matches
                exactly, as on Darling. The filter is on the newest snapshot's ROWS, so captured_at is the server's whatever the filter. */
             var names = string.IsNullOrWhiteSpace(database_name) ? null : new[] { database_name };
-            var rows = await dataService.GetLatestDatabaseSizeStatsAsync(resolved.ServerId, names);
+            var rows = await dataService.GetLatestDatabaseSizeStatsAsync(resolved.ServerId, names, asOfUtc);
             if (rows.Count == 0)
             {
                 /* A filter that matches no database in a snapshot that exists is an answer about the chosen database, not about
                    collection: the probe is the same newest-snapshot read, unfiltered (Darling's twin words it the same). */
-                if (names != null && await dataService.GetLatestDatabaseSizeStatsAsync(resolved.ServerId) is { Count: > 0 } snapshot)
+                if (names != null && await dataService.GetLatestDatabaseSizeStatsAsync(resolved.ServerId, asOfUtc: asOfUtc) is { Count: > 0 } snapshot)
                     return McpHelpers.StatusForDatabase("empty",
                         $"No database size rows for {McpDatabaseSelection.Scope(names)} on {resolved.DisplayName} in the snapshot captured at "
                         + $"{snapshot[0].CollectionTime:o}. Check the database name against the server's unfiltered get_database_sizes: the filter "
@@ -127,6 +131,9 @@ public sealed class McpServerInfoTools
                 return McpHelpers.WithDatabase(
                            await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "database_size_stats"),
                            McpDatabaseSelection.Describe(names))
+                    ?? (asOfUtc is DateTime at
+                        ? McpHelpers.StatusForDatabase("unavailable", AsOfSnapshot.NoneMessage("database size", AsOfSnapshot.HourlyLookback, at), McpDatabaseSelection.Describe(names))
+                        : null)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
                     ?? McpHelpers.WithDatabase(
                         await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "database_size_stats"),

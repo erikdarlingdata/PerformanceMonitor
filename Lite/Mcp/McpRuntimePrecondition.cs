@@ -26,14 +26,16 @@ internal static class McpRuntimePrecondition
 {
     /// <summary>
     /// The <c>precondition</c> envelope when the collector recorded one on its most recent run, else <c>null</c> and the caller falls
-    /// through to its own <c>empty</c> or <c>unavailable</c> miss.
+    /// through to its own <c>empty</c> or <c>unavailable</c> miss. Over a <paramref name="range"/> that ends in the past, only its own newest
+    /// run counts (#13447).
     /// </summary>
     public static async Task<string?> StatusAsync(
         LocalDataService dataService,
         int serverId,
         string serverName,
         string collectorName,
-        bool isCloudSql = false)
+        bool isCloudSql = false,
+        (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
         string? status;
         string? errorMessage;
@@ -42,7 +44,7 @@ internal static class McpRuntimePrecondition
         try
         {
             (status, errorMessage, observedUtc) =
-                await dataService.GetLatestCollectorOutcomeAsync(serverId, collectorName);
+                await dataService.GetLatestCollectorOutcomeAsync(serverId, collectorName, range);
         }
         catch (Exception)
         {
@@ -50,9 +52,10 @@ internal static class McpRuntimePrecondition
         }
 
         var message = CollectorRuntimePrecondition.CollectionOutcomeMessage(
-            serverName, collectorName, status, errorMessage, observedUtc, isCloudSql);
+            serverName, collectorName, status, errorMessage, observedUtc, isCloudSql, WatchedRange.IsPast(range));
 
-        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message));
+        return message is null ? null : McpHelpers.Status(
+            CollectorRuntimePrecondition.StatusWord, message, CollectorRuntimePrecondition.StructuredReason(collectorName, status, message, WatchedRange.IsPast(range)));
     }
 
     /// <summary>
@@ -146,18 +149,26 @@ internal static class McpRuntimePrecondition
         string? status;
         string? errorMessage;
         DateTime? observedUtc;
+        var quoteRun = true;
 
         try
         {
             (status, errorMessage, observedUtc) =
-                await dataService.GetLatestCollectorOutcomeAsync(serverId, collectorName);
+                await dataService.GetLatestCollectorOutcomeAsync(serverId, collectorName, range);
+            /* #13447: no run in the range answers (there is none, or its refusal was outweighed), so the newest run of all says whether
+               the collector is healthy. For a past range its time is not quoted. */
+            if (status is null && range is not null)
+            {
+                quoteRun = !WatchedRange.IsPast(range);
+                (status, errorMessage, observedUtc) = await dataService.GetLatestCollectorOutcomeAsync(serverId, collectorName);
+            }
         }
         catch (Exception)
         {
             return null;
         }
 
-        var message = CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        var message = CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, quoteRun: quoteRun);
         if (message is null || range is not { } asked)
         {
             return message is null ? null : new HealthyEmpty(message, null);
@@ -166,7 +177,7 @@ internal static class McpRuntimePrecondition
         /* #12948: one clean run says nothing for the part of the range nobody watched. */
         var watched = await dataService.JudgeWatchedRangeAsync(serverId, collectorName, asked.StartUtc, asked.EndUtc);
         return new HealthyEmpty(
-            CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, watched)!,
+            CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, watched, quoteRun)!,
             watched.IsAllClear ? null : watched.State);
     }
 
@@ -305,13 +316,15 @@ internal static class McpRuntimePrecondition
 
     /// <summary>
     /// The <c>precondition</c> envelope when the recorded Query Store configuration says the databases the read covered are not
-    /// recording runtime statistics, else <c>null</c> (no snapshot yet, or one database in scope is READ_WRITE).
+    /// recording runtime statistics, else <c>null</c> (no snapshot yet, or one database in scope is READ_WRITE). A past
+    /// <paramref name="endUtc"/> is answered by the configuration stored then (#13447).
     /// </summary>
     public static async Task<string?> QueryStoreStatusAsync(
         LocalDataService dataService,
         int serverId,
         string serverName,
-        string? databaseName)
+        string? databaseName,
+        DateTime? endUtc = null)
     {
         List<CollectorRuntimePrecondition.QueryStoreDatabaseState> states;
         DateTime? observedUtc;
@@ -320,15 +333,19 @@ internal static class McpRuntimePrecondition
         {
             (states, observedUtc) = await dataService.GetQueryStoreStatesAsync(
                 serverId,
-                string.IsNullOrEmpty(databaseName) ? null : new[] { databaseName });
+                string.IsNullOrEmpty(databaseName) ? null : new[] { databaseName },
+                endUtc);
         }
         catch (Exception)
         {
             return null;
         }
 
-        var message = CollectorRuntimePrecondition.QueryStoreDisabledMessage(serverName, states, observedUtc);
-        return message is null ? null : McpHelpers.Status(CollectorRuntimePrecondition.QueryStoreDisabledStatusWord(states), message);
+        var past = endUtc is { } end && WatchedRange.EndsInThePast(end, DateTime.UtcNow);
+        var message = CollectorRuntimePrecondition.QueryStoreDisabledMessage(
+            serverName, states, observedUtc, past);
+        return message is null ? null : McpHelpers.Status(
+            CollectorRuntimePrecondition.QueryStoreDisabledStatusWord(states), message, past ? new { past_range = true } : null);
     }
 
     /// <summary>

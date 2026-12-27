@@ -289,7 +289,8 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
   const waitText = wait ? el("span", { text: "Only requests waiting on " + wait + ". " }) : null;
   const describeWait = (data) => {
     const view = data && data.wait_view;
-    if (view && view.kind !== "filtered") waitText.textContent = wait + ". " + view.description + " ";
+    /* #13459: a cut page says so in the description, whatever the kind: its rows are the highest ones, not the newest. */
+    if (view && (view.kind !== "filtered" || data.truncated === true)) waitText.textContent = wait + ". " + view.description + " ";
     return null;
   };
   const panel = tablePanel(

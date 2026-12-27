@@ -123,7 +123,7 @@ public sealed class DarlingMcpPgDeadlockTools
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken)
                     ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", (windowStart, windowEnd), cancellationToken);
                 if (unmet is null)
                 {
                     /* #4966: not_collected and the precondition stay bare; a quiet answer carries the window keys under hints. */
@@ -183,16 +183,20 @@ public sealed class DarlingMcpPgDeadlockTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_deadlock_detail"), Description("Gets PostgreSQL deadlock graphs in full: the complete wait graph as the server wrote it, naming every participant, the lock each was waiting for, who blocked whom, and each participant's statement, normalized: every literal is ?, and a statement that cannot be read to its end is withheld. Pass a deadlock_hash from get_pg_deadlocks for one specific report, or omit it to get the most recent graphs. This carries MORE than a SQL Server deadlock graph does - PostgreSQL names the SQL of every session in the cycle, where the SQL Server graph often leaves the non-victim side as a handle. The graph is stored as written rather than reassembled, apart from its statements' literals, so a lock type the parser does not break out separately is still readable here.")]
+    [McpServerTool(Name = "get_pg_deadlock_detail"), Description("Gets PostgreSQL deadlock graphs in full: the complete wait graph as the server wrote it, naming every participant, the lock each was waiting for, who blocked whom, and each participant's statement, normalized: every literal is ?, and a statement that cannot be read to its end is withheld. Pass a deadlock_hash from get_pg_deadlocks for one specific report, or omit it for the newest graphs, with as_of the newest that occurred at or before it. as_of changes nothing when a hash is given. PostgreSQL names the SQL of every session in the cycle, unlike many SQL Server graphs. The graph is stored as written rather than reassembled, apart from its statements' literals, so a lock type the parser does not break out separately is still readable here.")]
     public static async Task<string> GetPgDeadlockDetail(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("A deadlock_hash from get_pg_deadlocks. Omit for the most recent graphs.")] string? deadlock_hash = null,
         [Description("Maximum graphs to return when no hash is given. Default 5. Read truncated to know whether more graphs were recorded than were returned.")] int limit = 5,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
+
+        var asOfError = AsOfSnapshot.Resolve(as_of, out var asOfUtc);
+        if (asOfError != null) return asOfError;
 
         var limitError = McpHelpers.ValidateTop(limit);
         if (limitError != null) return limitError;
@@ -202,19 +206,23 @@ public sealed class DarlingMcpPgDeadlockTools
             /* #7455 (the #3653 dialect): limit + 1 as the fetch, so the reply says whether more graphs exist
                than the page holds. graph_count was the only size it gave. */
             var fetched = await DarlingPgDeadlockReader.GetDeadlockDetailAsync(
-                postgres, resolved.ServerId, deadlock_hash, limit + 1, cancellationToken);
+                postgres, resolved.ServerId, deadlock_hash, limit + 1, asOfUtc, cancellationToken);
             var (rows, truncated) = McpHelpers.BoundPage(fetched, limit);
 
             if (rows.Count == 0)
             {
                 return string.IsNullOrWhiteSpace(deadlock_hash)
-                    ? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, DateTime.UtcNow,
+                    ? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, AsOfSnapshot.EndOrNow(asOfUtc),
                           await DarlingEngineCapability.NotCollectedStatusAsync(
                               postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken)
                           ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken)
-                          ?? McpHelpers.Status(
-                              "empty",
-                              NoDeadlockGraphText(resolved.DisplayName)),
+                          ?? (asOfUtc is { } at
+                              ? McpHelpers.Status(
+                                  "unavailable",
+                                  $"No deadlock graph that occurred at or before {McpHelpers.FormatUtcInstant(at)} is stored for {resolved.DisplayName}.")
+                              : McpHelpers.Status(
+                                  "empty",
+                                  NoDeadlockGraphText(resolved.DisplayName))),
                           cancellationToken)
                     : McpHelpers.Status(
                           "empty",

@@ -18,9 +18,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #4938: the service's side of <see cref="CollectorRunTimeReads"/>, for <c>get_collection_health</c>. It supplies the
-/// service's read deadline, its server clock and its log. A last run older than
-/// <see cref="CollectorRunTimeReads.LastRunLookbackFor"/> counts as never run, as in
-/// <see cref="DarlingWorker.ReadCollectorWatermarksAsync"/>.
+/// service's read deadline, its server clock and its log.
 /// </summary>
 internal static class DarlingCollectorRunTimeReader
 {
@@ -30,7 +28,8 @@ internal static class DarlingCollectorRunTimeReader
 
     public const string AllRunTimeSql = CollectorRunTimeReads.AllRunTimeSql;
 
-    public static Task<IReadOnlyDictionary<string, CollectorRunTimeReading>> ReadAsync(
+    /// <summary><see cref="CollectorRunTimeReads.ReadAsync"/>.</summary>
+    public static Task<(IReadOnlyDictionary<string, CollectorRunTimeReading> Readings, IReadOnlyList<CollectorNoRunRow> NoRun)> ReadAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorHealth> rows, DateTime nowUtc,
         Microsoft.Extensions.Logging.ILogger? logger = null, CancellationToken cancellationToken = default) =>
         CollectorRunTimeReads.ReadAsync(
