@@ -84,6 +84,9 @@ public sealed class WebDetails7655BehaviourTests
         Assert.Contains(cut, r.GetProperty("bothNote").GetString()!, System.StringComparison.Ordinal);
         Assert.Contains("HTTP 500", r.GetProperty("bothNote").GetString()!, System.StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("wholeNote").ValueKind);
+        Assert.NotEqual(r.GetProperty("noPromotion").GetString(), r.GetProperty("unreadPromotion").GetString());
+        Assert.False(string.IsNullOrEmpty(r.GetProperty("unreadNote").GetString()));
+        Assert.False(string.IsNullOrEmpty(r.GetProperty("unreadError").GetString()));
     }
 
     private static string[] Strings(JsonElement e, string name) => e.GetProperty(name).EnumerateArray().Select(x => x.GetString()!).ToArray();
@@ -167,6 +170,16 @@ public sealed class WebDetails7655BehaviourTests
     public void TheSeverityTile_KeepsItsDash_WhenTheReadHasNoSeverity()
     {
         Assert.Equal("—", Run("tiles").GetProperty("slotsMissing").GetString());
+    }
+
+    /// <summary>#13660: the Collectors table leaves its run-time columns out when no row has one, so a failed read of them needs words.</summary>
+    [Fact]
+    public void TheCollectorsTable_SaysWhenTheRunTimesWereNotRead()
+    {
+        var r = Run("tiles");
+
+        Assert.False(string.IsNullOrEmpty(r.GetProperty("runTimesUnread").GetString()));
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("runTimesRead").ValueKind);
     }
 
     /// <summary>
