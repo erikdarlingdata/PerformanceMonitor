@@ -171,6 +171,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
       else states.draft.set(d.database_name, v);
     });
     const reset = button("Reset", "reset-state", async () => {
+      if (states.server !== server) return;
       states.draft.delete(d.database_name);
       await write({ database_name: d.database_name, reset: true }, "Reset " + d.database_name + " to its last known state.");
       await redraw(states, repaint);
@@ -351,6 +352,8 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     return schedules.message;
   };
   const scopeBody = server ? { server_name: server } : {};
+  /* Drops the edits a write covered. One made during the write is a new object, so it stays. */
+  const dropSent = (sent) => { for (const [collector, draft] of sent) if (schedules.draft.get(collector) === draft) schedules.draft.delete(collector); };
 
   const save = button("Save", "save-schedules", async () => {
     const sent = [...schedules.draft];
@@ -361,23 +364,26 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     else if (!keepsHistory(built.map((b) => b.change), res.data.collectors)) return;
     else {
       const out = await post("PUT", "/api/collector-schedules", { ...scopeBody, changes: built.map((b) => b.change) }, "Saved. The service applies it on its next reload.");
-      /* An edit made during the write is a new object, so it stays. */
-      if (!out.isError) for (const [collector, draft] of sent) if (schedules.draft.get(collector) === draft) schedules.draft.delete(collector);
+      if (!out.isError) dropSent(sent);
     }
     await redraw(schedules, repaint);
   }, true);
 
   const reset = button("Reset to Defaults", "reset-schedules", async () => {
+    /* Another scope was picked and its read is running: this button is on its way out (#13593). */
+    if (schedules.server !== server) return;
     if (!window.confirm(server ? RESET_SERVER_CONFIRM : RESET_CONFIRM)) return;
+    const sent = [...schedules.draft];
     const out = await post("POST", "/api/collector-schedules/reset", scopeBody, "Reset.");
-    if (!out.isError && schedules.server === server) schedules.draft.clear();
+    if (!out.isError) dropSent(sent);
     await redraw(schedules, repaint);
   });
 
   const applyAll = button("Apply Default to All Servers", "apply-default-to-all", async () => {
     if (!window.confirm(APPLY_ALL_CONFIRM)) return;
+    const sent = [...schedules.draft];
     const out = await post("POST", "/api/collector-schedules/apply-default-to-all", {}, "Every server now follows the all-servers schedule.");
-    if (!out.isError && schedules.server === server) schedules.draft.clear();
+    if (!out.isError) dropSent(sent);
     await redraw(schedules, repaint);
   });
 

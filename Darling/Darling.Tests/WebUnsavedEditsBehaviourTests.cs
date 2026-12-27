@@ -199,6 +199,18 @@ public sealed class WebUnsavedEditsBehaviourTests
     }
 
     [Theory]
+    [InlineData("states", "OFFLINE")]
+    [InlineData("schedules", "5")]
+    public void AdminReset_ActsOnlyOnTheServerPicked_AndKeepsAnEditMadeWhileItRuns(string kind, string typed)
+    {
+        var run = Run(kind, "adminReset");
+        Assert.Empty(run.GetProperty("duringRead").EnumerateArray());
+        Assert.Equal("SRV1", Assert.Single(run.GetProperty("after").EnumerateArray()).GetString());
+        Assert.Equal(typed, run.GetProperty("typed").GetString());
+        Assert.True(run.GetProperty("unsaved").GetBoolean());
+    }
+
+    [Theory]
     [InlineData("settings", "#/admin/settings", "20")]
     [InlineData("daily", "#/admin/settings", "First")]
     [InlineData("protection", "#/admin/settings", "200")]
