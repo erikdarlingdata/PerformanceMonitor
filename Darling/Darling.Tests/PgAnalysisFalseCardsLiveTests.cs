@@ -153,6 +153,35 @@ public sealed class PgAnalysisFalseCardsLiveTests
         Assert.Equal(!measuredZero, headline.Contains(readAt, StringComparison.Ordinal));
     }
 
+    /// <summary>#13617: a run after the blocking that left log lines out leaves the zero unknown, whatever a later clean run read. A read
+    /// that was only behind has caught up by then, and a note about plans says nothing about lock waits.</summary>
+    [Theory]
+    [InlineData(PgServerLogTail.LogBytesSkippedNote, 20, true, false)]
+    [InlineData(PgServerLogTail.RdsLogFilesSkippedNote, 20, true, false)]
+    [InlineData("1.0 " + PgServerLogTail.AzureLogSkippedNoteWords + " 8 MB", 20, true, false)]
+    [InlineData(PgServerLogTail.LogBytesSkippedNote, 45, true, true)]
+    [InlineData(PgServerLogTail.GoogleLogBehindNoteWords, 20, true, true)]
+    [InlineData(PgServerLogTail.GoogleLogBehindNoteWords, 20, false, false)]
+    [InlineData(PgPlanCaptureCollector.UnreadablePlanNote, 20, true, true)]
+    public async Task NoLockWaitLine_IsNotAMeasuredZero_WhenTheLogReadLeftLinesOut(string note, int noteMinutesAgo, bool cleanRunAfter, bool measuredZero)
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        await store.ObservedAsync();
+        await store.SettingAsync("log_lock_waits", "on", null);
+        await store.SettingAsync("deadlock_timeout", "1000", "ms");
+        await store.BlockingAsync(minutesAgo: 60);
+        await store.BlockingAsync(minutesAgo: 30);
+        await store.LogReadAsync(noteMinutesAgo, "log_lines=3; " + note);
+        if (cleanRunAfter)
+            await store.LogReadAsync(5);
+
+        var fact = Assert.Single(await store.FactsAsync(), f => f.Key == PgTargetFactKeys.LockWaitEvents);
+
+        Assert.Equal(measuredZero ? 1 : 0, fact.Metadata.GetValueOrDefault("no_events"));
+        Assert.Equal(measuredZero ? 0 : 1, fact.Metadata.GetValueOrDefault("unavailable"));
+        Assert.Equal(measuredZero ? 0 : 1, fact.Metadata.GetValueOrDefault("reason_log_read_incomplete"));
+    }
+
     /// <summary>#13478: the subject is the database that crossed the line, not the one that gained most, also when it is the smallest of five.</summary>
     [Theory]
     [InlineData(1)]
@@ -295,10 +324,10 @@ VALUES ($1, $2, $3, $4, 101, 100, 'appdb', 'app', 'web', 'active', 'Lock', 'tran
         'app', 'worker', 'active', 'SELECT 2', 60000, 60000, 1, false, false, 45000)",
             CollectionIdGenerator.Next(), s_end.AddMinutes(-minutesAgo), ServerId, ServerName);
 
-        public Task LogReadAsync(int minutesAgo) => DarlingMcpTestData.ExecAsync(connection, ct, @"
+        public Task LogReadAsync(int minutesAgo, string? note = null) => DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
-VALUES ($1, $2, $3, 'pg_log_events', $4, 120, 'SUCCESS', NULL, 0, 90, 30)",
-            CollectionIdGenerator.Next(), ServerId, ServerName, s_end.AddMinutes(-minutesAgo));
+VALUES ($1, $2, $3, 'pg_log_events', $4, 120, 'SUCCESS', NULLIF($5, ''), 0, 90, 30)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, s_end.AddMinutes(-minutesAgo), note ?? "");
 
         public async Task DatabaseSizesAsync(string database, long first, long latest)
         {

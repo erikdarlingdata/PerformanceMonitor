@@ -244,6 +244,17 @@ public static partial class PgTargetAdvice
             };
         }
 
+        if (unavailable && fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitReasonLogReadIncompleteKey) > 0)
+        {
+            return s_lockWaitEventsStatic with
+            {
+                Headline = "Lock-wait events are not known for the last sampled blocking: part of the log was not read",
+                Investigation = "log_lock_waits is on and no lock_wait line arrived, but a log read since the last sampled blocking did not cover the whole log. " +
+                                $"Whether that wait outlived deadlock_timeout ({FormatDuration(deadlockTimeoutMs)}) is not known. The sampled chain (PG_BLOCKING_CHAIN) is the only evidence for it.",
+                Remediation = "The note on the pg_log_events runs in get_collection_log says what was left out and why. Search the server's own log for \"still waiting for\" to see the missing part.",
+            };
+        }
+
         if (unavailable)
         {
             var reason = fact.Metadata.GetValueOrDefault(PgTargetScorer.LockWaitReasonLogLockWaitsOffKey) > 0

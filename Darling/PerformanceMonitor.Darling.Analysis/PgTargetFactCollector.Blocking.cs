@@ -14,6 +14,8 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
@@ -188,7 +190,11 @@ top_fingerprint AS (
     LIMIT 1
 ),
 looked AS (
-    SELECT COUNT(*) AS log_captures, MAX(collection_time) AS last_log_read_at
+    SELECT
+        COUNT(*)                                                                             AS log_captures,
+        MAX(collection_time)                                                                 AS last_log_read_at,
+        MAX(collection_time) FILTER (WHERE error_message LIKE ANY ($4::TEXT[]))              AS last_lost_lines_at,
+        MAX(collection_time) FILTER (WHERE error_message LIKE $5::TEXT)                      AS last_behind_at
     FROM collection_log
     WHERE server_id = $1
     AND   collection_time >= $2
@@ -209,9 +215,21 @@ SELECT
     (SELECT statement_fingerprint FROM top_fingerprint) AS top_fingerprint,
     (SELECT waits FROM top_fingerprint)             AS top_fingerprint_waits,
     l.log_captures,
-    l.last_log_read_at
+    l.last_log_read_at,
+    l.last_lost_lines_at,
+    l.last_behind_at
 FROM shape AS s
 CROSS JOIN looked AS l";
+
+    /// <summary><c>$4</c> of <see cref="PgTargetLockWaitEventsSql"/>: LIKE patterns for the notes of a successful log read that left lines out for good.</summary>
+    public static string[] LostLogLinesPatterns { get; } =
+        [.. PgServerLogTail.LostLinesNotes.Append(CollectorHealthClassifier.DidNotLookNoteWords).Select(ContainsPattern)];
+
+    /// <summary><c>$5</c> of <see cref="PgTargetLockWaitEventsSql"/>: the LIKE pattern for the note of a log read that stopped before the end of the log.</summary>
+    public static string LogReadBehindPattern { get; } = ContainsPattern(PgServerLogTail.GoogleLogBehindNoteWords);
+
+    private static string ContainsPattern(string words) =>
+        "%" + words.Replace(@"\", @"\\", StringComparison.Ordinal).Replace("%", @"\%", StringComparison.Ordinal).Replace("_", @"\_", StringComparison.Ordinal) + "%";
 
     /// <summary>
     /// Long-running <c>active</c> statements on client backends at or over <c>$4</c> ms, grouped by runner, longest first.
@@ -649,7 +667,7 @@ LIMIT 25";
 
     /// <summary>
     /// <c>PG_LOCK_WAIT_EVENTS</c>. Events give a graded fact. No events is a measured zero (<c>no_events = 1</c>) only with
-    /// <c>log_lock_waits</c> on and a log read at or after the last sampled blocking, else <c>unavailable</c>. An event that arrived settles it
+    /// <c>log_lock_waits</c> on, a log read at or after the last sampled blocking and no lines left out since, else <c>unavailable</c>. An event that arrived settles it
     /// whatever the snapshot says.
     /// <para>The silent shapes are emitted only beside a chain fact (<paramref name="lastBlockingAt"/> is its newest capture), so a quiet server has no
     /// facts.</para>
@@ -661,6 +679,8 @@ LIMIT 25";
         cmd.Parameters.AddWithValue(context.ServerId);
         cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeStart));
         cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+        cmd.Parameters.AddWithValue(LostLogLinesPatterns);
+        cmd.Parameters.AddWithValue(LogReadBehindPattern);
 
         using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
         if (!await reader.ReadAsync(context.CancellationToken))
@@ -678,6 +698,8 @@ LIMIT 25";
         var topFingerprintWaits = reader.IsDBNull(10) ? 0L : ToInt64(reader.GetValue(10));
         var logCaptures = reader.IsDBNull(11) ? 0L : ToInt64(reader.GetValue(11));
         var lastLogReadAt = reader.IsDBNull(12) ? (DateTime?)null : reader.GetDateTime(12);
+        var lastLostLinesAt = reader.IsDBNull(13) ? (DateTime?)null : reader.GetDateTime(13);
+        var lastBehindAt = reader.IsDBNull(14) ? (DateTime?)null : reader.GetDateTime(14);
 
         if (lines == 0 && lastBlockingAt is null)
             return;
@@ -717,7 +739,7 @@ LIMIT 25";
         if (lines == 0)
         {
             /* The silences, told apart. Precedence: the setting first (off means the engine wrote nothing, whether or not
-               anyone read the log), then the reader (nobody collected, or not since the blocking), then the measured zero. */
+               anyone read the log), then the reader (nobody collected, not since the blocking, or not all of the log), then the measured zero. */
             if (settings.LogLockWaitsOn == false)
             {
                 fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
@@ -738,6 +760,12 @@ LIMIT 25";
             {
                 fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
                 fact.Metadata[PgTargetScorer.LockWaitReasonLogReadTooEarlyKey] = 1;
+            }
+            /* No later run returns to lost lines. A read that is behind has caught up once a later run says nothing. */
+            else if (lastLostLinesAt >= lastBlockingAt || (lastBehindAt is not null && lastBehindAt == lastLogReadAt))
+            {
+                fact.Metadata[PgTargetScorer.LockWaitUnavailableKey] = 1;
+                fact.Metadata[PgTargetScorer.LockWaitReasonLogReadIncompleteKey] = 1;
             }
             else
             {
