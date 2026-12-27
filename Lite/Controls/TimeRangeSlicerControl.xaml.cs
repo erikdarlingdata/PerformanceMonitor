@@ -32,6 +32,7 @@ public partial class TimeRangeSlicerControl : UserControl
     private string _metricLabel = "Sessions";
     private bool _isExpanded = true;
     private string? _emptyText;
+    private string? _emptyDetail;
 
     // Overlay: per-item trend drawn on top of the aggregate area chart
     private List<(DateTime TimeUtc, double Value)>? _overlayData;
@@ -154,15 +155,19 @@ public partial class TimeRangeSlicerControl : UserControl
         _rangeStart = 0;
         _rangeEnd = 1.0;
         _emptyText = text;
-        /* #8197: with a message host the sentence shows once in the grid area and the slicer band goes; without one the slicer still draws it itself. */
-        if (EmptyMessage is { } host)
-        {
-            PerformanceMonitor.Ui.EmptyState.SetShortened(host, text, detail);
-            host.Visibility = Visibility.Visible;
-            Visibility = Visibility.Collapsed;
-        }
+        _emptyDetail = detail;
+        HandOverEmptyText();
         UpdateRangeLabel();
         Redraw();
+    }
+
+    /// <summary>#8197: with a message host the sentence shows once in the grid area and the slicer band goes. Without one the slicer draws it itself.</summary>
+    private void HandOverEmptyText()
+    {
+        if (_emptyText is not { } text || EmptyMessage is not { } host) return;
+        PerformanceMonitor.Ui.EmptyState.SetShortened(host, text, _emptyDetail);
+        host.Visibility = Visibility.Visible;
+        Visibility = Visibility.Collapsed;
     }
 
     /// <summary>
@@ -170,7 +175,9 @@ public partial class TimeRangeSlicerControl : UserControl
     /// window is empty. Bound by element name, so a slicer without one keeps drawing its own sentence.
     /// </summary>
     public static readonly DependencyProperty EmptyMessageProperty =
-        DependencyProperty.Register(nameof(EmptyMessage), typeof(TextBlock), typeof(TimeRangeSlicerControl));
+        DependencyProperty.Register(nameof(EmptyMessage), typeof(TextBlock), typeof(TimeRangeSlicerControl),
+            /* #13694: WPF can resolve the element name after the first load called ShowEmpty. */
+            new PropertyMetadata(null, static (d, _) => ((TimeRangeSlicerControl)d).HandOverEmptyText()));
 
     public TextBlock? EmptyMessage
     {
