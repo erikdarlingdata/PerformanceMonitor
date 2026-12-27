@@ -201,7 +201,7 @@ public sealed class DarlingMcpForcedPlanTools
                 /* #6753: the reader holds at most MaxForces forces (failing ones first, then the rest of each database's newest capture, then removed ones); say so when it cut. */
                 if (readCapped)
                     pageNote = (pageNote is null ? "" : pageNote + " ") +
-                        $"The read holds at most {DarlingForcedPlanStateReader.MaxForces} forces, failing ones first, and the window has more: the rest are not listed or counted. Filter by database_name, query_id or plan_id to reach them.";
+                        $"The read holds at most {DarlingForcedPlanStateReader.MaxForces} forces, failing ones first, and the window has more: the rest are not listed or counted. Pass query_id or plan_id to reach them.";
                 return JsonSerializer.Serialize(new Dictionary<string, object?>
                 {
                     ["server"] = resolved.DisplayName,

@@ -339,9 +339,11 @@ public sealed class McpAnalysisTools
            Lite read honours (#9140), with no key to say so. The cut comes after the window notice so the notice's keys count against the budget.
            The facts are already worst first (severity), so the cut drops the mildest, and budget_truncated and budget_note say so. total_facts,
            shown and coverage count what was scored, not what fit. A status answer with no facts array passes through as it came. */
+        var sources = ((System.Text.Json.Nodes.JsonNode.Parse(withNotice) as System.Text.Json.Nodes.JsonObject)?["facts"] as System.Text.Json.Nodes.JsonArray)?.Select(f => (string?)f?["source"]).ToList() ?? [];
         return McpResponseBudget.CapArrayInReply(
             withNotice, "facts", "highest severity first", "facts",
-            _ => "Narrow the read with source or min_severity, or use a shorter hours_back, to see the rest. total_facts and shown count every fact that was scored.",
+            kept => McpResponseBudget.RestRemedy(kept, sources.Count, null, new McpResponseBudget.ReadOnFilter("source", i => sources[i]))
+                + " total_facts and shown count every fact that was scored.",
             "budget_truncated", "budget_note");
     }
 

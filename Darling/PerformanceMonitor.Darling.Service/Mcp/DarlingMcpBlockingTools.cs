@@ -329,7 +329,7 @@ public sealed class DarlingMcpBlockingTools
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "blocking events",
                             McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.EventTime).ToList(), kept, "oldest_returned_event_time", "blocking events",
                                 null,
-                            new McpResponseBudget.ReadOnFilter("database_name", !databases.IsAll, i => page[i].DatabaseName)))
+                            new McpResponseBudget.ReadOnFilter("database_name", i => page[i].DatabaseName)))
                         : null,
                     /* Min/Max over the rows rather than rows[0] / rows[^1]: those coincide only under time
                        ordering, and a dedup_key page is the matching rows rather than a contiguous slice.

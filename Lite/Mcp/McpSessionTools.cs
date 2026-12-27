@@ -251,20 +251,20 @@ public sealed partial class McpSessionTools
             /* The newest snapshot rows that fit the response budget: rows are left off the end whole, never cut, and every field that
                describes the page (the count, the span, each victim's blocker_not_shown) is that of the rows it kept. `truncated` is true
                for either cut, the row limit or the budget; budget_truncated is the budget alone, as on Darling's twin. */
-            McpResponseBudget.ReadOnFilter[] SplitFilters(int fit) =>
+            McpResponseBudget.ReadOnFilter[] splitFilters =
             [
-                new("database_name", filter != null, i => shown[i].DatabaseName),
-                new("wait_type", waitFilter != null, i => shown[i].WaitType),
-                /* blocking_only keeps the waiting rows and their blockers, so it helps only when a waiting row was left out. */
-                new("blocking_only", blocking_only || !shown.Skip(fit).Any(r => r.BlockingSessionId > 0), i => shown[i].BlockingSessionId > 0 ? "yes" : "no"),
+                new("database_name", i => shown[i].DatabaseName),
+                new("wait_type", i => shown[i].WaitType),
+                /* blocking_only keeps the waiting rows and their blockers. */
+                new("blocking_only", _ => null, (left, row) => shown[left].BlockingSessionId > 0 && shown[row].BlockingSessionId <= 0 && !shown[row].IsHeadBlocker),
             ];
 
             return McpResponseBudget.CapArray(
                 activePayload, "queries", view == null ? "newest capture first" : "in the drill-down's order", "snapshot rows",
                 fit => view == null
                     ? McpResponseBudget.ReadOnRemedy(shown.Select(r => (DateTime?)r.CollectionTime).ToList(), fit, "oldest_returned_collection_time", "snapshot rows",
-                        null, SplitFilters(fit))
-                    : "Narrow the window or name a database_name to see the rest.",
+                        null, splitFilters)
+                    : McpResponseBudget.RestRemedy(fit, shown.Count, McpResponseBudget.ShorterWindows, splitFilters),
                 McpResponseBudget.DefaultBytes, "budget_truncated", "budget_note",
                 (kept, count) =>
                 {

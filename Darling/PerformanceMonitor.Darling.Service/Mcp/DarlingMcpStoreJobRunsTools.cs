@@ -165,7 +165,7 @@ public sealed class DarlingMcpStoreJobRunsTools
                 budget_truncated = kept < page.Count,
                 budget_note = kept < page.Count
                     ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "runs",
-                        "Move as_of back to the oldest started_at returned to read on, or filter with job_kind or hypertable.")
+                        "Move as_of back to the oldest started_at returned to read on.")
                     : null,
                 access = access is null
                     ? null

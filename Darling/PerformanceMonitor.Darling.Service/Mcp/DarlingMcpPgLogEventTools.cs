@@ -286,9 +286,9 @@ public sealed class DarlingMcpPgLogEventTools
                     /* as_of is inclusive, so a page of one instant would only return itself again. */
                     var readOn = McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.OccurredAtUtc).ToList(), kept, "oldest_returned_at", "events",
                         null,
-                        new("family", familyFilter != null, i => rows[i].Family),
-                        /* min_severity keeps the rows at or above it, so it splits only rows of more than one severity. */
-                        new("min_severity", !string.IsNullOrWhiteSpace(min_severity) || rows.Skip(kept).Select(r => r.Severity).Distinct().Count() < 2, i => rows[i].Severity));
+                        new("family", i => rows[i].Family),
+                        /* min_severity keeps the rows at or above it, so it drops only the milder rows shown. */
+                        new("min_severity", i => rows[i].Severity, (left, shown) => PgLogEntry.RankOf(rows[shown].Severity) < PgLogEntry.RankOf(rows[left].Severity)));
                     var budgetNote = rowCut
                         ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest first", "events",
                             readOn)

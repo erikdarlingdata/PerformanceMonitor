@@ -100,7 +100,7 @@ public sealed class DarlingMcpChangeWatchTools
         [Description("Read one watch by its watch_id, in any state; state still applies if you give it. A watch_id that is not on this server answers not_found.")] string? watch_id = null,
         CancellationToken cancellationToken = default,
         [Description("Skip this many applied changes (newest applied_at first) before listing applied_changes. Default 0. applied_next_offset gives the next page.")] int applied_offset = 0,
-        [Description("Skip this many watches, newest first. Default 0. budget_note gives the next one. Not used with watch_id.")] int offset = 0) =>
+        [Description("Skip this many watches, newest first. Default 0. After a reply cut to size budget_note gives the next one; after a reply cut by limit alone, add limit. Not used with watch_id.")] int offset = 0) =>
         GetChangeWatches(postgres, server_name, state, limit, watch_id, McpResponseBudget.DefaultBytes, cancellationToken, applied_offset, offset: offset);
 
     /// <summary>

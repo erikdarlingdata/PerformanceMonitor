@@ -654,9 +654,11 @@ public sealed class DarlingMcpTools
                (#9140). The cut comes after the window notice so the notice's keys count against the budget. The facts are worst first, so the
                cut drops the mildest, and budget_truncated and budget_note say so. total_facts, shown and coverage count what was scored, not
                what fit. */
+            var sources = filtered.OrderByDescending(f => f.Severity).Select(f => f.Source).ToList();
             return McpResponseBudget.CapArrayInReply(
                 factsReply, "facts", "highest severity first", "facts",
-                _ => "Narrow the read with source or min_severity, or use a shorter hours_back, to see the rest. total_facts and shown count every fact that was scored.",
+                kept => McpResponseBudget.RestRemedy(kept, sources.Count, null, new McpResponseBudget.ReadOnFilter("source", i => sources[i]))
+                    + " total_facts and shown count every fact that was scored.",
                 "budget_truncated", "budget_note");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

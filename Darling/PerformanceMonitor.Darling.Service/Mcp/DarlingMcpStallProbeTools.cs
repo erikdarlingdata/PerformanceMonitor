@@ -173,7 +173,7 @@ public sealed class DarlingMcpStallProbeTools
             return responseByteBudget is int budget
                 ? McpResponseBudget.CapArray(
                     payload, "probes", "newest first", "probes",
-                    _ => "Pass server_name to read one server's probes.",
+                    kept => McpResponseBudget.RestRemedy(kept, probes.Count, null, new McpResponseBudget.ReadOnFilter("server_name", i => probes[i].ServerName)),
                     budget, "budget_truncated", "budget_note", (node, kept) => node["truncated"] = truncated || kept < probes.Count)
                 : payload.ToJsonString(McpHelpers.JsonOptions);
         }

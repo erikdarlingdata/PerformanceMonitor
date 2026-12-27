@@ -699,6 +699,61 @@ VALUES ($1, $2, $3, $4, 91.5, 80, TRUE, 'email', NULL, FALSE, FALSE, $5, NULL)",
         });
     }
 
+    /// <summary>#13456: every row left out is in a database that is on the page too. database_name still helps, because it drops the other rows shown.</summary>
+    [Fact]
+    public async Task ActiveQueries_TheRowsLeftOutShareADatabaseWithARowShown_TheNoteNamesDatabaseName()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            /* One snapshot, sorted by CPU: the second to sixth rows are the only ones in db2. */
+            var at = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-10);
+            for (var i = 0; i < 81; i++)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, cpu_time_ms, total_elapsed_time_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,'running',$8,1000)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, 100 + i, i is >= 1 and <= 5 ? "db2" : "db1", QueryText(i), 5000L - i);
+            }
+
+            static List<int> Sessions(JsonElement root) => root.GetProperty("queries").EnumerateArray().Select(e => e.GetProperty("session_id").GetInt32()).ToList();
+            async Task<JsonElement> Read(string? database = null) =>
+                AssertWithinBudget("get_active_queries", await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, limit: 100, database_name: database));
+
+            var root = await Read();
+            Assert.InRange(Sessions(root).Count, 7, 80);
+            Assert.Contains("database_name", root.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            Assert.NotEmpty(Sessions(await Read("db1")).Except(Sessions(root)));
+        });
+    }
+
+    /// <summary>#13456: the stall probes note names server_name when that lists other probes, and not when every probe is one server's.</summary>
+    [Fact]
+    public async Task StallProbes_TheNoteNamesServerName_OnlyWhenItListsOtherProbes()
+    {
+        await WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            const string other = "OtherProbeServer";
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId + 1, other, ct);
+            async Task Seed(int serverId, string server) => await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.collector_stall_probes (probe_time, server_id, server_name, collector_name, outcome, budget_ms, trigger_elapsed_ms, error_message) SELECT $1::timestamp - g * interval '1 minute', $2, $3, 'query_store', 'ok', 1000, 300, repeat('e', 900) FROM generate_series(1, 60) AS g",
+                DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(serverId == ServerId ? 0 : -120)), serverId, server);
+            async Task<JsonElement> Read(string? server = null) =>
+                AssertWithinBudget("get_collector_stall_probes", await DarlingMcpStallProbeTools.GetCollectorStallProbes(postgres, server, limit: 200, cancellationToken: ct));
+
+            await Seed(ServerId, ServerName);
+            foreach (var one in new[] { await Read(), await Read(ServerName) })
+            {
+                Assert.True(one.GetProperty("budget_truncated").GetBoolean());
+                Assert.DoesNotContain("server_name", one.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            }
+
+            await Seed(ServerId + 1, other);
+            var both = await Read();
+            Assert.Contains("server_name", both.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            Assert.All(both.GetProperty("probes").EnumerateArray(), p => Assert.Equal(ServerName, p.GetProperty("server_name").GetString()));
+            Assert.All((await Read(other)).GetProperty("probes").EnumerateArray(), p => Assert.Equal(other, p.GetProperty("server_name").GetString()));
+        });
+    }
+
     /// <summary>
     /// #13456: one active-query snapshot fills the answer. The note's as_of reaches the older snapshot, and a read of that one
     /// snapshot by collection_time, which as_of does not move, is not sent to as_of.

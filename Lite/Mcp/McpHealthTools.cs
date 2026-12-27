@@ -1308,6 +1308,15 @@ public sealed class McpHealthTools
             /* #6180: a large limit (1000 measured at 70-86 KB) passes the shared response target, so the newest-first (or
                slowest-first) prefix of whole runs that fits is served, with the page fields describing what was served. */
             var runRows = result.ToList();
+            /* A page with a duration floor is ranked slowest first, so moving as_of to its oldest run would skip runs. */
+            string RestOfTheRuns(int kept)
+            {
+                McpResponseBudget.ReadOnFilter[] filters = [new("collector_name", i => rows[i].CollectorName), new("status", i => rows[i].Status)];
+                return min_duration_ms is null
+                    ? McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.CollectionTime).ToList(), kept, "oldest_returned_collection_time", "runs", null, filters)
+                    : McpResponseBudget.RestRemedy(kept, rows.Count, McpResponseBudget.ShorterWindows, filters);
+            }
+
             return McpResponseBudget.FitPrefix(rows.Count, pageCount =>
             {
             var pageRows = rows.Take(pageCount).ToList();
@@ -1371,7 +1380,7 @@ public sealed class McpHealthTools
                 runs_returned = pageCount,
                 runs_total = matchingRuns,
                 size_note = cut
-                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Move as_of back to oldest_returned_collection_time to read on, or ask for one collector_name / status to read the rest in full."
+                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. {RestOfTheRuns(pageCount)}"
                     : null,
                 runs = runRows.Take(pageCount),
             }, McpHelpers.JsonOptions), pageRows.Select(r => r.ReadSource));
@@ -1475,6 +1484,15 @@ public sealed class McpHealthTools
 
             /* #6180: a large limit passes the shared response target, so the page is cut to the newest (or slowest) whole runs
                that fit, with the page fields describing what was served. */
+            /* A page with a duration floor is ranked slowest first, so moving as_of to its oldest run would skip runs. */
+            string RestOfTheRuns(int kept)
+            {
+                McpResponseBudget.ReadOnFilter[] filters = [new("server_name", i => rows[i].ServerName), new("collector_name", i => rows[i].CollectorName), new("status", i => rows[i].Status)];
+                return min_duration_ms is null
+                    ? McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.CollectionTime).ToList(), kept, "oldest_returned_collection_time", "runs", null, filters)
+                    : McpResponseBudget.RestRemedy(kept, rows.Count, McpResponseBudget.ShorterWindows, filters);
+            }
+
             return McpResponseBudget.FitPrefix(rows.Count, pageCount =>
             {
             var pageRows = rows.Take(pageCount).ToList();
@@ -1499,7 +1517,7 @@ public sealed class McpHealthTools
                 runs_returned = pageCount,
                 runs_total = matchingRuns,
                 size_note = cut
-                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. Move as_of back to oldest_returned_collection_time to read on, or ask for one server_name / collector_name / status to read the rest in full."
+                    ? $"{rows.Count - pageCount} of the {CountText.Plural(rows.Count, "run")} this read selected {(rows.Count - pageCount == 1 ? "was" : "were")} left off the end to keep this answer within about 32 KB. {RestOfTheRuns(pageCount)}"
                     : null,
                 runs = result.Take(pageCount),
             }, McpHelpers.JsonOptions), pageRows.Select(r => r.ReadSource));

@@ -422,22 +422,22 @@ public sealed partial class DarlingMcpSessionTools
                 return node.ToJsonString(McpHelpers.JsonOptions);
             }
 
-            McpResponseBudget.ReadOnFilter[] SplitFilters(int fit) =>
+            McpResponseBudget.ReadOnFilter[] splitFilters =
             [
-                new("database_name", !databases.IsAll, i => shown[i].DatabaseName),
-                new("wait_type", waitFilter != null, i => shown[i].WaitType),
-                /* blocking_only keeps the waiting rows and their blockers, so it helps only when a waiting row was left out. */
-                new("blocking_only", blocking_only || !shown.Skip(fit).Any(r => r.BlockingSessionId > 0), i => shown[i].BlockingSessionId > 0 ? "yes" : "no"),
+                new("database_name", i => shown[i].DatabaseName),
+                new("wait_type", i => shown[i].WaitType),
+                /* blocking_only keeps the waiting rows and their blockers. */
+                new("blocking_only", _ => null, (left, row) => shown[left].BlockingSessionId > 0 && shown[row].BlockingSessionId <= 0 && !shown[row].IsHeadBlocker),
             ];
 
             return McpResponseBudget.CapArray(
                 node, "queries", view == null ? "newest capture first" : "in the drill-down's order", "snapshot rows",
                 fit => view == null
                     ? snapshotAt != null
-                        ? "The rows are those of one collection_time, which as_of does not move. " + McpResponseBudget.RestRemedy(fit, Enumerable.Range(fit, shown.Count - fit), null, SplitFilters(fit))
+                        ? "The rows are those of one collection_time, which as_of does not move. " + McpResponseBudget.RestRemedy(fit, shown.Count, null, splitFilters)
                         : McpResponseBudget.ReadOnRemedy(shown.Select(r => (DateTime?)r.CollectionTime).ToList(), fit, "oldest_returned_collection_time", "snapshot rows",
-                        null, SplitFilters(fit))
-                    : "Narrow the window or name a database_name to see the rest.",
+                        null, splitFilters)
+                    : McpResponseBudget.RestRemedy(fit, shown.Count, snapshotAt != null ? null : McpResponseBudget.ShorterWindows, splitFilters),
                 budget, "budget_truncated", "budget_note",
                 (kept, count) =>
                 {

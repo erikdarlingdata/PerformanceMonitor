@@ -261,6 +261,46 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         }
     }
 
+    /// <summary>#13456: a duration floor ranks the runs slowest first, so the note names a filter that lists other runs and not the oldest time returned.</summary>
+    [Fact]
+    public async Task CollectionLog_SlowestFirst_TheNoteListsOtherRuns()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live #13456 collection log test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        /* The older a run, the slower it is, so the oldest run is on the first page. */
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        for (var i = 1; i <= 300; i++)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, duration_ms, rows_collected) VALUES ($1, $2, $3, $4, $5, 'SUCCESS', $6, 5000)",
+                CollectionIdGenerator.Next(), ServerId, ServerName, i % 3 == 0 ? "query_store" : "wait_stats", now.AddMinutes(-i), 1000 + i);
+        }
+
+        foreach (var server in new[] { ServerName, "*" })
+        {
+            async Task<JsonElement> Read(string? collector = null) => JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionLog(
+                postgres, server_name: server, hours_back: 24, limit: 1000, min_duration_ms: 1, collector_name: collector)).RootElement.Clone();
+            static string[] Times(JsonElement root) => root.GetProperty("runs").EnumerateArray().Select(r => r.GetProperty("collection_time").GetString()!).ToArray();
+
+            var first = await Read();
+            var note = first.GetProperty("size_note").GetString();
+            Assert.DoesNotContain("oldest_returned_collection_time", note, StringComparison.Ordinal);
+            Assert.Contains("collector_name", note, StringComparison.Ordinal);
+
+            var one = await Read("query_store");
+            Assert.NotEmpty(Times(one).Except(Times(first)));
+            Assert.DoesNotContain("collector_name", one.GetProperty("size_note").GetString() ?? "", StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task CollectionLog_LargeLimit_AnswersWithinTheBudget_AndSaysItWasCut()
     {

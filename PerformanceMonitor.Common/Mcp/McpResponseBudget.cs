@@ -309,21 +309,37 @@ public static class McpResponseBudget
     {
         ArgumentNullException.ThrowIfNull(filters);
         var rows = leftOut.ToList();
-        var names = filters.Where(f => !f.Passed && Splits(f)).Select(f => f.Name).ToList();
+        var names = filters.Where(Splits).Select(f => f.Name).ToList();
         return names.Count > 0
-            ? $"To read those, narrow the page with {(names.Count == 1 ? names[0] : string.Join(", ", names.Take(names.Count - 1)) + " or " + names[^1])}."
+            ? $"To read more of those, narrow the page with {(names.Count == 1 ? names[0] : string.Join(", ", names.Take(names.Count - 1)) + " or " + names[^1])}."
             : otherRead is null ? "This read cannot list those." : $"To read those, {otherRead}.";
 
+        /* A filter helps when its value on a row left out drops a row shown, which leaves room for the row left out. */
         bool Splits(ReadOnFilter filter)
         {
-            var values = rows.Select(filter.ValueOf).Where(v => !string.IsNullOrEmpty(v)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            return values.Count > 1
-                || (values.Count == 1 && !Enumerable.Range(0, kept).Any(i => string.Equals(filter.ValueOf(i), values[0], StringComparison.OrdinalIgnoreCase)));
+            if (filter.Drops is { } drops)
+            {
+                return rows.Any(left => Enumerable.Range(0, kept).Any(shown => drops(left, shown)));
+            }
+
+            var shownValues = Enumerable.Range(0, kept).Select(i => filter.ValueOf(i) ?? string.Empty).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+            return shownValues.Count > 0 && rows.Select(filter.ValueOf).Any(v => !string.IsNullOrEmpty(v)
+                && (shownValues.Count > 1 || !string.Equals(shownValues[0], v, StringComparison.OrdinalIgnoreCase)));
         }
     }
 
-    /// <summary>One filter of a read: its argument, whether this call passed it, and its value on the page's row at an index.</summary>
-    public readonly record struct ReadOnFilter(string Name, bool Passed, Func<int, string?> ValueOf);
+    /// <summary><see cref="RestRemedy(int, IEnumerable{int}, string?, ReadOnFilter[])"/> for a page of <paramref name="total"/> rows whose whole tail was left out.</summary>
+    public static string RestRemedy(int kept, int total, string? otherRead, params ReadOnFilter[] filters) =>
+        RestRemedy(kept, Enumerable.Range(kept, total - kept), otherRead, filters);
+
+    /// <summary>The other read of a page ranked by cost, where <c>as_of</c> at a returned time would skip rows.</summary>
+    public const string ShorterWindows = "read the window in shorter parts with hours_back and as_of";
+
+    /// <summary>
+    /// One filter of a read: its argument and its value on the page's row at an index. <paramref name="Drops"/> is for a filter that
+    /// does not keep equal values only: whether the filter set for the row left out (first index) drops the row shown (second index).
+    /// </summary>
+    public readonly record struct ReadOnFilter(string Name, Func<int, string?> ValueOf, Func<int, int, bool>? Drops = null);
 
     /// <summary>#13456: the last <c>as_of</c> before <paramref name="instant"/>. Both stores keep microseconds.</summary>
     public static string JustBefore(DateTime instant) =>

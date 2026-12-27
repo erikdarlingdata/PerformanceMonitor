@@ -278,7 +278,7 @@ public sealed partial class DarlingMcpAlertTools
                     ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "alerts",
                         McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.AlertTime).ToList(), kept, "oldest_returned_alert_time", "alerts",
                             null,
-                            new("server_name", !string.IsNullOrWhiteSpace(server_name), i => page[i].ServerName), new("metric_name", metricFilter != null, i => page[i].MetricName)))
+                            new("server_name", i => page[i].ServerName), new("metric_name", i => page[i].MetricName)))
                     : null,
                 oldest_returned_alert_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.AlertTime)),
                 newest_returned_alert_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Max(r => r.AlertTime)),

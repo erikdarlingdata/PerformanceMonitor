@@ -420,7 +420,7 @@ public sealed class McpBlockingTools
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "blocked process reports",
                             McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.EventTime).ToList(), kept, "oldest_returned_event_time", "blocked process reports",
                                 null,
-                                new McpResponseBudget.ReadOnFilter("database_name", database != null, i => page[i].DatabaseName)))
+                                new McpResponseBudget.ReadOnFilter("database_name", i => page[i].DatabaseName)))
                         : null,
                     oldest_returned_event_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.EventTime)),
                     newest_returned_event_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Max(r => r.EventTime)),

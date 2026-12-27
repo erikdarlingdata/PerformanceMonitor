@@ -263,7 +263,7 @@ public sealed class DarlingMcpPlanCorrectionTools
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "newest capture first", "recommendation rows",
                             McpResponseBudget.ReadOnRemedy(page.Select(r => (DateTime?)r.CollectionTime).ToList(), kept, "oldest_returned_collection_time", "recommendation rows",
                                 null,
-                                new("database_name", !databaseFilter.IsAll, i => page[i].DatabaseName), new("query_id", queryId != null, i => page[i].QueryId?.ToString(System.Globalization.CultureInfo.InvariantCulture))))
+                                new("database_name", i => page[i].DatabaseName), new("query_id", i => page[i].QueryId?.ToString(System.Globalization.CultureInfo.InvariantCulture))))
                         : null,
                     /* #4966: where the page's rows stop describes the window it covers, so it prints like effective_start (UTC, with the Z), and so does the newest bound (#5015); the rows' own times stay as the store holds them. */
                     oldest_returned_collection_time = kept == 0 ? null : McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.CollectionTime)),

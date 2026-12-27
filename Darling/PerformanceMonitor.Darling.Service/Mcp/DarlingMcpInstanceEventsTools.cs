@@ -286,7 +286,7 @@ public sealed class DarlingMcpInstanceEventsTools
                 payload, "events", "newest first", "events",
                 fit => McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.EventTimeUtc).ToList(), fit, "oldest_returned_at", "events",
                     null,
-                    new McpResponseBudget.ReadOnFilter("event_kind", kindFilter != null, i => rows[i].EventKind)),
+                    new McpResponseBudget.ReadOnFilter("event_kind", i => rows[i].EventKind)),
                 budget, "budget_truncated", "budget_note",
                 (kept, count) =>
                 {

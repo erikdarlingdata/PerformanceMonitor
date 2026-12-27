@@ -8,6 +8,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -107,6 +108,34 @@ public sealed class CollectionLogPerServerResponseBudgetToolTests : IClassFixtur
         var small = System.Text.Json.JsonDocument.Parse(await McpHealthTools.GetCollectionLog(service, _serverManager, server_name: ServerName, hours_back: 24, limit: 10));
         Assert.Equal(10, small.RootElement.GetProperty("runs").GetArrayLength());
         Assert.Equal(System.Text.Json.JsonValueKind.Null, small.RootElement.GetProperty("size_note").ValueKind);
+    }
+
+    /// <summary>#13456, Darling's twin: a duration floor ranks the runs slowest first, so the note names a filter that lists other runs and not the oldest time returned.</summary>
+    [Fact]
+    public async Task SlowestFirst_TheNoteListsOtherRuns()
+    {
+        var service = new LocalDataService(_duckDb);
+        /* The older a run, the slower it is, so the oldest run is on the first page. */
+        for (var i = 1; i <= 300; i++)
+        {
+            await SeedLogAsync(_serverId, ServerName, i % 3 == 0 ? "query_store" : "wait_stats", DateTime.UtcNow.AddMinutes(-i), 1000 + i, null);
+        }
+
+        foreach (var server in new[] { ServerName, "*" })
+        {
+            async Task<System.Text.Json.JsonElement> Read(string? collector = null) => System.Text.Json.JsonDocument.Parse(await McpHealthTools.GetCollectionLog(
+                service, _serverManager, server_name: server, hours_back: 24, limit: 1000, min_duration_ms: 1, collector_name: collector)).RootElement.Clone();
+            static string[] Times(System.Text.Json.JsonElement root) => root.GetProperty("runs").EnumerateArray().Select(r => r.GetProperty("collection_time").GetString()!).ToArray();
+
+            var first = await Read();
+            var note = first.GetProperty("size_note").GetString();
+            Assert.DoesNotContain("oldest_returned_collection_time", note, StringComparison.Ordinal);
+            Assert.Contains("collector_name", note, StringComparison.Ordinal);
+
+            var one = await Read("query_store");
+            Assert.NotEmpty(Times(one).Except(Times(first)));
+            Assert.DoesNotContain("collector_name", one.GetProperty("size_note").GetString() ?? "", StringComparison.Ordinal);
+        }
     }
 
     /// <summary>#8571 item 1, Darling's twin: runs_total is the count of the runs that matched in the window, not the page the limit left.</summary>
