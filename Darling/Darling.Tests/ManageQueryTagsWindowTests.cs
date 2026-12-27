@@ -224,6 +224,25 @@ public sealed class ManageQueryTagsWindowTests
         });
     }
 
+    /// <summary>#13646: a Run Custom View window that closes while its server list loads runs no panel after it.</summary>
+    [Fact]
+    public async Task ARunWindowClosedWhileItsServerListLoads_StartsNothingMore()
+    {
+        await using var viewer = new ViewerDataService("Host=127.0.0.1;Port=1;Username=u;Database=d");
+        var servers = new TaskCompletionSource<List<DarlingServer>>();
+        var view = new CustomView(1, "Notes", "{\"kind\":\"notebook\",\"cells\":[{\"type\":\"markdown\",\"text\":\"note\"}]}", null, 1, default, default, null, null, false, null, true);
+
+        RunWindow(() => new CustomViewRunWindow(viewer, view) { ReadServers = _ => servers.Task }, async window =>
+        {
+            window.Close();
+            servers.SetResult([new DarlingServer(31, "late", "late", true, null)]);
+            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+
+            Assert.Null(window.ServerBox.ItemsSource);
+            Assert.Empty(window.Panels.Children);
+        });
+    }
+
     private static void RunWindow<T>(Func<T> create, Func<T, Task> body)
         where T : Window =>
         StaTestThread.Run(async () =>
