@@ -662,7 +662,7 @@ public sealed partial class AlertEngine
         await CheckDatabaseStateAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckForcePlanFailuresAsync(key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
         await CheckInstanceEventsAsync(snapshot, key, serverName, snapshot.ServerId, suppressed, ct);
-        await CheckSevereErrorsAsync(snapshot, key, serverName, snapshot.ServerId, now, alertCooldown, suppressed, ct);
+        await CheckSevereErrorsAsync(snapshot, key, serverName, snapshot.ServerId, snapshot.FingerprintServerName, now, alertCooldown, suppressed, ct);
 
         return new AlertSweepResult(true, lowDiskConditionPresent, failedJobConditionPresent);
     }

@@ -881,7 +881,7 @@ public sealed partial class AlertEngine
     /// No resolution. Azure SQL Database is skipped. A failed read logs and skips the pass.
     /// </summary>
     private async Task CheckSevereErrorsAsync(
-        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
     {
         if (!_settings.SevereErrorEnabled || suppressed || snapshot.IsAzureSqlDb)
         {
@@ -985,7 +985,7 @@ public sealed partial class AlertEngine
                 continue;
             }
 
-            var delivery = await FireSevereErrorAsync(key, serverName, serverId, number, group, now, ct);
+            var delivery = await FireSevereErrorAsync(key, serverName, serverId, fingerprintServer, number, group, now, ct);
             _lastSevereErrorAlert[cooldownKey] = now;
             AfterFire(SevereErrorMetric, _lastSevereErrorAlert, cooldownKey, now, alertCooldown, delivery);
             if (EveryChannelFailed(delivery))
@@ -1004,7 +1004,7 @@ public sealed partial class AlertEngine
     }
 
     private async Task<AlertDelivery?> FireSevereErrorAsync(
-        string key, string serverName, int? serverId, int errorNumber, List<SevereErrorEventInfo> errors, DateTime now, CancellationToken ct)
+        string key, string serverName, int? serverId, string fingerprintServer, int errorNumber, List<SevereErrorEventInfo> errors, DateTime now, CancellationToken ct)
     {
         const string format = "yyyy-MM-dd HH:mm:ss";
         var ordered = errors.OrderBy(e => e.EventTimeUtc).ToList();
@@ -1040,6 +1040,7 @@ public sealed partial class AlertEngine
                 ("Message", message),
             }
         });
+        AlertContextBuilders.KeyBySubject(context, fingerprintServer, SevereErrorMetric, number);
         AlertSampleAge.Stamp(context, "severe error", newest.CollectedAtUtc, now);
 
         /* A database-scoped mute rule matches when every error of the number is in that one database. */

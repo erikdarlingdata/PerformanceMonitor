@@ -6040,6 +6040,22 @@ public sealed class AlertEngineTests
         Assert.Equal(h.Now.AddMinutes(-AlertEngine.SevereErrorLookbackMinutes), h.Adapter.LastSevereErrorSince);
     }
 
+    /// <summary>#13544: two error numbers in one check are two alerts, so each has its own cooldown and PagerDuty key.</summary>
+    [Fact]
+    public async Task SevereError_TwoNumbersInOneCheck_CarryTheirOwnKeys()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h, number: 824));
+        h.Adapter.SevereErrors.Add(SevereError(h, number: 9001));
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var keys = h.Deliverer.Outcomes.Select(o => WebhookAlertService.DerivePagerDutyDedupKey(o.ServerKey, o.MetricName, o.Context)).ToList();
+        Assert.Equal(2, keys.Count);
+        Assert.Equal(2, keys.Distinct().Count());
+    }
+
     [Fact]
     public async Task SevereError_Severity20_FiresWarning()
     {
@@ -6986,6 +7002,21 @@ public sealed class AlertEngineTests
 
         Assert.Single(h.Deliverer.Outcomes);
         Assert.Contains(h.StateStore.DatabaseStateAlerted, r => r.Db == "Archive" && r.State == "OFFLINE");
+    }
+
+    /// <summary>#13544: a send the notification cooldown held told nobody, so the state is not stored as announced.</summary>
+    [Fact]
+    public async Task DatabaseState_HeldByTheNotificationCooldown_IsNotRecordedAsAnnounced()
+    {
+        var h = new Harness();
+        h.Settings.DatabaseStateEnabled = true;
+        h.Deliverer.Report = _ => AlertDelivery.FromLegacyStoredColumns(false, AlertDelivery.ChannelThrottled, null);
+        h.Adapter.DatabaseStates.Add(new DatabaseStateInfo { DatabaseName = "Archive", StateDesc = "OFFLINE", ExpectedState = "ONLINE", LastAlertedState = "" });
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Empty(h.StateStore.DatabaseStateAlerted);
     }
 
     [Fact]
