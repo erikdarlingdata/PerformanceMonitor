@@ -92,16 +92,43 @@ public sealed class SessionStatsPassMergeTests
         Assert.Equal(0, Pass(memory, 1, ["a", "b"], ("b", 5)));
     }
 
-    /* The sum of the remembered rows, or null when the pass may not be stored. A database that is listed and not read is one the
-       budget did not reach. */
-    private static int? Pass(PassRowMemory memory, int minute, string[] listed, params (string Database, int Sessions)[] read)
+    /// <summary>"b" is never read. Its failure excuses it for as long as rows would stand for it.</summary>
+    [Theory]
+    [InlineData(30, 100)]
+    [InlineData(31, null)]
+    public void ADatabaseThatFailedWhenLastTried_DoesNotHoldBackAPassThatDoesNotReachIt(int minutesLater, int? remembered)
+    {
+        var memory = new PassRowMemory();
+        Pass(memory, 0, ["a", "b", "c"], ["b"], ("c", 5));
+        Pass(memory, minutesLater - 1, ["a", "b", "c"], [], ("a", 100));
+
+        Assert.Equal(remembered, Pass(memory, minutesLater, ["A", "B", "C"], [], ("C", 5)));
+    }
+
+    [Fact]
+    public void ADatabaseThatFailedAndLeftTheList_IsWaitedForWhenItReturns()
+    {
+        var memory = new PassRowMemory();
+        Pass(memory, 0, ["a", "b"], ["b"], ("a", 100));
+        Pass(memory, 1, ["a"], [], ("a", 100));
+
+        Assert.Null(Pass(memory, 2, ["a", "b"], [], ("a", 100)));
+    }
+
+    /* The sum of the remembered rows, or null when the pass may not be stored. A database that is listed, not read and not failed is
+       one the budget did not reach. */
+    private static int? Pass(PassRowMemory memory, int minute, string[] listed, params (string Database, int Sessions)[] read) =>
+        Pass(memory, minute, listed, [], read);
+
+    private static int? Pass(
+        PassRowMemory memory, int minute, string[] listed, string[] failed, params (string Database, int Sessions)[] read)
     {
         var (rows, mayStore) = memory.Complete(
             "session_stats",
             1,
             listed,
             read.ToDictionary(r => r.Database, r => r.Sessions == 0 ? new List<int>() : [r.Sessions]),
-            [],
+            failed,
             new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMinutes(minute));
         return mayStore ? rows.Sum() : null;
     }

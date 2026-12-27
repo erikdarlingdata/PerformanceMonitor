@@ -102,7 +102,7 @@ public sealed class SessionStatsAzureLoopLiveTests
     public async Task ARunItsBudgetStopped_StoresTheWholeTotal_OrNothingWhileADatabaseWasNeverRead()
     {
         var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 100, ["beta"] = 5 };
-        await RunAsync(counts, TimeSpan.FromMinutes(1), async (run, stored) =>
+        await RunAsync(counts, TimeSpan.FromMinutes(1), summary: false, async (run, stored) =>
         {
             Assert.NotNull(PassBudget.ReadStopNote(await run()));
             Assert.Empty(await stored());
@@ -120,7 +120,7 @@ public sealed class SessionStatsAzureLoopLiveTests
     public async Task ADatabaseThatFails_KeepsItsLastCount_AndOneThatWasNeverReadDoesNotStopTheWrite()
     {
         var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 100, ["beta"] = 5 };
-        await RunAsync(counts, TimeSpan.Zero, async (run, stored) =>
+        await RunAsync(counts, TimeSpan.Zero, summary: false, async (run, stored) =>
         {
             Assert.Contains("closed", await run(), StringComparison.Ordinal);
             Assert.Equal(new[] { "105" }, await stored());
@@ -132,10 +132,34 @@ public sealed class SessionStatsAzureLoopLiveTests
         }, "closed");
     }
 
-    /* Runs session_stats over alpha, beta and the extra databases. A database without a count does not open, and each open takes
+    /// <summary>
+    /// The budget ends after one database in every run, and "closed" never opens: only the run that tries it can say so, and the
+    /// runs after it store the total of the others.
+    /// </summary>
+    [Fact]
+    public async Task ASummaryRunItsBudgetStopped_StoresTheTotalOfTheOthers_AfterADatabaseFailed()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 9, ["beta"] = 10 };
+        await RunAsync(counts, TimeSpan.FromMinutes(1), summary: true, async (run, stored) =>
+        {
+            await run();
+            await run();
+            Assert.Contains("closed", await run(), StringComparison.Ordinal);
+            Assert.Empty(await stored());
+
+            Assert.NotNull(PassBudget.ReadStopNote(await run()));
+            Assert.Equal(new[] { "19|2|Shared|8|HOST3|8" }, await stored());
+        }, "closed");
+    }
+
+    /* Runs session_stats, or session_summary_stats, over alpha, beta and the extra databases. A database without a count does not open, and each open takes
        perDatabase of the pass budget. */
     private static async Task RunAsync(
-        Dictionary<string, int> counts, TimeSpan perDatabase, Func<Func<Task<string?>>, Func<Task<List<string>>>, Task> body, params string[] extra)
+        Dictionary<string, int> counts,
+        TimeSpan perDatabase,
+        bool summary,
+        Func<Func<Task<string?>>, Func<Task<List<string>>>, Task> body,
+        params string[] extra)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string to run this live test.");
@@ -157,7 +181,8 @@ public sealed class SessionStatsAzureLoopLiveTests
                     clock.Advance(perDatabase);
                     return counts.ContainsKey(database);
                 },
-                database => OneProgram(counts[database]));
+                database => summary ? Summary(database) : OneProgram(counts[database]),
+                database => summary ? Counts(database) : []);
             var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator())
             {
                 TargetProviderOverrideForTests = _ => provider,
@@ -174,10 +199,18 @@ public sealed class SessionStatsAzureLoopLiveTests
             };
 
             await body(
-                async () => (await runner.RunAsync(SessionStatsCollector.Instance, server, ct)).Note,
+                async () => summary
+                    ? (await runner.RunAsync(SessionSummaryStatsCollector.Instance, server, ct)).Note
+                    : (await runner.RunAsync(SessionStatsCollector.Instance, server, ct)).Note,
                 () => ReadAsync(
                     connection,
-                    "SELECT connection_count::text FROM collect.session_stats WHERE server_id = $1 ORDER BY collection_time",
+                    summary
+                        ? """
+                          SELECT concat_ws('|', total_sessions, databases_with_connections, top_application_name, top_application_connections,
+                              top_host_name, top_host_connections)
+                          FROM collect.session_summary_stats WHERE server_id = $1 ORDER BY collection_time
+                          """
+                        : "SELECT connection_count::text FROM collect.session_stats WHERE server_id = $1 ORDER BY collection_time",
                     ct));
 
             bodySucceeded = true;

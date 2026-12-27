@@ -101,7 +101,7 @@ public sealed class SessionStatsAzureLoopLiteTests : IDisposable
     public async Task ARunItsBudgetStopped_StoresTheWholeTotal_OrNothingWhileADatabaseWasNeverRead()
     {
         var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 100, ["beta"] = 5 };
-        await RunAsync(counts, TimeSpan.FromMinutes(1), async (run, stored) =>
+        await RunAsync(counts, TimeSpan.FromMinutes(1), summary: false, async (run, stored) =>
         {
             Assert.NotNull(PassBudget.ReadStopNote(await run()));
             Assert.Empty(await stored());
@@ -119,7 +119,7 @@ public sealed class SessionStatsAzureLoopLiteTests : IDisposable
     public async Task ADatabaseThatFails_KeepsItsLastCount_AndOneThatWasNeverReadDoesNotStopTheWrite()
     {
         var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 100, ["beta"] = 5 };
-        await RunAsync(counts, TimeSpan.Zero, async (run, stored) =>
+        await RunAsync(counts, TimeSpan.Zero, summary: false, async (run, stored) =>
         {
             Assert.Contains("closed", await run(), StringComparison.Ordinal);
             Assert.Equal(new[] { "105" }, await stored());
@@ -131,10 +131,34 @@ public sealed class SessionStatsAzureLoopLiteTests : IDisposable
         }, "closed");
     }
 
-    /* Runs session_stats over alpha, beta and the extra databases. A database without a count does not open, and each open takes
+    /// <summary>
+    /// The budget ends after one database in every run, and "closed" never opens: only the run that tries it can say so, and the
+    /// runs after it store the total of the others.
+    /// </summary>
+    [Fact]
+    public async Task ASummaryRunItsBudgetStopped_StoresTheTotalOfTheOthers_AfterADatabaseFailed()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 9, ["beta"] = 10 };
+        await RunAsync(counts, TimeSpan.FromMinutes(1), summary: true, async (run, stored) =>
+        {
+            await run();
+            await run();
+            Assert.Contains("closed", await run(), StringComparison.Ordinal);
+            Assert.Empty(await stored());
+
+            Assert.NotNull(PassBudget.ReadStopNote(await run()));
+            Assert.Equal(new[] { "19|2|Shared|8|HOST3|8" }, await stored());
+        }, "closed");
+    }
+
+    /* Runs session_stats, or session_summary_stats, over alpha, beta and the extra databases. A database without a count does not open, and each open takes
        perDatabase of the pass budget. */
     private async Task RunAsync(
-        Dictionary<string, int> counts, TimeSpan perDatabase, Func<Func<Task<string?>>, Func<Task<List<string>>>, Task> body, params string[] extra)
+        Dictionary<string, int> counts,
+        TimeSpan perDatabase,
+        bool summary,
+        Func<Func<Task<string?>>, Func<Task<List<string>>>, Task> body,
+        params string[] extra)
     {
         await _duckDb.InitializeFromTemplateAsync();
 
@@ -152,9 +176,12 @@ public sealed class SessionStatsAzureLoopLiteTests : IDisposable
             AzureDatabaseReaderOverrideForTests = (database, _) =>
             {
                 clock.Advance(perDatabase);
-                return counts.TryGetValue(database, out var connections)
-                    ? new DataTableReader(OneProgram(connections))
-                    : throw new InvalidOperationException("the login may not open " + database);
+                if (!counts.TryGetValue(database, out var connections))
+                {
+                    throw new InvalidOperationException("the login may not open " + database);
+                }
+
+                return new DataTableReader(summary ? [Summary(database), .. Counts(database)] : [OneProgram(connections)]);
             },
             PassBudgetClockForTests = clock,
         };
@@ -162,10 +189,24 @@ public sealed class SessionStatsAzureLoopLiteTests : IDisposable
         await body(
             async () =>
             {
-                await service.RunCollectorDefinitionAsync(SessionStatsCollector.Instance, server, CancellationToken.None);
+                if (summary)
+                {
+                    await service.RunCollectorDefinitionAsync(SessionSummaryStatsCollector.Instance, server, CancellationToken.None);
+                }
+                else
+                {
+                    await service.RunCollectorDefinitionAsync(SessionStatsCollector.Instance, server, CancellationToken.None);
+                }
+
                 return service.TelemetryFor(serverId).Note;
             },
-            () => ReadAsync("SELECT CAST(connection_count AS VARCHAR) FROM session_stats ORDER BY collection_time"));
+            () => ReadAsync(summary
+                ? """
+                  SELECT concat_ws('|', total_sessions, databases_with_connections, top_application_name, top_application_connections,
+                      top_host_name, top_host_connections)
+                  FROM session_summary_stats ORDER BY collection_time
+                  """
+                : "SELECT CAST(connection_count AS VARCHAR) FROM session_stats ORDER BY collection_time"));
     }
 
     private static DataTable OneProgram(int connections)
