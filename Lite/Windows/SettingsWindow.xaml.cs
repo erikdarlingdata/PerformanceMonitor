@@ -1560,7 +1560,7 @@ public partial class SettingsWindow : Window
     /// <summary>
     /// Mutates the SMTP keys on the shared document (#2433). It performs no write itself.
     /// </summary>
-    private bool SaveSmtpSettings(JsonNode root)
+    internal bool SaveSmtpSettings(JsonNode root)
     {
         App.SmtpEnabled = SmtpEnabledCheckBox.IsChecked == true;
         App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
@@ -1699,50 +1699,49 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        /* Save current App values so we can restore after the test */
-        var origServer = App.SmtpServer;
-        var origPort = App.SmtpPort;
-        var origSsl = App.SmtpUseSsl;
-        var origUsername = App.SmtpUsername;
-        var origFrom = App.SmtpFromAddress;
-        var origRecipients = App.SmtpRecipients;
+        var (sent, error) = await SendTestEmailFromBoxesAsync(settings => EmailSendCore.SendTestEmailAsync(settings, Services.EmailAlertService.Branding));
+        if (!sent)
+        {
+            return;
+        }
 
+        if (error == null)
+        {
+            InAppMessage.Show(this, "Test Email", "Test email sent successfully!");
+        }
+        else
+        {
+            MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>Sends a test with a copy of the values in the boxes. The <see cref="App"/> values stay as they are: alerts send with them
+    /// during the test, and Save stays available (#13607). Sent is false when the port was refused, and the status line says so.</summary>
+    internal async Task<(bool Sent, string? Error)> SendTestEmailFromBoxesAsync(Func<IAlertSettings, Task<string?>> send)
+    {
+        if (!int.TryParse(SmtpPortBox.Text, out var port) || port < 1 || port > 65535)
+        {
+            SmtpStatusText.Text = "The test email was not sent. Port must be between 1 and 65535.";
+            return (false, null);
+        }
+
+        SmtpStatusText.Text = "";
         TestEmailButton.IsEnabled = false;
         TestEmailButton.Content = "Sending...";
 
         try
         {
-            /* Temporarily apply current UI values for the test */
-            App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
-            if (int.TryParse(SmtpPortBox.Text, out var port))
-                App.SmtpPort = port;
-            App.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
-            App.SmtpUsername = SmtpUsernameBox.Text?.Trim() ?? "";
-            App.SmtpFromAddress = SmtpFromBox.Text?.Trim() ?? "";
-            App.SmtpRecipients = SmtpRecipientsBox.Text?.Trim() ?? "";
-
-            /* "Test before save": App.* statics were just set from the live UI above, so
-               new AppAlertSettings() reflects what the user typed (Plan E E3c, MOD-1). */
-            var error = await EmailSendCore.SendTestEmailAsync(new AppAlertSettings(), Services.EmailAlertService.Branding);
-            if (error == null)
-            {
-                InAppMessage.Show(this, "Test Email", "Test email sent successfully!");
-            }
-            else
-            {
-                MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
-            }
+            return (true, await send(new TestEmailSettings(
+                SmtpServerBox.Text?.Trim() ?? "",
+                port,
+                SmtpSslCheckBox.IsChecked == true,
+                SmtpUsernameBox.Text?.Trim() ?? "",
+                string.IsNullOrEmpty(SmtpPasswordBox.Password) ? App.GetSmtpPassword() : SmtpPasswordBox.Password,
+                SmtpFromBox.Text?.Trim() ?? "",
+                SmtpRecipientsBox.Text?.Trim() ?? "")));
         }
         finally
         {
-            /* Restore original values — only Save should persist changes */
-            App.SmtpServer = origServer;
-            App.SmtpPort = origPort;
-            App.SmtpUseSsl = origSsl;
-            App.SmtpUsername = origUsername;
-            App.SmtpFromAddress = origFrom;
-            App.SmtpRecipients = origRecipients;
-
             TestEmailButton.Content = "Send Test _Email";
             TestEmailButton.IsEnabled = true;
         }
