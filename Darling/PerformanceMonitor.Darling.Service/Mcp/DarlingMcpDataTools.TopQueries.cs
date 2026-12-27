@@ -391,7 +391,7 @@ public sealed partial class DarlingMcpDataTools
                ratio is omitted rather than invented when a denominator piece is missing. The two reads
                are independent, so they run concurrently (review catch). */
             var cpuAttribution = keys is null
-                ? await CpuAttributionAsync(postgres, resolved.ServerId, rows.Sum(r => r.TotalCpuUs), hourly, requestedStart, now, floor, routed.HourlyCeiling, cancellationToken)
+                ? await CpuAttributionAsync(postgres, resolved.ServerId, rows.Sum(r => r.TotalCpuUs), hourly, requestedStart, now, floor, routed.HourlyCeiling, logger, "get_top_queries_by_cpu", cancellationToken)
                 : null;
 
             var result = rows.Select(r => (object)WithDetail(new
@@ -839,7 +839,7 @@ public sealed partial class DarlingMcpDataTools
             /* #2320: same attributed-CPU disclosure as the queries tool — one shared computation,
                same concurrent independent reads. */
             var cpuAttribution = keys is null
-                ? await CpuAttributionAsync(postgres, resolved.ServerId, rows.Sum(r => r.TotalCpuUs), hourly, requestedStart, now, floor, routed.HourlyCeiling, cancellationToken)
+                ? await CpuAttributionAsync(postgres, resolved.ServerId, rows.Sum(r => r.TotalCpuUs), hourly, requestedStart, now, floor, routed.HourlyCeiling, logger, "get_top_procedures_by_cpu", cancellationToken)
                 : null;
 
             var result = keys is not null ? rows.Select(KeyedProcedure) : rows.Select(r => (object)WithProcedureDetail(new
@@ -960,22 +960,30 @@ public sealed partial class DarlingMcpDataTools
     /// <summary>The <c>cpu_attribution</c> of a reply. A reply to keys has none: it is no ranking of the window (#13236).</summary>
     private static async Task<object?> CpuAttributionAsync(
         NpgsqlDataSource postgres, int serverId, long rankedCpuUs, bool hourly, DateTime requestedStart, DateTime now, DateTime? floor, DateTime? ceiling,
-        CancellationToken cancellationToken)
+        ILogger? logger, string tool, CancellationToken cancellationToken)
     {
+        var rankedCpuSeconds = rankedCpuUs / 1_000_000.0;
         var (attrStart, attrEnd, spanNote) = HourlyAttributionSpan(hourly, requestedStart, now, floor, ceiling);
-        var cpuAggregateTask = DarlingDataReader.GetCpuWindowAggregateAsync(postgres, serverId, attrStart, attrEnd, cancellationToken);
-        var propertiesTask = DarlingDataReader.GetLatestServerPropertiesAsync(postgres, serverId, cancellationToken);
-        await Task.WhenAll(cpuAggregateTask, propertiesTask);
-        var cpuAggregate = await cpuAggregateTask;
-        var properties = await propertiesTask;
-        /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
-           which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
-           an elastic pool (see CpuAttribution). */
-        var attribution = CpuAttribution.Compute(
-            rankedCpuUs / 1_000_000.0,
-            attrStart, attrEnd,
-            cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
-            properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+        /* A failed read of the server's CPU or cores leaves the ratio not known and never costs the rows (#13660). */
+        var attribution = await ExplainingRead.OrElseAsync(async ct =>
+        {
+            var cpuAggregateTask = DarlingDataReader.GetCpuWindowAggregateAsync(postgres, serverId, attrStart, attrEnd, ct);
+            var propertiesTask = DarlingDataReader.GetLatestServerPropertiesAsync(postgres, serverId, ct);
+            await Task.WhenAll(cpuAggregateTask, propertiesTask);
+            var cpuAggregate = await cpuAggregateTask;
+            var properties = await propertiesTask;
+            /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
+               which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
+               an elastic pool (see CpuAttribution). */
+            return CpuAttribution.Compute(
+                rankedCpuSeconds,
+                attrStart, attrEnd,
+                cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
+                properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+        },
+        CpuAttribution.NotRead(rankedCpuSeconds),
+        ex => logger?.LogWarning(ex, "The server's CPU could not be read, so {Tool} answers without cpu_attribution's ratio.", tool),
+        cancellationToken);
         return new
         {
             ranked_cpu_seconds = attribution.RankedCpuSeconds,
