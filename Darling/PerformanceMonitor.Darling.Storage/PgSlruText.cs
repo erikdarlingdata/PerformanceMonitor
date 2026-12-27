@@ -40,7 +40,7 @@ public static class PgSlruText
     {
         NotCollectedStatus => "SLRU cache counters need PostgreSQL 13 or later, so this server has none.",
         "no_change" => "No SLRU cache counter moved while this window was collected.",
-        "no_sample_yet" => "No SLRU cache figures yet, because a change needs two collections.",
+        "no_sample_yet" => "No SLRU cache figures in this window, because there are not two collections to compare.",
         _ => null,
     };
 

@@ -50,7 +50,7 @@ public partial class ViewerServerTab
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#5988 the query tag list did not load: {ex.Message}");
+            ViewerLogger.Warn("QueryTags", $"#5988 the query tag list did not load: {ex.Message}");
         }
     }
 

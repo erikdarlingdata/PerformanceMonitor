@@ -39,6 +39,7 @@ globalThis.location = { hash: "#/server/a/config" };
 const root = process.argv[2];
 const { VIZ } = await import(pathToFileURL(root + "/panels.js").href);
 const { AUDIT_COLUMNS, IDENTITY_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/sql-config.js").href);
+const { PG_SEQUENCE_CAPACITY_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-activity.js").href);
 const { PG_AUDIT_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-config.js").href);
 const { PG_INDEX_BLOAT_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-storage.js").href);
 const { PG_SESSION_STATE_COLUMNS } = await import(pathToFileURL(root + "/pages/server-tabs/pg-vacuum.js").href);
@@ -61,6 +62,9 @@ out.identityRemaining = cellOf(IDENTITY_COLUMNS, [{ database: "d", table: "t", c
 /* #7679 item 7: the Band word is capitalised as Fleet Overview prints it, and the one casing for status words keeps ok as OK. */
 out.identityBandCritical = cellOf(IDENTITY_COLUMNS, [{ database: "d", table: "t", column: "c", band: "critical" }], "Band");
 out.identityBandOk = cellOf(IDENTITY_COLUMNS, [{ database: "d", table: "t", column: "c", band: "ok" }], "Band");
+const sequence = { database: "d", sequence: "s", band: "warning", values_remaining: "9223372036854775806" };
+out.sequenceLeft = cellOf(PG_SEQUENCE_CAPACITY_COLUMNS, [sequence], "Values Left");
+out.sequenceBand = cellOf(PG_SEQUENCE_CAPACITY_COLUMNS, [sequence], "Band");
 out.bloatSize = cellOf(PG_INDEX_BLOAT_COLUMNS, [{ schema_name: "s", table_name: "t", index_name: "i", index_bytes: 209715, estimated_reclaimable_bytes: null }], "Size");
 out.bloatReclaimable = cellOf(PG_INDEX_BLOAT_COLUMNS, [{ schema_name: "s", table_name: "t", index_name: "i", index_bytes: 209715, estimated_reclaimable_bytes: null }], "Reclaimable");
 out.pid = cellOf(PG_SESSION_STATE_COLUMNS, [{ pid: 5828 }], "PID");

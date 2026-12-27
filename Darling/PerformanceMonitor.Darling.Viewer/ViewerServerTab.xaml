@@ -3841,7 +3841,7 @@
                                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                                     <DataGrid.Columns>
                                         <DataGridTextColumn Header="When" Binding="{Binding EventTime}" SortMemberPath="EventTimeUtc" Width="150"/>
-                                        <DataGridTextColumn Header="Kind" Binding="{Binding EventKind}" Width="110"/>
+                                        <DataGridTextColumn Header="Kind" Binding="{Binding EventKind}" Width="140"/>
                                         <DataGridTextColumn Header="Source" Binding="{Binding SourceType}" Width="110"/>
                                         <DataGridTextColumn Header="Instance" Binding="{Binding SourceId}" Width="200"/>
                                         <DataGridTextColumn Header="Categories" Binding="{Binding Categories}" Width="150"/>
@@ -4978,9 +4978,9 @@
                         <DataGridTextColumn Header="Store Table" Binding="{Binding StoreTable}" Width="200"/>
                         <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="180"/>
                         <DataGridTextColumn Header="Last Run" Binding="{Binding LastRun}" Width="140" SortMemberPath="LastRunUtc"/>
-                        <DataGridTextColumn Header="Runs" Binding="{Binding Runs}" ElementStyle="{StaticResource NumericCell}" Width="70"/>
-                        <DataGridTextColumn Header="Failed" Binding="{Binding FailedRuns}" ElementStyle="{StaticResource NumericCell}" Width="70"/>
-                        <DataGridTextColumn Header="Rows" Binding="{Binding RowsCollected}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
+                        <DataGridTextColumn Header="Runs" Binding="{Binding Runs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="70"/>
+                        <DataGridTextColumn Header="Failed" Binding="{Binding FailedRuns, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="70"/>
+                        <DataGridTextColumn Header="Rows" Binding="{Binding RowsCollected, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                         <DataGridTemplateColumn Header="Why" Width="*">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
@@ -5530,7 +5530,7 @@
                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="When" Binding="{Binding EventTime}" SortMemberPath="EventTimeUtc" Width="150"/>
-                                    <DataGridTextColumn Header="Kind" Binding="{Binding EventKind}" Width="110"/>
+                                    <DataGridTextColumn Header="Kind" Binding="{Binding EventKind}" Width="140"/>
                                     <DataGridTextColumn Header="Source" Binding="{Binding SourceType}" Width="110"/>
                                     <DataGridTextColumn Header="Instance or Cluster" Binding="{Binding SourceId}" Width="200"/>
                                     <DataGridTextColumn Header="Categories" Binding="{Binding Categories}" Width="150"/>
@@ -6140,7 +6140,7 @@
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="User" Binding="{Binding Username}" Width="110"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Application" Binding="{Binding ApplicationName}" Width="160"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Client" Binding="{Binding ClientAddr}" Width="120"/>
-                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Backend Type" Binding="{Binding BackendType}" Width="120"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Backend Type" Binding="{Binding BackendType}" Width="150"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="State" Binding="{Binding LastState}" Width="130"/>
                         <!-- Immediately after the state, because it is the column that decides whether the
                              state above it means anything: "pins nothing" here and the long idle duration
@@ -6319,7 +6319,7 @@
                           AutoGenerateColumns="False" IsReadOnly="True">
                     <DataGrid.Columns>
                         <!-- #7410: the plain label; the raw facet name is the tooltip. -->
-                        <DataGridTemplateColumn Header="Facet" Width="230" SortMemberPath="Facet">
+                        <DataGridTemplateColumn Header="Facet" Width="285" SortMemberPath="Facet">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding Facet}" Margin="5,2" ToolTip="{Binding FacetTip}"/>

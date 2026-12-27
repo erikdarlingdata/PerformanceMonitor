@@ -668,7 +668,7 @@ public sealed partial class ViewerDataService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
-            System.Diagnostics.Trace.TraceWarning($"#4310 Query Store duration trend table read fell back to raw: {ex.GetType().Name}: {ex.Message}");
+            ViewerLogger.Warn("QueryTrends", $"#4310 Query Store duration trend table read fell back to raw: {ex.GetType().Name}: {ex.Message}");
             return null;
         }
     }

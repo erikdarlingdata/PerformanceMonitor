@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
@@ -206,6 +207,42 @@ public sealed class FirstPaintLoadingTests
             Assert.False(EmptyState.IsShowingLoading(main));
             Assert.False(EmptyState.IsShowingLoading(comparison));
             Assert.DoesNotContain(cell.Children.OfType<TextBlock>(), t => t.Text == EmptyState.LoadingText && t.Visibility == Visibility.Visible);
+        });
+
+    /// <summary>A strip read whole has read its unpicked pages too, so nothing on them keeps "Loading...". A strip read per pick has not.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnpickedPage_StopsSayingLoading_OnlyWhenThePassReadIt(bool readPerPick) =>
+        StaTestThread.Run(() =>
+        {
+            var (page, chart, table, calendar) = Tab();
+            var strip = new TabControl();
+            strip.Items.Add(new TabItem { Header = "Picked", Content = new Grid() });
+            strip.Items.Add(new TabItem { Header = "Unpicked", Content = page });
+            strip.SelectedIndex = 0;
+            var root = new Grid();
+            root.Children.Add(strip);
+
+            var helper = new ChartRenderHelper();
+            var first = new FirstPaintLoading(helper, _ => { }, readPerPick ? new[] { strip } : Array.Empty<TabControl>());
+            first.Show(root);
+            Assert.True(EmptyState.IsShowingLoading(table));
+
+            var window = new Window { Content = root, Width = 400, Height = 300 };
+            try
+            {
+                StaTestThread.ShowOffScreen(window);
+                first.Resolve(root);
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            Assert.Equal(readPerPick, helper.IsShowingLoading(chart));
+            Assert.Equal(readPerPick, EmptyState.IsShowingLoading(table));
+            Assert.Equal(readPerPick, calendar.IsLoading);
         });
 
     [Fact]

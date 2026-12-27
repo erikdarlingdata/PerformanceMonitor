@@ -1431,6 +1431,12 @@ function fixed(n, places) {
 }
 const stepArg = (o) => (stepOf(o) == null ? null : { step: stepOf(o) });
 
+/* A bigint arrives as a digit string because it does not fit a JSON number. BigInt groups the digits and keeps every one of them,
+   where Number() rounds above 2^53. */
+export function groupDigits(v) {
+  const s = String(v).trim();
+  return /^-?\d+$/.test(s) ? BigInt(s).toLocaleString() : fmtInt(v);
+}
 export function fmtInt(v, o) {
   if (v == null) return "—";
   const n = Number(v);

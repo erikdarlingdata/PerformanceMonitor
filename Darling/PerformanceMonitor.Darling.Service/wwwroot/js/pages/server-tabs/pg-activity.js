@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { fmtMs, fmtInt, fmtNum, fmtPct, fmtBytes, el, disclosure, trendSubject } from "../../util.js";
+import { fmtMs, fmtInt, fmtNum, fmtPct, fmtBytes, fmtStatusWord, groupDigits, sevClass, el, disclosure, trendSubject } from "../../util.js";
 import { detailColumn, logFamilyWord, firstSentence, spillWord, eventWords, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
 import { setPanelSignal, getPanelSignal, drawController } from "../../panels.js";
@@ -568,10 +568,10 @@ export const PG_PROGRESS_COLUMNS = [
   { key: "phase", label: "Phase" },
   { key: "running", label: "State", display: (row) => (row.running ? "Running" : "Finished"), sortValue: (row) => (row.running ? 1 : 0) },
   { key: "percent", label: "Percent of Phase", format: "num1" },
-  { key: "done", label: "Done", display: progressAmount("done"), sortValue: (row) => row.done },
-  { key: "total", label: "Total", display: progressAmount("total"), sortValue: (row) => row.total },
+  { key: "done", label: "Done", align: "right", display: progressAmount("done"), sortValue: (row) => row.done },
+  { key: "total", label: "Total", align: "right", display: progressAmount("total"), sortValue: (row) => row.total },
   { key: "unit", label: "Unit" },
-  { key: "unmoved_seconds", label: "Not Moved For", display: (row) => (row.unmoved_seconds == null ? "—" : fmtMs(row.unmoved_seconds * 1000)), sortValue: (row) => row.unmoved_seconds },
+  { key: "unmoved_seconds", label: "Not Moved For", align: "right", display: (row) => (row.unmoved_seconds == null ? "—" : fmtMs(row.unmoved_seconds * 1000)), sortValue: (row) => row.unmoved_seconds },
   { key: "waiting_on_pid", label: "Waiting On PID", format: "id" },
   { key: "pid", label: "PID", format: "id" },
   { key: "started_seen_at", label: "First Seen", format: "time" },
@@ -652,13 +652,13 @@ export const PG_CAPACITY_COLUMNS = [
   { key: "name", label: "Name" },
   { key: "runs_out", label: "Runs Out", display: (row) => localDays(row.runs_out) },
   { key: "days_left", label: "Days Left", format: "num1" },
-  { key: "used", label: "Used", display: capacityAmount("used"), sortValue: (row) => row.used },
-  { key: "limit", label: "Limit", display: capacityAmount("limit"), sortValue: (row) => row.limit },
-  { key: "growth_per_day", label: "Growth per Day", display: capacityAmount("growth_per_day"), sortValue: (row) => row.growth_per_day },
+  { key: "used", label: "Used", align: "right", display: capacityAmount("used"), sortValue: (row) => row.used },
+  { key: "limit", label: "Limit", align: "right", display: capacityAmount("limit"), sortValue: (row) => row.limit },
+  { key: "growth_per_day", label: "Growth per Day", align: "right", display: capacityAmount("growth_per_day"), sortValue: (row) => row.growth_per_day },
   { key: "says", label: "What It Says", wrap: true, display: (row) => localDays(row.says) },
 ];
 
-const bytesCell = (key) => ({ display: (row) => (row[key] == null ? "\u2014" : fmtBytes(row[key])), sortValue: (row) => row[key] });
+const bytesCell = (key) => ({ align: "right", display: (row) => (row[key] == null ? "\u2014" : fmtBytes(row[key])), sortValue: (row) => row[key] });
 
 export const PG_DATABASE_GROWTH_COLUMNS = [
   { key: "database", label: "Database" },
@@ -675,8 +675,8 @@ export const PG_SEQUENCE_CAPACITY_COLUMNS = [
   { key: "owner_column", label: "Owner Column" },
   { key: "column_type", label: "Column Type" },
   { key: "percent_used", label: "% Used", format: "num2" },
-  { key: "band", label: "Band" },
-  { key: "values_remaining", label: "Values Left" },
+  { key: "band", label: "Band", cellClass: (row) => (["warning", "critical"].includes(row.band) ? sevClass(row.band) : null), display: (row) => fmtStatusWord(row.band) },
+  { key: "values_remaining", label: "Values Left", align: "right", display: (row) => (row.values_remaining == null ? "\u2014" : groupDigits(row.values_remaining)), sortValue: (row) => (row.values_remaining == null ? -1 : Number(row.values_remaining)) },
   { key: "days_to_exhaustion", label: "Days Left", format: "num1" },
 ];
 

@@ -598,7 +598,7 @@ LIMIT 1";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#6254 collection health could not read the Query Store read source for server {serverId}; it is shown without one: {ex.GetType().Name}");
+            AppLogger.Warn("CollectionHealth", $"#6254 collection health could not read the Query Store read source for server {serverId}; it is shown without one: {ex.GetType().Name}");
         }
     }
 
@@ -705,7 +705,7 @@ GROUP BY collector_name";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            System.Diagnostics.Trace.TraceWarning($"#7242 collection health could not read the quiet streak's gaps for server {serverId}; the quiet bar uses runs times the interval: {ex.GetType().Name}");
+            AppLogger.Warn("CollectionHealth", $"#7242 collection health could not read the quiet streak's gaps for server {serverId}; the quiet bar uses runs times the interval: {ex.GetType().Name}");
         }
     }
 
