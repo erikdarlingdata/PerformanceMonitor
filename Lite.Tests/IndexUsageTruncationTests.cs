@@ -12,6 +12,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -231,4 +232,56 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
     }
 
     private static JsonElement Root(string json) => JsonDocument.Parse(json).RootElement;
+
+    /* ---- a readable secondary (#13735) ---- */
+
+    /// <summary>Usage read from a secondary holds only its own reads: the reply says so and an unused row of the procedure becomes a
+    /// review row. The forwarder of a distributed group reads PRIMARY for its own group and its Query Store is a secondary's. The
+    /// database outside the group, and every database of a primary, answer as they did.</summary>
+    [Theory]
+    [InlineData("SECONDARY", 0, true)]
+    [InlineData("PRIMARY", 8, true)]
+    [InlineData("PRIMARY", 0, false)]
+    public async Task ADatabaseThatIsAReadableSecondaryHere_CarriesTheSentence_AndItsUnusedRowsAreForReview(string role, int readonlyReason, bool secondary)
+    {
+        await PlantTwoDatabasesAsync();
+        var now = DateTime.UtcNow;
+        await SeedAsync("INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role) VALUES ($1,$2,$3,'s','Enterprise Edition','16.0','RTM',3,8,1,16384,$4)",
+            now.AddHours(-3), "Primary");
+        await SeedAsync("INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, role_desc, ag_name, replica_server_name, is_local) VALUES ($1,$2,$3,'s',$4,'ag','one',true)",
+            now.AddMinutes(-2), role);
+        await SeedAsync("INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, database_name, ag_name, replica_server_name, is_local) VALUES ($1,$2,$3,'s',$4,'ag','one',true)",
+            now.AddMinutes(-2), Asked);
+        await SeedAsync($"INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, desired_state, readonly_reason, current_storage_size_mb, max_storage_size_mb, size_based_cleanup_mode, stale_query_threshold_days, max_plans_per_query, interval_length_minutes) VALUES ($1,$2,$3,'s',$4,'READ_WRITE','READ_WRITE',{readonlyReason},0,1000,'AUTO',30,200,60)",
+            now.AddDays(-5), Asked);
+
+        string? Note(JsonElement root) => root.TryGetProperty(ReadableSecondaryIndexUsage.NoteKey, out var note) ? note.GetString() : null;
+        var expected = secondary ? ReadableSecondaryIndexUsage.Note : null;
+        Assert.Equal(expected, Note(Root(await McpObjectStatsTools.GetIndexUsage(_dataService, _serverManager, ServerName))));
+        Assert.Null(Note(Root(await McpObjectStatsTools.GetIndexUsage(_dataService, _serverManager, ServerName, Louder))));
+
+        var rows = new[] { Asked, Louder }.Select(d => new IndexCleanupResultRow
+        {
+            DatabaseName = d, ScriptType = "DISABLE SCRIPT", ConsolidationRule = IndexCleanupRules.UnusedIndex, Script = "ALTER INDEX",
+        }).ToList();
+        rows.Add(new IndexCleanupResultRow { DatabaseName = Asked, ScriptType = "DISABLE SCRIPT", ConsolidationRule = IndexCleanupRules.ExactDuplicate, Script = "ALTER INDEX" });
+
+        Assert.Equal(expected, await _dataService.ReviewUnusedOnSecondaryAsync(_serverId, rows));
+        Assert.Equal(secondary ? ("REVIEW", "") : ("DISABLE SCRIPT", "ALTER INDEX"), (rows[0].ScriptType, rows[0].Script));
+        Assert.All(rows.Skip(1), r => Assert.Equal(("DISABLE SCRIPT", "ALTER INDEX"), (r.ScriptType, r.Script)));
+    }
+
+    private async Task SeedAsync(string sql, DateTime at, string value)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var conn = await SeedConnectionAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        foreach (var v in new object[] { _nextId--, at, _serverId, value })
+        {
+            cmd.Parameters.Add(new DuckDBParameter { Value = v });
+        }
+
+        await cmd.ExecuteNonQueryAsync();
+    }
 }

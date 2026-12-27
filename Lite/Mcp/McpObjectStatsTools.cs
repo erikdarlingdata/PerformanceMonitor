@@ -318,7 +318,9 @@ public sealed class McpObjectStatsTools
                 last_user_access = r.LastUserAccess is { } lastAccess ? McpHelpers.FormatUtcInstant(serverClock.ToUtc(lastAccess)) : null
             });
 
-            return JsonSerializer.Serialize(new
+            var names = rows.Select(r => r.DatabaseName).ToList();
+            var secondary = await dataService.GetReadableSecondaryDatabasesAsync(resolved.ServerId, names);
+            return McpHelpers.WithReadableSecondaryNote(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 database_name = database,
@@ -333,7 +335,7 @@ public sealed class McpObjectStatsTools
                       + "one, or raise limit."
                     : "Complete: every index matching this filter at the latest snapshot is included.",
                 indexes = result
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions), ReadableSecondaryIndexUsage.NoteFor(secondary, names));
         }
         catch (Exception ex)
         {

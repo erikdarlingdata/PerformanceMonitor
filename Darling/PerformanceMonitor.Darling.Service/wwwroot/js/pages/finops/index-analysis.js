@@ -188,6 +188,7 @@ export const tab = {
         const notes = data.notes || [];
         // A plain count stays quiet. A cut list or a cut database list is a caveat and stays yellow. The overall-workload reason is an explanation (#7558), so it is a caption.
         const parts = [leftOutNoteStrip(data), captionStrip(noticeText(data, recs.length, choice.db), (recs.length > 0 && data.truncated === true) || data.databases_truncated === true)];
+        if (data.readable_secondary_note) parts.push(noticeStrip(data.readable_secondary_note));
         notes.slice(0, lead).forEach((t) => parts.push(noticeStrip(t)));
         const more = notes.slice(lead);
         if (more.length) {

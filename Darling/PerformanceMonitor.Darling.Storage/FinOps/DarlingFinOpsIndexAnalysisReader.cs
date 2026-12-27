@@ -449,7 +449,10 @@ LIMIT 1";
     public static async Task<IndexCleanupAnalysisResult> GetIndexAnalysisAsync(NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         var inputs = await GetIndexCleanupInputsAsync(dataSource, serverId, commandTimeoutSeconds, logger, cancellationToken);
-        var options = await GetIndexCleanupOptionsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken: cancellationToken);
+        var options = await GetIndexCleanupOptionsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken: cancellationToken) with
+        {
+            SecondaryDatabases = await DarlingReadableSecondaryDatabases.ReadAsync(dataSource, serverId, inputs.Select(i => i.DatabaseName), commandTimeoutSeconds, cancellationToken),
+        };
         return await Task.Run(() => IndexCleanupAnalyzer.Analyze(inputs, options), cancellationToken);
     }
 
@@ -461,7 +464,10 @@ LIMIT 1";
     {
         var omitted = new HashSet<string>(StringComparer.Ordinal);
         var rows = await ReadIndexObjectStatsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken, omitted, logger);
-        var options = await GetIndexCleanupOptionsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken: cancellationToken);
+        var options = await GetIndexCleanupOptionsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken: cancellationToken) with
+        {
+            SecondaryDatabases = await DarlingReadableSecondaryDatabases.ReadAsync(dataSource, serverId, rows.Select(r => r.DatabaseName), commandTimeoutSeconds, cancellationToken),
+        };
         var times = new Dictionary<int, DateTime>();
         foreach (var row in rows)
         {

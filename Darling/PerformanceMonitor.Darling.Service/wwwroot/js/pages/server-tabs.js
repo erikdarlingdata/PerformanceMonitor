@@ -1090,14 +1090,25 @@ export const SERVER_TABS = [
         "newest 100 runs, steps and job outcomes",
         "No SQL Agent job runs were retained in this window."
       ),
-      tablePanelPlain(
+      tablePanel(
         "Index Usage",
         "get_index_usage",
         { server },
         "indexes",
         INDEX_COLUMNS,
         "daily collection",
-        "No index usage rows recorded. Index and object stats are collected daily."
+        "No index usage rows recorded. Index and object stats are collected daily.",
+        2,
+        "readable_secondary_note",
+        null,
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        false,
+        { emptyLine: true }
       ),
     ],
   },

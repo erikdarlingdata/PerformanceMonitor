@@ -18,6 +18,7 @@ using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Storage.FinOps;
 
 #pragma warning disable CA1707 // MCP tools use snake_case naming convention
 
@@ -357,7 +358,9 @@ public sealed class DarlingMcpObjectStatsTools
                 last_user_access = McpHelpers.FormatUtcInstant(r.LastUserAccessUtc)
             });
 
-            return JsonSerializer.Serialize(new
+            var secondary = await DarlingReadableSecondaryDatabases.ReadAsync(
+                postgres, resolved.ServerId, rows.Select(r => r.DatabaseName), McpCommandDeadlines.ReadSeconds, cancellationToken);
+            return McpHelpers.WithReadableSecondaryNote(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 database_name = databases.Describe(),
@@ -376,7 +379,7 @@ public sealed class DarlingMcpObjectStatsTools
                           + "indexes there. This says nothing about databases outside the filter: raise limit to see more.")
                     : "Complete: every index matching this filter at the latest snapshot is included.",
                 indexes = result
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions), ReadableSecondaryIndexUsage.NoteFor(secondary, rows.Select(r => r.DatabaseName)));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

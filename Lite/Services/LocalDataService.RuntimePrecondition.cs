@@ -230,4 +230,90 @@ FROM counts";
             Convert.ToInt32(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture),
             Convert.ToInt32(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture));
     }
+
+    /// <summary>
+    /// #13735: the names in <paramref name="databaseNames"/> that are a readable secondary here, for the reads that judge an index by its
+    /// usage counters. <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> judges each database with its own row
+    /// of the newest <c>query_store_health</c> capture and the role of <see cref="GetReadableSecondaryFactsAsync"/>.
+    /// </summary>
+    public async Task<IReadOnlySet<string>> GetReadableSecondaryDatabasesAsync(int serverId, IEnumerable<string?> databaseNames)
+    {
+        var secondary = new HashSet<string>(StringComparer.Ordinal);
+        var asked = databaseNames.OfType<string>().ToHashSet(StringComparer.Ordinal);
+        if (asked.Count == 0)
+        {
+            return secondary;
+        }
+
+        using var connection = await OpenConnectionAsync();
+        var agRelation = await HotFirstRelationAsync(connection, [serverId], "ag_replica_states", "v_ag_replica_states",
+            "server_id, collection_time, is_local, role_desc");
+        var memberRelation = await HotFirstRelationAsync(connection, [serverId], "ag_database_replica_states", "v_ag_database_replica_states",
+            "server_id, collection_time, is_local, database_name");
+        using var command = connection.CreateCommand();
+        /* One row per fact: the role, each database of the newest capture with its readable-secondary bit, and each database with a
+           local row in the newest group snapshot since the properties row. */
+        command.CommandText = @"
+WITH props AS (
+    SELECT sp.collection_time, sp.ag_replica_role FROM v_server_properties AS sp WHERE sp.server_id = $1 ORDER BY sp.collection_time DESC LIMIT 1),
+ag_role AS (
+    " + NewestAgRoleSql("(SELECT * FROM " + agRelation + " WHERE server_id = $1)") + @"
+),
+members AS (
+    SELECT m.collection_time, m.database_name
+    FROM " + memberRelation + @" AS m
+    WHERE m.server_id = $1 AND m.is_local AND m.collection_time >= (SELECT p.collection_time FROM props AS p))
+SELECT 'role' AS fact, (SELECT COALESCE(ag_role.role, props.ag_replica_role) FROM props LEFT JOIN ag_role ON ag_role.collection_time >= props.collection_time) AS name, false AS is_secondary
+UNION ALL
+SELECT 'health', h.database_name, COALESCE((h.readonly_reason & 8) <> 0, false)
+FROM v_query_store_health AS h
+WHERE h.server_id = $1 AND h.capture_time = (SELECT MAX(n.capture_time) FROM v_query_store_health AS n WHERE n.server_id = $1)
+  AND h.database_name <> 'tempdb' AND UPPER(COALESCE(h.actual_state, '')) <> 'OFF'
+UNION ALL
+SELECT 'member', m.database_name, false
+FROM members AS m
+WHERE m.collection_time = (SELECT MAX(n.collection_time) FROM members AS n)";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+
+        string? role = null;
+        var health = new Dictionary<string, bool>(StringComparer.Ordinal);
+        HashSet<string>? members = null;
+        using (var reader = await command.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                if (reader.IsDBNull(1))
+                {
+                    continue;
+                }
+
+                var name = reader.GetString(1);
+                switch (reader.GetString(0))
+                {
+                    case "role":
+                        role = name;
+                        break;
+                    case "health":
+                        health[name] = reader.GetBoolean(2);
+                        break;
+                    default:
+                        (members ??= new HashSet<string>(StringComparer.Ordinal)).Add(name);
+                        break;
+                }
+            }
+        }
+
+        foreach (var name in asked)
+        {
+            bool? ownBit = health.TryGetValue(name, out var bit) ? bit : null;
+            var judged = CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage(
+                name, role, ownBit is null ? 0 : 1, ownBit == true ? 1 : 0, replicaConfigured: false, settingClause: "") is not null;
+            if (ReadableSecondaryIndexUsage.IsSecondaryCopy(role, members?.Contains(name), ownBit, judged))
+            {
+                secondary.Add(name);
+            }
+        }
+
+        return secondary;
+    }
 }

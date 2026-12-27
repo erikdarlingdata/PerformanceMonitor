@@ -1,0 +1,111 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* #1776 own-store: the fact seeds its own scratch database. */
+/// <summary>
+/// #13735: index usage read from a readable secondary holds only that replica's reads. A plain secondary and the forwarder of a
+/// distributed group (its own group's PRIMARY) both list an unread index for review, with the sentence. A primary does not.
+/// </summary>
+public sealed class ReadableSecondaryIndexUsageLiveTests
+{
+    private const string InGroup = "InGroup";
+    private const string Local = "LocalOnly";
+
+    [Fact]
+    public async Task AnUnreadIndex_IsAReviewRowOnASecondaryAndAForwarder_AndADisableRowOnAPrimaryAndOutsideTheGroup()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live readable-secondary index test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        await SeedAsync(connection, 1373501, "ix-secondary", "SECONDARY", forwarder: false, ct);
+        await SeedAsync(connection, 1373502, "ix-forwarder", "PRIMARY", forwarder: true, ct);
+        await SeedAsync(connection, 1373503, "ix-primary", "PRIMARY", forwarder: false, ct);
+
+        foreach (var (server, secondary) in new[] { ("ix-secondary", true), ("ix-forwarder", true), ("ix-primary", false) })
+        {
+            using var analysis = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(pg, "index_analysis", server, 24, 50, null, false, cancellationToken: ct));
+            var root = analysis.RootElement;
+            var rows = root.GetProperty("recommendations").EnumerateArray().ToDictionary(r => r.GetProperty("database_name").GetString()!);
+            Assert.Equal(secondary ? "REVIEW" : "DISABLE", rows[InGroup].GetProperty("action").GetString());
+            Assert.Equal(secondary, rows[InGroup].GetProperty("script").GetString()!.Length == 0);
+            Assert.Equal("DISABLE", rows[Local].GetProperty("action").GetString());
+            var overall = root.GetProperty("overall");
+            Assert.Equal(secondary ? 1 : 2, overall.GetProperty("unused_indexes").GetInt32());
+            Assert.Equal(secondary ? 1m : 2m, overall.GetProperty("total_max_savings_gb").GetDecimal());
+            Assert.Equal(secondary, Note(root) == ReadableSecondaryIndexUsage.Note);
+
+            using var usage = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, server, cancellationToken: ct));
+            Assert.Equal(2, usage.RootElement.GetProperty("returned_index_count").GetInt32());
+            Assert.Equal(secondary, Note(usage.RootElement) == ReadableSecondaryIndexUsage.Note);
+
+            /* The database outside the group is judged by its own counters, so its answer carries no sentence. */
+            using var local = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, server, Local, cancellationToken: ct));
+            Assert.Null(Note(local.RootElement));
+        }
+    }
+
+    private static string? Note(JsonElement root) =>
+        root.TryGetProperty(ReadableSecondaryIndexUsage.NoteKey, out var note) ? note.GetString() : null;
+
+    private static async Task SeedAsync(NpgsqlConnection c, int id, string name, string role, bool forwarder, CancellationToken ct)
+    {
+        await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        var start = now.AddDays(-60);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, product_version, sqlserver_start_time, ag_replica_role) VALUES ($1,$2,$3,$4,'Enterprise Edition',3,'16.0.1000.6',$5,'Primary')",
+            CollectionIdGenerator.Next(), now.AddHours(-3), id, name, start);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, is_local, role_desc) VALUES ($1,$2,$3,$4,'ag1',$4,true,$5)",
+            CollectionIdGenerator.Next(), now.AddMinutes(-2), id, name, role);
+        await DarlingMcpTestData.ExecAsync(c, ct,
+            "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) VALUES ($1,$2,$3,$4,'ag1',$5,$4,true)",
+            CollectionIdGenerator.Next(), now.AddMinutes(-2), id, name, InGroup);
+
+        /* query_store_health writes no row for a secondary, so a capture from its days as a primary is still the newest. */
+        if (!forwarder)
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, desired_state, readonly_reason, interval_length_minutes) VALUES ($1,$2,$3,$4,$5,'READ_WRITE','READ_WRITE',0,60)",
+                CollectionIdGenerator.Next(), now.AddDays(-5), id, name, InGroup);
+        }
+        else
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message) VALUES ($1,$2,$3,$4,'query_store_hints','SUCCESS',40,0,$5)",
+                CollectionIdGenerator.Next(), now.AddMinutes(-2), id, name, CollectorRuntimePrecondition.QueryStoreAllSecondaryRunNote);
+        }
+
+        foreach (var (database, databaseId) in new[] { (InGroup, 5), (Local, 6) })
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, schema_name, object_id, table_name, index_id, index_name, index_type_desc, key_columns, is_unique, is_primary_key, reserved_mb, total_rows, user_seeks, user_scans, user_lookups, user_updates, partition_count, data_compression_desc, sqlserver_start_time) VALUES ($1,$2,$3,$4,$5,$6,'dbo',100,'T',2,'IX_Unread','NONCLUSTERED','[A]',false,false,1024,1000,0,0,0,0,1,'PAGE',$7)",
+                CollectionIdGenerator.Next(), now.AddHours(-1), id, name, database, databaseId, start);
+        }
+    }
+}
