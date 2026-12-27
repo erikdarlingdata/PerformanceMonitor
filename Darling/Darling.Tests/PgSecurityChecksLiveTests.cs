@@ -143,6 +143,41 @@ public sealed class PgSecurityChecksLiveTests
     }
 
     [Fact]
+    public async Task AFileRoleHeldThroughAGroup_NamesTheGroupThatHoldsIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await DatabaseAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        Assert.SkipWhen(connection.PostgreSqlVersion.Major < 11, "The file roles need PostgreSQL 11.");
+
+        var suffix = Guid.NewGuid().ToString("N")[..12];
+        var (holder, middle, direct, through, both) = ("sec_h_" + suffix, "sec_m_" + suffix, "sec_d_" + suffix, "sec_t_" + suffix, "sec_b_" + suffix);
+        try
+        {
+            await ExecAsync(connection,
+                $"CREATE ROLE {holder}; CREATE ROLE {middle}; CREATE ROLE {direct} LOGIN; CREATE ROLE {through} LOGIN; CREATE ROLE {both} LOGIN; "
+                + $"GRANT pg_read_server_files TO {holder}, {direct}, {both}; GRANT {holder} TO {middle}, {both}; GRANT {middle} TO {through}", ct);
+            var row = (await CollectAsync(connection, PgSecurityChecksCollector.HbaRulesSource, ct))["server_access_logins"];
+            using var items = System.Text.Json.JsonDocument.Parse(row.Items!);
+            string Granted(string role) =>
+                Assert.Single(items.RootElement.EnumerateArray(), i => i.GetProperty("role").GetString() == role).GetProperty("granted").GetString()!;
+
+            Assert.Equal("pg_read_server_files", Granted(direct));
+            Assert.Contains(holder, Granted(through), StringComparison.Ordinal);
+            Assert.DoesNotContain(middle, Granted(through), StringComparison.Ordinal);
+            Assert.DoesNotContain("directly", Granted(through), StringComparison.Ordinal);
+            Assert.Contains(holder, Granted(both), StringComparison.Ordinal);
+            Assert.Contains("directly", Granted(both), StringComparison.Ordinal);
+        }
+        finally
+        {
+            await ExecAsync(connection,
+                $"DROP ROLE IF EXISTS {through}; DROP ROLE IF EXISTS {both}; DROP ROLE IF EXISTS {direct}; DROP ROLE IF EXISTS {middle}; DROP ROLE IF EXISTS {holder}", ct);
+        }
+    }
+
+    [Fact]
     public async Task PublicCreateOnThePublicSchema_WarnsInThatDatabaseOnly()
     {
         var ct = TestContext.Current.CancellationToken;

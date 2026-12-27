@@ -77,6 +77,17 @@ public sealed class PgSecurityListTests
             Row("server_access_logins", "review", 1, """[{"role":"r","granted":"pg_read_server_files"}]""").Details, StringComparison.Ordinal);
     }
 
+    /* A flagged rule can be gone from the file and still be in force, so a clean answer names the reload too. */
+    [Theory]
+    [InlineData("hba_no_password", "ok", true)]
+    [InlineData("hba_md5", "warning", true)]
+    [InlineData("password_encryption", "ok", false)]
+    public void ARuleCheck_SaysThatTheFileIsInForceAfterAReload(string check, string state, bool named)
+    {
+        Assert.Equal(named, Row(check, state, 0, "[]").Details.Contains("after a reload", StringComparison.Ordinal));
+        Assert.Equal(named, PgSecurityCheckText.WhatItMeans(check).Contains("after a reload", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("""[{"role":"role_a"},{"role":"role_b"}]""", true)]
     [InlineData("[]", false)]
