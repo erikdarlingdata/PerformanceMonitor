@@ -265,6 +265,9 @@ public sealed class ComparisonHeldPartTests(SharedDuckDbFixture fixture) : IClas
 
         Assert.Contains("full", note, StringComparison.Ordinal);
         Assert.Equal(["", inCurrent ? "NEW" : "", inCurrent ? "" : "GONE", "", "NEW", "GONE", "", "NEW", "GONE"], rows.Select(r => r.StatusBadge));
+        await ExecAsync("UPDATE query_store_health SET actual_state = 'OFF' WHERE server_id = $1 AND database_name = 'full' AND capture_time = $2", Server, middle);
+        var twoStates = Assert.Single((await service.GetQueryStoreStopsAsync(Server, stopped.From, stopped.To, databases))!);
+        Assert.Equal((null, (DateTime?)middle, 1L), (twoStates.State, twoStates.From, twoStates.Times));
         Assert.Equal([null, -75.0, -75.0], new[] { rows[0], rows[3], rows[6] }.Select(r => r.ExecutionDeltaPct));
     }
 }

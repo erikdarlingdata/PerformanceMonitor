@@ -22,7 +22,8 @@ public static class QueryStoreStopReader
 {
     /// <summary>
     /// #13633: the databases whose Query Store stored nothing for a part of ($2, $3], by the hourly health captures. A state holds until the next
-    /// capture. The day before the window gives the state at its start. $1 server_id, $4 database names or NULL.
+    /// capture. The day before the window gives the state at its start.
+    /// The state is NULL when there was more than one. $1 server_id, $4 database names or NULL.
     /// </summary>
     public const string StoppedSql = """
         WITH captures AS
@@ -48,7 +49,7 @@ public static class QueryStoreStopReader
             AND   COALESCE(next_time, $3) > $2
         )
         SELECT
-            database_name, (ARRAY_AGG(state ORDER BY from_time DESC))[1], MIN(from_time), MAX(until_time), SUM(until_time - from_time),
+            database_name, CASE WHEN COUNT(DISTINCT state) = 1 THEN MIN(state) END, MIN(from_time), MAX(until_time), SUM(until_time - from_time),
             COUNT(*) FILTER (WHERE from_start OR previous_state NOT IN ('READ_ONLY', 'OFF', 'ERROR'))
         FROM stopped
         GROUP BY database_name
@@ -75,7 +76,7 @@ public static class QueryStoreStopReader
             while (await reader.ReadAsync(cancellationToken))
             {
                 stops.Add(QueryStoreStop.Of(
-                    reader.GetString(0), reader.GetString(1), reader.GetDateTime(2), reader.GetDateTime(3), reader.GetTimeSpan(4), reader.GetInt64(5), (start, end)));
+                    reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetDateTime(2), reader.GetDateTime(3), reader.GetTimeSpan(4), reader.GetInt64(5), (start, end)));
             }
 
             return stops;

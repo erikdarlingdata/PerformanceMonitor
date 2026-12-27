@@ -205,13 +205,20 @@ function stoppedNote(watch, name, rows) {
   const all = [...watch.stopped.values()].filter((d) => shown.has(d.database_name));
   const from = (d) => localTime(d.from);
   const until = (d) => localTime(d.until);
+  /* More than one state: the time belongs to the first, so none is named. */
+  const unnamed = (d) =>
+    d.times > 1 ? d.times + " times" + (d.from ? ", first from " + from(d) : "") + (d.until ? ", last to " + until(d) : "") + "."
+    : d.from && d.until ? "from " + from(d) + " to " + until(d) + "."
+    : d.from ? "from " + from(d) + " on."
+    : d.until ? "until " + until(d) + "."
+    : "all the time.";
   const when = (d) =>
     d.times > 1 ? d.times + " times" + (d.from ? ", first from " + from(d) : "") + (d.until ? ", last to " + until(d) : "") + ", and stored nothing then."
     : d.from && d.until ? "from " + from(d) + " to " + until(d) + ", so it stored nothing in that time."
     : d.from ? "from " + from(d) + " on, so it stored nothing from then on."
     : d.until ? "until " + until(d) + ", so it stored nothing before then."
     : "all the time, so it stored nothing.";
-  const out = all.slice(0, MAX_NAMED).map((d) => "In " + name + ", the Query Store of " + d.database_name + " was " + d.state + " " + when(d));
+  const out = all.slice(0, MAX_NAMED).map((d) => "In " + name + ", the Query Store of " + d.database_name + (d.state ? " was " + d.state + " " + when(d) : " stored nothing " + unnamed(d)));
   const more = all.length - MAX_NAMED;
   if (more > 0) out.push(more + (more === 1 ? " more database" : " more databases") + " stored nothing for a part of " + name + ".");
   return out;

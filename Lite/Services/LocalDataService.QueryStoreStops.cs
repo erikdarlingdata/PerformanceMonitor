@@ -49,7 +49,7 @@ stopped AS
     AND   COALESCE(next_time, $3) > $2
 )
 SELECT
-    database_name, ARG_MAX(state, from_time), MIN(from_time), MAX(until_time), CAST(SUM(EPOCH_MS(until_time) - EPOCH_MS(from_time)) AS BIGINT),
+    database_name, CASE WHEN COUNT(DISTINCT state) = 1 THEN MIN(state) END, MIN(from_time), MAX(until_time), CAST(SUM(EPOCH_MS(until_time) - EPOCH_MS(from_time)) AS BIGINT),
     COUNT(*) FILTER (WHERE from_start OR previous_state NOT IN ('READ_ONLY', 'OFF', 'ERROR'))
 FROM stopped
 GROUP BY database_name
@@ -69,7 +69,7 @@ ORDER BY database_name";
             while (await reader.ReadAsync())
             {
                 stops.Add(QueryStoreStop.Of(
-                    reader.GetString(0), reader.GetString(1), reader.GetDateTime(2), reader.GetDateTime(3),
+                    reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetDateTime(2), reader.GetDateTime(3),
                     TimeSpan.FromMilliseconds((double)reader.GetInt64(4)), reader.GetInt64(5), (start, end)));
             }
 

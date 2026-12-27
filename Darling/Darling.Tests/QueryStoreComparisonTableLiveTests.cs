@@ -686,6 +686,13 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
         Assert.Null(day.Rows["full"].ExecutionDeltaPct);
         Assert.NotNull(day.Rows["d"].ExecutionDeltaPct);
 
+        /* A second state in the same stop: still one stop from noon on, and no single state is named. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, interval_length_minutes) VALUES (9999, $2, $1, 'steady', 'full', 'OFF', 60)",
+            SteadyQueryStoreSeed.ServerId, noon.AddHours(1));
+        var twoStates = Assert.Single((await viewer.ReadQueryStoreStopsAsync(SteadyQueryStoreSeed.ServerId, end.Date.AddHours(-7), end.Date.AddHours(16), ["full"], ct))!);
+        Assert.Equal((null, (DateTime?)noon, 1L), (twoStates.State, twoStates.From, twoStates.Times));
+
         /* The afternoon has a row of the stopped database in the baseline alone. */
         var afternoon = await CompareAsync(noon.AddHours(1), noon.AddHours(4));
         Assert.Equal((0L, true), (afternoon.Rows["full"].ExecutionCount, afternoon.Rows["full"].BaselineExecutionCount > 0));

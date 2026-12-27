@@ -236,7 +236,7 @@ public static class ComparisonBaselineNote
         var all = stops.Values.Where(s => shown.Contains(s.DatabaseName)).OrderBy(s => s.DatabaseName, StringComparer.OrdinalIgnoreCase).ToList();
         foreach (var stop in all.Take(MaxNamed))
         {
-            yield return $"In {period}, the Query Store of {stop.DatabaseName} was {stop.State} {When(stop, format ?? (time => time.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)))}";
+            yield return $"In {period}, the Query Store of {stop.DatabaseName} {When(stop, format ?? (time => time.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)))}";
         }
 
         if (all.Count > MaxNamed)
@@ -248,12 +248,19 @@ public static class ComparisonBaselineNote
 
     private static string When(QueryStoreStop stop, Func<DateTime, string> format) => stop switch
     {
-        { Times: > 1 } => $"{stop.Times} times"
+        /* More than one state: the time belongs to the first, so none is named. */
+        { State: null, Times: > 1 } => $"stored nothing {stop.Times} times"
+            + (stop.From is { } first ? $", first from {format(first)}" : "") + (stop.Until is { } last ? $", last to {format(last)}" : "") + ".",
+        { State: null, From: { } from, Until: { } until } => $"stored nothing from {format(from)} to {format(until)}.",
+        { State: null, From: { } from } => $"stored nothing from {format(from)} on.",
+        { State: null, Until: { } until } => $"stored nothing until {format(until)}.",
+        { State: null } => "stored nothing all the time.",
+        { Times: > 1 } => $"was {stop.State} {stop.Times} times"
             + (stop.From is { } first ? $", first from {format(first)}" : "") + (stop.Until is { } last ? $", last to {format(last)}" : "") + ", and stored nothing then.",
-        { From: { } from, Until: { } until } => $"from {format(from)} to {format(until)}, so it stored nothing in that time.",
-        { From: { } from } => $"from {format(from)} on, so it stored nothing from then on.",
-        { Until: { } until } => $"until {format(until)}, so it stored nothing before then.",
-        _ => "all the time, so it stored nothing.",
+        { From: { } from, Until: { } until } => $"was {stop.State} from {format(from)} to {format(until)}, so it stored nothing in that time.",
+        { From: { } from } => $"was {stop.State} from {format(from)} on, so it stored nothing from then on.",
+        { Until: { } until } => $"was {stop.State} until {format(until)}, so it stored nothing before then.",
+        _ => $"was {stop.State} all the time, so it stored nothing.",
     };
 
     private static void SetCurrentUnknown(IEnumerable<ComparisonItemBase> items, bool unknown)

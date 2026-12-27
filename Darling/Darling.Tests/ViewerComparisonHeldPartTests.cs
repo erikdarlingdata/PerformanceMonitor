@@ -207,6 +207,11 @@ public sealed class ViewerComparisonHeldPartTests
         Assert.Equal((",NEW,,,NEW,GONE", null, -75), (now.Marks, now.A, now.B));
         Assert.Contains(current.To.AddHours(-12).ToString("O", CultureInfo.InvariantCulture), now.Note, StringComparison.Ordinal);
 
+        /* More than one state: the banner has the time and names none of them. */
+        var twoStates = Say(new([Stopped(current, 12)[0] with { State = null }], []));
+        Assert.Contains(current.To.AddHours(-12).ToString("O", CultureInfo.InvariantCulture), twoStates.Note, StringComparison.Ordinal);
+        Assert.DoesNotContain(" was ", twoStates.Note, StringComparison.Ordinal);
+
         var before = Say(new([], Stopped(baseline, 12)));
         Assert.Equal((",,GONE,,NEW,GONE", null, -75), (before.Marks, before.A, before.B));
 
