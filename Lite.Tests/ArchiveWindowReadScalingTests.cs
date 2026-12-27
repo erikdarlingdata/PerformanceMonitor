@@ -323,7 +323,7 @@ FROM range({rows}) AS r(i)) TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_G
             $@"COPY (
 SELECT * FROM query_snapshots WHERE false
 UNION ALL BY NAME
-SELECT i AS collection_id, {Ts(first)} + to_seconds(i) AS collection_time, {ServerId} AS server_id, 'TestSrv' AS server_name, 60 AS session_id, 0 AS request_id,
+SELECT i AS collection_id, {Ts(first)} + to_seconds(i) AS collection_time, {ServerId} AS server_id, 'TestSrv' AS server_name, 60 + i % 2 AS session_id, 0 AS request_id,
        'Db' AS database_name, CASE WHEN i < 2048 THEN '{plan}' WHEN i < 3072 THEN repeat(md5(i::VARCHAR), 20000) END AS query_plan
 FROM range(4096) AS r(i)) TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 2048)",
             $@"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, sqlserver_start_time, database_name, database_id, schema_name, object_id, table_name, index_id, index_name, index_type_desc, page_latch_wait_count, page_latch_wait_in_ms)
@@ -331,7 +331,8 @@ VALUES (1, {Ts(first)}, {ServerId}, 'TestSrv', {Ts(first)}, 'Db', 5, 'dbo', 1, '
         await _duckDb.CreateArchiveViewsAsync();
         await ExecuteAsync("SET memory_limit = '200MB'");
 
-        QuerySnapshotRow Waiting(int second) => new() { CollectionTime = first.AddSeconds(second), SessionId = 60, DatabaseName = "Db", WaitType = "PAGELATCH_SH", WaitResource = "5:1:4096" };
+        /* Two sessions: with one, DuckDB takes it out of the OR and skips row groups by the times that are left. */
+        QuerySnapshotRow Waiting(int second) => new() { CollectionTime = first.AddSeconds(second), SessionId = 60 + second % 2, DatabaseName = "Db", WaitType = "PAGELATCH_SH", WaitResource = "5:1:4096" };
         var answers = await _service.DescribePageLatchWaitsAsync(ServerId, [Waiting(0), Waiting(9)], TestContext.Current.CancellationToken);
 
         Assert.Equal(["exact", "exact"], answers.Values.Select(a => a.Match)); // from each row's own plan
