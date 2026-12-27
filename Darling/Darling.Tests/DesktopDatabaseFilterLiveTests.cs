@@ -288,6 +288,39 @@ VALUES ($1,$2,$3,$4,$5,'PR_1',$6::bigint,$7::integer,$8,$9)",
         }
     }
 
+    /// <summary>#13802: when one capture holds more recommendations than the grid lists, the score decides which stay. Two rows of one
+    /// recommendation at one instant are one row, the higher score.</summary>
+    [Fact]
+    public async Task PlanCorrections_ACaptureLargerThanTheGrid_KeepsTheHighestScores()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var viewer = new ViewerDataService(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            using var connection = await SeedAsync(cs!, ct);
+            var end = Naive(DateTime.UtcNow);
+            const int cap = ViewerDataService.PlanCorrectionsRowCap;
+            /* Scores 1 to cap + 5 at one instant, inserted low to high, and a second row of each with a score below its own. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, recommendation_name, query_id, score, recommendation_state)
+SELECT $1::bigint + 2 * n + copy, $2, $3, $4, $5, 'PR_' || n, n, CASE copy WHEN 0 THEN n ELSE -n END, CASE copy WHEN 0 THEN 'High' ELSE 'Low' END
+FROM generate_series(1, $6::integer) AS n CROSS JOIN generate_series(0, 1) AS copy",
+                CollectionIdGenerator.Next(), end.AddMinutes(-10), ServerId, ServerName, DbA, cap + 5);
+
+            var rows = await viewer.GetPlanCorrectionsAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct);
+            Assert.Equal(Enumerable.Range(6, cap).Reverse().Select(n => ((int?)n, "High")).ToArray(), rows.Select(r => (r.Score, r.RecommendationState)).ToArray());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     [Fact]
     public async Task DatabaseSizes_CostShare_UsesOneSnapshot_WhenANewCollectionLandsBetweenTheReads()
     {

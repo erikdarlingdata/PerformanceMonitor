@@ -642,9 +642,9 @@ public sealed class ServerPropertyRow
         set => _hardwareUnavailableReason = value;
     }
 
-    /// <summary>Per-server FinOps budget (servers.monthly_cost_usd from darling.json); 0 hides the cost columns.</summary>
-    public decimal MonthlyCost { get; set; }
-    public decimal AnnualCost => FinOpsCost.Annual(MonthlyCost);
+    /// <summary>The server's monthly cost (servers.monthly_cost_usd), null when none is set (0 or less), so the cost cells show a dash.</summary>
+    public decimal? MonthlyCost { get; set => field = value > 0m ? value : null; }
+    public decimal? AnnualCost => MonthlyCost is { } monthly ? FinOpsCost.Annual(monthly) : null;
 
     /// <summary>The uptime in seconds, the sort key of the Uptime column (#6086): <see cref="UptimeDisplay"/> is text, which sorts
     /// "10d" before "2d". Null when the start time is unknown.</summary>

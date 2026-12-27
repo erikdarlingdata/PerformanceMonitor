@@ -96,6 +96,19 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         Assert.Null(row.ProvisioningStatus);
     }
 
+    /// <summary>A server with no monthly cost has empty cost cells, and a server with one keeps both figures.</summary>
+    [Fact]
+    public void InventoryCost_WithNoMonthlyCostSet_IsEmpty()
+    {
+        var unset = new ServerPropertyRow { MonthlyCost = 0m };
+        Assert.Equal((decimal?)null, unset.MonthlyCost);
+        Assert.Equal((decimal?)null, unset.AnnualCost);
+
+        var set = new ServerPropertyRow { MonthlyCost = 100m };
+        Assert.Equal(100m, set.MonthlyCost);
+        Assert.Equal(1200m, set.AnnualCost);
+    }
+
     /// <summary>A planted throw in the overlay's read - thrown before the read returns a task, and from a
     /// faulted task - leaves every server's overlay blank, logs it, and still returns every live row.</summary>
     [Theory]

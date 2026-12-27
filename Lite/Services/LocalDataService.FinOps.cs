@@ -569,8 +569,9 @@ public class ServerPropertyRow : System.ComponentModel.INotifyPropertyChanged
         : OverlayReadFailed ? ProvisioningVerdict.CouldNotReadNote : ProvisioningVerdict.NoStatusNote;
 
     // FinOps cost — from server config
-    public decimal MonthlyCost { get; set; }
-    public decimal AnnualCost => MonthlyCost * 12m;
+    /// <summary>The server's monthly cost, null when none is set (0 or less), so the cost cells show a dash.</summary>
+    public decimal? MonthlyCost { get; set => field = value > 0m ? value : null; }
+    public decimal? AnnualCost => MonthlyCost * 12m;
 
     // License warning (Increment 5)
     public string? LicenseWarning => StandardEditionLicenseWarning.For(Edition, EngineEdition,

@@ -2144,9 +2144,8 @@
                                        Foreground="{DynamicResource ForegroundMutedBrush}"
                                        TextWrapping="Wrap"
                                        Text="SQL Server's own plan correction findings. Each database's setting is on Configuration, Automatic Tuning." ToolTip="From sys.dm_db_tuning_recommendations, with query text from Query Store. SQL Server drops recommendations when it restarts, so a stored row may be the only record of a regression."/>
-                            <!-- "Showing since <start>" when this server's plan corrections start after the range does, or the newest
-                                 200 rows (the read's cap) reach back no further than the row named: the earlier of the collector's
-                                 coverage (DataWindowFloor) and the earliest row shown, or the oldest row of a full page (#4966). -->
+                            <!-- "Showing since <start>" when this server's plan corrections start after the range does: the earlier of the
+                                 collector's coverage (DataWindowFloor) and the earliest row shown (#4966). A full grid names its limit (#13802). -->
                             <TextBlock Grid.Row="1" x:Name="PlanCorrectionsTruncationBanner" Visibility="Collapsed"
                                        Padding="8,4" FontWeight="Bold"
                                        Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"

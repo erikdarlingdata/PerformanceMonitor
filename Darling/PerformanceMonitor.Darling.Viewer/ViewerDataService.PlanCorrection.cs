@@ -24,116 +24,110 @@ public sealed partial class ViewerDataService
 {
     /// <summary>
     /// Engine plan correction recommendations over the window, each once at its newest capture (#13802), keyed as the web page keys it:
-    /// database, name and query id. The SQL keeps the chronological ORDER BY because the grid sorts by score. The rank reads narrow
-    /// columns only, and the wide text is read for the page's rows (#8570).
+    /// database, name and query id. The SQL keeps the chronological ORDER BY because the grid sorts by score. The first
+    /// scan reads narrow columns only. The page keeps every recommendation of its last capture, so the score decides the cut at 200. The
+    /// second scan reads the wide text of the page's rows, and its own time bounds keep it out of the other chunks.
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 db filter.
     /// </summary>
     public const string PlanCorrectionsSql = """
-        WITH ranked AS (
+        WITH newest AS (
             SELECT
-                collection_time,
                 database_name,
                 recommendation_name,
                 query_id,
-                score,
-                regressed_plan_id,
-                last_refresh,
-                ROW_NUMBER() OVER (PARTITION BY database_name, recommendation_name, query_id ORDER BY collection_time DESC, score DESC NULLS LAST, regressed_plan_id DESC NULLS LAST, last_refresh DESC NULLS LAST) AS newest_rank
+                MAX(collection_time) AS collection_time
             FROM plan_correction
             WHERE server_id = $1
             AND   collection_time > $2
             AND   collection_time <= $3
             AND   recommendation_name IS NOT NULL
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
+            GROUP BY database_name, recommendation_name, query_id
         ),
         page AS (
             SELECT
-                collection_time,
                 database_name,
                 recommendation_name,
                 query_id,
-                score,
-                regressed_plan_id,
-                last_refresh
-            FROM ranked
-            WHERE newest_rank = 1
-            ORDER BY collection_time DESC, score DESC, recommendation_name, database_name, query_id
-            LIMIT 200
+                collection_time
+            FROM newest
+            ORDER BY collection_time DESC
+            FETCH FIRST 200 ROWS WITH TIES
         ),
         wide AS (
-            SELECT DISTINCT ON (collection_time, database_name, recommendation_name, query_id, score, regressed_plan_id, last_refresh)
-                collection_time,
-                database_name,
-                recommendation_name,
-                query_id,
-                score,
-                regressed_plan_id,
-                last_refresh,
-                query_text,
-                recommendation_state,
-                recommendation_state_reason,
-                recommendation_reason,
-                estimated_gain_seconds,
-                last_good_plan_id,
-                last_good_plan_forcing_type,
-                last_good_plan_is_forced,
-                last_good_plan_force_failure_reason,
-                regressed_plan_execution_count,
-                regressed_plan_cpu_time_average_ms,
-                last_good_plan_execution_count,
-                last_good_plan_cpu_time_average_ms,
-                valid_since,
-                is_executable_action,
-                is_revertable_action,
-                execute_action_initiated_by,
-                execute_action_initiated_time,
-                revert_action_initiated_by,
-                revert_action_initiated_time,
-                implementation_script
-            FROM plan_correction
-            WHERE server_id = $1
-            AND   recommendation_name IS NOT NULL
-            AND   collection_time = ANY (ARRAY(SELECT collection_time FROM page))
-            ORDER BY collection_time, database_name, recommendation_name, query_id, score, regressed_plan_id, last_refresh
+            SELECT DISTINCT ON (p.database_name, p.recommendation_name, p.query_id)
+                p.recommendation_name,
+                p.collection_time,
+                p.query_text,
+                p.database_name,
+                p.recommendation_state,
+                p.recommendation_state_reason,
+                p.recommendation_reason,
+                p.score,
+                p.estimated_gain_seconds,
+                p.query_id,
+                p.regressed_plan_id,
+                p.last_good_plan_id,
+                p.last_good_plan_forcing_type,
+                p.last_good_plan_is_forced,
+                p.last_good_plan_force_failure_reason,
+                p.regressed_plan_execution_count,
+                p.regressed_plan_cpu_time_average_ms,
+                p.last_good_plan_execution_count,
+                p.last_good_plan_cpu_time_average_ms,
+                p.valid_since,
+                p.last_refresh,
+                p.is_executable_action,
+                p.is_revertable_action,
+                p.execute_action_initiated_by,
+                p.execute_action_initiated_time,
+                p.revert_action_initiated_by,
+                p.revert_action_initiated_time,
+                p.implementation_script
+            FROM plan_correction AS p
+            JOIN page
+              ON  page.collection_time = p.collection_time
+              AND page.recommendation_name = p.recommendation_name
+              AND page.database_name IS NOT DISTINCT FROM p.database_name
+              AND page.query_id IS NOT DISTINCT FROM p.query_id
+            WHERE p.server_id = $1
+            AND   p.collection_time > $2
+            AND   p.collection_time <= $3
+            AND   p.recommendation_name IS NOT NULL
+            AND   p.collection_time = ANY (ARRAY(SELECT collection_time FROM page))
+            ORDER BY p.database_name, p.recommendation_name, p.query_id, p.score DESC NULLS LAST, p.regressed_plan_id DESC NULLS LAST, p.last_refresh DESC NULLS LAST
         )
         SELECT
-            page.collection_time,
-            wide.query_text,
-            page.database_name,
-            wide.recommendation_state,
-            wide.recommendation_state_reason,
-            wide.recommendation_reason,
-            page.score,
-            wide.estimated_gain_seconds,
-            page.query_id,
-            page.regressed_plan_id,
-            wide.last_good_plan_id,
-            wide.last_good_plan_forcing_type,
-            wide.last_good_plan_is_forced,
-            wide.last_good_plan_force_failure_reason,
-            wide.regressed_plan_execution_count,
-            wide.regressed_plan_cpu_time_average_ms,
-            wide.last_good_plan_execution_count,
-            wide.last_good_plan_cpu_time_average_ms,
-            wide.valid_since,
-            page.last_refresh,
-            wide.is_executable_action,
-            wide.is_revertable_action,
-            wide.execute_action_initiated_by,
-            wide.execute_action_initiated_time,
-            wide.revert_action_initiated_by,
-            wide.revert_action_initiated_time,
-            wide.implementation_script
-        FROM page
-        JOIN wide
-          ON  wide.collection_time = page.collection_time
-          AND wide.recommendation_name = page.recommendation_name
-          AND wide.database_name IS NOT DISTINCT FROM page.database_name
-          AND wide.query_id IS NOT DISTINCT FROM page.query_id
-          AND wide.score IS NOT DISTINCT FROM page.score
-          AND wide.regressed_plan_id IS NOT DISTINCT FROM page.regressed_plan_id
-          AND wide.last_refresh IS NOT DISTINCT FROM page.last_refresh
-        ORDER BY page.collection_time DESC, page.score DESC, page.recommendation_name, page.database_name, page.query_id
+            collection_time,
+            query_text,
+            database_name,
+            recommendation_state,
+            recommendation_state_reason,
+            recommendation_reason,
+            score,
+            estimated_gain_seconds,
+            query_id,
+            regressed_plan_id,
+            last_good_plan_id,
+            last_good_plan_forcing_type,
+            last_good_plan_is_forced,
+            last_good_plan_force_failure_reason,
+            regressed_plan_execution_count,
+            regressed_plan_cpu_time_average_ms,
+            last_good_plan_execution_count,
+            last_good_plan_cpu_time_average_ms,
+            valid_since,
+            last_refresh,
+            is_executable_action,
+            is_revertable_action,
+            execute_action_initiated_by,
+            execute_action_initiated_time,
+            revert_action_initiated_by,
+            revert_action_initiated_time,
+            implementation_script
+        FROM wide
+        ORDER BY collection_time DESC, score DESC, recommendation_name, database_name, query_id
+        LIMIT 200
         """;
 
     /// <summary>
