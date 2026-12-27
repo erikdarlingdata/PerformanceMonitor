@@ -761,21 +761,35 @@ public partial class ServerTab : UserControl
             }
         }
 
-        FileIoReadChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
-        FileIoReadChart.Plot.Axes.SetLimitsX(ChartXStart(FileIoReadChart.Plot, xMin, xMax), xMax);
-        ReapplyAxisColors(FileIoReadChart);
-        FileIoReadChart.Plot.YLabel("ms");
-        SetChartYLimitsWithLegendPadding(FileIoReadChart, 0, readMax > 0 ? readMax : 10);
-        ShowChartLegend(FileIoReadChart, oneRow: true);
-        FileIoReadChart.Refresh();
+        if (FileIoReadChart.Plot.PlottableList.Count == 0)
+        {
+            RefreshEmptyChart(FileIoReadChart, "Read Latency", "");
+        }
+        else
+        {
+            FileIoReadChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
+            FileIoReadChart.Plot.Axes.SetLimitsX(ChartXStart(FileIoReadChart.Plot, xMin, xMax), xMax);
+            ReapplyAxisColors(FileIoReadChart);
+            FileIoReadChart.Plot.YLabel("ms");
+            SetChartYLimitsWithLegendPadding(FileIoReadChart, 0, readMax > 0 ? readMax : 10);
+            ShowChartLegend(FileIoReadChart, oneRow: true);
+            FileIoReadChart.Refresh();
+        }
 
-        FileIoWriteChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
-        FileIoWriteChart.Plot.Axes.SetLimitsX(ChartXStart(FileIoWriteChart.Plot, xMin, xMax), xMax);
-        ReapplyAxisColors(FileIoWriteChart);
-        FileIoWriteChart.Plot.YLabel("ms");
-        SetChartYLimitsWithLegendPadding(FileIoWriteChart, 0, writeMax > 0 ? writeMax : 10);
-        ShowChartLegend(FileIoWriteChart, oneRow: true);
-        FileIoWriteChart.Refresh();
+        if (FileIoWriteChart.Plot.PlottableList.Count == 0)
+        {
+            RefreshEmptyChart(FileIoWriteChart, "Write Latency", "");
+        }
+        else
+        {
+            FileIoWriteChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
+            FileIoWriteChart.Plot.Axes.SetLimitsX(ChartXStart(FileIoWriteChart.Plot, xMin, xMax), xMax);
+            ReapplyAxisColors(FileIoWriteChart);
+            FileIoWriteChart.Plot.YLabel("ms");
+            SetChartYLimitsWithLegendPadding(FileIoWriteChart, 0, writeMax > 0 ? writeMax : 10);
+            ShowChartLegend(FileIoWriteChart, oneRow: true);
+            FileIoWriteChart.Refresh();
+        }
     }
 
     private void UpdateFileIoThroughputCharts(List<FileIoThroughputPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
@@ -1784,8 +1798,7 @@ public partial class ServerTab : UserControl
         var outages = TimeSeriesGaps.OutagesAcross(series.Select(s => s.Xs));
         foreach (var line in series)
         {
-            var (gapXs, gapYs) = TimeSeriesGaps.BreakAtGaps(line.Xs, line.MaxMs, outages);
-            var scatter = chart.Plot.Add.Scatter(gapXs, gapYs);
+            var scatter = chart.Plot.Add.TimeSeries(line.Xs, line.MaxMs, outages);
             scatter.LegendText = line.Collector;
             scatter.Color = ScottPlot.Color.FromHex(SeriesColors[colorIdx % SeriesColors.Length]);
             scatter.LineWidth = 2;

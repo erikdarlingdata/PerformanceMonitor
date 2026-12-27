@@ -3,7 +3,7 @@
    charts.js, against a scripted /api/read answer for get_server_trend, and prints as one line of JSON what each panel drew: its charts' titles
    and legend labels, its strips and its notes. WebTrendSeriesBehaviourTests starts it as
        node web-trend-series-harness.mjs <path to wwwroot/js> <scenario>
-   with <scenario> data (every metric answers series or points), empty (every metric answers the unavailable {status, message} envelope) or
+   with <scenario> data (every metric answers series or points), bursts (the same, with a tempdb file that is idle most of the time), empty (every metric answers the unavailable {status, message} envelope) or
    quiet (every metric answers the empty envelope the service words as "in the last 48 hours", and the page draws a custom past window of 48 hours). The whole js
    tree is copied into a scratch folder first (#5279). Only the DOM and fetch are stand-ins. */
 import fs from "node:fs";
@@ -83,6 +83,14 @@ const DATA = {
     ],
   },
 };
+/* Bursts with uneven idle time between them, one-minute buckets, the idle ones null: two runs of two points and one point alone. */
+if (scenario === "bursts") {
+  const active = new Set([0, 1, 30, 120, 121]);
+  DATA.tempdb_file_io = {
+    bucket_minutes: 1,
+    series: [{ file_name: "tempdev", trend: Array.from({ length: 122 }, (_, m) => ({ time: T(m), avg_read_latency_ms: active.has(m) ? 4 : null, avg_write_latency_ms: null })) }],
+  };
+}
 const EMPTY = {
   file_io_throughput: "THROUGHPUT EMPTY SENTENCE",
   tempdb_size: "TEMPDB SIZE EMPTY SENTENCE",
@@ -134,6 +142,8 @@ const report = (root, title) => {
     /* A chart is its legend's labels and the text of its value axis (a tick carries the unit: "10 ms"), which shows what was plotted. */
     charts: nodes.filter((n) => has(n, "chart-legend")).map((c) => ({
       labels: all(c).filter((n) => has(n, "item")).map((n) => n.textContent),
+      lines: all(c.parent).filter((n) => n.tag === "polyline" && n.attrs.class === "series-line").length,
+      dots: all(c.parent).filter((n) => n.tag === "circle" && n.attrs.class === "series-dot").length,
       ticks: all(c.parent).filter((n) => n.tag === "text" && /\d (ms|s|min|MB|MB\/s)$/.test(n.textContent)).map((n) => n.textContent),
     })),
     strips: nodes.filter((n) => has(n, "strip")).map((n) => n.textContent),

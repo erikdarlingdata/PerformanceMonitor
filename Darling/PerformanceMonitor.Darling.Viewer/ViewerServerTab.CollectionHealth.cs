@@ -774,8 +774,7 @@ public partial class ViewerServerTab
         var outages = TimeSeriesGaps.OutagesAcross(series.Select(s => s.Times));
         foreach (var line in series)
         {
-            var (gapXs, gapYs) = TimeSeriesGaps.BreakAtGaps(line.Times, line.MaxMs, outages);
-            var scatter = chart.Plot.Add.Scatter(gapXs, gapYs);
+            var scatter = chart.Plot.Add.TimeSeries(line.Times, line.MaxMs, outages);
             scatter.LegendText = line.Collector;
             scatter.Color = ScottPlot.Color.FromHex(SeriesColors[colorIdx % SeriesColors.Length]);
             ChartStyle.StyleScatter(scatter);
