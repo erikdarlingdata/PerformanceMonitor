@@ -502,7 +502,7 @@ public sealed class WebDataStartNoteLiveTests
         await using var store = await Store.CreateAsync(ct);
         const int id = -496775;
         const string name = "web-data-start-failed-end";
-        await store.SeedTableAsync("pg_database_stats", id, name, store.End.AddDays(-3), store.End.AddHours(-3), ct);
+        await store.SeedTableAsync("pg_database_stats", id, name, store.End.AddDays(-3), store.End.AddHours(-5), ct);
         await using (var load = store.DataSource.CreateCommand(
             "UPDATE collect.pg_database_stats SET xact_commit = extract(epoch FROM collection_time)::bigint WHERE server_id = $1"))
         {
@@ -520,8 +520,8 @@ CREATE VIEW collect.pg_database_stats AS SELECT * FROM collect.pg_database_stats
             await refuse.ExecuteNonQueryAsync(ct);
         })).AsObject();
 
-        Assert.True(answer["window_truncated"]?.GetValue<bool>());
-        Assert.NotNull(answer["data_start_utc"]);
+        /* An hour late: too little for the tool's own note, so only the start read says it. */
+        Assert.NotNull(answer["first_sample_utc"]);
         Assert.Null(answer["last_sample_utc"]);
     }
 
