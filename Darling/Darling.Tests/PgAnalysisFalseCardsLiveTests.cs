@@ -135,12 +135,13 @@ public sealed class PgAnalysisFalseCardsLiveTests
     public async Task NoLockWaitLine_IsAMeasuredZero_OnlyAfterALogReadPastTheBlocking(int logReadMinutesAgo, bool measuredZero)
     {
         await using var store = await StoreAsync("postgres", 16);
+        await store.ObservedAsync();
         await store.SettingAsync("log_lock_waits", "on", null);
         await store.BlockingAsync(minutesAgo: 60);
         await store.BlockingAsync(minutesAgo: 30);
         await store.LogReadAsync(logReadMinutesAgo);
 
-        var fact = Assert.Single(await store.FactsAsync(observed: true), f => f.Key == PgTargetFactKeys.LockWaitEvents);
+        var fact = Assert.Single(await store.FactsAsync(), f => f.Key == PgTargetFactKeys.LockWaitEvents);
 
         Assert.Equal(measuredZero ? 1 : 0, fact.Metadata.GetValueOrDefault("no_events"));
         Assert.Equal(measuredZero ? 0 : 1, fact.Metadata.GetValueOrDefault("unavailable"));
@@ -205,7 +206,7 @@ public sealed class PgAnalysisFalseCardsLiveTests
 
     private sealed class Store(ScratchPostgres scratch, NpgsqlDataSource source, NpgsqlConnection connection, CancellationToken ct) : IAsyncDisposable
     {
-        public async Task<List<Fact>> FactsAsync(bool observed = false)
+        public async Task<List<Fact>> FactsAsync()
         {
             var facts = await new PgTargetFactCollector(source).CollectFactsAsync(new AnalysisContext
             {
@@ -214,7 +215,6 @@ public sealed class PgAnalysisFalseCardsLiveTests
                 TimeRangeStart = s_end.AddHours(-12),
                 TimeRangeEnd = s_end,
                 ServerUtcOffset = TimeSpan.Zero,
-                Coverage = observed ? new WindowCoverage { NominalMs = 43_200_000, ObservedMs = 43_200_000, SampleCount = 4 } : null,
             });
             new FactScorer().ScoreAll(facts);
             return facts;
@@ -237,6 +237,15 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $8, 10000, $5, $9, 0, 500, $6, 1000, 
 INSERT INTO pg_disk_usage (collection_id, collection_time, server_id, server_name, archive_mode, wal_dir_bytes, wal_dir_files, wal_readable)
 VALUES ($1, $2, $3, $4, 'off', $5, 100, true)",
             CollectionIdGenerator.Next(), s_end.AddHours(-hoursAgo), ServerId, ServerName, bytes);
+
+        /// <summary>The samples the pass measures its observed time by: without them the blocking facts are not read.</summary>
+        public async Task ObservedAsync()
+        {
+            foreach (var minutesAgo in new[] { 20, 15, 10 })
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset) VALUES ($1, $2, $3, $4, 'appdb', 200, 0, 100, 9000, 0, 0, 0, NULL)",
+                    CollectionIdGenerator.Next(), s_end.AddMinutes(-minutesAgo), ServerId, ServerName);
+        }
 
         public Task BlockingAsync(int minutesAgo) => DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO pg_blocking_edges

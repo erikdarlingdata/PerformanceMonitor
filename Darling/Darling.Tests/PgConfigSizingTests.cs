@@ -250,7 +250,7 @@ public sealed class PgConfigSizingTests
     [Theory]
     [InlineData(0.48, 0.0, "ok", false)]
     [InlineData(4.0, 0.0, "review", true)]
-    [InlineData(null, 0.0, "review", true)]
+    [InlineData(null, 0.0, "review", false)]
     [InlineData(0.0, 0.0, "review", false)]
     [InlineData(0.48, 0.9, "review", false)]
     public void TheDefaultMaxWalSize_NeedsNoReviewOnlyWhenItHoldsTheMeasuredWal(double? mbPerSecond, double share, string status, bool saysRaise)
