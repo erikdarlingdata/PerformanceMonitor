@@ -220,30 +220,34 @@ public partial class ViewerServerTab
         /* Judged by this object and not by the ticket: when a newer load fails before it takes the grid, this comparison stays and keeps its note. */
         var load = _comparisonLoads[comparisonGrid];
         var started = comparison.BaselineDataStart?.Invoke();
+        var baseline = comparison.BaselineRange;
         var emptyBaseline = ComparisonBaselineNote.HasNoBaselineData(items)
-            ? QueriesReadsOverride?.EmptyBaseline?.Invoke(comparison.BaselineFrom, comparison.BaselineTo)
+            ? QueriesReadsOverride?.EmptyBaseline?.Invoke(baseline.From, baseline.To)
                 ?? _dataService.JudgeEmptyBaselineAsync(
-                    _server.ServerId, collectorName, comparison.BaselineFrom, comparison.BaselineTo, started, ViewerReadScope.Current)
+                    _server.ServerId, collectorName, baseline.From, baseline.To, started, ViewerReadScope.Current)
             : null;
         if (items.Count > 0)
         {
+            var stores = collectorName == "query_store" ? ReadComparedQueryStoresAsync(comparison, items, started) : null;
             try
             {
                 var range = comparison.CurrentRange;
                 var current = await (QueriesReadsOverride?.ComparedRange?.Invoke(range.From, range.To)
                     ?? _dataService.JudgeComparedRangeAsync(_server.ServerId, collectorName, range.From, range.To,
                         comparison.CurrentReadsRaw(), ComparisonBaselineNote.RangeHasRows(items), ViewerReadScope.Current));
+                var stopped = stores is null ? null : await stores;
                 if (!ReferenceEquals(_comparisonLoads[comparisonGrid], load))
                 {
                     _ = emptyBaseline is null ? null : ViewerDataService.ObserveAsync(emptyBaseline);
                     return;
                 }
 
-                banner.Text += ComparisonBaselineNote.NoteCurrent(items, current, collectorName, range);
+                banner.Text += ComparisonBaselineNote.NoteCurrent(items, current, collectorName, range, stopped, BannerTime);
                 comparisonGrid.Items.Refresh();
             }
             catch
             {
+                _ = stores is null ? null : ViewerDataService.ObserveAsync(stores);
                 _ = emptyBaseline is null ? null : ViewerDataService.ObserveAsync(emptyBaseline);
                 throw;
             }
@@ -257,7 +261,7 @@ public partial class ViewerServerTab
                 return;
             }
 
-            banner.Text += ComparisonBaselineNote.NoteEmpty(items, verdict, (comparison.BaselineFrom, comparison.BaselineTo), start, RawWindowFloor.IsTruncated, BannerTime);
+            banner.Text += ComparisonBaselineNote.NoteEmpty(items, verdict, baseline, start, RawWindowFloor.IsTruncated, BannerTime);
             comparisonGrid.Items.Refresh();
             return;
         }
@@ -273,12 +277,31 @@ public partial class ViewerServerTab
             return;
         }
 
-        if (ComparisonBaselineNote.StampHeldPart(items, comparison.CurrentRange, comparison.BaselineRange,
+        if (ComparisonBaselineNote.StampHeldPart(items, comparison.CurrentRange, baseline,
                 dataStart, RawWindowFloor.IsTruncated, BannerTime, wholeIntervals: comparison.Finished is not null) is { } note)
         {
             banner.Text += note;
             comparisonGrid.Items.Refresh();
         }
+    }
+
+    /// <summary>#13665: the Query Stores that stopped in either period, for the databases the grid shows. The baseline is asked from its first stored
+    /// row on, whose read is already under way.</summary>
+    private async Task<ComparedQueryStores> ReadComparedQueryStoresAsync<T>(ComparisonRead<T> comparison, List<T> items, Task<DateTime?>? dataStart)
+        where T : ComparisonItemBase
+    {
+        var databases = items.Select(i => i.DatabaseName).Distinct(StringComparer.Ordinal).ToList();
+        var scope = ViewerReadScope.Current;
+        Task<IReadOnlyList<QueryStoreStop>?> ReadAsync((DateTime From, DateTime To) period) =>
+            QueriesReadsOverride?.QueryStoreStops?.Invoke(period.From, period.To)
+                ?? _dataService.ReadQueryStoreStopsAsync(_server.ServerId, period.From, period.To, databases, scope);
+        async Task<IReadOnlyList<QueryStoreStop>?> ReadBaselineAsync() =>
+            await ReadAsync(ComparedQueryStores.HeldBaseline(comparison.BaselineRange, dataStart is null ? null : await DataStartOrNullAsync(dataStart, "Compare baseline")));
+
+        var current = ReadAsync(comparison.CurrentRange);
+        var baseline = ReadBaselineAsync();
+        await Task.WhenAll(current, baseline);
+        return new ComparedQueryStores(await current, await baseline);
     }
 
     /// <summary>
@@ -558,7 +581,7 @@ public partial class ViewerServerTab
             comparison = comparison with { CurrentStart = cut.Window.Start, CurrentEnd = cut.Window.End, BaselineFrom = cut.Baseline.From, BaselineTo = cut.Baseline.To, CurrentReadsRaw = () => readRaw };
         }
 
-        QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStoreComparisonBanner.Text, items);
+        QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStoreComparisonBanner.Text, items, readsQueryStore: true);
         /* #13201: a raw start inside the baseline is named by the note NoteBaselineAsync adds, so the banner never names two starts. */
         if (comparison.RawStart?.Invoke() is { } since
             && ComparisonBaselineNote.HeldFrom(true, (comparison.BaselineFrom, comparison.BaselineTo), since, RawWindowFloor.IsTruncated) is null)

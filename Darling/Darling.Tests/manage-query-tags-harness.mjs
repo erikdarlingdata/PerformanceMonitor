@@ -229,6 +229,31 @@ try {
       await clickText(main, "Test");
       return { calls, text: paint() };
     },
+    /* The form changes while a rule test runs, and again beside a drawn result. */
+    ruleTestChanged: async () => {
+      let release;
+      let held = new Promise((r) => { release = r; });
+      const real = globalThis.fetch;
+      globalThis.fetch = async (url, init = {}) => {
+        if (!String(url).startsWith("/api/query-tag-rules/test")) return real(url, init);
+        await held;
+        return reply(200, { status: "ok", message: "Nothing was written.", keys_examined: 12, keys_matched: 5, would_tag: 3, held_by_hand_assignment: 1, held_by_higher_rule: 1, samples: [] });
+      };
+      const result = () => all(main, (n) => /\brule-test\b/.test(n.className || n.attrs.class || ""))[0].textContent;
+      await mountPage();
+      await clickText(main, "New Rule");
+      await typeInto(main, "pattern", "rep*");
+      const running = clickText(main, "Test");
+      await settle();
+      await typeInto(main, "pattern", "etl*");
+      release();
+      await running;
+      const late = result();
+      await clickText(main, "Test");
+      const current = result();
+      await typeInto(main, "priority", "50");
+      return { late, current, edited: result() };
+    },
     /* A rule test answered for PostgreSQL servers: alone, beside the SQL Server part, or beside it and stopped by its time limit. */
     ruleTestPostgres: async () => {
       const pg = {

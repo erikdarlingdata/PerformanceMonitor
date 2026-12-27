@@ -168,6 +168,83 @@ public sealed class ViewerComparisonHeldPartTests
         Assert.DoesNotContain("Exec Delta", ComparisonBaselineNote.NoteCurrent(ranOnly, new WatchVerdict(WatchKind.NotWatched, "why."), "query_stats", (end.AddHours(-24), end)), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #13665: rows of a database whose Query Store stopped are not GONE or NEW, and their Exec Delta is blank when more than a tenth is missing. The rows
+    /// of another database keep theirs, whatever comes later for the whole baseline.
+    /// </summary>
+    [Fact]
+    public void AStoppedQueryStore_ChangesOnlyTheRowsOfItsDatabase()
+    {
+        var end = new DateTime(2026, 3, 10, 17, 0, 0, DateTimeKind.Unspecified);
+        var (current, baseline) = ((From: end.AddHours(-24), To: end), (From: end.AddHours(-48), To: end.AddHours(-24)));
+        var clear = new WatchVerdict(WatchKind.AllClear, null);
+        static QueryStoreStop[] Stopped((DateTime From, DateTime To) range, double hours, string database = "a") =>
+            [QueryStoreStop.Of(database, "READ_ONLY", range.To.AddHours(-hours), range.To, TimeSpan.FromHours(hours), 1, range)];
+        List<QueryStatsComparisonItem> Rows()
+        {
+            List<QueryStatsComparisonItem> rows = [.. new[] { "a", "b" }.SelectMany(database => new QueryStatsComparisonItem[]
+            {
+                new() { DatabaseName = database, ExecutionCount = 60, BaselineExecutionCount = 240 },
+                new() { DatabaseName = database, ExecutionCount = 60 },
+                new() { DatabaseName = database, BaselineExecutionCount = 240 },
+            })];
+            ComparisonItemBase.StampWindows(rows, current.From, current.To, baseline.From, baseline.To);
+            ComparisonBaselineNote.Bind("banner", rows, readsQueryStore: true);
+            return rows;
+        }
+
+        (string Marks, double? A, double? B, string? Note) Say(ComparedQueryStores stores, WatchVerdict? verdict = null)
+        {
+            var rows = Rows();
+            var note = ComparisonBaselineNote.NoteCurrent(rows, verdict ?? clear, "query_store", current, stores, time => time.ToString("O", CultureInfo.InvariantCulture));
+            Assert.Equal([1, 0, 2, 1, 0, 2], rows.Select(r => r.SortGroup));
+            return (string.Join(",", rows.Select(r => r.StatusBadge)), rows[0].ExecutionDeltaPct, rows[3].ExecutionDeltaPct, note);
+        }
+
+        Assert.Equal((",NEW,GONE,,NEW,GONE", -75, -75, null), Say(new([], [])));
+
+        var now = Say(new(Stopped(current, 12), []));
+        Assert.Equal((",NEW,,,NEW,GONE", null, -75), (now.Marks, now.A, now.B));
+        Assert.Contains(current.To.AddHours(-12).ToString("O", CultureInfo.InvariantCulture), now.Note, StringComparison.Ordinal);
+
+        /* More than one state: the banner has the time and names none of them. */
+        var twoStates = Say(new([Stopped(current, 12)[0] with { State = null }], []));
+        Assert.Contains(current.To.AddHours(-12).ToString("O", CultureInfo.InvariantCulture), twoStates.Note, StringComparison.Ordinal);
+        Assert.DoesNotContain(" was ", twoStates.Note, StringComparison.Ordinal);
+
+        var before = Say(new([], Stopped(baseline, 12)));
+        Assert.Equal((",,GONE,,NEW,GONE", null, -75), (before.Marks, before.A, before.B));
+
+        /* A tenth or less is missing: the counts still compare, and nothing is known about a row that is absent. */
+        Assert.Equal((",NEW,,,NEW,GONE", -75), (Say(new(Stopped(current, 2), [])).Marks, Say(new(Stopped(current, 2), [])).A));
+
+        /* Captures that could not be read mark nothing. The change of a row with both counts stays. */
+        var unread = Say(new(null, null));
+        Assert.Equal((",,,,,", -75, -75), (unread.Marks, unread.A, unread.B));
+        Assert.NotNull(unread.Note);
+
+        /* Nothing is known of the whole server: that still decides for every row. */
+        Assert.Equal((",NEW,,,NEW,", null, null), Say(new([], []), new WatchVerdict(WatchKind.NotWatched, "why.")) is var none ? (none.Marks, none.A, none.B) : default);
+
+        /* Before the answer no row has a mark, and each has its place already. */
+        var waiting = Rows();
+        Assert.All(waiting, row => Assert.Equal("", row.StatusBadge));
+        Assert.Equal([1, 0, 2, 1, 0, 2], waiting.Select(r => r.SortGroup));
+
+        /* No row has a baseline: a whole baseline makes the rows NEW, but not those of the stopped database. */
+        List<QueryStatsComparisonItem> alone = [new() { DatabaseName = "a", ExecutionCount = 5 }, new() { DatabaseName = "b", ExecutionCount = 5 }];
+        ComparisonBaselineNote.Bind("banner", alone, readsQueryStore: true);
+        ComparisonBaselineNote.NoteCurrent(alone, clear, "query_store", current, new([], Stopped(baseline, 12)));
+        ComparisonBaselineNote.NoteEmpty(alone, clear);
+        Assert.Equal(["", "NEW"], alone.Select(r => r.StatusBadge));
+
+        /* The banner names a bounded number of databases. */
+        List<QueryStatsComparisonItem> many = [.. Enumerable.Range(0, 9).Select(i => new QueryStatsComparisonItem { DatabaseName = $"many{i}", BaselineExecutionCount = 1 })];
+        var said = ComparisonBaselineNote.NoteCurrent(many, clear, "query_store", current, new([.. many.SelectMany(r => Stopped(current, 12, r.DatabaseName))], []))!;
+        Assert.InRange(many.Count(r => said.Contains(r.DatabaseName, StringComparison.Ordinal)), 1, 5);
+        Assert.All(many, row => Assert.False(row.IsGone));
+    }
+
     private const string Blank = "is blank", PerHour = "per hour", Counts = "for the part that was not watched";
 
     /// <summary>

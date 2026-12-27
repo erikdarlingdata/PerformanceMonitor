@@ -536,9 +536,11 @@ public partial class App : Application
     /// <summary>
     /// Saves the SMTP password to Windows Credential Manager. A blank password removes the entry. Returns null on success,
     /// otherwise a sentence for the user saying why not (#5772). The log line and the sentence never carry the password.
+    /// The entry is stored under <paramref name="login"/>, by default the live one.
     /// </summary>
-    public static string? SaveSmtpPassword(string password)
+    public static string? SaveSmtpPassword(string password, string? login = null)
     {
+        login ??= SmtpUsername;
         const string name = "SMTP password";
         try
         {
@@ -556,7 +558,7 @@ public partial class App : Application
             }
 
             var result = credService.TrySaveCredential(
-                SmtpCredentialKey, string.IsNullOrEmpty(SmtpUsername) ? "smtp" : SmtpUsername, password);
+                SmtpCredentialKey, string.IsNullOrEmpty(login) ? "smtp" : login, password);
             if (result.Succeeded)
             {
                 return null;
