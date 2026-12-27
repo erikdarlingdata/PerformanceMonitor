@@ -436,6 +436,7 @@ public partial class WebhookAlertService
         {
             Incidents = context.Incidents,
             NewestSample = context.NewestSample,
+            ValueUnit = context.ValueUnit,
             /* #5641: transient and never serialized, but a copy that drops a member is the drift this census-pinned type guards against. */
             EscalationBypassesCooldown = context.EscalationBypassesCooldown
         };

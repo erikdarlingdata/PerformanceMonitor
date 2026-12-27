@@ -278,7 +278,7 @@ A purge runs on the first sweep after the service starts, and then once a day. W
 | 3 | `object_dependencies` |
 | 14 | `pg_plan_capture` |
 | 30 | Every other collector, 57 in all. Examples are `wait_stats`, `query_stats`, `query_store`, `cpu_utilization`, `deadlocks`, `pg_wait_stats` and `pg_log_events` |
-| 90 | `database_size_stats`, `index_object_stats`, `database_protection`, `identity_capacity`, `pvs_stats`, `ssrs_execution_log`, `pg_wraparound_stats`, `pg_deadlocks`, `pg_replication_slots`, `pg_autovacuum_stats`, `pg_index_usage_stats`, `pg_table_bloat_stats`, `pg_index_bloat` |
+| 90 | `database_size_stats`, `fixed_drive_stats`, `index_object_stats`, `database_protection`, `identity_capacity`, `pvs_stats`, `ssrs_execution_log`, `pg_wraparound_stats`, `pg_deadlocks`, `pg_replication_slots`, `pg_autovacuum_stats`, `pg_index_usage_stats`, `pg_table_bloat_stats`, `pg_index_bloat` |
 | 365 | `job_history`, `pg_server_config`, `pg_plan_capture_readiness`, `pg_extension_availability`, `pg_column_stats`, `pg_database_size_stats` |
 | 396 | `server_properties` |
 
