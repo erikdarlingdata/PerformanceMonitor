@@ -626,6 +626,11 @@ public sealed partial class DarlingMcpAlertTools
                 return Outcome("invalid", recurrenceProblem + " Nothing was written.");
             }
 
+            if (NoWindowRefusal(rule, now, "expires_at") is { } noWindow)
+            {
+                return Outcome("invalid", noWindow);
+            }
+
             /* #7040: the store's own zone check, on top of the host's: a zone its tzdata lacks reads as outside the window, so it is refused here. */
             if (await store.RecurrenceRefusalAsync(rule) is { } zoneProblem)
             {

@@ -83,7 +83,7 @@ import { renderJobHistory } from "./pages/job-history.js";
 import { renderMcpTokens } from "./pages/mcp-tokens.js";
 import { refreshAttention, clearViewGroups, onChange as onLocalChange } from "./viewer-local.js";
 import { initSidebarCollapse, initNavCollapse, initSeverityColorSettings } from "./viewer-local-ui.js";
-import { initSidebarSearch, paintServerList, paintStoreServerLists } from "./sidebar.js";
+import { initSidebarSearch, paintServerList, paintStoreServerLists, revealActiveServer } from "./sidebar.js";
 import { initNarrowNav } from "./narrow-nav.js";
 
 /* The shell (sidebar, view list, AG nav) refreshes every POLL_MS; the page re-renders on its own interval. */
@@ -424,6 +424,7 @@ function updateServerActive(r) {
     const active = !!name && (item.dataset.server === name || item.dataset.display === name);
     item.classList.toggle("active", active);
   });
+  revealActiveServer(serverList, name || null, frontDoor() ? currentStore() : undefined);
 }
 
 function updateViewActive(r) {

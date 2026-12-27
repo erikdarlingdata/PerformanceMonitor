@@ -164,7 +164,7 @@ internal sealed class PgBouncerIngestor
                     User: Clean(r.GetText("user")),
                     Application: Clean(r.GetText("application_name")),
                     Address: Clean(r.GetText("addr"))))
-                .Select(g => (g.Key, Clients: (long)g.Count(), MaxWaitUs: g.Max(r => WaitUs(r, "wait", "wait_us"))))
+                .Select(g => (g.Key, Clients: (long)g.Count(), MaxWaitUs: WaitsForServer(g.Key.State) ? g.Max(r => WaitUs(r, "wait", "wait_us")) : null))
                 .OrderByDescending(g => g.Clients)
                 .ThenBy(g => g.Key.State, StringComparer.Ordinal)
                 .ThenBy(g => g.Key.Database, StringComparer.Ordinal)
@@ -200,6 +200,9 @@ internal sealed class PgBouncerIngestor
 
         return new PgBouncerIngestOutcome(written, Note(answers), store.ElapsedMs);
     }
+
+    /// <summary>In every other state SHOW CLIENTS counts <c>wait</c> from the start of the query, so it is the run time (admin.c, #13398).</summary>
+    private static bool WaitsForServer(string? state) => state is "waiting" or "waiting_cancel_req";
 
     private static async Task<IReadOnlyList<Answer>> ReadAllAsync(
         IReadOnlyList<PgBouncerConsoleOptions> options, PgBouncerCommand[] commands, CancellationToken cancellationToken) =>

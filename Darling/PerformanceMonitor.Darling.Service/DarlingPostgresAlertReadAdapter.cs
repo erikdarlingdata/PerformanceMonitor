@@ -990,6 +990,9 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         _ => PostgresReplicationLagSources.CloudWatch,
     };
 
+    /// <summary>The subject of a monitored server that is itself a standby.</summary>
+    private const string ThisStandby = "this standby";
+
     /// <summary>
     /// #12274: a server's standbys from the primary's view, CloudWatch replica lag, then its own standby state. A CloudWatch age
     /// has no byte count, so it pairs with the primary's worst bytes and never fires when the primary shows none behind. It is
@@ -1034,6 +1037,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             return new PostgresReplicationLagRead(PostgresReadStatus.NoSample, null, standbys);
         }
 
+        var sampledAt = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
         /* CloudWatch, when the target publishes it. */
         var primaryCarriesLag = standbys.Any(s => !s.Missing && s.Bytes >= PostgresAlertEvaluator.ReplicationLagBytes && s.Seconds > PostgresAlertEvaluator.ReplicationLagSeconds);
         var primaryBytes = standbys.Where(s => !s.Missing && s.Bytes is not null).Select(s => s.Bytes).DefaultIfEmpty(null).Max();
@@ -1044,6 +1049,12 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             if (CloudWatchLagSeconds(signal.MetricName, signal.Value) is not { } seconds)
             {
                 continue;
+            }
+
+            /* #13387: set for a stale or dropped signal too. A 5-minute datapoint can cross the staleness bar before the next one, and that gap is not a clear sample. */
+            if (!sampledAt.TryGetValue(signal.SourceId, out var known) || signal.MetricTimeUtc > known)
+            {
+                sampledAt[signal.SourceId] = signal.MetricTimeUtc;
             }
 
             /* #12303: a signal keeps its last datapoint for the whole window, so one that stopped publishing is no sample for its standby, judged by the collector's bar
@@ -1068,18 +1079,23 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         /* The monitored server's own state when it is a standby: the stalled fact's lag rule, applied to its newest samples. */
         var standbyRow = await DarlingPgStandbyStatsReader.GetPgStandbyStatsAsync(
             _postgres, serverId, now - TimeSpan.FromMinutes(StandbyStalledFinding.FreshMinutes), now, cancellationToken);
+        if (standbyRow is not null)
+        {
+            sampledAt[ThisStandby] = standbyRow.CapturedAt;
+        }
+
         if (standbyRow is not null
             && StandbyStalledFinding.Decide(standbyRow.ReceiverStatus, standbyRow.ReplayPauseState, standbyRow.ReplayLagBytes, standbyRow.ReplayLagSeconds, standbyRow.ApplyDelaySeconds) is { ReplayLagging: true })
         {
             standbys.Add(new PostgresReplicationLagStandby(
-                "this standby",
+                ThisStandby,
                 standbyRow.ReplayLagBytes,
                 standbyRow.ReplayLagSeconds,
                 PostgresReplicationLagSources.Standby,
                 ApplyDelaySeconds: standbyRow.ApplyDelaySeconds ?? 0));
         }
 
-        return new PostgresReplicationLagRead(PostgresReadStatus.Ok, newest, standbys);
+        return new PostgresReplicationLagRead(PostgresReadStatus.Ok, newest, standbys) { SampledAtUtc = sampledAt };
     }
 
     /// <summary>
@@ -1200,13 +1216,13 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     internal const string PgBouncerPoolsSql = """
         WITH recent AS (
             SELECT collection_time, pgbouncer_address, is_total, console_status, database_name, username, clients_waiting, max_wait_us,
-                   servers_active, servers_tested, servers_login, pool_size, paused
+                   servers_active, servers_tested, servers_login, pool_size, paused, so_reuseport
             FROM pg_pgbouncer_pools
             WHERE server_id = $1
             AND   collection_time >= $2
         ),
         answered AS (
-            SELECT pgbouncer_address, MAX(collection_time) AS judged
+            SELECT pgbouncer_address, MAX(collection_time) AS judged, bool_or(so_reuseport) AS shares_port
             FROM recent
             WHERE is_total AND console_status = 'ok'
             GROUP BY pgbouncer_address
@@ -1231,7 +1247,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             b.max_wait_us,
             b.servers_active + b.servers_tested + b.servers_login AS servers_in_use,
             b.pool_size,
-            b.paused
+            b.paused,
+            a.shares_port
         FROM (SELECT MAX(collection_time) AS newest FROM recent) AS h
         LEFT JOIN answered AS a ON TRUE
         LEFT JOIN breach AS b ON b.pgbouncer_address = a.pgbouncer_address
@@ -1276,7 +1293,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                     reader.IsDBNull(6) ? null : reader.GetInt64(6),
                     reader.IsDBNull(7) ? null : reader.GetInt64(7),
                     reader.IsDBNull(8) ? null : reader.GetInt64(8),
-                    reader.IsDBNull(9) ? null : reader.GetBoolean(9)));
+                    reader.IsDBNull(9) ? null : reader.GetBoolean(9),
+                    !reader.IsDBNull(10) && reader.GetBoolean(10)));
             }
         }
 
@@ -1389,6 +1407,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
     internal static PostgresStorageRead GradeCloudStorage(IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceSignalRow> signals, DateTime floorUtc, bool isGoogle = false)
     {
         var volumes = new List<PostgresStorageVolume>();
+        var sampledAt = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         DateTime? newest = null;
         foreach (var signal in signals.Where(s => s.MetricName is "FreeStorageSpace" or "FreeLocalStorage" or "storage_free" && s.MetricTimeUtc >= floorUtc))
         {
@@ -1396,7 +1415,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             newest = newest is null || signal.MetricTimeUtc > newest ? signal.MetricTimeUtc : newest;
             if (signal.MetricName == "FreeLocalStorage")
             {
-                volumes.Add(new PostgresStorageVolume($"Aurora local storage ({signal.SourceId})", free, null, null, PostgresStorageSources.AuroraLocal));
+                Add(new PostgresStorageVolume($"Aurora local storage ({signal.SourceId})", free, null, null, PostgresStorageSources.AuroraLocal), signal.MetricTimeUtc);
                 continue;
             }
 
@@ -1405,9 +1424,9 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 long? size = signals.Where(s => s.MetricName == "storage_used" && s.SourceId == signal.SourceId
                         && (s.MetricTimeUtc - signal.MetricTimeUtc).Duration() <= AzureStoragePairing && s.Value + signal.Value > 0)
                     .Select(s => (long?)(s.Value + signal.Value)).FirstOrDefault();
-                volumes.Add(new PostgresStorageVolume(
+                Add(new PostgresStorageVolume(
                     $"{(isGoogle ? "Cloud SQL" : "Azure")} storage ({signal.SourceId})", free, size, size is { } whole ? (double)free / whole * 100 : null,
-                    isGoogle ? PostgresStorageSources.CloudSql : PostgresStorageSources.Azure));
+                    isGoogle ? PostgresStorageSources.CloudSql : PostgresStorageSources.Azure), signal.MetricTimeUtc);
                 continue;
             }
 
@@ -1423,13 +1442,19 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 total = (long)sized.Value;
             }
 
-            volumes.Add(new PostgresStorageVolume(
-                $"RDS storage ({signal.SourceId})", free, total, total is { } t ? (double)free / t * 100 : null, PostgresStorageSources.Rds));
+            Add(new PostgresStorageVolume(
+                $"RDS storage ({signal.SourceId})", free, total, total is { } t ? (double)free / t * 100 : null, PostgresStorageSources.Rds), signal.MetricTimeUtc);
+        }
+
+        void Add(PostgresStorageVolume volume, DateTime at)
+        {
+            volumes.Add(volume);
+            sampledAt[volume.Volume] = at;
         }
 
         return volumes.Count == 0
             ? new PostgresStorageRead(PostgresReadStatus.NoSample, null, [])
-            : new PostgresStorageRead(PostgresReadStatus.Ok, newest, volumes);
+            : new PostgresStorageRead(PostgresReadStatus.Ok, newest, volumes) { SampledAtUtc = sampledAt };
     }
 
     /// <summary>

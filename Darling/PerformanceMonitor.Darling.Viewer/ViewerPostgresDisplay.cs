@@ -7,6 +7,7 @@
  */
 
 using System;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
 using System.Collections.Generic;
 using System.Globalization;
@@ -1986,6 +1987,57 @@ internal static class PgDisplay
         };
     }
 
+    /// <summary>One SLRU cache (#13379).</summary>
+    internal sealed class SlruRow
+    {
+        public string Name { get; init; } = "";
+        public long BlksHit { get; init; }
+        public long BlksRead { get; init; }
+        /// <summary>The share, or words when the cache saw too few blocks for the share to mean anything.</summary>
+        public string ReadPct { get; init; } = "";
+        public double? ReadPctSort { get; init; }
+        public long BlksZeroed { get; init; }
+        public long BlksWritten { get; init; }
+        public long Flushes { get; init; }
+        public long Truncates { get; init; }
+    }
+
+    /// <summary>The grid's rows. Only <c>ok</c> has any, so zeros never stand in for a missing sample.</summary>
+    internal static List<SlruRow> SlruRows(string status, IReadOnlyList<DarlingPgWriteStatsReader.PgSlruRow> rows) =>
+        status != "ok" ? [] : rows.Select(r =>
+        {
+            var judged = r.BlksHit + r.BlksRead >= PgTargetScorer.SlruMinimumBlocks ? r.ReadPct : null;
+            return new SlruRow
+            {
+                Name = r.Name,
+                BlksHit = r.BlksHit,
+                BlksRead = r.BlksRead,
+                ReadPct = judged is { } share ? share.ToString("N1", CultureInfo.CurrentCulture) : r.ReadPct is null ? "--" : "too few to judge",
+                ReadPctSort = judged,
+                BlksZeroed = r.BlksZeroed,
+                BlksWritten = r.BlksWritten,
+                Flushes = r.Flushes,
+                Truncates = r.Truncates,
+            };
+        }).ToList();
+
+    /// <summary>The SLRU panel's line and its tooltip. Both are empty when nothing qualifies the rows.</summary>
+    internal static (string Short, string? Full) SlruNote(
+        string status, IReadOnlyList<DarlingPgWriteStatsReader.PgSlruRow> rows, string? engineKind, int? postgresMajor, Func<DateTime, string> time)
+    {
+        var isAurora = MonitoredEngineKind.IsAurora(engineKind);
+        var line = PgSlruText.EmptyLine(status) ?? PgSlruText.RowsLine(isAurora, rows.Any(r => r.ResetDuringWindow || r.LeftOut));
+        if (line is null)
+        {
+            return (string.Empty, null);
+        }
+
+        var observedFrom = status == "no_change" ? DarlingPgWriteStatsReader.SlruObservedFrom(rows) : null;
+        var full = PgSlruText.PanelDetail(
+            PgSlruText.Note(status, postgresMajor, observedFrom is not null, rows.Any(r => r.LeftOut)), status, observedFrom is { } at ? time(at) : null);
+        return (line, isAurora ? full + " " + PgSlruText.AuroraEngineNote : full);
+    }
+
     // -- Locks, sampled waits, replication, column statistics, index bloat: the time columns (#4766) ---------
 
     /* These five grids used to bind the shared reader's row as it came, so each of their time columns was a
@@ -3415,6 +3467,15 @@ internal static class PgDisplay
         nowUtc - endUtc <= DarlingPgBouncerReader.StaleAfter && nowUtc - collectedAtUtc > DarlingPgBouncerReader.StaleAfter
             ? $"Last read {SnapshotTime(collectedAtUtc)}, more than 5 minutes ago."
             : "";
+
+    /// <summary>The line at the top of the tab and its tooltip: the failed or old newest run, and the addresses whose figures are of one
+    /// process of several.</summary>
+    internal static (string Text, string? Detail) BouncerTopNote(
+        DarlingPgBouncerReader.ConsoleFailure? failure, string stale, DarlingPgBouncerReader.SharedPort? shared)
+    {
+        var detail = JoinNotes(failure?.Message ?? "", shared?.FiguresMessage ?? "");
+        return (JoinNotes(failure?.Line ?? stale, shared?.FiguresLine ?? ""), detail.Length == 0 ? null : detail);
+    }
 
     /// <summary>The line above the pools: the run they are from when the newest one failed, and how many were cut.</summary>
     internal static string BouncerPoolsNote(int shown, int total, DateTime? olderRunUtc) =>

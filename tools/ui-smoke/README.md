@@ -74,7 +74,7 @@ A page can exempt one check with `"layoutExempt": [{ "check": "...", "reason": "
 failure as a `LAYOUT-EXEMPT` line with its reason. Fix the page first: an exemption is for a layout that is wanted (the fleet's server cards
 are capped and left-aligned on purpose, #2772 and #7402).
 
-Time added: about 1.7 s for each page and width, 126 loads, so 3.5 minutes on a laptop (210 s measured), on top of the walk.
+Time added: about 1.7 s for each page and width, on top of the walk.
 
 The seed has hard names and a long grid for this pass: a database with a 77-character name (two queries and its files), a third server with
 a 70-character name, and 300 queries in `BulkDb` that give the Queries grid several hundred rows.
@@ -127,8 +127,8 @@ How the page is kept the same on every run:
   browser is moved instead. Every `/api` answer has its timestamps shifted to a fixed date. Every windowed read gets an
   `as_of` of anchor plus one minute. The page clock is pinned to the same fixed date plus one minute.
 - A screenshot is taken again until two in a row are identical. If that does not happen in 8 tries, the page fails.
-- The service marks the three servers seeded with a collection at the anchor "collection stale" a couple of minutes after it, and
-  "offline" after 30. The fourth, `ui-down-sql`, is seeded as unreachable (#7590) and reads Offline from the first poll; `pages.json`
+- The service marks the servers seeded with a collection at the anchor "collection stale" a couple of minutes after it, and
+  "offline" after 30. `ui-down-sql` is seeded as unreachable (#7590) and reads Offline from the first poll; `pages.json`
   names it under `expectedOffline`. The shots wait until `/api/fleet` shows every other card stale and each expected-Offline card
   Offline (`fleet-stale.mjs`, #8069). They give up after 4 minutes with one message if the cards never got there, and stop at once
   with another if a card not seeded down is already Offline (30 minutes after the anchor, or from the first poll when seed.sql gave

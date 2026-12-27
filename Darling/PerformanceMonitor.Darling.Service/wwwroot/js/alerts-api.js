@@ -67,7 +67,8 @@ export function validateAlertRule(definition) {
  * breach right now (delivering/persisting nothing). Pass exactly one of {rule_id} (a saved rule) or {definition}
  * (an unsaved draft). Returns {rule_id,name,note,results:[{server,current_value,breaching,severity,no_data}]} as
  * data; an invalid/not-found draft comes back as the {status,message} envelope (classified "empty"); a valid draft
- * with no matching servers as data carrying status "no_in_scope_servers".
+ * with no matching servers as data carrying status "no_in_scope_servers"; a test that ran out of time as data carrying
+ * status "partial" and servers_not_reached.
  */
 export function testAlertRule(body) {
   return apiSend("POST", "/api/alerts/test", body);

@@ -136,7 +136,7 @@ internal static class AlertRuleTest
             }).ToList();
 
             var note = Text(root, "note");
-            var text = rows.Count > 0 ? note ?? "" : note is null ? NoServersText : note + Environment.NewLine + NoServersText;
+            var text = rows.Count > 0 || status == "partial" ? note ?? "" : note is null ? NoServersText : note + Environment.NewLine + NoServersText;
             return new AlertRuleTestAnswer(text, rows);
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)

@@ -141,7 +141,10 @@ VALUES ($1, $2, $3, 'pgbouncer', $4, FALSE, 'app', 'web', $5, $6, 14, 3, 1, 2, 2
             Assert.Equal(1, await h.RowsAsync(Waiting));
             /* Active, tested and login connections count. The 3 that PgBouncer calls used are idle. */
             var read = await new DarlingPostgresAlertReadAdapter(h.Source).GetPgBouncerPoolsAsync(ServerId, 1, false, h.Ct);
-            Assert.Equal(17, Assert.Single(read.Pools).ServersInUse);
+            Assert.Equal((17L, false), (Assert.Single(read.Pools).ServersInUse, read.Pools[0].SharesPort));
+            await DarlingMcpTestData.ExecAsync(h.Connection, h.Ct, "UPDATE collect.pg_pgbouncer_pools SET so_reuseport = TRUE WHERE is_total");
+            read = await new DarlingPostgresAlertReadAdapter(h.Source).GetPgBouncerPoolsAsync(ServerId, 1, false, h.Ct);
+            Assert.True(Assert.Single(read.Pools).SharesPort);
 
             await h.ObserveAsync(now.AddMinutes(-4), null);
             await h.ObserveAsync(now.AddMinutes(-3), null, answered: false);

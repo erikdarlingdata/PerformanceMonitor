@@ -139,7 +139,7 @@ const sandbox = {
   initNavCollapse() {},
   initNarrowNav() {},
   initSidebarSearch() {},
-  paintServerList() {},
+  paintServerList() {}, revealActiveServer() {},
   makeScrollReset: () => () => false,
   initSeverityColorSettings() {},
   readTool: async () => ({ kind: "empty" }),

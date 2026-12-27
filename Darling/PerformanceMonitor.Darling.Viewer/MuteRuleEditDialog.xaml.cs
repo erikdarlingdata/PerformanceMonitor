@@ -76,7 +76,13 @@ public partial class MuteRuleEditDialog : Window
         {
             Rule = new MuteRule();
             ApplyDefaultExpiration();
+            _defaultExpiry = ExpirationCombo.SelectedIndex;
         }
+
+        ExpirationCombo.SelectionChanged += (_, _) =>
+        {
+            if (!_followingSchedule) _defaultExpiry = null;
+        };
     }
 
     /// <summary>Selects the operator's default-expiration preference for a new rule; unknown values fall back to
@@ -88,8 +94,27 @@ public partial class MuteRuleEditDialog : Window
             "1 hour" => 0,
             "24 hours" => 1,
             "7 days" => 2,
-            _ => 3
+            _ => NeverIndex
         };
+    }
+
+    /// <summary>The "Never (permanent)" entry of a new rule's Expires After combo.</summary>
+    private const int NeverIndex = 3;
+
+    /// <summary>The entry a new rule's expiry started on, or null once the person picks one and for an edited rule.</summary>
+    private int? _defaultExpiry;
+
+    private bool _followingSchedule;
+
+    /// <summary>#13395: a repeating rule has no default expiry, since it could pass before the first window opens. A picked one stays.</summary>
+    private void FollowSchedule()
+    {
+        if (_defaultExpiry is not { } preset) return;
+        var repeats = _dayBoxes.Any(b => b.IsChecked == true)
+            || !string.IsNullOrWhiteSpace(RecurStartBox.Text) || !string.IsNullOrWhiteSpace(RecurEndBox.Text);
+        _followingSchedule = true;
+        ExpirationCombo.SelectedIndex = repeats ? NeverIndex : preset;
+        _followingSchedule = false;
     }
 
     /// <summary>Creates a dialog pre-populated for muting from an alert context (Lite parity).</summary>
@@ -138,9 +163,14 @@ public partial class MuteRuleEditDialog : Window
                 Tag = day,
                 Margin = new Thickness(0, 0, 12, 0),
             };
+            box.Checked += (_, _) => FollowSchedule();
+            box.Unchecked += (_, _) => FollowSchedule();
             _dayBoxes.Add(box);
             DaysPanel.Children.Add(box);
         }
+
+        RecurStartBox.TextChanged += (_, _) => FollowSchedule();
+        RecurEndBox.TextChanged += (_, _) => FollowSchedule();
 
         /* The zone starts as this computer's, as an IANA id, the same default the service gives a schedule with no zone. */
         RecurZoneBox.Text = MuteRecurrence.HostZoneIana();
@@ -330,6 +360,7 @@ public partial class MuteRuleEditDialog : Window
     private void Save_Click(object sender, RoutedEventArgs e)
     {
         _saver.ClearRefusal();
+        ExpirationRefusal.Visibility = Visibility.Collapsed;
         Rule.Reason = string.IsNullOrWhiteSpace(ReasonBox.Text) ? null : ReasonBox.Text.Trim();
         Rule.Action = ActionBox.SelectedIndex == 1 ? MuteRuleActions.Digest : MuteRuleActions.Mute;
         Rule.ServerName = string.IsNullOrWhiteSpace(ServerNameBox.Text) ? null : ServerNameBox.Text.Trim();
@@ -413,6 +444,14 @@ public partial class MuteRuleEditDialog : Window
             if (scheduleProblem is not null)
             {
                 MessageBox.Show(scheduleProblem, "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            if (Rule.ExpiresBeforeAnyWindow(nowUtc, _stored))
+            {
+                ExpirationRefusal.Text = "This comes before the next repeat window opens. Pick a later time, or Never.";
+                ExpirationRefusal.Visibility = Visibility.Visible;
+                ExpirationRefusal.BringIntoView();
                 return;
             }
         }
