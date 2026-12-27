@@ -67,6 +67,7 @@ public sealed class PgSecurityChecksCollector : PostgresCollectorDefinitionBase<
             ? "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_gssapi AS g WHERE g.pid = a.pid AND g.encrypted)"
             : "";
 
+        /* server_access_logins: revoking the role from the login changes nothing while a group holds it, so the item names that group. */
         return $@"
 WITH env AS (
     SELECT
@@ -136,9 +137,22 @@ hits (check_name, severity, item, sort_key) AS (
     WHERE r.rolsuper AND r.rolcanlogin AND r.oid <> 10
     AND   r.rolname NOT IN ('rdsadmin', 'azuresu', 'azure_pg_admin', 'cloudsqladmin', 'cloudsqlagent', 'cloudsqlimportexport', 'cloudsqlreplica', 'alloydbadmin')
     UNION ALL
-    SELECT 'server_access_logins', 1, jsonb_build_object('role', r.rolname, 'granted', g.rolname), r.rolname::text || ' ' || g.rolname::text
+    SELECT 'server_access_logins', 1,
+           jsonb_build_object('role', r.rolname, 'granted', g.rolname::text || CASE
+               WHEN held.groups IS NULL THEN ''
+               WHEN held.direct THEN ' directly and through ' || held.groups
+               ELSE ' through ' || held.groups END),
+           r.rolname::text || ' ' || g.rolname::text
     FROM pg_catalog.pg_roles AS r
     JOIN pg_catalog.pg_roles AS g ON g.rolname IN ('pg_read_server_files', 'pg_write_server_files', 'pg_execute_server_program')
+    CROSS JOIN LATERAL
+    (
+        SELECT bool_or(am.member = r.oid) AS direct,
+               string_agg(DISTINCT hr.rolname::text, ', ') FILTER (WHERE am.member <> r.oid) AS groups
+        FROM pg_catalog.pg_auth_members AS am
+        JOIN pg_catalog.pg_roles AS hr ON hr.oid = am.member
+        WHERE am.roleid = g.oid AND pg_catalog.pg_has_role(r.oid, am.member, 'MEMBER')
+    ) AS held
     WHERE r.rolcanlogin AND NOT r.rolsuper AND pg_catalog.pg_has_role(r.oid, g.oid, 'MEMBER')
     UNION ALL
     SELECT 'public_schema_create', 2, NULL::jsonb, ''

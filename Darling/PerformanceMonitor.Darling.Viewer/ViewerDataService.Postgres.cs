@@ -342,6 +342,11 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
         DarlingPgWaitReader.GetPgWaitStatsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
+    /// <summary>What the settings history says of <c>track_io_timing</c> over the I/O grid's window (#13527).</summary>
+    public async Task<DarlingPgIoTiming.Summary> GetPgIoTimingAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        (await DarlingPgIoTiming.ReadAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken)).Over(startUtc, endUtc);
+
     /// <summary>I/O tab — <c>pg_stat_io</c> per backend type / object / context, differenced over the window.</summary>
     public Task<List<DarlingPgIoReader.PgIoRow>> GetPgIoAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 100, CancellationToken cancellationToken = default) =>
@@ -553,8 +558,9 @@ LIMIT 1";
         DarlingPgSchemaChangesReader.GetChangesAsync(_dataSource, serverId, startUtc, endUtc, null, null, null, limit, 0, cancellationToken);
 
     /// <summary>Whether a schema pass has read this server, and since when (#12809).</summary>
-    public Task<DarlingPgSchemaChangesReader.PgSchemaCoverage> GetPgSchemaChangesCoverageAsync(int serverId, DateTime startUtc, CancellationToken cancellationToken = default) =>
-        DarlingPgSchemaChangesReader.GetCoverageAsync(_dataSource, serverId, startUtc, null, cancellationToken);
+    public Task<DarlingPgSchemaChangesReader.PgSchemaCoverage> GetPgSchemaChangesCoverageAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgSchemaChangesReader.GetCoverageAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
 
     /// <summary>Overview tab: the current security checks (#12816), the same read as <c>get_pg_security_checks</c>.</summary>
     public Task<IReadOnlyList<DarlingPgSecurityChecksReader.PgSecurityCheckRow>> GetPgSecurityChecksAsync(int serverId, CancellationToken cancellationToken = default) =>

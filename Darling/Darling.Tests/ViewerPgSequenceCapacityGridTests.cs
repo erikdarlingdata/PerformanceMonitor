@@ -31,6 +31,7 @@ public sealed class ViewerPgSequenceCapacityGridTests
         {
             Row("quiet", 10),
             Row("hidden", null, readable: false),
+            Row("Order.Id", null, readable: false),
             Row("nearly_out", 1_900_000_000, columnType: "integer"),
         });
 
@@ -42,6 +43,7 @@ public sealed class ViewerPgSequenceCapacityGridTests
         Assert.Equal("not readable", hidden.Band);
         Assert.Null(hidden.PercentUsed);
         Assert.Contains("GRANT SELECT ON SEQUENCE public.hidden", hidden.Note, StringComparison.Ordinal);
+        Assert.Contains("GRANT SELECT ON SEQUENCE public.\"Order.Id\" TO", rows.Single(r => r.Sequence == "public.Order.Id").Note, StringComparison.Ordinal);
 
         var quiet = rows.Single(r => r.Sequence == "public.quiet");
         Assert.Equal("", quiet.Band);

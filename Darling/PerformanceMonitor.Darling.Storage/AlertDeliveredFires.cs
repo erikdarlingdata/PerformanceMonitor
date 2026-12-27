@@ -30,10 +30,11 @@ public interface IDeliveredFireReader
     /// after the alert's last resolution row (stored under <paramref name="resolutionTitle"/>), newest first and at most
     /// <see cref="PgAlertHistoryStore.OpenDeliveredFireRowCap"/>; null when there are none or the key has no per-server
     /// rows. With a <paramref name="subject"/> only that subject's fires and the fires that name none count, and another
-    /// subject's resolution row does not close them (#13440). Throws on a read failure.</summary>
+    /// subject's resolution row does not close them (#13440). With <paramref name="firedBeforeUtc"/> only the fires before
+    /// that time count, toward the cap and the first fire alike (#13586). Throws on a read failure.</summary>
     Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
         string serverKey, string metricName, string resolutionTitle, string? subject = null,
-        CancellationToken cancellationToken = default);
+        DateTime? firedBeforeUtc = null, CancellationToken cancellationToken = default);
 }
 
 /// <summary>

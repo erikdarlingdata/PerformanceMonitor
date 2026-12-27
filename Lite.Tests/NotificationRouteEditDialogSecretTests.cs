@@ -7,6 +7,9 @@
  */
 
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls.Primitives;
+using System.Windows.Threading;
 using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Tests;
@@ -36,5 +39,33 @@ public sealed class NotificationRouteEditDialogSecretTests
         }));
 
         Assert.All(boxes, value => Assert.Equal(NotificationRouteUi.KeepMask, value));
+    }
+
+    /// <summary>#13503: the window stays open while its save runs, so the answer is read.</summary>
+    [Fact]
+    public void ClosingDuringTheSave_WaitsForItsAnswer()
+    {
+        var route = new NotificationRoute(1, "High CPU", "", "", "", "", "dba@example.invalid", true);
+
+        StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
+        {
+            var save = new TaskCompletionSource<bool>();
+            var dialog = new NotificationRouteEditDialog([], _ => save.Task, route);
+            var closed = false;
+            dialog.Closed += (_, _) => closed = true;
+            StaTestThread.ShowOffScreen(dialog);
+
+            dialog.SaveButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            dialog.Close();
+            Assert.False(closed);
+
+            save.SetResult(false);
+            dialog.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert.Equal((false, Visibility.Visible), (closed, dialog.ErrorText.Visibility));
+
+            dialog.Close();
+            Assert.True(closed);
+            return true;
+        }));
     }
 }

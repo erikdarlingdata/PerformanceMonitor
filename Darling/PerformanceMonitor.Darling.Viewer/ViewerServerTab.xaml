@@ -6138,6 +6138,7 @@
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Holding Now" Binding="{Binding IsWinnerText}" Width="110"/>
                         <DataGridTextColumn Header="xmin Age" Binding="{Binding XminAge}" SortMemberPath="XminAgeSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                         <DataGridTextColumn Header="Peak In Window" Binding="{Binding PeakXminAge}" SortMemberPath="PeakXminAgeSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Peak Holder" Binding="{Binding PeakHolder}" Width="130"/>
                         <DataGridTextColumn Header="Held In" Binding="{Binding WinnerShare}" SortMemberPath="WinnerShareSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Measured" Binding="{Binding MeasuredAt}" Width="140" SortMemberPath="MeasuredAtUtc"/>
                         <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Holder" Binding="{Binding Holder}" Width="200"/>
@@ -6500,7 +6501,7 @@
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
                         <DataGridTextColumn Header="Reads" Binding="{Binding Reads}" SortMemberPath="ReadsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                        <DataGridTextColumn Header="Read Time (ms)" Binding="{Binding ReadTimeMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Read Time (ms)" Binding="{Binding ReadTimeMs, StringFormat=N1, TargetNullValue=—}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <DataGridTextColumn Header="Avg Read (ms)" Binding="{Binding AvgReadMs}" SortMemberPath="AvgReadMsSort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                         <DataGridTextColumn Header="% Read Time" Binding="{Binding PctOfTotalReadTime}" SortMemberPath="PctOfTotalReadTimeSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                         <DataGridTextColumn Header="Hits" Binding="{Binding Hits}" SortMemberPath="HitsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>

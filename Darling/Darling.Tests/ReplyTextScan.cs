@@ -34,7 +34,7 @@ internal static partial class ReplyTextScan
         "setting", "default_value", "old_value", "new_value", "sqlstate", "last_archived_wal", "last_failed_wal", "resources", "graph",
         "last_value", "max_value", "values_remaining",
         /* A session identifier sent as text (a holder of the xmin horizon can be a pid), and a statement to run, where a thousands separator is a syntax error. */
-        "backend_id", "holder", "winning_holder", "sql",
+        "backend_id", "holder", "winning_holder", "peak_holder", "last_holder", "sql",
     };
 
     [GeneratedRegex(@"#\d+")]

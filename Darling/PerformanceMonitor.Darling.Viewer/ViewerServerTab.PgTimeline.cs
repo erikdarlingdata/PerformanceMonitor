@@ -83,7 +83,7 @@ public partial class ViewerServerTab
                     await data.GetPgSchemaChangesAsync(serverId, startUtc, endUtc, PgTimelineModel.SchemaLimit + 1), PgTimelineModel.SchemaLimit);
                 if (rows.Count == 0 && !PgCollectorIsGatedOff("pg_schema_changes"))
                 {
-                    var coverage = await data.GetPgSchemaChangesCoverageAsync(serverId, startUtc);
+                    var coverage = await data.GetPgSchemaChangesCoverageAsync(serverId, startUtc, endUtc);
                     if (!coverage.Captured || coverage.Unread.Count > 0)
                     {
                         return new(rows, SchemaChangesEmptyText(coverage, _server.DisplayName).Text);

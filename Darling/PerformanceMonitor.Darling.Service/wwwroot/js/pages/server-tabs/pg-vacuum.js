@@ -160,6 +160,7 @@ export const PG_XMIN_COLUMNS = [
   { key: "xmin_age", label: "xmin Age", format: "int" },
   { key: "peak_xmin_age", label: "Peak Age", format: "int" },
   { key: "holder", label: "Holder", wrap: true },
+  { key: "peak_holder", label: "Peak Holder", wrap: true, hint: "Who held the horizon when Peak Age was measured. It can be another holder than the current one." },
   { key: "detail", label: "Detail", wrap: true },
   { key: "samples_as_winner", label: "Samples Winning", format: "int" },
   /* #7926: the read names this captures_recording_this_source: the captures in which THIS source recorded a holder, its own
