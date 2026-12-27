@@ -511,6 +511,29 @@ public sealed class SqlServerRdsCloudLiveTests
             await RowsAsync(connection, PointsSql, ct));
     });
 
+    /// <summary>#13409: CloudWatch can publish a point after a newer one of the same metric.</summary>
+    [Fact]
+    public Task APointThatArrivesAfterANewerOne_IsStoredOnce() => WithStoreAsync(async (connection, store, ct) =>
+    {
+        var aws = new FakeAws();
+        aws.CloudWatch.KeepsToTheWindow = true;
+        var now = s_noon;
+        var run = Runs(store, aws, new AwsHostCredentials(_ => Task.CompletedTask), clock: () => now);
+
+        aws.CloudWatch.Series["ReadIOPS"] = [(s_noon.AddMinutes(-20), 1), (s_noon.AddMinutes(-10), 1)];
+        await run("instance_cloud_metrics", Host, null, ct);
+
+        aws.CloudWatch.Series["ReadIOPS"] = [(s_noon.AddMinutes(-20), 1), (s_noon.AddMinutes(-15), 3), (s_noon.AddMinutes(-10), 1)];
+        for (var i = 0; i < 2; i++)
+        {
+            now = now.AddMinutes(15);
+            await run("instance_cloud_metrics", Host, null, ct);
+        }
+
+        Assert.Equal(3, aws.CloudWatch.Requests.Count);
+        Assert.Equal(["ReadIOPS 11:40 1", "ReadIOPS 11:45 3", "ReadIOPS 11:50 1"], (await RowsAsync(connection, PointsSql, ct)).Order(StringComparer.Ordinal));
+    });
+
     /// <summary>Three runs without a row read as a collector that stopped, so a shorter schedule leaves out two runs as well.</summary>
     [Fact]
     public Task OnAShorterSchedule_CloudWatch_IsStillAskedOnEveryThirdRun() => WithStoreAsync(async (_, store, ct) =>

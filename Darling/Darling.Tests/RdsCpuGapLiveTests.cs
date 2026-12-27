@@ -43,6 +43,9 @@ public sealed class RdsCpuGapLiveTests
         {
         }
 
+        /// <summary>A minute that is not published yet.</summary>
+        public DateTime? Late { get; set; }
+
         public override Task<GetResourceMetricsResponse> GetResourceMetricsAsync(
             GetResourceMetricsRequest request, CancellationToken cancellationToken = default)
         {
@@ -65,11 +68,52 @@ public sealed class RdsCpuGapLiveTests
             {
                 MetricList = new List<MetricKeyDataPoints>
                 {
-                    new() { Key = new ResponseResourceMetricKey { Metric = "os.cpuUtilization.total.avg" }, DataPoints = points },
+                    new() { Key = new ResponseResourceMetricKey { Metric = "os.cpuUtilization.total.avg" }, DataPoints = points.Where(p => p.Timestamp != Late).ToList() },
                 },
                 NextToken = at <= request.EndTime.Value ? (offset + points.Count).ToString(CultureInfo.InvariantCulture) : null,
             });
         }
+    }
+
+    /// <summary>#13409: a minute that is published after a newer one is stored by the next run, once.</summary>
+    [Fact]
+    public async Task AMinuteThatArrivesAfterANewerOne_IsStoredOnce()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to run the CPU gap test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(connection, ct);
+        }
+
+        var now = DateTime.UtcNow;
+        var late = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerMinute), DateTimeKind.Utc).AddMinutes(-4);
+        var pi = new PagedPi { Late = late };
+        var ingestor = new RdsCpuIngestor(
+            store, rdsClientFactory: _ => new OneInstanceRds(), piClientFactory: _ => pi, verifier: RdsEndpointVerifier.ForTests(enforce: false));
+
+        async Task<(long Rows, long Minutes, long Late)> StoredAsync()
+        {
+            await using var command = store.CreateCommand(
+                "SELECT count(*), count(DISTINCT sample_time), count(*) FILTER (WHERE sample_time = $1) FROM collect.pg_cpu_utilization");
+            command.Parameters.AddWithValue(DateTime.SpecifyKind(late, DateTimeKind.Unspecified));
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+            return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
+        }
+
+        await ingestor.IngestAsync(1, "s", Host, cancellationToken: ct);
+        Assert.Equal(0, (await StoredAsync()).Late);
+
+        pi.Late = null;
+        await ingestor.IngestAsync(1, "s", Host, cancellationToken: ct);
+        await ingestor.IngestAsync(1, "s", Host, cancellationToken: ct);
+        var stored = await StoredAsync();
+        Assert.Equal(1, stored.Late);
+        Assert.Equal(stored.Minutes, stored.Rows);
     }
 
     [Fact]

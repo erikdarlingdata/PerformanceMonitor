@@ -100,6 +100,28 @@ VALUES ($1, $2, $3, 'instance_cloud_events', $4, 1, $5, 0, $6)",
         Assert.Contains("Azure resource id", Text(await ReadAsync(store, ct), "events_note"), StringComparison.Ordinal);
     });
 
+    /// <summary>#13407: one run reads 50 databases, so a short window can miss the others.</summary>
+    [Fact]
+    public Task DatabasesThatHadNoTurnInTheWindow_AreCountedBesideTheFigures() => WithStoreAsync(isCloudSql: false, null, async (connection, store, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE config.config_monitored_servers SET host = 'orders-sql.database.windows.net', azure_resource_id = $2 WHERE server_id = $1", ServerId,
+            "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/Microsoft.Sql/servers/orders-sql");
+        await SeedAsync(connection, "instance_cloud_events", "instance_cloud_metrics", "instance_cloud_state", "db000", ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.instance_cloud_state (collection_id, collection_time, server_id, server_name, row_kind, item_id, role)
+              SELECT collection_id, collection_time, server_id, server_name, row_kind, 'db' || lpad(d::text, 3, '0'), role
+              FROM collect.instance_cloud_state, generate_series(1, 63) AS d WHERE row_kind = 'member'");
+
+        Assert.Contains("63 of 64", Text(await ReadAsync(store, ct), "signals_note"), StringComparison.Ordinal);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.instance_cloud_metrics (collection_id, collection_time, server_id, server_name, metric_time, source_id, metric_name, metric_value, unit)
+              SELECT collection_id, collection_time, server_id, server_name, metric_time, 'db' || lpad(d::text, 3, '0'), metric_name, metric_value, unit
+              FROM collect.instance_cloud_metrics, generate_series(1, 63) AS d");
+        Assert.DoesNotContain("of 64", Text(await ReadAsync(store, ct), "signals_note"), StringComparison.Ordinal);
+    });
+
     [Fact]
     public Task AServerWithManyDatabases_KeepsItsEvents_AndSaysWhatWasLeftOff() => WithStoreAsync(isCloudSql: false, null, async (connection, store, ct) =>
     {
