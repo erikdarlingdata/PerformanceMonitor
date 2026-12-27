@@ -291,7 +291,10 @@ public partial class ViewerServerTab
         }
     }
 
-    private async Task LoadTopQueriesAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    private Task LoadTopQueriesAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null) =>
+        WithComparisonAsync(QueryStatsGrid, QueryStatsComparisonGrid, startUtc, endUtc, () => ReadTopQueriesAsync(startUtc, endUtc, timer));
+
+    private async Task ReadTopQueriesAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
         timer?.Surface = "Queries > Top Queries by Duration";
         var mine = _queryStatsReads.BeginLoad(startUtc, endUtc);
@@ -448,7 +451,10 @@ public partial class ViewerServerTab
         }
     }
 
-    private async Task LoadTopProceduresAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    private Task LoadTopProceduresAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null) =>
+        WithComparisonAsync(ProcedureStatsGrid, ProcStatsComparisonGrid, startUtc, endUtc, () => ReadTopProceduresAsync(startUtc, endUtc, timer));
+
+    private async Task ReadTopProceduresAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
         timer?.Surface = "Queries > Top Procedures by Duration";
         var mine = _procStatsReads.BeginLoad(startUtc, endUtc);
@@ -537,7 +543,10 @@ public partial class ViewerServerTab
         ProcStatsLeftOutBanner.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private async Task LoadQueryStoreAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    private Task LoadQueryStoreAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null) =>
+        WithComparisonAsync(QueryStoreGrid, QueryStoreComparisonGrid, startUtc, endUtc, () => ReadQueryStoreAsync(startUtc, endUtc, timer));
+
+    private async Task ReadQueryStoreAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
         timer?.Surface = "Queries > Query Store by Duration";
         var mine = _queryStoreReads.BeginLoad(startUtc, endUtc);
@@ -607,7 +616,7 @@ public partial class ViewerServerTab
                the strip is settled, because that can start a pick. */
             if (ex is not OperationCanceledException && mine.IsNewest && !mine.PickDrewMeanwhile && QueryStoreComparisonGrid.Visibility == Visibility.Visible)
             {
-                DropComparison(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
+                HideComparison(QueryStoreGrid, QueryStoreComparisonGrid);
             }
 
             SettleFailedStrip(mine, QueryStoreSlicer);
@@ -921,7 +930,7 @@ public partial class ViewerServerTab
     private void EmptyFailedQueryStoreGrid()
     {
         _queryStoreFilterMgr!.UpdateData([]);
-        DropComparison(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
+        HideComparison(QueryStoreGrid, QueryStoreComparisonGrid);
         ShowComparisonEmptyText(QueryStoreComparisonGrid, GridNotLoadedText);
     }
 
@@ -1218,6 +1227,7 @@ public partial class ViewerServerTab
     private async void OnQueryStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         var mine = _queryStatsReads.BeginPick();
+        var begun = BeginComparison(QueryStatsGrid, QueryStatsComparisonGrid, e.StartUtc, e.EndUtc);
         var timer = new ViewerLoadTimer();
         ComparisonRead<QueryStatsComparisonItem>? comparison = null;
         try
@@ -1259,6 +1269,11 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             _ = comparison?.Observe();
+            if (ex is not OperationCanceledException)
+            {
+                FailComparison(QueryStatsComparisonGrid, begun);
+            }
+
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Top Queries by Duration", timer, ex, hasRange: true);
             /* #13019: an older pick's failure is logged only, the grid shows a newer answer. */
@@ -1304,6 +1319,7 @@ public partial class ViewerServerTab
     private async void OnProcStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         var mine = _procStatsReads.BeginPick();
+        var begun = BeginComparison(ProcedureStatsGrid, ProcStatsComparisonGrid, e.StartUtc, e.EndUtc);
         var timer = new ViewerLoadTimer();
         ComparisonRead<ProcedureStatsComparisonItem>? comparison = null;
         try
@@ -1346,6 +1362,11 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             _ = comparison?.Observe();
+            if (ex is not OperationCanceledException)
+            {
+                FailComparison(ProcStatsComparisonGrid, begun);
+            }
+
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Top Procedures by Duration", timer, ex, hasRange: true);
             /* #13019: an older pick's failure is logged only, the grid shows a newer answer. */
@@ -1420,6 +1441,7 @@ public partial class ViewerServerTab
     private async void OnQueryStoreSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         var mine = _queryStoreReads.BeginPick();
+        var begun = BeginComparison(QueryStoreGrid, QueryStoreComparisonGrid, e.StartUtc, e.EndUtc);
         var timer = new ViewerLoadTimer();
         ComparisonRead<QueryStatsComparisonItem>? comparison = null;
         try
@@ -1461,6 +1483,11 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             _ = comparison?.Observe();
+            if (ex is not OperationCanceledException)
+            {
+                FailComparison(QueryStoreComparisonGrid, begun);
+            }
+
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Query Store by Duration", timer, ex, hasRange: true);
             /* #13019: an older pick's failure is logged only, the grid shows a newer answer. */

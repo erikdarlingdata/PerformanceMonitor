@@ -32,6 +32,7 @@ public partial class ServerTab : UserControl
            _suppressRangeRefresh and starts nothing: the tab switch that caused it is already loading. */
         if (!IsLoaded || _suppressRangeRefresh) return;
 
+        BeginPickedComparison();
         await RefreshVisibleTabOnlyAsync();
     }
 
@@ -246,16 +247,71 @@ public partial class ServerTab : UserControl
         }
     }
 
-    private void SetQueryStatsComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
-    {
-        QueryStatsGrid.Visibility = active ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-        QueryStatsComparisonGrid.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-        QueryStatsComparisonBanner.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-        ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote, null, hasRows: false);
+    private ComparisonPanel? _queryStatsComparison;
+    private ComparisonPanel QueryStatsComparison => _queryStatsComparison ??= new(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote);
+    private ComparisonPanel? _procStatsComparison;
+    private ComparisonPanel ProcStatsComparison => _procStatsComparison ??= new(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote);
+    private ComparisonPanel? _queryStoreComparison;
+    private ComparisonPanel QueryStoreComparison => _queryStoreComparison ??= new(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote);
 
-        if (active && baselineRange.HasValue)
+    /// <summary>#13800: a load that put its comparison on "Loading...", so its failure ends that text and no newer load's.</summary>
+    private readonly record struct BegunComparison(ComparisonPanel Panel, string Surface, int Generation);
+
+    /// <summary>
+    /// #13800: call it when a load of the grid on <paramref name="subTab"/> starts, before its first read. An earlier comparison read still under way
+    /// draws nothing after it. Null when nothing has to wait. After a failure of the load call <see cref="FailComparison"/>.
+    /// </summary>
+    private BegunComparison? BeginComparison(int subTab, DateTime startUtc, DateTime endUtc)
+    {
+        var (panel, surface) = subTab switch
         {
-            QueryStatsComparisonBanner.Text = BaselineBannerText(baselineRange.Value, GetPickerZone());
+            TopQueriesByDurationSubTabIndex => (QueryStatsComparison, nameof(RefreshQueryStatsComparisonAsync)),
+            3 => (ProcStatsComparison, nameof(RefreshProcStatsComparisonAsync)),
+            _ => (QueryStoreComparison, nameof(RefreshQueryStoreComparisonAsync)),
+        };
+        var baseline = GetComparisonRange(startUtc, endUtc);
+        var waited = panel.IsWaiting;
+        var begun = panel.Begin(
+            baseline is null ? null : new ComparisonPeriod(CompareToCombo.SelectedIndex, startUtc, endUtc),
+            baseline is { } range ? BaselineBannerText(range, GetPickerZone()) : null);
+        if (!begun && !waited)
+        {
+            return null;
+        }
+
+        var generation = _loads.Claim(surface);
+        return begun ? new BegunComparison(panel, surface, generation) : null;
+    }
+
+    /// <summary>#13800: a Compare choice shows on its grid at once, also while a refresh pass runs and the new read waits for its end.</summary>
+    internal void BeginPickedComparison()
+    {
+        if (MainTabControl.SelectedIndex != QueriesTabIndex || !IsComparisonSupportedOnCurrentTab()) return;
+
+        var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
+        var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+        BeginComparison(QueriesSubTabControl.SelectedIndex, startUtc, endUtc);
+    }
+
+    private void FailComparison(BegunComparison? begun)
+    {
+        if (begun is { } mine && mine.Panel.IsWaiting && !_loads.Superseded(mine.Surface, mine.Generation))
+        {
+            mine.Panel.Fail(ReadFailedText("the comparison"));
+        }
+    }
+
+    /// <summary>#13800: awaits a read of a comparison. A failed one says so in the grid, unless a newer load has it.</summary>
+    private async Task<T> ComparisonReadAsync<T>(ComparisonPanel panel, string surface, int generation, Task<T> read)
+    {
+        try
+        {
+            return await read;
+        }
+        catch (Exception) when (!ReadScope.IsCancelled && !_loads.Superseded(surface, generation))
+        {
+            panel.Fail(ReadFailedText("the comparison"));
+            throw;
         }
     }
 
@@ -265,18 +321,18 @@ public partial class ServerTab : UserControl
         var baselineRange = GetComparisonRange(currentStart, currentEnd);
         if (baselineRange == null)
         {
-            SetQueryStatsComparisonMode(false);
+            QueryStatsComparison.Hide();
             return;
         }
 
-        SetQueryStatsComparisonMode(true, baselineRange);
+        QueryStatsComparison.Show(new(CompareToCombo.SelectedIndex, currentStart, currentEnd), BaselineBannerText(baselineRange.Value, GetPickerZone()));
 
         var (databases, tagChoice) = (SelectedDatabaseFilter, _queryTagChoice);
         var read = Task.Run(async () => await _dataService.GetQueryStatsComparisonAsync(
             _serverId, currentStart, currentEnd,
             baselineRange.Value.From, baselineRange.Value.To, databases, await QueryTagGrid.ScopeAsync(_dataService, _serverId, tagChoice)));
         var dataStart = StartBaselineDataStart(QueryWindowRelation.QueryStats, baselineRange.Value);
-        var items = await read;
+        var items = await ComparisonReadAsync(QueryStatsComparison, nameof(RefreshQueryStatsComparisonAsync), gen, StripReadAsync("QueryStatsComparison", currentStart, () => read));
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
 
         /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */
@@ -311,37 +367,24 @@ public partial class ServerTab : UserControl
         NoteBaseline(start, emptyBaseline, items, (currentStart, currentEnd), baselineRange.Value, QueryStatsComparisonGrid, QueryStatsComparisonBanner);
     }
 
-    private void SetProcStatsComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
-    {
-        ProcedureStatsGrid.Visibility = active ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-        ProcStatsComparisonGrid.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-        ProcStatsComparisonBanner.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-        ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote, null, hasRows: false);
-
-        if (active && baselineRange.HasValue)
-        {
-            ProcStatsComparisonBanner.Text = BaselineBannerText(baselineRange.Value, GetPickerZone());
-        }
-    }
-
     private async System.Threading.Tasks.Task RefreshProcStatsComparisonAsync(DateTime currentStart, DateTime currentEnd)
     {
         var gen = _loads.Claim(nameof(RefreshProcStatsComparisonAsync));
         var baselineRange = GetComparisonRange(currentStart, currentEnd);
         if (baselineRange == null)
         {
-            SetProcStatsComparisonMode(false);
+            ProcStatsComparison.Hide();
             return;
         }
 
-        SetProcStatsComparisonMode(true, baselineRange);
+        ProcStatsComparison.Show(new(CompareToCombo.SelectedIndex, currentStart, currentEnd), BaselineBannerText(baselineRange.Value, GetPickerZone()));
 
         var (databases, tagChoice) = (SelectedDatabaseFilter, _queryTagChoice);
         var read = Task.Run(async () => await _dataService.GetProcedureStatsComparisonAsync(
             _serverId, currentStart, currentEnd,
             baselineRange.Value.From, baselineRange.Value.To, databases, await QueryTagGrid.ScopeAsync(_dataService, _serverId, tagChoice)));
         var dataStart = StartBaselineDataStart(QueryWindowRelation.ProcedureStats, baselineRange.Value);
-        var items = await read;
+        var items = await ComparisonReadAsync(ProcStatsComparison, nameof(RefreshProcStatsComparisonAsync), gen, StripReadAsync("ProcStatsComparison", currentStart, () => read));
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
 
         /* #11995: the lengths of the window and of the baseline that was really read, so Exec Delta compares executions per hour when they differ. */
@@ -375,36 +418,24 @@ public partial class ServerTab : UserControl
         NoteBaseline(start, emptyBaseline, items, (currentStart, currentEnd), baselineRange.Value, ProcStatsComparisonGrid, ProcStatsComparisonBanner);
     }
 
-    private void SetQueryStoreComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
-    {
-        QueryStoreGrid.Visibility = active ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-        QueryStoreComparisonGrid.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-        QueryStoreComparisonBanner.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
-        ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, null, hasRows: false);
-
-        if (active && baselineRange.HasValue)
-        {
-            QueryStoreComparisonBanner.Text = BaselineBannerText(baselineRange.Value, GetPickerZone());
-        }
-    }
-
     private async System.Threading.Tasks.Task RefreshQueryStoreComparisonAsync(DateTime currentStart, DateTime currentEnd)
     {
         var gen = _loads.Claim(nameof(RefreshQueryStoreComparisonAsync));
         var baselineRange = GetComparisonRange(currentStart, currentEnd);
         if (baselineRange == null)
         {
-            SetQueryStoreComparisonMode(false);
+            QueryStoreComparison.Hide();
             return;
         }
 
-        SetQueryStoreComparisonMode(true, baselineRange);
+        QueryStoreComparison.Show(new(CompareToCombo.SelectedIndex, currentStart, currentEnd), BaselineBannerText(baselineRange.Value, GetPickerZone()));
 
         /* #13342: both windows hold finished intervals only, so the border is read before the rows. */
         var pick = CompareToCombo.SelectedIndex;
         var (pickedStart, pickedEnd, databases) = (currentStart, currentEnd, SelectedDatabaseFilter);
         var shiftDays = (currentStart - baselineRange.Value.From).Days;
-        var finished = await Task.Run(() => _dataService.ResolveFinishedQueryStoreWindowAsync(_serverId, pickedStart, pickedEnd, databases, shiftDays));
+        var finished = await ComparisonReadAsync(QueryStoreComparison, nameof(RefreshQueryStoreComparisonAsync), gen,
+            Task.Run(() => _dataService.ResolveFinishedQueryStoreWindowAsync(_serverId, pickedStart, pickedEnd, databases, shiftDays)));
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
 
         (currentStart, currentEnd) = (finished.Start, finished.End);
@@ -412,7 +443,7 @@ public partial class ServerTab : UserControl
         QueryStoreComparisonBanner.Text = FinishedBannerText(finished, baselineRange.Value, GetPickerZone());
         if (!finished.HasInterval)
         {
-            QueryStoreComparisonGrid.ItemsSource = null;
+            QueryStoreComparisonGrid.ItemsSource = Array.Empty<QueryStatsComparisonItem>();
             await ShowEmptyTextAsync(finished.NoIntervalText);
             return;
         }
@@ -421,7 +452,7 @@ public partial class ServerTab : UserControl
         var read = Task.Run(async () => await _dataService.GetFinishedQueryStoreComparisonAsync(
             _serverId, finished, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, await QueryTagGrid.ScopeAsync(_dataService, _serverId, tagChoice)));
         var dataStart = StartQueryStoreCountedFrom(finished, baselineRange.Value, databases);
-        var items = await read;
+        var items = await ComparisonReadAsync(QueryStoreComparison, nameof(RefreshQueryStoreComparisonAsync), gen, read);
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
 
         var sorted = items

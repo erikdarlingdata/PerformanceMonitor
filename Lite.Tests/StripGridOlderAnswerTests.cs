@@ -209,6 +209,78 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(2, held.GridReads);
     });
 
+    /// <summary>#13800: a comparison grid says that it is loading from the start of its load to its answer, and only the newest load ends that.</summary>
+    [Theory]
+    [InlineData("QueryStats", "QueryStatsGrid")]
+    [InlineData("ProcStats", "ProcedureStatsGrid")]
+    public Task AComparison_SaysThatItIsLoading_UntilItsOwnAnswer(string name, string plainGrid) => WithTabAsync(async tab =>
+    {
+        var queries = name == "QueryStats";
+        var plain = (DataGrid)tab.FindName(plainGrid);
+        var comparison = (DataGrid)tab.FindName(name + "ComparisonGrid");
+        var text = (TextBlock)tab.FindName(name + "ComparisonEmptyText");
+        var compareTo = (ComboBox)tab.FindName("CompareToCombo");
+        var (gridReads, comparisons) = (new List<TaskCompletionSource<object>>(), new List<TaskCompletionSource<object>>());
+        tab.StripReadsOverride = (what, _) =>
+        {
+            var held = new TaskCompletionSource<object>();
+            (what == name + "Comparison" ? comparisons : gridReads).Add(held);
+            return held.Task;
+        };
+        string? Says() => text.Visibility == Visibility.Visible ? text.Text : null;
+        bool ShowsPlainGrid() => plain.Visibility == Visibility.Visible && comparison.Visibility != Visibility.Visible;
+        void Pick(DateTime start) => typeof(ServerTab).GetMethod($"On{name}SlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(start, start.AddHours(1))]);
+        object Rows() => queries ? new List<QueryStatsRow> { new() } : (ValueTuple<List<ProcedureStatsRow>, IReadOnlyList<string>?>)([new()], null);
+        object Compared() => queries
+            ? new List<PerformanceMonitor.Ui.QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }
+            : new List<PerformanceMonitor.Ui.ProcedureStatsComparisonItem> { new() { ExecutionCount = 1 } };
+        const string loading = PerformanceMonitor.Ui.EmptyState.LoadingText;
+
+        compareTo.SelectedIndex = 1;
+        Pick(Day);
+        Assert.Equal((loading, false), (Says(), ShowsPlainGrid()));
+        gridReads[0].SetResult(Rows());
+        await UntilAsync(() => comparisons.Count == 1);
+        Assert.Equal((loading, false), (Says(), ShowsPlainGrid()));
+
+        /* Another range during the read. */
+        Pick(Day.AddHours(5));
+        comparisons[0].SetResult(Compared());
+        await SettleAsync();
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
+        gridReads[1].SetResult(Rows());
+        await UntilAsync(() => comparisons.Count == 2);
+        comparisons[1].SetResult(Compared());
+        await UntilAsync(() => comparison.HasItems);
+        Assert.Null(Says());
+
+        /* The same range again keeps its rows on screen. */
+        Pick(Day.AddHours(5));
+        Assert.Equal((null, true), (Says(), comparison.HasItems));
+
+        /* A failed grid read, then a failed comparison. */
+        Pick(Day);
+        Assert.Equal(loading, Says());
+        gridReads[3].SetException(new InvalidOperationException("grid"));
+        await UntilAsync(() => Says() is { } said && said.Contains("failed", StringComparison.Ordinal));
+        Pick(Day);
+        Assert.Equal(loading, Says());
+        gridReads[4].SetResult(Rows());
+        await UntilAsync(() => comparisons.Count == 3);
+        comparisons[2].SetException(new InvalidOperationException("comparison"));
+        await UntilAsync(() => Says() is { } said && said.Contains("failed", StringComparison.Ordinal));
+
+        /* Compare is switched off during the read. */
+        Pick(Day);
+        Assert.Equal(loading, Says());
+        compareTo.SelectedIndex = 0;
+        Pick(Day);
+        Assert.Equal((null, true), (Says(), ShowsPlainGrid()));
+        gridReads[5].SetResult(Rows());
+        await SettleAsync();
+        Assert.Equal((null, true), (Says(), ShowsPlainGrid()));
+    });
+
     /// <summary>#13502: the live rows land after a refresh drew its grid and before its strip is in, so the range the strip carries over does not read over them.</summary>
     [Fact]
     public Task ACarriedRange_LeavesTheLiveSnapshotAlone() => WithTabAsync(async tab =>

@@ -48,6 +48,7 @@ public sealed class ViewerOlderAnswerTests
         internal readonly List<(Action Answer, Action Fail)> StripReads = [];
         internal readonly List<(DateTime Start, Action<object> Answer, Action<Exception> Fail)> Reads = [];
         internal readonly List<Action<object>> Comparisons = [];
+        internal readonly List<Action> ComparisonFailures = [];
         internal readonly List<string> Statuses = [];
         internal readonly Func<object> NewRow;
         internal readonly Func<object> NewItem;
@@ -109,10 +110,18 @@ public sealed class ViewerOlderAnswerTests
         {
             var held = new TaskCompletionSource<List<T>>();
             Comparisons.Add(item => held.SetResult([(T)item]));
+            ComparisonFailures.Add(() => held.SetException(new InvalidOperationException("comparison")));
             return held.Task;
         }
 
         internal void CompareWithYesterday() => _tab.SetCompareSelectionWithoutReload(1);
+
+        internal void CompareOff() => _tab.SetCompareSelectionWithoutReload(0);
+
+        /// <summary>The comparison's own text, null when it is hidden.</summary>
+        internal string? ComparisonSays => _tab.FindName(_comparison.Name.Replace("ComparisonGrid", "ComparisonEmptyText", StringComparison.Ordinal)) is TextBlock { Visibility: Visibility.Visible } text ? text.Text : null;
+
+        internal bool ShowsPlainGrid => _grid.Visibility == Visibility.Visible && _comparison.Visibility != Visibility.Visible;
 
         /// <summary>Drags the strip to a range that starts at <paramref name="start"/> and waits until its grid read is held.</summary>
         internal async Task PickAsync(DateTime start)
@@ -316,6 +325,63 @@ public sealed class ViewerOlderAnswerTests
         await SettleAsync();
         Assert.Same(picked, held.Row);
         Assert.Equal(2, held.Reads.Count);
+    });
+
+    /// <summary>#13800: a comparison grid says that it is loading from the start of its load to its answer, and only the newest load ends that.</summary>
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void AComparison_SaysThatItIsLoading_UntilItsOwnAnswer(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid);
+        held.CompareWithYesterday();
+        await held.PickAsync(Day);
+        Assert.Equal((EmptyState.LoadingText, false), (held.ComparisonSays, held.ShowsPlainGrid));
+        var row = held.NewRow();
+        held.Reads[0].Answer(row);
+        await UntilAsync(() => ReferenceEquals(row, held.Row));
+        await SettleAsync();
+        Assert.Equal((EmptyState.LoadingText, false), (held.ComparisonSays, held.ShowsPlainGrid));
+
+        /* Another range during the read. */
+        await held.PickAsync(Day.AddHours(5));
+        held.Reads[1].Answer(held.NewRow());
+        held.Comparisons[0](held.NewItem());
+        await SettleAsync();
+        Assert.Equal((EmptyState.LoadingText, null), (held.ComparisonSays, held.Compared));
+        var item = held.NewItem();
+        held.Comparisons[1](item);
+        await UntilAsync(() => ReferenceEquals(item, held.Compared));
+        Assert.Null(held.ComparisonSays);
+
+        /* The same range again keeps its rows on screen. */
+        await held.PickAsync(Day.AddHours(5));
+        Assert.Equal((null, item), (held.ComparisonSays, held.Compared));
+
+        /* A failed grid read. */
+        await held.PickAsync(Day);
+        Assert.Equal(EmptyState.LoadingText, held.ComparisonSays);
+        held.Reads[3].Fail(new InvalidOperationException("grid"));
+        await UntilAsync(() => held.ComparisonSays == ViewerServerTab.GridNotLoadedText);
+
+        /* A failed comparison gives the plain grid back, and the status line says why. */
+        await held.PickAsync(Day);
+        held.Reads[4].Answer(held.NewRow());
+        held.ComparisonFailures[4]();
+        await UntilAsync(() => held.ShowsPlainGrid);
+        Assert.Null(held.ComparisonSays);
+
+        /* Compare is switched off during the read. */
+        await held.PickAsync(Day);
+        Assert.Equal(EmptyState.LoadingText, held.ComparisonSays);
+        held.CompareOff();
+        await held.PickAsync(Day);
+        Assert.Equal((null, true), (held.ComparisonSays, held.ShowsPlainGrid));
+        held.Reads[5].Answer(held.NewRow());
+        held.Comparisons[5](held.NewItem());
+        await SettleAsync();
+        Assert.Equal((null, true), (held.ComparisonSays, held.ShowsPlainGrid));
     });
 
     /// <summary>#13010: the pick has drawn and waits for its comparison when a load fails and empties the grid.</summary>

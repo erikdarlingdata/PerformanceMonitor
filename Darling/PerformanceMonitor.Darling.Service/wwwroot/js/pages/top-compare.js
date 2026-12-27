@@ -305,6 +305,8 @@ export function compareRows(kind, currentRows, baselineRows, currentMissing = nu
     const unknown = noNow || noBefore;
     const now = c || (noNow ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
     const before = b || (noBefore ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
+    /* #13800: a query that did not run in the earlier window has no average there, and shows a dash. A measured 0 stays 0. */
+    const ranBefore = before.execs > 0;
     const src = c || b;
     const onlyNow = !unknown && now.execs > 0 && before.execs === 0;
     const onlyBefore = !unknown && now.execs === 0 && before.execs > 0;
@@ -325,10 +327,10 @@ export function compareRows(kind, currentRows, baselineRows, currentMissing = nu
       baseline_execution_count: before.execs,
       execution_delta_pct: execPct,
       avg_duration_ms: now.avgDuration,
-      baseline_avg_duration_ms: before.avgDuration,
+      baseline_avg_duration_ms: ranBefore ? before.avgDuration : null,
       duration_delta_pct: durationPct,
       avg_cpu_ms: now.avgCpu,
-      baseline_avg_cpu_ms: before.avgCpu,
+      baseline_avg_cpu_ms: ranBefore ? before.avgCpu : null,
       cpu_delta_pct: cpuPct,
       duration_delta_sev: band(durationPct, 25, 25),
       cpu_delta_sev: band(cpuPct, 25, 25),

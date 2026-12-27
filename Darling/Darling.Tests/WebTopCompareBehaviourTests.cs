@@ -128,7 +128,8 @@ public sealed class WebTopCompareBehaviourTests
         foreach (var i in new[] { 0, 3, 6 })
         {
             Assert.NotEqual("—", row.Figures[i]);
-            Assert.Equal(status != "NEW", row.Figures[i + 1] == "—");
+            /* #13800: a query that did not run then has 0 executions and no average. */
+            Assert.Equal(status != "NEW" || i > 0, row.Figures[i + 1] == "—");
             Assert.Equal("—", row.Figures[i + 2]);
         }
 

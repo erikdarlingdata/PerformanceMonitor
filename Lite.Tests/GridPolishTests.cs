@@ -136,6 +136,7 @@ public sealed class GridPolishTests
             var rows = ComparisonRows(() => new QueryStatsComparisonItem(), () => new ProcedureStatsComparisonItem(), item =>
             {
                 item.AvgReads = 1.0 / 16;
+                item.BaselineExecutionCount = 8;
                 item.BaselineAvgReads = 1.0 / 8;
             }).ToList();
             rows.Add(("QueryStatsGrid", new QueryStatsRow { TotalExecutions = 16, TotalLogicalReads = 1 }));
@@ -148,7 +149,59 @@ public sealed class GridPolishTests
                 found.AddRange(paths.SelectMany(path => FractionProblems(grid, row, name, path, "0.063", 0.0625)));
                 if (row is ComparisonItemBase)
                 {
-                    found.AddRange(FractionProblems(grid, row, name, "BaselineAvgReads", "0.13", 0.125));
+                    found.AddRange(FractionProblems(grid, row, name, "MeasuredBaselineReads", "0.13", 0.125));
+                }
+            }
+
+            return found;
+        });
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>#13800: nothing was measured for a query that did not run in the baseline: a dash on screen and in the export. A measured 0 stays a number.</summary>
+    [Fact]
+    public void ABaselineThatWasNotMeasured_IsADash_OnScreenInTheExportAndTogetherInTheSort()
+    {
+        var problems = Run("DarkTheme", 1280, 800, (tab, window) =>
+        {
+            var found = new List<string>();
+            var averages = new[] { ("Base Dur (ms)", "0.00"), ("Base CPU (ms)", "0.00"), ("Base Reads", "0") };
+            foreach (var (name, make) in new (string, Func<ComparisonItemBase>)[]
+                     { ("QueryStatsComparisonGrid", () => new QueryStatsComparisonItem()), ("ProcStatsComparisonGrid", () => new ProcedureStatsComparisonItem()), ("QueryStoreComparisonGrid", () => new QueryStatsComparisonItem()) })
+            {
+                ComparisonItemBase Row(long before, double average)
+                {
+                    var item = make();
+                    (item.ExecutionCount, item.BaselineExecutionCount) = (5, before);
+                    (item.BaselineAvgDurationMs, item.BaselineAvgCpuMs, item.BaselineAvgReads) = (average, average, average);
+                    return item;
+                }
+
+                var (added, zero, other, alsoAdded) = (Row(0, 0), Row(5, 0), Row(5, 20), Row(0, 0));
+                var grid = ShowRow(tab, window, name, added);
+                grid.ItemsSource = new[] { added, zero, other, alsoAdded };
+                grid.UpdateLayout();
+                foreach (var (header, measuredZero) in averages)
+                {
+                    var column = grid.Columns.OfType<DataGridTextColumn>().Single(c => (c.Header as TextBlock)?.Text == header);
+                    string Shown(object row) => ((TextBlock)column.GetCellContent(row)).Text;
+                    var said = $"{Shown(added)}|{DataGridExport.GetCellValue(column, added)}|{Shown(zero)}|{DataGridExport.GetCellValue(column, zero)}";
+                    if (said != $"—|—|{measuredZero}|0")
+                    {
+                        found.Add($"{name}.{header}: {said}");
+                    }
+
+                    grid.Items.SortDescriptions.Clear();
+                    grid.Items.SortDescriptions.Add(new System.ComponentModel.SortDescription(column.SortMemberPath, System.ComponentModel.ListSortDirection.Descending));
+                    var order = grid.Items.Cast<object>().ToList();
+                    if (order[0] != other || order[1] != zero)
+                    {
+                        found.Add($"{name}.{header}: the dashes are not together in the sort");
+                    }
+
+                    grid.Items.SortDescriptions.Clear();
+                    grid.UpdateLayout();
                 }
             }
 

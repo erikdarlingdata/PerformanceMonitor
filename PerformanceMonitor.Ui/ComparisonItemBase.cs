@@ -44,6 +44,16 @@ public abstract class ComparisonItemBase
     public double BaselineAvgCpuMs { get; set; }
     public double? BaselineAvgReads { get; set; }
 
+    /// <summary>#13800: the baseline averages as the grids bind them. Null, drawn as a dash, for a query that did not run in the baseline: nothing was
+    /// measured. A measured 0 stays 0.</summary>
+    public double? MeasuredBaselineDurationMs => BaselineExecutionCount > 0 ? BaselineAvgDurationMs : null;
+
+    /// <inheritdoc cref="MeasuredBaselineDurationMs"/>
+    public double? MeasuredBaselineCpuMs => BaselineExecutionCount > 0 ? BaselineAvgCpuMs : null;
+
+    /// <inheritdoc cref="MeasuredBaselineDurationMs"/>
+    public double? MeasuredBaselineReads => BaselineExecutionCount > 0 ? BaselineAvgReads : null;
+
     /// <summary>
     /// #11995: hours the current and the baseline window were really read over (the baseline after <c>ShiftComparisonRange</c>
     /// ended it where the window starts, and from the first stored data on when only a part is held, #13201). 0 is unknown, and then <see cref="ExecutionDeltaPct"/> compares the raw counts.

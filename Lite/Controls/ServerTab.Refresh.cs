@@ -874,6 +874,8 @@ public partial class ServerTab : UserControl
     {
         var mine = BeginLoad(_queryStoreGridReads, hoursBack, fromDate, toDate);
         TimeRangeSlicerControl? unreadStrip = QueryStoreSlicer; // the strip's own load settles it once started
+        var (pickedStart, pickedEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+        var comparison = BeginComparison(4, pickedStart, pickedEnd);
         try
         {
             var windowStart = default(DateTime);
@@ -922,6 +924,7 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshQueryStoreByDurationAsync failed: {ex.Message}");
+            FailComparison(comparison);
             SettleFailedStrip(mine, unreadStrip);
         }
     }
@@ -930,6 +933,7 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task RefreshQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         (PerformanceMonitor.Ui.StripGridReads.Ticket Mine, TimeRangeSlicerControl Strip)? load = null; // null again once the strip's own load, which settles the strip, has started
+        BegunComparison? comparison = null;
         try
         {
             /* Only the visible sub-tab is read. */
@@ -996,6 +1000,7 @@ public partial class ServerTab : UserControl
                     var (topQueriesStart, topQueriesEnd) = QueriesWindowUtc(hoursBack, fromDate, toDate, DateTime.UtcNow);
                     var statsMine = _queryStatsReads.BeginLoad(topQueriesStart, topQueriesEnd);
                     load = (statsMine, QueryStatsSlicer);
+                    comparison = BeginComparison(TopQueriesByDurationSubTabIndex, topQueriesStart, topQueriesEnd);
                     var queryStats = await ReadTopQueriesAsync(0, topQueriesStart, topQueriesEnd);
                     if (statsMine.TakeGrid())
                     {
@@ -1024,6 +1029,7 @@ public partial class ServerTab : UserControl
                     var (topProcsStart, topProcsEnd) = QueriesWindowUtc(hoursBack, fromDate, toDate, DateTime.UtcNow);
                     var procMine = _procStatsReads.BeginLoad(topProcsStart, topProcsEnd);
                     load = (procMine, ProcStatsSlicer);
+                    comparison = BeginComparison(3, topProcsStart, topProcsEnd);
                     var (procStats, procLeftOut) = await ReadTopProceduresAsync(0, topProcsStart, topProcsEnd);
                     if (procMine.TakeGrid())
                     {
@@ -1082,6 +1088,7 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshQueriesAsync failed: {ex.Message}");
+            FailComparison(comparison);
             SettleFailedStrip(load?.Mine, load?.Strip);
         }
     }

@@ -307,6 +307,7 @@ public partial class ServerTab : UserControl
     private async void OnQueryStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
         var mine = _queryStatsReads.BeginPick();
+        var comparison = BeginComparison(TopQueriesByDurationSubTabIndex, e.StartUtc, e.EndUtc);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -322,7 +323,11 @@ public partial class ServerTab : UserControl
             if (!mine.IsNewest) return;
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc, mine: mine);
         }),
-            ex => AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnQueryStatsSlicerChanged failed: {ex.Message}"));
+            ex =>
+            {
+                AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnQueryStatsSlicerChanged failed: {ex.Message}");
+                FailComparison(comparison);
+            });
     }
 
     // ── Query Store Slicer ──
@@ -465,6 +470,7 @@ public partial class ServerTab : UserControl
     private async void OnQueryStoreSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
         var mine = _queryStoreGridReads.BeginPick();
+        var comparison = BeginComparison(4, e.StartUtc, e.EndUtc);
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -478,7 +484,11 @@ public partial class ServerTab : UserControl
             if (!mine.IsNewest) return;
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, e.StartUtc, e.EndUtc, mine: mine);
         }),
-            ex => AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnQueryStoreSlicerChanged failed: {ex.Message}"));
+            ex =>
+            {
+                AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnQueryStoreSlicerChanged failed: {ex.Message}");
+                FailComparison(comparison);
+            });
     }
 
     // ── Procedure Stats Slicer ──
@@ -529,6 +539,7 @@ public partial class ServerTab : UserControl
     private async void OnProcStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
         var mine = _procStatsReads.BeginPick();
+        var comparison = BeginComparison(3, e.StartUtc, e.EndUtc);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -545,6 +556,10 @@ public partial class ServerTab : UserControl
             HideBannerSaidByStrip(ProcStatsSlicer, ProcStatsWindowTruncatedBanner, procStats.Count);
             await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, e.StartUtc, e.EndUtc, mine);
         }),
-            ex => AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnProcStatsSlicerChanged failed: {ex.Message}"));
+            ex =>
+            {
+                AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnProcStatsSlicerChanged failed: {ex.Message}");
+                FailComparison(comparison);
+            });
     }
 }
