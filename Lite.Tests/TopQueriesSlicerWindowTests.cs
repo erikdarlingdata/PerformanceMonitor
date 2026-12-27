@@ -54,6 +54,29 @@ public sealed class TopQueriesSlicerWindowTests
             return sent!;
         });
 
+    /// <summary>#13694: a message host that arrives after the strip came back empty still shows the reason, with its detail, until rows come back.</summary>
+    [Fact]
+    public void AHostThatArrivesAfterTheEmptyAnswer_TakesTheSentence_UntilRowsComeBack()
+        => StaTestThread.Run(() =>
+        {
+            const string sentence = "Nothing ran in this window.";
+            const string detail = "The collector was off.";
+            var host = new TextBlock { Visibility = Visibility.Collapsed };
+            var slicer = new TimeRangeSlicerControl();
+            slicer.ShowEmpty(sentence, detail);
+
+            slicer.EmptyMessage = host;
+
+            Assert.Equal((sentence, Visibility.Visible), (host.Text, host.Visibility));
+            Assert.Equal(detail, System.Windows.Automation.AutomationProperties.GetHelpText(host));
+            Assert.Equal(Visibility.Collapsed, slicer.Visibility);
+
+            slicer.LoadData(Hourly(new DateTime(2026, 10, 22, 11, 0, 0, DateTimeKind.Utc), 23), "Total CPU (ms)", WindowStart, WindowEnd);
+
+            Assert.Equal((Visibility.Collapsed, Visibility.Visible), (host.Visibility, slicer.Visibility));
+            return true;
+        });
+
     /// <summary>"All" selects the whole loaded window, so the range it sends is that window: not the hour before its start and not the
     /// hour after its end. The grid then reads exactly what its own load read, and the two agree.</summary>
     [Fact]
