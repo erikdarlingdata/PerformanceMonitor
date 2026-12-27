@@ -670,10 +670,11 @@ FROM config.config_collector_schedules";
     internal static void ApplyScheduledFrequency(
         CollectorHealth row, int serverId, IReadOnlyList<ScheduleOverride> overrides)
     {
-        if (ResolveScheduledFrequency(row.CollectorName, serverId, overrides) is { } minutes)
+        if (CollectorScheduleDefaults.All.ContainsKey(row.CollectorName))
         {
-            row.EffectiveFrequencyMinutes = minutes;
-            row.SwitchedOff = !StoreConfigProvider.ResolveSchedule(row.CollectorName, serverId, overrides).Enabled;
+            var schedule = StoreConfigProvider.ResolveSchedule(row.CollectorName, serverId, overrides);
+            row.EffectiveFrequencyMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes);
+            row.SwitchedOff = !schedule.Enabled;
         }
     }
 

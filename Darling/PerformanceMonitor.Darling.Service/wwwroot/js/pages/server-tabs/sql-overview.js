@@ -9,7 +9,7 @@
 import { el, readTool, mount, readErrorStrip, emptyStrip, noticeStrip, plainEmptyStrip } from "../../util.js";
 import { getPanelSignal, VIZ, newestFirst } from "../../panels.js";
 import { READ_FIELDS } from "../../read-fields.js";
-import { dailyHealthCalendar, dayNoteStrip, dailyTableRows } from "../daily-calendar.js";
+import { dailyHealthCalendar, dayNoteStrip, dailyTableRows, missingOnShownDays } from "../daily-calendar.js";
 import { fillOverviewStrips } from "../overview-strips.js";
 import { panelShell, renderInto } from "./shared.js";
 
@@ -95,9 +95,11 @@ export function dailySummaryPanels(server) {
 
 /** The Daily Health Calendar's table: one row per collected day, newest first, with the #3653 A6 notice above it for the days whose
  *  unique_queries the rollup tier never carried (a server-authored LIST, so a composite rather than tablePanel()'s string `noteKey`). */
-function dailyRangeGrid(rows, missing) {
+function dailyRangeGrid(rows, days_missing) {
+  const shown = dailyTableRows(rows);
+  const missing = missingOnShownDays(days_missing, shown);
   const grid = VIZ.table(
-    { days: dailyTableRows(rows) },
+    { days: shown },
     {
       rowsKey: "days",
       columns: DAILY_RANGE_COLUMNS,

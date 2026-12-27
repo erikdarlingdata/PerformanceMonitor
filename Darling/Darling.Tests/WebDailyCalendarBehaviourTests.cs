@@ -61,7 +61,9 @@ public sealed class WebDailyCalendarBehaviourTests
     [Fact]
     public void TheTable_GivesNoZeroForADayWhoseDataWasDeleted_AndSaysWhy()
     {
-        var rows = Run("tableRows").GetProperty("rows");
+        var result = Run("tableRows");
+        var rows = result.GetProperty("rows");
+        Assert.Equal("2026-10-03", Assert.Single(result.GetProperty("missing").EnumerateArray()).GetString());
 
         Assert.Equal(JsonValueKind.Null, rows[0].GetProperty("deadlock_count").ValueKind);
         Assert.Equal(2, rows[0].GetProperty("alert_count").GetInt32());

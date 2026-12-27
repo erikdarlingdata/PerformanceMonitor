@@ -1713,11 +1713,12 @@ public partial class MainWindow : Window
     /// <param name="incident">#5847: when set, the tab opens on its Blocking or Deadlocks grid over this window.</param>
     internal async Task ConnectToServerAsync(ServerConnection server, (AlertChainView View, DateTime FromUtc, DateTime ToUtc)? incident)
     {
-        /* #13517: a second open of a server that is still connecting waits for the first, then finds its tab. WhenAny, so
-           the first open's failure is not thrown a second time here. */
+        /* #13517: a second open waits for the first. WhenAny, so the first's failure is not thrown here again. This open can
+           resume before the first one does (by dispatcher priority), so it takes the finished entry out itself. */
         while (_openingServers.TryGetValue(server.Id, out var opening))
         {
             await Task.WhenAny(opening);
+            ForgetOpening(server.Id, opening);
         }
 
         // Check if tab already open
@@ -1740,7 +1741,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            _openingServers.Remove(server.Id);
+            ForgetOpening(server.Id, adding);
         }
 
         if (added is not { } opened)
@@ -1810,6 +1811,15 @@ public partial class MainWindow : Window
         {
             serverTab.FirstCollectionFinished();
             StatusText.Text = $"Connected to {server.DisplayNameWithIntent}";
+        }
+    }
+
+    /// <summary>Drops the server's entry only while it is still <paramref name="opening"/>: a later open may have put its own.</summary>
+    private void ForgetOpening(string serverId, Task opening)
+    {
+        if (_openingServers.TryGetValue(serverId, out var held) && ReferenceEquals(held, opening))
+        {
+            _openingServers.Remove(serverId);
         }
     }
 

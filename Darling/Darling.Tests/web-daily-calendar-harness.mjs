@@ -59,6 +59,7 @@ try {
       { ...zeros, summary_date: "2026-10-02", data_state: "past_horizon", data_note: "PAST HORIZON: long.", blocking_events: 3 },
       { ...zeros, summary_date: "2026-10-03", data_state: "collected", data_note: null },
     ]);
+    out.missing = cal.missingOnShownDays(["2026-10-01", "2026-10-03"], out.rows);
   } else if (scenario === "params") {
     out.current = cal.monthReadParams("SRV1", { year: 2026, month0: 9 }, "2026-10-21");
     out.future = cal.monthReadParams("SRV1", { year: 2026, month0: 11 }, "2026-10-21");

@@ -50,6 +50,10 @@ export const dailyTableRows = (rows) =>
     return out;
   });
 
+/** #13513: the days the "not materialized" notice names. A deleted day's cell says nothing about it, so it is left out. */
+export const missingOnShownDays = (missing, tableRows) =>
+  missing.filter((day) => !tableRows.some((row) => row.summary_date === day && row.deleted));
+
 /** The note of a day whose counts are not whole measurements, the read's own note behind "More detail", or null for a day without one. */
 export const dayNoteStrip = (row) => (row.data_note ? noticeStripWithDetail(dayLine(row), row.data_note) : null);
 
