@@ -88,9 +88,9 @@ public sealed class ViewerManageServersColumnTests
         try
         {
             ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.UTC;
-            Assert.Equal(["Could not be read", "Could not be read"], Cells(null, []));
+            Assert.Equal(["Could not be read", "Could not be read"], Cells(null, new()));
             Assert.Equal(["2026-07-01 14:30", "Could not be read"], Cells(times, null));
-            Assert.Equal(["2026-07-01 14:30", "Never"], Cells(times, []));
+            Assert.Equal(["2026-07-01 14:30", "Never"], Cells(times, new()));
         }
         finally
         {
