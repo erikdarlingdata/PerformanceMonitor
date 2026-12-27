@@ -192,16 +192,16 @@ public sealed class DarlingMcpPgAutovacuumTools
                    has never been analyzed. Neither can produce a ratio, and inventing one would rank a
                    table we know nothing about above tables we have measured. */
                 double? ratio = r.VacuumThreshold > 0
-                    ? Math.Round((double)r.DeadTuples / r.VacuumThreshold, 2)
+                    ? DarlingPgAutovacuumReader.RoundRatio((double)r.DeadTuples / r.VacuumThreshold, 2)
                     : null;
                 double? analyzeRatio = r.AnalyzeThreshold > 0
-                    ? Math.Round((double)r.ModsSinceAnalyze / r.AnalyzeThreshold, 2)
+                    ? DarlingPgAutovacuumReader.RoundRatio((double)r.ModsSinceAnalyze / r.AnalyzeThreshold, 2)
                     : null;
                 /* The insert-side twin, mirroring the read's ORDER BY CASE: the -1 sentinel (insert vacuums
                    turned off, a major without the rule, or an unreadable inserts figure) produces no ratio
                    rather than a negative one. */
                 double? insertRatio = r.InsertVacuumThreshold > 0 && r.InsertsSinceVacuum >= 0
-                    ? Math.Round((double)r.InsertsSinceVacuum / r.InsertVacuumThreshold, 2)
+                    ? DarlingPgAutovacuumReader.RoundRatio((double)r.InsertsSinceVacuum / r.InsertVacuumThreshold, 2)
                     : null;
                 /* Severity comes from the axis the ranking already uses — GREATEST(dead, insert), NULLs
                    ignored, exactly as the read orders. Classifying from the dead ratio alone let an

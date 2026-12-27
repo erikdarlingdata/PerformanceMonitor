@@ -278,9 +278,9 @@ internal static class PgDisplay
         /* Ratio to the table's OWN threshold, which is what makes a small hot table and a huge cold one
            comparable at all. A never-analyzed table can have threshold 0, where a ratio is undefined
            rather than infinite. */
-        ThresholdRatio = row.VacuumThreshold <= 0
+        ThresholdRatio = DarlingPgAutovacuumReader.WorstThresholdRatio(row) is not { } worst
             ? NotApplicableText
-            : string.Create(CultureInfo.CurrentCulture, $"{row.DeadTuples / (double)row.VacuumThreshold:N1}x"),
+            : string.Create(CultureInfo.CurrentCulture, $"{DarlingPgAutovacuumReader.RoundRatio(worst.Ratio, 1):N1}x") + (worst.IsInserts ? " inserts" : ""),
         /* Climbing dead tuples mean autovacuum is losing; a flat figure well past the threshold usually
            means it is blocked or switched off. Those need different fixes, so the trend is a column rather
            than something to work out from two visits. */
@@ -317,7 +317,7 @@ internal static class PgDisplay
         MeasuredAtUtc = row.MeasuredAt,
         DeadTuplesSort = Raw(row.DeadTuples),
         VacuumThresholdSort = Raw(row.VacuumThreshold),
-        ThresholdRatioSort = row.VacuumThreshold <= 0 ? null : row.DeadTuples / (double)row.VacuumThreshold,
+        ThresholdRatioSort = DarlingPgAutovacuumReader.WorstThresholdRatio(row)?.Ratio,
         DeadTupleTrendSort = row.DeadTuples - row.FirstDeadTuples,
         InsertsSinceVacuumSort = Raw(row.InsertsSinceVacuum),
         InsertVacuumThresholdSort = Raw(row.InsertVacuumThreshold),
@@ -1247,6 +1247,21 @@ internal static class PgDisplay
         public long? FatalSort { get; init; }
         public long? KilledSort { get; init; }
     }
+
+    private static string? WithFullStop(string? text) =>
+        string.IsNullOrWhiteSpace(text) || text.TrimEnd()[^1] is '.' or '!' or '?' ? text : text.TrimEnd() + ".";
+
+    /// <summary>The note over the Session Endings rows. Databases with no count at all are said to miss it.</summary>
+    internal static string SessionEndingsNote(IReadOnlyList<SessionEndingRow> rows) =>
+        rows.All(r => r.SessionsSort is null && r.AbandonedSort is null && r.FatalSort is null && r.KilledSort is null)
+            ? "The session counts are missing. Only PostgreSQL 14 and later keep them."
+            : "PostgreSQL 14 and later count these.";
+
+    /// <summary>What the sequence note adds when a sequence has too short a history for Days Left, empty when none has.</summary>
+    internal static string SequenceRateNote(IReadOnlyList<DarlingPgSequenceCapacityReader.PgSequenceRow> rows) =>
+        rows.Any(r => r.Readable != false && r.Cycle != true && (r.FirstAt is not { } first || r.CapturedAt - first < PgSequenceHeadroom.MinRateSpan))
+            ? " Days Left needs a longer range. Capacity Forecast uses a week."
+            : "";
 
     /// <summary>Sessions and how they ended, per database, most endings first. Before PostgreSQL 14 the counters are null and show a dash.</summary>
     internal static List<SessionEndingRow> SessionEndingRows(IReadOnlyList<DarlingPgDatabaseReader.PgDatabaseCounterRow> counters)
@@ -2195,7 +2210,7 @@ internal static class PgDisplay
             Kind = "Maintenance",
             Name = a.Action,
             Status = a.OptInStatus ?? "",
-            Detail = a.Description
+            Detail = (a.CurrentApplyDateUtc is null && a.AutoAppliedAfterDateUtc is null ? a.Description : WithFullStop(a.Description))
                 + (a.CurrentApplyDateUtc is { } apply ? " Applies " + Timestamp(apply) + "." : "")
                 + (a.AutoAppliedAfterDateUtc is { } after ? " Applied automatically after " + Timestamp(after) + "." : ""),
         }));
@@ -3859,7 +3874,6 @@ internal static class PgDisplay
             parts.Add("More tables fell behind than shown.");
         }
 
-        parts.Add("Advice only: nothing here is run by the product.");
         parts.Add(section.Result.Basis.TrimEnd('.') + ".");
 
         if (!string.IsNullOrEmpty(section.Result.FreezeListNote))
@@ -4009,7 +4023,7 @@ internal static class PgDisplay
         Facet = ViewerServerTab.PlanCaptureFacetLabel(row.Facet, capitalize: true),
         FacetName = row.Facet,
         /* #8912: an engine limit (plan_attribution on Aurora before PostgreSQL 14, log_capture on Azure) reads "engine limit", not "no": there is no step to take. From 14 the row reads "no" and its detail names the step (#12048). */
-        Satisfied = row.IsSatisfied ? "yes" : row.IsEngineLimit ? "engine limit" : "no",
+        Satisfied = row.IsSatisfied ? "yes" : row.IsEngineLimit ? "engine limit" : row.Facet == "extension_available" ? "not applicable" : "no",
         Observed = row.Observed ?? "(not reported)",
         Detail = row.Detail ?? string.Empty,
         CaptureTime = SnapshotTime(row.CaptureTime),

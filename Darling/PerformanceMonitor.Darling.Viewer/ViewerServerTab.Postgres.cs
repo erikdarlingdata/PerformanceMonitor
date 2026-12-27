@@ -505,14 +505,26 @@ public partial class ViewerServerTab
     {
         var rows = await Timed(timer, "PostgreSQL configuration audit read", _dataService.GetPgConfigAuditAsync(
             _server.ServerId, _server.DisplayName, MonitoredEngineKind.IsAurora(_server.EngineKind)));
-        ClientStep(timer, "PostgreSQL configuration audit grid build", () => ShowPgConfigAudit(rows));
+        /* An empty audit of a stored snapshot is an answer; without a snapshot nothing was audited. */
+        var note = "No configuration settings to audit.";
+        if (rows.Count == 0
+            && await Timed(timer, "PostgreSQL configuration snapshot read", _dataService.GetPgLoggingAuditAsync(_server.ServerId)) is null)
+        {
+            var minutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_server_config", 60));
+            note = PanelNote("pg_server_config", 0,
+                $"No configuration has been collected yet. The configuration collector runs {CollectorCadenceText.Every(minutes)}.");
+        }
+
+        ClientStep(timer, "PostgreSQL configuration audit grid build", () => ShowPgConfigAudit(rows, note));
     }
 
+    private const string BufferUsageSetupText = "Nothing recorded. This panel needs the pg_buffercache extension, see Extensions on the Overview tab.";
+
     /// <summary>The PostgreSQL Configuration Audit grid, with its one sentence when the audit has no row.</summary>
-    internal void ShowPgConfigAudit(List<PgConfigRecommendation> rows)
+    internal void ShowPgConfigAudit(List<PgConfigRecommendation> rows, string emptyNote = "No configuration settings to audit.")
     {
         PgConfigAuditGrid.ItemsSource = rows;
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgConfigAuditNote, rows.Count == 0 ? "No configuration settings to audit." : string.Empty);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgConfigAuditNote, rows.Count == 0 ? emptyNote : string.Empty);
     }
 
     /// <summary>
@@ -653,7 +665,7 @@ public partial class ViewerServerTab
             PgLoggingAuditGrid.ItemsSource = null;
             var auditMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_server_config", 60));
             PerformanceMonitor.Ui.EmptyState.SetMessage(PgLoggingAuditNote,
-                $"No configuration snapshot to audit. pg_server_config runs {CollectorCadenceText.Every(auditMinutes)}, so a server registered in the last "
+                $"No configuration snapshot to audit. The configuration collector runs {CollectorCadenceText.Every(auditMinutes)}, so a server registered in the last "
                 + $"{CollectorCadenceText.Span(auditMinutes)} has not reached its first collection. This is the absence of evidence, not a verdict about "
                 + "the server's logging.");
             return;
@@ -1439,8 +1451,8 @@ public partial class ViewerServerTab
         }
 
         return new PanelNoteText(
-            $"{CountText.Plural(queuedCount, "lock queue")} across {CountText.Plural(totalCaptures, "capture")}.",
-            $"{CountText.Plural(queuedCount, "lock queue")} across {CountText.Plural(totalCaptures, "capture")}. These are SAMPLES, "
+            $"{CountText.Plural(queuedCount, "lock queue")} across {CountText.Plural(totalCaptures, "capture")}. Granted locks are listed too.",
+            $"{CountText.Plural(queuedCount, "lock queue")} across {CountText.Plural(totalCaptures, "capture")}. Granted locks are listed too. These are SAMPLES, "
             + "so the capture columns are the denominator: a queue seen once in 60 captures is a blip, "
             + "and one seen in 55 is a standing problem. The Mode column decides the remedy: an "
             + "ungranted AccessExclusiveLock is a DDL everything else is queued behind. A blank "
@@ -2180,7 +2192,7 @@ public partial class ViewerServerTab
         }
 
         PerformanceMonitor.Ui.EmptyState.SetShortened(PgBufferUsageNote, rows.Count == 0
-            ? PanelNote("pg_buffer_usage", 0, "Nothing recorded. This panel needs the pg_buffercache extension, see Extensions on the Overview tab.")
+            ? (await WatchedPanelNotePartsAsync("pg_buffer_usage", 0, BufferUsageSetupText, BufferUsageSetupText, startUtc, endUtc, timer, setupInText: true)).Text
             : $"Latest snapshot: {used:N0} of {total:N0} buffers in use "
               + $"({(total == 0 ? 0 : 100.0 * used / total):N1}% of the pool)"
               + (rows[0].RelationsInSnapshot > rows.Count
@@ -2573,7 +2585,7 @@ public partial class ViewerServerTab
                 + "row. A server with no sequences at all reads the same way.", startUtc, endUtc, timer)
             : new PanelNoteText($"{CountText.Plural(rows.Count, "sequence")}, {graded} graded, {flagged} at warning or critical"
               + (unreadable == 0 ? "" : $", {unreadable} not readable by the monitoring login, so not checked. The Note column names the grant")
-              + ".",
+              + "." + PgDisplay.SequenceRateNote(stored),
                 "Percent is measured from the sequence's minimum, and an int4 key on a bigint sequence ends at the column's own limit. "
                 + "Days left needs two stored samples at least 12 hours apart and uses the pace between the oldest and newest."));
     }

@@ -59,5 +59,9 @@ public sealed class ViewerPgConnectionStatsTests
 
         Assert.Equal(["busy", "old", "quiet"], endings.Select(e => e.DatabaseName));
         Assert.Equal(PgDisplay.NotApplicableText, endings.Single(e => e.DatabaseName == "old").Abandoned);
+
+        var uncounted = new DarlingPgDatabaseReader.PgDatabaseCounterRow("old", null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        Assert.Contains("missing", PgDisplay.SessionEndingsNote(PgDisplay.SessionEndingRows([uncounted])), StringComparison.Ordinal);
+        Assert.DoesNotContain("missing", PgDisplay.SessionEndingsNote(endings), StringComparison.Ordinal);
     }
 }

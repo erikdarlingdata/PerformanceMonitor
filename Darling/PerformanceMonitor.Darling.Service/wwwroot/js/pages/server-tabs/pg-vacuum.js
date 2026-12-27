@@ -67,6 +67,7 @@ export const PG_AUTOVACUUM_COLUMNS = [
   { key: "mods_since_analyze", label: "Mods Since Analyze", format: "int" },
   { key: "analyze_threshold_ratio", label: "× Analyze Threshold", format: "num2" },
   { key: "inserts_since_vacuum", label: "Inserts Since Vacuum", format: "int" },
+  { key: "insert_threshold_ratio", label: "× Insert Threshold", format: "num2" },
   { key: "autovacuum_disabled", label: "AV Disabled", format: "bool" },
   { key: "never_autovacuumed", label: "Never AV'd", format: "bool" },
   { key: "total_gb", label: "Size (GB)", format: "num2" },

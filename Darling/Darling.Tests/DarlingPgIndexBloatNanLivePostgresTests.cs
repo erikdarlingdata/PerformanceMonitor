@@ -222,6 +222,9 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ServerId, ServerName);
                hoisted it to the top of the grid, above every real bloat candidate. */
             Assert.Null(empty.SkippedReason);
             Assert.Equal("mmm_over_ceiling", rows[0].TableName);
+            Assert.Equal("skipped", rows[0].MeasurementKind);
+            Assert.Equal("measured", empty.MeasurementKind);
+            Assert.DoesNotContain("estimated", PerformanceMonitor.Darling.Viewer.PgDisplay.IndexBloatSummary(rows, 0), StringComparison.Ordinal);
             Assert.Equal("aaa_fresh_partition", rows[^1].TableName);
 
             /* NO NaN leaves the read, on any float column of the row type - see the class summary for why

@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 using PerformanceMonitor.Darling.Storage;
 
@@ -93,7 +94,7 @@ internal static class PgTimelineModel
                 [new("Transactions", "#81c784", Timed(server, p => p.CollectionTimeUtc, p => p.TransactionsPerSecond))]),
             MakeStrip("temp", "Temp spill", "per second", reads.Server.Status, "temp-file spill",
                 [new("Temp bytes", "#ffb74d", Timed(server, p => p.CollectionTimeUtc, p => p.TempBytesPerSecond))], bytes: true),
-            MakeStrip("checkpoints", "Checkpoints", "per bucket", reads.Checkpoints.Status, "checkpoints",
+            MakeStrip("checkpoints", "Checkpoints", $"per {CountText.Plural(ViewerDataService.PgTrendBucketMinutes(startUtc, endUtc), "minute")}", reads.Checkpoints.Status, "checkpoints",
             [
                 new("Timed", "#9aa5b1", Timed(checkpoints, p => p.CollectionTimeUtc, p => p.CheckpointsTimed)),
                 new("Requested", "#ef5350", Timed(checkpoints, p => p.CollectionTimeUtc, p => p.CheckpointsRequested)),

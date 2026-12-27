@@ -145,7 +145,7 @@ public sealed class PgQueryPinnedReadsLiveTests
 INSERT INTO pg_predicate_stats
     (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, column_name,
      operator, query_id, sample_count, rows_evaluated, rows_filtered, worst_estimate_error_ratio, sample_rate)
-VALUES ($1, $2, $3, $4, 'app', 'public', 't', 'c', '=', $5, 120, 1000, $6, 1.5, 0.01)",
+VALUES ($1, $2, $3, $4, 'app', 'public', 't', 'c', '=', $5, 120, 1000, $6, CASE WHEN $6::bigint = 10 THEN NULL ELSE 1.5 END, 0.01)",
                     CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, id, filtered);
             }
 
@@ -162,6 +162,8 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 't', 'c', '=', $5, 120, 1000, $6, 1.5, 
             var row = Assert.Single(pinned);
             Assert.Equal(Light, row.QueryId);
             Assert.Equal(10, row.RowsFiltered);
+            Assert.Null((double?)row.WorstEstimateErrorRatio);
+            Assert.Equal(1.5, (double?)unpinned[0].WorstEstimateErrorRatio);
         });
     }
 
