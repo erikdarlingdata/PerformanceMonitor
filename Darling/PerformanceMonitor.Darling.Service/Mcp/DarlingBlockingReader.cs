@@ -72,8 +72,9 @@ internal static class DarlingBlockingReader
         public DateTime? BlockingLastBatchStartedUtc { get; set; }
         public DateTime? BlockedLastBatchCompletedUtc { get; set; }
         public DateTime? BlockingLastBatchCompletedUtc { get; set; }
-        public int BlockedPriority { get; set; }
-        public int BlockingPriority { get; set; }
+        /* #13737: 0 is the default priority, so a row that did not measure it is null. */
+        public int? BlockedPriority { get; set; }
+        public int? BlockingPriority { get; set; }
 
         /// <summary>#5632, DMV-snapshot rows only (the report XML has none of these three, so they are null on an XE report row unless a
         /// same-minute DMV row was folded in by BlockedProcessReportMerge, and the open transaction count is also on a report row,
@@ -468,8 +469,8 @@ internal static class DarlingBlockingReader
             BlockingLastBatchStartedUtc = DarlingServerClockReader.ToUtc(clock, reader, 28),
             BlockedLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 29),
             BlockingLastBatchCompletedUtc = DarlingServerClockReader.ToUtc(clock, reader, 30),
-            BlockedPriority = reader.IsDBNull(31) ? 0 : reader.GetInt32(31),
-            BlockingPriority = reader.IsDBNull(32) ? 0 : reader.GetInt32(32),
+            BlockedPriority = reader.IsDBNull(31) ? null : reader.GetInt32(31),
+            BlockingPriority = reader.IsDBNull(32) ? null : reader.GetInt32(32),
             BlockedProcessReportXml = reader.IsDBNull(33) ? "" : reader.GetString(33),
             ContentiousObject = reader.IsDBNull(34) ? "" : reader.GetString(34),
             CollectionTime = reader.IsDBNull(35) ? null : reader.GetDateTime(35),

@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// The Query Store Clutter sub-tab (#3797), the desktop view of <c>get_query_store_clutter</c>. Grid, recommendation
 /// pane and overhead block come from one <see cref="ViewerDataService.GetQueryStoreClutterAsync"/> call, shared with the
 /// MCP tool and web panel. No slicer or comparison: the verdict is over the whole window.
-/// <para>Clutter is per DATABASE (the grid), overhead (<c>QDS_*</c> waits, memory clerk) is per SERVER. An excluded
+/// <para>Clutter is per DATABASE (the grid), overhead (<c>QDS_*</c> waits, memory clerks) is per SERVER. An excluded
 /// replica still gets a row with its reason, so "not cluttered" differs from "not shown".</para>
 /// </summary>
 public partial class ViewerServerTab
