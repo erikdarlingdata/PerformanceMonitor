@@ -159,10 +159,8 @@ public partial class FinOpsTab : UserControl
     }
 
     /// <summary>
-    /// What every switch to another server does, whichever control made it (#13510): forgets the zoomed views (#10090), closes the Storage Growth and
-    /// Locking drills, and clears the column filters (#2306). A filter set on server A hides server B's rows while the counts, taken from the
-    /// unfiltered list, stay full, and Refresh re-applies it. Every FinOps grid's manager registers in the map. Every panel is emptied and the loads of
-    /// the server that was left are cancelled (#13676).
+    /// What every switch to another server does, whichever control made it (#13510, #13676). The column filters go too (#2306): one set on
+    /// server A hides server B's rows while the counts, taken from the unfiltered list, stay full.
     /// </summary>
     private void ResetForAnotherServer()
     {
@@ -174,12 +172,13 @@ public partial class FinOpsTab : UserControl
             manager.ClearFilters();
         }
 
+        var anotherIsPicked = ServerSelector.SelectedItem is DarlingServer;
         foreach (var part in ReadParts.Values)
         {
-            part.Loading();
+            part.Left(anotherIsPicked);
         }
 
-        FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
+        FinOpsRecommendationsCountIndicator.Text = anotherIsPicked ? FinOpsRecommendationsCountText.Loading : "";
         _serverLoads.Leave();
     }
 
@@ -268,10 +267,9 @@ public partial class FinOpsTab : UserControl
     private async void FinOpsRefresh_Click(object sender, RoutedEventArgs e) => await RefreshActiveSubTabAsync();
 
     /// <summary>
-    /// Loads the active FinOps sub-tab with an overlap guard mirroring the per-server tab's <c>RefreshActiveInnerTabAsync</c>.
-    /// A sub-tab switch or a request mid-load bounces off the guard and the running loop reloads once more. Every control that switches the
-    /// server asks for a load itself, so the loop does not watch the server: it would read the new one twice. A switch cancels the running load
-    /// (#13676), so the next one waits only for the cancel.
+    /// Loads the active FinOps sub-tab. A sub-tab switch or a request mid-load bounces off the guard and the running loop loads once more.
+    /// Every control that switches the server asks for a load itself, so the loop does not watch the server: it would read the new one twice.
+    /// A switch cancels the running load (#13676), so the next one waits only for the cancel.
     /// </summary>
     public async Task RefreshActiveSubTabAsync()
     {

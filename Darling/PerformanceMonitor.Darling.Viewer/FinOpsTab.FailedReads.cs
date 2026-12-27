@@ -57,8 +57,12 @@ public partial class FinOpsTab
         [FinOpsTopTotalGrid] = new(FinOpsUtilizationSubTabIndex, null, null, EmptyTopConsumers),
         [FinOpsDbSizeChart] = new(FinOpsUtilizationSubTabIndex, null, null, EmptyDatabaseSizeChart),
         [FinOpsProvisioningTrendGrid] = new(FinOpsUtilizationSubTabIndex, null, null, () => FinOpsProvisioningTrendGrid.ItemsSource = null),
-        [FinOpsDatabaseResourcesDataGrid] = new(FinOpsDatabaseResourcesSubTabIndex, FinOpsNoDatabaseResourcesMessage, FinOpsDbResourcesCountIndicator,
-            () => EmptyRows(_finopsDbResourcesFilterMgr)),
+        [FinOpsDatabaseResourcesDataGrid] = new(FinOpsDatabaseResourcesSubTabIndex, FinOpsNoDatabaseResourcesMessage, FinOpsDbResourcesCountIndicator, () =>
+        {
+            FinOpsDbResourcesNote.Text = "";
+            FinOpsDbResourcesNote.ToolTip = null;
+            EmptyRows(_finopsDbResourcesFilterMgr);
+        }),
         [FinOpsStorageGrowthDataGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsNoStorageGrowthMessage, FinOpsStorageGrowthCountIndicator,
             () =>
             {
@@ -117,6 +121,7 @@ public partial class FinOpsTab
         [FinOpsRecommendationsDataGrid] = new(FinOpsRecommendationsSubTabIndex, FinOpsRecommendationsNoDataMessage, null, () =>
         {
             HideNote(FinOpsRecommendationsSecondaryNote);
+            FinOpsRecommendationsNoCostNote.Visibility = Visibility.Collapsed;
             EmptyRows(_finopsRecommendationsFilterMgr);
         }),
     };

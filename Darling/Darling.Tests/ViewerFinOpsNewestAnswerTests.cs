@@ -183,6 +183,24 @@ public sealed class ViewerFinOpsNewestAnswerTests
         });
     }
 
+    /// <summary>The Utilization page of a failed or empty first read holds its text and no card beside it.</summary>
+    [Theory]
+    [InlineData("SELECT")]
+    [InlineData(null)]
+    public void AUtilizationPageWithoutFigures_ShowsNoTrendCardUnderItsText(string? failing)
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var store = new HeldStore { Failing = failing };
+            var tab = NewTab(store, 0);
+
+            await Load(tab);
+
+            Assert.Equal(Visibility.Visible, ((FrameworkElement)tab.FindName("FinOpsNoUtilizationMessage")).Visibility);
+            Assert.Equal(Visibility.Collapsed, ((FrameworkElement)tab.FindName("FinOpsProvisioningTrendCard")).Visibility);
+        });
+    }
+
     /// <summary>A sidebar click during a load drops that load's answer. The shell then asks for the picked server, which is read once.</summary>
     [Fact]
     public void ASidebarSwitchDuringALoad_ReadsTheNewServerOnce()
@@ -353,6 +371,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
             await held.Reached;
             tab.SetServers([], null);
             await Within(refresh);
+            Assert.Equal(PerformanceMonitor.Ui.ReadPart.NoServerText, ((TextBlock)tab.FindName("FinOpsNoAppConnectionsMessage")).Text);
 
             store.LetThrough();
             tab.SetServers([Second], Second.ServerId);

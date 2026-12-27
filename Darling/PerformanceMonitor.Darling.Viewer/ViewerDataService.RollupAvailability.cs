@@ -73,6 +73,8 @@ public sealed partial class ViewerDataService
         {
             rollups = await TimescaleSupport.DetectRollupsAsync(_dataSource, cancellationToken);
             coverage = await TimescaleSupport.DetectRollupCoverageAsync(_dataSource, rollups, inlineViews, cancellationToken);
+            /* A part of the probe that fails is left out of its answer, and a cancel can be that failure. */
+            cancellationToken.ThrowIfCancellationRequested();
         }
         /* The driver can report a cancel as a failure of its own, which says nothing about the store and must not be kept as the answer. */
         catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)

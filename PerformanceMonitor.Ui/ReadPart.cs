@@ -21,6 +21,9 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     /// <summary>What a panel says from a switch of the server until its read ends.</summary>
     public const string LoadingText = "Loading…";
 
+    /// <summary>What a panel says while no server is picked, because the last one was removed.</summary>
+    public const string NoServerText = "No server is picked.";
+
     private readonly ShownServer _shown = new();
     private string? _ownMessage;
     private int _boundAt;
@@ -44,7 +47,7 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
         _shown.Read(serverId);
         _boundAt = at;
         _shownPick = _readingPick;
-        if (_ownMessage is not null && message!.Text is (ShownServer.EmptiedText or LoadingText))
+        if (_ownMessage is not null && message!.Text is (ShownServer.EmptiedText or LoadingText or NoServerText))
         {
             message.Text = _ownMessage;
         }
@@ -55,11 +58,11 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     /// <summary>The caller emptied the panel itself, so no server's figures are on it.</summary>
     public void Forget() => _shown.Forget();
 
-    /// <summary>Another server was picked: the panel holds nothing and says that it is loading, until its read binds or fails (#13676).</summary>
-    public void Loading()
+    /// <summary>The server was left: the panel holds nothing and says that it is loading, or that no server is picked, until a read binds or fails (#13676).</summary>
+    public void Left(bool anotherIsPicked)
     {
         _shown.Forget();
-        Empty(LoadingText, ownsCount?.Invoke() == false ? null : count);
+        Empty(anotherIsPicked ? LoadingText : NoServerText, ownsCount?.Invoke() == false ? null : count);
     }
 
     /// <summary>
