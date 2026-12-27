@@ -168,6 +168,38 @@ public sealed class BlockingCountsPerDatabaseLiveTests
     [Theory]
     [InlineData(5, 2)]
     [InlineData(3, 1)]
+    public async Task TheActiveQueriesFact_CountsOneSessionIdInTwoDatabases(int edition, int expected) => await WithStoreAsync(edition, async (cs, at, ct) =>
+    {
+        await using (var connection = new NpgsqlConnection(cs))
+        {
+            await connection.OpenAsync(ct);
+            foreach (var database in BothDatabases)
+            {
+                /* The row without a session id is no session. */
+                foreach (var session in new[] { "57", "57", "NULL" })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, total_elapsed_time_ms, program_name) VALUES ($1, $2, $3, $4, " + session + ", $5, 'SELECT 1', 'running', 1000, 'Orders.Api')",
+                        CollectionIdGenerator.Next(), at, Reports, Name(Reports), database);
+                }
+            }
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(cs);
+        var context = new AnalysisContext
+        {
+            ServerId = Reports, ServerName = Name(Reports), TimeRangeStart = at.AddMinutes(-20), TimeRangeEnd = at.AddMinutes(5),
+            ServerUtcOffset = TimeSpan.Zero, CancellationToken = ct
+        };
+        var fact = (await new PgFactCollector(postgres).CollectFactsAsync(context)).Single(f => f.Key == "ACTIVE_QUERIES");
+
+        Assert.Equal(6, (int)fact.Metadata["total_snapshots"]);
+        Assert.Equal(expected, (int)fact.Metadata["distinct_sessions"]);
+    });
+
+    [Theory]
+    [InlineData(5, 2)]
+    [InlineData(3, 1)]
     public async Task TheViewer_CountsOnePairInTwoDatabases(int edition, int expected) => await WithStoreAsync(edition, async (cs, at, ct) =>
     {
         await using var viewer = new ViewerDataService(cs);

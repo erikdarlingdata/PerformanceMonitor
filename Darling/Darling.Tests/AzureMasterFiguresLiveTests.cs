@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -66,8 +67,18 @@ public sealed class AzureMasterFiguresLiveTests
         await using var c = await owner.OpenConnectionAsync(ct);
         await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
 VALUES ($1,$2,$3,$4,$2,40,10)", CollectionIdGenerator.Next(), t, id, name);
-        await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_wait_time_ms, delta_signal_wait_time_ms, delta_waiting_tasks)
-VALUES ($1,$2,$3,$4,'CXPACKET',1000,100,50)", CollectionIdGenerator.Next(), t, id, name);
+        foreach (var waitType in new[] { "CXPACKET", "LCK_M_X" })
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_wait_time_ms, delta_signal_wait_time_ms, delta_waiting_tasks, sample_interval_seconds)
+VALUES ($1,$2,$3,$4,$5,1000,100,50,60)", CollectionIdGenerator.Next(), t, id, name, waitType);
+        }
+
+        await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO latch_stats (collection_id, collection_time, server_id, server_name, latch_class, waiting_requests_count, wait_time_ms, max_wait_time_ms, delta_waiting_requests_count, delta_wait_time_ms, delta_max_wait_time_ms, sample_interval_seconds)
+VALUES ($1,$2,$3,$4,'BUFFER',1000,20000,50,100,4000,5,60)", CollectionIdGenerator.Next(), t, id, name);
+        await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO spinlock_stats (collection_id, collection_time, server_id, server_name, spinlock_name, collisions, spins, spins_per_collision, sleep_time, backoffs, delta_collisions, delta_spins, delta_sleep_time, delta_backoffs, sample_interval_seconds)
+VALUES ($1,$2,$3,$4,'LOCK_HASH',900000,5000000,5.5,100,200,40000,200000,3,7,60)", CollectionIdGenerator.Next(), t, id, name);
+        await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO memory_clerks (collection_id, collection_time, server_id, server_name, clerk_type, memory_mb)
+VALUES ($1,$2,$3,$4,'MEMORYCLERK_SQLBUFFERPOOL',40000)", CollectionIdGenerator.Next(), t, id, name);
         await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb, total_server_memory_mb, target_server_memory_mb, buffer_pool_mb, plan_cache_mb, system_memory_state, sql_memory_model)
 VALUES ($1,$2,$3,$4,65536,16384,49152,49152,40000,5000,'Available','CONVENTIONAL')", CollectionIdGenerator.Next(), t, id, name);
         await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO memory_grant_stats (collection_id, collection_time, server_id, server_name, resource_semaphore_id, pool_id, available_memory_mb, granted_memory_mb, waiter_count)
@@ -92,6 +103,16 @@ VALUES ($1,$2,$3,$4,'SQLServer:SQL Statistics',$5,'',123456,789,60)", Collection
         ("get_memory_grants chart", n => DarlingMcpMemoryGrantTools.GetMemoryGrants(owner, n, chart: true, cancellationToken: ct)),
         ("get_tempdb_trend", n => DarlingMcpDataTools.GetTempDbTrend(owner, n, cancellationToken: ct)),
         ("get_perfmon_stats", n => DarlingMcpDataTools.GetPerfmonStats(owner, n, cancellationToken: ct)),
+        ("get_latch_stats", n => DarlingMcpLatchSpinlockTools.GetLatchStats(owner, n, cancellationToken: ct)),
+        ("get_spinlock_stats", n => DarlingMcpLatchSpinlockTools.GetSpinlockStats(owner, n, cancellationToken: ct)),
+        ("get_wait_trend", n => DarlingMcpDataTools.GetWaitTrend(owner, "CXPACKET", n, cancellationToken: ct)),
+        ("get_memory_clerks", n => DarlingMcpDataTools.GetMemoryClerks(owner, n, ct)),
+        ("get_memory_trend", n => DarlingMcpTrendTools.GetMemoryTrend(owner, n, cancellationToken: ct)),
+        ("get_perfmon_trend", n => DarlingMcpTrendTools.GetPerfmonTrend(owner, "Batch Requests/sec", n, cancellationToken: ct)),
+        ("get_lock_wait_trend", n => DarlingMcpBlockingTools.GetLockWaitTrend(owner, n, cancellationToken: ct)),
+        /* The day of the stored rows, which are two minutes old. */
+        ("get_daily_summary", n => DarlingMcpHealthTools.GetDailySummary(owner, n, DateTime.UtcNow.AddMinutes(-2).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), cancellationToken: ct)),
+        ("get_daily_summary_range", n => DarlingMcpHealthTools.GetDailySummaryRange(owner, n, cancellationToken: ct)),
     ];
 
     [Fact]
@@ -173,5 +194,36 @@ VALUES ($1,$2,$3,$4,'SQLServer:SQL Statistics',$5,'',123456,789,60)", Collection
         Assert.True((bool)root["truncated"]!);
         Assert.NotNull(root[Key]);
         Assert.InRange(Encoding.UTF8.GetByteCount(json), 1, McpResponseBudget.DefaultBytes);
+    }
+
+    [Fact]
+    public async Task ACutMemoryTrendOrDayRange_WithTheNote_StaysInsideTheReplyBudget()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, owner) = await OpenAsync(ct);
+        await using var scratchHold = scratch;
+        await using var ownerHold = owner;
+        var t = DarlingMcpTestData.Naive(DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2));
+        await using (var c = await owner.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb, total_server_memory_mb, target_server_memory_mb, buffer_pool_mb, plan_cache_mb)
+SELECT g, $1::timestamp - g * INTERVAL '1 minute', 1, 'azure-no-database', 65536, 16384, 49152, 49152, 40000, 5000 FROM generate_series(1, 600) AS g", t);
+            await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_wait_time_ms, delta_signal_wait_time_ms, delta_waiting_tasks, sample_interval_seconds)
+SELECT g, $1::timestamp - g * INTERVAL '1 day', 1, 'azure-no-database', 'CXPACKET', 1000, 100, 50, 60 FROM generate_series(1, 150) AS g", t);
+            await DarlingMcpTestData.ExecAsync(c, ct, @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
+SELECT g, 1, 'azure-no-database', 'wait_stats', $1::timestamp - g * INTERVAL '1 day', 10, 'SUCCESS' FROM generate_series(1, 150) AS g", t);
+        }
+
+        foreach (var json in new[]
+        {
+            await DarlingMcpTrendTools.GetMemoryTrend(owner, "azure-no-database", hours_back: 12, bucket_minutes: 1, cancellationToken: ct),
+            await DarlingMcpHealthTools.GetDailySummaryRange(owner, "azure-no-database", days_back: 160, cancellationToken: ct),
+        })
+        {
+            var root = JsonNode.Parse(json)!;
+            Assert.True((bool?)root["budget_truncated"], json[..Math.Min(json.Length, 400)]);
+            Assert.NotNull(root[Key]);
+            Assert.InRange(Encoding.UTF8.GetByteCount(json), 1, McpResponseBudget.DefaultBytes);
+        }
     }
 }

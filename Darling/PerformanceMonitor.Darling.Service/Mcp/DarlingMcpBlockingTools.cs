@@ -1215,6 +1215,7 @@ public sealed class DarlingMcpBlockingTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var end = windowEnd;
             var start = end.AddHours(-hours_back);
             var points = await DarlingBlockingTrendReader.GetLockWaitTrendAsync(
@@ -1239,14 +1240,14 @@ public sealed class DarlingMcpBlockingTools
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken);
                 if (gated != null)
                 {
-                    return gated;
+                    return AzureMasterFiguresReply.Attach(gated, masterNote);
                 }
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
                 var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", (start, windowEnd), cancellationToken);
                 if (precondition != null)
                 {
-                    return precondition;
+                    return AzureMasterFiguresReply.Attach(precondition, masterNote);
                 }
 
                 /* #7010: the window keys ride on either empty answer under hints; the family reads wait_stats, so that is the probe. */
@@ -1256,7 +1257,7 @@ public sealed class DarlingMcpBlockingTools
                     watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "wait_stats", resolved.ServerName, start, end, logger, cancellationToken));
                 var emptyHints = emptyNotice.AsHints();
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end, await DarlingDataReader.HasAnyWaitStatAsync(postgres, resolved.ServerId, cancellationToken)
+                return AzureMasterFiguresReply.Attach(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end, await DarlingDataReader.HasAnyWaitStatAsync(postgres, resolved.ServerId, cancellationToken)
                     ? McpHelpers.Status(
                         "empty",
                         emptyNotice.QuietUnlessCut(
@@ -1265,7 +1266,7 @@ public sealed class DarlingMcpBlockingTools
                         emptyHints)
                     : McpHelpers.Status(
                         "unavailable",
-                        $"No wait stats have EVER been recorded for {resolved.DisplayName}, so this is NOT a report of a server without lock contention: nothing has been stored for it at all. Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled.", emptyHints), cancellationToken, start);
+                        $"No wait stats have EVER been recorded for {resolved.DisplayName}, so this is NOT a report of a server without lock contention: nothing has been stored for it at all. Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled.", emptyHints), cancellationToken, start), masterNote);
             }
 
             /*
@@ -1285,13 +1286,13 @@ public sealed class DarlingMcpBlockingTools
                 start, end, "wait_stats", logger: logger, cancellationToken: cancellationToken);
             var json = TrendPayloads.LockWaitTrend(
                 resolved.DisplayName, hours_back, types, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints);
-            if (notice.IsUnavailable) return json;
+            if (notice.IsUnavailable) return AzureMasterFiguresReply.Attach(json, masterNote);
             var envelope = JsonNode.Parse(json)!.AsObject();
             var at = envelope.IndexOf("hours_back") + 1;
             envelope.Insert(at, "effective_start", notice.EffectiveStart);
             envelope.Insert(at + 1, "window_truncated", notice.WindowTruncated);
             envelope.Insert(at + 2, "truncation_note", notice.TruncationNote);
-            return envelope.ToJsonString(McpHelpers.JsonOptions);
+            return AzureMasterFiguresReply.Attach(envelope.ToJsonString(McpHelpers.JsonOptions), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

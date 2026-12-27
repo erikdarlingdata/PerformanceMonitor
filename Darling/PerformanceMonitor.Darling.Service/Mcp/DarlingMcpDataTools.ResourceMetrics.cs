@@ -295,6 +295,7 @@ public sealed partial class DarlingMcpDataTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var now = windowEnd;
             var start = now.AddHours(-hours_back);
             var points = await DarlingDataReader.GetWaitBucketsAsync(postgres, resolved.ServerId, wait_type, start, now, bucketMinutes, cancellationToken);
@@ -307,7 +308,7 @@ public sealed partial class DarlingMcpDataTools
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken);
                 if (gated != null)
                 {
-                    return gated;
+                    return AzureMasterFiguresReply.Attach(gated, masterNote);
                 }
 
                 /* Distinguish "unknown wait type here" from "nothing collected at all", handing back the
@@ -319,7 +320,7 @@ public sealed partial class DarlingMcpDataTools
                 if ((collected.Count == 0 || collected.Contains(wait_type))
                     && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", (start, windowEnd), cancellationToken) is { } precondition)
                 {
-                    return precondition;
+                    return AzureMasterFiguresReply.Attach(precondition, masterNote);
                 }
 
                 /* #7010: an empty or unavailable miss over a window the store does not reach back to is not a true negative, so it carries
@@ -330,7 +331,7 @@ public sealed partial class DarlingMcpDataTools
                 var miss = TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitDefaults.All, collected,
                     missNotice.WatchSentence, missNotice.WindowState == "not_held");
                 /* #7167: an empty miss from an offline server answers unavailable, as the get_pg_* reads do. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, WithWindowHints(miss, missNotice), cancellationToken, start);
+                return AzureMasterFiguresReply.Attach(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, WithWindowHints(miss, missNotice), cancellationToken, start), masterNote);
             }
 
             var waitNotice = await TableNoticeAsync(postgres, "wait_stats", resolved.ServerName, start, now, emptyAnswer: false, cancellationToken);
@@ -341,9 +342,9 @@ public sealed partial class DarlingMcpDataTools
                window as the points. */
             var discontinuities = await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, start, now, cancellationToken);
 
-            return WithWindowNotice(TrendPayloads.WaitTrend(
+            return AzureMasterFiguresReply.Attach(WithWindowNotice(TrendPayloads.WaitTrend(
                 resolved.DisplayName, wait_type, hours_back, points, bucketMinutes, bucket_minutes is not null,
-                budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities)), waitNotice);
+                budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities)), waitNotice), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -458,6 +459,7 @@ public sealed partial class DarlingMcpDataTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var snapshot = await DarlingDataReader.GetLatestMemoryClerksAsync(postgres, resolved.ServerId, cancellationToken);
 
             if (snapshot.IsEmpty)
@@ -469,11 +471,11 @@ public sealed partial class DarlingMcpDataTools
                     the caller does need is to be told that an empty clerk list is NEVER a quiet period,
                     because on a live SQL Server it cannot be: the DMV always has clerks.
                 */
-                return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_clerks", cancellationToken)
+                return AzureMasterFiguresReply.Attach(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_clerks", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_clerks", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
-                        $"No memory-clerk snapshot is available for {resolved.DisplayName}. This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks. It means nothing the memory_clerks collector stored is still retained, either because it has not run for this server or because its rows have aged out. Check get_collection_health and get_collection_log for the memory_clerks collector.");
+                        $"No memory-clerk snapshot is available for {resolved.DisplayName}. This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks. It means nothing the memory_clerks collector stored is still retained, either because it has not run for this server or because its rows have aged out. Check get_collection_health and get_collection_log for the memory_clerks collector."), masterNote);
 
             var result = snapshot.Rows.Select(r => new
             {
@@ -481,12 +483,12 @@ public sealed partial class DarlingMcpDataTools
                 memory_mb = Math.Round(r.MemoryMb, 2)
             });
 
-            return JsonSerializer.Serialize(new
+            return AzureMasterFiguresReply.Attach(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 clerks = result
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
