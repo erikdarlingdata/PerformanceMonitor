@@ -42,6 +42,10 @@ public partial class JobHistoryTab : UserControl
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
     private DateTime? _lastRefreshed;
+
+    /// <summary>The server (null is All Servers) whose job runs are on screen (#13501).</summary>
+    internal PerformanceMonitor.Ui.ShownServer Shown { get; } = new();
+    private bool _refreshFailed;
     private readonly DispatcherTimer _staleDataTimer;
 
     public JobHistoryTab()
@@ -178,7 +182,7 @@ public partial class JobHistoryTab : UserControl
             JobHistoryDataGrid.ItemsSource = all;
     }
 
-    private async System.Threading.Tasks.Task LoadJobsAsync()
+    internal async System.Threading.Tasks.Task LoadJobsAsync()
     {
         if (_dataService == null) return;
 
@@ -189,9 +193,10 @@ public partial class JobHistoryTab : UserControl
         NoJobsMessage.Visibility = Visibility.Collapsed;
         LoadingMessage.Visibility = Visibility.Visible;
 
+        int? serverId = GetSelectedServerId();
+        var bound = false;
         try
         {
-            int? serverId = GetSelectedServerId();
 
             /* #4966: the window's start is worked out ONCE, and the read and the data-start probe both take that instant: the note is
                worded against the window the rows were read over. The open tabs' clocks are taken here, on the UI thread (they are
@@ -238,6 +243,9 @@ public partial class JobHistoryTab : UserControl
                this method, the collapse sits behind this load's own supersession check. */
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
             LoadingMessage.Visibility = Visibility.Collapsed;
+            bound = true;
+            Shown.Read(serverId);
+            _refreshFailed = false;
 
             var choicesApplied = ApplyKnownCategoriesAsync(categoriesTask, choicesKey, gen, all);
 
@@ -274,9 +282,37 @@ public partial class JobHistoryTab : UserControl
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
 
             LoadingMessage.Visibility = Visibility.Collapsed;
+            if (!bound && ShowFailedRead(serverId)) return;
             if (NoJobsMessage.Text.Length == 0)
                 PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, WatchVerdict.Unknown.Sentence);
         }
+    }
+
+    /// <summary>
+    /// Another server's runs, count, Agent status and note are emptied: true. This server's own stay, with a note beside the refresh time: false.
+    /// </summary>
+    private bool ShowFailedRead(int? serverId)
+    {
+        if (!Shown.MustEmpty(serverId))
+        {
+            _refreshFailed = true;
+            UpdateStaleDataIndicator();
+            return false;
+        }
+
+        /* An Agent status read of the previous server that is still running must not fill the indicator again. */
+        _loads.Claim(nameof(UpdateAgentStatusAsync));
+        BindRows([], new Dictionary<int, ServerClock>());
+        JobCountIndicator.Text = "";
+        AgentStatusIndicator.Text = "";
+        JobHistoryWindowTruncatedBanner.Text = "";
+        JobHistoryWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+        _refreshFailed = false;
+        _lastRefreshed = null;
+        LastRefreshedIndicator.Text = "";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, PerformanceMonitor.Ui.ShownServer.EmptiedText);
+        NoJobsMessage.Visibility = Visibility.Visible;
+        return true;
     }
 
     internal const string NoJobsText = "No job runs recorded in this window.";
@@ -713,8 +749,14 @@ public partial class JobHistoryTab : UserControl
         UpdateStaleDataIndicator();
     }
 
-    private void UpdateStaleDataIndicator() =>
+    private void UpdateStaleDataIndicator()
+    {
         StaleDataIndicator.Update(LastRefreshedIndicator, ArchivalWarning, _lastRefreshed);
+        if (_refreshFailed)
+        {
+            LastRefreshedIndicator.Text = PerformanceMonitor.Ui.ShownServer.WithKeptNote(LastRefreshedIndicator.Text);
+        }
+    }
 
     #endregion
 
