@@ -40,6 +40,6 @@ public sealed class ViewerPostgresUnreadNotesTests
         Assert.Contains("not known", ViewerServerTab.SchemaChangesEmptyText(coverage, "srv").Text, StringComparison.Ordinal);
         Assert.Contains("not known", ViewerServerTab.BlockingCapturesNote(counts, gridsEmpty: true), StringComparison.Ordinal);
         Assert.Contains("unknown", ViewerServerTab.EvictionNote(evictions), StringComparison.Ordinal);
-        Assert.NotEqual(PgDisplay.FunctionsEmptyNote(null), PgDisplay.FunctionsSettingUnreadNote);
+        Assert.NotEqual(PgDisplay.FunctionsSettingUnreadNote, PgDisplay.FunctionsEmptyNote(null));
     }
 }
