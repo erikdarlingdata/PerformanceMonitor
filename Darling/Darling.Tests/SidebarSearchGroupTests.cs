@@ -249,6 +249,18 @@ public sealed class SidebarSearchGroupTests
     }
 
     [Fact]
+    public void OpeningAServer_ScrollsItsRowIntoTheList_AndARepaintKeepsTheUsersScroll()
+    {
+        if (!TryRun("revealActive", out var r)) return;
+
+        Assert.Equal(0, r.GetProperty("fleetPage").GetInt32());
+        Assert.Equal(60, r.GetProperty("lastServer").GetInt32());
+        Assert.Equal(20, r.GetProperty("afterPoll").GetInt32());
+        Assert.Equal(20, r.GetProperty("visibleServer").GetInt32());
+        Assert.Equal(0, r.GetProperty("firstServer").GetInt32());
+    }
+
+    [Fact]
     public void TheFleetPage_AndTheSidebar_UseTheSharedHelpers_NeitherKeepsACopy()
     {
         var fleet = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "fleet.js");

@@ -22,6 +22,16 @@ public static class CollectorWatchRules
         "(status = 'SUCCESS' AND NOT COALESCE(" + EnumeratedCollectorDriver.AbandonedByNotePredicateSql + ", false)"
         + " AND NOT " + ThresholdOffPredicateSql + " AND NOT " + DidNotLookPredicateSql + ")";
 
+    private const string PartReadMark = "cloud_events_part_read=1";
+
+    /// <summary>The run note of a cloud events read that left a part of its window unread (#13386), or null for a null <paramref name="note"/>.</summary>
+    public static string? PartReadNote(string? note) => note is null ? null : $"[{PartReadMark}] {note}";
+
+    /// <summary>A good run with a <see cref="PartReadNote"/>: it looked and its rows count, but it does not prove its range quiet (#13386).
+    /// Reads <c>status</c> and <c>error_message</c>.</summary>
+    public const string PartReadRunPredicateSql =
+        "(status = 'SUCCESS' AND COALESCE(error_message, '') LIKE '%[" + PartReadMark + "]%')";
+
     /// <summary>How Lite's logged message starts when a capture session could not be created or started, before the session's kind.</summary>
     public const string SessionEnsureFailed = "Failed to ensure ";
 

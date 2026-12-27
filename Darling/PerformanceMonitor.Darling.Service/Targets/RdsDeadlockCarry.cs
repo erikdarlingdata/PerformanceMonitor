@@ -81,7 +81,7 @@ internal static class RdsDeadlockCarry
 }
 
 /// <summary>
-/// Per-instance bookkeeping for <see cref="RdsDeadlockCarry"/> and the stderr plan and log-event carries (#7186),
+/// Bookkeeping per monitored server and instance for <see cref="RdsDeadlockCarry"/> and the stderr plan and log-event carries (#7186),
 /// keyed by the instance half of <see cref="RdsLogSource.ResumeMarker.Key"/> with the file name inside, so a rotation
 /// starts fresh. The held head is in memory. On the deadlock route the saved marker (#4708) does not move past a chunk
 /// while a report is held, so a restart rereads it. The plan and log-event routes save every pass, so a restart loses

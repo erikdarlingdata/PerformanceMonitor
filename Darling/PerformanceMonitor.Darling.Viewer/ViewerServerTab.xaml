@@ -5902,7 +5902,7 @@
                                         <DataGridTextColumn Header="Application" Binding="{Binding Application}" Width="180"/>
                                         <DataGridTextColumn Header="Address" Binding="{Binding Address}" Width="160"/>
                                         <DataGridTextColumn Header="Clients" Binding="{Binding Clients}" SortMemberPath="ClientsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
-                                        <DataGridTextColumn Header="Longest" Binding="{Binding Longest}" SortMemberPath="LongestSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                        <DataGridTextColumn Header="Longest wait" Binding="{Binding Longest}" SortMemberPath="LongestSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <TextBlock Text="PgBouncer Console" FontWeight="SemiBold" Margin="0,12,0,2"/>
@@ -6387,6 +6387,8 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <StackPanel Grid.Row="0">
                     <TextBlock Text="By Backend, Object and Context" FontWeight="SemiBold" Margin="0,0,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
@@ -6462,15 +6464,34 @@
                     </DataGrid.Columns>
                 </DataGrid></ui:ViewportBox>
 
+                <StackPanel Grid.Row="4">
+                    <TextBlock Text="SLRU Caches" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock x:Name="PgSlruNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                </StackPanel>
+                <ui:ViewportBox x:Name="PgSlruGridHost" Grid.Row="5" Fraction="0.28" MinHeight="180"><DataGrid x:Name="PgSlruGrid" Style="{StaticResource DarkGrid}"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Cache" Binding="{Binding Name}" Width="200"/>
+                        <DataGridTextColumn Header="Hit" Binding="{Binding BlksHit, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Read" Binding="{Binding BlksRead, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                        <DataGridTextColumn Header="Read %" Binding="{Binding ReadPct}" SortMemberPath="ReadPctSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                        <DataGridTextColumn Header="Zeroed" Binding="{Binding BlksZeroed, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Written" Binding="{Binding BlksWritten, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Flushes" Binding="{Binding Flushes, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                        <DataGridTextColumn Header="Old Segments Removed" Binding="{Binding Truncates, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="180"/>
+                    </DataGrid.Columns>
+                </DataGrid></ui:ViewportBox>
+
                 <!-- #2544 buffer pool contents. Third end of the same subject as the two grids above:
                      pg_stat_io says who issued an I/O, the write panel says whether the server kept up, and
                      this says what the memory is actually holding. -->
-                <StackPanel Grid.Row="4">
+                <StackPanel Grid.Row="6">
                     <TextBlock Text="Buffer Pool Residency" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
                     <TextBlock x:Name="PgBufferUsageNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 </StackPanel>
-                <ui:ViewportBox Grid.Row="5" Fraction="0.28" MinHeight="180"><DataGrid x:Name="PgBufferUsageGrid" Style="{StaticResource DarkGrid}"
+                <ui:ViewportBox Grid.Row="7" Fraction="0.28" MinHeight="180"><DataGrid x:Name="PgBufferUsageGrid" Style="{StaticResource DarkGrid}"
                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="Database" Binding="{Binding DatabaseName}" Width="140"/>
@@ -6492,7 +6513,7 @@
                     </DataGrid.Columns>
                 </DataGrid></ui:ViewportBox>
                 <!-- #6385: the web's I/O Trend, as four charts (ViewerServerTab.PgTrends.cs). -->
-                <StackPanel Grid.Row="6">
+                <StackPanel Grid.Row="8">
                     <TextBlock x:Name="PgIoTrendNote" FontSize="12" Margin="0,12,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <ui:ChartGridPanel x:Name="PgIoTrendHost" MaxColumns="4" HeightFill="0.6"/>

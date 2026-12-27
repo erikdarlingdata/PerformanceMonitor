@@ -183,6 +183,9 @@ internal static class DarlingAdminServersReader
             server_name = serverName,
             display_name = displayName,
             engine = engineKind,
+            engine_name = MonitoredEngineKind.IsKnown(engineKind)
+                ? MonitoredEngineKind.DescribeEngineKind(engineKind, AzureResourceSettings.IsHorizonDbHost(r.Host))
+                : engineKind.Trim(),
             version = MonitoredEngineVersion.DescribeEngineVersion(
                 engineKind, r.SqlMajorVersion, r.PostgresMajorVersion, r.SqlEngineEdition,
                 AzureResourceSettings.IsHorizonDbHost(r.Host)),
@@ -233,6 +236,9 @@ internal static class DarlingAdminServersReader
         public string server_name { get; init; } = "";
         public string display_name { get; init; } = "";
         public string engine { get; init; } = "";
+
+        /// <summary>The words the Engine column shows for <see cref="engine"/>. A token this build does not know is shown as stored.</summary>
+        public string engine_name { get; init; } = "";
         public string version { get; init; } = "";
         public string freshness { get; init; } = "";
         public bool read_only { get; init; }

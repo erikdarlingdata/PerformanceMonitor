@@ -130,6 +130,12 @@ try {
 
   // 4 + 5. Configuration Audit figures and the Database Scoped Configuration subtitle.
   const sqlConfig = await load("pages", "server-tabs", "sql-config.js");
+  /* #13397: get_identity_capacity's answer as the service sends it: the counts in `summary`, and a list the row limit cut. */
+  step("identitySummary", () => {
+    const summary = { databases_scanned: 5, databases_not_yet_scanned: 2, databases_skipped: 1, columns_above_10_percent: 240, critical: 3, warning: 12, excluded: 4 };
+    const columns = [{ column: "a", band: "critical" }, { column: "b", band: "warning" }, { column: "c", band: "warning", excluded: true }];
+    return sqlConfig.identitySummary({ summary, databases: [], columns_returned: 3, truncated: true, columns }).map((n) => n.textContent);
+  });
   step("auditFigures", () => [sqlConfig.auditFigureText("92160"), sqlConfig.auditFigureText(2147483647), sqlConfig.auditFigureText("ON"), sqlConfig.auditFigureText("1.5"), sqlConfig.auditFigureText(null), sqlConfig.auditFigureText(" 57344 ")]);
   step("auditCells", () => cells(sqlConfig.AUDIT_COLUMNS, { setting: "max server memory (MB)", status: "review", current_value: "92160", suggested_value: 57344, recommendation: "Set it to 57,344 MB." }));
   body = JSON.stringify({ captured_at: "2026-11-05T12:00:00Z", databases: [{ database_name: "Alpha", settings: [{ name: "MAXDOP", value: "0", value_for_secondary: null }] }] });

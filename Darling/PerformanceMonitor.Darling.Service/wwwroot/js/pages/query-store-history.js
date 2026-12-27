@@ -161,12 +161,13 @@ function forcedLabel(p) {
 
 const column = (key, label, format = "int") => ({ key, label, format });
 
-/* `scope` is the panel's own key. It keys each Plan button's panel, so a plan opened here is not also open in the grid's Plan
+/* `scope` is the panel's own key. It keys the grid's sort, filter and picked cell, and each Plan button's panel, so a plan opened here is not also open in the grid's Plan
    column or in the History table under another row of the same query. The rarer figures sit at the right. */
 function planTable(server, data, scope) {
   const rows = data.plans.map((p) => ({ ...p, forced: forcedLabel(p) }));
   return gridTable(rows, {
     id: "qs-history",
+    sortId: "qs-history|" + scope,
     title: "Query Store history",
     columns: [
       column("plan_id", "Plan ID", "id"),
@@ -254,6 +255,7 @@ function snapshotGrid(server, data, scope) {
   const rows = data.snapshots.map((s, i) => ({ ...s, forced: s.is_forced_plan == null ? null : s.is_forced_plan ? "Yes" : "No", row_scope: scope + "|snapshot|" + s.collection_time + "|" + i }));
   return gridTable(rows, {
     id: "qs-history-snapshots",
+    sortId: "qs-history-snapshots|" + scope,
     title: "Query Store snapshots",
     columns: SNAPSHOT_COLUMNS.map(([key, label, format]) =>
       key === "plan"

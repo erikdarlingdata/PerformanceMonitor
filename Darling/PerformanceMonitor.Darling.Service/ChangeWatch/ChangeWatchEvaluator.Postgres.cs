@@ -180,12 +180,8 @@ FROM d";
 
     private async Task<RateSample> ReadCpuAsync(int serverId, DateTime start, DateTime end, CancellationToken cancellationToken)
     {
-        /* The reader filters on collection_time, and a sample is collected after it was taken (the collector runs every few minutes, and a backlog
-           after a gap arrives later still), so the scan runs a day past the window's end, as the SQL Server read does, and the sample's own
-           instant decides below (#6234). */
-        var all = await DarlingPgCpuUtilizationReader.GetHistoryAsync(_dataSource, serverId, start, end.AddDays(1), cancellationToken);
-        /* A sample counts in the window its own instant falls in: a backlog ingested after a gap carries the later collection_time. */
-        var samples = all.Where(s => s.SampleTimeUtc > start && s.SampleTimeUtc <= end).ToList();
+        /* The reader windows on the sample's own instant, so a backlog ingested after a gap counts in the window it was taken in (#6234). */
+        var samples = await DarlingPgCpuUtilizationReader.GetHistoryAsync(_dataSource, serverId, start, end, cancellationToken);
         if (samples.Count == 0)
         {
             return default;

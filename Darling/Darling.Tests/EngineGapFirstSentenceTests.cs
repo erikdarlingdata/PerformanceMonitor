@@ -64,6 +64,17 @@ public sealed class EngineGapFirstSentenceTests
         Assert.True(gaps > 0);
     }
 
+    /// <summary>#13386: the sentence names the clouds that the collector's own gate takes.</summary>
+    [Theory]
+    [InlineData("pg_instance_events", true)]
+    [InlineData("pg_wait_insights", false)]
+    public void TheCloudGap_NamesEveryCloudTheCollectorRunsOn(string collector, bool everyCloud)
+    {
+        var message = CollectorEngineCapability.RdsEndpointGapMessage("srv", "postgres", collector, ranRecently: false)!;
+        Assert.Contains("RDS", message, StringComparison.Ordinal);
+        Assert.Equal((everyCloud, everyCloud), (message.Contains("Azure", StringComparison.Ordinal), message.Contains("Google", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void EveryVersionRoleAndRdsGap_NamesTheMissingSource()
     {
