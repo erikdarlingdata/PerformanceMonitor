@@ -145,7 +145,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
             Assert.Same(rows, versionStore.ItemsSource);
             Assert.Equal(serverChanged, ReferenceEquals(rows, sizes.ItemsSource));
             Assert.Equal(serverChanged ? 0 : 1, status.Count);
-            Assert.All(status, s => Assert.StartsWith("first", s, StringComparison.Ordinal));
+            Assert.All(status, s => Assert.StartsWith("The database sizes did not load.", s, StringComparison.Ordinal));
         });
     }
 
