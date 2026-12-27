@@ -607,7 +607,4 @@ public sealed class DatabaseStateExpectedRow
     public string? LogReuseWaitDesc { get; set; }
 
     public bool IsIgnored => ExpectedState == PerformanceMonitor.Alerting.DatabaseStateTokens.Ignore;
-
-    /// <summary>True when the current state differs from the expected state and the DB isn't ignored.</summary>
-    public bool IsDeviating => !IsIgnored && !string.Equals(CurrentState, ExpectedState, System.StringComparison.Ordinal);
 }

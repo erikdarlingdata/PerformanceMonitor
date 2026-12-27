@@ -59,6 +59,15 @@ public static class DatabaseStateTokens
     public const string NeverBaselinedSqlList = CriticalSqlList + ", '" + Restoring + "', '" + Recovering + "'";
 
     /// <summary>
+    /// Whether one snapshot's state is not the expected one, for the editors and the MCP read. With no expected state only an integrity state
+    /// deviates, as in the alert's <see cref="CriticalSqlList"/> arm (#13515).
+    /// </summary>
+    public static bool Deviates(string currentState, string? expectedState) =>
+        string.IsNullOrEmpty(expectedState) || string.Equals(expectedState, NotSetText, StringComparison.Ordinal)
+            ? SeverityFor(currentState) == AlertSeverityLevel.Critical
+            : !string.Equals(expectedState, Ignore, StringComparison.Ordinal) && !string.Equals(currentState, expectedState, StringComparison.Ordinal);
+
+    /// <summary>
     /// The fixed severity for a given <c>state_desc</c>: CRITICAL for the integrity-failure states
     /// (SUSPECT / RECOVERY_PENDING / EMERGENCY), WARNING for everything else. Case-insensitive.
     /// </summary>
