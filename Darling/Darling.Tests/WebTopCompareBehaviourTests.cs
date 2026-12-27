@@ -499,7 +499,7 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Contains("+0.0%", Cells("moved"));
         Assert.DoesNotContain("finished", Line("onBorder"), System.StringComparison.Ordinal);
 
-        Assert.Equal(new[] { "0", "1", null }, Shifts("raced"));
+        Assert.Equal(new[] { "0", "1", "1" }, Shifts("raced"));
         Assert.Equal(Cells("moved"), Cells("raced"));
 
         Assert.Empty(Cells("none"));
@@ -517,6 +517,20 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Contains("Close, not exact.", Line("leftOut"), System.StringComparison.Ordinal);
         Assert.Contains("One is left out.", Notice("leftOutOnly"), System.StringComparison.Ordinal);
         Assert.Empty(Cells("leftOutOnly"));
+        Assert.All(new[] { "noDataBefore", "othersNoDataBefore" }, name =>
+        {
+            Assert.Equal(Cells("moved"), Cells(name));
+            Assert.Contains("One has no data.", Line(name), System.StringComparison.Ordinal);
+        });
+        Assert.All(new[] { "failedNow", "failedBefore" }, name =>
+        {
+            Assert.Empty(Cells(name));
+            Assert.Contains("timed out.", Notice(name), System.StringComparison.Ordinal);
+        });
+        Assert.Contains("+0.0%", Cells("began"));
+        Assert.Contains("+0.0%", Cells("shorter"));
+        Assert.DoesNotContain("+100.0%", Cells("shorter"));
+        Assert.Contains(finished.GetProperty("shorterStart").GetString()!, Line("shorter"), System.StringComparison.Ordinal);
 
         Assert.Equal(new string?[] { null, null }, Shifts("planCache"));
         Assert.DoesNotContain("finished", Line("planCache"), System.StringComparison.Ordinal);
