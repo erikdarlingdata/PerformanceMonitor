@@ -493,6 +493,57 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE;", connection))
         Assert.Contains(block["entries"]!.AsArray(), e => e!["message"]!.GetValue<string>().Contains("stored after the window's end", StringComparison.Ordinal));
     }
 
+    /// <summary>#13588: the pass leaves out a database that the server holds only as a secondary, so that database's late row is no caveat.
+    /// <paramref name="rawNearEnd"/> picks between the two caveat reads: raw that starts just before the end, and raw that does not reach it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheLateRowCaveat_OfAnAnchoredPass_LeavesASecondaryDatabaseOut(bool rawNearEnd)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await SeedAsync(ct);
+        await SeedRegressionAsync(rig, ct);
+        var end = rig.End;
+        await rig.WriteAsync("Aborted", 1, 12, end.AddHours(-2), end.AddMinutes(20), 5, 400_000, end.AddMinutes(30), ct);
+        await rig.ExecAsync("DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time <= $2", ct,
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId },
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = end });
+        if (rawNearEnd)
+            await rig.WriteAsync("Regular", 3, 31, end.AddMinutes(-10), end.AddMinutes(-5), 100, 5000, end.AddMinutes(-2), ct);
+        await SetCoverageAsync(rig, end.AddDays(-40), ct);
+
+        /* The control: as a primary the row counts and the pass says so. */
+        Assert.Contains((await ReadAsync(rig, end)).Pass.CollectionFailures, f => f.Message.Contains("stored after the window's end", StringComparison.Ordinal));
+
+        var pass = AnchoredAt(end);
+        pass.SecondaryReplicaDatabases = new HashSet<string>(StringComparer.Ordinal) { Db };
+        var facts = await new PgFactCollector(rig.Postgres).CollectFactsAsync(pass);
+
+        Assert.DoesNotContain(facts, f => f.Key == "PLAN_REGRESSION");
+        Assert.DoesNotContain(pass.CollectionFailures, f => f.Message.Contains("stored after the window's end", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13435: raw reaches the end but starts two minutes before it, so the interval's own snapshot is gone and its table row counts.</summary>
+    [Fact]
+    public async Task ThePlanRegressionFact_OfAnAnchoredPass_CountsTheTableRow_AndSaysSo_WhereRawStartsJustBeforeTheEnd()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await SeedAsync(ct);
+        await SeedRegressionAsync(rig, ct);
+        var end = rig.End;
+        await rig.ExecAsync("DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time <= $2", ct,
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = ServerId },
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = end });
+        await rig.WriteAsync("Regular", 3, 31, end.AddMinutes(-10), end.AddMinutes(-5), 100, 5000, end.AddMinutes(-2), ct);
+        await SetCoverageAsync(rig, end.AddDays(-40), ct);
+
+        var read = await ReadAsync(rig, end);
+        Assert.True(read.Pass.PlanRegressionReadsIntervalTable);
+        Assert.NotNull(read.Fact);
+        Assert.Equal(1, read.Fact!.Metadata["offender_count"]);
+        Assert.Contains(read.Pass.CollectionFailures, f => f.Family == CollectionFailure.FamilyOf("CollectPlanRegressionFactsAsync"));
+    }
+
     [Fact]
     public async Task ThePlanRegressionCaveat_OfAnAnchoredDailyRead_CountsOnlyTheRowsTheLiveHalfCarries()
     {

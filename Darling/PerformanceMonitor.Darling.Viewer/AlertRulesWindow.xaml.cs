@@ -187,6 +187,11 @@ public partial class AlertRulesWindow : Window
             /* The dialog saves under the version it loads here, not the one the list showed, so a rule changed since the list was drawn is
                edited from its current text; a change landing while the dialog is open is the stale version the store refuses. */
             var loaded = await _dataService.GetCustomAlertRuleAsync(selected.Id);
+            if (this.IsGone())
+            {
+                return;
+            }
+
             if (loaded is not CustomAlertRuleResult.Ok { Rule: { } rule })
             {
                 Report(loaded, "Could not open the alert rule");

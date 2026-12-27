@@ -31,7 +31,8 @@ SELECT database_name, session_create_time, last_event_sequence, last_event_time,
        history_server_id, history_ag_group_id, was_primary, baseline_at, last_complete_read_at, last_seen_in_scope_at,
        last_reconcile_at, last_reconcile_reason, dropped_event_count
 FROM collect.schema_capture_state
-WHERE server_id = $1", c) { CommandTimeout = SchemaVersionStore.WriteCommandTimeoutSeconds };
+WHERE server_id = $1
+ORDER BY database_name COLLATE ""C""", c) { CommandTimeout = SchemaVersionStore.WriteCommandTimeoutSeconds };
         Param(cmd, NpgsqlDbType.Integer, serverId);
 
         var rows = new List<SchemaCaptureStateRow>();

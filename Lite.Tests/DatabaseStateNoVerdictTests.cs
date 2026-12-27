@@ -112,6 +112,21 @@ public sealed class DatabaseStateNoVerdictTests : IDisposable
         Assert.Equal(4L, await CountAsync("SELECT COUNT(*) FROM config_database_state_expected"));
     }
 
+    /// <summary>#13441: a collector set to three hours has its two newest snapshots inside the card's limit.</summary>
+    [Fact]
+    public async Task TheCardsRead_FollowsTheIntervalOfTheCollector()
+    {
+        await SeedAsync(
+            Snap(T1.AddHours(-3), "Twice", "SUSPECT"), Snap(T1, "Twice", "SUSPECT"), Baseline("Twice", "ONLINE"));
+
+        var slow = await new LocalDataService(_duckDb) { CollectorFrequencyMinutes = (_, _) => 180 }.GetServerSummaryAsync(ServerId, "S", registeredAtUtc: null);
+        var quick = await new LocalDataService(_duckDb) { CollectorFrequencyMinutes = (_, _) => 5 }.GetServerSummaryAsync(ServerId, "S", registeredAtUtc: null);
+
+        Assert.True(slow!.DatabaseStates!.Collected);
+        Assert.Equal("Twice", Assert.Single(slow.DatabaseStates.Deviations).DatabaseName);
+        Assert.False(quick!.DatabaseStates!.Collected);
+    }
+
     private async Task<string?> TextAsync(string sql)
     {
         using var connection = new DuckDBConnection($"Data Source={_dbPath}");

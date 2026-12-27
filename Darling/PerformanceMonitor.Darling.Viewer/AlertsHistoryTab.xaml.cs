@@ -657,8 +657,13 @@ public partial class AlertsHistoryTab : UserControl
             }
         }
 
-        var detailWindow = new AlertDetailWindow(item, FullChainOpener?.Invoke(item), DetailWindowSizeStore, attached);
         var owner = Window.GetWindow(this);
+        if (owner.IsGone())
+        {
+            return;
+        }
+
+        var detailWindow = new AlertDetailWindow(item, FullChainOpener?.Invoke(item), DetailWindowSizeStore, attached);
         if (owner != null)
         {
             detailWindow.Owner = owner;
@@ -725,7 +730,14 @@ public partial class AlertsHistoryTab : UserControl
             return;
         }
 
-        var dialog = new MuteRuleEditDialog(context, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = Window.GetWindow(this) };
+        var recurrence = await _dataService.SupportsMuteRecurrenceAsync();
+        var owner = Window.GetWindow(this);
+        if (owner.IsGone())
+        {
+            return;
+        }
+
+        var dialog = new MuteRuleEditDialog(context, recurrence) { Owner = owner };
         dialog.Save = () =>
         {
             ScopeToRowServer(dialog.Rule, context);

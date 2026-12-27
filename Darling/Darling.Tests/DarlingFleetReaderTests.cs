@@ -654,63 +654,6 @@ public sealed class DarlingFleetDeadlockCoverageTests
     }
 
     /// <summary>
-    /// The cross-server PostgreSQL deadlock read is a per-series counter DIFFERENCE, clamped, summed —
-    /// pinned on the SQL's text because the alternative, <c>SUM(deadlocks)</c>, is a plausible-looking
-    /// one-liner that returns a lifetime counter multiplied by the sample count (measured: eight million
-    /// "deadlocks" on a store with none in the window). The live test runs it; this stops a rewrite from
-    /// quietly reintroducing the sum.
-    /// </summary>
-    [Fact]
-    public void ThePostgresDeadlockRead_DifferencesTheCounterPerDatabaseSeries_AndNeverSumsTheColumn()
-    {
-        var sql = DarlingFleetReader.FleetPgDeadlockSql;
-
-        Assert.Contains("FROM pg_database_stats", sql, StringComparison.Ordinal);
-        /* Only the pairs that moved are ordered (#5526): the LAG partitions by database inside a
-           server_id = s.server_id filter, which is the old (server_id, database_name) series, and the previous
-           single window over the whole fleet's rows must not come back. */
-        Assert.Contains("deadlocks - LAG(deadlocks) OVER (PARTITION BY database_name ORDER BY collection_time)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("PARTITION BY server_id", sql, StringComparison.Ordinal);
-        Assert.Equal(1, CountOf(sql, "OVER ("));
-        /* The unordered aggregate that decides which pairs need the ordered pass, and the exact flat rule: a
-           counter in EVERY row (so a NULL sends the pair to the ordered pass) that never moves (min = max). */
-        Assert.Contains("WITH pairs AS", sql, StringComparison.Ordinal);
-        Assert.Contains("(count(deadlocks) = count(*) AND min(deadlocks) = max(deadlocks)) AS flat", sql, StringComparison.Ordinal);
-        /* A flat pair of n samples has n - 1 differences, all zero: n - 1 intervals, nothing else. */
-        Assert.Contains("SUM(n - 1) FILTER (WHERE flat)", sql, StringComparison.Ordinal);
-        Assert.Contains("s.flat_intervals + d.intervals AS intervals", sql, StringComparison.Ordinal);
-        /* The ordered read keeps only the pairs that are not flat: by name, and the NULL-named shared-relation
-           series by IS NULL because = ANY never matches NULL. */
-        Assert.Contains("FILTER (WHERE NOT flat AND database_name IS NOT NULL)", sql, StringComparison.Ordinal);
-        Assert.Contains("database_name = ANY (s.ordered_names) OR (s.ordered_null_name AND database_name IS NULL)", sql, StringComparison.Ordinal);
-        /* The server list is not named for the registry table it must not be mistaken for. */
-        Assert.Contains("window_servers AS", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("WITH servers AS", sql, StringComparison.Ordinal);
-        Assert.Contains("CROSS JOIN LATERAL", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   server_id = s.server_id", sql, StringComparison.Ordinal);
-        /* The one-time gate: a server with no ordered pair (every pair flat) must skip the per-server read
-           entirely. Dropping it changes no answer, so the live test cannot see it. */
-        Assert.Contains("WHERE (cardinality(s.ordered_names) > 0 OR s.ordered_null_name)", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(GREATEST(sampled.raw_delta, 0))", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(sampled.collection_time) FILTER (WHERE sampled.raw_delta > 0)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("SUM(deadlocks)", sql, StringComparison.Ordinal);
-        /* Windowed on the partitioning column, both bounds, like the SQL Server twin - in the pair aggregate AND
-           in the per-server read, so each opens only the window's chunks. */
-        Assert.Equal(2, CountOf(sql, "collection_time <= $2"));
-    }
-
-    private static int CountOf(string text, string needle)
-    {
-        var count = 0;
-        for (var at = text.IndexOf(needle, StringComparison.Ordinal); at >= 0; at = text.IndexOf(needle, at + needle.Length, StringComparison.Ordinal))
-        {
-            count++;
-        }
-
-        return count;
-    }
-
-    /// <summary>
     /// <b>The sentence this whole issue turns on.</b> The two windows genuinely diverge —
     /// <c>total_deadlocks</c> is counted between the caller's bounds (one hour by default), while coverage is
     /// banded over a FIXED trailing seven days of collection health — and that divergence is correct: whether

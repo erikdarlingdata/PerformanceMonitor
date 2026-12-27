@@ -156,4 +156,29 @@ public sealed class ViewerCurrentWaitsStackedBarTests
         Assert.Equal("LATCH_EX", lines[0]);
         Assert.Equal("100 ms", lines[1]);
     }
+
+    /// <summary>#13512: bars of one plot can differ in width. Each is found over its own width, and a bar drawn beside its hour names the time it was given.</summary>
+    [Fact]
+    public void HoverOverBarsOfTwoWidths_FindsEachOverItsOwnWidth()
+    {
+        var (narrow, wide) = (Oa(T0), Oa(T0.AddHours(2)));
+        var (besideNarrow, inWide, onNarrow) = StaTestThread.Run(() =>
+        {
+            var chart = new ScottPlot.WPF.WpfPlot();
+            var hover = new ChartHoverHelper(chart, "events", displayZone: () => TimeZoneInfo.Utc);
+            hover.Add(chart.Plot.Add.Bars(new[]
+            {
+                new ScottPlot.Bar { Position = narrow, Value = 5, Size = 8 / 1440.0 },
+                new ScottPlot.Bar { Position = wide, Value = 5, Size = 60 / 1440.0 },
+            }), "Pressure", new Dictionary<double, double> { [narrow] = Oa(T0.AddMinutes(9)) });
+            chart.Plot.Axes.SetLimits(Oa(T0.AddHours(-1)), Oa(T0.AddHours(3)), 0, 10);
+            using var render = chart.Plot.GetImage(1000, 400);
+            string? At(DateTime x) => hover.HoverTextAt(chart.Plot.GetPixel(new ScottPlot.Coordinates(Oa(x), 3)));
+            return (At(T0.AddMinutes(25)), At(T0.AddMinutes(120 + 25)), At(T0));
+        });
+
+        Assert.Null(besideNarrow);
+        Assert.Contains("05:00:00", inWide, StringComparison.Ordinal);
+        Assert.Contains("03:09:00", onNarrow, StringComparison.Ordinal);
+    }
 }

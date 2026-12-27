@@ -15,6 +15,7 @@ using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -50,6 +51,8 @@ public partial class DatabaseStateOverridesWindow : Window
 
         /// <summary>What the row's list offers. "Not set" is a choice only while no state is stored, because a save cannot remove one.</summary>
         public IReadOnlyList<string> Choices => IsNotSet(OriginalExpected) ? [DatabaseStateTokens.NotSetText, .. States] : States;
+
+        public bool IsDeviating => DatabaseStateTokens.Deviates(CurrentState, ExpectedState);
 
         public string SourceLabel =>
             IsNotSet(ExpectedState) ? "Pending"
@@ -329,8 +332,7 @@ public partial class DatabaseStateOverridesWindow : Window
             }
 
             StatesGrid.ItemsSource = _rows;
-            var deviating = _rows.Count(r => !IsNotSet(r.ExpectedState) && !string.Equals(r.ExpectedState, DatabaseStateTokens.Ignore, StringComparison.Ordinal)
-                && !string.Equals(r.CurrentState, r.ExpectedState, StringComparison.Ordinal));
+            var deviating = _rows.Count(r => r.IsDeviating);
             StatusText.Text = (gap ?? $"{CountText.Plural(_rows.Count, "database")}; {deviating} currently deviating from expected.")
                 + (_dataService.IsReadOnly ? "  Read-only connection." : "");
         }
@@ -390,7 +392,7 @@ public partial class DatabaseStateOverridesWindow : Window
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (!_busy && !_confirming && await SaveAsync())
+        if (!_busy && !_confirming && await SaveAsync() && !this.IsGone())
         {
             DialogResult = true;
         }

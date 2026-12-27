@@ -838,6 +838,14 @@ SELECT EXISTS
     public const string AsOfProbeClockSlackSql = "interval '60 minutes'";
 
     /// <summary>
+    /// The server's oldest raw Query Store snapshot at or before <paramref name="end"/>, as a scalar subquery (one ordered index probe, as
+    /// <see cref="RawWindowFloor"/> reads it). The purge deletes raw by time, so only an interval begun after it, less the clock slack,
+    /// can have lost none of its snapshots (#13435).
+    /// </summary>
+    public static string AsOfRawFloorSql(string rawRelation, string server, string end) =>
+        $"(SELECT f.collection_time FROM {rawRelation} AS f WHERE f.server_id = {server} AND f.collection_time <= {end} ORDER BY f.collection_time LIMIT 1)";
+
+    /// <summary>
     /// The slack either side of a window placed by <c>interval_start_time_utc</c> (#5523, the duration trend's arm 1). Both columns
     /// are the monitored server's clock, so an hour is enough. The <c>first_execution_time</c> floor holds because Microsoft documents
     /// <c>sys.query_store_runtime_stats.first_execution_time</c> as an end time inside the interval.

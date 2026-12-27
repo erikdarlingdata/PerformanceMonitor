@@ -199,6 +199,7 @@
                 <DataGridTextColumn Header="Mem pressure" Binding="{Binding MemoryPressure, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="MemoryPressure"/>
                 <DataGridTextColumn Header="Alerts" Binding="{Binding Alerts, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="Alerts"/>
                 <DataGridTextColumn Header="Collection errors" Binding="{Binding CollectionErrors, Mode=OneWay, StringFormat='{}{0:N0}'}" SortMemberPath="CollectionErrors"/>
+                <DataGridTextColumn Header="Note" Binding="{Binding Note, Mode=OneWay}" SortMemberPath="Note"/>
             </DataGrid.Columns>
         </DataGrid>
 
