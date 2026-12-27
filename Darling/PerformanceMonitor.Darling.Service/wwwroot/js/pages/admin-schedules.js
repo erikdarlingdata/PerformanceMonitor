@@ -172,8 +172,9 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     });
     const reset = button("Reset", "reset-state", async () => {
       if (states.server !== server) return;
-      states.draft.delete(d.database_name);
-      await write({ database_name: d.database_name, reset: true }, "Reset " + d.database_name + " to its last known state.");
+      const edit = states.draft.get(d.database_name);
+      const out = await write({ database_name: d.database_name, reset: true }, "Reset " + d.database_name + " to its last known state.");
+      if (!out.isError && states.draft.get(d.database_name) === edit) states.draft.delete(d.database_name);
       await redraw(states, repaint);
     });
     reset.setAttribute("title", "Reset to Last Known State");
@@ -352,8 +353,14 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
     return schedules.message;
   };
   const scopeBody = server ? { server_name: server } : {};
-  /* Drops the edits a write covered. One made during the write is a new object, so it stays. */
-  const dropSent = (sent) => { for (const [collector, draft] of sent) if (schedules.draft.get(collector) === draft) schedules.draft.delete(collector); };
+  /* Drops the fields a write covered. A field edited during the write stays. */
+  const dropSent = (sent) => {
+    for (const [collector, draft] of sent) {
+      const left = Object.entries(schedules.draft.get(collector) || {}).filter(([field, value]) => value !== draft[field]);
+      if (left.length) schedules.draft.set(collector, Object.fromEntries(left));
+      else schedules.draft.delete(collector);
+    }
+  };
 
   const save = button("Save", "save-schedules", async () => {
     const sent = [...schedules.draft];

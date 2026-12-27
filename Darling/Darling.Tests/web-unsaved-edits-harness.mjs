@@ -145,7 +145,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (ADMIN && (method === "PUT" || u.pathname.startsWith("/api/collector-schedules/"))) {
     writes.push(JSON.parse(init.body));
     if (heldPut) await new Promise((r) => heldPut.push(r));
-    return reply(200, { status: "changed" });
+    return putStatus === 200 ? reply(200, { status: "changed" }) : reply(putStatus, { error: "refused" });
   }
   if (ADMIN && u.pathname.includes("list_servers")) {
     if (!serverList) return reply(500, { error: "The list could not be read." });
@@ -474,6 +474,27 @@ const scenarios = {
     out.typed = box().value;
     out.unsaved = tabAsks();
     return out;
+  },
+  async adminResetOtherField() {
+    window.confirm = () => true;
+    type(FIRST);
+    heldPut = [];
+    all(main).find((n) => n.attrs["data-action"] === "reset-schedules").fire("click");
+    await flush();
+    const keep = field("retention_days");
+    keep.value = "9";
+    keep.fire("input");
+    heldPut.forEach((r) => r());
+    heldPut = null;
+    await flush();
+    return { every: box().value, keep: field("retention_days").value };
+  },
+  async adminResetRefused() {
+    type(FIRST);
+    putStatus = 400;
+    all(main).find((n) => n.attrs["data-action"] === "reset-state").fire("click");
+    await flush();
+    return { typed: box().value, unsaved: tabAsks() };
   },
   async adminExpired() {
     type(FIRST);

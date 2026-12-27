@@ -210,6 +210,22 @@ public sealed class WebUnsavedEditsBehaviourTests
         Assert.True(run.GetProperty("unsaved").GetBoolean());
     }
 
+    [Fact]
+    public void ResetToDefaults_KeepsOnlyTheFieldEditedWhileItRuns()
+    {
+        var run = Run("schedules", "adminResetOtherField");
+        Assert.Equal("1", run.GetProperty("every").GetString());
+        Assert.Equal("9", run.GetProperty("keep").GetString());
+    }
+
+    [Fact]
+    public void ARefusedStateReset_KeepsTheUnsavedEdit()
+    {
+        var run = Run("states", "adminResetRefused");
+        Assert.Equal("OFFLINE", run.GetProperty("typed").GetString());
+        Assert.True(run.GetProperty("unsaved").GetBoolean());
+    }
+
     [Theory]
     [InlineData("settings", "#/admin/settings", "20")]
     [InlineData("daily", "#/admin/settings", "First")]
