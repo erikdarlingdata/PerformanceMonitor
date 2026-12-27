@@ -522,7 +522,7 @@ public sealed class McpHostService : BackgroundService
             /* #4938: get_collection_health shows each collector's run time and next run, from the schedule the sweep reads.
                Registered through the method a test also calls (see RegisterCollectorRunTimes). */
             RegisterCollectorRunTimes(builder.Services, _scheduleManager, _serverManager);
-            var planFetcher = new SqlPlanFetcher(_serverManager);
+            var planFetcher = new SqlPlanFetcher(_serverManager, _duckDb);
             /* #4726: registered PER CALL, through the method a test also calls (see RegisterAnalysisService). */
             RegisterAnalysisService(builder.Services, _duckDb, planFetcher, _serverManager, _scheduleManager);
             /* #5820: the investigation brief's reader and composer, for the claim tool (the composer's own file registers both). */

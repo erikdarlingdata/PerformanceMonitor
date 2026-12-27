@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -88,7 +89,7 @@ public partial class ViewerServerTab
     internal static (string Text, Visibility Visibility) EngineGapStateFromRuns(
         string serverName, int engineEdition, string? engineKind, string collectorName, int rowCount,
         DateTime? collectorLastRunUtc, DateTime? serverLastCollectedUtc, DateTime? serverFirstCollectedUtc,
-        AwsRdsKind awsRdsKind, string? outcomeNote = null, DateTime? serviceStartedUtc = null, int sqlMajorVersion = 0)
+        AwsRdsKind awsRdsKind, string? outcomeNote = null, DateTime? serviceStartedUtc = null, int sqlMajorVersion = 0, bool pastRange = false)
     {
         /* #6861: a collector whose LATEST run recorded a named skip (PERMISSIONS and the like) did run, so the never-ran rules
            below have nothing to say about it. The skip's own sentence is the answer, and the engine gap still wins inside
@@ -101,7 +102,8 @@ public partial class ViewerServerTab
         }
         else if (SwitchedOffReasonsFor(collectorName) is { } reasons)
         {
-            note = CollectorRuntimePrecondition.GatedOffReaderMessage(
+            /* #13447: whether the collector runs today does not explain a past range. */
+            note = pastRange ? null : CollectorRuntimePrecondition.GatedOffReaderMessage(
                 serverName, collectorName, reasons, collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc, serviceStartedUtc);
         }
         else if (collectorLastRunUtc is null && serverLastCollectedUtc is not null)
@@ -127,7 +129,8 @@ public partial class ViewerServerTab
     internal static async Task<(string Text, Visibility Visibility)> ReadEngineGapStateAsync(
         CollectorLastRunReader readLastRun, ISet<string>? collectorsSeenToRun, int serverId, string serverName,
         int engineEdition, string? engineKind, string collectorName, int rowCount,
-        CollectorOutcomeReader readLatestOutcome, AwsRdsKind awsRdsKind, ServiceStartReader? readServiceStarted = null, int sqlMajorVersion = 0, bool isCloudSql = false)
+        CollectorOutcomeReader readLatestOutcome, AwsRdsKind awsRdsKind, ServiceStartReader? readServiceStarted = null, int sqlMajorVersion = 0, bool isCloudSql = false,
+        bool pastRange = false)
     {
         DateTime? collectorLastRunUtc = null;
         DateTime? serverLastCollectedUtc = null;
@@ -182,7 +185,7 @@ public partial class ViewerServerTab
             try
             {
                 var (status, errorMessage, observedUtc) = await readLatestOutcome(serverId, collectorName);
-                outcomeNote = CollectorOutcomeNote(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql);
+                outcomeNote = CollectorOutcomeNote(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql, pastRange);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -200,7 +203,7 @@ public partial class ViewerServerTab
 
         return EngineGapStateFromRuns(
             serverName, engineEdition, engineKind, collectorName, rowCount, collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc,
-            awsRdsKind, outcomeNote, serviceStartedUtc, sqlMajorVersion);
+            awsRdsKind, outcomeNote, serviceStartedUtc, sqlMajorVersion, pastRange);
     }
 
     /// <summary>
@@ -209,9 +212,10 @@ public partial class ViewerServerTab
     /// (<see cref="CollectorRuntimePrecondition.CollectionOutcomeReaderMessage"/>, #6861). Null for every other status.
     /// </summary>
     internal static string? CollectorOutcomeNote(
-        string serverName, string collectorName, string? status, string? errorMessage, DateTime? observedUtc, bool isCloudSql = false) =>
+        string serverName, string collectorName, string? status, string? errorMessage, DateTime? observedUtc, bool isCloudSql = false,
+        bool pastRange = false) =>
         CollectorRuntimePrecondition.IsNamedSkip(status)
-            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql)
+            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc, isCloudSql, pastRange)
             : null;
 
     /// <summary>
@@ -255,12 +259,13 @@ public partial class ViewerServerTab
     /// <summary>The collectors a read has seen run for this tab's server. It is used on the UI thread only.</summary>
     private readonly HashSet<string> _collectorsSeenToRun = new(StringComparer.Ordinal);
 
-    private Task<(string Text, Visibility Visibility)> EngineGapStateAsync(string collectorName, int rowCount) =>
+    private Task<(string Text, Visibility Visibility)> EngineGapStateAsync(
+        string collectorName, int rowCount, (DateTime StartUtc, DateTime EndUtc)? range = null) =>
         ReadEngineGapStateAsync(
             (serverId, collector) => _dataService.GetCollectorLastRunAsync(serverId, collector), _collectorsSeenToRun,
             _server.ServerId, _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, rowCount,
-            (serverId, collector) => _dataService.GetLatestCollectorOutcomeAsync(serverId, collector), _server.AwsRdsKind,
-            () => _dataService.GetServiceStartedAsync(), _server.SqlMajorVersion ?? 0, _server.IsCloudSql);
+            (serverId, collector) => _dataService.GetLatestCollectorOutcomeAsync(serverId, collector, range), _server.AwsRdsKind,
+            () => _dataService.GetServiceStartedAsync(), _server.SqlMajorVersion ?? 0, _server.IsCloudSql, WatchedRange.IsPast(range));
 
     /// <summary>
     /// For a grid whose only message is its empty text (#12805): with no rows it says the gap note in place of
@@ -292,18 +297,18 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// Why an empty surface over a range is not an all-clear (#12948), or null when it is one: the engine gap or named skip first,
-    /// then the judge's sentence. <paramref name="orCollectorName"/> is a second collector whose rows the surface also shows.
+    /// then the judge's sentence. A skip after a past range does not explain it (#13447). <paramref name="orCollectorName"/> is a second collector whose rows the surface also shows.
     /// </summary>
     private async Task<string?> EmptyRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, string? orCollectorName = null)
     {
-        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0, (startUtc, endUtc));
         return visibility == Visibility.Visible ? text : await UnwatchedSentenceAsync(collectorName, startUtc, endUtc, orCollectorName);
     }
 
     /// <summary><see cref="EmptyRangeNoteAsync"/> for a grid that may have read a rollup, see <see cref="ViewerDataService.EmptyRangeClaimAsync"/>.</summary>
     private async Task<string?> EmptyRoutedRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw)
     {
-        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0, (startUtc, endUtc));
         return visibility == Visibility.Visible ? text
             : await _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw);
     }
@@ -311,7 +316,7 @@ public partial class ViewerServerTab
     /// <summary><see cref="EmptyRangeNoteAsync"/> for a surface of a capture-session collector, which can also have lost events (#13066).</summary>
     private async Task<string?> EmptyCaptureNoteAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc, string? orCollectorName = null)
     {
-        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0, (startUtc, endUtc));
         return visibility == Visibility.Visible ? text : await UnwatchedOrLossAsync(collectorName, ownText, startUtc, endUtc, orCollectorName);
     }
 
@@ -328,17 +333,19 @@ public partial class ViewerServerTab
     /// </summary>
     /// <param name="keepsOwnEmptyText">Whether the element has its own words for an empty surface with no note
     /// (the Trace Flags grid: "No trace flags are enabled"). The note's sentence replaces them where it applies.</param>
-    private async Task ShowEngineGapAsync(TextBlock message, string collectorName, int rowCount, bool keepsOwnEmptyText = false)
+    /// <param name="range">The range the surface was read over, or null for one that shows the newest state.</param>
+    private async Task ShowEngineGapAsync(TextBlock message, string collectorName, int rowCount, bool keepsOwnEmptyText = false,
+        (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
         if (!keepsOwnEmptyText)
         {
-            var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
+            var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount, range);
             PerformanceMonitor.Ui.EmptyState.SetMessage(message, text);
             message.Visibility = visibility;
             return;
         }
 
-        await SetOwnNoDataTextAsync(message, collectorName, rowCount, range: null);
+        await SetOwnNoDataTextAsync(message, collectorName, rowCount, range: range);
         message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -369,7 +376,10 @@ public partial class ViewerServerTab
 
         if (range is { } asked && rowCount == 0)
         {
-            PerformanceMonitor.Ui.EmptyState.SetMessage(message, await EmptyRangeNoteAsync(collectorName, asked.StartUtc, asked.EndUtc) ?? ownText);
+            var note = await EmptyRangeNoteAsync(collectorName, asked.StartUtc, asked.EndUtc);
+            /* A load that a newer one replaced writes nothing over its message. */
+            ViewerReadScope.Current.ThrowIfCancellationRequested();
+            PerformanceMonitor.Ui.EmptyState.SetMessage(message, note ?? ownText);
             return;
         }
 

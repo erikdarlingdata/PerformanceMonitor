@@ -77,7 +77,7 @@ ON CONFLICT (start_id, rung_version, attempt, ordinal) DO NOTHING;";
 
     /// <summary>
     /// The newest starts that have object rows for rung $1, with those rows. $2 host filter (null for every host), $3 earliest process start (naive UTC, null for no
-    /// bound), $4 how many starts. Newest start first, and each start's rows in the order the rung listed them.
+    /// bound), $4 how many starts, $5 starts to skip. Newest start first, and each start's rows in the order the rung listed them.
     /// </summary>
     public const string SelectRungSql = @"
 WITH picked AS
@@ -88,7 +88,7 @@ WITH picked AS
     AND   ($2::text IS NULL OR s.service_host = $2::text)
     AND   ($3::timestamp IS NULL OR s.process_started_at >= $3::timestamp)
     ORDER BY s.process_started_at DESC, s.start_id
-    LIMIT $4
+    LIMIT $4 OFFSET $5
 )
 SELECT p.start_id, p.service_host, p.product_version, p.process_started_at, coalesce(r.rung_name, ''), o.attempt, o.ordinal,
        o.schema_name, o.object_name, o.column_name, o.object_kind, o.action
@@ -122,12 +122,12 @@ ORDER BY p.process_started_at DESC, p.start_id, o.attempt, o.ordinal;";
     }
 
     /// <summary>
-    /// The rows of <paramref name="rungVersion"/> for the newest <paramref name="limit"/> starts that have any, newest first.
+    /// The rows of <paramref name="rungVersion"/> for the newest <paramref name="limit"/> starts that have any after the first <paramref name="offset"/>, newest first.
     /// A store without the tables throws <see cref="PostgresException"/> with <see cref="PostgresErrorCodes.UndefinedTable"/>,
     /// so the caller can say why.
     /// </summary>
     public static async Task<IReadOnlyList<ServiceStartRungObjectList>> ReadRungAsync(
-        NpgsqlDataSource dataSource, int rungVersion, int limit, string? serviceHost, DateTime? sinceUtc, CancellationToken cancellationToken = default)
+        NpgsqlDataSource dataSource, int rungVersion, int limit, string? serviceHost, DateTime? sinceUtc, int offset, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
 
@@ -142,6 +142,7 @@ ORDER BY p.process_started_at DESC, p.start_id, o.attempt, o.ordinal;";
             Value = sinceUtc is { } since ? ServiceStartHistory.Naive(DateTime.SpecifyKind(since, DateTimeKind.Utc)) : DBNull.Value,
         });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = limit });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = offset });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {

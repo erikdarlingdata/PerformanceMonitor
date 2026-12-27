@@ -167,6 +167,15 @@ public sealed class WebWaitQueriesLinkBehaviourTests
         Assert.Equal(new[] { "No active queries waiting on WRITELOG were captured in this window." }, Strings(r.GetProperty("emptyRowsText")));
     }
 
+    /// <summary>#13459: a cut wait page is the highest rows of the window, so the page says that and never "Newest".</summary>
+    [Fact]
+    public void ACutWaitPage_SaysItsRowsAreTheHighest_NotTheNewest()
+    {
+        var r = Result.Value;
+        Assert.Contains("highest wait time of 2", r.GetProperty("cutStripText").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Newest", r.GetProperty("cutPanelText").GetString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ARefusedRange_SetsNoFilter_AndKeepsTheTab()
     {

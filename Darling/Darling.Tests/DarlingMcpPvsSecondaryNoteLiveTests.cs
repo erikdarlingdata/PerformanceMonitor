@@ -94,8 +94,8 @@ VALUES ($1,$2,$3,'pvs_stats',$4,12,'SUCCESS',0)",
         await SeedPvsAsync(connection, "master", TimeSpan.FromMinutes(1), ct);
 
         /* A primary-only server (no availability group snapshot): no key on the rows reply, and none on the empty reply a filter gets. */
-        Assert.Null(NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, ct)));
-        var plainEmpty = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "AgDb", ct);
+        Assert.Null(NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct)));
+        var plainEmpty = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "AgDb", cancellationToken: ct);
         Assert.Equal("empty", StatusOf(plainEmpty));
         Assert.Null(NoteOf(plainEmpty));
 
@@ -104,17 +104,17 @@ VALUES ($1,$2,$3,'pvs_stats',$4,12,'SUCCESS',0)",
         var expected = PvsSecondaryNote.WithoutRow(new[] { "AgDb" }, new[] { "master" });
         Assert.StartsWith("1 database has no row here:", expected, StringComparison.Ordinal);
 
-        var rowsReply = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, ct);
+        var rowsReply = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct);
         Assert.Equal("rows", StatusOf(rowsReply));
         Assert.Equal(expected, NoteOf(rowsReply));
 
         /* The filter picked only the secondary copy: no rows, an empty reply, and the note that explains the missing row. */
-        var emptyReply = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "AgDb", ct);
+        var emptyReply = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "AgDb", cancellationToken: ct);
         Assert.Equal("empty", StatusOf(emptyReply));
         Assert.Equal(PvsSecondaryNote.WithoutRow(new[] { "AgDb" }, Array.Empty<string>(), new[] { "AgDb" }), NoteOf(emptyReply));
 
         /* A filter that leaves the secondary copy out says nothing about it. */
-        Assert.Null(NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "master", ct)));
+        Assert.Null(NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "master", cancellationToken: ct)));
     }
 
     [Fact]
@@ -135,12 +135,12 @@ VALUES ($1,$2,$3,'pvs_stats',$4,12,'SUCCESS',0)",
         await SeedAgAsync(connection, "PRIMARY", TimeSpan.FromMinutes(1), ct, "AgDb");
 
         var expected = PvsSecondaryNote.WithoutRow(new[] { "AgDb" }, new[] { "master" });
-        Assert.Equal(expected, NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, ct)));
+        Assert.Equal(expected, NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct)));
 
         /* The empty reply a filter gets is anchored on the same snapshot. */
         Assert.Equal(
             PvsSecondaryNote.WithoutRow(new[] { "AgDb" }, Array.Empty<string>(), new[] { "AgDb" }),
-            NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "AgDb", ct)));
+            NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, "AgDb", cancellationToken: ct)));
     }
 
     private static Task SetMajorVersionAsync(NpgsqlConnection connection, int major, CancellationToken ct) =>
@@ -163,7 +163,7 @@ VALUES ($1,$2,$3,'pvs_stats',$4,12,'SUCCESS',0)",
 
         foreach (var database in new string?[] { null, "AgDb" })
         {
-            var reply = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, database, ct);
+            var reply = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, database, cancellationToken: ct);
             Assert.Equal("not_collected", StatusOf(reply));
             using var doc = JsonDocument.Parse(reply);
             var message = doc.RootElement.GetProperty("message").GetString();
@@ -190,7 +190,7 @@ VALUES ($1,$2,$3,'pvs_stats',$4,12,'SUCCESS',0)",
         /* #10204: the collector ran on the secondary and had no row to write, so the store holds a run of it. */
         await LogPvsRunAsync(connection, TimeSpan.FromMinutes(2), ct);
 
-        var reply = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, ct);
+        var reply = await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct);
         Assert.Equal("empty", StatusOf(reply));
         Assert.Equal(PvsSecondaryNote.WithoutRow(new[] { "AgDb" }, Array.Empty<string>()), NoteOf(reply));
     }

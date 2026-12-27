@@ -39,7 +39,7 @@ public partial class ViewerServerTab
     /// <summary>Why an empty maintenance list is no count of none: the run that stored the snapshot was refused or failed, or no run is known for it
     /// (#13143). Null when the run read the list.
     /// A long note shows only its first sentence, so the answer is a clause that ends it. The reason after it is in the hover (#13135).</summary>
-    private async Task<string?> PgMaintenanceNotReadAsync(DateTime snapshotUtc, ViewerLoadTimer? timer, bool isSqlServer = false)
+    private async Task<string?> PgMaintenanceNotReadAsync(DateTime snapshotUtc, DateTime endUtc, ViewerLoadTimer? timer, bool isSqlServer = false)
     {
         var collector = isSqlServer ? "instance_cloud_state" : "pg_instance_cluster";
         try
@@ -53,7 +53,8 @@ public partial class ViewerServerTab
 
             return run.ReadMaintenance
                 ? null
-                : "the queued maintenance was not read. " + (CollectorHealthClassifier.DidNotLookReason(run.ErrorMessage) ?? CollectorOutcomeNote(_server.DisplayName, collector, run.Status, run.ErrorMessage, run.LoggedUtc)
+                : "the queued maintenance was not read. " + (CollectorHealthClassifier.DidNotLookReason(run.ErrorMessage)
+                    ?? (WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow) ? null : CollectorOutcomeNote(_server.DisplayName, collector, run.Status, run.ErrorMessage, run.LoggedUtc))
                     ?? $"The run that stored this snapshot ended as {run.Status} at {BannerTime(run.LoggedUtc)}: {run.ErrorMessage}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -73,12 +74,14 @@ public partial class ViewerServerTab
 
     /// <summary>#12948: <see cref="PanelNoteParts"/> for a panel whose healthy sentence speaks for the whole range.
     /// <paramref name="setupInText"/>: the panel's own text names its missing extension or grant (<see cref="PgSetupIsMissing"/>). A range shorter than
-    /// the time between two refused runs holds none of them, so there the hover keeps that text after the sentence.</summary>
+    /// the time between two refused runs holds none of them, so there the hover keeps that text after the sentence. That text names what is missing now,
+    /// so a range that ended in the past gets the sentence alone (#13447).</summary>
     private async Task<PanelNoteText> WatchedPanelNotePartsAsync(
         string collectorName, int rowCount, string shortText, string fullText, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer,
         bool setupInText = false)
     {
         var watched = await PgWatchedAsync(collectorName, rowCount, startUtc, endUtc, timer);
+        setupInText = setupInText && !WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow);
         var (shortNote, fullNote) = PgRangeNote(setupInText && PgSetupIsMissing(watched) ? null : watched, shortText, fullText);
         if (setupInText && watched is { Kind: WatchKind.NotWatched, Sentence: { } sentence })
         {

@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -111,6 +112,49 @@ VALUES ($1, $2, $3, $4, 1, 1, FALSE, 'none', NULL, FALSE, FALSE, NULL, NULL)",
         finally
         {
             await LiveStoreCleanup.RunAsync(cs, bodySucceeded, DeleteAsync);
+        }
+    }
+
+    /// <summary>#13490: a named server's answer carries that server's coverage, not the fleet's.</summary>
+    [Fact]
+    public async Task GetAlertHistory_ForOneServer_SaysHowFarBackThatServersDataGoes()
+    {
+        var cs = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        const int olderServer = -482202;
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        async Task CleanAsync(NpgsqlConnection c, CancellationToken token)
+        {
+            await DeleteAsync(c, token);
+            await DarlingMcpTestData.ExecAsync(c, token, "DELETE FROM wait_stats WHERE server_id IN ($1, $2)", ServerId, olderServer);
+            await DarlingMcpTestData.ExecAsync(c, token, "DELETE FROM servers WHERE server_id = $1", olderServer);
+        }
+
+        var bodySucceeded = false;
+        try
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await CleanAsync(connection, ct);
+            await SeedAsync(connection, now, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, olderServer, "host-482202", ct);
+            foreach (var (id, name, at) in new[] { (ServerId, StorageName, now.AddHours(-1)), (olderServer, "host-482202", now.AddHours(-72).AddMinutes(5)) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type) VALUES ($1,$2,$3,$4,'SOS_SCHEDULER_YIELD')",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), id, name);
+            }
+
+            await using var postgres = OpenDataSource(cs);
+            using var answer = JsonDocument.Parse(await DarlingMcpAlertTools.GetAlertHistory(postgres, DisplayName, 72, 50, cancellationToken: ct));
+            Assert.True(answer.RootElement.GetProperty("window_truncated").GetBoolean());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs, bodySucceeded, CleanAsync);
         }
     }
 

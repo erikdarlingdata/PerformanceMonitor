@@ -65,7 +65,7 @@ public sealed partial class McpAlertTools
         [Description("Return each row's whole detail_text instead of a 400-character preview. Default false.")] bool full_text = false)
     {
         var answer = await GetAlertHistoryCore(dataService, hours_back, limit, as_of, include_dismissed, metric_name, family, include_streak, server_name, serverManager, full_text);
-        /* #7005: the floor is the store's data floor (the wait_stats collector, which every collecting server runs every cycle: the oldest of its runs or rows any server has in the window; not the collection log, which also holds the Query Store backfill's older runs),
+        /* #7005: the floor is the store's data floor (the wait_stats collector, which every collecting server runs every cycle: the oldest of its runs or rows the named server, or any server, has in the window; not the collection log, which also holds the Query Store backfill's older runs),
            not the oldest alert row: a window that holds no alert is not truncation, a window that starts before the data is. The alert log is
            archived and pruned with the collector tables (ArchiveService.ArchivableTables), so it has no earlier cutoff of its own. */
         if (McpHelpers.ValidateWindow(hours_back, as_of, AlertHistoryMaxHours, out var windowEnd) != null)
@@ -76,10 +76,23 @@ public sealed partial class McpAlertTools
         try
         {
             var windowStart = windowEnd.AddHours(-hours_back);
+            /* #13490: a named server's answer carries that server's coverage. A name that does not resolve is a refusal already. */
+            int? serverId = null;
+            if (!string.IsNullOrWhiteSpace(server_name) && serverManager is not null)
+            {
+                var (resolved, error) = ServerResolver.ResolveOrError(serverManager, server_name);
+                if (error != null) return answer;
+                serverId = resolved.ServerId;
+            }
+
             return await McpQueryTools.WithProbedWindowNoticeAsync(
                 answer,
-                () => dataService.GetFleetWindowFloorAsync(QueryWindowRelation.WaitStats, windowStart, windowEnd),
-                () => dataService.GetOldestFleetWindowRowAsync(QueryWindowRelation.WaitStats),
+                () => serverId is { } id
+                    ? dataService.GetQueryWindowFloorAsync(QueryWindowRelation.WaitStats, id, windowStart, windowEnd)
+                    : dataService.GetFleetWindowFloorAsync(QueryWindowRelation.WaitStats, windowStart, windowEnd),
+                () => serverId is { } id
+                    ? dataService.GetOldestWindowRowAsync(QueryWindowRelation.WaitStats, id)
+                    : dataService.GetOldestFleetWindowRowAsync(QueryWindowRelation.WaitStats),
                 windowStart, windowEnd, "collector data");
         }
         catch (Exception ex)

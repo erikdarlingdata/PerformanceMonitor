@@ -102,8 +102,12 @@ function panelMemoryKey(read, params, spec) {
   return read + "|" + JSON.stringify(params || {}) + "|" + spec.title;
 }
 /* `statusKey`: the field of a data answer that holds "not_collected" when the panel's own list does not exist on this kind of server while a
-   sibling list does (an Azure server has signals and no control-plane events). The panel then takes that as its whole answer. */
+   sibling list does (an Azure server has signals and no control-plane events). The panel then takes that as its whole answer.
+   `rowsWhenUnavailable` (#13585): the panel draws the rows an unavailable reply still carries. */
 function panelAnswer(spec, res) {
+  if (spec.rowsWhenUnavailable && res.kind === "empty" && res.status === "unavailable" && (getPath(res.data, spec.rowsKey) || []).length > 0) {
+    return { ...res, kind: "data" };
+  }
   if (!spec.statusKey || res.kind !== "data" || getPath(res.data, spec.statusKey) !== "not_collected") return res;
   if ((getPath(res.data, spec.rowsKey) || []).length > 0) return res;
   const message = emptyMessageText({ message: getPath(res.data, spec.noteKey) || spec.emptyText });
@@ -187,9 +191,11 @@ export function fanout(read, params, specs, intro = null) {
       notedAllClear = notedAllClear || (allClear && (said || !!note));
       return note;
     };
+    const answer = res;
     specs.forEach((spec, i) => {
       const body = shells[i].body;
-      const own = panelAnswer(spec, res);
+      const own = panelAnswer(spec, answer);
+      const res = own.kind === "data" ? own : answer;
       if (hidesPanel(spec, own, shells[i], keys[i])) return;
       if (own !== res) {
         body.className = holdBodyClass(spec);
@@ -1541,10 +1547,11 @@ export const COLLECTOR_COLUMNS = [
      every other cell blank. Composed server-side from the shared formatter, like the two columns above. */
   { key: "regression_finding", label: "Regression", clamp: true, localizeText: true, plain: true },
   /* #5249: a PostgreSQL collector this server's engine does not collect (a collector this engine kind can never run: an Aurora-only reader on stock PostgreSQL, the sampler on Aurora) has no log row,
-     so the server lists it with status not_collected and the sentence saying why. The status paints with the
+     so the server lists it with status not_collected and the sentence saying why. A collector with a run time and no run in the
+     7 days (#13585) carries its sentence here too. The status paints with the
      neutral Unknown band, not an error one: a gate is not a fault. Left out unless a row has a message, so a
      server with no such collector (and every SQL Server tab) shows no column of dashes. */
-  { key: "message", label: "Why not collected", clamp: true, localizeText: true, hideWhenEmpty: true, plain: true },
+  { key: "message", label: "Message", clamp: true, localizeText: true, hideWhenEmpty: true, plain: true },
 ];
 
 export const HEAVIEST_COLUMNS = [

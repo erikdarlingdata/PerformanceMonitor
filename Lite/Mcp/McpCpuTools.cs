@@ -42,7 +42,7 @@ public sealed class McpCpuTools
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_utilization", awsRdsKind: AwsRdsKind.None)
                         /* #10212: the collector's newest run recorded a named precondition: say what to fix (the notice leaves a precondition bare). */
-                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_utilization")
+                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_utilization", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No CPU utilization data available."),
                     dataService, QueryWindowRelation.CpuUtilization, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_utilization_stats");
             }

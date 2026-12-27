@@ -99,13 +99,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
             }
 
             /* The four public tools that gained database_name take it last, and a blank is every database. */
-            var sizes = await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, "  ", ct);
+            var sizes = await DarlingMcpObjectStatsTools.GetDatabaseSizes(postgres, serverName, "  ", cancellationToken: ct);
             Assert.Equal(new[] { A, B, C }, DatabasesIn(sizes, "databases"));
             Assert.True(HasEchoKey(sizes));
             Assert.Null(Echo(sizes));
             Assert.Equal(new[] { A },DatabasesIn(await DarlingMcpObjectStatsTools.GetTableIndexSizes(postgres, serverName, database_name: A, cancellationToken: ct), "tables"));
-            Assert.Equal(new[] { C }, DatabasesIn(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, C, ct), "databases"));
-            Assert.Equal(new[] { B }, DatabasesIn(await DarlingMcpDataTools.GetFileIoStats(postgres, serverName, B, ct), "files"));
+            Assert.Equal(new[] { C }, DatabasesIn(await DarlingMcpPvsTools.GetPvsStats(postgres, serverName, 0, C, cancellationToken: ct), "databases"));
+            Assert.Equal(new[] { B }, DatabasesIn(await DarlingMcpDataTools.GetFileIoStats(postgres, serverName, B, cancellationToken: ct), "files"));
         }, Cleanup);
 
     /// <summary>The empty answers of the three tools that gained <c>database_name</c> say which databases they were limited to.</summary>

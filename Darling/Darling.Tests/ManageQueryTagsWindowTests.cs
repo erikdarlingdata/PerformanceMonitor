@@ -184,6 +184,67 @@ public sealed class ManageQueryTagsWindowTests
         return (new QueryTagRuleStore(source), (await model.ReadSnapshotAsync()).Tags.Single().Id);
     }
 
+    /// <summary>#13646: the buttons and the server list are off while a save runs, so a second press cannot act on boxes that still show the
+    /// state before it. They come back after the save, and after one that fails.</summary>
+    [Fact]
+    public async Task TheServerTagButtons_AreOffWhileASaveRuns_AndComeBack()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        await using var holder = new NpgsqlConnection(ViewerConnection(scratch));
+        await holder.OpenAsync(ct);
+        await DarlingMcpTestData.RegisterServerAsync(holder, 31, "tagged", ct);
+        await using var viewer = new ViewerDataService(ViewerConnection(scratch));
+        await viewer.CreateServerTagAsync("Reports", null, ct);
+
+        RunWindow(() => new ManageTagsWindow(viewer, [new DarlingServer(31, "tagged", "tagged", true, null)]), async window =>
+        {
+            await UntilAsync(() => window.TagTree.Items.Count == 1, "the tags to load");
+            window.TagTree.UpdateLayout();
+            ((TreeViewItem)window.TagTree.ItemContainerGenerator.ContainerFromIndex(0)).IsSelected = true;
+            await UntilAsync(() => window.CheckAllButton.IsEnabled, "the tag to be selected");
+
+            await using (var held = await holder.BeginTransactionAsync(ct))
+            {
+                await using (var table = new NpgsqlCommand("LOCK TABLE server_tag_map IN ACCESS EXCLUSIVE MODE", holder, held))
+                {
+                    await table.ExecuteNonQueryAsync(ct);
+                }
+
+                Press(window.CheckAllButton);
+                Assert.Equal((false, false, false), (window.CheckAllButton.IsEnabled, window.UncheckAllButton.IsEnabled, window.ServerCheckList.IsEnabled));
+                await held.RollbackAsync(ct);
+            }
+
+            await UntilAsync(() => window.UncheckAllButton.IsEnabled && window.ChangedAny, "the save to finish");
+            Assert.True(Assert.Single(window.ServerCheckList.Items.Cast<ServerCheckItem>()).IsChecked);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => window.SaveAsync(() => Task.FromException(new InvalidOperationException("refused"))));
+            Assert.True(window.CheckAllButton.IsEnabled);
+        });
+    }
+
+    /// <summary>#13646: a Run Custom View window that closes while its server list loads runs no panel after it.</summary>
+    [Fact]
+    public async Task ARunWindowClosedWhileItsServerListLoads_StartsNothingMore()
+    {
+        await using var viewer = new ViewerDataService("Host=127.0.0.1;Port=1;Username=u;Database=d");
+        var servers = new TaskCompletionSource<List<DarlingServer>>();
+        var asked = false;
+        var view = new CustomView(1, "Notes", "{\"kind\":\"notebook\",\"cells\":[{\"type\":\"markdown\",\"text\":\"note\"}]}", null, 1, default, default, null, null, false, null, true);
+
+        RunWindow(() => new CustomViewRunWindow(viewer, view) { ReadServers = _ => { asked = true; return servers.Task; } }, async window =>
+        {
+            await UntilAsync(() => asked, "the server list to be asked for");
+            window.Close();
+            servers.SetResult([new DarlingServer(31, "late", "late", true, null)]);
+            await window.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+
+            Assert.Null(window.ServerBox.ItemsSource);
+            Assert.Empty(window.Panels.Children);
+        });
+    }
+
     private static void RunWindow<T>(Func<T> create, Func<T, Task> body)
         where T : Window =>
         StaTestThread.Run(async () =>

@@ -75,7 +75,7 @@ public sealed class DarlingMcpHealthToolsSurfaceAndSqlTests
     }
 
     [Theory]
-    [InlineData("get_server_summary", "server_name")]
+    [InlineData("get_server_summary", "server_name,as_of")]
     [InlineData("get_daily_summary", "server_name,summary_date")]
     /* The range read is a SIBLING rather than a wider get_daily_summary: the single-day tool returns a flat
        object of scalars and this returns rows. (The Overview tab reads only this one since #3905, drawing

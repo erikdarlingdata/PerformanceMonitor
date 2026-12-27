@@ -223,6 +223,48 @@ public sealed class QueryStoreRegressionLivePlanHoldOffTests : IClassFixture<Sha
         Assert.DoesNotContain(SlowDb, result.Slow ?? new HashSet<string>());
     }
 
+    /// <summary>
+    /// #13652: with a connection per database, only the read after the login decides about the hold. The clock is set by the test: the login
+    /// and the read each take their share of the 1 s budget. A login of the whole budget never opens. A plan that arrived is kept.
+    /// </summary>
+    [Theory]
+    [InlineData(1000, 0, false)]
+    [InlineData(700, 300, false)]
+    [InlineData(200, 800, true)]
+    public async Task OnlyTheReadAfterTheLogin_HoldsADatabaseWithItsOwnConnection(int loginMs, int readMs, bool held)
+    {
+        await SeedRegressedAsync(SlowDb, 1, 51);
+        await SeedRegressedAsync(SlowDb, 2, 52);
+        _arrivesBeforeTheCut = 51;
+        LiveQueryStorePlanFetch perDatabase = (planIds, budget, ct) => LocalDataService.ReadQueryStorePlansPerDatabaseAsync(
+            planIds, budget,
+            async (_, token) =>
+            {
+                if (!_slowAnswers)
+                    _clock.Advance(TimeSpan.FromMilliseconds(loginMs));
+                if (!_slowAnswers && readMs == 0)
+                    await Task.Delay(Timeout.Infinite, token);
+                return (null, (name, ids, seconds, readToken) =>
+                {
+                    if (!_slowAnswers)
+                        _clock.Advance(TimeSpan.FromMilliseconds(readMs));
+                    return ReadPlansAsync(name, ids, seconds, readToken);
+                });
+            },
+            ct, _clock);
+
+        var first = await ReadAsync(fetch: perDatabase);
+        Assert.Contains(SlowDb, Note(first), StringComparison.Ordinal);
+        if (readMs > 0)
+            Assert.Equal("(51)", Value(first, 1));
+
+        _asked.Clear();
+        _slowAnswers = true;
+        await ReadAsync(fetch: perDatabase);
+
+        Assert.Equal(held ? 0 : 1, _asked.Count);
+    }
+
     private async Task<IReadOnlyDictionary<long, string>?> ReadPlansAsync(
         string database, IReadOnlyList<long> planIds, int secondsLeft, CancellationToken token)
     {
@@ -303,5 +345,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 'Regular', $8, $9, $9, 100, $1, 'SELECT 1', 
         internal void Advance(TimeSpan by) => _now += by;
 
         public override DateTimeOffset GetUtcNow() => _now;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _now.UtcTicks;
     }
 }

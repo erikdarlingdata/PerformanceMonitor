@@ -42,7 +42,7 @@ public sealed partial class DarlingWorker
     /// <summary>
     /// The <c>fetch_plan</c> handler: reads a plan from the target's LIVE plan cache by sql_handle (deadlock or blocked-process
     /// processes) or plan_handle (query-grid rows), neither of which the store holds. Delegates to <see cref="PgPlanFetcher"/>
-    /// (<see cref="PgPlanFetcher.FetchPlanXmlAsync"/>, <see cref="PgPlanFetcher.FetchPlanBySqlHandleAsync"/>). Takes no collection
+    /// (<see cref="PgPlanFetcher.FetchPlanXmlAsync(int, string?, string, CancellationToken)"/>, <see cref="PgPlanFetcher.FetchPlanBySqlHandleAsync"/>). Takes no collection
     /// gate: a DMV plan read writes nothing. A plan aged out of the cache, or a fetch error the fetcher swallows, is a clean "not in cache".
     /// </summary>
     private async Task<CommandOutcome> RunFetchPlanAsync(
@@ -77,7 +77,7 @@ public sealed partial class DarlingWorker
            by-plan_handle arm did not, so a cancelled fetch_plan command kept a session open on the
            monitored server for whichever key the caller happened to use. */
         var planXml = request.UsePlanHandle
-            ? await planFetcher.FetchPlanXmlAsync(serverId, request.PlanHandle!, cancellationToken)
+            ? await planFetcher.FetchPlanXmlAsync(serverId, request.DatabaseName, request.PlanHandle!, cancellationToken)
             : await planFetcher.FetchPlanBySqlHandleAsync(
                 serverId, request.DatabaseName, request.SqlHandle!,
                 request.StatementStartOffset, request.StatementEndOffset, cancellationToken);

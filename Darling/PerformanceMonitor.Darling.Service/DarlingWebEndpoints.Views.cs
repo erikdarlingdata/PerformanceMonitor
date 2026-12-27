@@ -969,7 +969,7 @@ public static partial class DarlingWebEndpoints
             ["get_client_timeouts"] = R(CatData, "Client-timeout (attention) counts, rate and top databases, applications and statements over the window, with the newest sampled events.", PServer(), PHours(1), PLimit(20), PAsOf()),
             ["get_blocking_stats"] = R(CatData, "Blocking duration and deadlock severity per minute.", PServer(), PHours(24), PDatabases(), PAsOf()),
             ["get_cpu_utilization"] = R(CatData, "CPU utilization over time.", PServer(), PHours(4), PAsOf(), PInt("bucket_minutes")),
-            ["get_file_io_stats"] = R(CatData, "Per-file IO stall/throughput stats.", PServer(), PDatabases()),
+            ["get_file_io_stats"] = R(CatData, "Per-file IO stall/throughput stats.", PServer(), PDatabases(), PAsOf()),
             ["get_memory_clerks"] = R(CatData, "Top memory clerks by allocation.", PServer()),
             ["get_memory_stats"] = R(CatData, "Server memory summary counters.", PServer()),
             ["get_perfmon_stats"] = R(CatData, "Perfmon counter values, filtered by counter/instance.", PServer(), PText("counter_name"), PText("instance_name")),
@@ -1033,7 +1033,7 @@ public static partial class DarlingWebEndpoints
             ["get_pg_server_config_changes"] = R(CatData, "PostgreSQL configuration parameters whose value CHANGED in the window, old beside new - per-database and per-role overrides included, as changed, set or reset. Nothing else can reconstruct this after the fact.", PServer(), PHours(168), PLimit(100), PAsOf()),
             ["get_schema_changes"] = R(CatData, "Schema changes recorded in the window, newest first: tables, views, indexes, constraints, triggers, functions, roles and databases on PostgreSQL, table and view history on SQL Server.", PServer(), PText("database_name"), PText("object_name"), PHours(24), PAsOf(), PBool("include_baseline", false), PLimit(50), PInt("offset", 0)),
             ["get_pg_deadlocks"] = R(CatData, "PostgreSQL deadlocks reported in the window, with the victim, the lock modes and resources, and the victim's statement. Needs nothing configured on the target.", PServer(), PHours(24), PLimit(25), PAsOf()),
-            ["get_pg_deadlock_detail"] = R(CatData, "PostgreSQL deadlock graphs in full: the whole wait graph as the server wrote it, and every participant's statement with its literals normalized. Newest first, or one by deadlock_hash.", PServer(), PText("deadlock_hash"), PLimit(5)),
+            ["get_pg_deadlock_detail"] = R(CatData, "PostgreSQL deadlock graphs in full: the whole wait graph as the server wrote it, and every participant's statement with its literals normalized. Newest first, or one by deadlock_hash.", PServer(), PText("deadlock_hash"), PLimit(5), PAsOf()),
             ["get_pg_instance_events"] = R(CatData, "Control-plane events of an Aurora, RDS or Azure PostgreSQL server from AWS or the Azure Activity Log (failover, restart, parameter_change, maintenance, low_storage, other), newest first. Filter by event_kind. Stock PostgreSQL has no control plane and answers not collected.", PServer(), PHours(24), PText("event_kind"), PLimit(50), PAsOf()),
             ["get_instance_events"] = R(CatData, "What AWS, Azure or Google Cloud recorded for a SQL Server on Amazon RDS, Azure SQL or Cloud SQL (failover, restart, parameter_change, maintenance, low_storage, other), newest first, with its newest metrics, instances or databases, and queued maintenance. Filter by event_kind. Any other SQL Server answers not collected.", PServer(), PHours(24), PText("event_kind"), PLimit(50), PAsOf()),
             ["get_pg_log_events"] = R(CatData, "PostgreSQL server-log events in the window, classified by family (error, connection, lock_wait, temp_file, autovacuum, checkpoint), newest first, SQL in them normalized. The 'check the error log' read. Filter by family and min_severity; the page says what bounded it.", PServer(), PHours(24), PText("family"), PText("min_severity"), PLimit(50), PAsOf(), PText("sqlstate"), PText("application"), PText("user"), PText("database"), PText("from"), PText("client")),
@@ -1075,7 +1075,7 @@ public static partial class DarlingWebEndpoints
             ["get_query_fleet_summary"] = R(CatTrends, "One query_hash on every monitored server: executions, CPU and elapsed time per server and database, ranked by CPU (requires query_hash); truncated says limit cut rows.", PReqText("query_hash"), PHours(168), PAsOf(), PInt("limit")),
 
             /* ── health / overview (DarlingMcpHealthTools / DarlingMcpFleetTools) ── */
-            ["get_server_summary"] = R(CatOverview, "A one-shot health summary for a server.", PServer()),
+            ["get_server_summary"] = R(CatOverview, "A one-shot health summary for a server.", PServer(), PAsOf()),
             /* #6291: a web-only read (no MCP tool behind it, see WebOnlyReadNames): the four baselines (CPU, waits per second, I/O latency, blocking)
                at the window start that the Overview strips draw their bands and anomaly markers from. Keyed by the window start the page draws. */
             ["get_overview_baselines"] = R(CatOverview, "The four baselines the Overview strips draw their band and anomaly markers from (CPU, waits per second, I/O latency, blocking): each bucket's mean and effective standard deviation at the window start, null where there is not enough history.", PServer(), PReqText("window_start")),
@@ -1083,7 +1083,7 @@ public static partial class DarlingWebEndpoints
             ["get_daily_summary_range"] = R(CatOverview, "One daily health summary per collected day over a span of days - the Performance Calendar's month grid.", PServer(), PInt("days_back", 30), PAsOf()),
             ["get_fleet_overview"] = R(CatOverview, "The banded cross-server fleet roll-up.", PHours(DefaultFleetHours), PTextDefault("detail", "summary"), PBool("worst_only", false), PText("band")),
             ["get_sweep_reports"] = R(CatOverview, "The scheduled Fleet Sweep Reports: the sweep timeline for the window, the newest sweep in full, and the watch-item worklist - or one sweep by sweep_id (a string; the ids do not survive a JSON number round trip).", PHours(1), PAsOf(), PText("sweep_id"), PText("watch_state")),
-            ["get_ag_health"] = R(CatOverview, "Availability Group topology: replicas and per-database secondary state.", PServer(), PLimit(DarlingMcpAgTools.DefaultGroupLimit)),
+            ["get_ag_health"] = R(CatOverview, "Availability Group topology: replicas and per-database secondary state.", PServer(), PLimit(DarlingMcpAgTools.DefaultGroupLimit), PAsOf()),
             ["get_store_metrics"] = R(CatOverview, "The monitoring store's own size/compression/growth (self-metrics): a summary by default, object_kind to list one kind, an exact object_name for one object's daily series.", PInt("days_back", 30), PText("object_kind"), PText("object_name"), PLimit(DarlingMcpStoreMetricsTools.DefaultLimit), PInt("wal_hours_back", DarlingStoreWalReader.DefaultHoursBack), PBool("table_activity", false), PHours(DarlingStoreTableActivityRead.DefaultHours), PText("rank_by"), PAsOf()),
             ["get_store_table_health"] = R(CatOverview, "The health of the monitoring store's OWN tables: size split, estimated empty space from table statistics (an estimate, null with a reason when statistics are missing or stale), dead rows, last vacuum and analyze, autovacuum off, 7-day growth, and which tables are rewrite candidates.", PTop(DarlingMcpStoreTableHealthTools.DefaultTop), PBool("candidates_only", false), PText("section")),
             ["measure_store_table"] = R(CatOverview, "MEASURES the empty space of ONE store table (which file pages hold a live row): total and empty pages, rows per used page, the occupancy histogram, and a verdict (dense, only a rewrite returns the space, or VACUUM can truncate the tail). table is schema-qualified.", PText("table")),
@@ -1112,8 +1112,8 @@ public static partial class DarlingWebEndpoints
             ["get_headroom_projection"] = R(CatMemoryGrants, "PerfCast's CPU headroom projection, limits and plan risk for one server.", PServer(), PInt("lookback_days", 28), PInt("lookahead_days", 28), PDouble("queries_multiplier", 1), PText("level_shift"), PBool("include_hours", false), PAsOf(), PInt("offset", 0)),
 
             /* ── object / index stats (DarlingMcpObjectStatsTools) ── */
-            ["get_database_sizes"] = R(CatObjects, "Per-database size breakdown.", PServer(), PDatabases()),
-            ["get_pvs_stats"] = R(CatObjects, "ADR persistent version store state per database, with an optional top-5 size trend.", PServer(), PInt("trend_hours_back", 0), PDatabases()),
+            ["get_database_sizes"] = R(CatObjects, "Per-database size breakdown.", PServer(), PDatabases(), PAsOf()),
+            ["get_pvs_stats"] = R(CatObjects, "ADR persistent version store state per database, with an optional top-5 size trend.", PServer(), PInt("trend_hours_back", 0), PDatabases(), PAsOf()),
             ["get_index_usage"] = R(CatObjects, "Index usage (seeks/scans/updates) per index. Unused-first, so pass database_name unless you want a server-wide sweep; the answer carries matching_index_count and truncated.", PServer(), PDatabases(), PLimit(200)),
             ["get_object_locking"] = R(CatObjects, "Per-object locking/contention stats.", PServer(), PLimit(200), PDatabases(), PText("detail_database"), PText("detail_schema"), PText("detail_table"), PText("detail_index")),
             ["get_table_index_sizes"] = R(CatObjects, "Per-table/index size breakdown.", PServer(), PDatabases()),
@@ -1124,7 +1124,7 @@ public static partial class DarlingWebEndpoints
             ["get_plan_cache_bloat"] = R(CatPlanCache, "Plan-cache bloat / single-use plan indicators.", PServer(), PHours(24), PAsOf()),
 
             /* ── jobs (DarlingMcpJobTools) ── */
-            ["get_running_jobs"] = R(CatJobs, "Currently-running SQL Agent jobs.", PServer()),
+            ["get_running_jobs"] = R(CatJobs, "Currently-running SQL Agent jobs.", PServer(), PAsOf()),
             ["get_agent_alerts"] = R(CatJobs, "The SQL Server Agent alerts defined on an instance, and the gaps in them (no alert for severities 19 to 25 or errors 823 to 825, an alert that notifies no one, a disabled alert, an alert that fired and told no one).", PServer(), PHours(24), PAsOf()),
             ["get_job_history"] = R(CatJobs, "Retained SQL Agent job runs, newest first; omit server for every server.", PServer(), PHours(24), PText("job_name"), PText("status"), PText("category"), PLimit(100), PInt("min_duration_seconds"), PAsOf()),
 

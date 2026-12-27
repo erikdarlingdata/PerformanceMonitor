@@ -71,13 +71,14 @@ public sealed partial class LocalDataService
     /// <see cref="QueryStoreFinishedIntervals.Window.Late"/> is read over its own window. Every row carries the lengths of the windows it was read over.
     /// </summary>
     public async Task<List<QueryStatsComparisonItem>> GetFinishedQueryStoreComparisonAsync(
-        int serverId, QueryStoreFinishedIntervals.Window window, Func<DateTime, DateTime, (DateTime From, DateTime To)> baselineOf, IReadOnlyList<string>? databaseNames = null)
+        int serverId, QueryStoreFinishedIntervals.Window window, Func<DateTime, DateTime, (DateTime From, DateTime To)> baselineOf, IReadOnlyList<string>? databaseNames = null,
+        QueryTagReadScope? tags = null)
     {
         var items = new List<QueryStatsComparisonItem>();
         async Task ReadAsync(DateTime start, DateTime end, IReadOnlyList<string>? databases, IReadOnlyList<string>? excluded)
         {
             var (from, to) = baselineOf(start, end);
-            var rows = await GetQueryStoreComparisonAsync(serverId, start, end, from, to, databases, excluded);
+            var rows = await GetQueryStoreComparisonAsync(serverId, start, end, from, to, databases, excluded, tags);
             ComparisonItemBase.StampWindows(rows, start, end, from, to);
             items.AddRange(rows);
         }

@@ -2098,7 +2098,7 @@ public partial class SettingsWindow : Window
         finally
         {
             TestPagerDutyButton.Content = "Send Test Notification";
-            TestPagerDutyButton.IsEnabled = true;
+            TestPagerDutyButton.IsEnabled = PagerDutyWebhookEnabledCheckBox.IsChecked == true;
         }
     }
 
@@ -2129,7 +2129,7 @@ public partial class SettingsWindow : Window
         finally
         {
             TestTeamsButton.Content = "Send Test to _Teams";
-            TestTeamsButton.IsEnabled = true;
+            TestTeamsButton.IsEnabled = TeamsWebhookEnabledCheckBox.IsChecked == true;
         }
     }
 
@@ -2160,7 +2160,7 @@ public partial class SettingsWindow : Window
         finally
         {
             TestSlackButton.Content = "Send Test to Slac_k";
-            TestSlackButton.IsEnabled = true;
+            TestSlackButton.IsEnabled = SlackWebhookEnabledCheckBox.IsChecked == true;
         }
     }
 
@@ -2224,7 +2224,7 @@ public partial class SettingsWindow : Window
         finally
         {
             TestGenericButton.Content = "Send Test to _Webhook";
-            TestGenericButton.IsEnabled = true;
+            TestGenericButton.IsEnabled = GenericWebhookEnabledCheckBox.IsChecked == true;
         }
     }
 

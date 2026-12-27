@@ -169,7 +169,7 @@ public sealed class DarlingMcpPlanCorrectionTools
                 return McpHelpers.WithDatabase(
                            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_correction", cancellationToken)
                            /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of an empty or unavailable answer. */
-                           ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_correction", cancellationToken),
+                           ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_correction", (windowStart, windowEnd), cancellationToken),
                            databaseFilter.Describe())
                     ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase("empty",
                         await EmptyTextAsync(postgres, resolved.ServerId, resolved.DisplayName, hours_back, databaseFilter, queryId, notice, cancellationToken),

@@ -1043,16 +1043,26 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
         }
 
         var resolved = await StepAsync("the resolved journal", () => SweepResolvedAsync(connection, now, cancellationToken));
-        var followUps = await StepAsync("the follow-ups", () => SweepFollowUpsAsync(connection, now, cancellationToken));
+        List<Guid> due = [];
+        await StepAsync("the list of follow-ups", async () => (due = await DueFollowUpsAsync(connection, now, cancellationToken)).Count);
+        var followUps = 0;
+        foreach (var earlier in _followUpBackoff.Take(due, id => id))
+        {
+            var failed = failures.Count;
+            followUps += await StepAsync($"the follow-up of request {earlier:D}", () => OpenFollowUpAsync(connection, earlier, now, cancellationToken));
+            _followUpBackoff.Record(earlier, failures.Count > failed);
+        }
+
         return new InvestigationSweepResult(lapsed, expired) { Resolved = resolved, FollowUps = followUps, Failures = failures };
     }
 
     /// <summary>
     /// The follow-up sweep (#6012): for each reported request whose <c>follow_up_at</c> has come and that has no follow-up, opens
     /// a request naming it in <c>follow_up_of</c> and journals one <c>follow_up</c> event (trigger <c>time</c>). Lite has no event
-    /// delivery, so an agent finds the follow-up in the request list. Returns the follow-ups opened.
+    /// delivery, so an agent finds the follow-up in the request list. Each opens in a transaction of its own (#13646), so one that fails holds
+    /// back no other.
     /// </summary>
-    private async Task<int> SweepFollowUpsAsync(DuckDBConnection connection, DateTime now, CancellationToken cancellationToken)
+    private static async Task<List<Guid>> DueFollowUpsAsync(DuckDBConnection connection, DateTime now, CancellationToken cancellationToken)
     {
         var due = new List<Guid>();
         using (var candidates = Command(connection, DueFollowUpsSql, now))
@@ -1064,24 +1074,29 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
             }
         }
 
-        foreach (var earlier in due)
-        {
-            var followUpId = Guid.NewGuid();
-            int routeId, serverId;
-            using (var insert = Command(connection, OpenFollowUpSql, followUpId, earlier, now))
-            using (var returned = await insert.ExecuteReaderAsync(cancellationToken))
-            {
-                await returned.ReadAsync(cancellationToken);
-                routeId = returned.GetInt32(0);
-                serverId = returned.GetInt32(1);
-            }
+        return due;
+    }
 
-            await ExecAsync(connection, CopyFollowUpAlertsSql, cancellationToken, followUpId, earlier);
-            await JournalAsync(connection, now, followUpId, routeId, serverId, InvestigationEvents.FollowUp, "service",
-                null, "{\"follow_up_of\":\"" + earlier.ToString("D") + "\",\"trigger\":\"time\"}", InvestigationEvents.FollowUpOnceKey(earlier), cancellationToken);
+    private readonly InvestigationSweepBackoff _followUpBackoff = new();
+
+    /// <summary>Opens the follow-up of one request. Returns 1.</summary>
+    private async Task<int> OpenFollowUpAsync(DuckDBConnection connection, Guid earlier, DateTime now, CancellationToken cancellationToken)
+    {
+        var followUpId = Guid.NewGuid();
+        int routeId, serverId;
+        using (var insert = Command(connection, OpenFollowUpSql, followUpId, earlier, now))
+        using (var returned = await insert.ExecuteReaderAsync(cancellationToken))
+        {
+            await returned.ReadAsync(cancellationToken);
+            routeId = returned.GetInt32(0);
+            serverId = returned.GetInt32(1);
         }
 
-        return due.Count;
+        await ExecAsync(connection, CopyFollowUpAlertsSql, cancellationToken, followUpId, earlier);
+        await JournalAsync(connection, now, followUpId, routeId, serverId, InvestigationEvents.FollowUp, "service",
+            null, "{\"follow_up_of\":\"" + earlier.ToString("D") + "\",\"trigger\":\"time\"}", InvestigationEvents.FollowUpOnceKey(earlier), cancellationToken);
+
+        return 1;
     }
 
     /* #6010, D7 (Darling's #6003): a live request is resolved when EVERY metric linked to it has a resolution row after that

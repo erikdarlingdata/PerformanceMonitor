@@ -76,6 +76,10 @@ public sealed class PgCronJobRunsCollector : PostgresCollectorDefinitionBase<PgC
         "Jobs of other logins may be hidden: row security on the pg_cron tables shows a login only the jobs it scheduled itself. "
         + "To show every job, run these in the database that has pg_cron, as the owner of its tables or a superuser: " + PolicyStatements;
 
+    /// <summary><see cref="JobsHiddenNote"/> for a range that ended in the past: the policies can be there today, so no step is named (#13447).</summary>
+    public const string JobsHiddenThenNote =
+        "Jobs of other logins may have been hidden in this range: row security on the pg_cron tables showed the monitoring login only the jobs it scheduled itself.";
+
     /* The version gates come from upstream's extension scripts (github.com/citusdata/pg_cron): pg_cron--1.0--1.1.sql adds cron.job.active,
        and pg_cron--1.2--1.3.sql creates cron.job_run_details and adds cron.job.jobname in the same script. */
 
