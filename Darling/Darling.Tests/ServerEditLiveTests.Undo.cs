@@ -204,6 +204,11 @@ public sealed partial class ServerEditLiveTests
 
             var undo = removed["undo"]!;
             Assert.Equal("add_servers", (string)undo["tool"]!);
+            var literals = Parse(McpDataDetailMasker.ForAnswer(McpDataDetail.MaskLiterals).Answer(removed.ToJsonString()));
+            Assert.True(JsonNode.DeepEquals(undo, literals["undo"]));
+            var metadata = Parse(McpDataDetailMasker.ForAnswer(McpDataDetail.MetadataOnly).Answer(removed.ToJsonString()));
+            Assert.Null(metadata["undo"]);
+            Assert.Equal((string)removed["undo_note"]! + " " + McpDataDetailMasker.UndoLeftOut, (string?)metadata["undo_note"]);
             var serversJson = ((string)undo["arguments"]!["servers_json"]!).Replace(Edit.PasswordPlaceholder, "Synth-Undo-Pw-4", StringComparison.Ordinal);
             var replay = Parse(await Edit.AddServersAsync(rig.Owner, serversJson, Reachable, ct, TestKeyRings.Healthy));
             Assert.Equal(1, (int)replay["added"]!);

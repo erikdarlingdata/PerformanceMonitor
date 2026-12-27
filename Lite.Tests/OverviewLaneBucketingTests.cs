@@ -175,7 +175,7 @@ public sealed class OverviewLaneBucketingTests : IClassFixture<SharedDuckDbFixtu
             (collection_id, collection_time, server_id, server_name, sample_time,
              sqlserver_cpu_utilization, other_process_cpu_utilization)
             VALUES ($1, $2, $3, $4, $5, $6, $7)";
-        foreach (var v in new object[] { _nextId--, DateTime.UtcNow, ServerId, ServerName, sampleTime, sqlCpu, otherCpu })
+        foreach (var v in new object[] { _nextId--, sampleTime, ServerId, ServerName, sampleTime, sqlCpu, otherCpu })
         {
             cmd.Parameters.Add(new DuckDBParameter { Value = v });
         }

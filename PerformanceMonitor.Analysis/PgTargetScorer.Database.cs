@@ -112,12 +112,17 @@ public static partial class PgTargetScorer
     public const string LogAuthWithAddressKey = "events_with_client_address";
     public const string LogAuthAddressesKey = "client_addresses_stored";
 
+    /// <summary>Metadata keys (#13464): how many 53200 events say "out of shared memory" (the shared lock table) and how many "out of memory" (a backend).</summary>
+    public const string LogSharedMemoryEventsKey = "shared_memory_events";
+    public const string LogBackendMemoryEventsKey = "backend_memory_events";
+
     /// <summary>Metadata keys of the #12187 exhaustion facts that carry a setting's current value from the config snapshot (kB for memory and the temp file limit, -1 = unlimited for the limit).</summary>
     public const string LogSettingTempFileLimitKbKey = "set_temp_file_limit_kb";
     public const string LogSettingWorkMemKbKey = "set_work_mem_kb";
     public const string LogSettingHashMemMultiplierKey = "set_hash_mem_multiplier";
     public const string LogSettingMaintenanceWorkMemKbKey = "set_maintenance_work_mem_kb";
     public const string LogSettingMaxConnectionsKey = "set_max_connections";
+    public const string LogSettingMaxLocksPerTransactionKey = "set_max_locks_per_transaction";
     public const string LogSettingReservedConnectionsKey = "set_superuser_reserved_connections";
     /// <summary><c>reserved_connections</c>, PostgreSQL 16 and later: slots held back for <c>pg_use_reserved_connections</c> members, taken off the application's share too. Absent below 16.</summary>
     public const string LogSettingReservedConnectionsPg16Key = "set_reserved_connections";

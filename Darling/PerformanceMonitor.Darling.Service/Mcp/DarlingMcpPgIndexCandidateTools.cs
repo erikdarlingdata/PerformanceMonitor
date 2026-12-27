@@ -114,7 +114,7 @@ public sealed class DarlingMcpPgIndexCandidateTools
                 postgres, resolved.ServerId, start, windowEnd, database_name, maxPredicates,
                 async (source, collector, s, e, ct) =>
                 {
-                    var miss = await MissAsync(postgres, resolved, source, collector, s, e, ct);
+                    var miss = await MissAsync(postgres, resolved, source, collector, database_name, s, e, ct);
                     /* #12963: a clean run whose rows were purged since proves nothing about the window. */
                     if (miss.State != "empty")
                     {
@@ -236,13 +236,14 @@ public sealed class DarlingMcpPgIndexCandidateTools
     /// a clean run in the window, else <c>unavailable</c>. The collector names are literals because the wiring pins scan the calls for them.
     /// </summary>
     private static async Task<PgIndexCandidateComposition.SourceResult> MissAsync(
-        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, string source, string collector, DateTime start, DateTime end, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, string source, string collector, string? databaseName, DateTime start, DateTime end, CancellationToken cancellationToken)
     {
         var envelope = collector == PgIndexCandidateComposition.ForeignKeyCollector
             ? await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken)
                 ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken)
             : await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken)
                 ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken);
+        envelope ??= await DarlingRuntimePrecondition.DatabaseNotCollectedAsync(postgres, resolved.ServerId, resolved.DisplayName, databaseName, end, cancellationToken);
 
         if (envelope is not null)
         {

@@ -164,6 +164,8 @@ internal static class PgDisplay
         public string IsWinnerText { get; init; } = "";
         public string XminAge { get; init; } = "";
         public string PeakXminAge { get; init; } = "";
+        /// <summary>Who set <see cref="PeakXminAge"/>, which can be another holder than <see cref="Holder"/> (#13453).</summary>
+        public string PeakHolder { get; init; } = "";
         public string WinnerShare { get; init; } = "";
         public string MeasuredAt { get; init; } = "";
         /// <summary>The UTC instant <see cref="MeasuredAt"/> is formatted from. The column sorts by it, not by that text.</summary>
@@ -196,6 +198,7 @@ internal static class PgDisplay
         IsWinnerText = row.IsWinner ? "yes" : "",
         XminAge = Count(row.XminAge),
         PeakXminAge = Count(row.PeakXminAge),
+        PeakHolder = row.PeakHolder ?? "",
         /* The share, not the raw count. A slot that won 58 of 60 captures is a standing problem someone
            needs to own; a session that won twice is a query that ran long and finished. Reporting only the
            current holder makes those two look the same. Over EVERY capture in the window, the denominator
@@ -3180,7 +3183,7 @@ internal static class PgDisplay
                 var qualified = $"{row.SchemaName}.{row.SequenceName}";
                 var note = result.Status switch
                 {
-                    "not_readable" => $"Not readable by the monitoring login. GRANT SELECT ON SEQUENCE {qualified} TO <login> makes it readable.",
+                    "not_readable" => $"Not readable by the monitoring login. GRANT SELECT ON SEQUENCE {PgCommandName.Qualify(row.SchemaName, row.SequenceName)} TO <login> makes it readable.",
                     "cycling" => "Cycles, so it never runs out and is not graded.",
                     "unbounded" => "No distance to grade: a zero increment or equal bounds.",
                     _ => "",
@@ -3692,7 +3695,7 @@ internal static class PgDisplay
                 {
                     Database = r.Datname ?? "",
                     Table = r.Relation ?? "",
-                    Kind = r.IsAnalyze == true ? "Analyze" : r.ToPreventWraparound == true ? "Anti-wraparound vacuum" : "Vacuum",
+                    Kind = r.Phase == PgAutovacuumPhase.BrinSummarize ? "BRIN summarize" : r.IsAnalyze == true ? "Analyze" : r.ToPreventWraparound == true ? "Anti-wraparound vacuum" : "Vacuum",
                     Phase = r.Phase ?? "",
                     Scanned = r.HeapBlksTotal is > 0 && r.HeapBlksScanned is { } scanned ? $"{(double)scanned / r.HeapBlksTotal.Value:P0}" : "",
                     IndexPasses = r.IndexVacuumCount is { } passes ? passes.ToString("N0", CultureInfo.InvariantCulture) : "",
