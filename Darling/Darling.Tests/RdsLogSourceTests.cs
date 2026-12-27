@@ -561,7 +561,7 @@ public class RdsLogSourceTests
 
         /* Seed a marker for the OLDER csv file, the same way a real prior cycle would have via CommitResume
            after reading it while it was still the newest. */
-        source.CommitResume(new RdsLogSource.ResumeMarker("solo|error/postgresql.log.2026-08-24-18.csv", "OLD-MARKER"));
+        source.CommitResume(new RdsLogSource.ResumeMarker(RdsLogSource.PositionKey(0, "solo", "error/postgresql.log.2026-08-24-18.csv"), "OLD-MARKER"));
 
         var drain = await source.ReadNewestAsync(SoloHost, RdsLogSource.LogFileKind.Csv);
 
@@ -592,7 +592,7 @@ public class RdsLogSourceTests
     {
         var (source, _) = Build(new FakeRds { LogFileShape = "csv-rotation" });
 
-        var oldKey = "solo|error/postgresql.log.2026-08-24-18.csv";
+        var oldKey = RdsLogSource.PositionKey(0, "solo", "error/postgresql.log.2026-08-24-18.csv");
         source.CommitResume(new RdsLogSource.ResumeMarker(oldKey, "OLD-MARKER"));
         Assert.True(source.HasMarkerForKey(oldKey));
 
@@ -710,7 +710,7 @@ public class RdsLogSourceTests
     public async Task AHeldFileThatIsNoLongerListed_FallsBackToTheTailAndSaysSo()
     {
         var (source, client) = Build();
-        source.CommitResume(new RdsLogSource.ResumeMarker("solo|error/postgresql.log.2026-01-01-00", "GONE"));
+        source.CommitResume(new RdsLogSource.ResumeMarker(RdsLogSource.PositionKey(0, "solo", "error/postgresql.log.2026-01-01-00"), "GONE"));
 
         var chunk = await source.ReadNewestAsync(SoloHost);
 
@@ -805,7 +805,7 @@ public class RdsLogSourceTests
             Page(Log(held, 1000)));
         var (source, _) = Build(client);
 
-        Assert.True(source.RestorePosition(RdsLogSource.LogFileKind.Stderr, "solo", held, "HELD-MARKER"));
+        Assert.True(source.RestorePosition(0, RdsLogSource.LogFileKind.Stderr, "solo", held, "HELD-MARKER"));
 
         var drain = await source.ReadNewestAsync(SoloHost);
 
@@ -970,8 +970,8 @@ public class RdsLogSourceTests
     {
         var (source, _) = Build();
 
-        var stderrKey = "solo|error/postgresql.log.2026-08-25-18";
-        var csvKey = "solo|error/postgresql.log.2026-08-25-18.csv";
+        var stderrKey = RdsLogSource.PositionKey(0, "solo", "error/postgresql.log.2026-08-25-18");
+        var csvKey = RdsLogSource.PositionKey(0, "solo", "error/postgresql.log.2026-08-25-18.csv");
 
         source.CommitResume(new RdsLogSource.ResumeMarker(stderrKey, "STDERR-MARKER"));
         source.CommitResume(new RdsLogSource.ResumeMarker(csvKey, "CSV-MARKER-1"));

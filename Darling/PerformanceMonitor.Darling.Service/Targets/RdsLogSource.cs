@@ -126,13 +126,22 @@ public sealed class RdsLogSource
     /// </summary>
     private readonly object _stateLock = new();
 
+    /// <summary>Keyed by <see cref="PositionKey"/>.</summary>
     private readonly Dictionary<string, string> _markers = new(StringComparer.Ordinal);
+
+    /// <summary>The instance half of a position's key. An instance name is unique only in one region of one AWS account (#13404), so the
+    /// monitored server's id leads it. An instance name holds no slash.</summary>
+    private static string InstanceScope(int serverId, string instanceId) =>
+        serverId.ToString(CultureInfo.InvariantCulture) + "/" + instanceId;
+
+    /// <summary>The <see cref="ResumeMarker.Key"/> of one monitored server's log file.</summary>
+    internal static string PositionKey(int serverId, string instanceId, string file) => InstanceScope(serverId, instanceId) + "|" + file;
 
     /// <summary>#12851: the counts of the passes that finished before one threw, until an outcome carries them.</summary>
     private readonly Dictionary<(string Caller, int ServerId, string Host), RdsIngestOutcome> _unreportedCounts = new();
 
     /// <summary>Test-only visibility into which marker keys survive a commit (#4053 review round 2, item 3):
-    /// whether <paramref name="key"/> (an "instance|file" pair) still holds a marker.</summary>
+    /// whether <paramref name="key"/> (a <see cref="PositionKey"/>) still holds a marker.</summary>
     internal bool HasMarkerForKey(string key)
     {
         lock (_stateLock)
@@ -147,7 +156,7 @@ public sealed class RdsLogSource
 
     private readonly ILogger? _logger;
 
-    /// <summary>Per instance, when the stale-csv condition (stderr more than <see cref="StaleCsvThresholdMs"/> newer than
+    /// <summary>Per server and instance, when the stale-csv condition (stderr more than <see cref="StaleCsvThresholdMs"/> newer than
     /// the newest .csv) was first seen. Cleared when the condition is gone, so a transient gap between two files rolled by
     /// the same syslogger cannot throw. Only a gap that holds for <see cref="StaleCsvDebounce"/> does.</summary>
     private readonly Dictionary<string, DateTime> _staleSinceUtc = new(StringComparer.Ordinal);
@@ -158,7 +167,7 @@ public sealed class RdsLogSource
     /// own timestamps.</summary>
     private static readonly TimeSpan StaleCsvDebounce = TimeSpan.FromMinutes(5);
 
-    /// <summary>#4708: per instance, when the Warning that a listing hit <see cref="MaxLogListingPages"/> last went out, so
+    /// <summary>#4708: per server and instance, when the Warning that a listing hit <see cref="MaxLogListingPages"/> last went out, so
     /// an instance over the cap says so once an hour. One table per logger, not per source: the plan, deadlock and log-event
     /// ingestors each own a source and share the runner's logger, so a per-source table would report up to three times an hour.</summary>
     private static readonly ConditionalWeakTable<ILogger, Dictionary<string, DateTime>> ListingCapWarnedUtc = new();
@@ -216,7 +225,7 @@ public sealed class RdsLogSource
     /// A position this source can resume from, and the file it belongs to. Opaque: a service token, not an offset, so a
     /// caller's only move is to hand it back once the chunk it came with is durable.
     /// </summary>
-    /// <param name="Key">The (instance, file) this marker belongs to.</param>
+    /// <param name="Key">The <see cref="PositionKey"/> this marker belongs to.</param>
     /// <param name="Marker">RDS's own resume token, or null when the response carried none.</param>
     /// <param name="NextKey">#4708: set on the chunk that reached the end of a file that is no longer the newest.
     /// Committing it moves the position to the start of the newer file, and only then is the old key dropped, so a failed
@@ -249,11 +258,11 @@ public sealed class RdsLogSource
     internal const string StartOfFileMarker = "0";
 
     /// <summary>
-    /// #4708: seeds a position a previous process saved for <paramref name="instanceId"/>'s <paramref name="kind"/> file
+    /// #4708: seeds a position a previous process saved for the server's <paramref name="instanceId"/>'s <paramref name="kind"/> file
     /// <paramref name="file"/> at <paramref name="marker"/>. Returns false, and changes nothing, when this source already holds
-    /// a position for that instance and kind (the in-process one is newer) or the file name is not of <paramref name="kind"/>.
+    /// a position for that server, instance and kind (the in-process one is newer) or the file name is not of <paramref name="kind"/>.
     /// </summary>
-    public bool RestorePosition(LogFileKind kind, string instanceId, string file, string marker)
+    public bool RestorePosition(int serverId, LogFileKind kind, string instanceId, string file, string marker)
     {
         if (string.IsNullOrEmpty(instanceId) || string.IsNullOrEmpty(file) || string.IsNullOrEmpty(marker)
             || IsCsvFileName(file) != (kind == LogFileKind.Csv))
@@ -265,12 +274,12 @@ public sealed class RdsLogSource
            pass the check, and a commit cannot land between the check and the write. */
         lock (_stateLock)
         {
-            if (FindHeldPosition(instanceId, kind) is not null)
+            if (FindHeldPosition(serverId, instanceId, kind) is not null)
             {
                 return false;
             }
 
-            _markers[instanceId + "|" + file] = marker;
+            _markers[PositionKey(serverId, instanceId, file)] = marker;
             return true;
         }
     }
@@ -278,6 +287,7 @@ public sealed class RdsLogSource
     /// <summary>
     /// #4708: the position <see cref="CommitResume"/> leaves this source at for <paramref name="resume"/>: the start of the
     /// newer file when the chunk finished an older one, else the chunk's own file and marker, or null when it carries none.
+    /// The instance comes without the server id, because the saved value is kept per server.
     /// </summary>
     public static (string Instance, string File, string Marker)? CommittedPosition(ResumeMarker resume)
     {
@@ -290,7 +300,7 @@ public sealed class RdsLogSource
 
         return string.IsNullOrEmpty(instance) || string.IsNullOrEmpty(file) || string.IsNullOrEmpty(marker)
             ? null
-            : (instance, file, marker);
+            : (instance[(instance.IndexOf('/') + 1)..], file, marker);
     }
 
     private void CommitKey(string key, string marker)
@@ -320,15 +330,15 @@ public sealed class RdsLogSource
            csv key survives it. The csv route then finds that old key, finishes that file if RDS still lists
            it, and moves on to the newest csv file from its first line; events the stderr route already stored
            for the same window can be stored again, and the identity hashes keep them from duplicating. */
-        var instanceId = RdsCsvlogCarryBook.InstanceKey(key);
+        var instanceScope = RdsCsvlogCarryBook.InstanceKey(key);
         var isCsv = IsCsvFileName(RdsCsvlogCarryBook.ResumeFileName(key));
 
-        if (instanceId is null)
+        if (instanceScope is null)
         {
             return;
         }
 
-        var prefix = instanceId + "|";
+        var prefix = instanceScope + "|";
         List<string>? toRemove = null;
 
         foreach (var existingKey in _markers.Keys)
@@ -375,8 +385,8 @@ public sealed class RdsLogSource
         => ReadNewestAsync(host, kind, 0, cancellationToken);
 
     /// <summary>
-    /// The same read for <paramref name="serverId"/>, which keys the cached endpoint check
-    /// (<see cref="RdsEndpointVerifier"/>). <paramref name="loginConnectionString"/> is for the check's fresh login.
+    /// The same read for <paramref name="serverId"/>, which keys this source's position and the cached
+    /// endpoint check (<see cref="RdsEndpointVerifier"/>). <paramref name="loginConnectionString"/> is for the check's fresh login.
     /// <paramref name="role"/> is the server's AWS role (#5452), null for process credentials.
     /// </summary>
     public async Task<LogChunk?> ReadNewestAsync(
@@ -424,7 +434,7 @@ public sealed class RdsLogSource
 
         try
         {
-            return await ReadInstanceAsync(client, role, parsed.Region, instanceId, kind, cancellationToken);
+            return await ReadInstanceAsync(client, serverId, role, parsed.Region, instanceId, kind, cancellationToken);
         }
         catch (Exception ex) when (_lookups is not null && ex is not OperationCanceledException)
         {
@@ -448,13 +458,13 @@ public sealed class RdsLogSource
     /// listing and portion come from <see cref="_lookups"/> when another reader of the runner fetched them (#9522).
     /// </summary>
     private async Task<LogChunk?> ReadInstanceAsync(
-        IAmazonRDS client, AwsRoleKey? role, string region, string instanceId, LogFileKind kind,
+        IAmazonRDS client, int serverId, AwsRoleKey? role, string region, string instanceId, LogFileKind kind,
         CancellationToken cancellationToken)
     {
-        var files = await LogFilesNewestFirstAsync(client, role, region, instanceId, kind, cancellationToken);
+        var files = await LogFilesNewestFirstAsync(client, serverId, role, region, instanceId, kind, cancellationToken);
         var newest = files[0];
 
-        var held = FindHeldPosition(instanceId, kind);
+        var held = FindHeldPosition(serverId, instanceId, kind);
 
         /* #4708: the position names a file that is no longer the newest - RDS rotated the log since the last
            read. Finish THAT file from its marker before anything else. Reading only the newest file, as this
@@ -474,7 +484,7 @@ public sealed class RdsLogSource
             /* The end of the old file was reached: the next position is the newest file's first byte, and the
                files strictly between the two (listed newest first, so indexes 1 .. heldFileIndex - 1) are the
                ones no read opens. */
-            var nextKey = morePending ? null : instanceId + "|" + newest;
+            var nextKey = morePending ? null : PositionKey(serverId, instanceId, newest);
             var skipped = morePending ? 0 : heldFileIndex - 1;
 
             return new LogChunk(
@@ -490,7 +500,7 @@ public sealed class RdsLogSource
            nothing can be resumed, so this is a first contact with the newest file, and the chunk says so. */
         var resumeFileMissing = held is not null && heldFileIndex < 0;
 
-        var key = instanceId + "|" + newest;
+        var key = PositionKey(serverId, instanceId, newest);
         var hasMarkerForThisFile = held is not null && heldFileIndex == 0;
         string? requestedMarker = hasMarkerForThisFile ? held!.Value.Marker : null;
         var requestedLines = hasMarkerForThisFile ? 0 : FirstReadLines;
@@ -542,13 +552,13 @@ public sealed class RdsLogSource
     }
 
     /// <summary>
-    /// The position this source holds for <paramref name="instanceId"/> under <paramref name="kind"/> (at most one, because
-    /// <see cref="CommitKey"/> keeps a single key per instance and kind), or null on a first contact. The kind test is the
+    /// The position this source holds for the server's <paramref name="instanceId"/> under <paramref name="kind"/> (at most one, because
+    /// <see cref="CommitKey"/> keeps a single key per server, instance and kind), or null on a first contact. The kind test is the
     /// file-name rule <see cref="LogFilesNewestFirstAsync"/> lists by, so a stderr position is never matched by the csv route.
     /// </summary>
-    private (string Key, string File, string Marker)? FindHeldPosition(string instanceId, LogFileKind kind)
+    private (string Key, string File, string Marker)? FindHeldPosition(int serverId, string instanceId, LogFileKind kind)
     {
-        var prefix = instanceId + "|";
+        var prefix = InstanceScope(serverId, instanceId) + "|";
 
         /* #5003: the walk holds the lock, so a commit for another instance cannot add a key under it. The tuple it
            returns is a copy, so the caller uses it after the lock is released. */
@@ -610,15 +620,15 @@ public sealed class RdsLogSource
     /// #2994). The return is never null.</para>
     /// </summary>
     private async Task<List<string>> LogFilesNewestFirstAsync(
-        IAmazonRDS client, AwsRoleKey? role, string region, string instanceId, LogFileKind kind,
+        IAmazonRDS client, int serverId, AwsRoleKey? role, string region, string instanceId, LogFileKind kind,
         CancellationToken cancellationToken)
     {
         /* #9522: one listing serves the readers of a cycle. It is the whole listing, before the name filter, so the
            stderr and the csv reader choose from the same one. Nothing below changes it. */
         var files = await RdsRunLimit.RunAsync(CallLimit, store: null, limited => _lookups is null
-            ? ListLogFilesAsync(client, instanceId, limited)
+            ? ListLogFilesAsync(client, serverId, instanceId, limited)
             : _lookups.ListingAsync(
-                role, region, instanceId, () => ListLogFilesAsync(client, instanceId, limited), limited), cancellationToken);
+                role, region, instanceId, () => ListLogFilesAsync(client, serverId, instanceId, limited), limited), cancellationToken);
 
         /* Guarding the omitted collection is load bearing, as in ResolveWriterAsync above: the SDK omits the
            collection entirely on an answer that carried no file, so ordering a null raises
@@ -674,6 +684,7 @@ public sealed class RdsLogSource
                makes the throw wait for the SAME instance to read stale on every call across a real 5-minute
                window, not just the one call that happened to see the gap; the moment a call sees the gap
                close, the instance's entry is cleared and the debounce starts over from nothing. */
+            var scope = InstanceScope(serverId, instanceId);
             var staleNow = newestStderr - newestCsv > StaleCsvThresholdMs;
 
             /* #5003: the table is shared by every target's read, so the check and the write that follows it hold the
@@ -685,9 +696,9 @@ public sealed class RdsLogSource
             {
                 if (staleNow)
                 {
-                    if (!_staleSinceUtc.TryGetValue(instanceId, out var since))
+                    if (!_staleSinceUtc.TryGetValue(scope, out var since))
                     {
-                        _staleSinceUtc[instanceId] = seenAt;
+                        _staleSinceUtc[scope] = seenAt;
                     }
                     else if (seenAt - since >= StaleCsvDebounce)
                     {
@@ -696,7 +707,7 @@ public sealed class RdsLogSource
                 }
                 else
                 {
-                    _staleSinceUtc.Remove(instanceId);
+                    _staleSinceUtc.Remove(scope);
                 }
             }
 
@@ -739,7 +750,7 @@ public sealed class RdsLogSource
     /// <see cref="MaxLogListingPages"/> (<see cref="WarnListingCapReached"/>). An empty page with a Marker is followed.
     /// </summary>
     private async Task<List<DescribeDBLogFilesDetails>> ListLogFilesAsync(
-        IAmazonRDS client, string instanceId, CancellationToken cancellationToken)
+        IAmazonRDS client, int serverId, string instanceId, CancellationToken cancellationToken)
     {
         var files = new List<DescribeDBLogFilesDetails>();
         string? marker = null;
@@ -771,7 +782,7 @@ public sealed class RdsLogSource
 
             if (page >= MaxLogListingPages)
             {
-                WarnListingCapReached(instanceId);
+                WarnListingCapReached(serverId, instanceId);
                 return files;
             }
 
@@ -784,7 +795,7 @@ public sealed class RdsLogSource
     /// The collection_log row has no measurement for this, so the disclosure is a Warning at most once an hour per instance
     /// (by this source's clock, so a test can move it). Without a logger there is nothing to say it to.
     /// </summary>
-    private void WarnListingCapReached(string instanceId)
+    private void WarnListingCapReached(int serverId, string instanceId)
     {
         if (_logger is null)
         {
@@ -792,17 +803,18 @@ public sealed class RdsLogSource
         }
 
         var now = _clock();
+        var scope = InstanceScope(serverId, instanceId);
         var warned = ListingCapWarnedUtc.GetOrCreateValue(_logger);
 
         lock (warned)
         {
             /* #4732: a stamp ahead of the clock (it stepped back since the warning) is replaced by this reading. */
-            if (PerformanceMonitor.Common.LastFiredStamp.TryGet(warned, instanceId, now, out var last) && now - last < ListingCapWarnInterval)
+            if (PerformanceMonitor.Common.LastFiredStamp.TryGet(warned, scope, now, out var last) && now - last < ListingCapWarnInterval)
             {
                 return;
             }
 
-            warned[instanceId] = now;
+            warned[scope] = now;
         }
 
         _logger.LogWarning(

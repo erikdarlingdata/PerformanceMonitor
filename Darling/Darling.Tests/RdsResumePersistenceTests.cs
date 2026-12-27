@@ -105,8 +105,8 @@ internal sealed class RdsFakeCollectorState
 
     public RdsResumeStore Store(string collector) => new(collector, LoadAsync, SaveAsync);
 
-    public string? Value(string collector, string key)
-        => Rows.TryGetValue((1, collector), out var row) && row.TryGetValue(key, out var value) ? value : null;
+    public string? Value(string collector, string key, int serverId = 1)
+        => Rows.TryGetValue((serverId, collector), out var row) && row.TryGetValue(key, out var value) ? value : null;
 }
 
 /// <summary>
