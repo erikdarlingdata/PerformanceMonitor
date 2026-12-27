@@ -109,7 +109,7 @@ public sealed class DarlingMcpPgIoTools
                instant" and "nobody is timing it" — are not distinguishable in the counters, and
                track_io_timing is OFF by default, so the zeros are the ordinary case rather than a fault. */
             var timing = (await DarlingPgIoTiming.ReadOrUnreadAsync(postgres, resolved.ServerId, now.AddHours(-hours_back), windowEnd,
-                ex => logger?.LogWarning(ex, "The track_io_timing history could not be read, so {Tool} answers without it.", "get_pg_io_stats"), cancellationToken))
+                ex => logger?.LogWarning(ex, "The track_io_timing history could not be read in full, so {Tool} answers without the missing part.", "get_pg_io_stats"), cancellationToken))
                 .Over(now.AddHours(-hours_back), windowEnd);
 
             /* #3541 A7: the caller's limit + 1 as the fetch, the extra row as the observed truncation
@@ -178,7 +178,7 @@ public sealed class DarlingMcpPgIoTools
         }
     }
 
-    /// <summary>Each change of <c>track_io_timing</c> in the window, or null when there is none.</summary>
+    /// <summary>Each change of <c>track_io_timing</c> in the window, or null when there is none. With <c>other_node</c> the two values can be of two nodes, and null says that this is not known.</summary>
     internal static object? TimingChanges(DarlingPgIoTiming.Summary? timing) =>
         timing is not { Changes.Count: > 0 }
             ? null
@@ -187,6 +187,7 @@ public sealed class DarlingMcpPgIoTools
                 switched_on = c.On,
                 after = McpHelpers.FormatUtcInstant(c.AfterUtc),
                 seen_at = McpHelpers.FormatUtcInstant(c.SeenUtc),
+                other_node = c.OtherNode,
             }).ToList();
 
     /// <summary>

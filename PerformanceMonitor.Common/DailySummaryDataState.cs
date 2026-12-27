@@ -59,7 +59,7 @@ namespace PerformanceMonitor.Common
         public bool IsWhole => !Unwatched(Blocking) && !Unwatched(Deadlocks);
 
         /// <summary>Neither collector watched the hour that a deadlock or blocking rate needs, so a quiet day is no Healthy day. The
-        /// longest gap is taken off the watched part. An app that runs only in office hours watches part of each day and keeps its band.</summary>
+        /// gaps are taken off the watched part. An app that runs only in office hours watches part of each day and keeps its band.</summary>
         public bool TooShortForVerdict => TooShort(Blocking) && TooShort(Deadlocks);
 
         /// <summary>The blocked process report collector's own verdict.</summary>
@@ -110,10 +110,10 @@ namespace PerformanceMonitor.Common
             Unwatched(verdict)
             && !(WatchedTime(verdict) >= ServerHealthThresholds.DeadlockRateMinimumWindow);
 
-        /// <summary>The watched part less its longest gap, for a verdict with a known unwatched part, else null.</summary>
+        /// <summary>The watched part less all its gaps, for a verdict with a known unwatched part, else null.</summary>
         private static TimeSpan? WatchedTime(WatchVerdict? verdict) =>
             Unwatched(verdict) && verdict is { Kind: WatchKind.PartlyWatched, FromUtc: { } from, ToUtc: { } to }
-                ? to - from - verdict.LongestGap
+                ? to - from - verdict.UnwatchedGaps
                 : null;
     }
 

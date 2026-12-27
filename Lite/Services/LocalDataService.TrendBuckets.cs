@@ -598,7 +598,10 @@ ORDER BY 1";
                 reader.IsDBNull(4) ? null : ToDouble(reader.GetValue(4)),
                 (int)ToInt64(reader.GetValue(5)),
                 reader.IsDBNull(6) ? null : (int)ToInt64(reader.GetValue(6)),
-                ToInt64(reader.GetValue(7))));
+                ToInt64(reader.GetValue(7)))
+            {
+                StartUtc = reader.GetDateTime(0),
+            });
         }
 
         return items;

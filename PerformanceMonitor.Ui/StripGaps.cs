@@ -13,6 +13,9 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
+/// <summary>The runs of a strip's collector over its window: the ones that looked at the server, and all of them (#13645).</summary>
+public sealed record StripRuns(IReadOnlyList<DateTime> Looked, IReadOnlyList<DateTime> All);
+
 /// <summary>
 /// #6651 (#6667): the time-range strip's gap rule, shared by the Darling Viewer's and Lite's <c>TimeRangeSlicerControl</c>.
 /// <see cref="TimeSeriesGaps"/> breaks the ScottPlot lines. This decides where the strip's own line and area stop.
@@ -60,17 +63,25 @@ public static class StripGaps
     /// decided on the real buckets (<paramref name="realTimes"/>), because <c>FillEmptyBuckets</c> leaves no bucket
     /// out and hides it. Times are compared as buckets of <paramref name="bucketMinutes"/>, the width of the strip (#13506).
     /// On a strip of minutes the threshold comes from <paramref name="collectedTimes"/>, the runs of the collector, alone: its rows can carry
-    /// the time of an event. Fewer than three runs do not tell how often it runs, so there is no gap. Filled buckets between two real buckets
+    /// the time of an event. Fewer than three runs do not tell how often it runs. All its runs (<paramref name="allRunTimes"/>) do then, the ones
+    /// that did not look included (#13645), and with fewer than three of those there is no gap. Filled buckets between two real buckets
     /// further apart than the threshold are left out. A shorter hole keeps its zeros.
     /// </summary>
-    public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null)
+    public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null,
+        IReadOnlyList<DateTime>? allRunTimes = null)
     {
         /* A minute without a row is a quiet one unless the collector did not run, and only its runs tell. An hour without a row tells by itself. */
         var minutes = bucketMinutes < 60;
         List<long> Buckets(IEnumerable<DateTime> times) => times.Select(t => SlicerBuckets.Floor(t, bucketMinutes).Ticks).Distinct().OrderBy(t => t).ToList();
         var collected = minutes ? collectedTimes ?? [] : [];
         var real = Buckets(realTimes.Concat(collected));
-        var threshold = GapThresholdTicks(minutes ? Buckets(collected) : real);
+        var collectedBuckets = minutes ? Buckets(collected) : real;
+        if (minutes && collectedBuckets.Count < 3 && allRunTimes is not null)
+        {
+            collectedBuckets = Buckets(allRunTimes);
+        }
+
+        var threshold = GapThresholdTicks(collectedBuckets);
         var gaps = new List<(long Lo, long Hi)>();
         if (threshold.HasValue)
         {
@@ -84,7 +95,7 @@ public static class StripGaps
         }
 
         /* The runs also tell of a collector that started late or stopped before the end of the window. */
-        if (minutes && threshold.HasValue && bucketTimes.Count > 0)
+        if (minutes && threshold.HasValue && bucketTimes.Count > 0 && real.Count > 0)
         {
             if (real[0] - bucketTimes[0].Ticks > threshold.Value)
             {

@@ -203,6 +203,21 @@ internal static class McpEngineCapability
         return 0;
     }
 
+    /// <summary>The engine edition this server's connection check read, or <see cref="CollectorEngineCapability.UnknownEngineEdition"/>
+    /// for a server not registered, never checked, or whose check failed.</summary>
+    public static int LiveEngineEditionOf(ServerManager serverManager, int storageServerId)
+    {
+        foreach (var server in serverManager.GetEnabledServers())
+        {
+            if (RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server)) == storageServerId)
+            {
+                return serverManager.GetConnectionStatus(server.Id).SqlEngineEdition;
+            }
+        }
+
+        return CollectorEngineCapability.UnknownEngineEdition;
+    }
+
     /// <summary>
     /// #13018: whether this server's engine does not run the collector, by the connection check's facts. False for a server not registered,
     /// never checked, or whose check failed.

@@ -38,11 +38,11 @@ public sealed partial class PgDrillDownCollector
     internal static string StatementPreview(string? raw) =>
         AnalysisStatementText.Preview(raw, StatementPreviewLength) ?? "";
 
-    public const string SpikePeakSql = @"
-SELECT collection_time, sqlserver_cpu_utilization
-FROM v_cpu_utilization_stats
-WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
-ORDER BY sqlserver_cpu_utilization DESC
+    /// <summary>The busiest sample measured in [$2, $3] and when it was measured (#13645). <see cref="CpuSampleTimeSql.Samples"/> leaves its start out.</summary>
+    public static string SpikePeakSql => $@"
+SELECT measured.sample_time, measured.sqlserver_cpu_utilization
+FROM ({CpuSampleTimeSql.Samples("($2::timestamp - INTERVAL '1 microsecond')", "$3")}) AS measured
+ORDER BY measured.sqlserver_cpu_utilization DESC
 LIMIT 1";
 
     /// <summary>#7896: each request once, at its longest sample, before ranking and cutting to five, since snapshots

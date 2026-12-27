@@ -38,7 +38,10 @@ const PEAK_COLOR = "#e0e0e0";
 function ioTimingChangeText(data) {
   const changes = (data && data.io_timing_changes) || [];
   if (!changes.length) return null;
-  return "track_io_timing was " + changes.slice(-3).map((c) => "switched " + (c.switched_on ? "on" : "off") + " between " + localTime(c.after) + " and " + localTime(c.seen_at)).join(", then ") + "."
+  return "track_io_timing was " + changes.slice(-3).map((c) => (c.other_node || c.other_node === null
+    ? (c.switched_on ? "off" : "on") + " at " + localTime(c.after) + " and " + (c.switched_on ? "on" : "off") + " at " + localTime(c.seen_at)
+      + (c.other_node === null ? ", and it is not known whether another node took over between them" : ", with a step to another node between them")
+    : "switched " + (c.switched_on ? "on" : "off") + " between " + localTime(c.after) + " and " + localTime(c.seen_at))).join(", then ") + "."
     + (changes.length > 3 ? " It also changed before that." : "");
 }
 /* The part of the range whose setting is not known, or null. */

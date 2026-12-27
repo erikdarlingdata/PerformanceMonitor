@@ -81,7 +81,13 @@ public sealed partial class DarlingMcpDataTools
                 return McpHelpers.Status("unavailable", "No CPU utilization data available.", emptyNotice.AsHints());
             }
 
-            var notice = await TableNoticeAsync(postgres, "cpu_utilization_stats", resolved.ServerName, cpuStart, windowEnd, emptyAnswer: false, cancellationToken);
+            /* #13645: the probe goes by collection_time, and a first run stores samples measured before it. */
+            var firstPoint = points[0].BucketStart;
+            var notice = await DarlingMcpWindowNotice.ReadAsync(
+                async () => await DarlingMcpWindowNotice.Probe(postgres, "cpu_utilization_stats", resolved.ServerName, cpuStart, windowEnd, cancellationToken) is { } floor && floor < firstPoint
+                    ? floor
+                    : firstPoint,
+                cpuStart, windowEnd, "cpu_utilization_stats", cancellationToken: cancellationToken);
 
             /* #3653 A15/A16: the source-cadence sentence both SKUs publish is TrendPayloads.CpuCadenceNote, the one
                place it is spelled (the ring buffer writes one record a minute on-prem, MI and RDS; Azure SQL DB's

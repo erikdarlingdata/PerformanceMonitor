@@ -1161,38 +1161,39 @@ LIMIT $3";
         return items;
     }
 
-    /// <summary>When a collector looked at a server in the window: the runs <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good (#13614).</summary>
-    public async Task<List<DateTime>> GetGoodRunTimesAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
+    /// <summary>When a collector ran in the window, and in which of those runs it looked at the server: the ones
+    /// <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good (#13614).</summary>
+    public async Task<PerformanceMonitor.Ui.StripRuns> GetStripRunsAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
     {
         /* #7256: as in the log read below, the view would open every Parquet file of the table. */
         return await ReadWindowSkippingEmptyArchiveAsync("collection_log", "collection_time", startUtc, ReadAsync, System.Threading.CancellationToken.None);
 
-        async Task<List<DateTime>> ReadAsync(string relation)
+        async Task<PerformanceMonitor.Ui.StripRuns> ReadAsync(string relation)
         {
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
             command.CommandText = $@"
-SELECT collection_time
+SELECT collection_time, ({CollectorWatchRules.GoodRunPredicateSql}) IS TRUE AS looked
 FROM {relation}
 WHERE server_id = $1
 AND   collector_name = $2
 AND   collection_time > $3
-AND   collection_time <= $4
-AND   {CollectorWatchRules.GoodRunPredicateSql}";
+AND   collection_time <= $4";
 
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = collectorName });
             command.Parameters.Add(new DuckDBParameter { Value = startUtc });
             command.Parameters.Add(new DuckDBParameter { Value = endUtc });
 
-            var times = new List<DateTime>();
+            var (looked, all) = (new List<DateTime>(), new List<DateTime>());
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                times.Add(reader.GetDateTime(0));
+                all.Add(reader.GetDateTime(0));
+                if (reader.GetBoolean(1)) looked.Add(reader.GetDateTime(0));
             }
 
-            return times;
+            return new(looked, all);
         }
     }
 

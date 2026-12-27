@@ -152,6 +152,11 @@ SELECT n, $1::timestamp + n * interval '1 minute', $1::timestamp + n * interval 
 FROM generate_series(1, 60) AS n",
                     DarlingMcpTestData.Naive(day.AddHours(9).AddMinutes(10)), ServerIdHelper.GetDeterministicHashCode(Server), Server);
             }
+
+            /* The session restarted in the pause, so the later run read none of it back. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE collection_log SET error_message = 'xe_session_restarted=1' WHERE collector_name = 'blocked_process_report' AND collection_time = $1",
+                DarlingMcpTestData.Naive(bySnapshots));
         }
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);

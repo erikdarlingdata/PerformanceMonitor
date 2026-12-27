@@ -84,6 +84,23 @@ public static class CardWatchReader
         WHERE NOT w.lost
         """;
 
+    /// <summary><see cref="CollectorWatchReader.LaterRunSql"/> once per span, its position first: $1 server ids, $2 collectors, $3 ends,
+    /// $4 how far to look, $5 and $6 the bounds of every span's runs (#13645).</summary>
+    private static readonly string s_cardLaterRunSql = $"""
+        SELECT p.at, w.next_ok, w.fresh
+        FROM unnest($1::integer[], $2::text[], $3::timestamp[], $4::timestamp[]) WITH ORDINALITY
+            AS p(server_id, collector_name, end_at, until_at, at)
+        CROSS JOIN LATERAL (
+        {CollectorWatchReader.LaterRunSql
+            .Replace("WHERE server_id = $1", "WHERE collection_time > $5 AND collection_time <= $6 AND server_id = $1", StringComparison.Ordinal)
+            .Replace("$1", "p.server_id", StringComparison.Ordinal)
+            .Replace("$2", "p.collector_name", StringComparison.Ordinal)
+            .Replace("$3", "p.end_at", StringComparison.Ordinal)
+            .Replace("$4", "p.until_at", StringComparison.Ordinal)}
+        ) AS w(next_ok, fresh, lost)
+        WHERE NOT w.lost
+        """;
+
     /// <summary>The (server, collector) pairs that watched the range to its end. <paramref name="postgresIds"/> names the PostgreSQL
     /// servers among <paramref name="serverIds"/>: a server is asked only for its own engine's collectors. A failed read throws.</summary>
     public static async Task<IReadOnlySet<(int ServerId, string Collector)>> ReadAsync(
@@ -297,6 +314,24 @@ public static class CardWatchReader
                         RefusedRowsStored = runs.GetInt64(18),
                     };
                 }
+            }
+        }
+
+        var open = ranges.Select(r => (r.Key, r.Value.EndUtc, Until: r.Value.LaterRunUntil(now))).Where(r => r.Until is not null).ToList();
+        if (open.Count > 0)
+        {
+            await using var later = postgres.CreateCommand(s_cardLaterRunSql);
+            later.CommandTimeout = commandTimeoutSeconds;
+            AddPairs(later, open.Select(r => r.Key));
+            AddTimestamps(later, open.Select(r => r.EndUtc));
+            AddTimestamps(later, open.Select(r => r.Until!.Value));
+            AddTimestamp(later, open.Min(r => r.EndUtc));
+            AddTimestamp(later, open.Max(r => r.Until!.Value));
+            await using var reader = await later.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var key = open[(int)reader.GetInt64(0) - 1].Key;
+                ranges[key] = ranges[key] with { NextOkUtc = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc), NextOkFresh = reader.GetBoolean(2) };
             }
         }
 

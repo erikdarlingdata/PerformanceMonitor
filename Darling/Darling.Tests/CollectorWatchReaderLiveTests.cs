@@ -68,8 +68,13 @@ VALUES ($1, $2, $2, TRUE, $3, $3)", ServerId, ServerName, Naive(end.AddDays(-10)
         }
 
         WatchedRangePlantedLog.Check((collector, hours) => read[(collector, hours)], end);
-        WatchedRangePlantedLog.CheckBetweenTwoRuns(
-            await CollectorWatchReader.ReadAsync(store, ServerId, null, "deadlocks", end.AddHours(-7.7), end.AddHours(-7.1), ct));
+        foreach (var (collector, from, to, kind) in WatchedRangePlantedLog.InsideAPause)
+        {
+            var (first, last) = (end.AddHours(-from), end.AddHours(-to));
+            WatchedRangePlantedLog.CheckInsideAPause(collector, kind, await CollectorWatchReader.ReadAsync(store, ServerId, null, collector, first, last, ct));
+            var batched = await CardWatchReader.JudgePairsAsync(store, [(ServerId, collector)], (_, _) => false, first, last, 30, cancellationToken: ct);
+            Assert.Equal((collector, kind), (collector, batched[(ServerId, collector)].Kind));
+        }
 
         /* One read for many pairs gives each pair the single judge's verdict, also for a server added inside the range, for runs that stored rows
            the table does not hold, and for a server nobody knows. */

@@ -27,13 +27,14 @@ public partial class LocalDataService
 
     /// <summary>
     /// <see cref="CollectorWatchSql"/> for many ranges in one statement (#13018): the same columns in the same order, then the key, the last
-    /// good run at most a day before the start and the lost runs after it (<see cref="CollectorPriorRunSql"/>). $1 server_id, $2 and $3
+    /// good run at most a day before the start and the lost runs after it (<see cref="CollectorPriorRunSql"/>), and the first good run after
+    /// the end with the lost runs before it (<see cref="CollectorLaterRunSql"/>). $1 server_id, $2 and $3
     /// bound the log rows any range can reach.
     /// </summary>
     internal const string WatchedDaysSql = @"
 WITH asked(k, c, a, z, gap) AS (
     VALUES " + WatchedDaysAskedMarker + @"
-), logged AS (
+), logged AS MATERIALIZED (
     SELECT collector_name AS c, collection_time AS t, status AS s, rows_collected AS n, " + CollectorWatchRules.GoodRunPredicateSql + @" AS good,
            " + CollectorWatchRules.LostRunPredicateSql + @" AS lost,
            " + CollectorWatchRules.RestartedRunPredicateSql + @" AS fresh
@@ -94,22 +95,40 @@ WITH asked(k, c, a, z, gap) AS (
     FROM runs
     WHERE good AND t <= a AND t >= a - INTERVAL 1 DAY
     GROUP BY k
+), later AS (
+    SELECT asked.k, asked.c, asked.z, l.t, l.fresh
+    FROM asked
+    ASOF JOIN (SELECT c, t, fresh FROM logged WHERE good) AS l
+      ON  asked.c = l.c
+      AND asked.z < l.t
+), later_lost AS (
+    SELECT later.k, COUNT(*) AS n
+    FROM later
+    JOIN logged AS l
+      ON  l.c = later.c
+      AND l.t > later.z
+      AND l.t < later.t
+    WHERE l.lost
+    GROUP BY later.k
 ), prior_lost AS (
     SELECT runs.k, COUNT(*) AS n
     FROM runs
     JOIN prior ON prior.k = runs.k
-    JOIN facts ON facts.k = runs.k
-    WHERE runs.lost AND runs.t > prior.t AND runs.t < COALESCE(facts.first_ok, facts.next_ok)
+    LEFT JOIN facts ON facts.k = runs.k
+    LEFT JOIN later ON later.k = runs.k
+    WHERE runs.lost AND runs.t > prior.t AND runs.t < COALESCE(facts.first_ok, facts.next_ok, later.t)
     GROUP BY runs.k
 )
 SELECT f.ok_runs, f.other_runs, f.lost_runs, f.first_ok, f.last_ok, f.next_ok, f.rows_stored, f.holes, f.hole, f.hole_to, f.typical,
        f.other_status, f.other_at, (SELECT MIN(collection_time) FROM v_collection_log), COALESCE(f.first_fresh, false), COALESCE(f.next_fresh, false),
        f.fresh_holes, f.fresh_hole, f.fresh_hole_to, f.hole_total, f.fresh_hole_total,
-       asked.k, prior.t, COALESCE(prior_lost.n, 0)
+       asked.k, prior.t, COALESCE(prior_lost.n, 0), later.t, COALESCE(later.fresh, false), COALESCE(later_lost.n, 0)
 FROM asked
 LEFT JOIN facts AS f ON f.k = asked.k
 LEFT JOIN prior ON prior.k = asked.k
-LEFT JOIN prior_lost ON prior_lost.k = asked.k";
+LEFT JOIN prior_lost ON prior_lost.k = asked.k
+LEFT JOIN later ON later.k = asked.k
+LEFT JOIN later_lost ON later_lost.k = asked.k";
 
     /// <summary>
     /// What the blocking and deadlock collectors watched of each UTC day (#13018), from one read for all days. A day that has not started at
@@ -172,7 +191,9 @@ LEFT JOIN prior_lost ON prior_lost.k = asked.k";
         var gaps = ranges.ConvertAll(r => WatchedRange.Gap(r.StartUtc, r.EndUtc, r.IntervalMinutes));
         var widest = gaps.Max();
         var from = ranges.Min(r => r.StartUtc) - (widest > TimeSpan.FromDays(1) ? widest : TimeSpan.FromDays(1));
-        var to = ranges.Max(r => r.EndUtc) + widest;
+        /* The run that read an outage back can come long after its day (#13645). */
+        var last = ranges.Max(r => r.EndUtc) + widest;
+        var to = last > clock ? last : clock;
         static string Literal(DateTime at) => "TIMESTAMP '" + at.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'";
         var asked = string.Join(", ", ranges.Select((r, k) => string.Create(CultureInfo.InvariantCulture,
             $"({k}, '{r.CollectorName}', {Literal(r.StartUtc)}, {Literal(r.EndUtc)}, CAST({(long)gaps[k].TotalMinutes} AS BIGINT))")));
@@ -205,6 +226,12 @@ LEFT JOIN prior_lost ON prior_lost.k = asked.k";
             while (await reader.ReadAsync())
             {
                 var range = WithRuns(ranges[Convert.ToInt32(reader.GetValue(21), CultureInfo.InvariantCulture)], reader);
+                if (range.LaterRunUntil(clock) is { } until && !reader.IsDBNull(24) && Convert.ToInt64(reader.GetValue(26), CultureInfo.InvariantCulture) == 0
+                    && DateTime.SpecifyKind(reader.GetDateTime(24), DateTimeKind.Utc) is var next && next <= until)
+                {
+                    range = range with { NextOkUtc = next, NextOkFresh = reader.GetBoolean(25) };
+                }
+
                 filled.Add(range.NeedsPriorRun && !reader.IsDBNull(22) && Convert.ToInt64(reader.GetValue(23), CultureInfo.InvariantCulture) == 0
                     ? range with { PriorOkUtc = DateTime.SpecifyKind(reader.GetDateTime(22), DateTimeKind.Utc) }
                     : range);

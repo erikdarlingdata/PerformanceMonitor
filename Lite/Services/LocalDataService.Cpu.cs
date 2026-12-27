@@ -131,7 +131,7 @@ public partial class LocalDataService
 
     /// <summary>How far a collection's newest sample may be from <c>collection_time</c> and still be a right clock's (#13535).
     /// A stamp can be this far after its own <c>collection_time</c>, so the read starts this long before the window.</summary>
-    private const int CpuNewestSampleToleranceSeconds = 120;
+    internal const int CpuNewestSampleToleranceSeconds = 120;
 
     /// <summary>
     /// The CPU samples measured in a window, each at the time it was measured (#13535): <c>measured_utc</c>, the server's own
@@ -140,13 +140,16 @@ public partial class LocalDataService
     /// <c>collection_time</c> is the clock's error plus its UTC offset. A distance close to a whole quarter hour is taken out as that quarter
     /// hour, which keeps a right clock's stamps exact. Any other is taken out whole. Darling twin: <c>CpuSampleTimeSql</c>.</para>
     /// </summary>
-    internal static readonly string CpuSamplesSql = $@"
+    internal static readonly string CpuSamplesSql = CpuSamplesSqlFor("$2", "$3", "$4");
+
+    /// <summary><see cref="CpuSamplesSql"/> over another statement's placeholders: the window is (start, end].</summary>
+    internal static string CpuSamplesSqlFor(string start, string end, string stampsArePlatformUtc) => $@"
     SELECT measured_utc, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization
     FROM
     (
         SELECT
             stamp - to_microseconds(CAST(1000000 * (CASE
-                WHEN $4 THEN 0
+                WHEN {stampsArePlatformUtc} THEN 0
                 WHEN ABS(ahead - 900 * ROUND(ahead / 900)) <= {CpuNewestSampleToleranceSeconds} THEN 900 * ROUND(ahead / 900)
                 ELSE ahead
             END) AS BIGINT)) AS measured_utc,
@@ -165,19 +168,31 @@ public partial class LocalDataService
                 other_process_cpu_utilization
             FROM v_cpu_utilization_stats
             WHERE server_id = $1
-            AND   collection_time > $2 - INTERVAL {CpuNewestSampleToleranceSeconds} SECOND
-            AND   collection_time <= $3 + INTERVAL {CpuLongestCatchupHours} HOUR
+            AND   collection_time > {start} - INTERVAL {CpuNewestSampleToleranceSeconds} SECOND
+            AND   collection_time <= {end} + INTERVAL {CpuLongestCatchupHours} HOUR
         ) AS stamped
     ) AS placed
-    WHERE measured_utc > $2
-    AND   measured_utc <= $3";
+    WHERE measured_utc > {start}
+    AND   measured_utc <= {end}";
 
     /// <summary>
     /// Whether the server's CPU stamps are the platform's own UTC (#13535): an Azure SQL Database, whose <c>end_time</c> needs no
-    /// correction and whose newest row can be late.
+    /// correction and whose newest row can be late. A server with no stored edition is judged by <see cref="LiveEngineEditionLookup"/>.
     /// </summary>
-    private async Task<bool> CpuStampsArePlatformUtcAsync(int serverId) =>
-        await GetSqlEngineEditionAsync(serverId) == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
+    internal async Task<bool> CpuStampsArePlatformUtcAsync(int serverId)
+    {
+        var edition = await GetSqlEngineEditionAsync(serverId);
+        if (edition == CollectorEngineCapability.UnknownEngineEdition)
+        {
+            edition = LiveEngineEditionLookup?.Invoke(serverId) ?? CollectorEngineCapability.UnknownEngineEdition;
+        }
+
+        return edition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
+    }
+
+    /// <summary>The engine edition the connection check read, by storage server id (#13645). It stands in for a stored edition that is
+    /// missing because the server properties collector never ran.</summary>
+    internal Func<int, int>? LiveEngineEditionLookup { get; init; }
 
     /// <summary>
     /// The bucketed CPU trend SQL (#4234) over <see cref="CpuSamplesSql"/>, separate so its shape is testable without DuckDB. $1 to $4 as
