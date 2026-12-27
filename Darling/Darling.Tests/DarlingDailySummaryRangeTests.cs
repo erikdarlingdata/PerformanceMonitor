@@ -151,6 +151,8 @@ public sealed class DarlingDailySummaryRangeTests
             Assert.Equal(0, days[1].GetProperty("collection_errors").GetInt64());
 
             /* ── a range this server has no history for, on a server that HAS collected ── */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(tenDaysAgo.AddDays(-10)));
             var beforeHistory = JsonDocument.Parse(await DarlingMcpHealthTools.GetDailySummaryRange(
                 dataSource, ServerName, 1, tenDaysAgo.ToString("yyyy-MM-dd"))).RootElement;
 

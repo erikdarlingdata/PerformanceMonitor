@@ -500,6 +500,9 @@ public sealed class DarlingMcpTools
                     noticeStart, windowEnd, coverageTable, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken, retentionRemoved: retentionRemoved);
             }
 
+            Task<string> OrAddedLaterAsync(string answer) =>
+                DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, noticeStart, windowEnd, answer, cancellationToken);
+
             /* #8910: a window that ends before the oldest row the store keeps was removed by retention, and an unavailable answer for it
                must not blame collection. Read only for the two unavailable answers below; null when the window sits inside the span. */
             async Task<RetentionBoundary?> RetentionRemovedAsync()
@@ -514,12 +517,12 @@ public sealed class DarlingMcpTools
                and read no fact. A window that straddles the oldest row reads the facts as before. */
             if (anchor is not null && await RetentionRemovedAsync() is { } removedBeforeRead)
             {
-                return McpHelpers.Status(
+                return await OrAddedLaterAsync(McpHelpers.Status(
                     "unavailable",
                     WindowEmptyText.RemovedFactsMessage(resolved.DisplayName, removedBeforeRead),
                     DarlingMcpWindowNotice.AttachToHints(
                         new CollectionCaveatState([], 0).Attach(new { secondary_replica_note = (string?)null, coverage = (object?)null }, McpHelpers.JsonOptions),
-                        await NoticeAsync(emptyAnswer: true, removedBeforeRead)));
+                        await NoticeAsync(emptyAnswer: true, removedBeforeRead))));
             }
 
             /* #8570: with a source, the read collects only the families that source and its scoring need, and each fact of
@@ -560,12 +563,12 @@ public sealed class DarlingMcpTools
                     ? "No facts collected. The collector may not have run yet, or no data exists in the requested time range."
                     : $"No facts were collected in the requested window. {removedWindow.Describe()} This is NOT an all-clear.";
                 var noFactsMessage = secondaryReplicaNote is null ? noFacts : $"{noFacts} {secondaryReplicaNote}";
-                return McpHelpers.Status(
+                return await OrAddedLaterAsync(McpHelpers.Status(
                     "unavailable",
                     collectionCaveat is null ? noFactsMessage : $"{noFactsMessage} COLLECTION CAVEAT: {collectionCaveat}",
                     DarlingMcpWindowNotice.AttachToHints(
                         collection.AttachTimeBudget(collection.Attach(new { secondary_replica_note = secondaryReplicaNote, coverage = coverage?.ToPayload() }, McpHelpers.JsonOptions), McpHelpers.JsonOptions),
-                        await NoticeAsync(emptyAnswer: true, removedWindow)));
+                        await NoticeAsync(emptyAnswer: true, removedWindow))));
             }
 
             if (coverage is null || !coverage.IsObserved)
@@ -577,7 +580,7 @@ public sealed class DarlingMcpTools
                    this is the unavailable envelope, with the count of what COULD be read so a caller
                    after configuration alone knows audit_config still has it. */
                 var removedWindow = await RetentionRemovedAsync();
-                return McpHelpers.Status(
+                return await OrAddedLaterAsync(McpHelpers.Status(
                     "unavailable",
                     (removedWindow is null
                         ? $"The collector observed none of the requested window for {resolved.DisplayName}, so no windowed fact (wait fractions, blocking or deadlock rates) exists to show. "
@@ -587,7 +590,7 @@ public sealed class DarlingMcpTools
                     (collectionCaveat is null ? string.Empty : $" COLLECTION CAVEAT: {collectionCaveat}"),
                     DarlingMcpWindowNotice.AttachToHints(
                         collection.AttachTimeBudget(collection.Attach(new { secondary_replica_note = secondaryReplicaNote, coverage = coverage?.ToPayload() }, McpHelpers.JsonOptions), McpHelpers.JsonOptions),
-                        await NoticeAsync(emptyAnswer: true, removedWindow)));
+                        await NoticeAsync(emptyAnswer: true, removedWindow))));
             }
 
             var filtered = facts.AsEnumerable();

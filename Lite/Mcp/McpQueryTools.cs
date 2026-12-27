@@ -2248,7 +2248,7 @@ public sealed class McpQueryTools
     {
         (answer, var status) = await OfflineInsteadOfEmptyAsync(
             dataService, serverId, windowEnd, answer, ReadStatus(answer), requestedStart, offlineWatchedBy: WatchersOf(relation));
-        if (status.IsOffline)
+        if (status.IsOffline || status.IsAddedAfterRange)
         {
             return answer;
         }
@@ -2290,6 +2290,12 @@ public sealed class McpQueryTools
         string? snapshotCollector = null, IReadOnlyList<string>? watchedBy = null, IReadOnlyList<string>? offlineWatchedBy = null,
         McpWindowNotice? offlineNotice = null, bool keepOpening = false)
     {
+        if (status.IsEmptyOrUnavailable && !keepOpening && windowStart is { } rangeFrom
+            && await AddedAfterRangeOrNullAsync(dataService, serverId, rangeFrom, windowEnd, answer) is { } addedLater)
+        {
+            return (addedLater, ReadStatus(addedLater) with { IsAddedAfterRange = true });
+        }
+
         if (!status.IsEmpty)
         {
             return (answer, status);
@@ -2335,6 +2341,64 @@ public sealed class McpQueryTools
         var worded = McpHelpers.WatchedStatus(answer);
         return (worded, ReadStatus(worded));
     }
+
+    /// <summary>
+    /// #13756: <paramref name="answer"/> as <c>unavailable</c> with <see cref="WatchedRange.AddedAfterRange"/> as its message, when the range
+    /// ends at or before the time the server was added and holds no run of it. The answer's other keys and hints stay. Null in every other
+    /// case, a failed read included. Darling's twin is <c>DarlingServerOfflineNote.AddedAfterRangeAsync</c>.
+    /// </summary>
+    internal static async Task<string?> AddedAfterRangeOrNullAsync(
+        LocalDataService dataService, int serverId, DateTime startUtc, DateTime endUtc, string answer)
+    {
+        if (dataService.RegisteredAtUtcLookup?.Invoke(serverId) is not { } added || endUtc > added)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (await dataService.HasCollectorRunInRangeAsync(serverId, startUtc, endUtc)
+                || System.Text.Json.Nodes.JsonNode.Parse(answer) is not System.Text.Json.Nodes.JsonObject node)
+            {
+                return null;
+            }
+
+            /* The first run also stores events from before the server was added. The answer's count of them stays (#13036). */
+            if (node["events_in_window"] is System.Text.Json.Nodes.JsonValue held && held.TryGetValue<long>(out var events) && events > 0)
+            {
+                return null;
+            }
+
+            var line = WatchedRange.AddedAfterRange(WatchedRange.DefaultTime(added));
+            node["status"] = "unavailable";
+            node["message"] = line;
+            if (node.ContainsKey("window_truncated"))
+            {
+                node["window_truncated"] = true;
+                node["effective_end"] = null;
+                node["window_state"] = "not_watched";
+                node["truncation_note"] = line;
+            }
+
+            var hints = node["hints"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
+            hints["effective_start"] = null;
+            hints["effective_end"] = null;
+            hints["window_truncated"] = true;
+            hints["window_state"] = "not_watched";
+            hints["truncation_note"] = line;
+            node["hints"] = hints;
+            return node.ToJsonString(McpHelpers.JsonOptions);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary><see cref="AddedAfterRangeOrNullAsync"/>, or <paramref name="answer"/> as it is.</summary>
+    internal static async Task<string> AddedAfterRangeOrAnswerAsync(
+        LocalDataService dataService, int serverId, DateTime startUtc, DateTime endUtc, string answer) =>
+        await AddedAfterRangeOrNullAsync(dataService, serverId, startUtc, endUtc, answer) ?? answer;
 
     /// <summary>
     /// #12948: <paramref name="answer"/> with the sentence of a <paramref name="verdict"/> that is not an all-clear at the end of its
@@ -2489,6 +2553,9 @@ public sealed class McpQueryTools
 
         public bool IsEmptyOrUnavailable => Word is "empty" or "unavailable";
 
+        /// <summary>The answer <see cref="AddedAfterRangeOrNullAsync"/> builds.</summary>
+        public bool IsAddedAfterRange { get; init; }
+
         /// <summary>The answer <see cref="OfflineInsteadOfEmptyAsync(LocalDataService, int, DateTime, string)"/> builds.</summary>
         public bool IsOffline => Word == "unavailable" && Message is { } text
             && text.Contains(" is offline: ", StringComparison.Ordinal)
@@ -2548,7 +2615,7 @@ public sealed class McpQueryTools
     {
         (answer, var status) = await OfflineInsteadOfEmptyAsync(
             dataService, serverId, windowEnd, answer, ReadStatus(answer), requestedStart, offlineWatchedBy: WatchersOf(relation));
-        if (status.IsOffline)
+        if (status.IsOffline || status.IsAddedAfterRange)
         {
             return answer;
         }
@@ -2564,8 +2631,8 @@ public sealed class McpQueryTools
     internal static async Task<string> WithEmptyWindowNoticeAsync(
         string answer, LocalDataService dataService, McpWindowNotice? notice, int serverId, DateTime requestedStart, DateTime windowEnd)
     {
-        (answer, _) = await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, ReadStatus(answer), requestedStart, offlineNotice: notice);
-        return notice is { } read ? WithWindowNotice(answer, read, requestedStart, windowEnd) : answer;
+        (answer, var status) = await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, ReadStatus(answer), requestedStart, offlineNotice: notice);
+        return notice is { } read && !status.IsAddedAfterRange ? WithWindowNotice(answer, read, requestedStart, windowEnd) : answer;
     }
 
     /// <summary>

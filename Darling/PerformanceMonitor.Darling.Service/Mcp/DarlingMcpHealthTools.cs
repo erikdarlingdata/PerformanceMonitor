@@ -177,10 +177,10 @@ public sealed class DarlingMcpHealthTools
                "empty" (we looked and found nothing) was the wrong word. This server could have the day and does
                not, which is "unavailable", and it sends the caller to collection health. */
             if (!row.HasData)
-                return McpHelpers.Status(
+                return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, row.SummaryDate.Date, row.SummaryDate.Date.AddDays(1), McpHelpers.Status(
                     "unavailable",
                     $"No data collected for {resolved.DisplayName} on {row.SummaryDate:yyyy-MM-dd}. Nothing was collected that day, so this is a gap in collection, not a quiet day: check get_collection_health.",
-                    new { summary_date = row.SummaryDate.ToString("yyyy-MM-dd"), overall_health = row.HealthBand.ToString() });
+                    new { summary_date = row.SummaryDate.ToString("yyyy-MM-dd"), overall_health = row.HealthBand.ToString() }), cancellationToken);
 
             return JsonSerializer.Serialize(new
             {
@@ -328,7 +328,7 @@ public sealed class DarlingMcpHealthTools
                     edge table it cannot report a healthy server as uncollected.
                 */
                 var everCollected = await DarlingDataReader.HasAnyCollectionLogAsync(postgres, resolved.ServerId, cancellationToken);
-                return everCollected
+                return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, fromDate, toDate, everCollected
                     ? McpHelpers.Status(
                         "unavailable",
                         $"No collected days for {resolved.DisplayName} between {fromDate:yyyy-MM-dd} and {lastDay:yyyy-MM-dd}. A day with ANY collection appears here even when every signal was quiet, so this range is outside what the store holds for this server rather than a stretch of quiet days: widen days_back, or move as_of.",
@@ -337,7 +337,7 @@ public sealed class DarlingMcpHealthTools
                     : McpHelpers.Status(
                         "unavailable",
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}, so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
-                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") });
+                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") }), cancellationToken);
             }
 
             /* #8682: the newest days that fit the response budget. A year of days is 100 KB and more, so days are left off
