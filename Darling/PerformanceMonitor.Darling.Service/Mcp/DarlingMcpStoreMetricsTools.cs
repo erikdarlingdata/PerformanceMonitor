@@ -1051,7 +1051,7 @@ public sealed class DarlingMcpStoreMetricsTools
             toast_live_bytes = ToastFacts(r)?.ToastLiveBytes,
             toast_utilisation_pct = ToastFacts(r)?.UtilisationPercent,
             toast_utilisation_note = ToastFacts(r)?.Note,
-            size_note = SizeNote(r),
+            size_note = SizeNote(r) is { } note ? $"{note} {StoreSelfMetrics.PlanContentToastNote}" : null,
         };
     }
 
