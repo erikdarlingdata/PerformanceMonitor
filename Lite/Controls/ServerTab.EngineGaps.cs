@@ -301,7 +301,7 @@ public partial class ServerTab : UserControl
     }
 
     internal static async System.Threading.Tasks.Task ShowGridNoteAsync(
-        DataGrid grid, int rowCount, string ownText, Func<System.Threading.Tasks.Task<string?>> readNote)
+        DataGrid grid, int rowCount, string ownText, Func<System.Threading.Tasks.Task<string?>> readNote, Func<bool>? isNewest = null)
     {
         if (rowCount > 0)
         {
@@ -312,7 +312,7 @@ public partial class ServerTab : UserControl
         var note = await readNote();
 
         /* A newer read may have filled the grid meanwhile. */
-        if (grid.Items.Count > 0)
+        if (grid.Items.Count > 0 || isNewest?.Invoke() == false)
             return;
 
         PerformanceMonitor.Ui.EmptyState.SetText(grid, note ?? ownText);

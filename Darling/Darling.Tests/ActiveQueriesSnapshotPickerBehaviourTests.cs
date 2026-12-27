@@ -87,11 +87,19 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
         Assert.Contains("LIST-MISSED db9", card);
         Assert.Contains("ROWS-MISSED db9", card);
         Assert.DoesNotContain("MISSED", Run("default").GetProperty("first").GetProperty("subtitle").GetString());
+    }
 
-        // With no snapshot to list there is no picker, and the sentence still stands over the empty table.
-        var none = Run("listEmptyIncomplete").GetProperty("first");
-        Assert.False(none.GetProperty("hasSelect").GetBoolean());
-        Assert.Contains("LIST-MISSED db9", none.GetProperty("subtitle").GetString());
+    /// <summary>#13720: the table over the whole window names the database its runs did not read, with rows and without, and once: an empty snapshot list
+    /// brings the same sentence.</summary>
+    [Theory]
+    [InlineData("rangeRows")]
+    [InlineData("rangeEmpty")]
+    [InlineData("rangeUnavailable")]
+    public void ARangeThatMissedADatabase_SaysSoInTheTable(string scenario)
+    {
+        var card = Run(scenario).GetProperty("first");
+        Assert.False(card.GetProperty("hasSelect").GetBoolean());
+        Assert.Equal(2, card.GetProperty("subtitle").GetString()!.Split("RANGE-MISSED db9").Length);
     }
 
     [Fact]

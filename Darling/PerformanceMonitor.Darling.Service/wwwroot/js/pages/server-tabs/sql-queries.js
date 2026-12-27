@@ -293,6 +293,16 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
     if (view && (view.kind !== "filtered" || data.truncated === true)) waitText.textContent = wait + ". " + view.description + " ";
     return null;
   };
+  const emptyText = snapshotTime
+    ? "No active queries" + (wait ? " waiting on " + wait : "") + " in this snapshot."
+    : wait ? "No active queries waiting on " + wait + " were captured in this window." : "No active-query snapshots in this window.";
+  /* #13720: an empty answer whose runs left a database out names it, beside what the range does show. */
+  const emptyFrom = (data) => {
+    const hints = (data && data.hints) || {};
+    if (!hints.snapshot_incomplete) return null;
+    if (data.status !== "empty") return hints.snapshot_incomplete;
+    return (hints.window_truncated === true && hints.truncation_note ? hints.truncation_note : emptyText) + " " + hints.snapshot_incomplete;
+  };
   const panel = tablePanel(
     "Active Queries",
     "get_active_queries",
@@ -302,11 +312,9 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
     "queries",
     [...(wait ? DRILL_COLUMNS : ACTIVE_COLUMNS), ...activePlanColumns(server)],
     snapshotTime ? "snapshot at " + localTime(snapshotTime) : [narrowedLabel(ctx), wait ? "waiting on " + wait : ""].filter(Boolean).join(", "),
-    snapshotTime
-      ? "No active queries" + (wait ? " waiting on " + wait : "") + " in this snapshot."
-      : wait ? "No active queries waiting on " + wait + " were captured in this window." : "No active-query snapshots in this window.",
+    emptyText,
     2,
-    snapshotTime ? "snapshot_incomplete" : null,
+    "snapshot_incomplete",
     null,
     null,
     control,
@@ -316,7 +324,7 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
     null,
     false,
     /* #11930: an empty Active Queries keeps the height it reserved while loading, so the panels below do not move up. */
-    wait ? { holdHeight: true, noteFrom: describeWait } : { holdHeight: true }
+    wait ? { holdHeight: true, emptyFrom, noteFrom: describeWait } : { holdHeight: true, emptyFrom }
   );
   if (wait) {
     const strip = el("div", { class: "strip notice wait-filter-strip" }, [

@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -108,7 +109,10 @@ public sealed partial class DarlingMcpSessionTools
             postgres, resolved.ServerId, now.AddHours(-hoursBack), now, limit + 1, databases, blockingOnly, waitFilter, tags, includeMonitor, cancellationToken);
         if (page.Snapshots.Count == 0)
         {
-            if (incomplete != null)
+            /* #13720: every run of the range decides, since one that read the picked database and found nothing makes the answer empty. The newest
+               capture speaks for the range only when the runs told nothing. */
+            var range = await SnapshotRangeAsync(postgres, resolved.ServerId, now.AddHours(-hoursBack), now, databases, logger, cancellationToken);
+            if (incomplete != null && range.Text is null)
                 return McpHelpers.Status(
                     "unavailable",
                     $"{incomplete} No active query snapshots on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}"
@@ -116,15 +120,14 @@ public sealed partial class DarlingMcpSessionTools
                     + "." + MonitorLeftOutNote(includeMonitor),
                     new { snapshot_incomplete = incomplete });
             if (!databases.IsAll || blockingOnly || waitFilter != null)
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status(
-                    "empty",
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, range.EmptyAnswer(
                     $"No active query snapshots on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} matched "
                     + DescribeActiveQueryFilters(databases, blockingOnly, waitFilter) + "." + MonitorLeftOutNote(includeMonitor)), cancellationToken, now.AddHours(-hoursBack), snapshotCollector: "query_snapshots");
             return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
                 /* #10204: the snapshots_only list answers as the rows read does. */
                 ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", (now.AddHours(-hoursBack), now), cancellationToken)
                 ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots",
-                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", "No active query snapshots found in the requested time range." + MonitorLeftOutNote(includeMonitor)), cancellationToken, now.AddHours(-hoursBack), snapshotCollector: "query_snapshots"), cancellationToken);
+                    await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, range.EmptyAnswer("No active query snapshots found in the requested time range." + MonitorLeftOutNote(includeMonitor)), cancellationToken, now.AddHours(-hoursBack), snapshotCollector: "query_snapshots"), cancellationToken);
         }
 
         var truncated = page.Snapshots.Count > limit;
@@ -144,6 +147,17 @@ public sealed partial class DarlingMcpSessionTools
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
+    /// <summary>#13720: what the snapshot runs of the range did not read. Only an Azure SQL Database server is read database by database.</summary>
+    private static Task<SnapshotRangeReach> SnapshotRangeAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime from, DateTime to, DatabaseFilter databases, ILogger? logger, CancellationToken cancellationToken) =>
+        ExplainingRead.OrElseAsync(
+            async ct => await DarlingEngineCapability.EngineEditionAsync(postgres, serverId, ct) == CollectorEngineCapability.AzureSqlDatabaseEngineEdition
+                ? await SnapshotRunNotes.ReadRangeAsync(postgres, serverId, from, to, databases.Names, McpCommandDeadlines.ReadSeconds, ct)
+                : SnapshotRangeReach.Complete,
+            SnapshotRangeReach.Complete,
+            ex => logger?.LogWarning(ex, "The runs behind a range of query snapshots could not be read, so {Tool} answers without what they left out.", "get_active_queries"),
+            cancellationToken);
+
     /// <summary>
     /// #13703: the sentence for a snapshot whose run did not read every database that was asked for, or null. <paramref name="snapshotAt"/> is
     /// the snapshot, or null for the newest one in the window. Only an Azure SQL Database server is read database by database.
@@ -155,12 +169,12 @@ public sealed partial class DarlingMcpSessionTools
             async ct =>
             {
                 if (await DarlingEngineCapability.EngineEditionAsync(postgres, serverId, ct) != PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition
-                    || (snapshotAt ?? await SnapshotRunReach.NewestCaptureAsync(postgres, serverId, from, to, includeMonitor, McpCommandDeadlines.ReadSeconds, ct)) is not { } captured)
+                    || (snapshotAt ?? await SnapshotRunNotes.NewestCaptureAsync(postgres, serverId, from, to, includeMonitor, McpCommandDeadlines.ReadSeconds, ct)) is not { } captured)
                 {
                     return null;
                 }
 
-                var reach = await SnapshotRunReach.ReadAsync(postgres, serverId, captured, McpCommandDeadlines.ReadSeconds, ct);
+                var reach = await SnapshotRunNotes.ReadAsync(postgres, serverId, captured, McpCommandDeadlines.ReadSeconds, ct);
                 return reach?.MissingText(databases.Names) is { } missing
                     ? $"{(snapshotAt is null ? $"The newest snapshot ({McpHelpers.FormatUtcInstant(captured)})" : "This snapshot")} is not complete: {missing}."
                     : null;

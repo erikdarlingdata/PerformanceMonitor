@@ -222,6 +222,16 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
         var reach = await viewer.GetSnapshotRunReachAsync(ServerId, batch.BatchTime!.Value, ct);
         Assert.Contains("PickedDb", ViewerActiveQueriesText.LatestSnapshotEmptyText(true, false, ["PickedDb"], false, reach), StringComparison.Ordinal);
         Assert.Null(reach!.MissingText(["ReadDb"]));
+
+        /* #13720: the range's empty grid, too. The run started 20 seconds before the capture, and the range holds that run alone. */
+        async Task<SnapshotRangeReach> RangeAsync(DateTime end, params string[] picked) =>
+            await viewer.GetSnapshotRangeReachAsync(ServerId, DarlingMcpTestData.Naive(at.AddMinutes(-5)), DarlingMcpTestData.Naive(end), picked, ct);
+        var range = await RangeAsync(at, "PickedDb");
+        Assert.True(range.EveryRunMissed);
+        Assert.DoesNotContain("OWN", range.EmptyText(null, "OWN"), StringComparison.Ordinal);
+        Assert.Contains("PickedDb", range.EmptyText(null, "OWN"), StringComparison.Ordinal);
+        Assert.Equal("OWN", (await RangeAsync(at, "ReadDb")).EmptyText(null, "OWN"));
+        Assert.Equal(SnapshotRangeReach.Complete, await RangeAsync(at.AddMinutes(-2), "PickedDb"));
     });
 
     [Fact]
