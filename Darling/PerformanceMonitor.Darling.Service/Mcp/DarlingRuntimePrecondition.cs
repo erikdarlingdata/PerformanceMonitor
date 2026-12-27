@@ -380,13 +380,9 @@ ORDER BY lower(database_name), database_name";
         }
     }
 
-    /// <summary>How long before now a window can end and still be judged by the current Excluded Databases list.</summary>
-    private static readonly TimeSpan ExcludedListIsCurrentFor = TimeSpan.FromHours(1);
-
     /// <summary>
     /// The <c>not_collected</c> envelope for a named PostgreSQL database that no run looks at (#13451), because the server's Excluded
-    /// Databases list names it or its newest database list at the window's end does not. An excluded database is <c>unavailable</c> for a past
-    /// window (#13617). Null for no name, a collected database or a server with no list yet.
+    /// Databases list names it or its newest database list does not. Null for no name, a collected database or a server with no list yet.
     /// A server-wide clean run proves nothing for such a database, so call it before <see cref="CleanRunInWindowAsync"/>.
     /// </summary>
     public static async Task<string?> DatabaseNotCollectedAsync(
@@ -401,14 +397,6 @@ ORDER BY lower(database_name), database_name";
         /* PostgreSQL compares a plain entry byte for byte, as the collector does; only a wildcard entry uses the shared matcher. */
         if (excluded.Any(e => DatabaseNamePattern.IsPattern(e) ? DatabaseNamePattern.Matches(e, databaseName) : string.Equals(e, databaseName, StringComparison.Ordinal)))
         {
-            /* #13617: the store keeps only the current list, so it cannot say whether a past window's runs looked at this database. */
-            if (windowEndUtc < DateTime.UtcNow - ExcludedListIsCurrentFor)
-            {
-                return McpHelpers.Status(
-                    "unavailable",
-                    $"Database '{databaseName}' is on the Excluded Databases list of {serverName} now, and the store does not keep when it was added. It may not have been collected in this window, so this is NOT an all-clear.");
-            }
-
             return McpHelpers.Status(
                 "not_collected",
                 $"Database '{databaseName}' is on the Excluded Databases list of {serverName}, so nothing is collected from it and this is NOT an all-clear.");
@@ -420,7 +408,7 @@ ORDER BY lower(database_name), database_name";
             ? null
             : McpHelpers.Status(
                 "not_collected",
-                $"{serverName} has no database '{databaseName}' in its newest database list at the end of this window (names are case-sensitive), so nothing was collected from it and this is NOT an all-clear.");
+                $"{serverName} has no database '{databaseName}' in its newest database list (names are case-sensitive), so nothing is collected from it and this is NOT an all-clear.");
     }
 
     /// <summary>

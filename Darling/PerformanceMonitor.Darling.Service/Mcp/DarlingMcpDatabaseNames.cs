@@ -33,7 +33,7 @@ internal static class DarlingMcpDatabaseNames
 {
     /// <summary>
     /// The names on a SQL Server's newest database list that equal <c>$3</c> ignoring case: no row when the server has no list newer
-    /// than <c>$2</c> and up to <c>$4</c>, one row with a NULL name when the list holds no such name. <c>$1</c> server_id. Reads <c>idx_database_states_server_time_cover</c>.
+    /// than <c>$2</c>, one row with a NULL name when the list holds no such name. <c>$1</c> server_id. Reads <c>idx_database_states_server_time_cover</c>.
     /// The join side repeats the floor so the planner leaves chunks below it out of the plan (#11556).
     /// </summary>
     public const string CandidatesSql = @"
@@ -41,8 +41,7 @@ SELECT d.database_name, n.t
 FROM (SELECT MAX(collection_time) AS t
       FROM database_states
       WHERE server_id = $1
-      AND   collection_time > $2
-      AND   collection_time <= $4) n
+      AND   collection_time > $2) n
 LEFT JOIN database_states d
        ON d.server_id = $1
       AND d.collection_time > $2
@@ -59,8 +58,7 @@ SELECT d.database_name, n.t
 FROM (SELECT MAX(collection_time) AS t
       FROM pg_database_stats
       WHERE server_id = $1
-      AND   collection_time > $2
-      AND   collection_time <= $4) n
+      AND   collection_time > $2) n
 LEFT JOIN pg_database_stats d
        ON d.server_id = $1
       AND d.collection_time > $2
@@ -143,7 +141,7 @@ SELECT EXISTS (
     }
 
     /// <summary>
-    /// The read for one resolved server as of <paramref name="nowUtc"/>: null for no list, empty for a list without the name, else the newest list's
+    /// The read for one resolved server: null for no list, empty for a list without the name, else the newest list's
     /// spellings plus the given spelling when an earlier hourly list holds it. Each statement has
     /// <paramref name="lookupDeadline"/>, <see cref="McpDatabaseNameFilter.LookupDeadline"/> when none is given.
     /// </summary>
@@ -154,7 +152,7 @@ SELECT EXISTS (
         var floor = nowUtc - DarlingMcpFindDatabaseTools.LookBack;
         foreach (var (candidatesSql, seenSql) in new[] { (CandidatesSql, SeenSql), (PgCandidatesSql, PgSeenSql) })
         {
-            if (await ReadAsync(postgres, candidatesSql, serverId, floor, nowUtc, databaseName, timeoutSeconds, cancellationToken).ConfigureAwait(false) is not { } list)
+            if (await ReadAsync(postgres, candidatesSql, serverId, floor, databaseName, timeoutSeconds, cancellationToken).ConfigureAwait(false) is not { } list)
             {
                 continue;
             }
@@ -186,10 +184,9 @@ SELECT EXISTS (
     }
 
     private static async Task<(List<string> Names, DateTime Taken)?> ReadAsync(
-        NpgsqlDataSource postgres, string sql, int serverId, DateTime floor, DateTime asOf, string databaseName, int timeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string sql, int serverId, DateTime floor, string databaseName, int timeoutSeconds, CancellationToken cancellationToken)
     {
         await using var command = Command(postgres, sql, serverId, floor, databaseName, timeoutSeconds);
-        DarlingMcpReadParameters.AddTimestamp(command, asOf);
 
         List<string>? names = null;
         var taken = default(DateTime);
