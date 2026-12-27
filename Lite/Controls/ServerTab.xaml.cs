@@ -71,7 +71,8 @@ public partial class ServerTab : UserControl
     private readonly ChartRenderHelper _chartHelper = new();
     private FirstPaintLoading? _firstPaint;
     /// <summary>#8647: puts "Loading..." where a sub-tab's empty-state sentence goes until its first read returns, and takes it away when that pass ends.</summary>
-    private FirstPaintLoading FirstPaint => _firstPaint ??= new FirstPaintLoading(_chartHelper, ApplyTheme);
+    private FirstPaintLoading FirstPaint => _firstPaint ??= new FirstPaintLoading(_chartHelper, ApplyTheme,
+        QueriesSubTabControl, CpuSubTabControl, MemorySubTabControl, BlockingSubTabControl, SystemEventsSubTabControl, ConfigChangesSubTabControl);
     private List<SelectableItem> _waitTypeItems = new();
     private List<SelectableItem> _perfmonCounterItems = new();
     /* #1319: per-server global database filter (display-only). Empty set = "All" (unfiltered). */

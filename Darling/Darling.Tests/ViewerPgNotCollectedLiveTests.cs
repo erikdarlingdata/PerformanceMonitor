@@ -59,6 +59,56 @@ public sealed class ViewerPgNotCollectedLiveTests
         }
     }
 
+    /// <summary>A panel the engine does not offer gets no rows, so once the Activity tab was read its grid says no "Loading...", picked or not.</summary>
+    [Fact]
+    public async Task TheActivityTab_OfAnAuroraServer_LeavesNoGridLoadingOnAnUnpickedSubTab()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.AuroraPostgres);
+
+            var aurora = new DarlingServer(ServerId, ServerName, ServerName, true, null, engineKind: MonitoredEngineKind.AuroraPostgres, postgresMajorVersion: 16);
+            var picked = -1;
+            var loading = true;
+            StaTestThread.Run(async () =>
+            {
+                using var theme = Theme();
+                var tab = new ViewerServerTab(new ViewerDataService(scratch.ConnectionString), aurora) { SlowLoadSink = _ => { } };
+                var window = new System.Windows.Window { Content = tab, Width = 1600, Height = 900 };
+                StaTestThread.ShowOffScreen(window);
+                try
+                {
+                    ((System.Windows.Controls.TabControl)tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.PgActivityInnerTabIndex;
+                    await tab.RefreshActiveInnerTabAsync();
+                    picked = tab.PgActivitySubTabs.SelectedIndex;
+                    loading = PerformanceMonitor.Ui.EmptyState.IsShowingLoading(tab.PgKernelStatsGrid);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+
+            Assert.Equal(0, picked);
+            Assert.False(loading);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     [Fact]
     public void LongQueryGrid_ShowsNoSecondMessageWhileTheTraceIsOff()
     {
