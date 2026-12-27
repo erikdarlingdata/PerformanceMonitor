@@ -345,6 +345,24 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         }
     });
 
+    /// <summary>#13660: a run only explains the snapshot, so an unreadable log keeps the members, and with no snapshot the reason is not known.</summary>
+    [Fact]
+    public Task AnUnreadableRunLog_KeepsTheMembers_AndWithNoSnapshotClaimsNoReason() => WithStoreAsync(async (postgres, connection) =>
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collection_log RENAME COLUMN error_message TO error_gone");
+
+        var none = await ReadAsync(postgres);
+        Assert.Equal("unavailable", none.GetProperty("status").GetString());
+        Assert.DoesNotContain("nothing is collected", none.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+        await StoreSnapshotAsync(postgres);
+        var answer = await ReadAsync(postgres);
+        Assert.NotEqual(0, answer.GetProperty("members").GetArrayLength());
+        Assert.True(answer.GetProperty("last_error_read_failed").GetBoolean());
+        Assert.True(answer.GetProperty("history_error_read_failed").GetBoolean());
+    });
+
     [Fact]
     public Task AFailedHistoryReadIsReportedBesideAHealthyCluster() => WithStoreAsync(async (postgres, connection) =>
     {

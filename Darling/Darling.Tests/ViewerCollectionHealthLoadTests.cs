@@ -110,6 +110,32 @@ public sealed class ViewerCollectionHealthLoadTests : IDisposable
         Assert.Equal(DataStartBannerReadout.Since(RangeStart.AddDays(2)), drawn.Note);
     }
 
+    /* #13660: the caveats' read fails: the section shows and is not the empty one, which means analysis missed nothing. */
+    [Fact]
+    public async Task CaveatsThatCannotBeRead_ShowTheSection_AndNoCaveatsHideIt()
+    {
+        await using var viewer = new ViewerDataService(UnreachableStore);
+        var warned = new List<string>();
+        var caveats = await ViewerServerTab.ExplainOrAsync<List<CollectionCaveatRow>?>(
+            viewer.GetCollectionCaveatsAsync(1)!, null, "Test caveats", (_, message) => warned.Add(message));
+        Assert.Null(caveats);
+        Assert.Single(warned);
+
+        var shown = new List<Visibility>();
+        OnTabDispatcher(() =>
+        {
+            var section = new Expander();
+            var grid = new DataGrid();
+            ViewerServerTab.ShowCaveats(section, grid, caveats);
+            shown.Add(section.Visibility);
+            shown.Add(grid.Visibility);
+            ViewerServerTab.ShowCaveats(section, grid, []);
+            shown.Add(section.Visibility);
+            return Task.CompletedTask;
+        });
+        Assert.Equal([Visibility.Visible, Visibility.Collapsed, Visibility.Collapsed], shown);
+    }
+
     /* A cancelled chart read is not a failure to hide: it still throws. */
     [Fact]
     public async Task ACancelledChartRead_StillThrows()

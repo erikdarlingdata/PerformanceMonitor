@@ -1402,7 +1402,7 @@ public partial class ServerTab : UserControl
             var tempDbHolderTask = TempDbLogHolderLine.CaptionOrUnreadAsync(
                 Helpers.MethodProfiler.TimeAsync("TempDb.LogHolder", () => Task.Run(() => _dataService.GetNewestTempDbLogHolderAsync(_serverId, hoursBack, fromDate, toDate))),
                 ex => AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The tempdb log holder could not be read, so it is shown as not known: {ex.Message}"),
-                ReadScope.Token);
+                ReadScope.Current);
 
             await System.Threading.Tasks.Task.WhenAll(tempDbTask, tempDbFileIoTask, tempDbHolderTask);
 
