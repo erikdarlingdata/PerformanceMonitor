@@ -440,6 +440,11 @@ public sealed class ObjectUsageWindowTests
         var again = Run(back.Append(Row(6, seeks: 9, node: "NODE2", start: Start2)).ToArray());
         Assert.Equal(new DateTime?[] { null, Day0.AddDays(5) }, again.Resets.Select(r => r.BlindFrom));
         Assert.Equal(TimeSpan.FromDays(1), again.BlindTime);
+
+        /* Three instances: NODE1's return takes back its own day only. NODE2's and NODE3's stay. */
+        var three = Run(Row(0, node: "NODE1"), Row(1, node: "NODE2"), Row(2, node: "NODE3"), Row(3, node: "NODE1"));
+        Assert.Equal(new DateTime?[] { null, Day0.AddDays(1), Day0.AddDays(2) }, three.Resets.Select(r => r.BlindFrom));
+        Assert.Equal(TimeSpan.FromDays(2), three.BlindTime);
     }
 
     [Fact]
@@ -457,6 +462,15 @@ public sealed class ObjectUsageWindowTests
         var unknown = there.Append(Row(3, seeks: 130, node: "NODE1") with { SqlServerStartTime = null }).ToArray();
         Assert.Equal(TimeSpan.FromDays(3), Run(unknown).BlindTime);
         Assert.Equal(TimeSpan.FromDays(2), Run(unknown.Append(Row(4, seeks: 131, node: "NODE1")).ToArray()).BlindTime);
+
+        /* NODE1 left with no start known: two equal starts after its return do not say it was up before, so its day stays blind. */
+        var neverKnown = Run(
+            Row(0, seeks: 100, node: "NODE1") with { SqlServerStartTime = null },
+            Row(1, seeks: 4, node: "NODE2", start: Start2),
+            Row(2, seeks: 130, node: "NODE1"),
+            Row(3, seeks: 131, node: "NODE1"));
+        Assert.Equal(new DateTime?[] { Day0, Day0.AddDays(1) }, neverKnown.Resets.Select(r => r.BlindFrom));
+        Assert.Equal(TimeSpan.FromDays(2), neverKnown.BlindTime);
     }
 
     [Fact]

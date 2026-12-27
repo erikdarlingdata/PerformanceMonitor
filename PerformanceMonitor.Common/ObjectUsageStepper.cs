@@ -464,6 +464,7 @@ internal sealed class ObjectUsageResetLedger
     /* Per instance that stopped answering: the entries whose blind time its next answers can take back. */
     private readonly Dictionary<string, List<int>> _unread = new(StringComparer.OrdinalIgnoreCase);
     private string _previousNodeKey = "";
+    private DateTime? _previousStart;
 
     /// <summary>Whether the reasons say an instance already being measured lost its counters.</summary>
     public static bool IsClear(ObjectUsageResetReasons reasons) =>
@@ -505,18 +506,24 @@ internal sealed class ObjectUsageResetLedger
         }
         else
         {
-            if (!_unread.TryGetValue(_previousNodeKey, out var left))
+            /* With no start known for the instance that left, no later start can show that it did not restart: its time stays blind. */
+            if (_previousStart is not null)
             {
-                _unread.Add(_previousNodeKey, left = new());
+                if (!_unread.TryGetValue(_previousNodeKey, out var left))
+                {
+                    _unread.Add(_previousNodeKey, left = new());
+                }
+
+                left.Add(_entries.Count);
             }
 
-            left.Add(_entries.Count);
             _entries.Add(new ObjectUsageReset(
                 step.Time, reasons == ObjectUsageResetReasons.None ? ObjectUsageResetReasons.NodeReturned : reasons, step.PreviousServer, step.Server,
                 step.PreviousTime));
         }
 
         _previousNodeKey = step.NodeKey;
+        _previousStart = step.KeptStart;
     }
 
     /// <summary>Every reset so far, oldest first. A return whose blind time was read later is left out.</summary>

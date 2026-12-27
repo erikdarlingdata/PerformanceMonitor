@@ -1030,8 +1030,8 @@ public static class ObjectUsageReport
         if (sides.Any(s => s.Tables.Resets.Any(r => r.BlindFrom is not null && (r.Reasons & NodeReasons) != ObjectUsageResetReasons.None)))
         {
             parts.Add("Another instance took over in this window (NodeChanged, or NodeReturned for one seen before): what from_server did after "
-                + "its last snapshot was not read, so that time is in blind_hours too. It goes away when from_server answers again and is known "
-                + "not to have restarted. Time that two entries of resets cover is counted once in blind_hours.");
+                + "its last snapshot was not read. blind_hours counts the time up to to_server's first snapshot, until from_server answers again "
+                + "on the same start with its counters intact. Use on from_server while another instance answers is not read. Time that two entries of resets cover is counted once in blind_hours.");
         }
 
         if (sides.Count > 1)
