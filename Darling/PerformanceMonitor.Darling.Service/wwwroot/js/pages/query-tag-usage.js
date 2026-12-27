@@ -167,10 +167,23 @@ export function untaggedOnly(block) {
     && !!block.untagged && typeof block.untagged === "object" && !!block.total && typeof block.total === "object" && block.total_scope !== "tag_subtree";
 }
 
-/** The one line an untagged-only block draws in place of its table: every measure of the untagged row, which is also the total. */
+/** The one line an untagged-only block draws in place of its table: every measure of the total, which can hold more than the untagged row (#13505). */
 export function untaggedLine(block) {
   const keys = measureKeys(block);
-  return el("div", { class: "muted untagged-only", text: "Nothing here is tagged. The total is all untagged: " + keys.map((k) => measureLabel(k) + " " + fmtFigure(block.untagged[k])).join(", ") + "." });
+  const same = keys.every((k) => block.untagged[k] === block.total[k]);
+  return el("div", { class: "muted untagged-only", text: "Nothing here is tagged. " + (same ? "The total is all untagged: " : "Total: ") + keys.map((k) => measureLabel(k) + " " + fmtFigure(block.total[k])).join(", ") + "." });
+}
+
+/** #13505: the deadlocks read per call; a range with more sends scan_truncated and only the newest are summed. */
+const DEADLOCK_SCAN_CEILING = 2000;
+
+/** #13505: what the deadlock figures leave out: the graphs that count in the total only, and a scan that stopped at its ceiling. */
+export function deadlockLimits(block, tagPicked) {
+  const lines = [];
+  const n = Number(block.unparsed_graphs);
+  if (n > 0 && !tagPicked) lines.push(fmtInt(n) + (n === 1 ? " deadlock has no readable graph and counts" : " deadlocks have no readable graph and count") + " in the total only.");
+  if (block.scan_truncated === true) lines.push("Only the newest " + fmtInt(DEADLOCK_SCAN_CEILING) + " deadlocks in the range were read.");
+  return lines.map((text) => el("div", { class: "muted deadlock-limit", text }));
 }
 
 /** "the last 24 hours", "the last 7 days", or "this time range" when the window is not a plain preset. */
@@ -268,7 +281,7 @@ export function sectionCard(section, block, onTag, range = "this time range", se
     parts.push(emptyStrip("The read sent no " + section.title + " section."));
     return el("div", { class: "panel", "data-section": section.name }, parts);
   }
-  if (section.name === "deadlocks") parts.push(el("div", { class: "muted", text: DEADLOCK_NOTE }));
+  if (section.name === "deadlocks") parts.push(el("div", { class: "muted", text: DEADLOCK_NOTE }), ...deadlockLimits(block, !!state.tag));
   const pg = section.name === PG_SECTION.name;
   if (pg) parts.push(el("div", { class: "muted", text: PG_NOTE }));
   /* #12363: the PostgreSQL section's own sentence says why it is empty ("No active session samples in the window."). */
@@ -427,15 +440,17 @@ export function renderQueryTagUsage(main) {
     const ticket = ++loadSeq;
     if (loadAbort) loadAbort.abort();
     const signal = (loadAbort = new AbortController()).signal;
-    mount(
-      tagSlot,
-      state.tag
-        ? el("div", { class: "strip notice tag-subtree-strip" }, [
-            el("span", { text: "Showing " + state.tagLabel + " and its children. " }),
-            el("button", { type: "button", class: "btn small", text: "Show all tags", onClick: clearTag }),
-          ])
-        : []
-    );
+    const showTag = () =>
+      mount(
+        tagSlot,
+        state.tag
+          ? el("div", { class: "strip notice tag-subtree-strip" }, [
+              el("span", { text: "Showing " + state.tagLabel + " and its children. " }),
+              el("button", { type: "button", class: "btn small", text: "Show all tags", onClick: clearTag }),
+            ])
+          : []
+      );
+    showTag();
     mount(body, loadingStrip("Loading query tag usage…"));
     const w = currentWindow();
     /* #8083: the tag list first (a small read). A store with no tag gets the one line and no by-tag read: with nothing to compare, the fleet
@@ -449,6 +464,12 @@ export function renderQueryTagUsage(main) {
       state.tagLabel = "";
       mount(tagSlot, []);
       return mount(body, noTagsStrip());
+    }
+    /* #13505: the picked tag is kept by its id, so its strip takes the path the tag has now. */
+    const picked = state.tag && tagsRes.kind === "data" && Array.isArray(tagsRes.data && tagsRes.data.tags) ? tagsRes.data.tags.find((t) => String(t.tag_id) === state.tag) : null;
+    if (picked && picked.path && picked.path !== state.tagLabel) {
+      state.tagLabel = picked.path;
+      showTag();
     }
     /* #6800: the fleet read is a long read once its history says so, so it can be refused busy while other long reads hold every
        slot. The page says so and asks once more after the Retry-After, instead of showing the refusal as a failure. */

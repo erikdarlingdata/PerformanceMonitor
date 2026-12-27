@@ -84,6 +84,18 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Equal(0, run.GetProperty("headings").GetInt32());
     }
 
+    [Fact]
+    public void ADeadlockWithoutAReadableGraph_AndACutScan_AreSaid()
+    {
+        var run = Run();
+        string[] Lines(string name) => run.GetProperty(name).EnumerateArray().Select(l => l.GetString()!).ToArray();
+
+        Assert.Contains("Deadlocks 1", Assert.Single(Lines("unreadableLine")), StringComparison.Ordinal);
+        Assert.Contains("1", Assert.Single(Lines("unreadableLimits")), StringComparison.Ordinal);
+        Assert.Contains("2,000", Assert.Single(Lines("cutLimits")), StringComparison.Ordinal);
+        Assert.Empty(Lines("noLimits"));
+    }
+
     /// <summary>
     /// #8083: with tags defined, a block the read answered with no tag row (only <c>untagged</c> and the total) is one line carrying the untagged
     /// figures, not a two-row table that says them twice. A block with a tag row keeps its table; so does one under a tag filter, which has no
