@@ -126,7 +126,7 @@ public static class HighImpactScorer
             row.DurationShare = Share(row.TotalDurationMs, totals.Duration);
             row.ReadsShare = Share(row.TotalReads, totals.Reads);
             row.WritesShare = Share(row.TotalWrites, totals.Writes);
-            row.MemoryShare = Share(row.PeakMemoryMb ?? 0m, totals.Memory);
+            row.MemoryShare = row.PeakMemoryMb is decimal grantMb ? Share(grantMb, totals.Memory) : null;
             row.ExecutionsShare = Share(row.TotalExecutions, totals.Executions);
 
             var pctlSum = cpuPctl + durationPctl + readsPctl + writesPctl + memoryPctl + execsPctl;

@@ -83,7 +83,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
     }
 
     [Fact]
-    public async Task GetHighImpactQueriesAsync_ScoresANullGrantAsZero()
+    public async Task GetHighImpactQueriesAsync_ANullGrantHasNoShare_AndAMeasuredZeroShareIsZero()
     {
         await SeedAsync();
 
@@ -92,8 +92,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         var zero = rows.Single(r => r.QueryHash == "0xZERO");
         var grant = rows.Single(r => r.QueryHash == "0xGRANT");
 
-        /* The one measured grant above zero holds the whole memory total. A null and a measured zero each hold none of it. */
-        Assert.Equal(0m, none.MemoryShare);
+        /* The one measured grant above zero holds the whole memory total. #13749: a grant that was not read has no share, and a measured zero holds none of it. */
+        Assert.Null(none.MemoryShare);
         Assert.Equal(0m, zero.MemoryShare);
         Assert.Equal(100m, grant.MemoryShare);
     }

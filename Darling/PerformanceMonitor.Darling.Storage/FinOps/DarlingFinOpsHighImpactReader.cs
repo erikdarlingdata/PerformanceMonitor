@@ -225,7 +225,7 @@ ORDER BY r.total_worker_time DESC, r.query_hash";
     }
 
     /// <summary>
-    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095), plus a tenth column, the hash's last hour. $4 is the
+    /// <see cref="HighImpactQueriesSql"/> over the hourly rollup (#10095), with the hash's last hour as its tenth column. $4 is the
     /// first rollup hour, $5 the rollup ceiling, $6 the grant pass start. Rollup buckets cover [$4, $5) and raw rows the rest,
     /// with no overlap. Differences from raw: a kept bucket adds its no-delta samples too, the window reaches as far back as
     /// the rollup, a hash with no grant row in the span ranks 0 (grant NULL if raw lacks its last hour, not zero), and ties
@@ -393,7 +393,7 @@ grants AS
 ),
 ranked AS MATERIALIZED
 (
-    -- Every hash of the window with its grant span reading, built once: the six picks below each read it.
+    -- Every hash of the window with its grant span reading, built once: the totals and the six picks below read it.
     SELECT h.*, g.newest
     FROM per_hash AS h
     LEFT JOIN grants AS g ON g.query_hash = h.query_hash

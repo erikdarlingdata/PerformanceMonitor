@@ -387,7 +387,9 @@ ORDER BY total_worker_time DESC, query_hash";
         {
             var now = DateTime.UtcNow;
             var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
-            for (var i = 1; i <= 20; i++)
+            /* 0xAAA ties on every summed measure and sorts first. Its one row is older than the grant span, so its grant comes from the probe. */
+            await PlantAsync(connection, ct, hour.AddHours(-30).AddMinutes(10), "0xAAA", "Db1", 10, 100_000, 200_000, 1_000, 0, 19_456);
+            for (var i = 1; i <= 19; i++)
             {
                 var hash = "0xEQ" + i.ToString("D2");
                 await PlantAsync(connection, ct, hour.AddHours(-30).AddMinutes(10), hash, "Db1", 5, 50_000, 100_000, 500, 0, 1_024);
@@ -403,7 +405,9 @@ ORDER BY total_worker_time DESC, query_hash";
             Assert.Equal(5, rows.Count);
             Assert.All(rows, r =>
             {
-                Assert.Equal(new decimal?[] { 5m, 5m, 5m, null, 5m, 5m }, new decimal?[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.WritesShare, r.MemoryShare, r.ExecutionsShare });
+                Assert.Equal(new decimal?[] { 5m, 5m, 5m, null, 5m }, new decimal?[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.WritesShare, r.ExecutionsShare });
+                /* 19 MB probed beside 19 grants of 1 MB from the span. */
+                Assert.Equal(r.QueryHash == "0xAAA" ? 50m : 2.6m, r.MemoryShare);
             });
         });
 
