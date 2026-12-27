@@ -7010,7 +7010,9 @@ public sealed class AlertEngineTests
     {
         var h = new Harness();
         h.Settings.DatabaseStateEnabled = true;
-        h.Deliverer.Report = _ => AlertDelivery.FromLegacyStoredColumns(false, AlertDelivery.ChannelThrottled, null);
+        h.Deliverer.Report = _ => AlertDelivery.FromFanout(
+            new EmailFanoutResult(AlertChannelOutcome.Throttled, null, AlertChannelOutcome.Throttled, null, AnyChannelConfigured: true),
+            muted: false, trayChannelPresent: false);
         h.Adapter.DatabaseStates.Add(new DatabaseStateInfo { DatabaseName = "Archive", StateDesc = "OFFLINE", ExpectedState = "ONLINE", LastAlertedState = "" });
 
         await h.Build().EvaluateServerAsync(Harness.Snapshot());
