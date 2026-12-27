@@ -58,11 +58,11 @@ public partial class QueryStoreHistoryWindow : Window
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         LocationChanged += (_, _) => WindowWorkArea.Clamp(this);
         _dataService = dataService;
-        ReadPlanText = id => _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, id);
         _serverId = serverId;
         _serverName = serverName;
         _databaseName = databaseName;
         _queryId = queryId;
+        ReadPlanText = id => _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, id);
         _planId = planId;
         _queryText = queryText;
         _startUtc = startUtc;
