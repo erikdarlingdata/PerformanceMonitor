@@ -80,7 +80,7 @@ public sealed class McpJobTools
                         : null)
                     /* #7459: the last fallback used to say "empty" and hedge that the collector may not have run, which is the tool saying it
                        does not know whether it looked. A good run on record is the look: empty, as of that run. No run on record is unavailable. */
-                    ?? EmptyRunningJobsStatus(await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "running_jobs"));
+                    ?? EmptyRunningJobsStatus(await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "running_jobs", asOfUtc: asOfUtc));
             }
 
             var result = rows.Select(r => new
