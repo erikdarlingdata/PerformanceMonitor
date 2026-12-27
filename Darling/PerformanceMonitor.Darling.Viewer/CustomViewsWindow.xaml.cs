@@ -38,6 +38,9 @@ public partial class CustomViewsWindow : Window
     /// <summary>A new view (a New or an Import) waiting to be saved for the first time; null when the editor holds a stored view or nothing.</summary>
     private (string Name, string? Description, string? Folder)? _pending;
 
+    /// <summary>Counts what the operator puts in the editor (a picked view, a New, an Import): a save that ends after a newer one leaves the editor alone.</summary>
+    private int _editorTurn;
+
     private bool _dirty;
     private bool _quiet;
 
@@ -77,9 +80,11 @@ public partial class CustomViewsWindow : Window
     private bool PickedViewLoaded =>
         _loaded is { } view && _pending is null && (ViewsGrid.SelectedItem is not CustomViewRow picked || picked.Id == view.Id);
 
+    private long? PickedId => (ViewsGrid.SelectedItem as CustomViewRow)?.Id;
+
     private bool EditorActive => _loaded is not null || _pending is not null;
 
-    private bool CanSaveHere => _supported && ((_pending is not null && _access.CanInsert) || (_loaded is not null && _access.CanUpdate));
+    private bool CanSaveHere => _supported && ((_pending is not null && _access.CanInsert) || (PickedViewLoaded && _access.CanUpdate));
 
     private void UpdateButtons()
     {
@@ -94,7 +99,7 @@ public partial class CustomViewsWindow : Window
         ExportButton.IsEnabled = stored;
         DefinitionBox.IsEnabled = EditorActive;
         DefinitionBox.IsReadOnly = !CanSaveHere;
-        ValidateButton.IsEnabled = EditorActive;
+        ValidateButton.IsEnabled = _pending is not null || stored;
         SaveButton.IsEnabled = CanSaveHere;
     }
 
@@ -106,6 +111,7 @@ public partial class CustomViewsWindow : Window
 
     private async Task LoadAsync(long? selectId)
     {
+        var turn = _editorTurn;
         try
         {
             if (!await _dataService.CustomViewsSupportedAsync())
@@ -131,11 +137,20 @@ public partial class CustomViewsWindow : Window
             var rows = CustomViewsEditorModel.Rows(views);
             var collection = new ListCollectionView(rows.ToList());
             collection.GroupDescriptions.Add(new PropertyGroupDescription(nameof(CustomViewRow.FolderDisplay)));
+            if (turn != _editorTurn)
+            {
+                selectId = PickedId;
+            }
+
             _quiet = true;
             ViewsGrid.ItemsSource = collection;
             if (selectId is long id && rows.FirstOrDefault(r => r.Id == id) is { } selected)
             {
                 ViewsGrid.SelectedItem = collection.Cast<CustomViewRow>().First(r => r.Id == selected.Id);
+            }
+            else if (_pending is not null)
+            {
+                ViewsGrid.SelectedItem = null;
             }
 
             _quiet = false;
@@ -224,6 +239,9 @@ public partial class CustomViewsWindow : Window
         }
 
         var gen = _loads.Claim(nameof(ViewsGrid_SelectionChanged));
+        _editorTurn++;
+        _pending = null;
+        _dirty = false;
         UpdateButtons();
         try
         {
@@ -231,7 +249,7 @@ public partial class CustomViewsWindow : Window
 
             /* Two quick selection changes whose reads finish out of order would leave the grid on the second row and the editor
                (and Save, Move/Rename and Delete, which act on _loaded) on the first. Drop a result the operator has moved past. */
-            if (_loads.Superseded(nameof(ViewsGrid_SelectionChanged), gen) || !ReferenceEquals(ViewsGrid.SelectedItem, row))
+            if (_loads.Superseded(nameof(ViewsGrid_SelectionChanged), gen) || PickedId != row.Id)
             {
                 return;
             }
@@ -254,7 +272,7 @@ public partial class CustomViewsWindow : Window
         {
             /* The success path's test, for the same reason: a read that failed after the operator moved on must not pop an error
                over the view the newer selection loaded. */
-            if (_loads.Superseded(nameof(ViewsGrid_SelectionChanged), gen) || !ReferenceEquals(ViewsGrid.SelectedItem, row))
+            if (_loads.Superseded(nameof(ViewsGrid_SelectionChanged), gen) || PickedId != row.Id)
             {
                 return;
             }
@@ -293,6 +311,7 @@ public partial class CustomViewsWindow : Window
 
     private void StartNew(string name, string? description, string? folder, string text)
     {
+        _editorTurn++;
         _loaded = null;
         _pending = (name, description, folder);
         _quiet = true;
@@ -397,6 +416,7 @@ public partial class CustomViewsWindow : Window
             return;
         }
 
+        var turn = _editorTurn;
         try
         {
             CustomViewResult result;
@@ -412,12 +432,12 @@ public partial class CustomViewsWindow : Window
                     current.Id, current.Name, current.Description, DefinitionBox.Text, current.Version, current.Folder);
             }
 
-            if (!await ShowResultAsync(result, "saved"))
+            if (!await ShowResultAsync(result, "saved", turn))
             {
                 return;
             }
 
-            if (warnings.Count > 0)
+            if (warnings.Count > 0 && turn == _editorTurn)
             {
                 /* #7565: the view saved, but the validator says it will not draw what it means. */
                 SetStatus($"The view was saved (version {_loaded!.Version}), with warnings: " + string.Join(" ", warnings), false);
@@ -429,11 +449,14 @@ public partial class CustomViewsWindow : Window
         }
     }
 
-    /// <summary>Shows the outcome of a write; true when it succeeded (the editor then holds the stored view).</summary>
-    private async Task<bool> ShowResultAsync(CustomViewResult result, string verb)
+    /// <summary>Shows the outcome of a write; true when it succeeded. The editor then holds the stored view, unless the operator moved on after <paramref name="turn"/>.</summary>
+    private async Task<bool> ShowResultAsync(CustomViewResult result, string verb, int turn)
     {
         switch (result)
         {
+            case CustomViewResult.Ok when turn != _editorTurn:
+                await LoadAsync(PickedId);
+                return true;
             case CustomViewResult.Ok { View: { } view }:
                 _loaded = view;
                 _pending = null;
@@ -480,6 +503,7 @@ public partial class CustomViewsWindow : Window
             return;
         }
 
+        var turn = _editorTurn;
         /* The prompt stays open until the change is saved, so a refused name can be corrected in place (#12805). */
         new TagNameDialog(title, prompt, initial(view), maxLength, allowEmpty)
         {
@@ -491,7 +515,7 @@ public partial class CustomViewsWindow : Window
                     var (name, folder) = apply(view, answer);
                     var result = await _dataService.UpdateCustomViewAsync(
                         view.Id, name, view.Description, view.DefinitionJson, view.Version, folder);
-                    return await ShowResultAsync(result, verb) ? null : EditorStatus.Text;
+                    return await ShowResultAsync(result, verb, turn) ? null : EditorStatus.Text;
                 }
                 catch (Exception ex)
                 {

@@ -217,6 +217,9 @@ public partial class ViewerServerTab
         public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLoad { get; init; }
         public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesPick { get; init; }
         public Func<Task<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLatest { get; init; }
+        public Func<Task<bool>>? LongQueryTraceEnabled { get; init; }
+        public Func<DateTime, DateTime, Task<DateTime?>>? LongQueriesDataStart { get; init; }
+        public Func<DateTime, DateTime, Task<List<ViewerLongQueryRow>>>? LongQueries { get; init; }
         public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessLoad { get; init; }
         public Func<DateTime, DateTime, Task<List<ViewerDeadlockRow>>>? DeadlockLoad { get; init; }
         public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessPick { get; init; }

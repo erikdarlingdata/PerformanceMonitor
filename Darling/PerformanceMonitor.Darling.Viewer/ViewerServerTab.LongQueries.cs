@@ -47,11 +47,11 @@ public partial class ViewerServerTab
         }
     }
 
-    /// <summary>Sets the "trace is off" note and the empty grid text from the trace check (see <see cref="TraceEnabledOrNullAsync"/>); never throws. Returns the check's answer, null when it failed.</summary>
-    private async Task<bool?> ApplyTraceNoteAsync(Task<bool> check)
+    /// <summary>Sets the "trace is off" note and the empty grid text from the trace check (see <see cref="TraceEnabledOrNullAsync"/>); never throws. Returns the check's answer, null when it failed. A load that <paramref name="gen"/> no longer names paints nothing.</summary>
+    private async Task<bool?> ApplyTraceNoteAsync(Task<bool> check, int gen)
     {
         var answer = await TraceEnabledOrNullAsync(check);
-        if (answer is bool traceEnabled)
+        if (answer is bool traceEnabled && !_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
         {
             LongQueriesDisabledWarning.Visibility = traceEnabled ? Visibility.Collapsed : Visibility.Visible;
             /* The banner says the trace is off and where its switch is, so an empty grid shows no second message then (#8307, #12805). */
@@ -120,11 +120,11 @@ public partial class ViewerServerTab
 
         /* #5555: the trace check does not depend on the grid's reads, so it starts beside them and is awaited once the grid is in.
            It used to be awaited first, which put one whole store round trip in front of the grid's two reads on every load. */
-        var traceTask = Timed(timer, "trace check", _dataService.GetLongQueryTraceEnabledAsync(_server.ServerId));
+        var traceTask = Timed(timer, "trace check", QueriesReadsOverride?.LongQueryTraceEnabled?.Invoke() ?? _dataService.GetLongQueryTraceEnabledAsync(_server.ServerId));
         var (startUtc, endUtc) = GetWindowUtc();
         var tagFilter = await CurrentQueryTagFilterAsync();
-        var dataStartTask = Timed(timer, "data start", _dataService.GetLongQueriesDataStartAsync(_server.ServerId, startUtc, endUtc));
-        var dataReadTask = Timed(timer, "grid read", _dataService.GetRecentLongQueryCompletionsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter, includeMonitor: LongQueriesIncludeMonitorCheckBox.IsChecked == true));
+        var dataStartTask = Timed(timer, "data start", QueriesReadsOverride?.LongQueriesDataStart?.Invoke(startUtc, endUtc) ?? _dataService.GetLongQueriesDataStartAsync(_server.ServerId, startUtc, endUtc));
+        var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.LongQueries?.Invoke(startUtc, endUtc) ?? _dataService.GetRecentLongQueryCompletionsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter, includeMonitor: LongQueriesIncludeMonitorCheckBox.IsChecked == true));
         try
         {
             await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Long Queries");
@@ -134,7 +134,7 @@ public partial class ViewerServerTab
             /* The grid's own error is the one the user sees, and at once: nothing here waits for the trace check. The note still
                follows the check's answer when the check finishes (as it did when the check was awaited first), through a helper
                that observes a failed check. */
-            _ = ApplyTraceNoteAsync(traceTask);
+            _ = ApplyTraceNoteAsync(traceTask, gen);
             if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
             {
                 _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true);
@@ -145,7 +145,12 @@ public partial class ViewerServerTab
         }
 
         /* #5555: the trace check only drives the note, so a failed check leaves the note as it was (logged) and the good grid is bound. */
-        var traceOn = await ApplyTraceNoteAsync(traceTask);
+        var traceOn = await ApplyTraceNoteAsync(traceTask, gen);
+        if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
+        {
+            return;
+        }
+
         var rows = dataReadTask.Result;
         /* #12948: with the trace off its own banner is the reason the grid is empty. */
         string? emptyText = null;
@@ -155,7 +160,6 @@ public partial class ViewerServerTab
             emptyText = await Timed(timer, "watched range read", EmptyCaptureNoteAsync("long_query_completions", ownText, startUtc, endUtc)) ?? ownText;
         }
 
-        await Task.WhenAny(dataStartTask);
         if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
         {
             return;
@@ -167,11 +171,16 @@ public partial class ViewerServerTab
         }
 
         _longQueryFilterMgr!.UpdateData(rows);
+        SetDefaultSortIfNone(LongQueryCompletionsGrid, "DurationMicroseconds", ListSortDirection.Descending);
+        await Task.WhenAny(dataStartTask);
+        if (_loads.Superseded(nameof(LoadLongQueriesAsync), gen))
+        {
+            return;
+        }
+
         /* #4966: the read windows on collection_time but the grid shows event_time, and a first collection stores the events
            the session still held, so the notice names the earlier of the coverage start and the earliest event shown; a full
            page (the read keeps the newest 200) names its oldest event. */
         await ShowEventDataStartAsync(LongQueriesTruncationBanner, dataStartTask, "Long Queries", startUtc, rows.Select(r => r.EventTime), ViewerDataService.LongQueriesRowCap);
-
-        SetDefaultSortIfNone(LongQueryCompletionsGrid, "DurationMicroseconds", ListSortDirection.Descending);
     }
 }
