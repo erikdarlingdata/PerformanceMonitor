@@ -105,16 +105,22 @@ public partial class JobHistoryTab : UserControl
         ViewerServerTab.ShowEventDataStartAsync(banner, probe, "Job History", startUtc, read.Select(r => r.RunDateTimeUtc), RowCap, zone: zone);
 
     /// <summary>#13514: a cut All Servers page is not complete from its oldest row, so this replaces that banner.</summary>
-    internal static void ShowSharedCutNote(TextBlock banner, DateTime? completeFromUtc, DateTime startUtc)
+    internal static void ShowSharedCutNote(TextBlock banner, DateTime? completeFromUtc, DateTime startUtc, TimeZoneInfo zone, string zoneWord)
     {
         if (completeFromUtc is { } from && from > startUtc)
         {
-            /* A list of several servers reads on one clock, as its rows do. */
-            var mode = ViewerTimeHelper.CurrentDisplayMode;
-            var shown = ViewerTimeHelper.ConvertToDisplay(from, MultiServerTime.EffectiveMode(mode, true), ViewerTimeHelper.ActiveServerClock);
-            banner.Text = JobHistoryCap.SharedCutNote($"{shown:yyyy-MM-dd HH:mm:ss} {MultiServerTime.MixedZoneWord(mode)}");
+            banner.Text = JobHistoryCap.SharedCutNote($"{DisplayZone.Format(from, zone, "yyyy-MM-dd HH:mm:ss")} {zoneWord}");
             banner.Visibility = Visibility.Visible;
         }
+    }
+
+    /// <summary>The zone the notes over the grid are worded in, and its word (#13646): the zone the rows are drawn in, which is one server's
+    /// when All Servers holds the runs of one server only.</summary>
+    internal static (TimeZoneInfo Zone, string Word) NoteZone(
+        TimeDisplayMode mode, int? serverId, IReadOnlyCollection<ViewerJobHistoryRow> rows, IReadOnlyDictionary<int, PerformanceMonitor.Analysis.Baselines.ServerClock> rowClocks, TimeZoneInfo machine)
+    {
+        var one = MultiServerTime.ServerOf(serverId, rows.Select(r => r.ServerId).ToList());
+        return (ViewerTimeHelper.ListZoneFor(mode, one, rowClocks, machine), MultiServerTime.ZoneWord(MultiServerTime.EffectiveMode(mode, one is null)));
     }
 
     /// <summary>The scope (a server id, or null for All Servers) the picker's "Data starts" note was last read for, when, and what it
@@ -326,8 +332,9 @@ public partial class JobHistoryTab : UserControl
             await ((Task)dataStartTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
 
-            await ShowJobHistoryDataStartAsync(JobHistoryTruncationBanner, dataStartTask, sinceUtc, all, PickerZone());
-            ShowSharedCutNote(JobHistoryTruncationBanner, _sharedCompleteFromUtc, sinceUtc);
+            var (noteZone, noteZoneWord) = NoteZone(ViewerTimeHelper.CurrentDisplayMode, serverId, all, _rowClocks, TimeZoneInfo.Local);
+            await ShowJobHistoryDataStartAsync(JobHistoryTruncationBanner, dataStartTask, sinceUtc, all, noteZone);
+            ShowSharedCutNote(JobHistoryTruncationBanner, _sharedCompleteFromUtc, sinceUtc, noteZone, noteZoneWord);
             await RefreshPickerDataStartAsync(serverId, gen, pickerStartRead);
             await choicesApplied;
             /* #8549: the grid's rows are measured and drawn after this method's own code, so the clock waits for that pass and the line names it. */
