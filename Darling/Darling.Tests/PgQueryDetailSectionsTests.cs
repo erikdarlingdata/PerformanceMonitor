@@ -91,7 +91,7 @@ public sealed class PgQueryDetailSectionsTests
         var findings = sections.Single(s => s.Key == "findings");
         Assert.True(findings.ShowsGrid);
         Assert.Null(findings.Message);
-        Assert.Equal(["Analysed", "Severity", "Confidence", "Category", "Finding"], findings.Table!.Headers);
+        Assert.Equal(["Analyzed", "Severity", "Confidence", "Category", "Finding"], findings.Table!.Headers);
         Assert.Single(findings.Table.Rows);
 
         /* The status says ok and there is nothing to list: a message, not a header row over nothing. */

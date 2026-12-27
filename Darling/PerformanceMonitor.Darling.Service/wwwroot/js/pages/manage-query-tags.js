@@ -575,9 +575,9 @@ function formNode() {
   let fields;
   if (form.kind === "tag") {
     title = form.mode === "create" ? "New query tag" : "Edit query tag";
-    const colourInput = input("Colour (#RRGGBB)", "colour", { placeholder: "#RRGGBB, blank for none" });
+    const colourInput = input("Color (#RRGGBB)", "colour", { placeholder: "#RRGGBB, blank for none" });
     const swatches = PALETTE.map((c) => el("button", {
-      class: "tag-swatch tag-swatch-pick", type: "button", style: "background:" + c, title: c, "aria-label": "Use colour " + c,
+      class: "tag-swatch tag-swatch-pick", type: "button", style: "background:" + c, title: c, "aria-label": "Use color " + c,
       onClick: () => { form.values.colour = c; reflow(); },
     }));
     fields = [input("Tag name", "name"), colourInput, el("div", {}, swatches), tagSelectField("Parent tag", "parent_id", parentOptions(live))];

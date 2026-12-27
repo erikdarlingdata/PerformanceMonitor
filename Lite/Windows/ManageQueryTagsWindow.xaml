@@ -32,7 +32,7 @@
                     <Button Content="_New Tag" MinWidth="78" Padding="10,3" Margin="0,0,6,6" Click="NewRoot_Click"/>
                     <Button Content="New C_hild" MinWidth="78" Padding="10,3" Margin="0,0,6,6" Click="NewChild_Click"/>
                     <Button Content="_Rename" MinWidth="72" Padding="10,3" Margin="0,0,6,6" Click="Rename_Click"/>
-                    <Button Content="_Colour…" MinWidth="72" Padding="10,3" Margin="0,0,6,6" Click="Colour_Click"/>
+                    <Button Content="_Color…" MinWidth="72" Padding="10,3" Margin="0,0,6,6" Click="Colour_Click"/>
                     <Button Content="_Move…" MinWidth="72" Padding="10,3" Margin="0,0,6,6" Click="Move_Click"/>
                     <Button Content="_Delete" MinWidth="66" Padding="10,3" Margin="0,0,6,6" Click="Delete_Click"/>
                 </WrapPanel>

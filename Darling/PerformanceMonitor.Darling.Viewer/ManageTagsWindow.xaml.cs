@@ -603,7 +603,7 @@ public partial class ManageTagsWindow : Window
         catch (Exception ex)
         {
             ViewerLogger.Error("ManageTags", "Set tag colour failed", ex);
-            MessageBox.Show(this, $"Could not set the tag colour: {ex.Message}", "Manage Tags",
+            MessageBox.Show(this, $"Could not set the tag color: {ex.Message}", "Manage Tags",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
