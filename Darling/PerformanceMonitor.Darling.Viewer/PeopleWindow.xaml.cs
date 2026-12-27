@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -27,6 +28,15 @@ public partial class PeopleWindow : Window
     private readonly bool _readOnly;
     private bool _storeReady;
 
+    /* What the newest read of the lists said when it failed, empty when it worked. */
+    private string _readFailure = "";
+
+    /// <summary>Reads the people. Tests replace it.</summary>
+    internal Func<Task<PeopleReadResult>> ReadPeople { get; set; }
+
+    /// <summary>Reads who has history. Tests replace it to pick a person while it runs.</summary>
+    internal Func<Task<IReadOnlySet<long>?>> ReadPeopleWithHistory { get; set; }
+
     public PeopleWindow(ViewerDataService dataService)
         : this(dataService, dataService?.IsReadOnly ?? false, Environment.UserName)
     {
@@ -38,6 +48,9 @@ public partial class PeopleWindow : Window
     {
         InitializeComponent();
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
+        ReadPeople = () => _dataService.ReadPeopleAsync();
+        ReadPeopleWithHistory = () => _dataService.ReadPeopleWithHistoryAsync();
+        ReadScopeInputs = async () => await _dataService.GetNotificationRouteScopeInputsAsync();
         _readOnly = readOnly;
         _login = login;
         ConfirmDelete = person => MessageBox.Show(this, PeopleText.DeleteConfirmation(person.DisplayName), "Delete person",
@@ -53,6 +66,9 @@ public partial class PeopleWindow : Window
     /// <summary>Asks before a delete and answers whether to go on. A message box by default. The tests answer for the person a message box waits on.</summary>
     internal Func<PersonViewRow, bool> ConfirmDelete { get; set; }
 
+    /// <summary>Add a grant's read of the servers and tags, the store's unless a test sets it.</summary>
+    internal Func<Task<ViewerRouteScopeInputs?>> ReadScopeInputs { get; set; }
+
     private PersonViewRow? SelectedPerson => PeopleGrid.SelectedItem as PersonViewRow;
 
     private void SetButtons()
@@ -64,11 +80,21 @@ public partial class PeopleWindow : Window
         GrantButtons.Visibility = visibility;
     }
 
+    private int _peopleLoad;
+
     internal async Task LoadAsync()
     {
+        var load = ++_peopleLoad;
         try
         {
-            var result = await _dataService.ReadPeopleAsync();
+            var result = await ReadPeople();
+            /* #13606: a reload that began later owns the list. */
+            if (load != _peopleLoad)
+            {
+                return;
+            }
+
+            _readFailure = "";
             _storeReady = !result.StoreNeedsUpgrade;
             SetButtons();
             if (result.StoreNeedsUpgrade)
@@ -81,9 +107,15 @@ public partial class PeopleWindow : Window
             }
 
             DetailPanel.Visibility = Visibility.Visible;
-            var selectedId = SelectedPerson?.PersonId;
             /* Only a seat that can delete needs to know who has history, and only the admin role reads it. */
-            var rows = PersonViewRow.From(result.People, _readOnly ? null : await _dataService.ReadPeopleWithHistoryAsync());
+            var rows = PersonViewRow.From(result.People, _readOnly ? null : await ReadPeopleWithHistory());
+            if (load != _peopleLoad)
+            {
+                return;
+            }
+
+            /* Read after the wait: the person picked meanwhile stays picked. */
+            var selectedId = SelectedPerson?.PersonId;
             PeopleGrid.ItemsSource = rows;
             PeopleGrid.SelectedItem = rows.FirstOrDefault(r => r.PersonId == selectedId) ?? (rows.Count > 0 ? rows[0] : null);
             EmptyState.SetShortened(EmptyMessage, "No person is set up.", PeopleText.EmptyNote(_readOnly));
@@ -94,7 +126,11 @@ public partial class PeopleWindow : Window
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            StatusText.Text = "Could not read the people: " + ex.Message;
+            ViewerLogger.Error("People", "Failed to read the people", ex);
+            if (load == _peopleLoad)
+            {
+                StatusText.Text = _readFailure = "Could not read the people: " + ex.Message;
+            }
         }
     }
 
@@ -120,7 +156,8 @@ public partial class PeopleWindow : Window
             var answer = await send();
             StatusText.Text = answer.Message;
             await LoadAsync();
-            StatusText.Text = answer.Message;
+            /* #13606: the change is made, and a list that could not be read again is still the one from before it. */
+            StatusText.Text = _readFailure.Length == 0 ? answer.Message : answer.Message + " " + _readFailure;
             return answer.Succeeded;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -228,11 +265,16 @@ public partial class PeopleWindow : Window
         ViewerRouteScopeInputs? inputs = null;
         try
         {
-            inputs = await _dataService.GetNotificationRouteScopeInputsAsync();
+            inputs = await ReadScopeInputs();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             StatusText.Text = "Could not read the servers and tags: " + ex.Message;
+        }
+
+        if (this.IsGone())
+        {
+            return;
         }
 
         var dialog = new PersonGrantDialog(person.DisplayName, inputs) { Owner = this };

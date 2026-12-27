@@ -57,14 +57,21 @@ internal static class SchemaHistoryKeyResolver
             && databaseStates.All(s => s.SessionCreateTime is null);
         if (database is not null)
         {
-            /* #13444: names can differ by case alone. The exact spelling wins in either source, before a match that ignores case in the first. */
+            /* #13608: the exact name on either source wins over a name that matches by letter case alone. */
             var row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.Ordinal));
-            var memberships = row is null
-                ? await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, database, nowUtc, cancellationToken)
-                : [];
-            if (row is null && !memberships.Any(m => string.Equals(m.DatabaseName, database, StringComparison.Ordinal)))
+            IReadOnlyList<SchemaAgMembership> memberships = [];
+            if (row is null)
             {
-                row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.OrdinalIgnoreCase));
+                memberships = await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, database, nowUtc, cancellationToken);
+                var exact = memberships.Where(m => string.Equals(m.DatabaseName, database, StringComparison.Ordinal)).ToList();
+                if (exact.Count > 0)
+                {
+                    memberships = exact;
+                }
+                else
+                {
+                    row = databaseStates.FirstOrDefault(s => string.Equals(s.DatabaseName, database, StringComparison.OrdinalIgnoreCase));
+                }
             }
 
             if (row is not null)

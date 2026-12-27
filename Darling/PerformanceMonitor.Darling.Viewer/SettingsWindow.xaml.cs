@@ -43,6 +43,12 @@ public partial class SettingsWindow : Window
     /// <summary>Branding the shared email/webhook renderers stamp on test messages (mirrors the service's).</summary>
     private static readonly AlertBranding s_branding = new("Performance Monitor Darling", null);
 
+    /// <summary>How often the window reads a pause or resume that outlasted its wait.</summary>
+    private static readonly TimeSpan s_pauseFollowInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>Cancelled when the window closes.</summary>
+    private readonly System.Threading.CancellationTokenSource _closed = new();
+
     private readonly ViewerAppSettingsStore _appSettingsStore;
     private readonly ViewerAppSettings _appSettings;
     private readonly ViewerDataService? _dataService;
@@ -51,6 +57,12 @@ public partial class SettingsWindow : Window
     /// <summary>The notification row as the window loaded it: its stored SMTP password survives a Save that leaves the
     /// box blank, and its host, port, SSL flag and user name say whether a blank box is allowed (#5366).</summary>
     private NotificationRow _loadedNotification = NotificationRow.Defaults();
+
+    /// <summary>The alert row the controls were filled from. A save writes only what differs from it (#13500).</summary>
+    private AlertSettingsRow _openedAlert = AlertSettingsRow.Defaults();
+
+    /// <summary>The service flags as the window loaded them, for the same comparison.</summary>
+    private ServiceConfigRow _openedService = new();
 
     /// <summary>The password the box was pre-filled with: a value saved before passwords were sealed that this machine
     /// could read. Null when the box was left blank (nothing saved, or a sealed value nobody here can read).</summary>
@@ -148,6 +160,7 @@ public partial class SettingsWindow : Window
 
         /* Read the authoritative operator config from the store (async), then apply read-only gating. */
         Loaded += async (_, _) => await LoadFromStoreAsync();
+        Closed += (_, _) => _closed.Cancel();
     }
 
     /// <summary>
@@ -182,6 +195,7 @@ public partial class SettingsWindow : Window
 
             if (sections.Service is not null)
             {
+                _openedService = sections.Service;
                 CapturePlansCheckBox.IsChecked = sections.Service.CapturePlans;
                 QueryStoreBackfillCheckBox.IsChecked = sections.Service.QueryStoreBackfillEnabled;
                 QueryStoreTextBudgetMbTextBox.Text = sections.Service.QueryStoreTextBudgetMb.ToString(CultureInfo.InvariantCulture);
@@ -466,24 +480,33 @@ public partial class SettingsWindow : Window
         CollectionStatusText.Text = "Status: waiting for an agent change in progress to finish, if there is one...";
         try
         {
-            var result = pausing
-                ? await _dataService.PauseServiceAsync()
-                : await _dataService.ResumeServiceAsync();
-
+            var commandId = await _dataService.EnqueuePauseAsync(pausing);
+            /* Closing the window ends only this wait. A token inside the poll would also cancel the command the operator asked for. */
+            var result = await _dataService.PollCommandResultAsync(commandId, pausing ? ViewerDataService.PauseCommandTimeout : null)
+                .WaitAsync(_closed.Token);
             if (result is null)
             {
-                CollectionStatusText.Text = "Status: the service is running the command. Check again later";
+                CollectionStatusText.Text = "Status: the service is still running the command. This line updates when it is done.";
+                (result, _paused) = await ViewerDataService.FollowPauseAsync(
+                    () => _dataService.ReadCommandResultAsync(commandId, _closed.Token),
+                    () => _dataService.GetServiceConfigAsync(_closed.Token),
+                    () => Task.Delay(s_pauseFollowInterval, _closed.Token));
             }
             else if (result.Status == ViewerDataService.StatusSucceeded)
             {
                 _paused = pausing;
             }
-            else
+
+            if (result is not null && result.Status != ViewerDataService.StatusSucceeded)
             {
                 MessageBox.Show(
                     $"The service could not {(pausing ? "pause" : "resume")} collection: {result.ResultStatus}",
                     "Data Collection", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+        }
+        catch (OperationCanceledException) when (_closed.IsCancellationRequested)
+        {
+            /* The window closed while the command ran. */
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -891,6 +914,7 @@ public partial class SettingsWindow : Window
     /// store's authoritative values, or defaults before the store read completes).</summary>
     internal void SeedAlertControlsFrom(AlertSettingsRow r)
     {
+        _openedAlert = r;
         AlertsEnabledCheckBox.IsChecked = r.Enabled;
         /* V20: connection-change notify is store-backed now (the service gates the connect edge on it). */
         NotifyConnectionCheckBox.IsChecked = r.NotifyConnectionChanges;
@@ -935,8 +959,8 @@ public partial class SettingsWindow : Window
         LrqExcludeBackupsCheckBox.IsChecked = r.LongRunningQueryExcludeBackups;
         LrqExcludeMiscWaitsCheckBox.IsChecked = r.LongRunningQueryExcludeMiscWaits;
         LrqExcludeCdcCheckBox.IsChecked = r.LongRunningQueryExcludeCdc;
-        AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(", ", r.LongRunningQueryExcludedProgramNamePrefixes);
-        AlertLrqExcludedLoginsBox.Text = string.Join(", ", r.LongRunningQueryExcludedLogins);
+        AlertLrqExcludedProgramNamePrefixesBox.Text = SettingsListText.Join(r.LongRunningQueryExcludedProgramNamePrefixes);
+        AlertLrqExcludedLoginsBox.Text = SettingsListText.Join(r.LongRunningQueryExcludedLogins);
         AlertExcludedDatabasesBox.Text = SettingsListText.Join(r.ExcludedDatabases);
         AlertExcludedVolumesBox.Text = SettingsListText.Join(r.ExcludedVolumes);
         AlertTempDbSpaceCheckBox.IsChecked = r.TempDbSpaceEnabled;
@@ -1116,9 +1140,9 @@ public partial class SettingsWindow : Window
             LongRunningQueryExcludeBackups = LrqExcludeBackupsCheckBox.IsChecked == true,
             LongRunningQueryExcludeMiscWaits = LrqExcludeMiscWaitsCheckBox.IsChecked == true,
             LongRunningQueryExcludeCdc = LrqExcludeCdcCheckBox.IsChecked == true,
-            /* #3653 (A5, Q5): comma-separated in the boxes; the row's bind normalises through the shared rule. */
-            LongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(AlertLrqExcludedProgramNamePrefixesBox.Text.Split(',')).ToList(),
-            LongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(AlertLrqExcludedLoginsBox.Text.Split(',')).ToList(),
+            /* #3653 (A5, Q5): one entry per line in the boxes; the row's bind normalises through the shared rule. */
+            LongRunningQueryExcludedProgramNamePrefixes = SettingsListText.Read(AlertLrqExcludedProgramNamePrefixesBox.Text, _openedAlert.LongRunningQueryExcludedProgramNamePrefixes, SettingsListText.SplitLines),
+            LongRunningQueryExcludedLogins = SettingsListText.Read(AlertLrqExcludedLoginsBox.Text, _openedAlert.LongRunningQueryExcludedLogins, SettingsListText.SplitLines),
             TempDbSpaceEnabled = AlertTempDbSpaceCheckBox.IsChecked == true,
             TempDbLogSpaceEnabled = AlertTempDbLogSpaceCheckBox.IsChecked == true,
             TempDbGrowthFitEnabled = AlertTempDbGrowthFitCheckBox.IsChecked == true,
@@ -1149,8 +1173,8 @@ public partial class SettingsWindow : Window
             AnalysisUncorroboratedRoute = SelectedAnalysisUncorroboratedRoute(),
             FleetSweepEnabled = FleetSweepEnabledCheckBox.IsChecked == true,
             DailyReportEnabled = DailyReportEnabledCheckBox.IsChecked == true,
-            ExcludedDatabases = SettingsListText.SplitLines(AlertExcludedDatabasesBox.Text),
-            ExcludedVolumes = VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(AlertExcludedVolumesBox.Text)).ToList(),
+            ExcludedDatabases = SettingsListText.Read(AlertExcludedDatabasesBox.Text, _openedAlert.ExcludedDatabases, SettingsListText.SplitLines),
+            ExcludedVolumes = SettingsListText.Read(AlertExcludedVolumesBox.Text, _openedAlert.ExcludedVolumes, text => VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(text)).ToList()),
         };
 
         if (WholeNumberBox(ConnectionRefireMinutesBox, 0, 1440, "Re-alert while a problem lasts every (min)", errors, out var refire, zeroIsOff: true))
@@ -1274,9 +1298,9 @@ public partial class SettingsWindow : Window
         if (WholeNumberBox(AlertLongRunningQueryThresholdBox, 1, int.MaxValue, "Long-running queries over (minutes)", errors, out var lrqValue))
             row.LongRunningQueryThresholdMinutes = lrqValue;
         /* #12805: the same limit the web and update_alert_settings give these lists. */
-        if (LongRunningQueryExclusions.Refusal(AlertLrqExcludedProgramNamePrefixesBox.Text.Split(','), "Excluded program name prefixes") is { } tooManyPrefixes)
+        if (LongRunningQueryExclusions.Refusal(row.LongRunningQueryExcludedProgramNamePrefixes, "Excluded program name prefixes") is { } tooManyPrefixes)
             errors.Add(tooManyPrefixes, AlertLrqExcludedProgramNamePrefixesBox);
-        if (LongRunningQueryExclusions.Refusal(AlertLrqExcludedLoginsBox.Text.Split(','), "Excluded logins") is { } tooManyLogins)
+        if (LongRunningQueryExclusions.Refusal(row.LongRunningQueryExcludedLogins, "Excluded logins") is { } tooManyLogins)
             errors.Add(tooManyLogins, AlertLrqExcludedLoginsBox);
         if (WholeNumberBox(AlertLongRunningQueryMaxResultsBox, 1, 1000, "Long-running queries return up to (results)", errors, out var lrqmaxValue))
             row.LongRunningQueryMaxResults = lrqmaxValue;
@@ -1538,8 +1562,8 @@ public partial class SettingsWindow : Window
         LrqExcludeMiscWaitsCheckBox.IsChecked = true;
         LrqExcludeCdcCheckBox.IsChecked = true;
         /* #3653 (A5, Q5): "defaults" for the opt-out knob are the SEEDS (the rung's column DEFAULT), not empty boxes. */
-        AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(", ", LongRunningQueryExclusions.DefaultProgramNamePrefixes);
-        AlertLrqExcludedLoginsBox.Text = string.Join(", ", LongRunningQueryExclusions.DefaultLogins);
+        AlertLrqExcludedProgramNamePrefixesBox.Text = SettingsListText.Join(LongRunningQueryExclusions.DefaultProgramNamePrefixes);
+        AlertLrqExcludedLoginsBox.Text = SettingsListText.Join(LongRunningQueryExclusions.DefaultLogins);
         AlertTempDbSpaceThresholdBox.Text = "80";
         AlertTempDbLogSpaceThresholdBox.Text = "80";
         AlertLowDiskThresholdPercentBox.Text = "10";
@@ -1979,7 +2003,7 @@ public partial class SettingsWindow : Window
     /// <summary>Builds the <see cref="NotificationRow"/> from the SMTP + webhook controls. A DISABLED channel
     /// writes EMPTY key fields so the service (which derives enablement from non-empty fields) treats it as off;
     /// an enabled SMTP channel seals the typed password (or preserves the existing blob when left unchanged).</summary>
-    private NotificationRow BuildNotificationRowFromControls(SettingsValidationErrors errors)
+    internal NotificationRow BuildNotificationRowFromControls(SettingsValidationErrors errors)
     {
         var row = new NotificationRow();
         _smtpPasswordToSeal = null;
@@ -1992,8 +2016,14 @@ public partial class SettingsWindow : Window
         if (SmtpEnabledCheckBox.IsChecked == true)
         {
             row.SmtpHost = SmtpServerBox.Text?.Trim() ?? "";
-            if (int.TryParse(SmtpPortBox.Text, out var port) && port is > 0 and < 65536)
-                row.SmtpPort = port;
+            if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is { } portRefusal)
+            {
+                errors.Add(portRefusal, SmtpPortBox);
+                /* The loaded port, so ResolveSmtpPassword does not also ask for the password again. */
+                port = _loadedNotification.SmtpPort;
+            }
+
+            row.SmtpPort = port;
             row.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
             var username = SmtpUsernameBox.Text?.Trim();
             row.SmtpUsername = string.IsNullOrWhiteSpace(username) ? null : username;
@@ -2112,9 +2142,13 @@ public partial class SettingsWindow : Window
         GenericSigningKeyShownPanel.Visibility = Visibility.Collapsed;
     }
 
+    /* A key is shown once, so the window stays open from the click until it is on the screen (#13503). */
+    private bool _makingKey;
+
     private async void GenericSigningKeyButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null)
+        /* Save closes the window, so a key is not made while one runs, and Save is off while the key is made. */
+        if (_dataService is null || !SaveButton.IsEnabled)
         {
             return;
         }
@@ -2137,6 +2171,9 @@ public partial class SettingsWindow : Window
         }
 
         GenericSigningKeyButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
+        GenericSigningKeyStatusText.Text = "Making the key…";
+        _makingKey = true;
         try
         {
             var key = await ViewerPasswordKey.GetSealKeyAsync(_dataService, this);
@@ -2171,6 +2208,8 @@ public partial class SettingsWindow : Window
         }
         finally
         {
+            _makingKey = false;
+            SaveButton.IsEnabled = true;
             await RefreshGenericSigningKeyAsync();
         }
     }
@@ -2207,7 +2246,7 @@ public partial class SettingsWindow : Window
     /// <summary>
     /// The sentence that refuses a save that would leave a signing key unreadable (#5998), or null: a key is sealed for the stored
     /// generic URL text and the generic proxy, and a route's key for the settings row's proxy. It runs inside the save's own
-    /// transaction (<see cref="ViewerDataService.UpsertNotificationCheckingSigningKeysAsync"/>) on rows that transaction has locked.
+    /// transaction (<see cref="ViewerDataService.SaveNotificationCheckingSigningKeysAsync"/>) on rows that transaction has locked.
     /// </summary>
     private string? SigningKeyRefusal(NotificationRow row, ViewerSigningKeyState? stored, System.Collections.Generic.IReadOnlyList<int> routeIdsHoldingKeys) =>
         ViewerWebhookSigningKeys.SaveRefusal(stored, row.GenericUrl, row.GenericProxy, checkProxy: true)
@@ -2349,8 +2388,8 @@ public partial class SettingsWindow : Window
 
         if (string.IsNullOrWhiteSpace(SmtpServerBox.Text))
             errors.Add("SMTP server is required");
-        if (!int.TryParse(SmtpPortBox.Text, out var port) || port is < 1 or > 65535)
-            errors.Add("Port must be between 1 and 65535");
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out _) is { } portRefusal)
+            errors.Add(portRefusal);
         if (string.IsNullOrWhiteSpace(SmtpFromBox.Text))
             errors.Add("From address is required");
         else if (!SmtpFromBox.Text.Trim().Contains('@'))
@@ -2416,35 +2455,51 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        if (SmtpPasswordBox.Password.Length == 0 && !string.IsNullOrEmpty(_loadedNotification.SmtpEncryptedPassword))
+        {
+            /* The saved password is never read back into this window: nothing here can send with it. */
+            InAppMessage.Show(this, "Test Email", ViewerSmtpSeal.SavedCannotTestText);
+            return;
+        }
+
+        var (sent, error) = await SendTestEmailFromBoxesAsync(settings => EmailSendCore.SendTestEmailAsync(settings, s_branding));
+        if (!sent)
+        {
+            return;
+        }
+
+        if (error == null)
+        {
+            InAppMessage.Show(this, "Test Email", "Test email sent successfully!");
+        }
+        else
+        {
+            MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>Sends a test with the values in the boxes, before they are saved. Sent is false when the port was refused, and the
+    /// status line says so: <see cref="System.Net.Mail.SmtpClient"/> takes port 0 as 25 (#13607).</summary>
+    internal async Task<(bool Sent, string? Error)> SendTestEmailFromBoxesAsync(Func<IAlertSettings, Task<string?>> send)
+    {
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out _) is { } portRefusal)
+        {
+            SmtpStatusText.Text = "The test email was not sent. " + portRefusal;
+            return (false, null);
+        }
+
+        SmtpStatusText.Text = "";
         TestEmailButton.IsEnabled = false;
         TestEmailButton.Content = "Sending...";
 
         try
         {
-            /* Build the test settings straight from the live UI (test before save), so the user verifies
-               exactly what they typed. The shared EmailSendCore renders + sends — no store/service needed. */
-            var settings = TestAlertSettings.FromUi(this);
-            if (SmtpPasswordBox.Password.Length == 0 && !string.IsNullOrEmpty(_loadedNotification.SmtpEncryptedPassword))
-            {
-                /* The saved password is never read back into this window: nothing here can send with it. */
-                InAppMessage.Show(this, "Test Email", ViewerSmtpSeal.SavedCannotTestText);
-                return;
-            }
-
-            var error = await EmailSendCore.SendTestEmailAsync(settings, s_branding);
-            if (error == null)
-            {
-                InAppMessage.Show(this, "Test Email", "Test email sent successfully!");
-            }
-            else
-            {
-                MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
-            }
+            return (true, await send(TestAlertSettings.FromUi(this)));
         }
         finally
         {
             TestEmailButton.Content = "Send Test _Email";
-            TestEmailButton.IsEnabled = true;
+            TestEmailButton.IsEnabled = SmtpEnabledCheckBox.IsChecked == true;
         }
     }
 
@@ -2693,6 +2748,9 @@ public partial class SettingsWindow : Window
 
     // ── Save / Close ──
 
+    /// <summary>Stands in for Save's store writes in a test. Answers whether they succeeded.</summary>
+    internal Func<Task<bool>>? StoreWriteOverride { get; set; }
+
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         var errors = new SettingsValidationErrors();
@@ -2787,29 +2845,58 @@ public partial class SettingsWindow : Window
         /* Write the operator config to the control-plane store (the service reloads on the config_version bump). */
         if (_dataService is not null)
         {
-            try
+            async Task<bool> WriteToStoreAsync()
             {
                 var sealRefusal = await SealSmtpPasswordAsync(notifyRow);
                 if (sealRefusal is not null)
                 {
                     SmtpStatusText.Text = sealRefusal;
                     MessageBox.Show(sealRefusal, "SMTP password not saved", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return;
+                    return false;
                 }
 
                 await SealWebhookValuesAsync(notifyRow);
                 var routeValuesNeedEnteringAgain = await RouteValuesNeedEnteringAgainAsync(notifyRow);
-                await _dataService.UpsertAlertSettingsAsync(alertRow);
-                await _dataService.UpsertNotificationCheckingSigningKeysAsync(notifyRow, (stored, ids) => SigningKeyRefusal(notifyRow, stored, ids));
-                await _dataService.UpdateServiceFlagsAsync(capturePlans, mcpEnabled, mcpPort, webEnabled, webPort,
-                    QueryStoreBackfillCheckBox.IsChecked == true, textBudgetMb, maxSweeps, fetchTopN,
-                    planRetentionDays, composeTimeoutSeconds, planXmlCompression);
+                /* Each saved row becomes the one to compare with: the window stays open when a later write fails, and the next Save
+                   must see a value that was changed back as a change. */
+                await _dataService.SaveAlertSettingsAsync(_openedAlert, alertRow);
+                _openedAlert = alertRow;
+                await _dataService.SaveNotificationCheckingSigningKeysAsync(_loadedNotification, notifyRow, SigningKeyRefusal);
+                _loadedNotification = notifyRow;
+                await _dataService.SaveServiceFlagsAsync(_openedService, new ServiceConfigRow
+                {
+                    Paused = _openedService.Paused,
+                    CapturePlans = capturePlans,
+                    McpEnabled = mcpEnabled,
+                    McpPort = mcpPort,
+                    WebEnabled = webEnabled,
+                    WebPort = webPort,
+                    QueryStoreBackfillEnabled = QueryStoreBackfillCheckBox.IsChecked == true,
+                    QueryStoreTextBudgetMb = textBudgetMb,
+                    MaxConcurrentSweeps = maxSweeps,
+                    QueryStoreFetchTopN = fetchTopN,
+                    PlanContentRetentionDays = planRetentionDays,
+                    ComposeStatementTimeoutSeconds = composeTimeoutSeconds,
+                    PlanXmlCompression = planXmlCompression,
+                });
                 if (routeValuesNeedEnteringAgain)
                 {
                     /* The settings were saved; the routes' sealed values were bound to the old proxy (#5366). */
                     MessageBox.Show(
                         ViewerWebhookSealing.RouteValuesNeedEnteringAgainText,
                         "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+
+                return true;
+            }
+
+            /* One save at a time: a second click would write the same rows again and end a window that is already closed. */
+            SaveButton.IsEnabled = false;
+            try
+            {
+                if (!await (StoreWriteOverride is { } write ? write() : WriteToStoreAsync()))
+                {
+                    return;
                 }
             }
             catch (ViewerReadOnlyException ex)
@@ -2836,6 +2923,15 @@ public partial class SettingsWindow : Window
                     "Settings", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
+            finally
+            {
+                SaveButton.IsEnabled = true;
+            }
+        }
+
+        if (this.IsGone())
+        {
+            return;
         }
 
         DialogResult = true;
@@ -2845,7 +2941,7 @@ public partial class SettingsWindow : Window
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
         /* Revert the live theme preview when closing without saving (the X button is handled in OnClosing). */
-        if (!_themeSaved)
+        if (!_themeSaved && !_makingKey)
         {
             ThemeManager.Apply(_originalTheme);
         }
@@ -2854,6 +2950,12 @@ public partial class SettingsWindow : Window
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        if (_makingKey)
+        {
+            e.Cancel = true;
+            return;
+        }
+
         RememberSelectedTab();
 
         /* Catches the title-bar X / Esc: an unsaved theme preview reverts to what was active on open. */

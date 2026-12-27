@@ -390,12 +390,14 @@ public partial class SettingsWindow : Window
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         _saveErrors = new SettingsValidationErrors();
+        SaveButton.IsEnabled = false;
         try
         {
             await SaveCoreAsync();
         }
         finally
         {
+            SaveButton.IsEnabled = true;
             /* #5846: each writer's dialog opened its own field's tab; once they are all answered, land on the
                leftmost tab with a problem, the way the operator reads the tab strip. */
             SelectFirstTabWithError(_saveErrors);
@@ -438,7 +440,7 @@ public partial class SettingsWindow : Window
             SaveCheckForUpdates(root);
             alertsValid = SaveAlertSettings(root);
             var smtpValid = SaveSmtpSettings(root);
-            /* A refused recipient list is reported by its own dialog; folding it into webhooksValid makes the outcome
+            /* A refused port or recipient list is reported by its own dialog; folding it into webhooksValid makes the outcome
                "written with objections" so no second success box contradicts it. */
             webhooksValid = SaveWebhookSettings(root) && smtpValid;
         }
@@ -919,10 +921,10 @@ public partial class SettingsWindow : Window
         LrqExcludeBackupsCheckBox.IsChecked = App.AlertLongRunningQueryExcludeBackups;
         LrqExcludeMiscWaitsCheckBox.IsChecked = App.AlertLongRunningQueryExcludeMiscWaits;
         LrqExcludeCdcCheckBox.IsChecked = App.AlertLongRunningQueryExcludeCdc;
-        AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(", ", App.AlertLongRunningQueryExcludedProgramNamePrefixes);
-        AlertLrqExcludedLoginsBox.Text = string.Join(", ", App.AlertLongRunningQueryExcludedLogins);
-        AlertExcludedDatabasesBox.Text = SettingsListText.Join(App.AlertExcludedDatabases);
-        AlertExcludedVolumesBox.Text = SettingsListText.Join(App.AlertExcludedVolumes);
+        FillList(AlertLrqExcludedProgramNamePrefixesBox, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+        FillList(AlertLrqExcludedLoginsBox, App.AlertLongRunningQueryExcludedLogins);
+        FillList(AlertExcludedDatabasesBox, App.AlertExcludedDatabases);
+        FillList(AlertExcludedVolumesBox, App.AlertExcludedVolumes);
         AlertTempDbSpaceCheckBox.IsChecked = App.AlertTempDbSpaceEnabled;
         AlertTempDbSpaceThresholdBox.Text = App.AlertTempDbSpaceThresholdPercent.ToString();
         AlertTempDbLogSpaceCheckBox.IsChecked = App.AlertTempDbLogSpaceEnabled;
@@ -982,7 +984,12 @@ public partial class SettingsWindow : Window
     {
         var validationErrors = new SettingsValidationErrors();
         ApplyAlertSettings(root, validationErrors);
+        return ReportRefused(validationErrors, "alert");
+    }
 
+    /// <summary>Names the values a writer refused, in one message, and opens their tab. True when there are none.</summary>
+    private bool ReportRefused(SettingsValidationErrors validationErrors, string group)
+    {
         if (validationErrors.Count > 0)
         {
             foreach (var (message, source) in validationErrors.Messages.Zip(validationErrors.Sources))
@@ -993,7 +1000,7 @@ public partial class SettingsWindow : Window
                message's tab, so the warning never points at a page the operator cannot see. */
             SelectFirstTabWithError(validationErrors);
             MessageBox.Show(
-                "Some alert settings have invalid values and were not changed:\n\n" +
+                $"Some {group} settings have invalid values and were not changed:\n\n" +
                 string.Join("\n", DescribeErrors(validationErrors)),
                 "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
@@ -1001,6 +1008,22 @@ public partial class SettingsWindow : Window
 
         return true;
     }
+
+    /// <summary>The text of each exclusion list box when it was filled or last applied. A box that still shows it was not edited.</summary>
+    private readonly Dictionary<System.Windows.Controls.TextBox, string> _listTextAsFilled = new();
+
+    private void FillList(System.Windows.Controls.TextBox box, List<string> entries)
+    {
+        box.Text = SettingsListText.Join(entries);
+        _listTextAsFilled[box] = box.Text;
+    }
+
+    /// <summary>The list a Save takes from a box: <paramref name="current"/> while the box is unedited, so a change
+    /// <c>update_alert_settings</c> made since the window opened stays. Otherwise the box's text.</summary>
+    private List<string> ReadList(System.Windows.Controls.TextBox box, List<string> current, Func<string?, List<string>> split) =>
+        _listTextAsFilled.TryGetValue(box, out var filled) && string.Equals(box.Text, filled, StringComparison.Ordinal)
+            ? current.ToList()
+            : split(box.Text);
 
     /// <summary>Reads a whole-number box. A value that is not a number from <paramref name="min"/> to <paramref name="max"/> adds one error
     /// naming the box, so Save stops instead of changing the value (#12944).</summary>
@@ -1110,23 +1133,31 @@ public partial class SettingsWindow : Window
         App.AlertLongRunningQueryExcludeBackups = LrqExcludeBackupsCheckBox.IsChecked == true;
         App.AlertLongRunningQueryExcludeMiscWaits = LrqExcludeMiscWaitsCheckBox.IsChecked == true;
         App.AlertLongRunningQueryExcludeCdc = LrqExcludeCdcCheckBox.IsChecked == true;
-        /* #3653 (A5, Q5): comma-separated in the box, normalised through the shared rule (trim, blanks dropped,
+        /* #3653 (A5, Q5): one entry per line in the box, normalised through the shared rule (trim, blanks dropped,
            case-insensitive dedupe) so the list the engine reads is the list the card shows. An emptied box is an
            EMPTY list, persisted as such below: the seeded defaults are defaults, and clearing one is the
            operator's decision to evaluate that arm's sessions. */
         /* #12805: the same limit the web and update_alert_settings give these lists. A refused list keeps the stored one. */
-        var excludedPrefixes = AlertLrqExcludedProgramNamePrefixesBox.Text.Split(',');
+        var excludedPrefixes = ReadList(AlertLrqExcludedProgramNamePrefixesBox, App.AlertLongRunningQueryExcludedProgramNamePrefixes, SettingsListText.SplitLines);
         if (LongRunningQueryExclusions.Refusal(excludedPrefixes, "Excluded program name prefixes") is { } tooManyPrefixes)
             validationErrors.Add(tooManyPrefixes, AlertLrqExcludedProgramNamePrefixesBox);
         else
+        {
             App.AlertLongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(excludedPrefixes).ToList();
-        var excludedLogins = AlertLrqExcludedLoginsBox.Text.Split(',');
+            _listTextAsFilled[AlertLrqExcludedProgramNamePrefixesBox] = AlertLrqExcludedProgramNamePrefixesBox.Text;
+        }
+        var excludedLogins = ReadList(AlertLrqExcludedLoginsBox, App.AlertLongRunningQueryExcludedLogins, SettingsListText.SplitLines);
         if (LongRunningQueryExclusions.Refusal(excludedLogins, "Excluded logins") is { } tooManyLogins)
             validationErrors.Add(tooManyLogins, AlertLrqExcludedLoginsBox);
         else
+        {
             App.AlertLongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(excludedLogins).ToList();
-        App.AlertExcludedDatabases = SettingsListText.SplitLines(AlertExcludedDatabasesBox.Text);
-        App.AlertExcludedVolumes = VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(AlertExcludedVolumesBox.Text)).ToList();
+            _listTextAsFilled[AlertLrqExcludedLoginsBox] = AlertLrqExcludedLoginsBox.Text;
+        }
+        App.AlertExcludedDatabases = ReadList(AlertExcludedDatabasesBox, App.AlertExcludedDatabases, SettingsListText.SplitLines);
+        App.AlertExcludedVolumes = ReadList(AlertExcludedVolumesBox, App.AlertExcludedVolumes, text => VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(text)).ToList());
+        _listTextAsFilled[AlertExcludedDatabasesBox] = AlertExcludedDatabasesBox.Text;
+        _listTextAsFilled[AlertExcludedVolumesBox] = AlertExcludedVolumesBox.Text;
         App.AlertTempDbSpaceEnabled =AlertTempDbSpaceCheckBox.IsChecked == true;
         if (WholeNumberBox(AlertTempDbSpaceThresholdBox, 1, 100, "tempdb space usage over (%)", validationErrors, out var tdbValue))
             App.AlertTempDbSpaceThresholdPercent = tdbValue;
@@ -1381,11 +1412,13 @@ public partial class SettingsWindow : Window
         AnalysisNotifySeverityBox.Text = "1.5";
         AnalysisNotifyCooldownBox.Text = "360";
         AnalysisUncorroboratedDigestCheckBox.IsChecked = true;
+        /* Restored defaults are an edit, even where a box already showed them. */
+        _listTextAsFilled.Clear();
         AlertExcludedDatabasesBox.Text = "";
         AlertExcludedVolumesBox.Text = "";
         /* #3653 (A5, Q5): "defaults" for the opt-out knob are the SEEDS, not empty boxes. */
-        AlertLrqExcludedProgramNamePrefixesBox.Text = string.Join(", ", LongRunningQueryExclusions.DefaultProgramNamePrefixes);
-        AlertLrqExcludedLoginsBox.Text = string.Join(", ", LongRunningQueryExclusions.DefaultLogins);
+        AlertLrqExcludedProgramNamePrefixesBox.Text = SettingsListText.Join(LongRunningQueryExclusions.DefaultProgramNamePrefixes);
+        AlertLrqExcludedLoginsBox.Text = SettingsListText.Join(LongRunningQueryExclusions.DefaultLogins);
         MuteRuleDefaultExpirationCombo.SelectedIndex = 1; // 24 hours
         UpdateAlertPreviewText();
     }
@@ -1558,29 +1591,35 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Mutates the SMTP keys on the shared document (#2433). It performs no write itself.
+    /// Mutates the SMTP keys on the shared document (#2433). It performs no write itself. False when a value was refused.
     /// </summary>
     private bool SaveSmtpSettings(JsonNode root)
     {
+        var validationErrors = new SettingsValidationErrors();
+        ApplySmtpSettings(root, validationErrors);
+        return ReportRefused(validationErrors, "email");
+    }
+
+    /// <summary>Applies the SMTP controls to <see cref="App"/> and <paramref name="root"/>. While email is on, a refused port or
+    /// recipient list is added to <paramref name="validationErrors"/> and keeps its stored value.</summary>
+    internal void ApplySmtpSettings(JsonNode root, SettingsValidationErrors validationErrors)
+    {
         App.SmtpEnabled = SmtpEnabledCheckBox.IsChecked == true;
         App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
-        if (int.TryParse(SmtpPortBox.Text, out var port) && port > 0 && port < 65536)
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is not { } portRefusal)
             App.SmtpPort = port;
+        else if (App.SmtpEnabled)
+            validationErrors.Add(portRefusal, SmtpPortBox);
         App.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
         App.SmtpUsername = SmtpUsernameBox.Text?.Trim() ?? "";
         App.SmtpFromAddress = SmtpFromBox.Text?.Trim() ?? "";
 
         /* #7184: one recipient the send cannot parse (an Outlook-style "a@x.com;b@x.com") fails every alert email, valid
            addresses included, and "a@x.com; b@x.com" silently drops the first. An enabled channel keeps its stored recipients and says so, like the other writers do. */
-        var recipientsValid = true;
         var typedRecipients = SmtpRecipientsBox.Text?.Trim() ?? "";
         if (App.SmtpEnabled && EmailSendCore.RecipientsRefusal(typedRecipients) is { } recipientsRefusal)
         {
-            recipientsValid = false;
-            NoteInvalid("Default recipients: " + recipientsRefusal, SmtpRecipientsBox);
-            MessageBox.Show(
-                "The default email recipients were not changed:\n\n" + recipientsRefusal,
-                "Settings", MessageBoxButton.OK, MessageBoxImage.Warning);
+            validationErrors.Add("Default recipients: " + recipientsRefusal, SmtpRecipientsBox);
         }
         else
         {
@@ -1603,7 +1642,6 @@ public partial class SettingsWindow : Window
         root["smtp_username"] = App.SmtpUsername;
         root["smtp_from_address"] = App.SmtpFromAddress;
         root["smtp_recipients"] = App.SmtpRecipients;
-        return recipientsValid;
     }
 
     private void SmtpEnabledCheckBox_Changed(object sender, RoutedEventArgs e)
@@ -1631,8 +1669,8 @@ public partial class SettingsWindow : Window
 
         if (string.IsNullOrWhiteSpace(SmtpServerBox.Text))
             errors.Add("SMTP server is required");
-        if (!int.TryParse(SmtpPortBox.Text, out var port) || port < 1 || port > 65535)
-            errors.Add("Port must be between 1 and 65535");
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out _) is { } portRefusal)
+            errors.Add(portRefusal);
         if (string.IsNullOrWhiteSpace(SmtpFromBox.Text))
             errors.Add("From address is required");
         else if (!SmtpFromBox.Text.Trim().Contains('@'))
@@ -1699,52 +1737,51 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        /* Save current App values so we can restore after the test */
-        var origServer = App.SmtpServer;
-        var origPort = App.SmtpPort;
-        var origSsl = App.SmtpUseSsl;
-        var origUsername = App.SmtpUsername;
-        var origFrom = App.SmtpFromAddress;
-        var origRecipients = App.SmtpRecipients;
+        var (sent, error) = await SendTestEmailFromBoxesAsync(settings => EmailSendCore.SendTestEmailAsync(settings, Services.EmailAlertService.Branding));
+        if (!sent)
+        {
+            return;
+        }
 
+        if (error == null)
+        {
+            InAppMessage.Show(this, "Test Email", "Test email sent successfully!");
+        }
+        else
+        {
+            MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>Sends a test with a copy of the values in the boxes. The <see cref="App"/> values stay as they are: alerts send with them
+    /// during the test, and Save stays available (#13607). Sent is false when the port was refused, and the status line says so.</summary>
+    internal async Task<(bool Sent, string? Error)> SendTestEmailFromBoxesAsync(Func<IAlertSettings, Task<string?>> send)
+    {
+        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is { } portRefusal)
+        {
+            SmtpStatusText.Text = "The test email was not sent. " + portRefusal;
+            return (false, null);
+        }
+
+        SmtpStatusText.Text = "";
         TestEmailButton.IsEnabled = false;
         TestEmailButton.Content = "Sending...";
 
         try
         {
-            /* Temporarily apply current UI values for the test */
-            App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
-            if (int.TryParse(SmtpPortBox.Text, out var port))
-                App.SmtpPort = port;
-            App.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
-            App.SmtpUsername = SmtpUsernameBox.Text?.Trim() ?? "";
-            App.SmtpFromAddress = SmtpFromBox.Text?.Trim() ?? "";
-            App.SmtpRecipients = SmtpRecipientsBox.Text?.Trim() ?? "";
-
-            /* "Test before save": App.* statics were just set from the live UI above, so
-               new AppAlertSettings() reflects what the user typed (Plan E E3c, MOD-1). */
-            var error = await EmailSendCore.SendTestEmailAsync(new AppAlertSettings(), Services.EmailAlertService.Branding);
-            if (error == null)
-            {
-                InAppMessage.Show(this, "Test Email", "Test email sent successfully!");
-            }
-            else
-            {
-                MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
-            }
+            return (true, await send(new TestEmailSettings(
+                SmtpServerBox.Text?.Trim() ?? "",
+                port,
+                SmtpSslCheckBox.IsChecked == true,
+                SmtpUsernameBox.Text?.Trim() ?? "",
+                string.IsNullOrEmpty(SmtpPasswordBox.Password) ? App.GetSmtpPassword() : SmtpPasswordBox.Password,
+                SmtpFromBox.Text?.Trim() ?? "",
+                SmtpRecipientsBox.Text?.Trim() ?? "")));
         }
         finally
         {
-            /* Restore original values — only Save should persist changes */
-            App.SmtpServer = origServer;
-            App.SmtpPort = origPort;
-            App.SmtpUseSsl = origSsl;
-            App.SmtpUsername = origUsername;
-            App.SmtpFromAddress = origFrom;
-            App.SmtpRecipients = origRecipients;
-
             TestEmailButton.Content = "Send Test _Email";
-            TestEmailButton.IsEnabled = true;
+            TestEmailButton.IsEnabled = SmtpEnabledCheckBox.IsChecked == true;
         }
     }
 

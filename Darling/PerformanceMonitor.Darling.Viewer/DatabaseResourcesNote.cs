@@ -29,9 +29,20 @@ public sealed record DatabaseResourcesNote(string Text, string Detail)
         }
 
         var grain = edges.Daily ? "daily" : "hourly";
-        var text = edges.MaterializedToUtc is DateTime end ? $"CPU, reads and writes end at {At(end)}."
-            : edges.EndUnknown ? "The newest hours of CPU, reads and writes can be missing."
-            : $"CPU, reads and writes start at {At(edges.ServedStartUtc)}.";
+        var start = edges.StartDroppedFromUtc is null ? null : $"start at {At(edges.ServedStartUtc)}";
+        var end = edges.MaterializedToUtc is DateTime to ? $"end at {At(to)}" : null;
+        var parts = new List<string>();
+        if (start is not null || end is not null)
+        {
+            parts.Add("CPU, reads and writes " + (start is null ? end : end is null ? start : start + " and " + end) + ".");
+        }
+
+        if (end is null && edges.EndUnknown)
+        {
+            parts.Add("The newest hours of CPU, reads and writes can be missing.");
+        }
+
+        var text = string.Join(" ", parts);
 
         var detail = new List<string>();
         if (edges.StartDroppedFromUtc is DateTime from)

@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -332,7 +333,7 @@ public static class ViewerPasswordKey
     /// <summary>
     /// Reads the published key and decides whether this viewer may seal with it. A changed key shows
     /// <see cref="PasswordKeyChangedDialog"/> over <paramref name="owner"/>: trusting saves it, declining refuses.
-    /// A null <paramref name="owner"/> refuses a changed key without a dialog. A read-only connection never reads the key tables.
+    /// A null or closed <paramref name="owner"/> refuses a changed key without a dialog. A read-only connection never reads the key tables.
     /// </summary>
     public static async Task<ViewerSealKeyResult> GetSealKeyAsync(
         ViewerDataService data, Window? owner, CancellationToken ct = default)
@@ -361,7 +362,7 @@ public static class ViewerPasswordKey
 
         var pins = new ViewerPasswordKeyPins();
         var decision = Evaluate(key, state, data.StoreConnectionIdentity, pins);
-        return Resolve(decision, data.StoreConnectionIdentity, pins, owner is not null, change =>
+        return Resolve(decision, data.StoreConnectionIdentity, pins, !owner.IsGone(), change =>
         {
             var dialog = new PasswordKeyChangedDialog(change);
             if (owner is not null && owner.IsLoaded)

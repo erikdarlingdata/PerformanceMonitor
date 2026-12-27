@@ -497,7 +497,7 @@ public sealed class DarlingMcpMemoryGrantTools
             return responseByteBudget is int byteBudget
                 ? McpResponseBudget.CapArrayInReply(
                     reply, "events", "newest events kept, oldest first", "events",
-                    kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[rows.Count - kept].SampleTime),
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[rows.Count - kept].SampleTime, rows[^1].SampleTime),
                     "budget_truncated", "budget_note", byteBudget,
                     onKept: (payload, kept) =>
                     {

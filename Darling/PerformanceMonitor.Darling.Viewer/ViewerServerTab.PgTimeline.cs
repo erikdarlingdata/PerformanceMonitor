@@ -48,8 +48,13 @@ public partial class ViewerServerTab
             async () =>
             {
                 var (arm, rows) = await data.GetPgTimelineWaitLoadAsync(serverId, startUtc, endUtc);
-                return await Answer(rows, arm == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative ? "pg_wait_stats" : "pg_wait_sampling",
-                    PgTimelineModel.Quiet("wait load"));
+                if (arm == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative)
+                {
+                    return await Answer(rows, "pg_wait_stats", PgTimelineModel.Quiet("wait load"));
+                }
+
+                var instrument = await data.GetPgWaitInstrumentAsync(serverId, startUtc, endUtc);
+                return await Answer(rows, "pg_wait_sampling", PgTimelineModel.Quiet("wait load")) with { SamplerChangedAtUtc = instrument?.ChangedAtUtc };
             },
             async () => await Answer(await data.GetPgCpuUtilizationAsync(serverId, startUtc, endUtc), "pg_cpu_utilization", PgTimelineModel.Quiet("instance CPU")),
             async () => await Answer(await data.GetPgTimelineServerTrendAsync(serverId, startUtc, endUtc), "pg_database_stats", PgTimelineModel.Quiet("server transactions")),
@@ -78,7 +83,7 @@ public partial class ViewerServerTab
                     await data.GetPgSchemaChangesAsync(serverId, startUtc, endUtc, PgTimelineModel.SchemaLimit + 1), PgTimelineModel.SchemaLimit);
                 if (rows.Count == 0 && !PgCollectorIsGatedOff("pg_schema_changes"))
                 {
-                    var coverage = await data.GetPgSchemaChangesCoverageAsync(serverId, startUtc);
+                    var coverage = await data.GetPgSchemaChangesCoverageAsync(serverId, startUtc, endUtc);
                     if (!coverage.Captured || coverage.Unread.Count > 0)
                     {
                         return new(rows, SchemaChangesEmptyText(coverage, _server.DisplayName).Text);

@@ -244,7 +244,9 @@ public sealed class DarlingMcpPgInstanceEventsTools
                whole event that fits, newest first, and says so under budget_truncated and budget_note (truncated stays the limit cut). */
             var json = responseByteBudget is not int budget ? payload.ToJsonString(McpHelpers.JsonOptions) : McpResponseBudget.CapArray(
                 payload, "events", "newest first", "events",
-                _ => "Lower limit, set event_kind, or narrow hours_back, or move as_of back to the oldest_returned_at to read the older events.",
+                fit => McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.EventTimeUtc).ToList(), fit, "oldest_returned_at", "events",
+                    null,
+                    new McpResponseBudget.ReadOnFilter("event_kind", i => rows[i].EventKind)),
                 budget, "budget_truncated", "budget_note",
                 (kept, count) =>
                 {
@@ -366,7 +368,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
         return (McpHelpers.Status(
             "unavailable",
-            $"The newest run of the {collectorName} collector for {serverName} in this window {ended}, and no run in the window read {log}. "
+            (verdict.LostNote is { } lost ? lost + " " : string.Empty) + $"The newest run of the {collectorName} collector for {serverName} in this window {ended}, and no run in the window read {log}. "
             + $"An empty list here is NOT '{provider} recorded none'. {why}"), null, verdict);
     }
 

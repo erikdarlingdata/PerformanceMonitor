@@ -125,6 +125,12 @@ public static class ViewerActualPlanFlow
                 }
             }
 
+            /* A closed window asks nothing and runs nothing (#13503). */
+            if (owner.IsGone())
+            {
+                return null;
+            }
+
             var modification = QueryModificationDetector.Detect(estimatedPlanXml, queryText);
             if (!Confirm(owner, serverDisplayName, databaseName, queryText, modification, databaseCount))
             {
@@ -197,18 +203,14 @@ public static class ViewerActualPlanFlow
             return;
         }
 
-        try
+        /* The owner can close while the plan is read. */
+        if (GraphViewerWindow.ShowGraph(owner, viewer, label) is not { } window)
         {
-            var window = GraphViewerWindow.ShowGraph(owner, viewer, label);
-            window.Closed += (_, _) => viewer.Cleanup();
-        }
-        catch (InvalidOperationException)
-        {
-            /* The owner window was closed while the plan was loading (a slow capture the user abandoned) —
-               setting Owner to a closed window throws. Clean up the orphaned control rather than crash the
-               async-void caller. */
             viewer.Cleanup();
+            return;
         }
+
+        window.Closed += (_, _) => viewer.Cleanup();
     }
 
     /// <summary>

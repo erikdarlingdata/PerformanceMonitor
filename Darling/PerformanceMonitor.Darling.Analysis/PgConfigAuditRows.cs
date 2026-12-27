@@ -85,6 +85,13 @@ internal static class PgConfigAuditRows
             .ThenBy(f => f.ObjectName, StringComparer.Ordinal)
             .Select(fact =>
             {
+                /* #13465: no value to judge, so no grade. */
+                if (fact.Key == PgTargetFactKeys.ConfigHiddenByLogin)
+                {
+                    return new PgConfigRecommendation(
+                        fact.ObjectName ?? fact.Key, fact.Key, "unknown", "unknown", PgConfigAuditText.HiddenByLogin(fact), null, null);
+                }
+
                 var advice = FactAdvice.Compose(fact.Key, factsByKey);
 
                 /* The collector stamps not_applicable on Aurora. The checkpoint_timeout arm keeps the guarantee here (#3868). */

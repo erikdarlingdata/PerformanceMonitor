@@ -29,6 +29,7 @@ public sealed class ViewerPlanHostLivePostgresTests
     private const int QueryStorePlanServerId = -970813;
     private const int QueryStatsRegressedPlanServerId = -971176;
     private const int QueryStatsUnstoredPlanServerId = -971177;
+    private const int QueryStatsFetchedLaterServerId = -971353;
 
     /* A small but well-formed ShowPlanXML — the reads only round-trip the text (the WPF host parses it),
        so any stable string proves the fetch; a realistic plan keeps the fixture honest. */
@@ -189,6 +190,76 @@ public sealed class ViewerPlanHostLivePostgresTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, "query_stats", QueryStatsUnstoredPlanServerId, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #13520: two plans of one query, both too large to collect and fetched later. The row's plan hash picks its plan, under
+    /// whatever handle it is held. The handle decides only for a plan without a hash.
+    /// </summary>
+    [Fact]
+    public async Task QueryStatsPlan_PlansFetchedLater_EachRowGetsItsOwn_AndAMissingOneIsFlagged_AgainstDevPostgres()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live fetched-plan test.");
+
+        const string OlderXml = "<StmtSimple QueryPlanHash=\"0xA1\" />";
+        const string NewerXml = "<StmtSimple QueryPlanHash=\"0xB2\" />";
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, "query_stats", QueryStatsFetchedLaterServerId, ct);
+        await DeleteRowsAsync(connection, "collect.oversized_plan_backlog", QueryStatsFetchedLaterServerId, ct);
+
+        await using var viewer = new ViewerDataService(cs!);
+        var t = TruncateToSeconds(DateTime.UtcNow).AddHours(-3);
+        Task<StoredPlanRead?> ReadAsync(string? planHash, string? handle) =>
+            viewer.GetQueryStatsPlanAsync(QueryStatsFetchedLaterServerId, "StackOverflow", "0xLARGE", planHash, handle);
+
+        var bodySucceeded = false;
+        try
+        {
+            using (var backlog = new NpgsqlCommand(@"
+INSERT INTO collect.oversized_plan_backlog
+    (server_id, collector_name, plan_handle, sql_handle, statement_start_offset, statement_end_offset, database_name, query_hash,
+     observed_bytes, first_seen_at, last_seen_at, plan_xml, captured_at)
+VALUES
+    ($1, 'query_stats', '0xH1', '0xSQLHANDLE', 0, 10, 'StackOverflow', '0xLARGE', 600000, $2, $2, $3, $2),
+    ($1, 'query_stats', '0xH2', '0xSQLHANDLE', 0, 10, 'StackOverflow', '0xLARGE', 600000, $2, $2, $4, $2 + interval '10 minutes'),
+    ($1, 'query_stats', '0xH3', '0xSQLHANDLE', 0, 10, 'StackOverflow', '0xLARGE', 600000, $2, $2, '<nohash />', $2 - interval '10 minutes')", connection))
+            {
+                backlog.Parameters.AddWithValue(QueryStatsFetchedLaterServerId);
+                backlog.Parameters.AddWithValue(DateTime.SpecifyKind(t, DateTimeKind.Unspecified));
+                backlog.Parameters.AddWithValue(OlderXml);
+                backlog.Parameters.AddWithValue(NewerXml);
+                await backlog.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", "0xH1"));
+            Assert.Equal(new StoredPlanRead(NewerXml, "0xB2", null, false), await ReadAsync("0xB2", "0xH2"));
+            /* The plan is held under another handle than the row's, or the row names none: its hash still finds it. */
+            Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", "0xH2"));
+            Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", null));
+            /* The handle now holds another plan than the row ran with: that is another plan, not the row's. */
+            Assert.Equal(new StoredPlanRead(NewerXml, null, null, true), await ReadAsync("0xC3", "0xH1"));
+            Assert.Equal(new StoredPlanRead("<nohash />", "0xC3", null, false), await ReadAsync("0xC3", "0xH3"));
+
+            /* A smaller plan was collected: it does not hide the fetched plan of the older row. */
+            await InsertQueryStatsWithPlanAsync(connection, QueryStatsFetchedLaterServerId, t.AddMinutes(20), "StackOverflow", "0xLARGE",
+                deltaExec: 1, deltaWorker: 10_000, deltaElapsed: 20_000, queryText: "SELECT l", planXml: SamplePlanXml, planHash: "0xD4");
+            Assert.Equal(new StoredPlanRead(OlderXml, "0xA1", null, false), await ReadAsync("0xA1", "0xH1"));
+            Assert.Equal(new StoredPlanRead(SamplePlanXml, "0xD4", t.AddMinutes(20), true), await ReadAsync("0xC3", "0xH1"));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteRowsAsync(cleanup, "query_stats", QueryStatsFetchedLaterServerId, cleanupCt);
+                await DeleteRowsAsync(cleanup, "collect.oversized_plan_backlog", QueryStatsFetchedLaterServerId, cleanupCt);
+            });
         }
     }
 

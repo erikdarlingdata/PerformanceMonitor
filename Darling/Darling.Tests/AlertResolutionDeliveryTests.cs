@@ -363,6 +363,104 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Equal(new[] { "new-name/pool-a", "old-name/pool-a", "old-name/pool-b", "old-name/pool-c" }, Resolved().Order());
     }
 
+    /// <summary>#13544: two databases (their names differ by case only) or two plans fail in one check. The engine's fires open an
+    /// incident each, Per-event mode keeps each alert whole, and the recovery of one resolves only its own.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TwoSubjectsInOneCheck_OpenTwoIncidents_AndOneRecoveryClosesOne(bool plans)
+    {
+        var pagerDuty = new List<string>();
+        var rig = Rig.Build(PagerDutyConfig(), pagerDuty);
+        var h = SubjectHarness();
+        if (plans)
+        {
+            h.Adapter.ForcePlanFailures.Add(new ForcePlanFailureInfo { DatabaseName = "Sales", QueryId = 11, PlanId = 22, FailureReason = "NO_INDEX", FailureDelta = 4, TotalFailures = 9 });
+            h.Adapter.ForcePlanFailures.Add(new ForcePlanFailureInfo { DatabaseName = "Sales", QueryId = 11, PlanId = 44, FailureReason = "NO_PLAN", FailureDelta = 1, TotalFailures = 1 });
+        }
+        else
+        {
+            h.Adapter.DatabaseStates.Add(new DatabaseStateInfo { DatabaseName = "Sales", StateDesc = "SUSPECT", ExpectedState = "ONLINE", LastAlertedState = "" });
+            h.Adapter.DatabaseStates.Add(new DatabaseStateInfo { DatabaseName = "sales", StateDesc = "SUSPECT", ExpectedState = "ONLINE", LastAlertedState = "" });
+        }
+
+        var engine = h.Build();
+        await CheckAndDeliverAsync(engine, h, rig);
+        var opened = DedupKeys(pagerDuty, "trigger");
+        Assert.Equal(2, opened.Distinct().Count());
+        Assert.All(h.Deliverer.Outcomes, o => Assert.False(PerEventNotification.Splits(AlertNotificationMode.PerEvent, o.Context)));
+
+        if (plans)
+        {
+            h.Adapter.ForcePlanFailures.RemoveAt(1);
+        }
+        else
+        {
+            h.Adapter.DatabaseStates.RemoveAt(1);
+        }
+
+        await CheckAndDeliverAsync(engine, h, rig);
+        Assert.Equal(new[] { opened[1] }, DedupKeys(pagerDuty, "resolve"));
+    }
+
+    /// <summary>#13544: SUSPECT then EMERGENCY inside one notification cooldown is two sends on one incident.</summary>
+    [Fact]
+    public async Task ASecondStateOfOneDatabase_IsSentInsideTheCooldown_OnTheSameIncident()
+    {
+        var pagerDuty = new List<string>();
+        var rig = Rig.Build(PagerDutyConfig(), pagerDuty);
+        var h = SubjectHarness();
+        var engine = h.Build();
+        foreach (var state in new[] { "SUSPECT", "EMERGENCY" })
+        {
+            h.Adapter.DatabaseStates.Clear();
+            h.Adapter.DatabaseStates.Add(new DatabaseStateInfo { DatabaseName = "Sales", StateDesc = state, ExpectedState = "ONLINE", LastAlertedState = "" });
+            await CheckAndDeliverAsync(engine, h, rig);
+        }
+
+        var opened = DedupKeys(pagerDuty, "trigger");
+        Assert.Equal(2, opened.Count);
+        Assert.Single(opened.Distinct());
+    }
+
+    private static DarlingConfig PagerDutyConfig()
+    {
+        var config = new DarlingConfig();
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        return config;
+    }
+
+    private static AlertEngineTests.Harness SubjectHarness()
+    {
+        var h = new AlertEngineTests.Harness();
+        h.Settings.DatabaseStateEnabled = true;
+        h.Settings.ForcePlanFailureEnabled = true;
+        return h;
+    }
+
+    /// <summary>One engine check, its fires and then its clears passed on to the real deliverer.</summary>
+    private static async Task CheckAndDeliverAsync(AlertEngine engine, AlertEngineTests.Harness h, Rig rig)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (fires, clears) = (h.Deliverer.Outcomes.Count, h.Resolutions.Count);
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot(), ct);
+        foreach (var fire in h.Deliverer.Outcomes.Skip(fires).ToList())
+        {
+            await rig.Deliverer.DeliverAsync(fire, ct);
+        }
+
+        foreach (var clear in h.Resolutions.Skip(clears).ToList())
+        {
+            await rig.Deliverer.DeliverResolutionAsync(clear, cancellationToken: ct);
+        }
+    }
+
+    private static List<string> DedupKeys(List<string> pagerDuty, string action) =>
+        pagerDuty.Select(p => JsonDocument.Parse(p).RootElement)
+            .Where(e => e.GetProperty("event_action").GetString() == action)
+            .Select(e => e.GetProperty("dedup_key").GetString()!).ToList();
+
     /// <summary>With <c>pagerduty_auto_resolve</c> off, PagerDuty behaves as today: the fire triggers, the clear posts
     /// nothing, whatever the other channels' settings say, and the row stays <c>none</c>.</summary>
     [Fact]
@@ -467,7 +565,7 @@ public sealed class AlertResolutionDeliveryTests
             };
             Rig? rig = null;
             var deliverer = new DarlingAlertDeliverer(
-                settings, history, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => rig!.Now);
+                settings, history, webhooks, NullLogger.Instance, isAlertMuted: isMuted, utcNow: () => rig?.Now ?? FiredAt);
             rig = new Rig { Deliverer = deliverer, History = history };
             return rig;
         }

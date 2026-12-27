@@ -132,6 +132,9 @@ public sealed class ViewerOlderAnswerTests
 
         internal object? Row => _grid.ItemsSource is IEnumerable rows ? rows.Cast<object>().SingleOrDefault() : null;
 
+        /// <summary>The range a history window opened from the row on screen gets.</summary>
+        internal (DateTime StartUtc, DateTime EndUtc) HistoryRange => _tab.RowsRangeUtc(_grid);
+
         internal string SaysInTheGrid => ((TextBlock)_tab.FindName("QueryStoreComparisonEmptyText")).Text;
 
         internal object? Compared => _comparison.ItemsSource is IEnumerable items ? items.Cast<object>().SingleOrDefault() : null;
@@ -224,6 +227,32 @@ public sealed class ViewerOlderAnswerTests
         var whole = held.NewRow();
         held.Reads[2].Answer(whole);
         await UntilAsync(() => ReferenceEquals(whole, held.Row));
+    });
+
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void AHistory_CoversTheRangeItsRowWasReadFrom_AndAnOlderAnswerDoesNotChangeIt(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true);
+        var load = await held.LoadAsync(Day);
+        await held.PickAsync(Day.AddHours(5));
+        var picked = held.NewRow();
+        held.Reads[1].Answer(picked);
+        await UntilAsync(() => ReferenceEquals(picked, held.Row));
+        Assert.Equal((Day.AddHours(5), Day.AddHours(6)), held.HistoryRange);
+
+        held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
+        await load;
+        await UntilAsync(() => held.Reads.Count == 3);
+        Assert.Equal((Day.AddHours(5), Day.AddHours(6)), held.HistoryRange);
+
+        var whole = held.NewRow();
+        held.Reads[2].Answer(whole);
+        await UntilAsync(() => ReferenceEquals(whole, held.Row));
+        Assert.Equal((Day, Day.AddDays(1)), held.HistoryRange);
     });
 
     [Theory]
@@ -422,6 +451,42 @@ public sealed class ViewerOlderAnswerTests
         Assert.StartsWith(shown, banner.Text, StringComparison.Ordinal);
         Assert.Contains("The newer range is gone. Stored rows start at", banner.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("older", banner.Text, StringComparison.Ordinal);
+    });
+
+    /// <summary>#13437: a start of whole intervals that is too close to report changes the drawn Exec Delta of rows already laid out.</summary>
+    [Fact]
+    public void AStartOfWholeIntervalsReadAfterTheRowsAreDrawn_ChangesTheDrawnExecDelta() => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var (current, baseline) = ((From: Day.AddDays(1), To: Day.AddDays(1).AddHours(2)), (From: Day, To: Day.AddHours(2)));
+        var item = new QueryStatsComparisonItem { ExecutionCount = 10, BaselineExecutionCount = 10 };
+        var start = new TaskCompletionSource<DateTime?>();
+        var comparison = new ViewerServerTab.ComparisonRead<QueryStatsComparisonItem>(current.From, current.To, baseline.From, baseline.To,
+            Task.FromResult(new List<QueryStatsComparisonItem> { item }))
+        {
+            BaselineDataStart = () => start.Task,
+            Finished = () => (new QueryStoreFinishedIntervals.Window(current.From, current.To, false), baseline),
+        };
+        await (Task)typeof(ViewerServerTab).GetMethod("ApplyQueryStoreComparisonAsync", Private)!.Invoke(tab, [comparison, new StripGridReads().BeginPick()])!;
+        var grid = (DataGrid)tab.FindName("QueryStoreComparisonGrid");
+        var column = grid.Columns.OfType<DataGridTextColumn>().Single(c => c.Binding is System.Windows.Data.Binding { Path.Path: "ExecutionDeltaDisplay" });
+        string Drawn()
+        {
+            grid.Measure(new Size(3000, 600));
+            grid.Arrange(new Rect(0, 0, 3000, 600));
+            grid.UpdateLayout();
+            return Assert.IsType<TextBlock>(column.GetCellContent(item)).Text;
+        }
+
+        var before = Drawn();
+        Assert.Equal(item.ExecutionDeltaDisplay, before);
+
+        start.SetResult(baseline.From.AddHours(1));
+        await tab.BaselineNoteLanded;
+        await SettleAsync();
+
+        Assert.NotEqual(before, item.ExecutionDeltaDisplay);
+        Assert.Equal(item.ExecutionDeltaDisplay, Drawn());
     });
 
     /// <summary>Both reads are held, so the older one fails while the newer pick waits.</summary>

@@ -15,37 +15,64 @@ namespace PerformanceMonitor.Ui
     /// <summary>
     /// #8109: the hour bins and bar geometry of the Memory Pressure Events chart, shared by Lite and the Viewer.
     /// Samples are binned on the display zone's hour, where the axis draws its ticks. Each hour draws SQL Server (process
-    /// pressure) left of the hour's midpoint and Operating System (system pressure) right of it, medium under severe. A bar's
-    /// position is its centre, so stacks are placed off the midpoint: the first hour is not cut by the axis start and the
-    /// newest, partial hour is drawn between its tick and now.
+    /// pressure) left of the midpoint and Operating System (system pressure) right of it, medium under severe. #13512: the
+    /// midpoint is that of the part of the hour the axis shows, so an hour cut by either end of the axis has both stacks in view.
     /// </summary>
     public static class MemoryPressureBars
     {
-        /// <summary>One hour in OADate days: the slot an hour's stacks sit inside.</summary>
-        public const double HourWidth = 1.0 / 24.0;
+        /// <summary>Each stack's width as a part of its hour's slot (24 minutes of a whole hour).</summary>
+        internal const double BarShare = 0.4;
 
-        /// <summary>Each stack's width in OADate days (24 minutes).</summary>
-        public const double BarSize = HourWidth * 0.4;
-
-        /// <summary>How far each stack's centre sits from the hour's midpoint (13.2 minutes), the SQL Server stack to the left and the
-        /// Operating System stack to the right, so the two straddle the midpoint with a gap between them and both lie inside the hour.</summary>
-        public const double BarOffset = HourWidth * 0.22;
+        /// <summary>How far each stack's centre sits from the slot's midpoint, as a part of the slot, so the two stand apart and both lie inside it.</summary>
+        internal const double OffsetShare = 0.22;
 
         /// <summary>
         /// The hours with pressure, oldest first, one per display-zone hour that has a sample. Medium is an indicator of 2 and severe
         /// 3 or more, on each side; a sample with no pressure on a side counts nothing there.
+        /// The axis is the one the chart draws, and each hour's slot is its part of it.
         /// </summary>
-        public static List<MemoryPressureHour> Place(IEnumerable<(DateTime SampleTimeUtc, int ProcessIndicator, int SystemIndicator)> samples, TimeZoneInfo zone) =>
-            samples
+        public static List<MemoryPressureHour> Place(IEnumerable<(DateTime SampleTimeUtc, int ProcessIndicator, int SystemIndicator)> samples, TimeZoneInfo zone, DateTime axisStartUtc, DateTime axisEndUtc)
+        {
+            var hours = samples
                 .GroupBy(s => HourStartUtc(s.SampleTimeUtc, zone))
                 .OrderBy(g => g.Key)
-                .Select(g => new MemoryPressureHour(
+                .ToList();
+            /* The range takes in its end, so an event exactly there has an hour that begins where the axis stops. */
+            var hourAtEnd = hours.Exists(g => g.Key == axisEndUtc);
+            return hours.ConvertAll(g =>
+            {
+                var (from, to) = Slot(g.Key, axisStartUtc, axisEndUtc, hourAtEnd);
+                return new MemoryPressureHour(
                     g.Key,
+                    from,
+                    to,
                     SqlMedium: g.Count(s => s.ProcessIndicator == 2),
                     SqlSevere: g.Count(s => s.ProcessIndicator >= 3),
                     OsMedium: g.Count(s => s.SystemIndicator == 2),
-                    OsSevere: g.Count(s => s.SystemIndicator >= 3)))
-                .ToList();
+                    OsSevere: g.Count(s => s.SystemIndicator >= 3));
+            });
+        }
+
+        /// <summary>
+        /// The part of the axis an hour's stacks share. An hour cut to a sliver by an end of the axis gets a third of an hour (of the axis,
+        /// when that is shorter), and its neighbour gives way by the same amount. An hour outside the axis keeps its own place.
+        /// </summary>
+        private static (DateTime From, DateTime To) Slot(DateTime hourStart, DateTime axisStart, DateTime axisEnd, bool hourAtEnd)
+        {
+            var hourEnd = hourStart.AddHours(1);
+            if (axisEnd <= axisStart || hourEnd <= axisStart || hourStart > axisEnd) return (hourStart, hourEnd);
+
+            var axis = axisEnd - axisStart;
+            var least = (axis < TimeSpan.FromHours(1) ? axis : TimeSpan.FromHours(1)) / 3;
+            return (Edge(hourStart), Edge(hourEnd));
+
+            DateTime Edge(DateTime at)
+            {
+                if (at <= axisStart) return axisStart;
+                if (at > axisEnd || (at == axisEnd && !hourAtEnd)) return axisEnd;
+                return at < axisStart + least ? axisStart + least : at > axisEnd - least ? axisEnd - least : at;
+            }
+        }
 
         /// <summary>
         /// The UTC instant at which the display zone's hour holding <paramref name="sampleTimeUtc"/> begins, where that hour's
@@ -64,15 +91,25 @@ namespace PerformanceMonitor.Ui
 
     /// <summary>
     /// One hour of the Memory Pressure Events chart: its counts by side and severity, and where its two stacks are drawn.
-    /// <see cref="HourStartUtc"/> is the UTC instant of the display zone's hour boundary. A stack's position is its centre
-    /// in OADate days, <see cref="MemoryPressureBars.BarSize"/> wide.
+    /// <see cref="HourStartUtc"/> is the UTC instant of the display zone's hour boundary, and the slot is the part of the axis
+    /// the two stacks share. A stack's position is its centre in OADate days, <see cref="BarSize"/> wide.
     /// </summary>
-    public readonly record struct MemoryPressureHour(DateTime HourStartUtc, int SqlMedium, int SqlSevere, int OsMedium, int OsSevere)
+    public readonly record struct MemoryPressureHour(
+        DateTime HourStartUtc, DateTime SlotStartUtc, DateTime SlotEndUtc, int SqlMedium, int SqlSevere, int OsMedium, int OsSevere)
     {
-        /// <summary>The centre of the SQL Server stack, left of the hour's midpoint.</summary>
-        public double SqlStackPosition => HourStartUtc.ToOADate() + MemoryPressureBars.HourWidth / 2 - MemoryPressureBars.BarOffset;
+        private double SlotWidth => (SlotEndUtc - SlotStartUtc).TotalDays;
 
-        /// <summary>The centre of the Operating System stack, right of the hour's midpoint.</summary>
-        public double OsStackPosition => HourStartUtc.ToOADate() + MemoryPressureBars.HourWidth / 2 + MemoryPressureBars.BarOffset;
+        /// <summary>The width of each stack.</summary>
+        public double BarSize => SlotWidth * MemoryPressureBars.BarShare;
+
+        /// <summary>The centre of the SQL Server stack, left of the slot's midpoint.</summary>
+        public double SqlStackPosition => SlotStartUtc.ToOADate() + SlotWidth * (0.5 - MemoryPressureBars.OffsetShare);
+
+        /// <summary>The centre of the Operating System stack, right of the slot's midpoint.</summary>
+        public double OsStackPosition => SlotStartUtc.ToOADate() + SlotWidth * (0.5 + MemoryPressureBars.OffsetShare);
+
+        /// <summary>The time a hover names for a stack: its position, held inside its own hour when the slot reaches into the next one.</summary>
+        public double HoverTime(double stackPosition) =>
+            Math.Clamp(stackPosition, HourStartUtc.ToOADate(), HourStartUtc.AddHours(1).AddSeconds(-1).ToOADate());
     }
 }

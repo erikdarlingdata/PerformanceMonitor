@@ -59,12 +59,54 @@ public sealed class SettingsWindowTabsTests : IDisposable
                 .Where(x => SettingsWindow.TabOf(x.Element) is null)
                 .Select(x => x.Name)
                 .OrderBy(n => n, StringComparer.Ordinal);
-            Assert.Equal(new[] { "SettingsReadOnlyBanner", "SettingsScopeText", "SettingsTabs" }, offTab);
+            Assert.Equal(new[] { "SaveButton", "SettingsReadOnlyBanner", "SettingsScopeText", "SettingsTabs" }, offTab);
 
             /* And every tab a control sits on is one the tab strip shows. */
             var tabs = window.SettingsTabs.Items.OfType<TabItem>().ToList();
             Assert.All(named.Select(x => SettingsWindow.TabOf(x.Element)).OfType<TabItem>(),
                 tab => Assert.Contains(tab, tabs));
+        });
+    }
+
+    [Fact]
+    public void ASaveWithAWrongSmtpPort_NamesTheBox_ButNotWhileEmailIsOff()
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            window.SmtpEnabledCheckBox.IsChecked = true;
+            window.SmtpPortBox.Text = "25255555";
+            var errors = new SettingsValidationErrors();
+            window.BuildNotificationRowFromControls(errors);
+            Assert.Same(window.SmtpPortBox, Assert.Single(errors.Sources));
+
+            window.SmtpEnabledCheckBox.IsChecked = false;
+            var whileOff = new SettingsValidationErrors();
+            window.BuildNotificationRowFromControls(whileOff);
+            Assert.Empty(whileOff.Messages);
+        });
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("")]
+    [InlineData("0")]
+    public void ATestEmailWithAPortThatIsNone_IsNotSent_AndTheWindowSaysSo(string port)
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            window.SmtpEnabledCheckBox.IsChecked = true;
+            window.SmtpPortBox.Text = port;
+            var sends = 0;
+            _ = window.SendTestEmailFromBoxesAsync(_ =>
+            {
+                sends++;
+                return System.Threading.Tasks.Task.FromResult<string?>(null);
+            });
+
+            Assert.Equal(0, sends);
+            Assert.NotEqual("", window.SmtpStatusText.Text);
         });
     }
 
@@ -244,7 +286,7 @@ public sealed class SettingsWindowTabsTests : IDisposable
                 var box = (TextBox)window.FindName(name);
                 foreach (var (count, refused) in new[] { (256, 0), (257, 1) })
                 {
-                    box.Text = string.Join(",", Enumerable.Range(0, count).Select(i => "n" + i));
+                    box.Text = string.Join("\n", Enumerable.Range(0, count).Select(i => "n" + i));
                     var errors = new SettingsValidationErrors();
                     window.BuildAlertRowFromControls(errors);
                     Assert.Equal(refused, errors.Count);
@@ -323,6 +365,27 @@ public sealed class SettingsWindowTabsTests : IDisposable
             var window = NewWindow();
             /* Nothing selected yet (the tab strip takes its first tab when it shows) or the first tab: never another. */
             Assert.True(window.SettingsTabs.SelectedIndex <= 0, $"opened on tab {window.SettingsTabs.SelectedIndex}");
+        });
+    }
+
+    [Fact]
+    public void AnExclusionWithAComma_SurvivesASave_AndATypedLineIsOneEntry()
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            var stored = AlertSettingsRow.Defaults();
+            stored.LongRunningQueryExcludedProgramNamePrefixes = new List<string> { "ETL, Nightly", "Loader" };
+            stored.LongRunningQueryExcludedLogins = new List<string> { "svc, etl" };
+            window.SeedAlertControlsFrom(stored);
+
+            var saved = window.BuildAlertRowFromControls(new SettingsValidationErrors());
+            Assert.Equal(new[] { "ETL, Nightly", "Loader" }, saved.LongRunningQueryExcludedProgramNamePrefixes);
+            Assert.Equal(new[] { "svc, etl" }, saved.LongRunningQueryExcludedLogins);
+
+            ((TextBox)window.FindName("AlertLrqExcludedLoginsBox")).Text = "a, b\r\nc";
+            saved = window.BuildAlertRowFromControls(new SettingsValidationErrors());
+            Assert.Equal(new[] { "a, b", "c" }, saved.LongRunningQueryExcludedLogins);
         });
     }
 }

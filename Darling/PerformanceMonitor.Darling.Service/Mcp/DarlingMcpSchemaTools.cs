@@ -139,7 +139,7 @@ public sealed class DarlingMcpSchemaTools
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_object_definition"), Description(
-        "Gets the stored definition of one table or view of a database, from the schema history: its columns, indexes, constraints and triggers, the times of the version shown, versions_kept and history_starts_at. object_name is 'schema.name', or a bare name when only one object has it. Without as_of it is the current version (a dropped object answers with its last definition and dropped_at); with as_of it is the version that held at that instant, and an as_of before the history starts answers with the oldest version and a note (status empty when the oldest kept version is its creation). Columns are paged (column_offset, column_limit) and cut to the response budget; columns_returned and next_column_offset say what is left. A view's text past 8 KB of JSON is cut on a character boundary, with view_definition_truncated and view_definition_length. A database of an availability group answers from the group's history whichever replica server_name names (resolved_from_ag). Expression text (check_definition, computed_definition, default_definition, filter_definition, view_definition) is masked by mcp.dataDetail; names, types and structure are not. status not_collected: the schema_objects collector has never run for the server, cannot run on its engine, or never read the named database. Each column carries selectivity and the table carries column_combinations (leading column combinations of a statistic): distinct_estimate, rows_per_value and selectivity from the statistics density vectors the opt-in column_stats collector reads, numbers only, with unique only from a unique index or constraint covering exactly those columns; selectivity_status says whether they are current, unfinished (the last refresh did not finish; selectivity_checked_at is the last full read), not_collected, not_read_yet, not_read (no SELECT grant for a database outside the collector's own list), a precondition with the grant, current_only (an as_of before the stored read shows no numbers), or unavailable (the store read failed; the definition is still returned). Where column_stats is off for the server, only selectivity_status (not_collected) is added: no per-column selectivity and no column_combinations. stats_updated_at is UTC: exact on SQL Server 2022 and later and on Azure, which report their time zone; on earlier versions it is moved by the server's current UTC offset, so it can be an hour off for a statistic updated on the other side of a daylight saving change.")]
+        "Gets the stored definition of one table or view of a database, from the schema history: its columns, indexes, constraints and triggers, the times of the version shown, versions_kept and history_starts_at. object_name is 'schema.name', or a bare name when only one object has it. Without as_of it is the current version (a dropped object answers with its last definition and dropped_at); with as_of it is the version that held at that instant, and an as_of before the history starts answers with the oldest version and a note (status empty when the oldest kept version is its creation). Columns are paged (column_offset, column_limit) and cut to the response budget; columns_returned and next_column_offset say what is left. indexes_left_out, constraints_left_out and triggers_left_out count what the budget cut, and column_offset at column_count lists them all. A view's text past 8 KB of JSON is cut on a character boundary, with view_definition_truncated and view_definition_length. A database of an availability group answers from the group's history whichever replica server_name names (resolved_from_ag). Expression text (check_definition, computed_definition, default_definition, filter_definition, view_definition) is masked by mcp.dataDetail; names, types and structure are not. status not_collected: the schema_objects collector has never run for the server, cannot run on its engine, or never read the named database. Each column carries selectivity and the table carries column_combinations (leading column combinations of a statistic): distinct_estimate, rows_per_value and selectivity from the statistics density vectors the opt-in column_stats collector reads, numbers only, with unique only from a unique index or constraint covering exactly those columns; selectivity_status says whether they are current, unfinished (the last refresh did not finish; selectivity_checked_at is the last full read), not_collected, not_read_yet, not_read (no SELECT grant for a database outside the collector's own list), a precondition with the grant, current_only (an as_of before the stored read shows no numbers), or unavailable (the store read failed; the definition is still returned). Where column_stats is off for the server, only selectivity_status (not_collected) is added: no per-column selectivity and no column_combinations. stats_updated_at is UTC: exact on SQL Server 2022 and later and on Azure, which report their time zone; on earlier versions it is moved by the server's current UTC offset, so it can be an hour off for a statistic updated on the other side of a daylight saving change.")]
     public static Task<string> GetObjectDefinition(
         NpgsqlDataSource postgres,
         [Description("Database name.")] string database_name,
@@ -253,10 +253,17 @@ public sealed class DarlingMcpSchemaTools
             var viewTextKeep = viewText is null ? 0 : ViewTextCutLength(viewText);
             var viewTextCut = viewText is not null && viewTextKeep < viewText.Length;
 
-            /* n columns and shownCombinations column combinations: the combinations go first when the answer is over the response budget. */
-            string Build(int n, int shownCombinations)
+            /* Indexes, constraints and triggers are one sequence, cut from its end when they leave no room for the columns (#13456). */
+            var childCount = definition.Indexes.Count + definition.Constraints.Count + definition.Triggers.Count;
+
+            /* n columns, shownCombinations column combinations and shownChildren indexes, constraints and triggers. */
+            string Build(int n, int shownCombinations, int shownChildren)
             {
                 var shown = page.Take(n).ToList();
+                var shownIndexes = Math.Min(shownChildren, definition.Indexes.Count);
+                var shownConstraints = Math.Min(shownChildren - shownIndexes, definition.Constraints.Count);
+                var shownTriggers = shownChildren - shownIndexes - shownConstraints;
+                var childrenCut = shownChildren < childCount;
                 var cut = n < page.Count;
                 var combinationsCut = selectivity.View is not null && shownCombinations < combinations.Count;
                 var more = hasMoreByLimit || cut;
@@ -315,10 +322,23 @@ public sealed class DarlingMcpSchemaTools
                     columns_returned = shown.Count,
                     columns_has_more = more,
                     next_column_offset = more ? column_offset + shown.Count : (int?)null,
-                    truncated = cut || combinationsCut,
-                    budget_note = cut
-                        ? McpResponseBudget.PageCutNote(page.Count, shown.Count, "columns in ordinal order", "columns")
-                        : combinationsCut ? McpResponseBudget.PageCutNote(combinations.Count, shownCombinations, "ordered by column list", "column combinations") : null,
+                    truncated = cut || combinationsCut || childrenCut,
+                    budget_note = cut || childrenCut
+                        ? string.Join(' ', new[]
+                        {
+                            cut
+                                ? McpResponseBudget.PageCutNote(page.Count, shown.Count, "columns in ordinal order", "columns",
+                                    $"Pass column_offset {column_offset + shown.Count} to read the next ones.")
+                                : null,
+                            childrenCut
+                                ? McpResponseBudget.PageCutNote(childCount, shownChildren, "indexes, then constraints, then triggers", "indexes, constraints and triggers",
+                                    $"Pass column_offset {totalColumns} for an answer without columns, which lists all of them.")
+                                : null,
+                        }.Where(part => part is not null))
+                        : combinationsCut ? McpResponseBudget.PageCutNote(combinations.Count, shownCombinations, "ordered by column list", "column combinations",
+                            page.Count > 0
+                                ? $"Pass column_offset {totalColumns} for an answer without columns, which has the most room for them."
+                                : "This answer has no columns, so no call shows more of them.") : null,
                     selectivity_status = selectivity.Status.Status,
                     selectivity_checked_at = selectivity.Status.CheckedAt is { } checkedAt ? Utc(checkedAt) : null,
                     selectivity_note = selectivity.Status.Note,
@@ -347,7 +367,8 @@ public sealed class DarlingMcpSchemaTools
                     column_combinations_has_more = selectivity.View is null ? (bool?)null : combinationsCut,
                     column_combinations = selectivity.View is null ? null : combinations.Take(shownCombinations).ToList(),
                     index_count = definition.Indexes.Count,
-                    indexes = definition.Indexes.Select(i => new
+                    indexes_left_out = definition.Indexes.Count - shownIndexes,
+                    indexes = definition.Indexes.Take(shownIndexes).Select(i => new
                     {
                         name = i.Name,
                         type_desc = i.TypeDesc,
@@ -361,7 +382,8 @@ public sealed class DarlingMcpSchemaTools
                         is_disabled = i.IsDisabled,
                     }),
                     constraint_count = definition.Constraints.Count,
-                    constraints = definition.Constraints.Select(k => new
+                    constraints_left_out = definition.Constraints.Count - shownConstraints,
+                    constraints = definition.Constraints.Take(shownConstraints).Select(k => new
                     {
                         kind = KindName(k.Kind),
                         name = k.Name,
@@ -377,19 +399,27 @@ public sealed class DarlingMcpSchemaTools
                         is_system_named = k.IsSystemNamed,
                     }),
                     trigger_count = definition.Triggers.Count,
-                    triggers = definition.Triggers.Select(g => new { name = g.Name, is_instead_of = g.IsInsteadOf, events = g.Events }),
+                    triggers_left_out = definition.Triggers.Count - shownTriggers,
+                    triggers = definition.Triggers.Take(shownTriggers).Select(g => new { name = g.Name, is_instead_of = g.IsInsteadOf, events = g.Events }),
                 }, McpHelpers.JsonOptions);
+                answer = childrenCut ? answer : WithoutLeftOutFields(answer);
                 return selectivity.OptedIn ? answer : WithoutSelectivityFields(answer);
             }
 
             /* The combinations are cut before any column: the columns are the definition, the combinations an addition to it. */
-            var combinationFit = McpResponseBudget.FitPrefix(combinations.Count, c => Build(page.Count, c), McpResponseBudget.DefaultBytes, 0);
+            var combinationFit = McpResponseBudget.FitPrefix(combinations.Count, c => Build(page.Count, c, childCount), McpResponseBudget.DefaultBytes, 0);
             if (Encoding.UTF8.GetByteCount(combinationFit.Json) <= McpResponseBudget.DefaultBytes)
             {
                 return combinationFit.Json;
             }
 
-            return McpResponseBudget.FitPrefix(page.Count, n => Build(n, 0), McpResponseBudget.DefaultBytes, 0).Json;
+            /* #13456: a page keeps room for its first columns, so next_column_offset always moves on. */
+            var reserved = Math.Min(page.Count, ReservedColumns);
+            /* An answer without columns lists every index, constraint and trigger, over the budget when they are, so none is out of reach. */
+            var children = page.Count == 0
+                ? childCount
+                : McpResponseBudget.FitPrefix(childCount, k => Build(reserved, 0, k), McpResponseBudget.DefaultBytes, 0).Count;
+            return McpResponseBudget.FitPrefix(page.Count, n => Build(n, 0, children), McpResponseBudget.DefaultBytes).Json;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -404,7 +434,7 @@ public sealed class DarlingMcpSchemaTools
         "A reconcile finds a change up to its interval after it happened. has_more and next_offset say whether there is more. " +
         "status not_collected: the schema_objects collector has never run for the server, is switched off, cannot run on its engine, or never read the named database. status precondition: the collector is on but the change-tracking session was not running, so the list can miss changes. " +
         "PostgreSQL rows: change_kind (created, altered, renamed, dropped, partitions_changed, size_jump, truncated_list), object_kind, database_name (empty for a role or a database), schema_name, object_name, parent_name (the table of an index, constraint, trigger or partition), previous_name, detected_at, and detail (columns, properties, partition counts, sizes; recreated when an object was dropped and created again). include_baseline has no effect there. " +
-        "An object_name also matches the name before a rename and the parent table. PostgreSQL status empty: read, and nothing changed. status unavailable: no pass has read the server or the database yet, none ran in the window, or nothing was found and a part was not read completely in it. not_read_completely names those parts, beside the rows or in hints.")]
+        "An object_name also matches the name before a rename and the parent table. PostgreSQL status empty: read, and nothing changed. status unavailable: no pass has read the server or the database yet, none ran in the window, or nothing was found and a part was not read completely up to its end. not_read_completely names those parts, beside the rows or in hints.")]
     public static Task<string> GetSchemaChanges(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -513,7 +543,7 @@ public sealed class DarlingMcpSchemaTools
                     has_more = more,
                     next_offset = more ? offset + shown.Count : (int?)null,
                     truncated = more,
-                    budget_note = cut ? McpResponseBudget.PageCutNote(shapedRows.Count, shown.Count, "newest first", "changes") : null,
+                    budget_note = cut ? McpResponseBudget.PageCutNote(shapedRows.Count, shown.Count, "newest first", "changes", $"Pass offset {offset + shown.Count} with as_of at window_end to read the next ones.") : null,
                     effective_start = notice.EffectiveStart,
                     window_truncated = notice.WindowTruncated,
                     truncation_note = notice.TruncationNote,
@@ -552,7 +582,7 @@ public sealed class DarlingMcpSchemaTools
         const string collector = PgSchemaChangesTable.TableName;
         var fetched = await DarlingPgSchemaChangesReader.GetChangesAsync(
             postgres, serverId, windowStart, windowEnd, database, schema, name, limit + 1, offset, cancellationToken);
-        var (captured, since, unread) = await DarlingPgSchemaChangesReader.GetCoverageAsync(postgres, serverId, windowStart, database, cancellationToken);
+        var (captured, since, unread) = await DarlingPgSchemaChangesReader.GetCoverageAsync(postgres, serverId, windowStart, windowEnd, database, cancellationToken);
         ReadScope.NoteSource(ReadScope.SourceRaw);
 
         /* The log has a row only when something changed, so its coverage starts at the first baseline, not at its first row. */
@@ -630,7 +660,7 @@ public sealed class DarlingMcpSchemaTools
                 has_more = more,
                 next_offset = more ? offset + shown.Count : (int?)null,
                 truncated = more,
-                budget_note = cut ? McpResponseBudget.PageCutNote(shaped.Count, shown.Count, "newest first", "changes") : null,
+                budget_note = cut ? McpResponseBudget.PageCutNote(shaped.Count, shown.Count, "newest first", "changes", $"Pass offset {offset + shown.Count} with as_of at window_end to read the next ones.") : null,
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
@@ -646,6 +676,19 @@ public sealed class DarlingMcpSchemaTools
     /* #8798: the fields column selectivity adds to get_object_definition, apart from selectivity_status. */
     private static readonly string[] s_selectivityAnswerFields =
         ["selectivity_checked_at", "selectivity_note", "column_combinations_returned", "column_combinations_has_more", "column_combinations"];
+
+    /// <summary>#13456: the columns a definition page makes room for before it lists every index, constraint and trigger.</summary>
+    private const int ReservedColumns = 20;
+
+    /// <summary>#13456: the counts of the indexes, constraints and triggers left out are in an answer only when some were.</summary>
+    private static string WithoutLeftOutFields(string json)
+    {
+        var root = JsonNode.Parse(json)!.AsObject();
+        root.Remove("indexes_left_out");
+        root.Remove("constraints_left_out");
+        root.Remove("triggers_left_out");
+        return root.ToJsonString(McpHelpers.JsonOptions);
+    }
 
     private static readonly string[] s_selectivityColumnFields = ["selectivity", "selectivity_note"];
 

@@ -38,7 +38,7 @@ public partial class ViewerServerTab
     private sealed record PgTrendLine(string Label, double[] Times, double[] Values);
 
     /// <summary>One chart of a trend: its key, card title (<c>YLabel</c>), hover unit (also the Y axis title), and the lines it draws.</summary>
-    private sealed record PgTrendPanel(string Key, string YLabel, string Unit, IReadOnlyList<PgTrendLine> Lines, Func<double, string>? Tick = null);
+    private sealed record PgTrendPanel(string Key, string YLabel, string Unit, IReadOnlyList<PgTrendLine> Lines, Func<double, string>? ByteTick = null);
 
     private (WpfPlot Chart, ChartHoverHelper Hover) PgTrendChart(Panel host, string key, string unit, string title)
     {
@@ -120,10 +120,11 @@ public partial class ViewerServerTab
 
             chart.Plot.Axes.SetLimitsX(ChartXStart(chart.Plot, startUtc, endUtc), endUtc.ToOADate());
             ReapplyAxisColors(chart);
-            chart.Plot.YLabel(panel.Unit);
-            if (panel.Tick is { } tick)
+            /* A byte panel's ticks carry the unit, so the axis has no title. */
+            chart.Plot.YLabel(panel.ByteTick is null ? panel.Unit : string.Empty);
+            if (panel.ByteTick is { } tick)
             {
-                chart.Plot.Axes.Left.TickGenerator = new ScottPlot.TickGenerators.NumericAutomatic { LabelFormatter = tick };
+                chart.Plot.Axes.Left.TickGenerator = new ByteTickGenerator(tick);
             }
             SetChartYLimitsWithLegendPadding(chart, 0, max > 0 ? max : 1);
             ShowChartLegend(chart);
@@ -200,6 +201,12 @@ public partial class ViewerServerTab
               + "A step that persists is a plan or index change.");
     }
 
+    /// <summary>#13412: the two samplers count differently, so sampled wait figures start at the last switch in the window. Empty with no switch.</summary>
+    private static string SamplerSwitchText(DarlingPgWaitSamplingReader.WaitInstrumentState? instrument) =>
+        instrument?.ChangedAtUtc is { } changedAt
+            ? $"The sampler changed at {BannerTime(changedAt)}, so the figures start there. "
+            : string.Empty;
+
     /// <summary>The Waits tab's Wait Trend: the window's dominant wait event over time, from the arm this server's wait history
     /// is on (#8074): the engine's cumulative counters (pg_wait_stats) on an Aurora target, the sampler (pg_wait_sampling)
     /// elsewhere. The gate and the note name that arm's collector, so an Aurora target is never told the sampler's gap.</summary>
@@ -212,6 +219,9 @@ public partial class ViewerServerTab
             ? ViewerDataService.NoPgTrend<DarlingPgTrendReader.PgWaitTrendPoint>(0)
             : await Timed(timer, "PostgreSQL wait trend read", _dataService.GetPgWaitTrendAsync(_server.ServerId, startUtc, endUtc));
         var p = trend.Points;
+        var switched = engineCounters || gated
+            ? string.Empty
+            : SamplerSwitchText(await Timed(timer, "PostgreSQL wait instrument read", _dataService.GetPgWaitInstrumentAsync(_server.ServerId, startUtc, endUtc)));
 
         ShowNote(PgWaitTrendNote, p.Count == 0
             ? engineCounters
@@ -219,11 +229,11 @@ public partial class ViewerServerTab
                     "There is no wait time to chart in this window.",
                     "No wait time for a wait event in this window on the engine's cumulative counters. A point needs a collection with a measured interval, so a window holding only an event's first collection is legitimately empty here even while the event is being counted.", startUtc, endUtc, timer)
                 : PanelNoteParts(collector, 0,
-                    "There are no wait samples to chart in this window.",
-                    "No samples for a wait event in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here even while the event is being sampled.")
+                    switched + "There are no wait samples to chart in this window.",
+                    switched + "No samples for a wait event in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here even while the event is being sampled.")
             : new PanelNoteText(engineCounters
                 ? $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Measured wait time from the engine's cumulative counters, per second of each collection interval."
-                : $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Estimated from samples, so read the shape.", null));
+                : switched + $"Wait Trend: {trend.Subject}, the event that dominates this window, over time. Estimated from samples, so read the shape.", null));
         RenderPgTrendPanels(PgWaitTrendHost, new[]
         {
             new PgTrendPanel("PgWait_Trend", "Wait ms/sec", "ms/sec", p.Count == 0 ? Array.Empty<PgTrendLine>() : new[]
@@ -238,7 +248,7 @@ public partial class ViewerServerTab
     {
         var gated = PgCollectorIsGatedOff("pg_io_stats");
         var trend = gated
-            ? new ViewerDataService.PgIoTrend(null, 0, Array.Empty<DarlingPgTrendReader.PgIoTrendPoint>(), false, false)
+            ? new ViewerDataService.PgIoTrend(null, 0, Array.Empty<DarlingPgTrendReader.PgIoTrendPoint>(), DarlingPgIoTiming.Summary.Unknown, false)
             : await Timed(timer, "PostgreSQL I/O trend read", _dataService.GetPgIoTrendAsync(_server.ServerId, startUtc, endUtc));
         var p = trend.Points;
 
@@ -252,7 +262,7 @@ public partial class ViewerServerTab
             new PgTrendPanel("PgIo_Hit", "Hit %", "%", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
                 new PgTrendLine("Hit %", Times(p, x => x.CollectionTimeUtc), Values(p, x => x.CacheHitPct))).ToList()),
             new PgTrendPanel("PgIo_ReadMs", "Avg Read (ms)", "ms", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
-                new PgTrendLine("Avg Read (ms)", Times(p, x => x.CollectionTimeUtc), Values(p, x => trend.TimingTracked ? x.AvgReadMs : null))).ToList()),
+                new PgTrendLine("Avg Read (ms)", Times(p, x => x.CollectionTimeUtc), Values(p, x => x.AvgReadMs))).ToList()),
             new PgTrendPanel("PgIo_Bytes", "Read Bytes/sec", "bytes/s", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
                 new PgTrendLine("Read Bytes/sec", Times(p, x => x.CollectionTimeUtc), Values(p, x => trend.BytesShown ? x.ReadBytesPerSecond : null))).ToList(), v => PgDisplay.Bytes((long)v)),
         }, startUtc, endUtc);
@@ -262,7 +272,7 @@ public partial class ViewerServerTab
             ? await WatchedPanelNoteAsync("pg_io_stats", 0,
                 "No I/O samples for the busiest backend and context in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here.", startUtc, endUtc, timer)
             : $"I/O Trend: {trend.Subject}, the busiest backend and context in this window, per second, {BucketSentence(trend.BucketMinutes)}. "
-              + "Avg read ms is blank unless track_io_timing is on."
+              + trend.LatencyNote(t => PgDisplay.Timestamp(t))
               + (trend.WriteCountersTracked ? "" : " This server has no write counters (Amazon Aurora does not write data files), so writes are not plotted."));
     }
 }

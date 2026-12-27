@@ -27,7 +27,7 @@ public partial class LocalDataService
 
     /// <summary>Returns the Availability Group role of the connected instance: "Primary", "Secondary", or "Standalone". "Standalone" also
     /// covers non-AG instances and platforms without the AG state DMVs (e.g. Azure SQL Database), so callers can treat it as "not a secondary".</summary>
-    private static async Task<string> GetAgReplicaRoleAsync(SqlConnection connection)
+    private static async Task<string> GetAgReplicaRoleAsync(SqlConnection connection, Action<string, Exception> onCheckFailed)
     {
         /* The DMV is referenced only inside dynamic SQL guarded by an OBJECT_ID
            check, so the outer batch still compiles on platforms without it. */
@@ -58,13 +58,14 @@ SELECT @role;";
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"AG replica role detection failed: {ex.Message}", ex);
+            onCheckFailed("Enterprise features", ex);
             return "Standalone";
         }
     }
 
     /// <summary>Returns the number of Availability Groups hosted on this instance that use advanced features (NOT Basic AGs, which run on
     /// Standard Edition). Returns 0 for non-AG instances or platforms without the AG catalog views.</summary>
-    private static async Task<int> GetAdvancedAgCountAsync(SqlConnection connection)
+    private static async Task<int> GetAdvancedAgCountAsync(SqlConnection connection, Action<string, Exception> onCheckFailed)
     {
         /* sys.availability_groups returns one row per AG the local instance hosts a
            replica for; basic_features = 0 marks an AG that uses advanced
@@ -92,6 +93,7 @@ SELECT @count;";
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Advanced AG detection failed: {ex.Message}", ex);
+            onCheckFailed("Enterprise features", ex);
             return 0;
         }
     }
@@ -118,6 +120,22 @@ SELECT @count;";
                  "On this version TDE needs Enterprise Edition, so check it before considering a downgrade." + agDowngradeCaveat
     };
 
+    /// <summary>The label of every check, as the failure callback names it.</summary>
+    internal static readonly IReadOnlyList<string> RecommendationCheckLabels =
+    [
+        "Enterprise features",
+        "CPU right-sizing",
+        "Memory right-sizing",
+        "Index analysis",
+        "Compression",
+        "Dormant databases",
+        "Dev/test detection",
+        "Maintenance window",
+        "VM right-sizing",
+        "Storage tier",
+        "Reserved capacity",
+    ];
+
     /// <summary>
     /// Runs all Phase 1 recommendation checks and returns a consolidated list.
     /// Uses DuckDB for collected data and live SQL queries for server-specific checks.
@@ -132,11 +150,19 @@ SELECT @count;";
     /// <para>The Enterprise edition note keys on <c>GetAgReplicaRoleAsync</c>, because edition is one decision for the whole group. Its
     /// TDE blocker list alone uses the per-database set, so an instance primary for one group and secondary for another still lists the
     /// databases it holds as primary.</para>
+    /// <para>It throws when every check failed, and names the failed ones otherwise (#13501).</para>
     /// </summary>
-    public async Task<(List<RecommendationRow> Rows, string? SkippedNote)> GetRecommendationsWithNoteAsync(
+    public async Task<(List<RecommendationRow> Rows, string? SkippedNote, FinOpsCheckFailures Failures)> GetRecommendationsWithNoteAsync(
         int serverId, string connectionString, string utilityConnectionString, decimal monthlyCost)
     {
         var recommendations = new List<RecommendationRow>();
+        var failures = new FinOpsCheckFailures();
+        void CheckFailed(string label, Exception ex)
+        {
+            AppLogger.Error("FinOps", $"Recommendation check failed ({label}): {ex.Message}", ex);
+            failures.Add(label, ex);
+        }
+
         var secondary = await SecondaryReplicaScope.ReadAsync(_duckDb, serverId, DateTime.UtcNow, System.Threading.CancellationToken.None);
         /* #5633 review M3: the databases the server has now (its newest database_states snapshot; null when unknown, which filters
            nothing), as Darling's recommendations reader does. The two rules below read DuckDB history, where a database dropped
@@ -164,13 +190,13 @@ SELECT @count;";
 
             if (EditionNeedsLicensingAdvice(edition))
             {
-                var agRole = await GetAgReplicaRoleAsync(sqlConn);
+                var agRole = await GetAgReplicaRoleAsync(sqlConn, CheckFailed);
 
                 /* Standard Edition offers only Basic Availability Groups, so detect
                    advanced (non-basic) AGs to caveat any edition-downgrade guidance:
                    a downgrade would force the workload onto Basic AG limitations (#1085).
                    Skip the probe on a secondary, which gets its own note below. */
-                var advancedAgCount = agRole == "Secondary" ? 0 : await GetAdvancedAgCountAsync(sqlConn);
+                var advancedAgCount = agRole == "Secondary" ? 0 : await GetAdvancedAgCountAsync(sqlConn, CheckFailed);
                 string agDowngradeCaveat = advancedAgCount > 0
                     ? $" This instance hosts {advancedAgCount} Always On Availability Group" +
                       (advancedAgCount == 1 ? "" : "s") + " using advanced features. Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations)."
@@ -326,7 +352,7 @@ END;", sqlConn);
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Enterprise features): {ex.Message}", ex);
+            CheckFailed("Enterprise features", ex);
         }
 
         /* A server enrolled minutes ago holds only the ring-buffer backfill of its first collect ("68 samples over 4 minutes"), which
@@ -335,7 +361,7 @@ END;", sqlConn);
            (#5633 item 11, #5644 W18). The advice waits until the oldest sample INSIDE those 24 hours is at least 23 hours old: a
            server collected for two days last week, closed, and restarted with 60 minutes of backfill has a 7-day span of days but a
            24-hour window of one hour. They never both land in the list: the one that keeps more cores wins. */
-        var cpuWindowCoversDay = CpuWindowCoversEnough(await GetOldestCpuSampleAgeAsync(serverId, TimeSpan.FromHours(24)));
+        var cpuWindowCoversDay = CpuWindowCoversEnough(await GetOldestCpuSampleAgeAsync(serverId, TimeSpan.FromHours(24), CheckFailed));
         RecommendationRow? computeCpuRow = null;
         var computeCpuTarget = 0;
         RecommendationRow? computeMemoryRow = null;
@@ -375,7 +401,7 @@ END;", sqlConn);
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (CPU right-sizing): {ex.Message}", ex);
+            CheckFailed("CPU right-sizing", ex);
         }
 
         // 3. Memory right-sizing score (from DuckDB)
@@ -450,7 +476,7 @@ AND   collection_time >= $2";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Memory right-sizing): {ex.Message}", ex);
+            CheckFailed("Memory right-sizing", ex);
         }
 
         // 4. Unused index cost quantification (live SQL query)
@@ -472,7 +498,7 @@ AND   collection_time >= $2";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Index analysis): {ex.Message}", ex);
+            CheckFailed("Index analysis", ex);
         }
 
         // 5. Compression savings estimator (live SQL query)
@@ -546,7 +572,7 @@ ORDER BY
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Compression): {ex.Message}", ex);
+            CheckFailed("Compression", ex);
         }
 
         // 6. Dormant database detection with cost impact (from DuckDB)
@@ -588,7 +614,7 @@ ORDER BY
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Dormant databases): {ex.Message}", ex);
+            CheckFailed("Dormant databases", ex);
         }
 
         // 7. Dev/test workload detection (live SQL query)
@@ -629,7 +655,7 @@ AND   database_id > 4", sqlConn);
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Dev/test detection): {ex.Message}", ex);
+            CheckFailed("Dev/test detection", ex);
         }
 
         // 11. Maintenance window efficiency — jobs running long (from DuckDB)
@@ -679,7 +705,7 @@ LIMIT 10";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Maintenance window): {ex.Message}", ex);
+            CheckFailed("Maintenance window", ex);
         }
 
         // 12. VM right-sizing — prescriptive core/memory targets (from DuckDB)
@@ -800,7 +826,7 @@ AND   collection_time >= $2";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (VM right-sizing): {ex.Message}", ex);
+            CheckFailed("VM right-sizing", ex);
         }
 
         // 13. Storage tier optimization — flag databases with low IO latency (from DuckDB)
@@ -815,8 +841,8 @@ SELECT
     SUM(delta_stall_read_ms) AS total_stall_read_ms,
     SUM(delta_writes) AS total_writes,
     SUM(delta_stall_write_ms) AS total_stall_write_ms,
-    MIN(collection_time) AS first_sample,
-    MAX(collection_time) AS last_sample,
+    MIN(collection_time) FILTER (WHERE delta_reads > 0) AS first_sample,
+    MAX(collection_time) FILTER (WHERE delta_reads > 0) AS last_sample,
     COUNT(*) FILTER (WHERE delta_reads > 0) AS window_samples
 FROM v_file_io_stats
 WHERE server_id = $1
@@ -863,7 +889,7 @@ HAVING SUM(delta_reads) > 1000";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Storage tier): {ex.Message}", ex);
+            CheckFailed("Storage tier", ex);
         }
 
         // 14. Reserved capacity candidates — stable CPU utilization (from DuckDB). Read through the archive view,
@@ -911,10 +937,11 @@ HAVING COUNT(*) >= 24";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (Reserved capacity): {ex.Message}", ex);
+            CheckFailed("Reserved capacity", ex);
         }
 
-        return (recommendations.OrderBy(r => r.SeveritySort).ToList(), AgReplicaScope.SkippedNote(secondary));
+        failures.ThrowIfAllFailed(RecommendationCheckLabels, recommendations.Count);
+        return (recommendations.OrderBy(r => r.SeveritySort).ToList(), AgReplicaScope.SkippedNote(secondary), failures);
     }
 
     /// <summary>The window the samples a rule read cover: their count and the oldest-to-newest span, in the right-sizing wording. Columns <paramref name="firstOrdinal"/> and the next are MIN and MAX of collection_time; <paramref name="countOrdinal"/> is the count of the value rows the rule's percentile read.</summary>
@@ -957,7 +984,7 @@ HAVING COUNT(*) >= 24";
         computeTargetMb is not int compute || prescriptiveTargetMb > compute;
 
     /// <summary>How long ago the oldest CPU sample inside the last <paramref name="window"/> was taken (rule 2 reads the last 24 hours): zero when there is none or the read fails.</summary>
-    private async Task<TimeSpan> GetOldestCpuSampleAgeAsync(int serverId, TimeSpan window)
+    private async Task<TimeSpan> GetOldestCpuSampleAgeAsync(int serverId, TimeSpan window, Action<string, Exception> onCheckFailed)
     {
         try
         {
@@ -978,7 +1005,7 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
         }
         catch (Exception ex)
         {
-            AppLogger.Error("FinOps", $"Recommendation check failed (CPU window coverage): {ex.Message}", ex);
+            onCheckFailed("CPU right-sizing", ex); // with no window age that check gives no advice
         }
 
         return TimeSpan.Zero;

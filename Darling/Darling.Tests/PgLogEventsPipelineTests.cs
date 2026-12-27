@@ -778,6 +778,24 @@ public sealed class PgLogEventsPipelineTests
     }
 
     [Fact]
+    public void AConnectionLineWithSpacesInTheNames_KeepsTheWholeRoleAndDatabaseName()
+    {
+        var events = Classify(
+            P + "[4102] LOG:  connection authorized: user=report user database=sales by day application_name=psql\n"
+            + P + "[4102] LOG:  disconnection: session time: 0:00:03.412 user=report user database=sales by day host=192.0.2.10 port=52345\n");
+
+        Assert.Equal(2, events.Count);
+        Assert.All(events, e => Assert.Equal(("report user", "sales by day"), (e.UserName, e.DatabaseName)));
+
+        /* The trust line of PostgreSQL 17+ quotes the role, and a walsender's disconnect has an empty database. */
+        var others = Classify(
+            P + "[4103] LOG:  connection authenticated: user=\"report user\" method=trust (/etc/postgresql/pg_hba.conf:117)\n"
+            + P + "[4104] LOG:  disconnection: session time: 0:00:03.412 user=repl database= host=192.0.2.10 port=52345\n");
+
+        Assert.Equal(new (string?, string?)[] { ("report user", null), ("repl", null) }, others.Select(e => (e.UserName, e.DatabaseName)));
+    }
+
+    [Fact]
     public void TheLockWaitFamily_KeepsPidsModesAndDurations_AndFingerprintsTheStatement()
     {
         var waits = Classify(SelfHostedLog).Where(e => e.Family == PgLogFamilies.LockWait).ToList();

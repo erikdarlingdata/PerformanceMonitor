@@ -66,6 +66,7 @@ public static class QueryTagStoreCodes
     public const string UnknownTag = "unknown_tag";
     public const string BadAssignment = "bad_assignment";
     public const string DuplicateAssignment = "duplicate_assignment";
+    public const string AssignmentChanged = "assignment_changed";
     public const string BadRule = "bad_rule";
     public const string NotFound = "not_found";
 }
@@ -330,6 +331,29 @@ SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $11, $10";
         if (await DeleteByIdAsync(connection, "query_tag_assignments", assignmentId) == 0)
         {
             throw NotFound("Assignment", assignmentId);
+        }
+
+        await BumpQueryTagRulesVersionAsync(connection);
+    }
+
+    /// <summary>Removes the assignment a list showed. Refused as <c>assignment_changed</c> when that row is gone or its id now
+    /// belongs to another one: the store reuses the id of the newest assignment once it is deleted.</summary>
+    public async Task DeleteShownQueryTagAssignmentAsync(QueryTagAssignmentRow shown)
+    {
+        ArgumentNullException.ThrowIfNull(shown);
+        using var connection = await OpenUserWriteConnectionAsync();
+        ThrowIfQueryTagRestorePending();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "DELETE FROM query_tag_assignments WHERE id = $1 AND tag_id = $2 AND created_at = $3";
+            command.Parameters.Add(new DuckDBParameter { Value = shown.Id });
+            command.Parameters.Add(new DuckDBParameter { Value = shown.TagId });
+            command.Parameters.Add(new DuckDBParameter { Value = shown.CreatedAt });
+            if (await command.ExecuteNonQueryAsync() == 0)
+            {
+                throw new QueryTagRefusedException(TagRefusalKind.Conflict, QueryTagStoreCodes.AssignmentChanged,
+                    "This assignment changed since the list was read. Nothing was removed.");
+            }
         }
 
         await BumpQueryTagRulesVersionAsync(connection);

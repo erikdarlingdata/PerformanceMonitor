@@ -121,6 +121,121 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         Assert.Equal(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), captured.GetProperty("truncation_note").GetString());
     }
 
+    /// <summary>#13445: a stored plan with no run in the window is not a plan that does not exist. The answer names its last run and the hours that
+    /// reach it, whether other plans of the query ran in the window or not, and also where only raw holds it.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task PlanForcePrecheck_NamesTheLastRun_OfAPlanThatRanBeforeTheWindow(bool anotherPlanRan, bool onlyInRaw)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(1), ct);
+        if (anotherPlanRan)
+        {
+            await WriteAsync(rig, 5, S.AddHours(47), ct, intervalId: 501);
+            foreach (var table in new[] { "query_store_stats", "query_store_interval_wide" })
+                await ExecAsync(rig, $"UPDATE collect.{table} SET plan_id = 51 WHERE server_id = @server_id AND query_id = 5 AND collection_time > @at", S.AddHours(40), ct);
+        }
+
+        if (onlyInRaw)
+            await ExecAsync(rig, "DELETE FROM collect.query_store_interval_wide WHERE server_id = @server_id AND query_id = 5", null, ct);
+
+        var asOf = S.AddHours(48);
+        var answer = await PrecheckAsync(rig, 5, 24, asOf, ct);
+        Assert.Equal("not_in_window", answer.GetProperty("verdict").GetString());
+        Assert.Empty(Codes(answer, "blockers"));
+        Assert.Equal(S.AddHours(1).AddMinutes(9), DateTime.Parse(answer.GetProperty("last_execution_time").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal));
+
+        /* The interval table answers these windows. Where only raw holds the plan, the answer says so and names no call. */
+        Assert.Equal(onlyInRaw, NamesNoCall(answer));
+        Assert.Equal(onlyInRaw, Reason(answer).Contains("raw rows", StringComparison.Ordinal));
+        if (!onlyInRaw)
+            Assert.Equal("not_blocked", (await PrecheckAsync(rig, 5, answer.GetProperty("hours_back_needed").GetInt32(), asOf, ct)).GetProperty("verdict").GetString());
+
+        /* Collected only after as_of: a longer window cannot reach it, a later as_of can. */
+        var early = await PrecheckAsync(rig, 5, 24, S, ct);
+        Assert.Equal("not_in_window", early.GetProperty("verdict").GetString());
+        Assert.Equal(JsonValueKind.Null, early.GetProperty("hours_back_needed").ValueKind);
+        if (!onlyInRaw)
+            Assert.Equal("not_blocked", (await PrecheckAsync(rig, 5, 24, AsOfNeeded(early), ct)).GetProperty("verdict").GetString());
+
+        /* Query 77 has no row anywhere. */
+        var unknown = await PrecheckAsync(rig, 77, 24, asOf, ct);
+        Assert.Equal("blocked", unknown.GetProperty("verdict").GetString());
+        Assert.Equal("plan_not_found", Assert.Single(Codes(unknown, "blockers")));
+    }
+
+    private static bool NamesNoCall(JsonElement answer) =>
+        answer.GetProperty("hours_back_needed").ValueKind == JsonValueKind.Null && answer.GetProperty("as_of_needed").ValueKind == JsonValueKind.Null;
+
+    private static string Reason(JsonElement answer) =>
+        answer.GetProperty("unknown")[0].GetProperty("reason").GetString()!;
+
+    /// <summary>#13445: the table holds rows that no window serves, near its oldest row and, after a collection gap, all below raw's oldest. The
+    /// answer names a call only where that call finds the plan, and else says when the plan was last collected.</summary>
+    [Theory]
+    [InlineData(-29, false, false)]
+    [InlineData(1, true, false)]
+    [InlineData(1, false, true)]
+    public async Task PlanForcePrecheck_NamesACall_OnlyWhereItsWindowReachesThePlan(int ranAtHour, bool collectionGap, bool reached)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        var oldest = S.AddHours(-30);
+        await WriteAsync(rig, 901, oldest, ct);
+        await WriteAsync(rig, 5, S.AddHours(ranAtHour), ct);
+        await ExecAsync(rig, "DELETE FROM collect.query_store_interval_wide WHERE server_id = @server_id AND first_execution_time < @at", oldest, ct);
+        if (collectionGap)
+            await ExecAsync(rig, "DELETE FROM collect.collection_log WHERE server_id = @server_id AND collection_time > @at AND collection_time < @at + INTERVAL '3 hours'", oldest.AddHours(1), ct);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        await DropDaySFromRawAsync(rig, ct);
+
+        /* The second as_of is more than 168 hours after the row in the first case. */
+        foreach (var asOf in new[] { S.AddHours(48), S.AddDays(6) })
+        {
+            var answer = await PrecheckAsync(rig, 5, 24, asOf, ct);
+            Assert.Equal("not_in_window", answer.GetProperty("verdict").GetString());
+            Assert.Equal(reached, !NamesNoCall(answer));
+            Assert.DoesNotContain("raw rows", Reason(answer), StringComparison.Ordinal);
+            if (reached)
+                Assert.Equal("not_blocked", (await PrecheckAsync(rig, 5, answer.GetProperty("hours_back_needed").GetInt32(), asOf, ct)).GetProperty("verdict").GetString());
+            else
+                Assert.Contains("last collected at " + S.AddHours(ranAtHour).AddMinutes(10).ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture), Reason(answer), StringComparison.Ordinal);
+        }
+
+        if (reached) return;
+
+        /* A later run is in reach, so an early as_of names that one, also when the run out of reach is the first after it. */
+        await WriteAsync(rig, 5, S.AddHours(26), ct, intervalId: 502);
+        foreach (var asOf in new[] { S.AddHours(10), S.AddHours(-31) })
+        {
+            var early = await PrecheckAsync(rig, 5, 24, asOf, ct);
+            Assert.Equal("not_in_window", early.GetProperty("verdict").GetString());
+            Assert.Equal("not_blocked", (await PrecheckAsync(rig, 5, 24, AsOfNeeded(early), ct)).GetProperty("verdict").GetString());
+        }
+    }
+
+    private static DateTime AsOfNeeded(JsonElement answer) =>
+        DateTime.Parse(answer.GetProperty("as_of_needed").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal);
+
+    /// <summary>#13445: the last run is further back than hours_back can go, so the answer names an as_of, and that call checks the plan.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_NamesAnAsOf_ForAPlanPastTheLongestWindow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddDays(-2), ct);
+        await SetCoverageSinceAsync(rig, S.AddDays(-5), ct);
+        await DropDaySFromRawAsync(rig, ct);
+
+        var answer = await PrecheckAsync(rig, 5, 24, S.AddDays(6), ct);
+        Assert.Equal("not_in_window", answer.GetProperty("verdict").GetString());
+        Assert.Equal(JsonValueKind.Null, answer.GetProperty("hours_back_needed").ValueKind);
+        Assert.Equal("not_blocked", (await PrecheckAsync(rig, 5, 24, AsOfNeeded(answer), ct)).GetProperty("verdict").GetString());
+    }
+
     /// <summary>#13435: raw starts five minutes before as_of with another query's snapshot, which says nothing about an interval begun before it.</summary>
     [Fact]
     public async Task PlanForcePrecheck_KeepsTheInterval_WhenRawStartsJustBeforeAsOf()
@@ -446,6 +561,33 @@ public sealed class QueryStoreOldWindowReadersLiveTests
                 (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, plan_forcing_type, force_failure_count)
             VALUES {string.Join(", ", forced.Select(static f => FormattableString.Invariant($"{f.Query}, {f.Plan}, 'MANUAL', 0")).Prepend("NULL, NULL, NULL, NULL").Select(v => $"(1, @at, @server_id, '{Server}', '{database}', {v})"))}
             """, at, ct);
+
+    /// <summary>#13608: a regression finding of a database whose name differs by case alone is about another query, so it answers nothing here.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_TakesTheFindingOfItsOwnDatabase_NotOfOneThatDiffersByCase()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(5), ct);
+
+        async Task SaveAsync(string database) =>
+            await new PgFindingStore(rig.Postgres).InsertFindingsAsync(
+                [
+                    new AnalysisFinding
+                    {
+                        ServerId = ServerId, ServerName = Server, AnalysisTime = S.AddHours(5), RootFactKey = "PLAN_REGRESSION", StoryPath = "PLAN_REGRESSION",
+                        StoryPathHash = "h-" + database, StoryText = "", Category = "queries", Severity = 1.0,
+                        Remediation = new RemediationAction("PLAN_REGRESSION", "force", [new ForcePlanTarget(database, 5, 51)]),
+                    },
+                ],
+                new AnalysisContext { ServerId = ServerId, ServerName = Server, TimeRangeStart = S.AddHours(1), TimeRangeEnd = S.AddHours(5), CancellationToken = ct });
+
+        await SaveAsync("QSA");
+        Assert.Contains(ForcePlanBlockerNames.ParameterSensitivityCoFired, Unknown(await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct)));
+
+        await SaveAsync("qsA");
+        Assert.DoesNotContain(ForcePlanBlockerNames.ParameterSensitivityCoFired, Unknown(await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct)));
+    }
 
     private static string[] Unknown(JsonElement answer) =>
         answer.GetProperty("unknown").EnumerateArray().Select(static u => u.GetProperty("check").GetString()!).ToArray();

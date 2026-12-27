@@ -45,9 +45,13 @@ function noticeText(data) {
 // #13381: what the CPU columns leave out, from the answer's edge fields. Null when they cover the window.
 function edgesText(data) {
   if (!data.window_edges_note) return null;
-  if (data.materialized_to) return "CPU, reads and writes end at " + localTime(data.materialized_to) + ". The I/O columns run up to now.";
-  if (data.start_dropped_from && !data.end_unknown) return "CPU, reads and writes start at " + localTime(data.served_start) + ".";
-  return "The newest hours of CPU, reads and writes can be missing.";
+  const ends = [
+    data.start_dropped_from ? "start at " + localTime(data.served_start) : null,
+    data.materialized_to ? "end at " + localTime(data.materialized_to) : null,
+  ].filter(Boolean);
+  const text = ends.length ? "CPU, reads and writes " + ends.join(" and ") + "." : "";
+  if (data.materialized_to) return text + " The I/O columns run up to now.";
+  return [text, data.end_unknown ? "The newest hours of CPU, reads and writes can be missing." : ""].filter(Boolean).join(" ") || null;
 }
 
 export const tab = {

@@ -38,10 +38,20 @@ public sealed partial class ViewerDataService
     public async Task<PgIndexCandidateRead> GetPgIndexCandidatesAsync(
         int serverId, string serverName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
+        /* One clean run says nothing for a database it could not read or for the part of the range without a run (#13472). */
+        async Task<PgIndexCandidateComposition.SourceResult> WatchedAsync(
+            PgIndexCandidateComposition.SourceResult quiet, string collector, DateTime s, DateTime e, CancellationToken ct) =>
+            PgIndexCandidateComposition.Watched(quiet, await CollectorWatchReader.JudgeAsync(
+                _dataSource, serverId, null, collector, s, e, cancellationToken: ViewerReadScope.Effective(ct)));
+
         var composed = await PgIndexCandidateComposition.ComposeAsync(
             _dataSource, serverId, startUtc, endUtc, null, DarlingPgIndexCandidateReader.MaxPredicates,
-            (source, collector, s, e, ct) => PgIndexSourceMissAsync(_dataSource, serverId, serverName, source, collector, s, e, ct),
-            cancellationToken);
+            async (source, collector, s, e, ct) =>
+            {
+                var miss = await PgIndexSourceMissAsync(_dataSource, serverId, serverName, source, collector, s, e, ct);
+                return miss.State == "empty" ? await WatchedAsync(miss, collector, s, e, ct) : miss;
+            },
+            cancellationToken, WatchedAsync);
         return new PgIndexCandidateRead(composed.Ranked, composed.Sources, composed.Warnings);
     }
 

@@ -49,6 +49,12 @@ public static class PgSecurityCheckText
         string.Create(CultureInfo.InvariantCulture, $"The run at {atUtc:yyyy-MM-dd HH:mm}Z ended with {status}")
             + (string.IsNullOrWhiteSpace(error) ? "." : ": " + error);
 
+    private const string FileRules = "The rules are read from the file, which is in force after a reload.";
+
+    /// <summary>What an OK leaves open, or an empty string: the server can still run rules that the file no longer holds.</summary>
+    public static string WhenOk(string checkName) =>
+        checkName is "hba_no_password" or "hba_clear_password" or "hba_md5" ? FileRules : "";
+
     /// <summary>What a list with rows says when the last run failed: the failure and the time of the results shown. Null when it did not fail.</summary>
     public static (string Short, string Full)? LastRunFailedNote(string? status, string? error, DateTime? atUtc, DateTime resultsAtUtc)
     {
@@ -59,9 +65,9 @@ public static class PgSecurityCheckText
 
     public static string WhatItMeans(string checkName) => checkName switch
     {
-        "hba_no_password" => "pg_hba.conf rules that use trust let a matching client connect without a password.",
-        "hba_clear_password" => "pg_hba.conf rules that use password send the password as clear text unless the connection is encrypted.",
-        "hba_md5" => "pg_hba.conf rules that use md5 accept the older MD5 password method. A login whose stored password is SCRAM still authenticates with SCRAM under such a rule.",
+        "hba_no_password" => "pg_hba.conf rules that use trust let a matching client connect without a password. " + FileRules,
+        "hba_clear_password" => "pg_hba.conf rules that use password send the password as clear text unless the connection is encrypted. " + FileRules,
+        "hba_md5" => "pg_hba.conf rules that use md5 accept the older MD5 password method. A login whose stored password is SCRAM still authenticates with SCRAM under such a rule. " + FileRules,
         "hba_errors" => "PostgreSQL cannot read these pg_hba.conf lines. A reload rejects the whole file, so the server may still run the old rules.",
         "password_encryption" => "password_encryption sets how new passwords are stored.",
         "unencrypted_sessions" => "Client sessions from another machine that use neither TLS nor GSSAPI encryption.",
@@ -80,7 +86,7 @@ public static class PgSecurityCheckText
         "password_encryption" => "Set password_encryption to scram-sha-256 (in the parameter group on a managed service), reload, then set each password again. A stored password keeps its old form until then.",
         "unencrypted_sessions" => "Enable TLS on the server, require it with hostssl rules, and set sslmode=require or stronger in the client.",
         "superuser_logins" => "Take superuser away from each login that does not need it (the NOSUPERUSER role attribute).",
-        "server_access_logins" => "Revoke the role with REVOKE role_name FROM login_name where the login does not need it.",
+        "server_access_logins" => "Where the login does not need it: REVOKE role_name FROM login_name. Where the row says through a group, REVOKE role_name FROM group_name, which takes it from every member of that group.",
         "public_schema_create" => "REVOKE CREATE ON SCHEMA public FROM PUBLIC; in that database.",
         _ => null,
     };

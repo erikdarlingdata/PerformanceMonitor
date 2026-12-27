@@ -155,13 +155,28 @@ public sealed class InvestigationReportsBudget8983LiveTests
             var note = root.GetProperty("budget_note").GetString()!;
             Assert.Contains($"{total - kept:#,0} {(total - kept == 1 ? "was" : "were")} left out", note, StringComparison.Ordinal);
             Assert.Contains($"only {kept:#,0} fit", note, StringComparison.Ordinal);
-            Assert.Contains("server_name or request_id, or a smaller hours_back", note, StringComparison.Ordinal);
+            Assert.Contains("server_name", note, StringComparison.Ordinal);
 
             /* The narrower call gets a request the first reply left out, whole. */
             var oldest = Root(await rig.ToolAsync(ct, ids[0].ToString()));
             Assert.Equal("ok", oldest.GetProperty("status").GetString());
             Assert.Contains(Case(0), Assert.Single(oldest.GetProperty("reports").EnumerateArray().ToList()).GetProperty("root_cause").GetString(), StringComparison.Ordinal);
             Assert.False(oldest.TryGetProperty("budget_note", out _));
+
+            /* With every request on one server the note does not name server_name: it sends the reader to the list, whose ids read the rest. */
+            await using (var oneServer = new NpgsqlCommand("UPDATE config.investigation_requests SET server_id = 100", rig.Connection))
+            {
+                await oneServer.ExecuteNonQueryAsync(ct);
+            }
+
+            var same = Root(await rig.ToolAsync(ct));
+            Assert.DoesNotContain("server_name", same.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("list_investigation_requests", same.GetProperty("budget_note").GetString(), StringComparison.Ordinal);
+            var listed = Root(await DarlingMcpInvestigationTools.ListInvestigationRequests(rig.DataSource, limit: 100, cancellationToken: ct))
+                .GetProperty("requests").EnumerateArray().Select(r => r.GetProperty("request_id").GetGuid()).ToList();
+            var unread = listed.Except(same.GetProperty("requests").EnumerateArray().Select(r => r.GetProperty("request_id").GetGuid())).ToList();
+            Assert.Equal(total - same.GetProperty("requests_returned").GetInt32(), unread.Count);
+            Assert.Equal(unread[0], Assert.Single(Root(await rig.ToolAsync(ct, unread[0].ToString())).GetProperty("reports").EnumerateArray().ToList()).GetProperty("request_id").GetGuid());
 
             /* The web panel's read passes no budget and still gets every request in the window. */
             var web = Root(await DarlingMcpInvestigationTools.ReportsAsync(rig.DataSource, McpDataDetail.Full, null, null, 24, ct));
