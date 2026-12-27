@@ -50,6 +50,11 @@ try {
     asked,
     hours: read.hours.map((h) => h.hour),
     cut: read.cut,
+    notes: [
+      page.perfcastLimitsNote({ limits: { findings: [{}], findings_note: "1 of 2 findings is listed." } }),
+      page.perfcastLimitsNote({ limits: { findings: [], findings_note: "none found" } }),
+      page.perfcastLimitsNote({}),
+    ],
   }));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
