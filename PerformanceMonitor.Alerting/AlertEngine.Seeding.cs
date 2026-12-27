@@ -223,6 +223,9 @@ public sealed partial class AlertEngine
                 _blockingWaitPersistence[key] = blockingWaitPersistence.Value;
                 if (blockingWaitPersistence.Value.State.Firing)
                 {
+                    /* Its databases are not saved. */
+                    _openEventSources[(key, BlockingWaitPersistenceMetric)] =
+                        [new AlertEventSource([], 1, DateTime.MinValue, _utcNow(), WorstWaitMs: long.MaxValue, Unknown: true)];
                     _lastBlockingWaitAlert[key] = _utcNow();
                 }
             }
