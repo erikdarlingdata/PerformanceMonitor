@@ -1586,7 +1586,7 @@ export const PG_WRAPAROUND_STATS = [
 
 export const PG_XMIN_STATS = [
   { key: "winning_source", label: "Holding the horizon", format: "text", small: true },
-  { key: "winning_holder", label: "Holder", format: "text", small: true },
+  { key: "winning_holder", label: "Holder", format: "text", small: true, display: (d) => (d && d.winning_source === "session" && d.winning_holder ? "PID " + d.winning_holder : null) },
   { key: "winning_xmin_age", label: "xmin age (XIDs)", format: "int" },
 ];
 
