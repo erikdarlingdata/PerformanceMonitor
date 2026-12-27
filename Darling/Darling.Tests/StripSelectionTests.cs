@@ -238,7 +238,11 @@ public sealed class StripSelectionTests
         List<DateTime> runs = [.. Enumerable.Range(0, 241).Select(i => start.AddMinutes(i)).Where(t => t <= off || t >= on)];
         var never = new StripRuns([], [.. runs]);
 
-        Assert.Empty(EventSeries.UnwatchedSpans([null], start, end));
+        var nobody = new[] { (double.NegativeInfinity, double.PositiveInfinity) };
+        Assert.Equal(nobody, EventSeries.UnwatchedSpans([null], start, end));
+        Assert.Equal(nobody, EventSeries.UnwatchedSpans([new StripRuns(runs.Take(2).ToList(), runs.Take(2).ToList())], start, end));
+        var alone = EventSeries.Points([(start.ToOADate(), 7), (off.ToOADate(), 9)], start.ToOADate(), end.ToOADate(), nobody);
+        Assert.Equal(new[] { 7, double.NaN, 9 }, alone.Ys);
         Assert.Empty(EventSeries.UnwatchedSpans([never, new StripRuns([.. Enumerable.Range(0, 241).Select(i => start.AddMinutes(i))], runs)], start, end));
         var spans = EventSeries.UnwatchedSpans([new StripRuns(runs, runs), never], start, end);
         Assert.Equal(new[] { (off.ToOADate(), on.ToOADate()) }, spans);
@@ -266,5 +270,25 @@ public sealed class StripSelectionTests
         Assert.False(line.Data.GetNearest(new(start.AddMinutes(60).ToOADate(), 0), plot.LastRender).IsReal);
         Assert.Equal(40, line.Data.GetNearest(new(start.AddMinutes(120).ToOADate(), 40), plot.LastRender).Y);
         Assert.Equal(events.Select(e => e.Value), EventSeries.DataPoints(line).Select(p => p.Y));
+    }
+
+    /// <summary>
+    /// #13798: a collector that ran each minute for four days and then every 15 minutes for three was watching all the time but for one outage in
+    /// each part. The change itself is no break, in either direction.
+    /// </summary>
+    [Theory]
+    [InlineData(1, 4, 15, 3)]
+    [InlineData(15, 3, 1, 4)]
+    public void AChangedSchedule_IsNoBreak_AndAnOutageInEitherPartIs(int firstMinutes, int firstDays, int thenMinutes, int thenDays)
+    {
+        var start = new DateTime(2026, 10, 15, 0, 0, 0, DateTimeKind.Utc);
+        var change = start.AddDays(firstDays);
+        var end = change.AddDays(thenDays);
+        var outages = new[] { (From: start.AddDays(1), To: start.AddDays(1).AddHours(2)), (From: change.AddDays(1), To: change.AddDays(1).AddHours(2)) };
+        List<DateTime> runs = [.. Enumerable.Range(0, firstDays * 1440 / firstMinutes).Select(i => start.AddMinutes(i * firstMinutes))
+            .Concat(Enumerable.Range(0, (thenDays * 1440 / thenMinutes) + 1).Select(i => change.AddMinutes(i * thenMinutes)))
+            .Where(t => !outages.Any(o => t > o.From && t < o.To))];
+
+        Assert.Equal(outages.Select(o => (o.From.ToOADate(), o.To.ToOADate())), EventSeries.UnwatchedSpans([new StripRuns(runs, runs)], start, end));
     }
 }

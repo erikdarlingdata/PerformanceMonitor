@@ -303,6 +303,11 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_major_version = 15;
 
         Assert.Equal([log[3].CollectionTime, log[0].CollectionTime], runs.Looked.Order());
         Assert.Equal(4, runs.All.Count);
+
+        /* #13798: one run does not say that the range was watched, so an event chart draws no line at 0. */
+        var one = await viewer.GetStripRunsAsync(ServerId, "deadlocks", now.AddHours(-1), now, ct);
+        Assert.Single(one.All);
+        Assert.Equal(new[] { (double.NegativeInfinity, double.PositiveInfinity) }, PerformanceMonitor.Ui.EventSeries.UnwatchedSpans([one], now.AddHours(-1), now));
     });
 
     /// <summary>#12805: the viewer's grid reads the web's p95, rows and runs with rows, and the Collection Log its in-SQL store time.</summary>

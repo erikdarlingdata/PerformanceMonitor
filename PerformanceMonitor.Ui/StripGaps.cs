@@ -59,46 +59,64 @@ public static class StripGaps
     }
 
     /// <summary>
-    /// The spans in which a collector did not look, as OLE dates for a chart (#13798), by the rule a strip of minutes takes from the runs. A span
-    /// that reaches the start or end of the range is open there (infinity). Empty when the runs do not tell how often it runs.
+    /// The spans in which a collector did not look, as OLE dates for a chart (#13798). A chart's range can be days, so a jump is judged by the
+    /// spacings beside it and not by one median: a schedule that changed inside the range is no gap. A span that reaches the start or end of the
+    /// range is open there (infinity). With fewer than three runs nothing tells how often it runs, so the whole range counts as not looked at.
     /// </summary>
     internal static IReadOnlyList<(double From, double To)> SpansWithoutRuns(StripRuns runs, DateTime startUtc, DateTime endUtc)
     {
-        static List<long> Ticks(IEnumerable<DateTime> times) => times.Select(t => t.Ticks).Distinct().Order().ToList();
+        static long[] Ticks(IEnumerable<DateTime> times) => times.Select(t => t.Ticks).Distinct().Order().ToArray();
+        static long[] Spacings(long[] times) => times.Zip(times.Skip(1), (a, b) => b - a).ToArray();
         static double Oa(long ticks) => new DateTime(ticks).ToOADate();
 
-        var looked = Ticks(runs.Looked);
-        if (GapThresholdTicks(looked.Count >= 3 ? looked : Ticks(runs.All)) is not long threshold)
+        var (looked, all) = (Ticks(runs.Looked), Ticks(runs.All));
+        if (looked.Length == 0 || all.Length < 3)
         {
-            return [];
+            return Everything;
         }
 
-        if (looked.Count == 0)
+        var spacings = Spacings(looked);
+        var overall = LowerMedian(looked.Length < 3 ? Spacings(all) : spacings);
+
+        /* The usual spacing around a jump: the longer of the two sides, so a jump at a change of schedule is held to the slower one. */
+        bool IsGap(long jump, int before, int after)
         {
-            return [(double.NegativeInfinity, double.PositiveInfinity)];
+            var left = spacings[Math.Max(0, before - SideSpacings)..Math.Max(0, before)];
+            var right = spacings[Math.Min(spacings.Length, after)..Math.Min(spacings.Length, after + SideSpacings)];
+            var usual = Math.Max(left.Length < 2 ? 0 : LowerMedian(left), right.Length < 2 ? 0 : LowerMedian(right));
+            return jump > Math.Max(GapFactor * (looked.Length < 3 || usual == 0 ? overall : usual), GapFloorTicks);
         }
 
         var spans = new List<(double From, double To)>();
-        if (looked[0] - startUtc.Ticks > threshold)
+        if (IsGap(looked[0] - startUtc.Ticks, 0, 0))
         {
             spans.Add((double.NegativeInfinity, Oa(looked[0])));
         }
 
-        for (var i = 0; i + 1 < looked.Count; i++)
+        for (var i = 0; i < spacings.Length; i++)
         {
-            if (looked[i + 1] - looked[i] > threshold)
+            if (IsGap(spacings[i], i, i + 1))
             {
                 spans.Add((Oa(looked[i]), Oa(looked[i + 1])));
             }
         }
 
-        if (endUtc.Ticks - looked[^1] > threshold)
+        if (IsGap(endUtc.Ticks - looked[^1], spacings.Length, spacings.Length))
         {
             spans.Add((Oa(looked[^1]), double.PositiveInfinity));
         }
 
         return spans;
     }
+
+    /// <summary>One open span: nothing says that anyone looked.</summary>
+    internal static readonly IReadOnlyList<(double From, double To)> Everything = [(double.NegativeInfinity, double.PositiveInfinity)];
+
+    /// <summary>How many spacings on each side of a jump say what is usual there.</summary>
+    private const int SideSpacings = 3;
+
+    /// <summary>The middle value, the smaller of two, so one outage beside another does not pass for the schedule.</summary>
+    private static long LowerMedian(long[] values) => values.Order().ElementAt((values.Length - 1) / 2);
 
     /// <summary>
     /// #6651: the pieces the strip's line and area are drawn in, as (first index, count) into the filled buckets. The gap is

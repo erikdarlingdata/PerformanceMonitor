@@ -34,17 +34,20 @@ public partial class ViewerServerTab
         return await RunsOrNullAsync(collectorName, startUtc, endUtc, timer);
     }
 
-    /// <summary>The spans an event chart with <paramref name="rows"/> events draws no line over, because no collector looked (#13798).</summary>
-    private async Task<IReadOnlyList<(double From, double To)>> UnwatchedSpansAsync(int rows, string[] collectors, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    /// <summary>
+    /// The spans the blocking and the deadlock charts draw no line over, because no collector looked (#13798). A chart without events needs
+    /// none. The reads run together, because the first draw waits for them.
+    /// </summary>
+    private async Task<(IReadOnlyList<(double From, double To)> Blocking, IReadOnlyList<(double From, double To)> Deadlocks)> UnwatchedSpansAsync(
+        IReadOnlyCollection<string?> blockingSources, bool hasDeadlocks, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
-        if (rows == 0) return [];
-        var runs = new List<StripRuns?>();
-        foreach (var collector in collectors)
-        {
-            runs.Add(await RunsOrNullAsync(collector, startUtc, endUtc, timer));
-        }
-
-        return EventSeries.UnwatchedSpans(runs, startUtc, endUtc);
+        var blocking = blockingSources.Count == 0 ? [] : EventSeries.BlockingCollectors(blockingSources);
+        string[] collectors = hasDeadlocks ? [.. blocking, "deadlocks"] : blocking;
+        if (collectors.Length == 0) return ([], []);
+        using var readFanOut = ViewerReadFanOut.Of(collectors.Length);
+        var runs = await Task.WhenAll(collectors.Select(c => RunsOrNullAsync(c, startUtc, endUtc, timer)));
+        return (blocking.Length == 0 ? [] : EventSeries.UnwatchedSpans(runs.Take(blocking.Length), startUtc, endUtc),
+            hasDeadlocks ? EventSeries.UnwatchedSpans(runs.TakeLast(1), startUtc, endUtc) : []);
     }
 
     /// <summary>A collector's runs over the range, or null when the read fails.</summary>

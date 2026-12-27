@@ -1489,8 +1489,7 @@ public partial class ServerTab : UserControl
                     var dt = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockTrendAsync(_serverId, hoursBack, fromDate, toDate))));
                     await System.Threading.Tasks.Task.WhenAll(lwt, bt, dt);
                     var (blockingRows, deadlockRows) = (bt.Result ?? [], dt.Result ?? []);
-                    var blockingSpans = await UnwatchedSpansAsync(blockingRows.Count, PerformanceMonitor.Ui.EventSeries.BlockingCollectors(blockingRows.Select(b => b.Source)), hoursBack, fromDate, toDate);
-                    var deadlockSpans = await UnwatchedSpansAsync(deadlockRows.Count, ["deadlocks"], hoursBack, fromDate, toDate);
+                    var (blockingSpans, deadlockSpans) = await UnwatchedSpansAsync([.. blockingRows.Select(b => b.Source)], deadlockRows.Count > 0, hoursBack, fromDate, toDate);
                     UpdateLockWaitTrendChart(lwt.Result ?? [], hoursBack, fromDate, toDate);
                     UpdateBlockingTrendChart(blockingRows, hoursBack, fromDate, toDate, blockingSpans);
                     UpdateDeadlockTrendChart(deadlockRows, hoursBack, fromDate, toDate, deadlockSpans);
@@ -1575,8 +1574,7 @@ public partial class ServerTab : UserControl
                     var bdsSeverity = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockSeverityStats", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockSeverityStatsAsync(_serverId, hoursBack, fromDate, toDate))));
                     await System.Threading.Tasks.Task.WhenAll(bdsStats, bdsCount, bdsSeverity);
                     var (durations, severity, counts) = (bdsStats.Result ?? [], bdsSeverity.Result ?? [], bdsCount.Result ?? []);
-                    var durationSpans = await UnwatchedSpansAsync(durations.Count, PerformanceMonitor.Ui.EventSeries.BlockingCollectors(durations.Select(b => b.Source)), hoursBack, fromDate, toDate);
-                    var severitySpans = await UnwatchedSpansAsync(severity.Count, ["deadlocks"], hoursBack, fromDate, toDate);
+                    var (durationSpans, severitySpans) = await UnwatchedSpansAsync([.. durations.Select(b => b.Source)], severity.Count > 0, hoursBack, fromDate, toDate);
                     UpdateBlockingDurationChart(durations, hoursBack, fromDate, toDate, durationSpans);
                     UpdateBlockingTotalDurationChart(durations, hoursBack, fromDate, toDate, durationSpans);
                     UpdateDeadlockWaitChart(severity, hoursBack, fromDate, toDate, severitySpans);

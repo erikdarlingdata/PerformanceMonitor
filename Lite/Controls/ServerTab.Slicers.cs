@@ -86,33 +86,35 @@ public partial class ServerTab : UserControl
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         if (buckets == 0 || StripReadsOverride is not null || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
-        return await RunsOrNullAsync(collectorName, startUtc, endUtc);
+        return (await RunsOrNullAsync([collectorName], startUtc, endUtc))?[collectorName];
     }
 
-    /// <summary>The spans an event chart with <paramref name="rows"/> events draws no line over, because no collector looked (#13798).</summary>
-    private async System.Threading.Tasks.Task<IReadOnlyList<(double From, double To)>> UnwatchedSpansAsync(int rows, string[] collectors, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    /// <summary>
+    /// The spans the blocking and the deadlock charts draw no line over, because no collector looked (#13798). A chart without events needs
+    /// none. One read serves both, because the first draw waits for it.
+    /// </summary>
+    private async System.Threading.Tasks.Task<(IReadOnlyList<(double From, double To)> Blocking, IReadOnlyList<(double From, double To)> Deadlocks)> UnwatchedSpansAsync(
+        IReadOnlyCollection<string?> blockingSources, bool hasDeadlocks, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        if (rows == 0) return [];
+        var blocking = blockingSources.Count == 0 ? [] : PerformanceMonitor.Ui.EventSeries.BlockingCollectors(blockingSources);
+        string[] collectors = hasDeadlocks ? [.. blocking, "deadlocks"] : blocking;
+        if (collectors.Length == 0) return ([], []);
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-        var runs = new List<StripRuns?>();
-        foreach (var collector in collectors)
-        {
-            runs.Add(await RunsOrNullAsync(collector, startUtc, endUtc));
-        }
-
-        return PerformanceMonitor.Ui.EventSeries.UnwatchedSpans(runs, startUtc, endUtc);
+        var runs = await RunsOrNullAsync(collectors, startUtc, endUtc);
+        return (blocking.Length == 0 ? [] : PerformanceMonitor.Ui.EventSeries.UnwatchedSpans(blocking.Select(c => runs?[c]), startUtc, endUtc),
+            hasDeadlocks ? PerformanceMonitor.Ui.EventSeries.UnwatchedSpans([runs?["deadlocks"]], startUtc, endUtc) : []);
     }
 
-    /// <summary>A collector's runs over the range, or null when the read fails.</summary>
-    private async System.Threading.Tasks.Task<StripRuns?> RunsOrNullAsync(string collectorName, DateTime startUtc, DateTime endUtc)
+    /// <summary>The collectors' runs over the range by name, or null when the read fails.</summary>
+    private async System.Threading.Tasks.Task<IReadOnlyDictionary<string, StripRuns>?> RunsOrNullAsync(string[] collectorNames, DateTime startUtc, DateTime endUtc)
     {
         try
         {
-            return await Task.Run(() => _dataService.GetStripRunsAsync(_serverId, collectorName, startUtc, endUtc));
+            return await Task.Run(() => _dataService.GetStripRunsAsync(_serverId, collectorNames, startUtc, endUtc));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] The {collectorName} runs behind a time strip or chart could not be read: {ex.Message}");
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] The {string.Join(", ", collectorNames)} runs behind a time strip or chart could not be read: {ex.Message}");
             return null;
         }
     }

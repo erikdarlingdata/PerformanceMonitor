@@ -177,8 +177,7 @@ public partial class ViewerServerTab
                     : await Timed(timer, "Blocking trend watched range read", UnwatchedOrLossAsync("blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, "dmv_blocking_snapshot"));
                 var deadlocksUnwatched = deadlocks.Count > 0 ? null
                     : await Timed(timer, "Deadlock trend watched range read", UnwatchedOrLossAsync("deadlocks", NoDeadlocksText, startUtc, endUtc));
-                var blockingSpans = await UnwatchedSpansAsync(blocking.Count, EventSeries.BlockingCollectors(blocking.Select(b => b.Source)), startUtc, endUtc, timer);
-                var deadlockSpans = await UnwatchedSpansAsync(deadlocks.Count, ["deadlocks"], startUtc, endUtc, timer);
+                var (blockingSpans, deadlockSpans) = await UnwatchedSpansAsync([.. blocking.Select(b => b.Source)], deadlocks.Count > 0, startUtc, endUtc, timer);
                 ClientStep(timer, "Lock Wait trend chart draw", () =>
                 {
                     RenderLockWaitTrendChart(lockWaits);
@@ -239,8 +238,7 @@ public partial class ViewerServerTab
                     : await Timed(timer, "Blocking stats lost events read", _dataService.LossSentenceAsync(_server.ServerId, "blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, BannerTime)));
                 var deadlocksNote = statsUnwatched.Deadlocks ?? (deadlockCounts.Count > 0 || deadlockSeverity.Count > 0 ? null
                     : await Timed(timer, "Deadlock stats lost events read", _dataService.LossSentenceAsync(_server.ServerId, "deadlocks", NoDeadlocksText, startUtc, endUtc, BannerTime)));
-                var blockingSpans = await UnwatchedSpansAsync(durationStats.Count, EventSeries.BlockingCollectors(durationStats.Select(b => b.Source)), startUtc, endUtc, timer);
-                var deadlockSpans = await UnwatchedSpansAsync(deadlockSeverity.Count, ["deadlocks"], startUtc, endUtc, timer);
+                var (blockingSpans, deadlockSpans) = await UnwatchedSpansAsync([.. durationStats.Select(b => b.Source)], deadlockSeverity.Count > 0, startUtc, endUtc, timer);
                 ClientStep(timer, "Blocking stats chart draw", () =>
                 {
                     RenderBlockingDurationChart(durationStats, blockingSpans);

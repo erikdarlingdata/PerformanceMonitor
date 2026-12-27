@@ -25,27 +25,23 @@ internal static class EventSeries
     internal const double SpikeHalfWidth = 0.0001;
 
     /// <summary>
-    /// The spans of [<paramref name="startUtc"/>, <paramref name="endUtc"/>] in which none of the collectors looked, by the time strip's gap rule
-    /// (<see cref="StripGaps"/>). Either collector is enough. A null entry is a read that failed: with one, or with no runs at all, no gap is claimed.
+    /// The spans of [<paramref name="startUtc"/>, <paramref name="endUtc"/>] in which none of the collectors looked
+    /// (<see cref="StripGaps.SpansWithoutRuns"/>). Either collector is enough. A null entry is a read that failed, which shows no look.
     /// </summary>
-    internal static IReadOnlyList<(double From, double To)> UnwatchedSpans(IReadOnlyList<StripRuns?> collectors, DateTime startUtc, DateTime endUtc)
+    internal static IReadOnlyList<(double From, double To)> UnwatchedSpans(IEnumerable<StripRuns?> collectors, DateTime startUtc, DateTime endUtc)
     {
-        if (collectors.Any(c => c is null)) return [];
-
-        IReadOnlyList<(double From, double To)>? spans = null;
-        foreach (var runs in collectors.Where(c => c!.All.Count > 0))
+        var spans = StripGaps.Everything;
+        foreach (var runs in collectors)
         {
-            var own = StripGaps.SpansWithoutRuns(runs!, startUtc, endUtc);
-            spans = spans is null
-                ? own
-                : [.. from a in spans
-                      from b in own
-                      let both = (From: Math.Max(a.From, b.From), To: Math.Min(a.To, b.To))
-                      where both.From < both.To
-                      select both];
+            var own = runs is null ? StripGaps.Everything : StripGaps.SpansWithoutRuns(runs, startUtc, endUtc);
+            spans = [.. from a in spans
+                        from b in own
+                        let both = (From: Math.Max(a.From, b.From), To: Math.Min(a.To, b.To))
+                        where both.From < both.To
+                        select both];
         }
 
-        return spans ?? [];
+        return spans;
     }
 
     /// <summary>The collectors that watch a blocking chart: the DMV snapshots count only when they answered, because reports leave them out.</summary>
