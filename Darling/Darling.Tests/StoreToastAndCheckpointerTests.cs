@@ -1639,7 +1639,7 @@ public sealed class StoreToastAndCheckpointerTests
             new(Settings, Deliverer, History, _ => false, logger: null, utcNow: () => Clock);
     }
 
-    private sealed class FakeSettings : IAlertEngineSettings
+    internal sealed class FakeSettings : IAlertEngineSettings
     {
         public bool AlertsEnabled { get; set; } = true;
         public bool CpuEnabled { get; set; }
@@ -1708,7 +1708,7 @@ public sealed class StoreToastAndCheckpointerTests
         public CpuAlertMode CpuAlertMode { get; set; } = CpuAlertMode.TotalServer;
     }
 
-    private sealed class RecordingDeliverer : IAlertDeliverer
+    internal sealed class RecordingDeliverer : IAlertDeliverer
     {
         public List<AlertOutcome> Outcomes { get; } = new();
 
@@ -1725,7 +1725,7 @@ public sealed class StoreToastAndCheckpointerTests
         }
     }
 
-    private sealed class FakeHistoryStore : IAlertHistoryStore
+    internal sealed class FakeHistoryStore : IAlertHistoryStore
     {
         public List<AlertHistoryRecord> Records { get; } = new();
 
