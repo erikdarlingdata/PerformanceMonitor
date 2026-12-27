@@ -119,6 +119,8 @@ public partial class FinOpsTab : UserControl
     public FinOpsTab()
     {
         InitializeComponent();
+        /* The analysis' own empty message covers both grids, so the detail grid adds none of its own. */
+        PerformanceMonitor.Ui.EmptyState.SetText(IndexAnalysisDetailGrid, "");
         BindStorageCount(_storageLevel);
         ((System.Collections.Specialized.INotifyCollectionChanged)ServerInventoryDataGrid.Items).CollectionChanged += (_, _) => ShowHardwareNoteColumnWhenAnyRowHasANote();
         ShowHardwareNoteColumnWhenAnyRowHasANote();
@@ -1539,6 +1541,8 @@ public partial class FinOpsTab : UserControl
             _loads.Claim(load);
         }
 
+        CancelIndexAnalysis();
+
         foreach (var part in ReadParts.Values)
         {
             part.Clear();
@@ -1672,6 +1676,23 @@ public partial class FinOpsTab : UserControl
         );
     }
 
+    /* The two calls of an analysis run that reach the monitored server. A test holds them. */
+    internal Func<string, System.Threading.CancellationToken, System.Threading.Tasks.Task<bool>> SpIndexCleanupExists { get; set; } =
+        LocalDataService.CheckSpIndexCleanupExistsAsync;
+    internal Func<string, string?, bool, System.Threading.CancellationToken, System.Threading.Tasks.Task<(List<IndexCleanupResultRow>, List<IndexCleanupSummaryRow>)>> IndexAnalysisRun { get; set; } =
+        LocalDataService.RunIndexAnalysisAsync;
+
+    /* The running analysis. Its own run disposes it. */
+    private System.Threading.CancellationTokenSource? _indexAnalysisCancel;
+
+    /// <summary>Stops the analysis that runs on the monitored server, if one does (#13689). The stopped run writes nothing.</summary>
+    internal void CancelIndexAnalysis()
+    {
+        /* Off the UI thread: SqlClient sends the cancel to the server from the token's callback. */
+        _ = _indexAnalysisCancel?.CancelAsync();
+        _indexAnalysisCancel = null;
+    }
+
     private async void RunIndexAnalysis_Click(object sender, RoutedEventArgs e)
     {
         using var _profiler = Helpers.MethodProfiler.StartTiming("FinOps-IndexAnalysis");
@@ -1682,6 +1703,11 @@ public partial class FinOpsTab : UserControl
 
         var gen = _loads.Claim(nameof(RunIndexAnalysis_Click));
         var serverId = GetSelectedServerId();
+
+        CancelIndexAnalysis();
+        var cancel = new System.Threading.CancellationTokenSource();
+        _indexAnalysisCancel = cancel;
+        var token = cancel.Token;
 
         try
         {
@@ -1721,7 +1747,7 @@ public partial class FinOpsTab : UserControl
                 ? _credentialResolver.GetConnectionStringForDatabase(server, databaseNameEarly!)
                 : _credentialResolver.GetUtilityConnectionString(server);
 
-            var exists = await LocalDataService.CheckSpIndexCleanupExistsAsync(utilityConnectionString);
+            var exists = await SpIndexCleanupExists(utilityConnectionString, token);
             if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
             if (!exists)
             {
@@ -1750,10 +1776,11 @@ public partial class FinOpsTab : UserControl
             var databaseName = databaseNameEarly;
             var getAllDatabases = allDatabasesEarly;
 
-            var (details, summaries) = await LocalDataService.RunIndexAnalysisAsync(
+            var (details, summaries) = await IndexAnalysisRun(
                 utilityConnectionString,
                 string.IsNullOrWhiteSpace(databaseName) ? null : databaseName,
-                getAllDatabases);
+                getAllDatabases,
+                token);
             if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
 
             _indexSummaryFilterMgr!.UpdateData(summaries);
@@ -1768,6 +1795,8 @@ public partial class FinOpsTab : UserControl
         }
         catch (Exception ex)
         {
+            /* SqlClient reports a cancel as a SqlException or an OperationCanceledException, so the token says which it was. */
+            if (token.IsCancellationRequested) return;
             AppLogger.Error("FinOps", $"Failed to run index analysis: {ex.Message}", ex);
             if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
             IndexAnalysisStatusText.Text = $"Error: {DuckDbMemoryLimitSetting.Describe(ex)}";
@@ -1775,6 +1804,8 @@ public partial class FinOpsTab : UserControl
         }
         finally
         {
+            if (_indexAnalysisCancel == cancel) _indexAnalysisCancel = null;
+            cancel.Dispose();
             ReleaseRunIndexAnalysisButton(gen);
         }
     }

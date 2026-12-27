@@ -12,6 +12,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -268,7 +269,7 @@ public sealed class FinOpsFailedReadTests
         Assert.NotEqual(Visibility.Visible, ((TextBlock)tab.FindName("NoIndexLockingMessage")).Visibility);
     });
 
-    /// <summary>#13689: a database picked while the list is read stays picked when the list has it.</summary>
+    /// <summary>#13689: the picked database stays over a refresh, when the new list still has it.</summary>
     [Fact]
     public void TheLockingList_KeepsThePickedDatabaseItStillHas() => WithTab(tab =>
     {
@@ -282,6 +283,48 @@ public sealed class FinOpsFailedReadTests
         Call(tab, "BindLockingDbSelector", new List<string> { "c" });
         Assert.Equal("All databases", box.SelectedItem);
         return Task.CompletedTask;
+    });
+
+    /// <summary>#13689: a pick of another server cancels the analysis that runs on the server before.</summary>
+    [Fact]
+    public void APickOfAnotherServer_CancelsTheRunningIndexAnalysis() => WithTab(async tab =>
+    {
+        var directory = Directory.CreateTempSubdirectory("finops-cancel-").FullName;
+        try
+        {
+            var servers = PickFirstOfTwo(tab);
+            var serverManager = new ServerManager(directory);
+            typeof(FinOpsTab).GetField("_serverManager", Private)!.SetValue(tab, serverManager);
+            typeof(FinOpsTab).GetField("_credentialResolver", Private)!.SetValue(tab, serverManager.CredentialResolver);
+            /* No store: the run reads no server properties and reaches the held call without a yield. */
+            typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, null);
+
+            var held = new TaskCompletionSource<(List<IndexCleanupResultRow>, List<IndexCleanupSummaryRow>)>();
+            var running = CancellationToken.None;
+            tab.SpIndexCleanupExists = (_, _) => Task.FromResult(true);
+            tab.IndexAnalysisRun = (_, _, _, token) =>
+            {
+                running = token;
+                return held.Task;
+            };
+            var status = (TextBlock)tab.FindName("IndexAnalysisStatusText");
+
+            Call(tab, "RunIndexAnalysis_Click", tab, new RoutedEventArgs());
+            Assert.Equal("Running analysis...", status.Text);
+            Assert.False(running.IsCancellationRequested);
+
+            servers.SelectedIndex = 1;
+            Assert.True(running.IsCancellationRequested);
+
+            /* The cancelled run ends as SqlClient can end it, and writes nothing. */
+            held.SetException(new InvalidOperationException("Operation cancelled by user."));
+            await Task.Yield();
+            Assert.Equal("", status.Text);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
     });
 
     private static ComboBox PickFirstOfTwo(FinOpsTab tab)

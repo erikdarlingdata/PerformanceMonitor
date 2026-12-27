@@ -64,7 +64,7 @@ public partial class FinOpsTab : UserControl
         }
     }
 
-    /// <summary>Fills the selector. A database picked while the list was read stays picked when the list has it (#13689).</summary>
+    /// <summary>Fills the selector. Keeps the picked database over a refresh, when the new list still has it (#13689).</summary>
     private void BindLockingDbSelector(List<string> databases)
     {
         var picked = SelectedLockingDb();

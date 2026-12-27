@@ -102,8 +102,8 @@ public sealed class FinOpsServerSwitchTests
 {
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-    /* The fleet-wide inventory and the on-demand index analysis grids are not part of the per-server load. */
-    private static readonly string[] NotPerServer = { "_serverInventoryFilterMgr", "_indexSummaryFilterMgr", "_indexDetailFilterMgr" };
+    /* The server inventory is fleet-wide. */
+    private static readonly string[] NotPerServer = { "_serverInventoryFilterMgr" };
 
     private static ServerConnection Server(string name) =>
         new() { Id = Guid.NewGuid().ToString(), ServerName = name, DisplayName = name, IsEnabled = true };
