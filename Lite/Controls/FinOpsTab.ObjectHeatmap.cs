@@ -143,6 +143,8 @@ public partial class FinOpsTab : UserControl
         if (string.IsNullOrEmpty(tableName)) return;
         var serverId = GetSelectedServerId();
         if (serverId == 0) return;
+        /* The row can be of the database drilled into before, while the newer one is still read: the drill follows the row. */
+        _objDrillDb = databaseName;
         _objDrillSchema = schemaName;
         _objDrillTable = tableName;
         ShowStorageView(StorageDrillLevel.Indexes);
@@ -154,6 +156,10 @@ public partial class FinOpsTab : UserControl
         if (_dataService == null) return;
 
         var gen = _loads.Claim(nameof(LoadObjectGrowthAsync));
+        ReadParts[ObjectGrowthDetailGrid].Reading((databaseName, ObjectHeatmapWindowPicker.Value));
+        var (level, drilled) = (_storageLevel, (GetSelectedServerId(), _objDrillDb));
+        /* The index level is a drill of these rows and Back returns to them, so they bind behind it. */
+        bool Left() => (GetSelectedServerId(), _objDrillDb) != drilled || (_storageLevel != level && _storageLevel != StorageDrillLevel.Indexes);
 
         try
         {
@@ -162,6 +168,7 @@ public partial class FinOpsTab : UserControl
             var dayZone = await SelectedServerDayZoneAsync(serverId);
             var (objects, samples) = await Task.Run(() => _dataService.GetObjectGrowthHeatmapDataAsync(serverId, databaseName, days, dayZone: dayZone));
             if (_loads.Superseded(nameof(LoadObjectGrowthAsync), gen)) return;
+            if (Left()) return;
 
             // One canonical, deterministic top-of-chart-first ranking drives BOTH the companion grid and
             // the heatmap rows, so they can never disagree (and stay identical across Dashboard/Lite).
@@ -180,7 +187,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load object growth heatmap: {ex.Message}", ex);
-            ShowFailedRead(nameof(LoadObjectGrowthAsync), gen, serverId, ObjectGrowthDetailGrid);
+            if (!Left()) ShowFailedRead(nameof(LoadObjectGrowthAsync), gen, serverId, ObjectGrowthDetailGrid);
         }
     }
 
@@ -206,11 +213,15 @@ public partial class FinOpsTab : UserControl
         if (_dataService == null) return;
 
         var gen = _loads.Claim(nameof(LoadObjectIndexDetailAsync));
+        ReadParts[ObjectIndexDetailGrid].Reading((databaseName, schemaName, tableName));
+        var drilled = (GetSelectedServerId(), _storageLevel, _objDrillDb, _objDrillSchema, _objDrillTable);
+        bool Left() => (GetSelectedServerId(), _storageLevel, _objDrillDb, _objDrillSchema, _objDrillTable) != drilled;
 
         try
         {
             var data = await Task.Run(() => _dataService.GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName));
             if (_loads.Superseded(nameof(LoadObjectIndexDetailAsync), gen)) return;
+            if (Left()) return;
             ObjectIndexDetailGrid.ItemsSource = data;
             StorageCount(StorageDrillLevel.Indexes).Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") : "";
             ObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -219,7 +230,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load object index detail: {ex.Message}", ex);
-            ShowFailedRead(nameof(LoadObjectIndexDetailAsync), gen, serverId, ObjectIndexDetailGrid);
+            if (!Left()) ShowFailedRead(nameof(LoadObjectIndexDetailAsync), gen, serverId, ObjectIndexDetailGrid);
         }
     }
 

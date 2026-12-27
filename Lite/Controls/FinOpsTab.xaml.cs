@@ -809,6 +809,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
+            ReadParts[DatabaseResourcesDataGrid].Reading(ResourceUsageTimeRangePicker.Value);
             var hoursBack = LiteTimeRange.HoursBackOf(ResourceUsageTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetDatabaseResourceUsageAsync(serverId, hoursBack, cancellationToken));
             if (_loads.Superseded(nameof(LoadDatabaseResourcesAsync), gen)) return;
@@ -1343,6 +1344,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
+            ReadParts[HighImpactDataGrid].Reading(HighImpactTimeRangePicker.Value);
             var hoursBack = LiteTimeRange.HoursBackOf(HighImpactTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetHighImpactQueriesAsync(serverId, hoursBack, cancellationToken));
             var emptyText = data.Count == 0
@@ -1373,6 +1375,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
+            ReadParts[WaitCategorySummaryDataGrid].Reading(WaitStatsTimeRangePicker.Value);
             var hoursBack = LiteTimeRange.HoursBackOf(WaitStatsTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetWaitCategorySummaryAsync(serverId, hoursBack, cancellationToken));
             var emptyText = data.Count == 0
@@ -1415,6 +1418,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
+            ReadParts[ExpensiveQueriesDataGrid].Reading(ExpensiveQueriesTimeRangePicker.Value);
             var hoursBack = LiteTimeRange.HoursBackOf(ExpensiveQueriesTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetExpensiveQueriesAsync(serverId, hoursBack, cancellationToken: cancellationToken));
             var emptyText = data.Count == 0

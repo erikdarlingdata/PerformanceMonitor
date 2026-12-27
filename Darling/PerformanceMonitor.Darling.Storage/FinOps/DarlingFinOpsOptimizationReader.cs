@@ -510,7 +510,7 @@ WITH grp AS (
         f.query_text,
         f.query_text_digest,
         f.query_plan_digest
-    /* #13509: a sample with no CPU keeps its executions and reads. A group with none of the three adds nothing. */
+    /* #13509: a sample with a measured CPU of 0 keeps its executions and reads. A group with none of the three adds nothing. */
     HAVING SUM(f.delta_worker_time) > 0 OR SUM(f.delta_execution_count) > 0 OR SUM(f.delta_logical_reads) > 0
 ),
 resolved AS (

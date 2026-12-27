@@ -127,7 +127,8 @@ public partial class FinOpsTab : UserControl
     /// <paramref name="sidebarServerId"/> (<see cref="FinOpsServerChoice.Selection"/>, which never falls to a PostgreSQL
     /// target while a SQL Server target is listed).
     /// </summary>
-    public void SetServers(IReadOnlyList<DarlingServer> servers, int? sidebarServerId, bool keepSelection = true)
+    /// <returns>True when the selector moved to another server. The caller starts the load: this method starts none.</returns>
+    public bool SetServers(IReadOnlyList<DarlingServer> servers, int? sidebarServerId, bool keepSelection = true)
     {
         var previousId = (ServerSelector.SelectedItem as DarlingServer)?.ServerId;
 
@@ -140,10 +141,13 @@ public partial class FinOpsTab : UserControl
 
         /* The selection changed with SelectionChanged suppressed: the previously selected server is gone
            (removed elsewhere), or a load that does not keep the selection moved it. */
-        if (previousId is not null && servers.Count > 0 && ServerSelector.SelectedItem is DarlingServer now && now.ServerId != previousId)
+        var moved = previousId is not null && servers.Count > 0 && ServerSelector.SelectedItem is DarlingServer now && now.ServerId != previousId;
+        if (moved)
         {
             ResetForAnotherServer();
         }
+
+        return moved;
     }
 
     /// <summary>
@@ -240,7 +244,8 @@ public partial class FinOpsTab : UserControl
 
     /// <summary>
     /// Loads the active FinOps sub-tab with an overlap guard mirroring the per-server tab's <c>RefreshActiveInnerTabAsync</c>.
-    /// A switch mid-load bounces off the guard and the running loop reloads once more, so no sub-tab is left stale.
+    /// A sub-tab switch or a request mid-load bounces off the guard and the running loop reloads once more. Every control that switches the
+    /// server asks for a load itself, so the loop does not watch the server: it would read the new one twice.
     /// </summary>
     public async Task RefreshActiveSubTabAsync()
     {
@@ -258,19 +263,15 @@ public partial class FinOpsTab : UserControl
         _refreshInFlight = true;
         try
         {
+            int loadedTab;
             do
             {
                 _refreshRequested = false;
-
-                int loadedTab;
-                do
-                {
-                    loadedTab = FinOpsSubTabControl.SelectedIndex;
-                    await LoadActiveSubTabGuardedAsync();
-                }
-                while (FinOpsSubTabControl.SelectedIndex != loadedTab);
+                loadedTab = FinOpsSubTabControl.SelectedIndex;
+                await LoadActiveSubTabGuardedAsync();
             }
-            while (_refreshRequested);
+            while (ServerSelector.SelectedItem is DarlingServer
+                && (_refreshRequested || FinOpsSubTabControl.SelectedIndex != loadedTab));
         }
         finally
         {
@@ -303,19 +304,18 @@ public partial class FinOpsTab : UserControl
     /// slow FinOps open names the read or panel that was slow.</summary>
     internal async Task LoadActiveSubTabGuardedAsync(ViewerLoadTimer timer, bool logSlowLoad)
     {
-        var boundBefore = _bindCount;
+        var server = _server;
         try
         {
-            await LoadFinOpsAsync(timer);
+            var applied = await LoadFinOpsAsync(timer);
             /* #8549: the page's grids and cards are measured and drawn after the loader's own code, so the clock waits for that pass and the line names it. */
             await timer.SettleLayoutAsync(Dispatcher);
-            StatusChanged?.Invoke($"{_server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
+            ReportRefreshed(server, applied);
         }
         catch (Exception ex)
         {
-            ShowFailedRead(boundBefore);
             var failed = timer.FailedRead(ex);
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: FinOps", failed?.Phase, failed?.Ms ?? timer.ElapsedMs, ex));
+            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{server.DisplayName}: FinOps", failed?.Phase, failed?.Ms ?? timer.ElapsedMs, ex));
         }
         finally
         {
@@ -323,6 +323,15 @@ public partial class FinOpsTab : UserControl
             {
                 timer.FinishAndLog(ActiveSubTabSurface, SlowLoadSink);
             }
+        }
+    }
+
+    /// <summary>The status line of a load that ended well. A load whose answers were all dropped showed nothing, so it says nothing.</summary>
+    private void ReportRefreshed(DarlingServer server, bool applied)
+    {
+        if (applied && IsPicked(server))
+        {
+            StatusChanged?.Invoke($"{server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
         }
     }
 
