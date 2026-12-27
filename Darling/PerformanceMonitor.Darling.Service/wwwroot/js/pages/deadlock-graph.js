@@ -193,7 +193,8 @@ function fitLabel(name, mode, room) {
   return name && left >= textWidth("abc…", LABEL_PX) ? fitText(name, left, LABEL_PX) + tail : fitText(name + tail, room, LABEL_PX);
 }
 
-const LABEL_ROOMS = [310, 220, 160, 120, 90, 60];
+/* 105 is what fits between two cards side by side. */
+const LABEL_ROOMS = [310, 220, 160, 120, 105, 90, 60];
 const LABEL_SPOTS = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8];
 /* An arrow with a second one between the same two cards: its label starts nearer its own waiter, so the two sit at two heights. */
 const LABEL_SPOTS_SHARED = [0.4, 0.3, 0.2, 0.5, 0.6, 0.7, 0.8];
@@ -230,9 +231,11 @@ function placeLabel(name, mode, points, taken, area) {
       if (spot) return spot;
     }
   }
-  for (const [dx, dy] of NEARBY) {
-    const spot = at(tries[tries.length - 1], points[0][0] + dx, points[0][1] + dy);
-    if (spot) return spot;
+  for (const text of tries) {
+    for (const [dx, dy] of NEARBY) {
+      const spot = at(text, points[0][0] + dx, points[0][1] + dy);
+      if (spot) return spot;
+    }
   }
   return null;
 }
@@ -252,8 +255,10 @@ export function drawDeadlockGraph(graph, row) {
   for (const q of row && Array.isArray(row.processes) ? row.processes : []) if (q && q.process_id != null) previews.set(q.process_id, q.sql_text);
   for (const p of processes) if (!p.sql_text && previews.get(p.id)) p.sql_text = previews.get(p.id);
 
-  /* A loop's label sits above the card; a card in the top row would clip it, so leave room above the canvas. */
-  const topPad = edges.some((e) => e.self) ? 20 : 0;
+  /* A loop's label sits above the card; a card in the top row would clip it, so leave room above the canvas, a line per loop of one card. */
+  const loops = new Map();
+  for (const e of edges) if (e.self) loops.set(e.waiter, (loops.get(e.waiter) || 0) + 1);
+  const topPad = 20 * Math.min(Math.max(0, ...loops.values()), 8);
   const markerId = "dlg-arrow-" + ++markerSeq;
   const canvas = svg("svg", {
     class: "dlg-svg",
