@@ -464,7 +464,7 @@ public sealed class WebChartGapBehaviourTests
         Assert.Equal(new[] { 0d, 359d }, Dots(edges.GetProperty("blocking")));
         Assert.Equal(new[] { "0:0 358.9:0 359:1 359.1:0 360:0" }, Lines(edges.GetProperty("deadlocks")));
 
-        /* Minute 126 is quiet: the hover names the nearest event, never a 0. */
+        /* Minute 126 has no event: the hover names the nearest event, never a 0. */
         Assert.Equal(new[] { "2,000", "500" }, watched.GetProperty("blocking").GetProperty("hover").EnumerateArray().Select(e => e.GetString()).ToArray());
     }
 

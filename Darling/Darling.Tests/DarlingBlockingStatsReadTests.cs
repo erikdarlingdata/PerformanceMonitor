@@ -316,12 +316,12 @@ public sealed class DarlingBlockingStatsReadTests
 
     /* ── #13805: the stretches each series' collector looked at. ── */
 
-    private static Task SeedRunsAsync(NpgsqlConnection c, string w, string collector, DateTime from, DateTime to, int stepMinutes) =>
+    private static Task SeedRunsAsync(NpgsqlConnection c, string w, string collector, DateTime from, DateTime to, int stepMinutes, string status = "SUCCESS") =>
         DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), $1, $2, $3, t, 12, 'SUCCESS', 0
+SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), $1, $2, $3, t, 12, $7, 0
 FROM generate_series($4::timestamp, $5::timestamp, make_interval(mins => $6)) AS t",
-            ServerIdHelper.GetDeterministicHashCode(WindowName(w)), WindowName(w), collector, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), stepMinutes);
+            ServerIdHelper.GetDeterministicHashCode(WindowName(w)), WindowName(w), collector, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), stepMinutes, status);
 
     /// <summary>The series' watched stretches as minutes before <paramref name="end"/>, or null when the answer says nothing tells.</summary>
     private static string? Watched(JsonElement root, string series, DateTime end)
@@ -335,10 +335,11 @@ FROM generate_series($4::timestamp, $5::timestamp, make_interval(mins => $6)) AS
 
     /// <summary>
     /// A gap is judged by the runs around it: 40 minutes without a run is one among runs a minute apart, and 30 minutes is none among runs 30 minutes apart
-    /// in the same window. Failed runs in it do not look. The snapshots do not watch a series the reports answered, and two runs tell nothing.
+    /// in the same window. Failed runs in it do not look, also when they never stop and good runs stand alone between three holes. The snapshots do not watch a series the reports answered, and two runs tell nothing.
     /// </summary>
     [Fact]
-    public async Task EachSeriesNamesTheStretchesItsCollectorWatched_AgainstDevPostgres() =>
+    public async Task EachSeriesNamesTheStretchesItsCollectorWatched_AgainstDevPostgres()
+    {
         await RunWindowAsync("watched", async (c, ds, end) =>
         {
             var ct = TestContext.Current.CancellationToken;
@@ -358,7 +359,22 @@ FROM generate_series($4::timestamp, $5::timestamp, make_interval(mins => $6)) AS
             Assert.Equal(1, root.GetProperty("blocking_duration").GetArrayLength());
         });
 
-    /// <summary>A series the DMV snapshots answered was watched while either blocking collector ran. A collector that started late or stopped leaves the edge out.</summary>
+        await RunWindowAsync("holes", async (c, ds, end) =>
+        {
+            await SeedWindowAsync(c, "holes", end, end.AddDays(-2));
+            await SeedRunsAsync(c, "holes", "blocked_process_report", end.AddMinutes(-600), end.AddMinutes(-400), 1);
+            await SeedRunsAsync(c, "holes", "blocked_process_report", end.AddMinutes(-399), end.AddMinutes(-221), 1, "ERROR");
+            await SeedRunsAsync(c, "holes", "blocked_process_report", end.AddMinutes(-340), end.AddMinutes(-280), 60);
+            await SeedRunsAsync(c, "holes", "blocked_process_report", end.AddMinutes(-220), end, 1);
+            await SeedBprAsync(c, "holes", end.AddMinutes(-100), end.AddMinutes(-99));
+
+            var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "holes", 10, end));
+            Assert.Equal("600-400 220-0", Watched(root, "blocking", end));
+        });
+    }
+
+    /// <summary>A series the DMV snapshots answered was watched while either blocking collector ran. A collector that started late or stopped
+    /// leaves the edge out. The deadlock runs go from one a minute to one an hour, which is no gap.</summary>
     [Fact]
     public async Task ASnapshotSeries_WasWatchedByEitherCollector_AgainstDevPostgres() =>
         await RunWindowAsync("either", async (c, ds, end) =>
@@ -367,11 +383,14 @@ FROM generate_series($4::timestamp, $5::timestamp, make_interval(mins => $6)) AS
             await SeedRunsAsync(c, "either", "blocked_process_report", end.AddMinutes(-300), end.AddMinutes(-200), 5);
             await SeedRunsAsync(c, "either", "dmv_blocking_snapshot", end.AddMinutes(-220), end.AddMinutes(-60), 1);
             await SeedDmvAsync(c, "either", end.AddMinutes(-100), end.AddMinutes(-100));
+            await SeedRunsAsync(c, "either", "deadlocks", end.AddMinutes(-600), end.AddMinutes(-240), 1);
+            await SeedRunsAsync(c, "either", "deadlocks", end.AddMinutes(-180), end, 60);
+            await SeedDeadlockWindowAsync(c, "either", end.AddMinutes(-15), end.AddMinutes(-10));
 
             var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "either", 10, end));
             Assert.Equal("DMV snapshot", root.GetProperty("source").GetString());
             Assert.Equal("300-60", Watched(root, "blocking", end));
-            Assert.Null(Watched(root, "deadlocks", end));
+            Assert.Equal("600-0", Watched(root, "deadlocks", end));
         });
 
     /// <summary>A failed read of the runs says that nothing tells, and does not fail the answer around it.</summary>
