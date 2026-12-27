@@ -441,7 +441,7 @@ public sealed class ViewerServerTabFirstRefreshTests
     public void Recommendations_LoadsTheServerThePickerMovedTo_WhenNoSidebarRowIsLeft()
     {
         var picked = 0;
-        var loads = 0;
+        var loaded = false;
         StaTestThread.Run(async () =>
         {
             var w = Shell();
@@ -456,11 +456,15 @@ public sealed class ViewerServerTabFirstRefreshTests
                 await Reload();
                 w.RecommendationsServerSelector.SelectedItem = w.RecommendationsServerSelector.Items[0];
                 fleet.SetSearch("alpha");
+                var opened = order.Begin();
                 w.MainTabs.SelectedItem = w.RecommendationsTab;
+                await Within(() => !order.IsNewest(opened));
                 servers.RemoveAt(0);
                 var before = order.Begin();
                 await Reload();
-                loads = order.Begin() - before - 1;
+
+                /* The load waits its turn behind the one that opening the tab started. */
+                loaded = await Within(() => !order.IsNewest(before));
                 picked = (w.RecommendationsServerSelector.SelectedItem as DarlingServer)?.ServerId ?? 0;
             }
             finally
@@ -469,7 +473,17 @@ public sealed class ViewerServerTabFirstRefreshTests
             }
         });
 
-        Assert.Equal((2, true), (picked, loads > 0));
+        Assert.Equal((2, true), (picked, loaded));
+
+        static async Task<bool> Within(Func<bool> done)
+        {
+            for (var i = 0; i < 1000 && !done(); i++)
+            {
+                await Task.Delay(20);
+            }
+
+            return done();
+        }
     }
 
     /// <summary>The main window, built and never shown. Its XAML asks for theme styles by StaticResource, so the Dark theme sits in the application
