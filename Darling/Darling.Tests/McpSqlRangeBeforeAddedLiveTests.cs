@@ -32,6 +32,8 @@ public sealed class McpSqlRangeBeforeAddedLiveTests
     [Theory]
     [InlineData("get_blocking_trend", false)]
     [InlineData("get_deadlock_trend", false)]
+    [InlineData("get_deadlocks", false)]
+    [InlineData("get_blocked_process_xml", false)]
     [InlineData("get_lock_wait_trend", false)]
     [InlineData("get_lock_wait_trend", true)]
     [InlineData("get_current_waits_trend", false)]
@@ -91,7 +93,8 @@ public sealed class McpSqlRangeBeforeAddedLiveTests
             async Task<JsonElement> AskAsync(DateTime end) =>
                 WindowFloorLiveHarness.Parse(await ReadAsync(ds, read, Name, end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)));
 
-            var before = added.AddDays(-10);
+            /* Midday: a tool that takes a day gets this date only, and a run an hour earlier must be on the same day. */
+            var before = added.Date.AddDays(-10).AddHours(12);
             var line = WatchedRange.AddedAfterRange(added.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC");
             void KeepsItsOwnAnswer(JsonElement answer) =>
                 Assert.NotEqual(line, answer.TryGetProperty("message", out var message) ? message.GetString() : null);
@@ -105,6 +108,11 @@ public sealed class McpSqlRangeBeforeAddedLiveTests
                 Assert.True(truncated.GetBoolean());
                 Assert.Equal("not_watched", early.GetProperty("window_state").GetString());
                 Assert.Equal(JsonValueKind.Null, early.GetProperty("effective_start").ValueKind);
+            }
+
+            if (read == "get_daily_summary")
+            {
+                Assert.Equal(line, (await AskAsync(before.AddYears(-3))).GetProperty("message").GetString());
             }
 
             KeepsItsOwnAnswer(await AskAsync(added.AddHours(2)));
@@ -129,6 +137,8 @@ public sealed class McpSqlRangeBeforeAddedLiveTests
         {
             "get_blocking_trend" => DarlingMcpBlockingTools.GetBlockingTrend(ds, name, as_of: asOf, cancellationToken: ct),
             "get_deadlock_trend" => DarlingMcpBlockingTools.GetDeadlockTrend(ds, name, as_of: asOf, cancellationToken: ct),
+            "get_deadlocks" => DarlingMcpBlockingTools.GetDeadlocks(ds, name, as_of: asOf, cancellationToken: ct),
+            "get_blocked_process_xml" => DarlingMcpBlockingTools.GetBlockedProcessXml(ds, name, as_of: asOf, cancellationToken: ct),
             "get_lock_wait_trend" => DarlingMcpBlockingTools.GetLockWaitTrend(ds, name, as_of: asOf, cancellationToken: ct),
             "get_current_waits_trend" => DarlingMcpDataTools.GetCurrentWaitsTrend(ds, name, as_of: asOf, cancellationToken: ct),
             "get_wait_types" => DarlingMcpDataTools.GetWaitTypes(ds, name, as_of: asOf, cancellationToken: ct),

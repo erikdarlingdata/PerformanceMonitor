@@ -59,7 +59,7 @@ public sealed class RangeBeforeServerAddedToolTests : IClassFixture<SharedDuckDb
             var data = new TheoryData<string, bool>();
             foreach (var read in new[]
             {
-                "get_lock_wait_trend", "get_blocking_trend", "get_deadlock_trend", "get_blocking_stats", "get_wait_types", "get_current_waits_trend",
+                "get_deadlocks", "get_blocked_process_xml", "get_lock_wait_trend", "get_blocking_trend", "get_deadlock_trend", "get_blocking_stats", "get_wait_types", "get_current_waits_trend",
                 "get_daily_summary", "get_daily_summary_range", "get_collection_log", "get_file_io_trend", "get_memory_trend", "get_query_duration_trend",
                 "get_procedure_duration_trend", "get_query_heatmap", "get_query_store_regressions", "get_cpu_scheduler_pressure", "get_perfmon_trend",
                 "get_analysis_facts", "get_database_sizes", "get_health_parser_system_health", "get_health_parser_severe_errors",
@@ -90,6 +90,11 @@ public sealed class RangeBeforeServerAddedToolTests : IClassFixture<SharedDuckDb
         Assert.Equal("unavailable", early.GetProperty("status").GetString());
         Assert.Equal(line, early.GetProperty("message").GetString());
         Assert.Equal("not_watched", early.GetProperty("hints").GetProperty("window_state").GetString());
+
+        if (read == "get_daily_summary")
+        {
+            Assert.Equal(line, MessageOf(await AskAsync(read, before.AddYears(-3), _added)));
+        }
 
         Assert.NotEqual(line, MessageOf(await AskAsync(read, _added.AddHours(2), _added)));
         Assert.NotEqual(line, MessageOf(await AskAsync(read, _added.AddDays(4), _added)));
@@ -131,6 +136,8 @@ public sealed class RangeBeforeServerAddedToolTests : IClassFixture<SharedDuckDb
         var asOf = end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
         var answer = read switch
         {
+            "get_deadlocks" => await McpBlockingTools.GetDeadlocks(s, m, ServerName, 24, as_of: asOf),
+            "get_blocked_process_xml" => await McpBlockingTools.GetBlockedProcessXml(s, m, ServerName, 24, as_of: asOf),
             "get_lock_wait_trend" => await McpBlockingTools.GetLockWaitTrend(s, m, ServerName, 24, as_of: asOf),
             "get_blocking_trend" => await McpBlockingTools.GetBlockingTrend(s, m, ServerName, 24, as_of: asOf),
             "get_deadlock_trend" => await McpBlockingTools.GetDeadlockTrend(s, m, ServerName, 24, as_of: asOf),
