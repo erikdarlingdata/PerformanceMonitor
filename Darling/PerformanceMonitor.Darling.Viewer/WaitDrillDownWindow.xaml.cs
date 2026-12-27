@@ -154,7 +154,7 @@ public partial class WaitDrillDownWindow : Window
 
         InsertChainColumn();
         _filterManager.UpdateData(headBlockerRows);
-        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(chains.WaiterCount, "waiting request")}, {classification.Description}, {GetTimeRangeDescription(headBlockerRows)}{Appended(chains.CutText())}";
+        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(chains.WalkedWaiterCount, "waiting request")}, {classification.Description}, {GetTimeRangeDescription(headBlockerRows)}{Appended(chains.CutText())}";
     }
 
     /// <summary>Inserts the "Blocking Path" chain column at the front (Lite's InsertChainColumns —

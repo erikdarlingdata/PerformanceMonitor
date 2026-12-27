@@ -18,6 +18,9 @@ public sealed partial class McpSessionTools
     private static string WaitDescription(WaitDrillDownHelper.WaitClassification waitClass) =>
         waitClass.Description.Replace(" \u2014 showing ", ": ").Replace(" \u2014 ", ": ") + ".";
 
+    /// <summary>The page can be shorter than the rows it is taken from, so its cut names what it was ranked from.</summary>
+    private const string RankedFrom = "ranked from";
+
     /// <summary>A cut text as a sentence of its own after the description.</summary>
     private static string CutSentence(string cut) => cut.Length == 0 ? "" : " " + char.ToUpperInvariant(cut[0]) + cut[1..] + ".";
 
@@ -32,7 +35,7 @@ public sealed partial class McpSessionTools
         var (chains, rows) = await dataService.GetHeadBlockersAsync(
             serverId, waitType, hoursBack, asOfUtc: windowEnd, databaseName: databaseName, tags: tags, includeMonitor: includeMonitor);
         return rows.Count == 0 ? null
-            : new WaitView("head_blockers", WaitDescription(waitClass) + CutSentence(chains.CutText()), null, "blocked_session_count_desc", chains.Heads.Count, rows,
+            : new WaitView("head_blockers", WaitDescription(waitClass) + CutSentence(chains.CutText(RankedFrom)), null, "blocked_session_count_desc", chains.Heads.Count, rows,
                 chains.ShownHeads.ToDictionary(h => (h.CollectionTime, h.SessionId)));
     }
 
@@ -67,7 +70,7 @@ public sealed partial class McpSessionTools
             WaitDrillDownHelper.WaitCategory.Correlated => "related",
             _ => "filtered",
         };
-        var cut = CutSentence(WaitDrillDownHelper.RankedCutText(waitClass.SortProperty, pageRows.Count, population));
+        var cut = CutSentence(WaitDrillDownHelper.RankedCutText(waitClass.SortProperty, pageRows.Count, population, RankedFrom));
         return new WaitView(kind, description + cut, sortedBy, sortedBy + "_desc", population, pageRows.OrderByDescending(key).ToList(), noHeads);
     }
 }

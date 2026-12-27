@@ -201,7 +201,7 @@ public partial class WaitDrillDownWindow : Window
         _filterManager!.UpdateData(headBlockerRows);
 
         var timeRangeDesc = GetTimeRangeDescription(headBlockerRows, _displayZone);
-        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(chains.WaiterCount, "waiting request")}, " +
+        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(chains.WalkedWaiterCount, "waiting request")}, " +
                            $"{classification.Description}, {timeRangeDesc}{Appended(chains.CutText())}";
     }
 

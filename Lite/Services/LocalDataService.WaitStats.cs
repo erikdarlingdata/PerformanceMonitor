@@ -713,10 +713,10 @@ LIMIT 500";
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
         var chains = await ReadWindowSkippingEmptyArchiveAsync("query_snapshots", "collection_time", startTime, ReadChainsAsync, CancellationToken.None);
         var heads = chains.ShownHeads;
-        var keys = chains.ShownRowKeys();
+        var (keys, first, last) = chains.ShownRows();
         var byKey = keys.Length == 0
             ? new Dictionary<(DateTime, int), QuerySnapshotRow>()
-            : (await ReadQuerySnapshotsInRangeAsync(serverId, startTime, endTime, includeMonitor: true, sortProperty: null, keys))
+            : (await ReadQuerySnapshotsInRangeAsync(serverId, first.AddTicks(-TimeSpan.TicksPerMicrosecond), last, includeMonitor: true, sortProperty: null, keys))
                 .GroupBy(r => (r.CollectionTime, r.SessionId)).ToDictionary(g => g.Key, g => g.First());
 
         var rows = new List<QuerySnapshotRow>(heads.Count);
@@ -727,7 +727,7 @@ LIMIT 500";
                 {
                     CollectionTime = head.CollectionTime,
                     SessionId = head.SessionId,
-                    Status = PerformanceMonitor.Common.WaitDrillDownHelper.NoRequestStatus,
+                    Status = head.StatusWithoutRequest,
                 };
             row.IsHeadBlocker = true;
             row.BlockedSessionCount = head.BlockedSessionCount;
@@ -803,7 +803,8 @@ AND   q.collection_time <= $3
             ? "q.collection_time DESC, q.cpu_time_ms DESC, q.session_id, q.request_id"
             : $"q.{PerformanceMonitor.Common.WaitDrillDownHelper.SortColumn(sortProperty)} DESC NULLS LAST, q.collection_time DESC, q.session_id, q.request_id";
 
-        command.CommandText = $@"
+        /* A read by row key is the head blockers' (#13459): the caller has their counts, so neither figure is worked out. */
+        var blockedCounts = rowKeys != null ? "" : $@"
 WITH blocked_counts AS (
     SELECT collection_time, blocking_session_id AS blocker_session_id, COUNT(DISTINCT session_id) AS blocked_session_count
     FROM v_query_snapshots
@@ -813,7 +814,13 @@ WITH blocked_counts AS (
     AND   blocking_session_id > 0
     {MonitorSnapshotClause("program_name", false)}
     GROUP BY collection_time, blocking_session_id
-)
+)";
+        var blockedJoin = rowKeys != null ? "" : @"
+LEFT JOIN blocked_counts bc
+  ON  bc.collection_time = q.collection_time
+  AND bc.blocker_session_id = q.session_id";
+
+        command.CommandText = $@"{blockedCounts}
 SELECT
     q.session_id,
     q.database_name,
@@ -842,7 +849,7 @@ SELECT
     q.open_transaction_count,
     q.percent_complete,
     q.query_hash,
-    COALESCE(bc.blocked_session_count, 0) AS blocked_session_count,
+    {(rowKeys != null ? "0" : "COALESCE(bc.blocked_session_count, 0)")} AS blocked_session_count,
     q.requested_memory_mb,
     q.used_memory_mb,
     q.max_used_memory_mb,
@@ -851,11 +858,8 @@ SELECT
     q.tran_log_used_mb,
     q.tran_start_time,
     q.request_id,
-    (SELECT COUNT(*) FROM v_query_snapshots AS q WHERE {matches}) AS matched_row_count
-FROM v_query_snapshots q
-LEFT JOIN blocked_counts bc
-  ON  bc.collection_time = q.collection_time
-  AND bc.blocker_session_id = q.session_id
+    {(rowKeys != null ? "CAST(0 AS BIGINT)" : $"(SELECT COUNT(*) FROM v_query_snapshots AS q WHERE {matches})")} AS matched_row_count
+FROM v_query_snapshots q{blockedJoin}
 WHERE {matches}
 ORDER BY {order}
 {(rowKeys == null ? "LIMIT 2000" : "")}";

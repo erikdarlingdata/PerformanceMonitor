@@ -25,6 +25,9 @@ public sealed partial class DarlingMcpSessionTools
     private static string WaitDescription(WaitDrillDownHelper.WaitClassification waitClass) =>
         waitClass.Description.Replace(" \u2014 showing ", ": ").Replace(" \u2014 ", ": ") + ".";
 
+    /// <summary>The page can be shorter than the rows it is taken from, so its cut names what it was ranked from.</summary>
+    private const string RankedFrom = "ranked from";
+
     /// <summary>A cut text as a sentence of its own after the description.</summary>
     private static string CutSentence(string cut) => cut.Length == 0 ? "" : " " + char.ToUpperInvariant(cut[0]) + cut[1..] + ".";
 
@@ -40,15 +43,15 @@ public sealed partial class DarlingMcpSessionTools
         if (chains.Heads.Count == 0) return null;
 
         var heads = chains.ShownHeads;
-        var byKey = (await DarlingSessionReader.GetActiveQueriesByRowKeyAsync(postgres, serverId, from, to, chains.ShownRowKeys(), cancellationToken))
+        var byKey = (await DarlingSessionReader.GetHeadBlockerRowsAsync(postgres, serverId, chains, cancellationToken))
             .GroupBy(r => (r.CollectionTime, r.SessionId)).ToDictionary(g => g.Key, g => g.First());
         var rows = heads.Select(h => byKey.TryGetValue((h.CollectionTime, h.SessionId), out var row) ? row : HeadWithoutRequest(h)).ToList();
-        return new WaitView("head_blockers", WaitDescription(waitClass) + CutSentence(chains.CutText()), null, "blocked_session_count_desc", chains.Heads.Count, rows,
+        return new WaitView("head_blockers", WaitDescription(waitClass) + CutSentence(chains.CutText(RankedFrom)), null, "blocked_session_count_desc", chains.Heads.Count, rows,
             heads.ToDictionary(h => (h.CollectionTime, h.SessionId)));
     }
 
     private static DarlingSessionReader.ActiveQueryRow HeadWithoutRequest(WaitDrillDownHelper.HeadBlockerInfo head) =>
-        new(head.CollectionTime, head.SessionId, null, WaitDrillDownHelper.NoRequestStatus, 0, 0, null, 0, 0, 0, null, 0, 0, 0, 0, 0, null, 0, null, null, null, null)
+        new(head.CollectionTime, head.SessionId, null, head.StatusWithoutRequest, 0, 0, null, 0, 0, 0, null, 0, 0, 0, 0, 0, null, 0, null, null, null, null)
         {
             IsHeadBlocker = true,
         };
@@ -84,7 +87,7 @@ public sealed partial class DarlingMcpSessionTools
             WaitDrillDownHelper.WaitCategory.Correlated => "related",
             _ => "filtered",
         };
-        var cut = CutSentence(WaitDrillDownHelper.RankedCutText(waitClass.SortProperty, page.Rows.Count, page.PopulationCount));
+        var cut = CutSentence(WaitDrillDownHelper.RankedCutText(waitClass.SortProperty, page.Rows.Count, page.PopulationCount, RankedFrom));
         return new WaitView(kind, description + cut, sortedBy, sortedBy + "_desc", page.PopulationCount, page.Rows.OrderByDescending(key).ToList(), noHeads);
     }
 

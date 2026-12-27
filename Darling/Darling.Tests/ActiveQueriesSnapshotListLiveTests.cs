@@ -178,6 +178,12 @@ public sealed class ActiveQueriesSnapshotListLiveTests
             Assert.Equal(1, head.GetProperty("blocked_session_count").GetInt32());
             Assert.Equal("Head SPID 91 blocking 1 session", head.GetProperty("blocking_path").GetString());
             Assert.Equal(64, head.GetProperty("requested_memory_mb").GetDouble());
+            Assert.False(head.TryGetProperty("blocker_not_shown", out var notShown) && notShown.ValueKind != JsonValueKind.Null);
+
+            // #13459: the filter narrows the waiters. Their head is in the other database.
+            var filtered = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, database_name: DbA, wait_type: "LCK_M_S", related: true, cancellationToken: ct));
+            var otherHead = Assert.Single(filtered.GetProperty("queries").EnumerateArray().ToArray());
+            Assert.Equal((91, DbB), (otherHead.GetProperty("session_id").GetInt32(), otherHead.GetProperty("database_name").GetString()));
 
             var cpu = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, wait_type: "SOS_SCHEDULER_YIELD", related: true, cancellationToken: ct));
             var view = cpu.GetProperty("wait_view");

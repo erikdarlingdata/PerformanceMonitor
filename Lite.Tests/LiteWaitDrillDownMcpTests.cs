@@ -115,18 +115,38 @@ public sealed class LiteWaitDrillDownMcpTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal((63, "no running request", 1), heads.Select(h => (h.SessionId, h.Status, h.BlockedSessionCount)).Single());
     }
 
-    private async Task InsertCheapRowsAsync(int count)
+    /// <summary>#13459: past the snapshot cap the ones with the most waiting requests are kept, and a database filter narrows the waiters, not the head.</summary>
+    [Fact]
+    public async Task LockWait_PastTheSnapshotCap_KeepsTheSnapshotWithTheMostWaiters_AndAHeadInAnotherDatabase()
+    {
+        await InsertAsync(70, null, 0, 10, 64, minutesEarlier: 50, database: "OtherDb");
+        foreach (var waiter in new[] { 71, 72, 73 })
+            await InsertAsync(waiter, "LCK_M_X", 70, 5, 0, minutesEarlier: 50);
+        await InsertCheapRowsAsync(510, blockedBy: 62, waitType: "LCK_M_X");
+
+        var locks = await ReadAsync("LCK_M_X", related: true, limit: 1, database: "TestDb");
+        var head = Assert.Single(locks.GetProperty("queries").EnumerateArray());
+        Assert.Equal((70, "OtherDb", 3), (head.GetProperty("session_id").GetInt32(), head.GetProperty("database_name").GetString(), head.GetProperty("blocked_session_count").GetInt32()));
+        Assert.Contains("500 snapshots with the most waiting requests of 511", locks.GetProperty("wait_view").GetProperty("description").GetString(), StringComparison.Ordinal);
+
+        var (chains, heads) = await new LocalDataService(_duckDb).GetHeadBlockersAsync(_serverId, "LCK_M_X", hoursBack: 1);
+        Assert.Equal((500, 502), (heads.Count, chains.WalkedWaiterCount));
+    }
+
+    private async Task InsertCheapRowsAsync(int count, int blockedBy = 0, string? waitType = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = new DuckDBConnection(_duckDb.ConnectionString);
         await connection.OpenAsync();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $@"INSERT INTO query_snapshots (
-    collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, blocking_session_id, cpu_time_ms, request_id)
-SELECT 100000 + n, $1 - to_seconds(n), $2, $3, 1000 + n, 'TestDb', 'SELECT 1', 'running', 0, 10, 0 FROM range({count}) AS t(n)";
+    collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, blocking_session_id, cpu_time_ms, request_id, wait_type)
+SELECT 100000 + n, $1 - to_seconds(n), $2, $3, 1000 + n, 'TestDb', 'SELECT 1', 'running', $4, 10, 0, $5 FROM range({count}) AS t(n)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _stamp });
         cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = blockedBy });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)waitType ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync();
     }
 
@@ -136,6 +156,10 @@ SELECT 100000 + n, $1 - to_seconds(n), $2, $3, 1000 + n, 'TestDb', 'SELECT 1', '
     [InlineData("1>2 2>0 2>3", "3:2")]       /* one request of 2 runs and the other waits for 3, which has none */
     [InlineData("1>2 2>3 2>4 3>0 4>0", "3:2 4:2")] /* two requests of 2 wait for different sessions */
     [InlineData("1>2 2>1", "")]              /* a cycle has no head */
+    [InlineData("1>2 2>3 3>2", "")]          /* and none for the session that waits on it */
+    [InlineData("1>2 2>1 2>3", "3:2")]       /* a cycle with a way out has the head behind it */
+    [InlineData("1>9 2>9 3>9", "9:3")]       /* a queue that names the holder */
+    [InlineData("1>2 2>3 3>4 4>5 5>6 6>7 7>8 8>9 9>10 10>11 11>12 12>13 13>14 14>15 15>16 16>17 17>18 18>19 19>20 20>21 21>22 22>23 23>24 24>25 25>26 26>27 27>28 28>29 29>30 30>31", "31:30")] /* a queue in which each names the one ahead */
     [InlineData("1>1", "")]                  /* a session that names itself is not blocked by another */
     [InlineData("1>2 2>-2", "-2:2")]         /* an orphaned distributed transaction holds the lock */
     [InlineData("1>2 2>-5", "2:1")]          /* a latch without a known owner is no blocker */
@@ -148,16 +172,17 @@ SELECT 100000 + n, $1 - to_seconds(n), $2, $3, 1000 + n, 'TestDb', 'SELECT 1', '
             BlockingSessionId = int.Parse(r[1], System.Globalization.CultureInfo.InvariantCulture),
         }).ToList();
         var heads = PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(rows.Where(r => r.BlockingSessionId != 0), rows);
+        Assert.DoesNotContain(heads, h => h.SessionId < 0 && h.BlockingPath.Contains("SPID", StringComparison.Ordinal)); /* no session */
         Assert.Equal(expected, string.Join(' ', heads.OrderBy(h => h.SessionId).Select(h => $"{h.SessionId}:{h.BlockedSessionCount}")));
     }
 
-    private async Task<JsonElement> ReadAsync(string waitType, bool related, int limit = 25)
+    private async Task<JsonElement> ReadAsync(string waitType, bool related, int limit = 25, string? database = null)
     {
-        var json = await McpSessionTools.GetActiveQueries(new LocalDataService(_duckDb), _serverManager, ServerName, wait_type: waitType, related: related, limit: limit);
+        var json = await McpSessionTools.GetActiveQueries(new LocalDataService(_duckDb), _serverManager, ServerName, database_name: database, wait_type: waitType, related: related, limit: limit);
         return JsonDocument.Parse(json).RootElement.Clone();
     }
 
-    private async Task InsertAsync(int sessionId, string? waitType, int blockedBy, long cpuMs, double requestedMb, int minutesEarlier = 0, int requestId = 0)
+    private async Task InsertAsync(int sessionId, string? waitType, int blockedBy, long cpuMs, double requestedMb, int minutesEarlier = 0, int requestId = 0, string database = "TestDb")
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = new DuckDBConnection(_duckDb.ConnectionString);
@@ -166,7 +191,7 @@ SELECT 100000 + n, $1 - to_seconds(n), $2, $3, 1000 + n, 'TestDb', 'SELECT 1', '
         cmd.CommandText = @"INSERT INTO query_snapshots (
     collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status,
     blocking_session_id, wait_type, cpu_time_ms, request_id, requested_memory_mb)
-VALUES ($1, $2, $3, $4, $5, 'TestDb', 'SELECT 1', 'suspended', $6, $7, $8, $10, $9)";
+VALUES ($1, $2, $3, $4, $5, $11, 'SELECT 1', 'suspended', $6, $7, $8, $10, $9)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
         cmd.Parameters.Add(new DuckDBParameter { Value = _stamp.AddMinutes(-minutesEarlier) });
         cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
@@ -177,6 +202,7 @@ VALUES ($1, $2, $3, $4, $5, 'TestDb', 'SELECT 1', 'suspended', $6, $7, $8, $10, 
         cmd.Parameters.Add(new DuckDBParameter { Value = cpuMs });
         cmd.Parameters.Add(new DuckDBParameter { Value = requestedMb });
         cmd.Parameters.Add(new DuckDBParameter { Value = requestId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = database });
         await cmd.ExecuteNonQueryAsync();
     }
 }

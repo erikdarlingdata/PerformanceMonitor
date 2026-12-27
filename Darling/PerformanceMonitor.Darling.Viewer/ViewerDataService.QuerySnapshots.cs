@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -270,13 +269,13 @@ public sealed partial class ViewerDataService
             _dataSource, serverId, startUtc, endUtc, waitType, DatabaseFilter.All, tags: null, includeMonitor: false,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
         var heads = chains.ShownHeads;
-        var keys = chains.ShownRowKeys();
+        var (keys, first, last) = chains.ShownRows();
         var byKey = new Dictionary<(DateTime, int), ViewerQuerySnapshotRow>();
         if (keys.Length > 0)
         {
             await using var command = _dataSource.CreateCommand(QuerySnapshotsByRowKeySql);
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            AddServerWindowParameters(command, serverId, heads.Min(h => h.CollectionTime), heads.Max(h => h.CollectionTime));
+            AddServerWindowParameters(command, serverId, first, last);
             command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = keys });
             foreach (var row in await ReadQuerySnapshotsAsync(command, cancellationToken))
                 byKey.TryAdd((row.CollectionTime, row.SessionId), row);
@@ -290,7 +289,7 @@ public sealed partial class ViewerDataService
                 {
                     CollectionTime = head.CollectionTime,
                     SessionId = head.SessionId,
-                    Status = PerformanceMonitor.Common.WaitDrillDownHelper.NoRequestStatus,
+                    Status = head.StatusWithoutRequest,
                 };
             row.BlockedSessionCount = head.BlockedSessionCount;
             row.ChainBlockingPath = head.BlockingPath;

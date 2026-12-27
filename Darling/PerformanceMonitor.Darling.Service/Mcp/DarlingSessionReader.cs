@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -220,11 +221,57 @@ internal static class DarlingSessionReader
     internal static string RankedActiveQueriesSql(string sortProperty) => ActiveQueriesStatement(
         x => $"{x}.{WaitDrillDownHelper.SortColumn(sortProperty)} DESC NULLS LAST, {x}.collection_time DESC, {x}.session_id, {x}.request_id");
 
-    /// <summary><see cref="ActiveQueriesSql"/> for the rows whose collection_id is in $9 (#13459).</summary>
-    internal static readonly string ActiveQueriesByRowKeySql = ActiveQueriesStatement(
-        x => $"{x}.collection_time DESC, {x}.cpu_time_ms DESC, {x}.session_id, {x}.request_id", "\n            AND   w.collection_id = ANY ($9)");
+    /// <summary>
+    /// The full rows of a lock drill-down's head blockers (#13459), in <see cref="ActiveQueriesSql"/>'s columns. $1 server_id, $2/$3 first and last
+    /// snapshot of a head, $4 their collection_ids. One scan: every row is a head, so nothing is counted and no blocker is looked up. A head
+    /// can only name itself as its blocker.
+    /// </summary>
+    internal const string HeadBlockerRowsSql = """
+        SELECT
+            w.collection_time,
+            w.session_id,
+            w.database_name,
+            w.status,
+            w.cpu_time_ms,
+            w.total_elapsed_time_ms,
+            w.elapsed_time_formatted,
+            w.logical_reads,
+            w.reads,
+            w.writes,
+            w.wait_type,
+            w.wait_time_ms,
+            w.blocking_session_id,
+            w.dop,
+            w.parallel_worker_count,
+            CAST(w.granted_query_memory_gb AS double precision) AS granted_query_memory_gb,
+            w.transaction_isolation_level,
+            w.open_transaction_count,
+            w.login_name,
+            w.host_name,
+            w.program_name,
+            w.query_text,
+            TRUE AS is_head_blocker,
+            (w.blocking_session_id = w.session_id) AS blocker_in_capture,
+            (w.blocking_session_id = w.session_id) AS blocker_in_population,
+            CAST(cardinality($4) AS bigint) AS population_count,
+            w.wait_resource,
+            CAST(w.percent_complete AS double precision) AS percent_complete,
+            w.query_hash,
+            w.request_id,
+            (w.query_plan IS NOT NULL) AS has_query_plan,
+            (w.live_query_plan IS NOT NULL) AS has_live_query_plan,
+            CAST(w.tempdb_current_mb AS double precision) AS tempdb_current_mb,
+            CAST(w.tran_log_used_mb AS double precision) AS tran_log_used_mb,
+            w.tran_start_time
+        FROM query_snapshots AS w
+        WHERE w.server_id = $1
+        AND   w.collection_time >= $2
+        AND   w.collection_time <= $3
+        AND   w.collection_id = ANY ($4)
+        ORDER BY w.collection_time DESC, w.cpu_time_ms DESC, w.session_id, w.request_id
+        """;
 
-    private static string ActiveQueriesStatement(Func<string, string> order, string rowKeys = "") => $$"""
+    private static string ActiveQueriesStatement(Func<string, string> order) => $$"""
         WITH {{HeadBlockersCte}},
         matched_count AS (
             SELECT COUNT(*) AS total_count
@@ -248,7 +295,7 @@ internal static class DarlingSessionReader
             WHERE w.server_id = $1
             AND   w.collection_time > $2
             AND   w.collection_time <= $3
-            AND   {{PopulationPredicate("w", "h")}}{{rowKeys}}
+            AND   {{PopulationPredicate("w", "h")}}
             ORDER BY {{order("w")}}
             LIMIT $4
         )
@@ -426,26 +473,32 @@ internal static class DarlingSessionReader
     internal static Task<ActiveQueriesPage> GetActiveQueriesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap,
         DatabaseFilter databases, bool blockingOnly, string? waitType, QueryTagFilter? tags, bool includeMonitor, CancellationToken cancellationToken) =>
-        ReadActiveQueriesAsync(postgres, ActiveQueriesSql, serverId, startUtc, endUtc, cap, databases, blockingOnly, waitType, tags, includeMonitor, rowKeys: null, cancellationToken);
+        ReadActiveQueriesAsync(postgres, ActiveQueriesSql, serverId, startUtc, endUtc, cap, databases, blockingOnly, waitType, tags, includeMonitor, cancellationToken);
 
     /// <summary>The same read cut by the wait drill-down's figure, so the rows it keeps are the highest of the window (#13459).</summary>
     internal static Task<ActiveQueriesPage> GetRankedActiveQueriesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int cap, string sortProperty,
         DatabaseFilter databases, bool blockingOnly, string? waitType, QueryTagFilter? tags, bool includeMonitor, CancellationToken cancellationToken) =>
-        ReadActiveQueriesAsync(postgres, RankedActiveQueriesSql(sortProperty), serverId, startUtc, endUtc, cap, databases, blockingOnly, waitType, tags, includeMonitor, rowKeys: null, cancellationToken);
+        ReadActiveQueriesAsync(postgres, RankedActiveQueriesSql(sortProperty), serverId, startUtc, endUtc, cap, databases, blockingOnly, waitType, tags, includeMonitor, cancellationToken);
 
-    /// <summary>The full rows of <paramref name="rowKeys"/>, every one of them (#13459). The caller bounds the keys.</summary>
-    internal static async Task<List<ActiveQueryRow>> GetActiveQueriesByRowKeyAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, long[] rowKeys, CancellationToken cancellationToken) =>
-        rowKeys.Length == 0 ? [] : (await ReadActiveQueriesAsync(
-            postgres, ActiveQueriesByRowKeySql, serverId, startUtc, endUtc, int.MaxValue, DatabaseFilter.All, blockingOnly: false, waitType: null, tags: null, includeMonitor: true, rowKeys, cancellationToken)).Rows;
+    /// <summary>The full rows of a lock drill-down's head blockers, every request of them (#13459).</summary>
+    internal static async Task<List<ActiveQueryRow>> GetHeadBlockerRowsAsync(
+        NpgsqlDataSource postgres, int serverId, WaitDrillDownHelper.BlockingChainRead chains, CancellationToken cancellationToken)
+    {
+        var (keys, first, last) = chains.ShownRows();
+        if (keys.Length == 0) return [];
+        var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
+        await using var command = postgres.CreateCommand(HeadBlockerRowsSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddWindow(command, serverId, first, last);
+        command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = keys });
+        return (await ReadActiveQueryRowsAsync(command, clock, cancellationToken)).Rows;
+    }
 
     private static async Task<ActiveQueriesPage> ReadActiveQueriesAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc, int cap,
-        DatabaseFilter databases, bool blockingOnly, string? waitType, QueryTagFilter? tags, bool includeMonitor, long[]? rowKeys, CancellationToken cancellationToken)
+        DatabaseFilter databases, bool blockingOnly, string? waitType, QueryTagFilter? tags, bool includeMonitor, CancellationToken cancellationToken)
     {
-        var rows = new List<ActiveQueryRow>();
-        long populationCount = 0;
         var clock = await DarlingServerClockReader.ReadAsync(postgres, serverId, cancellationToken);
         await using var command = postgres.CreateCommand(QueryTagReadJoin.Apply(sql, serverId, tags));
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
@@ -455,7 +508,13 @@ internal static class DarlingSessionReader
         DarlingMcpReadParameters.AddBoolean(command, blockingOnly);
         DarlingMcpReadParameters.AddNullableText(command, waitType);
         DarlingMcpReadParameters.AddBoolean(command, includeMonitor);
-        if (rowKeys != null) command.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = rowKeys });
+        return await ReadActiveQueryRowsAsync(command, clock, cancellationToken);
+    }
+
+    private static async Task<ActiveQueriesPage> ReadActiveQueryRowsAsync(NpgsqlCommand command, ServerClock clock, CancellationToken cancellationToken)
+    {
+        var rows = new List<ActiveQueryRow>();
+        long populationCount = 0;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

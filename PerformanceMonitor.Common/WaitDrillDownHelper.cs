@@ -48,7 +48,11 @@ public static class WaitDrillDownHelper
         int BlockedSessionCount,
         string BlockingPath,
         bool HasRequest = true
-    );
+    )
+    {
+        /// <summary>The status a head without a row is shown with. -2 and -3 are lock holders that are no session.</summary>
+        public string StatusWithoutRequest => LockHolderName(SessionId) ?? NoRequestStatus;
+    }
 
     public sealed record SnapshotInfo
     {
@@ -78,21 +82,26 @@ public static class WaitDrillDownHelper
         /// <summary>The heads a drill-down shows, those with the most blocked sessions first.</summary>
         public List<HeadBlockerInfo> ShownHeads => Heads.Take(HeadBlockerCap).ToList();
 
-        /// <summary>The stored rows of the shown heads' sessions, every request of them.</summary>
-        public long[] ShownRowKeys()
+        /// <summary>The waiting requests of the snapshots the heads come from. <c>WaiterCount</c> counts the whole range.</summary>
+        public int WalkedWaiterCount => Rows.Count(r => r.IsWaiter);
+
+        /// <summary>The stored rows of the shown heads' sessions, every request of them, with the first and last snapshot that holds one.</summary>
+        public (long[] Keys, DateTime First, DateTime Last) ShownRows()
         {
             var shown = ShownHeads.Select(h => (h.CollectionTime, h.SessionId)).ToHashSet();
-            return Rows.Where(r => shown.Contains((r.CollectionTime, r.SessionId))).Select(r => r.RowKey).Distinct().ToArray();
+            var rows = Rows.Where(r => shown.Contains((r.CollectionTime, r.SessionId))).ToList();
+            return rows.Count == 0 ? ([], default, default)
+                : (rows.Select(r => r.RowKey).Distinct().ToArray(), rows.Min(r => r.CollectionTime), rows.Max(r => r.CollectionTime));
         }
 
         /// <summary>What the caps left out, or an empty text.</summary>
-        public string CutText()
+        public string CutText(string lead = "showing")
         {
             var parts = new List<string>(2);
             if (SnapshotCount > ChainSnapshotCap)
                 parts.Add(string.Create(CultureInfo.InvariantCulture, $"blocking chains read from the {ChainSnapshotCap:N0} snapshots with the most waiting requests of {SnapshotCount:N0}"));
             if (Heads.Count > HeadBlockerCap)
-                parts.Add(string.Create(CultureInfo.InvariantCulture, $"showing the {HeadBlockerCap:N0} head blockers with the most blocked sessions of {Heads.Count:N0}"));
+                parts.Add(string.Create(CultureInfo.InvariantCulture, $"{lead} the {HeadBlockerCap:N0} head blockers with the most blocked sessions of {Heads.Count:N0}"));
             return string.Join(", ", parts);
         }
     }
@@ -183,10 +192,11 @@ public static class WaitDrillDownHelper
         _ => "wait_time_ms",
     };
 
-    /// <summary>The cut of a read that keeps the highest <paramref name="shown"/> rows by the drill-down's figure, or an empty text.</summary>
-    public static string RankedCutText(string sortProperty, long shown, long total)
+    /// <summary>The cut of a read that keeps the highest <paramref name="kept"/> rows by the drill-down's figure, or an empty text.
+    /// <paramref name="lead"/> is "ranked from" where the answer can be a shorter page of them.</summary>
+    public static string RankedCutText(string sortProperty, long kept, long total, string lead = "showing")
     {
-        if (shown >= total) return "";
+        if (kept >= total) return "";
         var figure = sortProperty switch
         {
             "CpuTimeMs" => "CPU",
@@ -196,10 +206,8 @@ public static class WaitDrillDownHelper
             "GrantedQueryMemoryGb" => "granted memory",
             _ => "wait time",
         };
-        return string.Create(CultureInfo.InvariantCulture, $"showing the {shown:N0} rows with the highest {figure} of {total:N0}");
+        return string.Create(CultureInfo.InvariantCulture, $"{lead} the {kept:N0} rows with the highest {figure} of {total:N0}");
     }
-
-    private const int MaxChainDepth = 20;
 
     public static WaitClassification Classify(string waitType)
     {
@@ -238,34 +246,44 @@ public static class WaitDrillDownHelper
         IEnumerable<SnapshotInfo> waiters,
         IEnumerable<SnapshotInfo> allSnapshots)
     {
-        var byTime = allSnapshots
-            .GroupBy(s => s.CollectionTime)
-            .ToDictionary(g => g.Key, g => g.ToLookup(s => s.SessionId));
-
+        var byTime = allSnapshots.ToLookup(s => s.CollectionTime);
         var blockedByHead = new Dictionary<(DateTime Time, int SessionId), HashSet<int>>();
+        var withRequest = new HashSet<(DateTime, int)>();
 
-        foreach (var waiter in waiters)
+        foreach (var snapshot in waiters.GroupBy(w => w.CollectionTime))
         {
-            if (!byTime.TryGetValue(waiter.CollectionTime, out var sessionsAtTime))
+            var requests = byTime[snapshot.Key].ToList();
+            if (requests.Count == 0)
                 continue;
 
-            foreach (var head in FindHeadBlockers(waiter, sessionsAtTime))
+            withRequest.UnionWith(requests.Select(r => (r.CollectionTime, r.SessionId)));
+            var headsBySession = HeadsBySession(requests);
+            foreach (var waiter in snapshot)
             {
-                if (!blockedByHead.TryGetValue((waiter.CollectionTime, head), out var blocked))
-                    blockedByHead[(waiter.CollectionTime, head)] = blocked = new HashSet<int>();
-                blocked.Add(waiter.SessionId);
+                if (BlockerOf(waiter) is not int blocker || !headsBySession.TryGetValue(blocker, out var heads))
+                    continue;
+
+                foreach (var head in heads)
+                {
+                    if (!blockedByHead.TryGetValue((snapshot.Key, head), out var blocked))
+                        blockedByHead[(snapshot.Key, head)] = blocked = new HashSet<int>();
+                    blocked.Add(waiter.SessionId);
+                }
             }
         }
 
         return blockedByHead
             .Select(hb =>
             {
-                var hasRequest = byTime[hb.Key.Time].Contains(hb.Key.SessionId);
+                var hasRequest = withRequest.Contains(hb.Key);
+                var count = CountText.Plural(hb.Value.Count, "session");
                 return new HeadBlockerInfo(
                     hb.Key.Time,
                     hb.Key.SessionId,
                     hb.Value.Count,
-                    $"Head SPID {hb.Key.SessionId} blocking {CountText.Plural(hb.Value.Count, "session")}" + (hasRequest ? "" : $" ({NoRequestStatus})"),
+                    LockHolderName(hb.Key.SessionId) is { } holder
+                        ? $"{char.ToUpperInvariant(holder[0])}{holder[1..]} blocking {count}"
+                        : $"Head SPID {hb.Key.SessionId} blocking {count}" + (hasRequest ? "" : $" ({NoRequestStatus})"),
                     hasRequest);
             })
             .OrderByDescending(r => r.BlockedSessionCount)
@@ -275,38 +293,48 @@ public static class WaitDrillDownHelper
     }
 
     /// <summary>
-    /// The sessions at the top of <paramref name="waiter"/>'s chain. More than one when two requests of a session above it wait on different
-    /// blockers. None for a request that is not blocked, for a cycle, and past <see cref="MaxChainDepth"/>: a blocked session is never a head.
+    /// For each session of one snapshot, the sessions at the top of its chain, itself when nothing blocks it. More than one when two requests
+    /// of a session wait on different blockers. Each head is walked down once, so a queue of any length costs one pass, and a cycle with no
+    /// way out has no head: a blocked session is never one.
     /// </summary>
-    private static List<int> FindHeadBlockers(SnapshotInfo waiter, ILookup<int, SnapshotInfo> sessionsAtTime)
+    private static Dictionary<int, List<int>> HeadsBySession(List<SnapshotInfo> requests)
     {
-        var heads = new List<int>();
-        var visited = new HashSet<int> { waiter.SessionId };
-        var level = BlockersOf([waiter]);
-
-        for (var depth = 0; depth < MaxChainDepth && level.Count > 0; depth++)
-        {
-            var next = new List<int>();
-            foreach (var sessionId in level)
-            {
-                if (!visited.Add(sessionId)) continue;
-                var blockers = BlockersOf(sessionsAtTime[sessionId]);
-                if (blockers.Count == 0) heads.Add(sessionId);
-                next.AddRange(blockers);
-            }
-
-            level = next;
-        }
-
-        return heads;
-    }
-
-    /// <summary>The other sessions these requests wait on. -2 (an orphaned distributed transaction) and -3 (a deferred recovery) hold locks
-    /// too. The other negative ids name no lock holder.</summary>
-    private static List<int> BlockersOf(IEnumerable<SnapshotInfo> requests) =>
-        requests
-            .Where(r => r.BlockingSessionId != r.SessionId && r.BlockingSessionId is (> 0 or -2 or -3))
-            .Select(r => r.BlockingSessionId)
+        var edges = requests
+            .Select(r => (r.SessionId, Blocker: BlockerOf(r)))
+            .Where(e => e.Blocker != null)
+            .Select(e => (e.SessionId, Blocker: e.Blocker!.Value))
             .Distinct()
             .ToList();
+        var blockedSessions = edges.Select(e => e.SessionId).ToHashSet();
+        var waitingOn = edges.ToLookup(e => e.Blocker, e => e.SessionId);
+
+        var headsBySession = new Dictionary<int, List<int>>();
+        foreach (var head in edges.Select(e => e.Blocker).Distinct().Where(b => !blockedSessions.Contains(b)))
+        {
+            var visited = new HashSet<int> { head };
+            var pending = new Queue<int>([head]);
+            while (pending.TryDequeue(out var session))
+            {
+                if (!headsBySession.TryGetValue(session, out var heads))
+                    headsBySession[session] = heads = new List<int>();
+                heads.Add(head);
+                foreach (var next in waitingOn[session].Where(visited.Add))
+                    pending.Enqueue(next);
+            }
+        }
+
+        return headsBySession;
+    }
+
+    /// <summary>The other session a request waits on, or null. -2 and -3 hold locks too (<see cref="LockHolderName"/>). The other negative ids
+    /// name no lock holder.</summary>
+    private static int? BlockerOf(SnapshotInfo request) =>
+        request.BlockingSessionId != request.SessionId && request.BlockingSessionId is (> 0 or -2 or -3) ? request.BlockingSessionId : null;
+
+    private static string? LockHolderName(int sessionId) => sessionId switch
+    {
+        -2 => "orphaned distributed transaction",
+        -3 => "deferred recovery transaction",
+        _ => null,
+    };
 }

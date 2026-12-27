@@ -322,7 +322,7 @@ out.emptyRowsText = all(panelOf(emptyRoot2, "Active Queries"), (n) => String(n.c
 /* A markup wait on the strip and the subtitle stays text. */
 activeAnswer = () => data({
   truncated: true, order: "wait_time_ms_desc", oldest_returned_collection_time: iso(baseMs), snapshots_returned: 1, total_snapshots: 2,
-  wait_view: { kind: "filtered", description: "Filtered by wait type. Showing the 1 rows with the highest wait time of 2.", sorted_by: "wait_time_ms" },
+  wait_view: { kind: "filtered", description: "Filtered by wait type. Ranked from the 1 rows with the highest wait time of 2.", sorted_by: "wait_time_ms" },
   queries: [{ collection_time: iso(baseMs), session_id: 51, wait_type: "PAGELATCH_EX", query_text: "select 1" }],
 });
 util.setQueryWaitFilter("A", "PAGELATCH_EX");
