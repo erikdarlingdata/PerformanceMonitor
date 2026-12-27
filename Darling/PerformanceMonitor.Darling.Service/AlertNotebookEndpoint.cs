@@ -266,6 +266,8 @@ internal static partial class AlertNotebookEndpoint
                 {
                     LeaveOutServerCells(cells, notes, explain: !scopeReadFailed);
                 }
+
+                EndSnapshotCellsAtTheAlert(cells, DarlingTriageEndpoint.AlertAsOf(anchor, now));
             }
 
             var body = new JsonObject
@@ -615,6 +617,27 @@ internal static partial class AlertNotebookEndpoint
             ["viz"] = ReadVizFor(section.Read),
             ["title"] = section.Title,
         };
+    }
+
+    /// <summary>Gives every cell of a <see cref="DarlingTriageEndpoint.SnapshotReads"/> read the firing's own time as its
+    /// <c>as_of</c>, whichever template built the cell.</summary>
+    private static void EndSnapshotCellsAtTheAlert(JsonArray cells, string? alertAsOf)
+    {
+        foreach (var cell in cells)
+        {
+            if (cell?["read"] is not JsonValue read
+                || !DarlingTriageEndpoint.SnapshotReads.Contains(read.GetValue<string>())
+                || cell["params"] is not JsonObject parameters)
+            {
+                continue;
+            }
+
+            parameters.Remove("as_of");
+            if (alertAsOf is not null)
+            {
+                parameters["as_of"] = alertAsOf;
+            }
+        }
     }
 
     /// <summary>The fixed limit a mechanical read cell gets when its <see cref="DarlingTriageEndpoint.TriageSection"/>

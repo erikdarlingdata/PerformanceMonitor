@@ -170,6 +170,74 @@ public sealed class PgTargetTileBehaviourIoReplicationBlockingTests
         }
     }
 
+    /// <summary>#13421: node A is back after an hour as a reader, and what it read in that hour is no sample of the writer's.</summary>
+    [Fact]
+    public async Task Io_AFailoverAndBack_RatesNoStepBetweenTheTwoNodes()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O failover test.");
+        var ct = TestContext.Current.CancellationToken;
+        const int serverId = 1342101;
+
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteIoRowsAsync(connection, serverId, ct);
+        var start = new DateTime(2026, 9, 30, 10, 0, 0, DateTimeKind.Unspecified);
+
+        var bodySucceeded = false;
+        try
+        {
+            /* Quarter-hours 0-3 and 8-11 are node A at 2 ms a read, 4-7 are node B at 3 ms. A reads at 50 ms while B is the writer. */
+            await using (var seed = new NpgsqlCommand(@"
+INSERT INTO pg_io_stats
+    (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, read_time_ms, stats_reset)
+SELECT $1 + n, $2 + n * interval '15 minutes', $3, 's', 'client backend', 'relation', 'normal',
+       CASE WHEN n BETWEEN 4 AND 7 THEN 500000 ELSE 0 END + 1000 * (n + 1),
+       CASE WHEN n BETWEEN 4 AND 7 THEN 3000 * (n + 1) WHEN n < 4 THEN 2000 * (n + 1) ELSE 200000 + 2000 * (n + 1) END,
+       CASE WHEN n BETWEEN 4 AND 7 THEN TIMESTAMP '2026-01-01' ELSE TIMESTAMP '2026-02-01' END
+FROM generate_series(0, 11) AS n", connection))
+            {
+                seed.Parameters.AddWithValue(CollectionIdGenerator.Next());
+                seed.Parameters.AddWithValue(start);
+                seed.Parameters.AddWithValue(serverId);
+                await seed.ExecuteNonQueryAsync(ct);
+            }
+
+            var window = $"SELECT SUM(rated_samples)::bigint, MAX(peak_ms_per_read) FROM ({PgTargetAnomalyDetector.IoLatencyWindowSql}) AS tiles";
+            Assert.Equal((9L, 3.0), await RatedAsync(window, withClock: true));
+
+            var baseline = PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgIoReadLatency)!;
+            var clean = baseline[..^PgBaselineProvider.RobustTierScaffold.Length].TrimEnd().TrimEnd(',');
+            Assert.Equal((9L, 3.0), await RatedAsync(clean + " SELECT count(*), MAX(v) FROM clean", withClock: false));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteIoRowsAsync(cleanup, serverId, cleanupCt));
+        }
+
+        async Task<(long Samples, double Peak)> RatedAsync(string sql, bool withClock)
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            command.Parameters.AddWithValue(serverId);
+            command.Parameters.AddWithValue(start);
+            command.Parameters.AddWithValue(start.AddHours(4));
+            if (withClock)
+            {
+                command.Parameters.AddWithValue(start);
+                command.Parameters.AddWithValue(0);
+                command.Parameters.AddWithValue(0);
+            }
+
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            Assert.True(await reader.ReadAsync(ct));
+            return (reader.GetInt64(0), reader.GetDouble(1));
+        }
+    }
+
     [Fact]
     public async Task Io_ALoneSpike_DoesNotFire()
     {

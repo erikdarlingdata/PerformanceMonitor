@@ -34,48 +34,19 @@ public sealed class DarlingMcpPgWraparoundTools
         double pctTowardWraparound,
         double pctTowardEmergencyVacuum,
         double pctTowardMultixactWraparound = 0,
-        double pctTowardMultixactEmergency = 0)
+        double pctTowardMultixactEmergency = 0) =>
+        PgSeverityGrades.Freeze(pctTowardWraparound, pctTowardEmergencyVacuum, pctTowardMultixactWraparound, pctTowardMultixactEmergency);
+
+    /// <summary>
+    /// Where the server starts its own "must be vacuumed within N transactions" warnings, for both counters: 40 million IDs before the wrap
+    /// limit on PostgreSQL 14 to 18 and 100 million from 19 (varsup.c <c>SetTransactionIdLimit</c>, multixact.c). Null for an unknown or older major.
+    /// </summary>
+    internal static double? ServerWarningsBeginAtPct(int postgresMajorVersion)
     {
-        /* BOTH counters, graded on the same ladder and the worse label winning. This used to take the XID
-           percentage only, so a database at 80% on MultiXacts and 3% on XIDs was labelled "ok" — while the
-           tool's own description promises "a server can look fine on transaction IDs and be in trouble on
-           MultiXacts". MultiXact exhaustion stops writes exactly as XID exhaustion does, and is burned much
-           faster by SELECT FOR UPDATE and foreign-key-heavy workloads, which is precisely the workload that
-           gets there first. */
-        var xid = Grade(pctTowardWraparound, pctTowardEmergencyVacuum);
-        var multi = Grade(pctTowardMultixactWraparound, pctTowardMultixactEmergency);
-
-        /* Rank by how bad the label is, not by which counter it came from. */
-        var worst = Rank(multi) > Rank(xid) ? multi : xid;
-
-        /* Name the counter when MultiXacts are the reason, because the remedy differs and the reader would
-           otherwise go looking at transaction IDs. */
-        return worst != "ok" && Rank(multi) > Rank(xid) ? worst + "_multixact" : worst;
+        if (postgresMajorVersion < 14) return null;
+        var idsBeforeWrap = postgresMajorVersion >= 19 ? 100_000_000d : 40_000_000d;
+        return Math.Round(100.0 * (1.0 - idsBeforeWrap / 2_147_483_648d), 1);
     }
-
-    private static string Grade(double pctTowardWraparound, double pctTowardEmergencyVacuum) =>
-        pctTowardWraparound switch
-        {
-            /* PostgreSQL starts its own "must be vacuumed within N transactions" warnings at
-               wrapLimit - 100M for BOTH counters (varsup.c SetTransactionIdLimit, multixact.c
-               SetMultiXactIdLimit) = ~95.3% of 2^31 — an earlier draft said 98% ("~40M left"),
-               which put this rung ~57M ids AFTER the server began warning. The tool should never
-               grade calmer than the engine. */
-            >= 95.3 => "critical_wraparound_imminent",
-            /* vacuum_failsafe_age (1.6B) — cost limits and index cleanup are abandoned to catch up. */
-            >= 74.5 => "critical_failsafe_range",
-            >= 50.0 => "warning",
-            _ => pctTowardEmergencyVacuum >= 100.0 ? "info_anti_wraparound_vacuum_expected" : "ok",
-        };
-
-    private static int Rank(string label) => label switch
-    {
-        "critical_wraparound_imminent" => 4,
-        "critical_failsafe_range" => 3,
-        "warning" => 2,
-        "info_anti_wraparound_vacuum_expected" => 1,
-        _ => 0,
-    };
 
     /// <summary>The freeze state of one database age, from the rule <c>freeze_now</c> in the vacuum advice shares (#12406, <see cref="PerformanceMonitor.Analysis.PgFreezeState"/>). #7432 has its rulings.</summary>
     internal static (string State, string Text, bool? KeepingUp) FreezeState(long age, long windowPeak, long freezeMaxAge) =>
@@ -148,11 +119,7 @@ public sealed class DarlingMcpPgWraparoundTools
                     return new
                     {
                         database_name = r.DatabaseName,
-                        severity = Classify(
-                            r.PctTowardWraparound,
-                            r.PctTowardEmergencyVacuum,
-                            r.PctTowardMultixactWraparound,
-                            r.PctTowardMultixactEmergency),
+                        severity = PgSeverityGrades.Freeze(r),
                         measured_at = McpHelpers.FormatUtcInstant(r.MeasuredAt),
                         /* Transaction IDs. */
                         frozen_xid_age = r.FrozenXidAge,
@@ -179,6 +146,7 @@ public sealed class DarlingMcpPgWraparoundTools
                 .ToList();
 
             var worst = databases[0];
+            var postgresMajorVersion = (await DarlingEngineCapability.ReadServerEngineGateFactsAsync(postgres, resolved.ServerId, cancellationToken)).PostgresMajorVersion;
 
             /* #7010: window_peak_frozen_xid_age and freezing_is_keeping_up are read over the window, so the answer names where the
                store's coverage of it starts. The table gets a row per database every collection, so the table's own start is the probe. */
@@ -203,7 +171,7 @@ public sealed class DarlingMcpPgWraparoundTools
                 {
                     anti_wraparound_vacuum_forced_at_pct_of_freeze_max_age = 100,
                     failsafe_engages_around_pct = 74.5,
-                    server_warnings_begin_around_pct = 95.3,
+                    server_warnings_begin_around_pct = ServerWarningsBeginAtPct(postgresMajorVersion),
                     writes_stop_at_pct = 99.86,
                 },
                 databases,

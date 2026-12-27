@@ -182,6 +182,9 @@ public static class PgTargetFactKeys
     /// <c>Metadata["bytes"]</c> its exact size, <c>Metadata["huge_pages_needed"]</c> = <c>shared_memory_size_in_huge_pages</c> (PostgreSQL 15 and later).
     /// A convention-style advisory like <see cref="ConfigSharedBuffers"/>, so it is in <see cref="ConfigAdvisoryRoots"/>.</summary>
     public const string ConfigHugePages = "CONFIG_PG_HUGE_PAGES";
+    /// <summary>#13465: a setting whose server value the monitoring login or its database overrides, one fact per setting, named by
+    /// <c>ObjectName</c>. Never graded.</summary>
+    public const string ConfigHiddenByLogin = "CONFIG_PG_HIDDEN_BY_LOGIN";
     /// <summary>#12816: a <c>pg_security_checks</c> check whose state is <c>warning</c> in the newest stored rows, one fact per check. No CONFIG_PG_ prefix, so
     /// <c>audit_config</c> lists no setting row. In <see cref="ConfigAdvisoryRoots"/>. Value = rules (hba), databases (the two per-database checks) or 1.
     /// <c>ObjectName</c> = where: the first rule's line, or the database names.</summary>
@@ -315,8 +318,8 @@ public static class PgTargetFactKeys
     public const string HostDiskLow = "PG_HOST_DISK_LOW";
 
     /// <summary>
-    /// <c>PG_DISK_FULL_FORECAST</c>: the days until a volume that is not low yet, or Azure storage at any level, fills at its current growth (#12770). The value is
-    /// the days left and the object name is the volume. Source <c>pg_kernel</c>.
+    /// <c>PG_DISK_FULL_FORECAST</c>: the days until a volume fills at its current growth (#12770), or an RDS, Azure or Google volume that is low or full.
+    /// The value is the days left (-1 when a low volume has no date) and the object name is the volume. Source <c>pg_kernel</c>.
     /// </summary>
     public const string DiskFullForecast = "PG_DISK_FULL_FORECAST";
 
@@ -638,6 +641,7 @@ public static class PgTargetFactKeys
         ConfigStatStatementsEviction => "pg_stat_statements.max",
         PendingRestart => "settings waiting for a restart (pending_restart)",
         ConfigHugePages => "huge_pages_status",
+        ConfigHiddenByLogin => "setting hidden by the monitoring login",
         ConfigMemoryOvercommit => "worst-case memory (composite)",
         ConfigAutovacuumDisabled => "autovacuum_enabled (table reloption)",
         _ => null,
@@ -816,6 +820,14 @@ public static class PgTargetConnectionNames
     public const string ApplicationHolderIdle = "holder_app_idle:";
     public const string HoldersTotal = "holders_total";
     public const string HoldersLongIdle = "holders_long_idle";
+    /// <summary>Connections of the capture in groups past the collector's cap, stored without a name (#13474).</summary>
+    public const string HoldersUnnamed = "holders_unnamed";
     public const string NewByApplication = "new_app:";
     public const string NewByClient = "new_client:";
+    /// <summary>New connections of the capture in groups past the collector's cap, stored without a name (#13474).</summary>
+    public const string NewUnnamed = "new_unnamed";
+
+    /// <summary>True when the largest name stays the largest even if every unnamed connection belongs to one other name.</summary>
+    public static bool LargestIsCertain(IReadOnlyList<double> namedDescending, double unnamed) =>
+        namedDescending.Count > 0 && namedDescending[0] - (namedDescending.Count > 1 ? namedDescending[1] : 0) >= unnamed;
 }

@@ -184,7 +184,15 @@ internal static class PgDisplay
     /// holder: a session that won both of its 2 rows out of 288 captures is not a standing holder.</param>
     internal static XminRow Xmin(DarlingPgXminReader.PgXminRow row, long capturesInWindow) => new()
     {
-        Source = row.Source,
+        Source = row.Source switch
+        {
+            "session" => "Session",
+            "replication_slot" => "Replication slot",
+            "replication_slot_catalog" => "Replication slot (catalog)",
+            "standby_feedback" => "Standby feedback",
+            "prepared_transaction" => "Prepared transaction",
+            _ => row.Source,
+        },
         IsWinnerText = row.IsWinner ? "yes" : "",
         XminAge = Count(row.XminAge),
         PeakXminAge = Count(row.PeakXminAge),
@@ -208,6 +216,9 @@ internal static class PgDisplay
 
     internal sealed class AutovacuumRow
     {
+        /// <summary>The words of the severity the web page and the MCP read show for this row.</summary>
+        public string Severity { get; init; } = "";
+        public HealthSeverity SeverityBand { get; init; }
         public string DatabaseName { get; init; } = "";
         public string SchemaName { get; init; } = "";
         public string TableName { get; init; } = "";
@@ -268,6 +279,8 @@ internal static class PgDisplay
 
     internal static AutovacuumRow Autovacuum(DarlingPgAutovacuumReader.PgAutovacuumRow row) => new()
     {
+        Severity = PgSeverityGrades.Words(PgSeverityGrades.Autovacuum(row)),
+        SeverityBand = PgSeverityGrades.Band(PgSeverityGrades.Autovacuum(row)),
         DatabaseName = row.DatabaseName ?? "",
         SchemaName = row.SchemaName ?? "",
         TableName = row.TableName ?? "",
@@ -331,6 +344,9 @@ internal static class PgDisplay
 
     internal sealed class WraparoundRow
     {
+        /// <summary>The words of the severity the web page and the MCP read show for this row.</summary>
+        public string Severity { get; init; } = "";
+        public HealthSeverity SeverityBand { get; init; }
         public string DatabaseName { get; init; } = "";
         public string FrozenXidAge { get; init; } = "";
         public double PctTowardEmergencyVacuum { get; init; }
@@ -368,6 +384,8 @@ internal static class PgDisplay
 
     internal static WraparoundRow Wraparound(DarlingPgWraparoundReader.PgWraparoundRow row) => new()
     {
+        Severity = PgSeverityGrades.Words(PgSeverityGrades.Freeze(row)),
+        SeverityBand = PgSeverityGrades.Band(PgSeverityGrades.Freeze(row)),
         DatabaseName = row.DatabaseName,
         FrozenXidAge = Count(row.FrozenXidAge),
         PctTowardEmergencyVacuum = Math.Round(row.PctTowardEmergencyVacuum, 1),
@@ -618,6 +636,9 @@ internal static class PgDisplay
 
     internal sealed class SlotRow
     {
+        /// <summary>The words of the severity the web page and the MCP read show for this row.</summary>
+        public string Severity { get; init; } = "";
+        public HealthSeverity SeverityBand { get; init; }
         public string SlotName { get; init; } = "";
         public string SlotType { get; init; } = "";
         public string ActiveText { get; init; } = "";
@@ -683,6 +704,8 @@ internal static class PgDisplay
         return new()
         {
             SlotName = row.SlotName,
+            Severity = PgSeverityGrades.Words(PgSeverityGrades.Slot(row)),
+            SeverityBand = PgSeverityGrades.Band(PgSeverityGrades.Slot(row)),
             SlotType = row.SlotType ?? "",
             ActiveText = row.IsActive ? "active" : "inactive",
             WalStatus = row.WalStatus ?? "",
@@ -1976,7 +1999,8 @@ internal static class PgDisplay
             Row(group, metric, value?.ToString("N1", CultureInfo.CurrentCulture), value, note);
 
         static WriteStatRow MetricBytes(string group, string metric, decimal? value, string note) =>
-            Row(group, metric, value?.ToString("N0", CultureInfo.CurrentCulture), (double?)value, note);
+            Row(group, metric, value is { } v ? Bytes((long)v) : null, (double?)value,
+                value is { } raw ? string.Create(CultureInfo.CurrentCulture, $"{note} {raw:N0} bytes.") : note);
 
         static WriteStatRow Row(string group, string metric, string? formatted, double? sortValue, string note) => new()
         {
@@ -2065,6 +2089,7 @@ internal static class PgDisplay
         public string? LockType { get; init; }
         public string? Mode { get; init; }
         public bool Granted { get; init; }
+        public string GrantedText => Granted ? "Yes" : "No";
         public long? RelationOid { get; init; }
         public string? RelationName { get; init; }
         public long Captures { get; init; }
@@ -2115,6 +2140,13 @@ internal static class PgDisplay
         public string Message { get; init; } = "";
     }
 
+    /// <summary>A cloud event kind or category list in words: "low_storage" reads "Low storage".</summary>
+    internal static string EventWords(string? text)
+    {
+        var words = (text ?? "").Replace('_', ' ').Trim();
+        return words.Length == 0 ? "" : char.ToUpperInvariant(words[0]) + words[1..];
+    }
+
     internal static List<InstanceEventRow> InstanceEventRows(IReadOnlyList<DarlingPgInstanceEventsReader.PgInstanceEventRow> rows)
     {
         ArgumentNullException.ThrowIfNull(rows);
@@ -2123,10 +2155,10 @@ internal static class PgDisplay
         {
             EventTime = Timestamp(r.EventTimeUtc),
             EventTimeUtc = r.EventTimeUtc,
-            EventKind = r.EventKind,
+            EventKind = EventWords(r.EventKind),
             SourceType = r.SourceType,
             SourceId = r.SourceId,
-            Categories = r.Categories,
+            Categories = EventWords(r.Categories),
             Message = r.Message,
         }).ToList();
     }
@@ -2147,7 +2179,9 @@ internal static class PgDisplay
             : IsByteRate ? Bytes((long)Value) + "/s"
             : IsMicroseconds ? Microseconds(Value)
             : IsMilliseconds ? Microseconds(Value * 1000)
-            : Value.ToString("N2", CultureInfo.CurrentCulture);
+            : Value.ToString(IsWholeCount ? "N0" : "N2", CultureInfo.CurrentCulture);
+        /// <summary>A count is whole, but a small average (a queue depth of 0.4) keeps its decimals.</summary>
+        private bool IsWholeCount => string.Equals(Unit, "count", StringComparison.OrdinalIgnoreCase) && (Value == Math.Floor(Value) || Math.Abs(Value) >= 10);
         /// <summary>Blank when <see cref="ValueText"/> carries its own unit.</summary>
         public string UnitText => IsBytes || IsByteRate || IsMicroseconds || IsMilliseconds ? "" : IsPerSecond ? "per second" : Unit;
         /// <summary>#13303: every IOPS figure is a rate, except Aurora's volume counts, which are totals of five minutes.</summary>
@@ -3156,6 +3190,7 @@ internal static class PgDisplay
         public double? AvgSeconds { get; init; }
         public double? MaxSeconds { get; init; }
         public string Outcome { get; init; } = "";
+        public bool HasFailures => Failures > 0;
         public string LastRunEnded { get; init; } = "";
         public DateTime? LastRunEndedUtc { get; init; }
         /// <summary>The newest failure's message, or the reason a job shows no run.</summary>
@@ -3268,6 +3303,8 @@ internal static class PgDisplay
         public DateTime CaptureTimeUtc { get; init; }
         /// <summary>True for a subscription the analysis flags: enabled with no apply worker, or with errors in the window. The row is tinted.</summary>
         public bool IsStalled { get; init; }
+        /// <summary>True when the lag is at or over the replay lag at which a standby counts as stalled. The row is tinted.</summary>
+        public bool IsLagging { get; init; }
     }
 
     /// <summary>The Logical Subscriptions grid's rows, stalled ones first and then by name, from the reader <c>get_pg_subscriptions</c> shares.</summary>
@@ -3289,6 +3326,7 @@ internal static class PgDisplay
             CaptureTime = SnapshotTime(r.CapturedAt),
             CaptureTimeUtc = r.CapturedAt,
             IsStalled = PerformanceMonitor.Darling.Analysis.PgTargetSubscriptionStalledFinding.Decide([r]) is not null,
+            IsLagging = r.LagSeconds >= PerformanceMonitor.Analysis.PostgresOutagePredictorThresholds.StandbyReplayLagSeconds,
         })
         .OrderByDescending(r => r.IsStalled)
         .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
@@ -3559,7 +3597,7 @@ internal static class PgDisplay
 
     /// <summary>The line above the Patroni grids, empty when there is nothing to say.</summary>
     internal static string PatroniNote(
-        DarlingPgPatroniReader.PgPatroniSnapshot? snapshot, DarlingPgPatroniReader.PgPatroniRun? run, DateTime nowUtc)
+        DarlingPgPatroniReader.PgPatroniSnapshot? snapshot, DarlingPgPatroniReader.PgPatroniRun? run, DateTime endUtc)
     {
         var lines = new List<string>();
         if (snapshot?.Paused == true)
@@ -3567,7 +3605,10 @@ internal static class PgDisplay
             lines.Add("Failover is paused.");
         }
 
-        if (snapshot is not null && nowUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter)
+        /* A range can end later today, and the age of a snapshot is never measured from a time that has not come yet. */
+        var nowUtc = DateTime.UtcNow;
+        var asOfUtc = endUtc < nowUtc ? endUtc : nowUtc;
+        if (snapshot is not null && asOfUtc - snapshot.CollectionTimeUtc > DarlingPgPatroniReader.StaleAfter)
         {
             lines.Add($"Last read {SnapshotTime(snapshot.CollectionTimeUtc)}, more than 5 minutes ago.");
         }
@@ -3579,7 +3620,7 @@ internal static class PgDisplay
 
         if (snapshot is null && lines.Count == 0)
         {
-            lines.Add("No Patroni snapshot is stored yet.");
+            lines.Add("No Patroni snapshot is stored up to this time.");
         }
 
         return string.Join(" ", lines);
@@ -3971,11 +4012,15 @@ internal static class PgDisplay
     {
         /// <summary>#7410: the plain label for the step ("Auto_explain loaded at server start"), not the raw facet name.</summary>
         public string Facet { get; init; } = "";
-        /// <summary>The facet's raw name (<c>library_loaded</c>), shown as the Facet cell's tooltip.</summary>
+        /// <summary>The facet's raw name (<c>library_loaded</c>), shown in the Facet cell's tooltip.</summary>
         public string FacetName { get; init; } = "";
+        /// <summary>The Facet cell's tooltip: the whole label, which the cell can cut, then the raw name.</summary>
+        public string FacetTip => $"{Facet} ({FacetName})";
         /* Words, not a checkbox or a bare bool: "False" beside a remedy sentence reads as a failure rather than as a
            step not yet taken. */
         public string Satisfied { get; init; } = "";
+        /// <summary>A "no" to act on. auto_explain never appears in pg_available_extensions, so its "no" is not one.</summary>
+        public bool IsUnready => Satisfied == "no" && FacetName != "extension_available";
         public string Observed { get; init; } = "";
         public string Detail { get; init; } = "";
         public string CaptureTime { get; init; } = "";

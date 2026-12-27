@@ -144,7 +144,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// #12296: the sentence for a collector that runs only on an Aurora or RDS endpoint, on a stock-kind server with no run of it on record.
     /// The engine gate cannot tell self-hosted from RDS, so the collector's own run record decides, as for the MCP reads.
-    /// <paramref name="rdsEndpointRan"/> is the collectors with a run in the two days before the window end
+    /// <paramref name="rdsEndpointRan"/> is the collectors with a run on record
     /// (<see cref="GetPostgresRdsEndpointRunsAsync"/>), and null when not read, which makes no claim.
     /// </summary>
     internal static string? RdsEndpointGap(DarlingServer server, string collectorName, IReadOnlyCollection<string>? rdsEndpointRan) =>
@@ -152,11 +152,11 @@ public sealed partial class ViewerDataService
             ? null
             : CollectorEngineCapability.RdsEndpointGapMessage(server.DisplayName, server.EngineKind, collectorName, rdsEndpointRan.Contains(collectorName));
 
-    /// <summary>The collectors that run only on an Aurora or RDS endpoint and have a run for this server in the two days before <paramref name="endUtc"/> (#12296).</summary>
-    public async Task<HashSet<string>> GetPostgresRdsEndpointRunsAsync(
-        int serverId, string? engineKind, DateTime endUtc, CancellationToken cancellationToken = default)
+    /// <summary>The collectors that run only on an Aurora or RDS endpoint and have a run on record for this server, each with its newest run (#12296, #13526).</summary>
+    public async Task<Dictionary<string, DateTime>> GetPostgresRdsEndpointRunsAsync(
+        int serverId, string? engineKind, CancellationToken cancellationToken = default)
     {
-        var ran = new HashSet<string>(StringComparer.Ordinal);
+        var ran = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         if (!MonitoredEngineKind.IsPostgres(engineKind))
         {
             return ran;
@@ -165,13 +165,25 @@ public sealed partial class ViewerDataService
         var names = CollectorCatalog.All
             .Where(d => CollectorEngineCapability.NeedsAwsRdsEndpoint(d, engineKind))
             .Select(d => d.Name)
-            .ToList();
-        foreach (var fact in await GetPostgresCollectorLogFactsAsync(serverId, endUtc - CollectorEngineCapability.RdsEndpointRunLookback, endUtc, names, cancellationToken))
+            .ToArray();
+        await using var command = _dataSource.CreateCommand("""
+            SELECT c.name, newest.collection_time
+            FROM unnest($2::text[]) AS c(name)
+            CROSS JOIN LATERAL (
+                SELECT l.collection_time
+                FROM collect.collection_log AS l
+                WHERE l.server_id = $1 AND l.collector_name = c.name
+                ORDER BY l.collection_time DESC
+                LIMIT 1
+            ) AS newest
+            """);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = names });
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
         {
-            if (fact.Runs > 0)
-            {
-                ran.Add(fact.CollectorName);
-            }
+            ran[reader.GetString(0)] = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
         }
 
         return ran;
@@ -184,7 +196,8 @@ public sealed partial class ViewerDataService
         IReadOnlyCollection<string>? extensionsNotOffered = null,
         bool? postgresIsInRecovery = null,
         IReadOnlyCollection<string>? rdsEndpointRan = null,
-        CollectorAddresses? addresses = null)
+        CollectorAddresses? addresses = null,
+        IReadOnlyDictionary<string, DateTime>? stoppedAt = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(postgresCollectors);
@@ -215,6 +228,11 @@ public sealed partial class ViewerDataService
             {
                 status = engineGap is not null ? "Not collected on this engine" : versionGap is not null ? "Not collected on this version" : "No address set";
             }
+            else if (stoppedAt?.ContainsKey(definition.Name) == true)
+            {
+                status = "Stopped";
+                isFault = true;
+            }
             else if (facts is null)
             {
                 status = "No runs in this window";
@@ -232,15 +250,16 @@ public sealed partial class ViewerDataService
                 status = "Collecting";
             }
 
+            var lastRunAt = facts?.LastRunAt ?? (gap is null && stoppedAt is not null && stoppedAt.TryGetValue(definition.Name, out var stopped) ? stopped : null);
             rows.Add(new PostgresCollectorHealthRow
             {
                 Collector = definition.Name,
                 StoreTable = definition.TargetTable,
                 Status = status,
-                LastRun = facts?.LastRunAt is { } at
+                LastRun = lastRunAt is { } at
                     ? ViewerTimeHelper.FormatForDisplay(at, "yyyy-MM-dd HH:mm")
                     : "",
-                LastRunUtc = facts?.LastRunAt,
+                LastRunUtc = lastRunAt,
                 Runs = facts?.Runs ?? 0,
                 FailedRuns = facts?.FailedRuns ?? 0,
                 RowsCollected = facts?.RowsCollected ?? 0,
@@ -342,6 +361,11 @@ public sealed partial class ViewerDataService
     public Task<List<DarlingPgBlockingReader.PgBlockingChainRow>> GetPgBlockingChainsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
         DarlingPgBlockingReader.GetPgBlockingChainsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+
+    /// <summary>Timeline tab: each blocking root once, at its worst sample, so a long chain takes one place of the limit (#13528).</summary>
+    public Task<List<DarlingPgBlockingReader.PgBlockingChainRow>> GetPgTimelineBlockingRootsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
+        DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
     /// <summary>Activity tab, panel 3 — lock cycles, which have no root and so appear on no chain.</summary>
     public Task<List<DarlingPgBlockingReader.PgBlockingCycleRow>> GetPgBlockingCyclesAsync(
@@ -773,12 +797,12 @@ LIMIT 1";
             CreatePgQueryDetailGate(server, startUtc, endUtc), null, cancellationToken);
     }
 
-    /// <summary>Which instrument is feeding this server's sampled waits (#3604) — the collector's own recorded
-    /// arm, so the panel note can say whether the grid is the extension's 10 ms profile or the service's
+    /// <summary>Which instrument wrote the range's sampled waits (#3604, #13454), or the collector's own recorded
+    /// arm when the range holds none, so the panel note can say whether the grid is the extension's 10 ms profile or the service's
     /// one-second floor. Null when no cycle has recorded one.</summary>
     public Task<DarlingPgWaitSamplingReader.WaitInstrumentState?> GetPgWaitInstrumentAsync(
-        int serverId, CancellationToken cancellationToken = default) =>
-        DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(_dataSource, serverId, cancellationToken);
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
 
     /// <summary>
     /// #8913: the optional extensions this server's newest census shows as absent, the fact that turns an Aurora server's kernel and
@@ -905,19 +929,19 @@ LIMIT 1";
 
     private const int PatroniPromotionsShown = 20;
 
-    /// <summary>The newest Patroni snapshot, the timeline history and the newest run of each collector (#12875), or null for a server with no Patroni address.</summary>
+    /// <summary>The newest Patroni snapshot at or before <paramref name="endUtc"/>, the timeline history and the newest run of each collector (#12875), or null for a server with no Patroni address.</summary>
     public async Task<PgPatroniPanelRead?> GetPgPatroniAsync(
-        int serverId, CancellationToken cancellationToken = default)
+        int serverId, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         if (!await DarlingPgPatroniReader.HasAddressAsync(_dataSource, serverId, cancellationToken))
         {
             return null;
         }
 
-        var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, cancellationToken);
-        var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, cancellationToken);
-        var historyRun = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, cancellationToken);
-        var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, PatroniPromotionsShown + 1, cancellationToken);
+        var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, endUtc, cancellationToken);
+        var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, endUtc, cancellationToken);
+        var historyRun = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, endUtc, cancellationToken);
+        var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, PatroniPromotionsShown + 1, endUtc, cancellationToken);
         await Task.WhenAll(snapshot, run, history, historyRun);
         var (promotions, truncated) = McpHelpers.BoundPage(await history, PatroniPromotionsShown);
         return new PgPatroniPanelRead(await snapshot, await run, promotions, await historyRun, truncated);

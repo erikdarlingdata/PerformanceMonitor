@@ -99,6 +99,37 @@ public sealed class FinOpsRecommendationsReadsLiveTests
         Assert.False(await DarlingFinOpsRecommendationsReader.HasQueryStatsCoverageAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdC, TimeoutSeconds, ct));
     }
 
+    /// <summary>#13487: the writes of a log file that nobody reads count, and the limit of 1,000 reads is still one for the whole database.</summary>
+    [Fact]
+    public async Task SlowWritesOfAFileThatIsNeverRead_CountInTheStorageTierRead()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var hour = 1; hour <= 6; hour++)
+            {
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "SlowLog", 400, 1, 0, 0);
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "SlowLog", 0, 0, 300, 20);
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "FewReads", 100, 1, 0, 0);
+                await FinOpsRecommendationsGoldenLiveTests.FileIo(connection, ct, now.AddHours(-hour), "FewReads", 0, 0, 5000, 1);
+            }
+        }
+
+        var rows = await DarlingFinOpsRecommendationsReader.GetStorageTierIoAsync(
+            dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdA, now.AddDays(-7), TimeoutSeconds, ct);
+        var row = Assert.Single(rows);
+        Assert.Equal(("SlowLog", 2400L, 2400L, 1800L, 36000L),
+            (row.DatabaseName, row.TotalReads, row.TotalStallReadMs, row.TotalWrites, row.TotalStallWriteMs));
+        Assert.Null(StorageTierFigures.Evaluate(rows));
+    }
+
     [Fact]
     public async Task MaintenanceCpuStorageTierAndReservedReads_MatchTheSeed_ForServersAbAndC()
     {
@@ -284,6 +315,37 @@ VALUES ($1, $2, $3, $4, $5,
         FALSE, FALSE)",
             CollectionIdGenerator.Next(), at, FinOpsRecommendationsGoldenLiveTests.ServerIdA, FinOpsRecommendationsGoldenLiveTests.ServerNameA, db,
             encrypted.HasValue ? encrypted.Value : (object)DBNull.Value);
+
+    /* #13429: server A is Enterprise before 2019, where TDE decides. No configuration capture is not the same as no TDE. */
+    [Fact]
+    public async Task EditionAdvice_NamesASaving_OnlyWhenTdeWasRead()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await FinOpsRecommendationsGoldenLiveTests.SeedAsync(connection, ct, DateTime.UtcNow);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var idA = FinOpsRecommendationsGoldenLiveTests.ServerIdA;
+
+        async Task<FinOpsRecommendation[]> LicensingAsync() =>
+            (await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, idA, 1000m, TimeoutSeconds, cancellationToken: ct))
+                .Where(r => r.Category == "Licensing").ToArray();
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE database_config SET is_encrypted = false WHERE server_id = $1", idA);
+        Assert.Equal(400m, Assert.Single(await LicensingAsync()).EstMonthlySavings);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM database_config WHERE server_id = $1", idA);
+        var notRead = Assert.Single(await LicensingAsync());
+        Assert.Null(notRead.EstMonthlySavings);
+        Assert.NotEqual("High", notRead.Severity);
+        Assert.NotEqual("High", notRead.Confidence);
+    }
 
     [Fact]
     public async Task Composer_ReportsAFailedCheck_ToTheHook_AndKeepsTheRest()

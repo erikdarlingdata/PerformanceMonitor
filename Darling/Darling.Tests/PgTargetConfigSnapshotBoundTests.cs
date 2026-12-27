@@ -42,7 +42,7 @@ public sealed class PgTargetConfigSnapshotBoundTests
     private static readonly (string Name, string File, string LowerBound)[] s_reads =
     {
         (nameof(PgTargetFactCollector.PgTargetConfigSnapshotSql), "PgTargetFactCollector.Config.cs", "$3"),
-        (nameof(PgTargetFactCollector.PgTargetPostureSql), "PgTargetFactCollector.Posture.cs", "$2"),
+        (nameof(PgTargetFactCollector.PgTargetPostureSql), "PgTargetFactCollector.Posture.cs", "$3"),
         (nameof(PgTargetFactCollector.PgTargetBlockingSettingsSql), "PgTargetFactCollector.Blocking.cs", "$3"),
         (nameof(PgTargetFactCollector.PgTargetMemoryConfigSql), "PgTargetFactCollector.Memory.cs", "$3"),
         (nameof(PgTargetBaselineProvider.PgTargetClockSql), "PgTargetBaselineProvider.Clock.cs", "$3"),

@@ -100,7 +100,7 @@
                     <RadioButton x:Name="ScopeTag" Content="Servers with a tag" Checked="Scope_Changed"/>
                 </StackPanel>
                 <!-- #8839: the theme's list colors (the unstyled list drew white with pale names in the dark theme). -->
-                <ListBox x:Name="ServerList" SelectionMode="Multiple" Height="80" Margin="0,0,0,4" Visibility="Collapsed"
+                <ListBox x:Name="ServerList" SelectionMode="Multiple" DisplayMemberPath="Label" Height="80" Margin="0,0,0,4" Visibility="Collapsed"
                          Background="{DynamicResource BackgroundDarkBrush}" Foreground="{DynamicResource ForegroundBrush}"
                          BorderBrush="{DynamicResource BorderBrush}">
                     <ListBox.ItemContainerStyle>

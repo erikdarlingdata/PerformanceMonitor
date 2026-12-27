@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -284,25 +285,70 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", connection);
         AssertRow(row, "IO", "DataFileRead", 1, samples: 60, estimatedMs: 600, backends: 3, reset: false, Start.AddMinutes(20));
     }
 
-    /// <summary>A series with rows of both arms reads by its newest row: a sampler row gives the peak of the sampler rows, an extension row gives its own figure.</summary>
-    [Fact]
-    public async Task ASeriesWithRowsOfBothArms_ReadsByTheArmOfItsNewestRow()
+    /// <summary>
+    /// #13412, #13454: the sampler's counts and the extension's are two counters. A range over the switch counts from the newer instrument's first
+    /// capture and names the time, for the page, the statement drill-down and the trend. A range before the switch names the instrument that wrote it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARangeOverASwitchOfInstrument_CountsFromTheSwitch_AndNamesTheWriterOfItsRows(bool toExtension)
     {
-        var page = await ReadSeededWindowAsync(async (connection, ct) =>
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live #13412 tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+        Task AddAsync(bool extension, string eventName, long queryId, int minute, long count) => extension
+            ? AddSampleAsync(connection, ct, "IO", eventName, queryId, Start.AddMinutes(minute), count, 10, 1)
+            : AddSamplerRowAsync(connection, ct, "IO", eventName, queryId, Start.AddMinutes(minute), count, 1);
+
+        await AddAsync(!toExtension, "DataFileRead", 1, 0, 1_000);
+        await AddAsync(!toExtension, "DataFileRead", 1, 10, 1_300);
+        await AddAsync(!toExtension, "WALWrite", 2, 0, 10);
+        await AddAsync(!toExtension, "WALWrite", 2, 10, 90);
+        /* The switch: a higher count of the same series that is not a gain of 3,700. */
+        await AddAsync(toExtension, "DataFileRead", 1, 20, 5_000);
+        await AddAsync(toExtension, "DataFileRead", 1, 30, 5_040);
+        await AddAsync(toExtension, "DataFileExtend", 3, 30, 7);
+
+        /* What the collector records is the newest arm, which wrote nothing in the range before the switch. */
+        await using (var state = new NpgsqlCommand(@"
+INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
+VALUES ($1, 'pg_wait_sampling', 'instrument', $2, $3)", connection))
         {
-            await AddSampleAsync(connection, ct, "IO", "DataFileRead", 1, Start, 100, 10, 1);
-            await AddSampleAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(10), 130, 10, 9);
-            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(20), 150, backends: 2);
-            await AddSamplerRowAsync(connection, ct, "IO", "DataFileRead", 1, Start.AddMinutes(30), 160, backends: 0);
+            state.Parameters.AddWithValue(ServerId);
+            state.Parameters.AddWithValue(toExtension ? PgWaitInstrument.ExtensionSampled : PgWaitInstrument.ServiceSampled);
+            state.Parameters.AddWithValue(End);
+            await state.ExecuteNonQueryAsync(ct);
+        }
 
-            await AddSampleAsync(connection, ct, "Lock", "relation", 2, Start, 100, 10, 1);
-            await AddSamplerRowAsync(connection, ct, "Lock", "relation", 2, Start.AddMinutes(10), 120, backends: 7);
-            await AddSampleAsync(connection, ct, "Lock", "relation", 2, Start.AddMinutes(20), 150, 10, 4);
-        });
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var newer = toExtension ? PgWaitInstrument.ExtensionSampled : PgWaitInstrument.ServiceSampled;
+        var older = toExtension ? PgWaitInstrument.ServiceSampled : PgWaitInstrument.ExtensionSampled;
 
-        Assert.Equal(2, page.Rows.Count);
-        AssertRow(page.Rows[0], "IO", "DataFileRead", 1, samples: 60, estimatedMs: 60_000, backends: 2, reset: false, Start.AddMinutes(30));
-        AssertRow(page.Rows[1], "Lock", "relation", 2, samples: 50, estimatedMs: 500, backends: 4, reset: false, Start.AddMinutes(20));
+        var page = await DarlingPgWaitSamplingReader.GetPgWaitSamplingPageAsync(postgres, ServerId, Start, End, 10, ct);
+        Assert.Equal(new[] { ("DataFileRead", 40L), ("DataFileExtend", 7L) }, page.Rows.Select(r => (r.Event!, r.SampleCount)).ToArray());
+        Assert.Equal(47, page.WindowTotalSamples);
+
+        var over = await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, ServerId, Start, End, ct);
+        Assert.Equal(newer, over!.Instrument);
+        Assert.Equal(Start.AddMinutes(20), over.ChangedAtUtc);
+
+        var before = await DarlingPgWaitSamplingReader.GetWaitInstrumentAsync(postgres, ServerId, Start, Start.AddMinutes(15), ct);
+        Assert.Equal(older, before!.Instrument);
+        Assert.Null(before.ChangedAtUtc);
+
+        var statements = await DarlingPgWaitSamplingReader.GetStatementWaitsAsync(postgres, ServerId, Start, End, [1, 2, 3], ct);
+        Assert.Equal(40, Assert.Single(statements[1]).SampleCount);
+        Assert.False(statements.ContainsKey(2));
+        Assert.Equal(7, Assert.Single(statements[3]).SampleCount);
+
+        var trend = await DarlingPgTrendReader.GetWaitTrendBucketsAsync(
+            postgres, ServerId, "DataFileRead", Start, End, 1, DarlingPgTrendReader.PgWaitTrendArm.Sampled, ct);
+        Assert.Equal(40, trend.Sum(p => p.SampleCount));
     }
 
     private static void AssertRow(

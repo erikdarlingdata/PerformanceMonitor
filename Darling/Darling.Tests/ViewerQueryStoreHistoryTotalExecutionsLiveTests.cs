@@ -258,6 +258,43 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsLiveTests
     private static async Task<long> TopReadTotalAsync(ViewerDataService viewer, long queryId, CancellationToken ct) =>
         (await TopReadRowsAsync(viewer, queryId, ct)).Sum(r => r.TotalExecutions);
 
+    /// <summary>#13415: the store holds 0 for three Query Store figures that SQL Server 2016 (major 13) does not have. The history and the grid
+    /// give null for them there, and the stored 0 for a newer or an unknown version.</summary>
+    [Theory]
+    [InlineData(13, null)]
+    [InlineData(14, 0.0)]
+    [InlineData(null, 0.0)]
+    public async Task TheFigures2016DoesNotHave_AreNullOnlyThere_AgainstDevPostgres(int? major, double? expected)
+    {
+        await RunAsync(async (connection, viewer, ct) =>
+        {
+            const long QueryId = 13415;
+            await SeedAsync(connection, QueryId, planId: 77, T0.AddMinutes(5), executionCount: 10, intervalId: 9301, FirstExecOne, replicaRole: null, ct: ct);
+            await using (var setup = new NpgsqlCommand($@"
+UPDATE query_store_stats SET avg_num_physical_io_reads = 0, min_num_physical_io_reads = 0, max_num_physical_io_reads = 0, avg_log_bytes_used = 0, min_log_bytes_used = 0, max_log_bytes_used = 0, avg_tempdb_space_used = 0, min_tempdb_space_used = 0, max_tempdb_space_used = 0
+WHERE server_id = {ServerId};
+INSERT INTO servers (server_id, server_name, display_name, is_enabled, created_date, modified_date, sql_major_version)
+VALUES ({ServerId}, '{ServerName}', '{ServerName}', TRUE, now()::timestamp, now()::timestamp, {(major is null ? "NULL" : major.ToString())});", connection))
+            {
+                await setup.ExecuteNonQueryAsync(ct);
+            }
+
+            var history = Assert.Single(await viewer.GetQueryStoreHistoryAsync(ServerId, Db, QueryId, WindowStart, WindowEnd, ct));
+            var grid = Assert.Single(await TopReadRowsAsync(viewer, QueryId, ct));
+
+            double?[] figures =
+            [
+                history.AvgNumPhysicalReads, history.MinNumPhysicalReads, history.MaxNumPhysicalReads, history.AvgLogMb, history.MinLogMb, history.MaxLogMb,
+                history.AvgTempdbMb, history.MinTempdbMb, history.MaxTempdbMb,
+                grid.AvgNumPhysicalIoReads, grid.MinNumPhysicalIoReads, grid.MaxNumPhysicalIoReads, grid.AvgLogBytesUsed, grid.MinLogBytesUsed, grid.MaxLogBytesUsed,
+                grid.AvgTempdbSpaceUsed, grid.MinTempdbSpaceUsed, grid.MaxTempdbSpaceUsed,
+            ];
+            Assert.All(figures, figure => Assert.Equal(expected, figure));
+            Assert.Equal(10, history.ExecutionCount);
+            Assert.Equal(1.0, history.AvgDurationMs);
+        });
+    }
+
     /// <summary>Migrates the shared store, clears this class's rows, runs the body, and clears them again.</summary>
     private static async Task RunAsync(Func<NpgsqlConnection, ViewerDataService, CancellationToken, Task> body)
     {
@@ -285,7 +322,7 @@ public sealed class ViewerQueryStoreHistoryTotalExecutionsLiveTests
 
     private static async Task DeleteAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        using var cleanup = new NpgsqlCommand($"DELETE FROM query_store_stats WHERE server_id = {ServerId};", connection);
+        using var cleanup = new NpgsqlCommand($"DELETE FROM query_store_stats WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 
