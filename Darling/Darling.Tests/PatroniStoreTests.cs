@@ -357,6 +357,7 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         Assert.Equal("unavailable", none.GetProperty("status").GetString());
         Assert.DoesNotContain("nothing is collected", none.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
         await StoreSnapshotAsync(postgres);
         var answer = await ReadAsync(postgres);
         Assert.NotEqual(0, answer.GetProperty("members").GetArrayLength());
