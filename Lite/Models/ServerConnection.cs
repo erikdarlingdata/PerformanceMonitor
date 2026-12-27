@@ -115,6 +115,10 @@ public class ServerConnection : INotifyPropertyChanged
     /// </summary>
     public string? DatabaseName { get; set; }
 
+    /// <summary>The engine edition a connection test of these settings read, or 0 when none did. Never saved.</summary>
+    [JsonIgnore]
+    internal int TestedEngineEdition { get; set; }
+
     /// <summary>
     /// Optional database where community stored procedures (sp_IndexCleanup) are installed.
     /// When null or empty, falls back to the connection database.

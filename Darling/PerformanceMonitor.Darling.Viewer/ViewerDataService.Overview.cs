@@ -428,23 +428,23 @@ LIMIT 1";
             {
                 var xeCount = reader.IsDBNull(0) ? 0 : Convert.ToInt32(reader.GetValue(0));
                 var xeMaxWait = reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1));
+                var dmvCount = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2));
+                var dmvMaxWait = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3));
                 peakSnapshotWaitMs = reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6));
                 if (separate.Count > 0)
                 {
-                    /* The XE arm without the separately monitored databases' reports; the DMV arm below is unchanged. */
+                    /* Both sources without the rows of the separately monitored databases. */
                     try
                     {
-                        (xeCount, xeMaxWait) = await ReadScopedBlockingAsync(serverId, windowStart, scopeEnd, separate, cancellationToken);
+                        (xeCount, xeMaxWait, dmvCount, dmvMaxWait, peakSnapshotWaitMs) = await ReadScopedBlockingAsync(serverId, windowStart, scopeEnd, separate, cancellationToken);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        /* A failed scoped read leaves the unscoped XE count and wait above: a double count
+                        /* A failed scoped read leaves the unscoped counts and waits above: a double count
                            is better than a card with no blocking figure. */
                         ViewerLogger.Warn("ViewerDataService", $"Scoped blocking read failed for server {serverId}; showing unscoped counts: {ex.Message}");
                     }
                 }
-                var dmvCount = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2));
-                var dmvMaxWait = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3));
 
                 /* The DMV figures hold only the session scopes without a report, so the counts add up. */
                 blockingCount = xeCount + dmvCount;
