@@ -100,4 +100,30 @@ public class DarlingServerAnswerNameTests
         Assert.Equal(1, DarlingServerResolver.ResolveOrError(servers, resolved.DisplayName).resolved.ServerId);
         Assert.Equal("West Production", DarlingServerResolver.ResolveOrErrorForAnswer(servers, "sql-west").resolved.DisplayName);
     }
+
+    [Fact]
+    public void ADisplayNameThatIsTheReservedFleetName_AnswersWithTheStoredName()
+    {
+        var servers = new[]
+        {
+            new RegisteredServer(1, "sql-east", "(fleet)"),
+            new RegisteredServer(2, "sql-west", "West Production"),
+        };
+
+        var (resolved, error) = DarlingServerResolver.ResolveOrErrorForAnswer(servers, "sql-east");
+
+        Assert.Null(error);
+        Assert.Equal("sql-east", resolved.DisplayName);
+    }
+
+    [Fact]
+    public void AFingerprintResolve_WhoseDisplayNameIsTheReservedFleetNameInAnotherCase_AnswersWithTheStoredName()
+    {
+        var servers = new[] { new RegisteredServer(1, "sql-east", "(FLEET)") };
+
+        var (resolved, error) = DarlingServerResolver.ResolveWithFingerprintName(servers, "sql-east");
+
+        Assert.Null(error);
+        Assert.Equal("sql-east", resolved.DisplayName);
+    }
 }
