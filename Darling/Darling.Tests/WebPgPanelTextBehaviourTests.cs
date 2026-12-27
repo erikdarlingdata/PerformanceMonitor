@@ -242,7 +242,7 @@ public sealed class WebPgPanelTextBehaviourTests
         Assert.Equal(StatementWords, marker.GetProperty("side").GetString());
 
         var containing = d.GetProperty("containing");
-        Assert.StartsWith("SELECT 1 /* see -- statement text", Assert.Single(containing.GetProperty("card").EnumerateArray()).GetString()!, StringComparison.Ordinal);
+        Assert.StartsWith("SELECT 1 /* see -- statement", Assert.Single(containing.GetProperty("card").EnumerateArray()).GetString()!, StringComparison.Ordinal);
         Assert.Equal(Containing, containing.GetProperty("side").GetString());
     }
 

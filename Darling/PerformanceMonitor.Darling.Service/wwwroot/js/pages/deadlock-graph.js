@@ -16,7 +16,7 @@
  */
 
 import { el, disclosure } from "../util.js";
-import { withheldDisplayText } from "../mute-context.js";
+import { isWithheldMarker, withheldDisplayText } from "../mute-context.js";
 
 /* The W3C namespace identifier createElementNS needs. It is never fetched, and the self-containment test allows
    it. charts.js keeps the same constant; it is repeated here so this file does not import the chart code. */
@@ -53,7 +53,6 @@ const BOW = 38;
 const LOOP_RX = 20;
 const LOOP_RY = 16;
 const CYCLE_PAD = 22;
-const SQL_PREVIEW = 40;
 let markerSeq = 0;
 
 /* Which deadlocks have their graph open, at MODULE scope so the 60 s rebuild of the tab keeps it open. */
@@ -95,8 +94,14 @@ export function processRowsInDatabases(rows, names) {
 export function deadlockGraphCell(server, row) {
   const graph = row.graph;
   if (!graph) {
+    /* The statement filter withheld the whole document: the row holds its marker, so there is no report to save. */
+    if (isWithheldMarker(row.deadlock_graph_xml)) return document.createTextNode("This deadlock's XML was withheld by the statement filter.");
     if (row.deadlock_graph_xml_truncated === true) {
       return document.createTextNode("The graph needs the full XML, and only a preview was sent.");
+    }
+    /* #13780: the row has its whole XML, so the dash would read as "no graph was captured". */
+    if (typeof row.deadlock_graph_xml === "string" && row.deadlock_graph_xml.trim()) {
+      return document.createTextNode("The graph could not be drawn from this deadlock's XML. Use Save XML to get the whole report.");
     }
     return document.createTextNode("—");
   }
@@ -155,9 +160,95 @@ function round1(n) {
   return Math.round(n * 10) / 10;
 }
 
-function clip(text, n) {
+/* #13781: text is measured by its characters, so it needs no drawn page. Both sizes are those of .dlg-line and .dlg-edge-label. MONO_EM is a little
+   wider than any font of --mono; a character outside the alphabets those fonts hold comes from another font and counts as wide. */
+const MONO_EM = 0.62;
+const LINE_PX = 12;
+const LABEL_PX = 11;
+const LINE_INSET = 10;
+
+function textWidth(text, px) {
+  let em = 0;
+  for (const ch of text) {
+    const c = ch.codePointAt(0);
+    em += c < 0x0530 || (c >= 0x2010 && c <= 0x2027) ? MONO_EM : c < 0x10000 ? 1.05 : 1.3;
+  }
+  return em * px;
+}
+
+/* `text` on one line, cut with an ellipsis where it would be wider than `room` pixels. */
+function fitText(text, room, px) {
   const s = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
-  return s.length > n ? s.slice(0, n - 1) + "…" : s;
+  if (textWidth(s, px) <= room) return s;
+  let out = "";
+  for (const ch of s) {
+    if (textWidth(out + ch + "…", px) > room) break;
+    out += ch;
+  }
+  return out + "…";
+}
+
+/* An arrow's label in `room` pixels: the object's name is cut before the lock mode is. */
+function fitLabel(name, mode, room) {
+  const tail = mode ? (name ? ", " : "") + mode : "";
+  const left = room - textWidth(tail, LABEL_PX);
+  return name && left >= textWidth("abc…", LABEL_PX) ? fitText(name, left, LABEL_PX) + tail : fitText(name + tail, room, LABEL_PX);
+}
+
+/* 105 is what fits between two cards side by side. */
+const LABEL_ROOMS = [310, 220, 160, 120, 105, 90, 60];
+const LABEL_SPOTS = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8];
+/* An arrow with a second one between the same two cards: its label starts nearer its own waiter, so the two sit at two heights. */
+const LABEL_SPOTS_SHARED = [0.4, 0.3, 0.2, 0.5, 0.6, 0.7, 0.8];
+const LABEL_GAP = 3;
+const LABEL_REACH = 120;
+/* The box comparisons one picture may spend on its labels. Past the first limit a label is only tried on its own curve, past the second not at all:
+   the service limits the processes of a graph and not its arrows. */
+const NEARBY_CHECKS = 1000000;
+const ALL_CHECKS = 2000000;
+
+function overlaps(a, b) {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+/* The steps around a point, nearest first. */
+const NEARBY = [];
+for (let dy = -LABEL_REACH; dy <= LABEL_REACH; dy += 8) for (let dx = -LABEL_REACH; dx <= LABEL_REACH; dx += 12) NEARBY.push([dx, dy]);
+NEARBY.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
+
+/**
+ * Where an arrow's label goes (#13781): the first place along its own curve where the text lies inside the picture and on no card, loop or
+ * other label, cut shorter before it leaves the curve, then the nearest free place. Null when there is none or `work` is used up. `taken` gets the place.
+ */
+function placeLabel(name, mode, points, taken, area, work) {
+  if (work.checks >= ALL_CHECKS) return null;
+  const tries = [...new Set(LABEL_ROOMS.map((room) => fitLabel(name, mode, Math.min(room, area.w - 2 * LABEL_GAP))))];
+  const at = (text, x, y) => {
+    const w = textWidth(text, LABEL_PX);
+    const cx = Math.min(Math.max(x, area.x + LABEL_GAP + w / 2), area.x + area.w - LABEL_GAP - w / 2);
+    /* From the top of the letters to under the baseline, with the gap around it. */
+    const box = { x: cx - w / 2 - LABEL_GAP, y: y - LABEL_PX - LABEL_GAP, w: w + 2 * LABEL_GAP, h: LABEL_PX + 3 + 2 * LABEL_GAP };
+    if (box.y < area.y || box.y + box.h > area.y + area.h) return null;
+    const hit = taken.findIndex((t) => overlaps(box, t));
+    work.checks += hit < 0 ? taken.length : hit + 1;
+    if (hit >= 0) return null;
+    taken.push(box);
+    return { text, x: cx, y };
+  };
+  for (const text of tries) {
+    for (const [x, y] of points) {
+      const spot = at(text, x, y);
+      if (spot) return spot;
+    }
+  }
+  for (const text of tries) {
+    for (const [dx, dy] of NEARBY) {
+      if (work.checks >= NEARBY_CHECKS) return null;
+      const spot = at(text, points[0][0] + dx, points[0][1] + dy);
+      if (spot) return spot;
+    }
+  }
+  return null;
 }
 
 /** The drawn graph and its side panel, from one row's `graph` object. Returns a `.dlg` div. `row` is the grid row;
@@ -175,8 +266,10 @@ export function drawDeadlockGraph(graph, row) {
   for (const q of row && Array.isArray(row.processes) ? row.processes : []) if (q && q.process_id != null) previews.set(q.process_id, q.sql_text);
   for (const p of processes) if (!p.sql_text && previews.get(p.id)) p.sql_text = previews.get(p.id);
 
-  /* A loop's label sits above the card; a card in the top row would clip it, so leave room above the canvas. */
-  const topPad = edges.some((e) => e.self) ? 20 : 0;
+  /* A loop's label sits above the card; a card in the top row would clip it, so leave room above the canvas, a line per loop of one card. */
+  const loops = new Map();
+  for (const e of edges) if (e.self) loops.set(e.waiter, (loops.get(e.waiter) || 0) + 1);
+  const topPad = 20 * Math.min(Math.max(0, ...loops.values()), 8);
   const markerId = "dlg-arrow-" + ++markerSeq;
   const canvas = svg("svg", {
     class: "dlg-svg",
@@ -223,6 +316,17 @@ export function drawDeadlockGraph(graph, row) {
   const halfW = nodeW / 2;
   const halfH = nodeH / 2;
   const edgeLabels = [];
+  const area = { x: 0, y: -topPad, w: width, h: height + topPad };
+  const taken = processes.map((p) => ({ x: num(p.x), y: num(p.y), w: nodeW, h: nodeH }));
+  for (const e of edges) {
+    const p = byId.get(e.waiter);
+    if (p && (e.self || e.waiter === e.owner)) taken.push({ x: num(p.x) + halfW - LOOP_RX, y: num(p.y) - 2 * LOOP_RY, w: 2 * LOOP_RX, h: 2 * LOOP_RY });
+  }
+  if (cycles.length > 1) cycles.forEach((c, i) => taken.push({ x: num(c.x) - CYCLE_PAD + 6, y: num(c.y) - CYCLE_PAD + 3, w: textWidth("Cycle " + (i + 1), LABEL_PX), h: LABEL_PX + 3 }));
+  const pairOf = (e) => (e.waiter < e.owner ? [e.waiter, e.owner] : [e.owner, e.waiter]).join("\u0001");
+  const work = { checks: 0 };
+  const pairs = new Map();
+  for (const e of edges) pairs.set(pairOf(e), (pairs.get(pairOf(e)) || 0) + 1);
   for (const e of edges) {
     const waiter = byId.get(e.waiter);
     const owner = byId.get(e.owner);
@@ -231,19 +335,17 @@ export function drawDeadlockGraph(graph, row) {
     const wy = num(waiter.y) + halfH;
     const ox = num(owner.x) + halfW;
     const oy = num(owner.y) + halfH;
-    let d;
-    let ax;
-    let ay;
+    let line;
+    let points;
     if (e.self || waiter === owner) {
       /* A parallel thread waiting on its own exchange: a loop over the top of the card. */
       const top = num(waiter.y);
       const cy = top - LOOP_RY;
-      canvas.appendChild(svg("ellipse", { class: "dlg-edge dlg-loop", cx: round1(wx), cy: round1(cy), rx: LOOP_RX, ry: LOOP_RY }));
+      line = svg("ellipse", { class: "dlg-edge dlg-loop", cx: round1(wx), cy: round1(cy), rx: LOOP_RX, ry: LOOP_RY });
+      canvas.appendChild(line);
       /* The arrowhead at the foot of the loop, pointing down into the card. */
       canvas.appendChild(svg("path", { class: "dlg-arrowhead dlg-loop-head", d: "M " + round1(wx + 6) + " " + round1(top) + " L " + round1(wx) + " " + round1(top - 12) + " L " + round1(wx + 12) + " " + round1(top - 12) + " z" }));
-      d = null;
-      ax = wx;
-      ay = top - 36; /* above the loop, as the desktop puts it */
+      points = [[wx, top - 38]]; /* above the loop, as the desktop puts it */
     } else {
       const [sx, sy] = clipToRect(wx, wy, ox, oy, halfW, halfH);
       const [ex, ey] = clipToRect(ox, oy, wx, wy, halfW, halfH);
@@ -254,20 +356,28 @@ export function drawDeadlockGraph(graph, row) {
       dy /= len;
       const mx = (sx + ex) / 2 + -dy * BOW;
       const my = (sy + ey) / 2 + dx * BOW;
-      d = "M " + round1(sx) + " " + round1(sy) + " Q " + round1(mx) + " " + round1(my) + " " + round1(ex) + " " + round1(ey);
-      ax = 0.25 * sx + 0.5 * mx + 0.25 * ex;
-      ay = 0.25 * sy + 0.5 * my + 0.25 * ey;
+      const d = "M " + round1(sx) + " " + round1(sy) + " Q " + round1(mx) + " " + round1(my) + " " + round1(ex) + " " + round1(ey);
+      line = svg("path", { class: "dlg-edge", d, "marker-end": "url(#" + markerId + ")" });
+      canvas.appendChild(line);
+      const on = (t, a, b, c) => (1 - t) * (1 - t) * a + 2 * t * (1 - t) * b + t * t * c;
+      /* The baseline is under the point, so the letters are centred on the curve. */
+      points = (pairs.get(pairOf(e)) > 1 ? LABEL_SPOTS_SHARED : LABEL_SPOTS).map((t) => [on(t, sx, mx, ex), on(t, sy, my, ey) + 4]);
     }
-    if (d) canvas.appendChild(svg("path", { class: "dlg-edge", d, "marker-end": "url(#" + markerId + ")" }));
-    const label = [shortResource(e.resource_label) || e.resource_kind || "", e.request_mode || ""].filter(Boolean).join(", ");
-    if (label) {
-      const t = svgText({ class: "dlg-edge-label", x: round1(ax), y: round1(ay), "text-anchor": "middle" }, label);
+    const name = shortResource(e.resource_label) || e.resource_kind || "";
+    if (name || e.request_mode) {
       const tip = svg("title");
       tip.textContent =
         (e.resource_label ? e.resource_label + "\n" : "") +
         "Waiter requests " + (e.request_mode || "?") + ", owner holds " + (e.owner_mode || "?") + (e.resource_kind ? " (" + e.resource_kind + ")" : "");
-      t.appendChild(tip);
-      edgeLabels.push(t);
+      const spot = placeLabel(name, e.request_mode || "", points, taken, area, work);
+      if (spot) {
+        const t = svgText({ class: "dlg-edge-label", x: round1(spot.x), y: round1(spot.y), "text-anchor": "middle" }, spot.text);
+        t.appendChild(tip);
+        edgeLabels.push(t);
+      } else {
+        /* No free place: the arrow or loop itself carries the tooltip. */
+        line.appendChild(tip);
+      }
     }
   }
   /* Labels last, so a card or a curve never hides one. */
@@ -334,11 +444,11 @@ export function drawDeadlockGraph(graph, row) {
       p.proc_name || "",
       p.contended_object || "",
       [p.lock_mode ? "lock " + p.lock_mode : "", p.wait_time_ms != null ? "wait " + p.wait_time_ms + " ms" : ""].filter(Boolean).join(", "),
-      clip(withheldDisplayText(p.sql_text), SQL_PREVIEW),
+      withheldDisplayText(p.sql_text),
     ];
     let y = 46;
     for (const line of lines) {
-      if (line) g.appendChild(svgText({ class: "dlg-line", x: 10, y }, clip(line, 34)));
+      if (line) g.appendChild(svgText({ class: "dlg-line", x: LINE_INSET, y }, fitText(line, nodeW - 2 * LINE_INSET, LINE_PX)));
       y += 24;
     }
     const pick = () => select(p);

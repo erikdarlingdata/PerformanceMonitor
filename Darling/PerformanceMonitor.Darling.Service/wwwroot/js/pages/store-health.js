@@ -447,6 +447,13 @@ function failure(res) {
   return res.kind === "data" ? null : errorStrip("The store did not answer.");
 }
 
+/** The read's own sentence that a part's figures are old and what came of reading them again (#13781), or [] when the reply has none. */
+function staleNote(d, part) {
+  const note = d[part + "_stale_note"];
+  /* The page writes the read time itself, so the pointer to the reply's field goes. */
+  return typeof note === "string" && note ? [noticeStrip(note.replace(/ \(see \w+_as_of\)/, ""))] : [];
+}
+
 /* ─────────────────────────── the header and the tables ─────────────────────────── */
 
 /** One figure tile. The number points at its label and sub-line, so a screen reader reads the figure with its words. `used` keeps the ids unique within one draw. */
@@ -494,6 +501,7 @@ function drawTables(res, headerBox, tablesBox) {
   else if (typeof d.autovacuum_settings_left_out_note === "string" && d.autovacuum_settings_left_out_note) {
     head.push(noticeStrip("The autovacuum settings were left out. " + d.autovacuum_settings_left_out_note));
   }
+  head.push(...staleNote(d, "autovacuum_settings"));
   const reasons = d.without_estimate_by_reason && typeof d.without_estimate_by_reason === "object" ? Object.entries(d.without_estimate_by_reason) : [];
   if (reasons.length) {
     const text = d.without_estimate_reason_text || {};
@@ -505,7 +513,7 @@ function drawTables(res, headerBox, tablesBox) {
   }
   mount(headerBox, head);
 
-  const parts = [];
+  const parts = staleNote(d, "tables");
   if (d.truncated === true) parts.push(noticeStrip("The grid lists " + fmtInt(d.tables_returned) + " of the " + fmtInt(d.store_tables) + " tables."));
   parts.push(gridTable(rows, {
     id: "store-health|tables",
@@ -585,6 +593,7 @@ function drawIndexes(res, indexesBox, coverageBox) {
   ];
   const readAt = readAtLine("Indexes", d.indexes_as_of, d.indexes_age_seconds);
   if (readAt) parts.push(el("div", { class: "meta", text: readAt + "." }));
+  parts.push(...staleNote(d, "indexes"));
   if (d.indexes_truncated === true) parts.push(noticeStrip("The grid lists " + fmtInt(d.indexes_returned) + " of the " + fmtInt(total) + " indexes."));
   parts.push(gridTable(rows, {
     id: "store-health|indexes",
@@ -606,12 +615,13 @@ function drawIndexes(res, indexesBox, coverageBox) {
   }
   const incomplete = incompleteCoverage(d.partition_index_coverage);
   if (!incomplete.length) {
-    mount(coverageBox, el("div", { class: "meta", text: COVERAGE_CLEAN_LINE }));
+    mount(coverageBox, [el("div", { class: "meta", text: COVERAGE_CLEAN_LINE }), ...staleNote(d, "partition_index_coverage")]);
     return;
   }
   mount(coverageBox, [
     el("h3", { class: "section-title", text: "Partition index coverage" }),
     el("div", { class: "meta", text: "These partitioned tables have partitions that miss an index of their parent or hold it invalid." }),
+    ...staleNote(d, "partition_index_coverage"),
     gridTable(incomplete, { id: "store-health|coverage", title: "Partition index coverage", columns: COVERAGE_COLUMNS }),
   ]);
 }

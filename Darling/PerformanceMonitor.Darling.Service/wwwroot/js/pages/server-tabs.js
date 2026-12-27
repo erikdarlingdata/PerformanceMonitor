@@ -584,7 +584,19 @@ export const SERVER_TABS = [
         "databases",
         PVS_COLUMNS,
         SNAPSHOT,
-        "No PVS rows. The collector reads a SQL Server 2019+ DMV, and a server with Accelerated Database Recovery off has nothing to report."
+        "No PVS rows. The collector reads a SQL Server 2019+ DMV, and a server with Accelerated Database Recovery off has nothing to report.",
+        2,
+        /* A database held only as an availability group secondary copy has no row here; the read says so, with rows and without (#13781). */
+        "secondary_replica_note",
+        null,
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        false,
+        { noteOnEmpty: true }
       ),
     ],
   },

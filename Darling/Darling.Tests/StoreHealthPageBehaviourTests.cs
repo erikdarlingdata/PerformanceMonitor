@@ -235,6 +235,17 @@ public sealed class StoreHealthPageBehaviourTests
         Assert.Contains("All partitions", clean.GetProperty("text").GetString()!, StringComparison.Ordinal);
     }
 
+    /// <summary>#13781: a part that answers with old figures says so once, in the section it is about.</summary>
+    [Theory]
+    [InlineData("incomplete")]
+    [InlineData("whole")]
+    public void APartWithOldFigures_ShowsItsNoteOnce_InItsOwnSection(string coverage)
+    {
+        var drawn = Result.Value.GetProperty("stale").GetProperty(coverage).EnumerateArray()
+            .SelectMany(s => s[1].EnumerateArray().Select(t => s[0].GetInt32() + " " + t.GetString()!.Split(" part ")[0])).ToArray();
+        Assert.Equal(new[] { "1 The autovacuum settings", "4 The tables", "7 The indexes", "8 The partition index coverage" }, drawn);
+    }
+
     [Fact]
     public void WhenOnlyTheCoverageReadRanPastItsLimit_TheIndexRowsStay_AndTheCoverageSectionSaysItWasLeftOut()
     {

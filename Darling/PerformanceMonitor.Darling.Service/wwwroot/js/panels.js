@@ -445,6 +445,9 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     }
     const strip = panelEmptyStrip(desc, res);
     mountLoaded(body, [kept, readPinStrip(desc, res), saysClaim(strip) ? null : windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), strip], desc, true);
+    /* #13781: `noteOnEmpty`: the empty reply carries the panel's note too, and it says why rows are missing. */
+    const emptyNote = desc.noteOnEmpty === true && desc.noteKey ? getPath(res.data, desc.noteKey) : null;
+    if (typeof emptyNote === "string" && emptyNote.trim()) body.appendChild(noteStrip(desc, emptyNote, res.data));
     return;
   }
 

@@ -1070,6 +1070,17 @@ class InFlightLimiter {
   }
 }
 
+/* #13781: a finding's story with its times in the display zone. The Window and Last analyzed lines are the endpoint's own UTC instants. In the prose only
+   a whole date and time with "UTC" or "Z" after it moves: the text can quote statements and a server's own clock, so a quoted or zoneless stamp stays. */
+function localizeStoryText(text) {
+  if (typeof text !== "string") return text;
+  return text
+    .replace(/^(\*\*(?:Window|Last analyzed):\*\* )(.*)$/gm, (m, lead, value) => lead + localizeIsoText(value))
+    /* "A to B UTC": the zone is that of both. */
+    .replace(/(?<!['"])\b(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)(?= (?:to|-|–) \d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? UTC\b)/g, "$1 UTC")
+    .replace(/(?<!['"])\b\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?(?: UTC|Z)\b(?!['"])/g, (m) => localizeIsoText(m, { minutes: true }));
+}
+
 /* One alert-notebook cell -> a document block. header/status render directly from the endpoint's own facts (no
    read); a read cell queues on the limiter, then renders through the SAME v1 renderPanel dashboards use —
    explicit `viz` per cell, no derive.js guessing (#4222). A stale/empty firing (no alert, "Unknown" status, an
@@ -1097,7 +1108,7 @@ function renderAlertCell(cell, index, readSet, sourceSet, scope, opts, limiter) 
   }
   /* A markdown cell is prose: no load, so no slot — the same air-gapped renderMarkdown a saved notebook uses. */
   if (cell.type === "markdown") {
-    return renderCell(cell, readSet, sourceSet, scope);
+    return renderCell({ ...cell, text: localizeStoryText(cell.text) }, readSet, sourceSet, scope);
   }
   /* A composed panel cell (a chart): saved mode's own renderCell -> panelOrError -> renderComposedPanelCard path,
      scoped to the alert's server and windowed by the cell's own `range` (the scope's hours only apply once "Open
