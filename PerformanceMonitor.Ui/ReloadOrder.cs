@@ -17,6 +17,16 @@ internal sealed class ReloadOrder
     private int _newest;
     private int _ended;
 
+    /// <summary>True once the window closed: a reload then has nowhere to show its answer, so none should begin.</summary>
+    internal bool Closed { get; private set; }
+
+    /// <summary>The window closed. A running reload is out of date, and no save needs another one.</summary>
+    internal void Close()
+    {
+        Closed = true;
+        _newest++;
+    }
+
     /// <summary>A reload begins. Every earlier one is out of date from here on.</summary>
     internal int Begin() => ++_newest;
 
@@ -36,5 +46,5 @@ internal sealed class ReloadOrder
     internal int? Mark() => _newest == _ended ? _newest : null;
 
     /// <summary>True when a reload ran at any time since <paramref name="mark"/> was taken.</summary>
-    internal bool RanBeside(int? mark) => mark != _newest;
+    internal bool RanBeside(int? mark) => !Closed && mark != _newest;
 }

@@ -25,14 +25,14 @@ public sealed class ManageTagsOlderAnswerTests
     private static readonly DarlingTag One = new(1, "One", null, 0);
     private static readonly DarlingTag Two = new(2, "Two", null, 1);
 
-    private static void OnWindow(Func<ManageTagsWindow, List<TaskCompletionSource<(List<DarlingTag> Tags, List<DarlingTagAssignment> Assignments)>>, Task> body) =>
+    private static void OnWindow(Func<ManageTagsWindow, List<TaskCompletionSource<(List<DarlingTag> Tags, List<DarlingTagAssignment> Assignments)>>, Task> body, params DarlingServer[] more) =>
         StaTestThread.Run(async () =>
         {
             _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var reads = new List<TaskCompletionSource<(List<DarlingTag> Tags, List<DarlingTagAssignment> Assignments)>>();
             var window = new ManageTagsWindow(
                 new ViewerDataService("Host=127.0.0.1;Port=1;Username=u;Database=d"),
-                new List<DarlingServer> { new(41, "Sales", "Sales", true, null) })
+                [new(41, "Sales", "Sales", true, null), .. more])
             {
                 ReadTags = () =>
                 {
@@ -119,4 +119,24 @@ public sealed class ManageTagsOlderAnswerTests
         Pick("One");
         Assert.True(Ticked());
     });
+
+    [Fact]
+    public void CheckAllUnderAFilterThatIsClearedMeanwhile_TicksOnlyTheServersItSaved() => OnWindow(async (window, reads) =>
+    {
+        var opening = Reload(window);
+        reads[0].SetResult(([One], []));
+        await opening;
+        typeof(ManageTagsWindow).GetField("_selectedNode", Private)!.SetValue(window, window.TagTree.ItemsSource.Cast<TagNode>().Single());
+        var save = new TaskCompletionSource();
+        window.SaveAssignment = (_, _, _) => save.Task;
+
+        window.ServerFilterBox.Text = "Sales";
+        var checkAll = (Task)typeof(ManageTagsWindow).GetMethod("BulkSetAsync", Private)!.Invoke(window, [true])!;
+        window.ServerFilterBox.Text = "";
+        save.SetResult();
+        await checkAll;
+
+        Assert.Equal([41], window.ServerCheckList.ItemsSource.Cast<ServerCheckItem>().Where(i => i.IsChecked).Select(i => i.ServerId));
+        Assert.Equal(2, window.ServerCheckList.Items.Count);
+    }, new DarlingServer(42, "Web", "Web", true, null));
 }

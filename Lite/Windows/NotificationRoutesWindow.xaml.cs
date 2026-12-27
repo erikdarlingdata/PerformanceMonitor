@@ -41,7 +41,11 @@ public partial class NotificationRoutesWindow : Window
     internal NotificationRoutesWindow(DuckDbNotificationRouteStore store, LocalDataService dataService, ServerManager serverManager)
     {
         InitializeComponent();
-        Closed += (_, _) => _routesLoad++;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _routesLoad++;
+        };
         _store = store;
         _dataService = dataService;
         _serverManager = serverManager;
@@ -55,9 +59,16 @@ public partial class NotificationRoutesWindow : Window
     }
 
     private int _routesLoad;
+    private bool _closed;
 
     private async Task LoadRoutesAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
         var load = ++_routesLoad;
         try
         {

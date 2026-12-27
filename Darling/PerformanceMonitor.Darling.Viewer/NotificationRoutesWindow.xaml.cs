@@ -49,7 +49,7 @@ public partial class NotificationRoutesWindow : Window
         }
 
         RoutesGrid.ItemsSource = _routes;
-        Closed += (_, _) => _reloads.Begin();
+        Closed += (_, _) => _reloads.Close();
         Loaded += async (_, _) => await LoadRoutesAsync();
     }
 
@@ -57,6 +57,11 @@ public partial class NotificationRoutesWindow : Window
 
     private async System.Threading.Tasks.Task LoadRoutesAsync()
     {
+        if (_reloads.Closed)
+        {
+            return;
+        }
+
         var load = _reloads.Begin();
         try
         {

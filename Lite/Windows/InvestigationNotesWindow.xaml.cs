@@ -35,7 +35,11 @@ public partial class InvestigationNotesWindow : Window
     internal InvestigationNotesWindow(IInvestigationNoteStore store)
     {
         InitializeComponent();
-        Closed += (_, _) => _notesLoad++;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _notesLoad++;
+        };
         _store = store ?? throw new ArgumentNullException(nameof(store));
         NotesGrid.ItemsSource = _rows;
         Loaded += async (_, _) => await LoadNotesAsync();
@@ -52,9 +56,16 @@ public partial class InvestigationNotesWindow : Window
         Task.Run(() => PendingNotesPage.ReadAsync(store));
 
     private int _notesLoad;
+    private bool _closed;
 
     private async Task LoadNotesAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
         var load = ++_notesLoad;
         try
         {

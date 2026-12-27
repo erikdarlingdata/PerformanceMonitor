@@ -39,7 +39,11 @@ public partial class ManageServersWindow : Window
     public ManageServersWindow(ViewerServerStore serverStore, ViewerProfileStore profileStore, ViewerDataService? dataService)
     {
         InitializeComponent();
-        Closed += (_, _) => _gridLoad++;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _gridLoad++;
+        };
         _serverStore = serverStore;
         _profileStore = profileStore;
         _dataService = dataService;
@@ -47,9 +51,16 @@ public partial class ManageServersWindow : Window
     }
 
     private int _gridLoad;
+    private bool _closed;
 
     private async Task RefreshGridAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
         var load = ++_gridLoad;
         var appVersion = GetAppVersion();
         ViewerVersionBlock.Text = ServiceVersionText.ViewerLine(appVersion);

@@ -32,7 +32,11 @@ public partial class MuteRulesWindow : Window
     public MuteRulesWindow(ViewerDataService dataService)
     {
         InitializeComponent();
-        Closed += (_, _) => _rulesLoad++;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _rulesLoad++;
+        };
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         /* V8 security hardening: a read-only connection views rules but can't Add/Edit/Toggle/Delete/
            Purge them — replace the action buttons with an explaining banner. The reactive 42501 catch
@@ -49,9 +53,16 @@ public partial class MuteRulesWindow : Window
     }
 
     private int _rulesLoad;
+    private bool _closed;
 
     private async System.Threading.Tasks.Task LoadRulesAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
         var load = ++_rulesLoad;
         try
         {
@@ -62,11 +73,15 @@ public partial class MuteRulesWindow : Window
                 return;
             }
 
+            var picked = (RulesGrid.SelectedItem as MuteRule)?.Id;
             _rules.Clear();
             foreach (var rule in rules)
             {
                 _rules.Add(rule);
             }
+
+            /* The rule picked now stays picked, so Pause offers the way back and Delete keeps its rule. */
+            RulesGrid.SelectedItem = picked is null ? null : _rules.FirstOrDefault(r => r.Id == picked);
 
             NoRulesMessage.Visibility = _rules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -120,9 +135,6 @@ public partial class MuteRulesWindow : Window
         {
             await _dataService.SetMuteRuleEnabledAsync(selected.Id, !selected.Enabled);
             await LoadRulesAsync();
-            /* The rule stays selected, so the button now offers the way back. */
-            RulesGrid.SelectedItem = _rules.FirstOrDefault(r => r.Id == selected.Id);
-
             RulesGrid.Focus();
         }
         catch (Exception ex)

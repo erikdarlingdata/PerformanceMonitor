@@ -31,7 +31,11 @@ public partial class KnownPatternsWindow : Window
     public KnownPatternsWindow(ViewerDataService dataService)
     {
         InitializeComponent();
-        Closed += (_, _) => _patternsLoad++;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _patternsLoad++;
+        };
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         PatternsGrid.ItemsSource = _rows;
 
@@ -51,9 +55,16 @@ public partial class KnownPatternsWindow : Window
     }
 
     private int _patternsLoad;
+    private bool _closed;
 
     private async Task LoadAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
         var load = ++_patternsLoad;
         try
         {

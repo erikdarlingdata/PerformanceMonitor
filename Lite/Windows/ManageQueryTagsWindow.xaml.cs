@@ -66,6 +66,11 @@ public partial class ManageQueryTagsWindow : Window
     public ManageQueryTagsWindow(LocalDataService dataService, IReadOnlyList<ServerConnection> servers)
     {
         InitializeComponent();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _reload++;
+        };
         _dataService = dataService;
         _model = new ManageQueryTagsModel(dataService);
         ReadAssignments = tagId => Task.Run(() => _dataService.GetQueryTagAssignmentsAsync(tagId));
@@ -85,6 +90,7 @@ public partial class ManageQueryTagsWindow : Window
     private string ServerName(int? id) => id is null ? "All servers" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"Server {id}";
 
     private int _reload;
+    private bool _closed;
     private int _assignmentsLoad;
     private int? _shownAssignmentsTag;
     private string? _assignmentsFailure;
@@ -94,6 +100,12 @@ public partial class ManageQueryTagsWindow : Window
 
     internal async Task ReloadAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
         var reload = ++_reload;
         try
         {

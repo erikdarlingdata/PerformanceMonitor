@@ -114,7 +114,7 @@ public partial class ManageTagsWindow : Window
     public ManageTagsWindow(LocalDataService dataService, IReadOnlyList<ServerConnection> servers)
     {
         InitializeComponent();
-        Closed += (_, _) => _reloads.Begin();
+        Closed += (_, _) => _reloads.Close();
 
         _dataService = dataService;
         /* #5457: both reads run on the pool, not the dispatcher: each takes the store read lock, which an archive or
@@ -136,6 +136,11 @@ public partial class ManageTagsWindow : Window
 
     private async Task ReloadTagsAsync()
     {
+        if (_reloads.Closed)
+        {
+            return;
+        }
+
         var load = _reloads.Begin();
         try
         {
