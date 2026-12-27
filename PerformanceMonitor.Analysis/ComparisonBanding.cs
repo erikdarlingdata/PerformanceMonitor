@@ -263,8 +263,8 @@ public static class ComparisonBanding
                 || grouped.StartsWith("LCK_M_RIn_", StringComparison.Ordinal)
                 || grouped.StartsWith("LCK_M_RX_", StringComparison.Ordinal) => "lock_contention",
             "DEADLOCKS" => "deadlocking",
-            // Graph latch_contention: LATCH_EX → TEMPDB_USAGE / CXPACKET; PAGELATCH_UP is the tempdb
-            // allocation latch. TEMPDB_USAGE itself is a space reading and stays its own family.
+            // Graph latch_contention: LATCH_EX → TEMPDB_USAGE / CXPACKET; PAGELATCH_UP is the
+            // allocation page latch. TEMPDB_USAGE itself is a space reading and stays its own family.
             "LATCH_EX" or "LATCH_SH" or "PAGELATCH_UP" => "latch_contention",
             _ => grouped
         };

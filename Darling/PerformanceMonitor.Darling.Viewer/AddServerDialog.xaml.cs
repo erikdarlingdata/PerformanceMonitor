@@ -67,6 +67,10 @@ public partial class AddServerDialog : Window
         _serverStore = serverStore;
         _profileStore = profileStore;
         PopulateProfilePicker();
+        ReadOccupant = row => _dataService!.GetMonitoredServerByAddressAsync(row.Host, row.Database, row.ReadOnlyIntent, row.IsPostgres, row.Port);
+        WriteServer = WriteServerAsync;
+        Closing += (_, e) => e.Cancel |= _writing;
+        Closed += (_, _) => _closed = true;
 
         if (!string.IsNullOrWhiteSpace(seedServerName))
         {
@@ -141,12 +145,7 @@ public partial class AddServerDialog : Window
             ?? CapturePlansBox.Items[0];
         FavoriteCheckBox.IsChecked = isFavorite;
 
-        EncryptModeComboBox.SelectedIndex = existing.EncryptMode switch
-        {
-            "Mandatory" => 1,
-            "Strict" => 2,
-            _ => 0
-        };
+        EncryptModeComboBox.SelectedIndex = EncryptBoxIndexFor(existing.EncryptMode);
 
         if (string.Equals(existing.Auth, ServerStoreCredential.Sql, StringComparison.OrdinalIgnoreCase))
         {
@@ -386,12 +385,30 @@ public partial class AddServerDialog : Window
         return (cost, null);
     }
 
-    private string GetSelectedEncryptMode() => EncryptModeComboBox.SelectedIndex switch
+    /// <summary>The Encryption box position of a stored mode, read as the service reads it: any case, and an unknown or blank word is Mandatory.</summary>
+    internal static int EncryptBoxIndexFor(string? encryptMode) => encryptMode?.Trim().ToUpperInvariant() switch
     {
-        1 => "Mandatory",
-        2 => "Strict",
-        _ => "Optional"
+        "OPTIONAL" => 0,
+        "STRICT" => 2,
+        _ => 1
     };
+
+    /// <summary>The mode to save. An edit that leaves the box where the stored word put it keeps that word (#13516).</summary>
+    private string GetSelectedEncryptMode()
+    {
+        var index = EncryptModeComboBox.SelectedIndex;
+        if (_existing is not null && index == EncryptBoxIndexFor(_existing.EncryptMode))
+        {
+            return _existing.EncryptMode;
+        }
+
+        return index switch
+        {
+            1 => "Mandatory",
+            2 => "Strict",
+            _ => "Optional"
+        };
+    }
 
     private static string KeepStoredSecretHint(string what) =>
         $"Leave the {what} blank to keep the stored one. If you change how the server is reached (address, database, login or encryption settings), enter it again.";
@@ -933,9 +950,43 @@ public partial class AddServerDialog : Window
         _ => "Not saved: nothing was written. Try again.",
     };
 
+    /* A window closed before the write saves nothing. */
+    private bool _closed;
+
+    /* A write in flight keeps the window open, so its answer has somewhere to show (#13503). */
+    private bool _writing;
+
+    /// <summary>The read of the server that already holds an address. Settable for tests.</summary>
+    internal Func<MonitoredServerRow, Task<MonitoredServerRow?>> ReadOccupant { get; set; }
+
+    /// <summary>The write behind Save, <see cref="WriteServerAsync"/>. Settable for tests.</summary>
+    internal Func<MonitoredServerRow, Task<string?>> WriteServer { get; set; }
+
+    /// <summary>Writes the row, and answers null when it saved and otherwise the text to show.</summary>
+    private async Task<string?> WriteServerAsync(MonitoredServerRow row)
+    {
+        if (_originalServerId is null)
+        {
+            /* An ADD (#4789) writes only into a free id. The id is a 32-bit hash of the identity, so a
+               DIFFERENT server can already hold the one this row derived, and the upsert below would
+               rewrite that server with this address: it stops being monitored and its collected history
+               shows under the new one. The insert leaves the holder alone, and what it finds there decides
+               the message — the same server is "already monitored", a different one is an id collision —
+               and neither saves anything. */
+            var addResult = await _dataService!.AddMonitoredServerAsync(row);
+            return addResult.Outcome == MonitoredServerAddOutcome.Added ? null : DescribeRefusedAdd(addResult);
+        }
+
+        /* One row, one identity, in place — no delete. The upsert's ON CONFLICT (server_id) arm rewrites
+           the address on the row that already owns this id, so the server's collected history stays
+           attached to it. */
+        await _dataService!.UpsertMonitoredServerAsync(row);
+        return null;
+    }
+
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null)
+        if (_dataService is null || _writing)
         {
             return;
         }
@@ -946,6 +997,11 @@ public partial class AddServerDialog : Window
 
             /* Build (incl. sealing the password) inside the try so nothing escapes this async void. */
             var (row, error) = await BuildSealedRowFromFormAsync();
+            if (_closed)
+            {
+                return;
+            }
+
             if (row is null)
             {
                 StatusText.Text = error;
@@ -964,8 +1020,12 @@ public partial class AddServerDialog : Window
                renames or re-credentials the server. #3499 widened the address to the full #2218 identity
                (engine + port), so a PostgreSQL target no longer collides with a SQL Server registration that
                merely shares its host — the guard was comparing a narrower identity than the product keys on. */
-            var occupant = await _dataService.GetMonitoredServerByAddressAsync(
-                row.Host, row.Database, row.ReadOnlyIntent, row.IsPostgres, row.Port);
+            var occupant = await ReadOccupant(row);
+            if (_closed)
+            {
+                return;
+            }
+
             if (occupant is not null && occupant.ServerId != row.ServerId)
             {
                 StatusText.Text = AlreadyMonitoredMessage;
@@ -973,28 +1033,23 @@ public partial class AddServerDialog : Window
                 return;
             }
 
-            if (_originalServerId is null)
+            string? refusal;
+            StatusText.Text = "Saving…";
+            _writing = true;
+            try
             {
-                /* An ADD (#4789) writes only into a free id. The id is a 32-bit hash of the identity, so a
-                   DIFFERENT server can already hold the one this row derived, and the upsert below would
-                   rewrite that server with this address: it stops being monitored and its collected history
-                   shows under the new one. The insert leaves the holder alone, and what it finds there decides
-                   the message — the same server is "already monitored", a different one is an id collision —
-                   and neither saves anything. */
-                var addResult = await _dataService.AddMonitoredServerAsync(row);
-                if (addResult.Outcome != MonitoredServerAddOutcome.Added)
-                {
-                    StatusText.Text = DescribeRefusedAdd(addResult);
-                    SaveButton.IsEnabled = true;
-                    return;
-                }
+                refusal = await WriteServer(row);
             }
-            else
+            finally
             {
-                /* One row, one identity, in place — no delete. The upsert's ON CONFLICT (server_id) arm rewrites
-                   the address on the row that already owns this id, so the server's collected history stays
-                   attached to it. */
-                await _dataService.UpsertMonitoredServerAsync(row);
+                _writing = false;
+            }
+
+            if (refusal is not null)
+            {
+                StatusText.Text = refusal;
+                SaveButton.IsEnabled = true;
+                return;
             }
 
             /* Favorites are viewer-local (the service never reads them), filed under the server's id, which an
@@ -1004,8 +1059,11 @@ public partial class AddServerDialog : Window
             _serverStore.SetFavorite(row.ServerId, FavoriteCheckBox.IsChecked == true, _existing?.Host, row.Host);
 
             SavedDisplayName = row.Name;
-            DialogResult = true;
-            Close();
+            if (!this.IsGone())
+            {
+                DialogResult = true;
+                Close();
+            }
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -1061,7 +1119,8 @@ public partial class AddServerDialog : Window
 
     private async void TestConnectionButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null || _testInFlight)
+        /* A test turns Save back on when it ends, so none starts while a save has it off. */
+        if (_dataService is null || _testInFlight || !SaveButton.IsEnabled)
         {
             return;
         }

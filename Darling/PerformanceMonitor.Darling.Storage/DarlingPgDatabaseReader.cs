@@ -71,7 +71,7 @@ public static class DarlingPgDatabaseReader
     /// <c>SUM(...) OVER ()</c> over the grouped result under the same <c>HAVING</c> (#3653), read off the last row. $1
     /// server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
-    public const string PgDatabaseSql = """
+    public static readonly string PgDatabaseSql = $"""
         WITH sampled AS (
             SELECT
                 database_name,
@@ -100,7 +100,8 @@ public static class DarlingPgDatabaseReader
                    of the series" - and answers it from the row's position rather than from a value that
                    means something else. Proven both directions against live PostgreSQL 17. */
                 (ROW_NUMBER() OVER series > 1
-                 AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
+                 AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here,
+                {PostmasterRestart.OtherNodeByStampSql("stats_reset")} AS other_node
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -117,13 +118,13 @@ public static class DarlingPgDatabaseReader
                 stats_reset,
                 numbackends,
                 reset_here,
-                GREATEST(raw_xact_commit, 0)   AS d_xact_commit,
-                GREATEST(raw_xact_rollback, 0) AS d_xact_rollback,
-                GREATEST(raw_blks_read, 0)     AS d_blks_read,
-                GREATEST(raw_blks_hit, 0)      AS d_blks_hit,
-                GREATEST(raw_temp_files, 0)    AS d_temp_files,
-                GREATEST(raw_temp_bytes, 0)    AS d_temp_bytes,
-                GREATEST(raw_deadlocks, 0)     AS d_deadlocks,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_xact_commit, 0) END   AS d_xact_commit,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_xact_rollback, 0) END AS d_xact_rollback,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_blks_read, 0) END     AS d_blks_read,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_blks_hit, 0) END      AS d_blks_hit,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_temp_files, 0) END    AS d_temp_files,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_temp_bytes, 0) END    AS d_temp_bytes,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_deadlocks, 0) END     AS d_deadlocks,
                 /* The implicit reset: ANY counter below its predecessor. LEAST ignores NULLs the way
                    GREATEST does, so the first sample of a series - every raw NULL - yields NULL, and
                    NULL < 0 is NULL, which the FILTER below does not count. */
@@ -206,10 +207,10 @@ public static class DarlingPgDatabaseReader
 
     /// <summary>
     /// The V367 counters differenced like <see cref="PgDatabaseSql"/>. A counter that went down counts zero, so it is a
-    /// lower bound after a reset. The clamp is a CASE, not GREATEST, which ignores NULL and would turn an unsampled column
+    /// lower bound after a reset. A step to another node counts nothing (#13421). The clamp is a CASE, not GREATEST, which ignores NULL and would turn an unsampled column
     /// into a zero. A separate statement so the page's rows and ordering do not move. $1 server_id, $2/$3 window.
     /// </summary>
-    public const string PgDatabaseCountersSql = """
+    public const string PgDatabaseCountersSql = $"""
         WITH sampled AS (
             SELECT
                 database_name,
@@ -232,7 +233,8 @@ public static class DarlingPgDatabaseReader
                 parallel_workers_launched  - LAG(parallel_workers_launched)  OVER series AS c_parallel_workers_launched,
                 /* #12433: the newest filled sample's checksum count, whose NULL tells checksums off from captures made before the major was known. */
                 (LAST_VALUE(checksum_failures) OVER newest) IS NULL AS newest_checksum_is_null,
-                checksum_failures                                   AS raw_checksum_failures
+                checksum_failures                                   AS raw_checksum_failures,
+                {PostmasterRestart.OtherNodeByStatsResetSql} AS other_node
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -256,22 +258,22 @@ public static class DarlingPgDatabaseReader
         )
         SELECT
             database_name,
-            CAST(SUM((CASE WHEN c_conflicts < 0 THEN 0 ELSE c_conflicts END)) AS bigint)          AS conflicts,
-            CAST(SUM((CASE WHEN c_checksum_failures < 0 THEN 0 ELSE c_checksum_failures END)) AS bigint)  AS checksum_failures,
-            CAST(SUM((CASE WHEN c_tup_returned < 0 THEN 0 ELSE c_tup_returned END)) AS bigint)       AS tup_returned,
-            CAST(SUM((CASE WHEN c_tup_fetched < 0 THEN 0 ELSE c_tup_fetched END)) AS bigint)        AS tup_fetched,
-            CAST(SUM((CASE WHEN c_tup_inserted < 0 THEN 0 ELSE c_tup_inserted END)) AS bigint)       AS tup_inserted,
-            CAST(SUM((CASE WHEN c_tup_updated < 0 THEN 0 ELSE c_tup_updated END)) AS bigint)        AS tup_updated,
-            CAST(SUM((CASE WHEN c_tup_deleted < 0 THEN 0 ELSE c_tup_deleted END)) AS bigint)        AS tup_deleted,
-            CAST(SUM((CASE WHEN c_session_time < 0 THEN 0 ELSE c_session_time END)) AS double precision)  AS session_time,
-            CAST(SUM((CASE WHEN c_active_time < 0 THEN 0 ELSE c_active_time END)) AS double precision)   AS active_time,
-            CAST(SUM((CASE WHEN c_idle_in_transaction_time < 0 THEN 0 ELSE c_idle_in_transaction_time END)) AS double precision) AS idle_in_transaction_time,
-            CAST(SUM((CASE WHEN c_sessions < 0 THEN 0 ELSE c_sessions END)) AS bigint)           AS sessions,
-            CAST(SUM((CASE WHEN c_sessions_abandoned < 0 THEN 0 ELSE c_sessions_abandoned END)) AS bigint) AS sessions_abandoned,
-            CAST(SUM((CASE WHEN c_sessions_fatal < 0 THEN 0 ELSE c_sessions_fatal END)) AS bigint)     AS sessions_fatal,
-            CAST(SUM((CASE WHEN c_sessions_killed < 0 THEN 0 ELSE c_sessions_killed END)) AS bigint)    AS sessions_killed,
-            CAST(SUM((CASE WHEN c_parallel_workers_to_launch < 0 THEN 0 ELSE c_parallel_workers_to_launch END)) AS bigint) AS parallel_workers_to_launch,
-            CAST(SUM((CASE WHEN c_parallel_workers_launched < 0 THEN 0 ELSE c_parallel_workers_launched END)) AS bigint)   AS parallel_workers_launched,
+            CAST(SUM((CASE WHEN c_conflicts < 0 THEN 0 ELSE c_conflicts END)) FILTER (WHERE NOT other_node) AS bigint)          AS conflicts,
+            CAST(SUM((CASE WHEN c_checksum_failures < 0 THEN 0 ELSE c_checksum_failures END)) FILTER (WHERE NOT other_node) AS bigint)  AS checksum_failures,
+            CAST(SUM((CASE WHEN c_tup_returned < 0 THEN 0 ELSE c_tup_returned END)) FILTER (WHERE NOT other_node) AS bigint)       AS tup_returned,
+            CAST(SUM((CASE WHEN c_tup_fetched < 0 THEN 0 ELSE c_tup_fetched END)) FILTER (WHERE NOT other_node) AS bigint)        AS tup_fetched,
+            CAST(SUM((CASE WHEN c_tup_inserted < 0 THEN 0 ELSE c_tup_inserted END)) FILTER (WHERE NOT other_node) AS bigint)       AS tup_inserted,
+            CAST(SUM((CASE WHEN c_tup_updated < 0 THEN 0 ELSE c_tup_updated END)) FILTER (WHERE NOT other_node) AS bigint)        AS tup_updated,
+            CAST(SUM((CASE WHEN c_tup_deleted < 0 THEN 0 ELSE c_tup_deleted END)) FILTER (WHERE NOT other_node) AS bigint)        AS tup_deleted,
+            CAST(SUM((CASE WHEN c_session_time < 0 THEN 0 ELSE c_session_time END)) FILTER (WHERE NOT other_node) AS double precision)  AS session_time,
+            CAST(SUM((CASE WHEN c_active_time < 0 THEN 0 ELSE c_active_time END)) FILTER (WHERE NOT other_node) AS double precision)   AS active_time,
+            CAST(SUM((CASE WHEN c_idle_in_transaction_time < 0 THEN 0 ELSE c_idle_in_transaction_time END)) FILTER (WHERE NOT other_node) AS double precision) AS idle_in_transaction_time,
+            CAST(SUM((CASE WHEN c_sessions < 0 THEN 0 ELSE c_sessions END)) FILTER (WHERE NOT other_node) AS bigint)           AS sessions,
+            CAST(SUM((CASE WHEN c_sessions_abandoned < 0 THEN 0 ELSE c_sessions_abandoned END)) FILTER (WHERE NOT other_node) AS bigint) AS sessions_abandoned,
+            CAST(SUM((CASE WHEN c_sessions_fatal < 0 THEN 0 ELSE c_sessions_fatal END)) FILTER (WHERE NOT other_node) AS bigint)     AS sessions_fatal,
+            CAST(SUM((CASE WHEN c_sessions_killed < 0 THEN 0 ELSE c_sessions_killed END)) FILTER (WHERE NOT other_node) AS bigint)    AS sessions_killed,
+            CAST(SUM((CASE WHEN c_parallel_workers_to_launch < 0 THEN 0 ELSE c_parallel_workers_to_launch END)) FILTER (WHERE NOT other_node) AS bigint) AS parallel_workers_to_launch,
+            CAST(SUM((CASE WHEN c_parallel_workers_launched < 0 THEN 0 ELSE c_parallel_workers_launched END)) FILTER (WHERE NOT other_node) AS bigint)   AS parallel_workers_launched,
             bool_and(newest_checksum_is_null)                                                                              AS newest_checksum_is_null,
             CAST(count(raw_checksum_failures) AS integer)                                                                  AS checksum_samples
         FROM sampled

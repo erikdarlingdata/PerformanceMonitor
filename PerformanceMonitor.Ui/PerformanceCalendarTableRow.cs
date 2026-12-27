@@ -24,18 +24,26 @@ namespace PerformanceMonitor.Ui
         public DailyHealthBand Band => _day.Band;
         public string BandText => DailyHealthBandCalculator.Label(_day.Band);
         public string TopWaitText => string.IsNullOrEmpty(_day.TopWaitType) ? "--" : _day.TopWaitType;
-        public decimal TotalWaitSeconds => _day.TotalWaitSeconds;
+        public decimal? TotalWaitSeconds => Gone(_day.TotalWaitSeconds == 0) ? null : _day.TotalWaitSeconds;
 
         /// <summary>Null when the store never materialized the day, which is not 0.</summary>
-        public long? QueriesStored => _day.UniqueQueries;
-        public string QueriesStoredText => _day.UniqueQueries?.ToString("N0", CultureInfo.CurrentCulture) ?? "not materialized";
+        public long? QueriesStored => Gone((_day.UniqueQueries ?? 0) == 0) ? null : _day.UniqueQueries;
+        public string QueriesStoredText => QueriesStored?.ToString("N0", CultureInfo.CurrentCulture)
+            ?? (Gone(true) ? string.Empty : "not materialized");
 
-        public long Blocking => _day.Signals.BlockingEvents;
-        public long PeakBlockMs => _day.PeakBlockMs;
-        public long Deadlocks => _day.Signals.Deadlocks;
-        public long HighCpu => _day.Signals.HighCpuEvents;
-        public long MemoryPressure => _day.Signals.MemoryPressureEvents;
-        public long Alerts => _day.Signals.AlertCount;
-        public long CollectionErrors => _day.Signals.CollectionErrors;
+        public long? Blocking => Count(_day.Signals.BlockingEvents);
+        public long? PeakBlockMs => Count(_day.PeakBlockMs);
+        public long? Deadlocks => Count(_day.Signals.Deadlocks);
+        public long? HighCpu => Count(_day.Signals.HighCpuEvents);
+        public long? MemoryPressure => Count(_day.Signals.MemoryPressureEvents);
+        public long? Alerts => Count(_day.Signals.AlertCount);
+        public long? CollectionErrors => Count(_day.Signals.CollectionErrors);
+
+        /// <summary>#13513: the sentence the day detail shows for a day whose counts are in doubt.</summary>
+        public string Note => _day.ShortDataNote ?? _day.DataNote ?? string.Empty;
+
+        /* #13513: a 0 on a day whose data was deleted is an absence, so only a value above 0 is shown. */
+        private bool Gone(bool isZero) => isZero && (_day.Purged || _day.PastHorizon);
+        private long? Count(long count) => Gone(count == 0) ? null : count;
     }
 }

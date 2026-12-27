@@ -532,14 +532,15 @@ export function bucketWidthText(d) {
  * time it covers), "level" for CPU, memory, tempdb and other gauges (each point averages the samples in its bucket), or
  * omitted when only the width is worth saying. One collection per point needs neither fact. Null when the read states no width.
  * `readsNewestHours` is true for a read that sums the hours the hourly rollup has not built from the raw rows (a query's
- * history, #8801): its chart reaches the window's end, so it owes no sentence about a trailing edge.
+ * history, #8801): its chart reaches the window's end, so it owes no sentence about a trailing edge. A duration trend says the
+ * same in its reply's `newest_hours_read` (#13401).
  */
 export function chartNoteText(data, kind, readsNewestHours = false) {
   const width = bucketWidthText(data);
   if (!width) return null;
   if (width === "is one collection") return "Each point is one collection.";
   const sentence = kind === "level" ? "Each point " + width + " and is the average of the samples in it." : "Each point " + width + ".";
-  return data.source === "hourly" && !readsNewestHours ? sentence + " " + HOURLY_TRAIL_TEXT : sentence;
+  return data.source === "hourly" && !readsNewestHours && data.newest_hours_read !== true ? sentence + " " + HOURLY_TRAIL_TEXT : sentence;
 }
 
 /** #12805: the part of a summed chart's note the page keeps off the line, for the title; null for any other chart. */

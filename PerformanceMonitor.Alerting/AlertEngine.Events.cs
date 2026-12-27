@@ -382,7 +382,7 @@ public sealed partial class AlertEngine
     /// A null read is no verdict, and the read has no freshness limit.
     /// </summary>
     private async Task CheckDatabaseStateAsync(
-        string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+        string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
     {
         if (!_settings.DatabaseStateEnabled)
         {
@@ -507,6 +507,12 @@ public sealed partial class AlertEngine
                     }
                 });
 
+                AlertContextBuilders.KeyBySubject(stateContext, fingerprintServer, DatabaseStateTokens.MetricName, dbName);
+                /* #13544: one incident per database, whatever its state, so the notification cooldown holds a second state
+                   back. A change from the announced state skips it. cooldownKey still limits each state. */
+                var announcedState = _announcedDatabaseState.TryGetValue((key, dbName), out var announced) ? announced : db.LastAlertedState;
+                stateContext.EscalationBypassesCooldown = !string.IsNullOrEmpty(announcedState)
+                    && !string.Equals(announcedState, db.StateDesc, StringComparison.OrdinalIgnoreCase);
                 AlertSampleAge.Stamp(stateContext, "database state", db.NewestSampleUtc, now);
                 var detailText = AlertContextBuilders.ContextToDetailText(stateContext);
 
@@ -520,7 +526,10 @@ public sealed partial class AlertEngine
                        Sales2024 stored 2024 as its current value. 0 is the state-only sentinel. */
                     NumericCurrentValue: 0, NumericThresholdValue: 0,
                     Muted: mute.Muted, Hold: mute.Hold, Severity: severity,
-                    ShortMessage: shortMessage), ct);
+                    ShortMessage: shortMessage)
+                {
+                    Subject = dbName,
+                }, ct);
                 AfterFire(DatabaseStateTokens.MetricName, _lastDatabaseStateAlert, cooldownKey, now, alertCooldown, delivery);
 
                 /* Stamped AFTER delivery so a fire whose every channel failed (#4752) is retried after the
@@ -537,8 +546,10 @@ public sealed partial class AlertEngine
                    operator's mute silently became irreversible for as long as the state held. Skipping the
                    stamp costs a repeat inside the mute (invisible by definition, and exactly the pre-#2166
                    cooldown behavior) and keeps unmuting meaningful. */
-                if (!mute.Silenced && !FailedSendBackoff.EveryChannelFailed(delivery))
+                /* #13544: nor when the notification cooldown held the send, because nobody was told. */
+                if (!mute.Silenced && !FailedSendBackoff.EveryChannelFailed(delivery) && !FailedSendBackoff.HeldByCooldown(delivery))
                 {
+                    _announcedDatabaseState[(key, dbName)] = db.StateDesc;
                     await _stateStore.SaveDatabaseStateAlertedAsync(key, dbName, db.StateDesc);
                 }
             }
@@ -580,6 +591,7 @@ public sealed partial class AlertEngine
             foreach (var dbName in recovered)
             {
                 active.Remove(dbName);
+                _announcedDatabaseState.TryRemove((key, dbName), out _);
 
                 /* #2166 falling edge: forget the announced state as well as the in-memory cooldown, or the
                    edge only ever triggers once per database. Cleared even when suppressed — suppression
@@ -592,7 +604,8 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, DatabaseStateTokens.MetricName,
                         "Database State Resolved",
-                        $"{serverName}: {dbName} back to expected state"), ct);
+                        $"{serverName}: {dbName} back to expected state",
+                        Subject: dbName), ct);
                 }
             }
         }
@@ -868,7 +881,7 @@ public sealed partial class AlertEngine
     /// No resolution. Azure SQL Database is skipped. A failed read logs and skips the pass.
     /// </summary>
     private async Task CheckSevereErrorsAsync(
-        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+        AlertServerSnapshot snapshot, string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
     {
         if (!_settings.SevereErrorEnabled || suppressed || snapshot.IsAzureSqlDb)
         {
@@ -972,7 +985,7 @@ public sealed partial class AlertEngine
                 continue;
             }
 
-            var delivery = await FireSevereErrorAsync(key, serverName, serverId, number, group, now, ct);
+            var delivery = await FireSevereErrorAsync(key, serverName, serverId, fingerprintServer, number, group, now, ct);
             _lastSevereErrorAlert[cooldownKey] = now;
             AfterFire(SevereErrorMetric, _lastSevereErrorAlert, cooldownKey, now, alertCooldown, delivery);
             if (EveryChannelFailed(delivery))
@@ -991,7 +1004,7 @@ public sealed partial class AlertEngine
     }
 
     private async Task<AlertDelivery?> FireSevereErrorAsync(
-        string key, string serverName, int? serverId, int errorNumber, List<SevereErrorEventInfo> errors, DateTime now, CancellationToken ct)
+        string key, string serverName, int? serverId, string fingerprintServer, int errorNumber, List<SevereErrorEventInfo> errors, DateTime now, CancellationToken ct)
     {
         const string format = "yyyy-MM-dd HH:mm:ss";
         var ordered = errors.OrderBy(e => e.EventTimeUtc).ToList();
@@ -1027,6 +1040,7 @@ public sealed partial class AlertEngine
                 ("Message", message),
             }
         });
+        AlertContextBuilders.KeyBySubject(context, fingerprintServer, SevereErrorMetric, number);
         AlertSampleAge.Stamp(context, "severe error", newest.CollectedAtUtc, now);
 
         /* A database-scoped mute rule matches when every error of the number is in that one database. */
@@ -1056,7 +1070,7 @@ public sealed partial class AlertEngine
     /// stops appearing announces a recovery, and a row without a stamp repeats on cooldown. Poison Wait has the same guard (#2704).</para>
     /// </summary>
     private async Task CheckForcePlanFailuresAsync(
-        string key, string serverName, int? serverId, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
+        string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
     {
         if (!_settings.ForcePlanFailureEnabled)
         {
@@ -1213,6 +1227,7 @@ public sealed partial class AlertEngine
                         ("Total Failures", failure.TotalFailures.ToString(CultureInfo.InvariantCulture)),
                     }
                 });
+                AlertContextBuilders.KeyBySubject(heldContext, fingerprintServer, ForcePlanTokens.MetricName, planKey);
                 AlertSampleAge.Stamp(heldContext, "query store", failure.ObservedAtUtc, now);
 
                 await FireAsync(new AlertOutcome(
@@ -1230,7 +1245,10 @@ public sealed partial class AlertEngine
                     }),
                     Severity: ForcePlanTokens.SeverityFor(failure),
                     ShortMessage: $"{failure.DatabaseName} plan {failure.PlanId} failed to force {failure.FailureDelta}x ({heldReasonText})",
-                    Hold: new AlertHold("failed once, pages if it fails again within 24 hours")), ct);
+                    Hold: new AlertHold("failed once, pages if it fails again within 24 hours"))
+                {
+                    Subject = planKey,
+                }, ct);
             }
             else if (!suppressed && !sameObservation && plan.IsRepeat && CooldownElapsed(_lastForcePlanAlert, cooldownKey, now, alertCooldown))
             {
@@ -1273,6 +1291,7 @@ public sealed partial class AlertEngine
                     }
                 });
 
+                AlertContextBuilders.KeyBySubject(context, fingerprintServer, ForcePlanTokens.MetricName, planKey);
                 AlertSampleAge.Stamp(context, "query store", failure.ObservedAtUtc, now);
                 var detailText = AlertContextBuilders.ContextToDetailText(context);
 
@@ -1283,7 +1302,10 @@ public sealed partial class AlertEngine
                     Context: context, DetailText: detailText,
                     NumericCurrentValue: failure.FailureDelta, NumericThresholdValue: null,
                     Muted: mute.Muted, Hold: mute.Hold, Severity: ForcePlanTokens.SeverityFor(failure),
-                    ShortMessage: $"{failure.DatabaseName} plan {failure.PlanId} failed to force {failure.FailureDelta}x ({reasonText})"), ct);
+                    ShortMessage: $"{failure.DatabaseName} plan {failure.PlanId} failed to force {failure.FailureDelta}x ({reasonText})")
+                {
+                    Subject = planKey,
+                }, ct);
                 AfterFire(ForcePlanTokens.MetricName, _lastForcePlanAlert, cooldownKey, now, alertCooldown, delivery);
 
                 /* #4752: the observation was stamped before delivery. A fire nobody received puts back the
@@ -1319,7 +1341,8 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, ForcePlanTokens.MetricName,
                         "Forced Plan Failing Resolved",
-                        $"{serverName}: {lastSeen.DatabaseName} query {lastSeen.QueryId} plan {lastSeen.PlanId} no longer failing to force"), ct);
+                        $"{serverName}: {lastSeen.DatabaseName} query {lastSeen.QueryId} plan {lastSeen.PlanId} no longer failing to force",
+                        Subject: planKey), ct);
                 }
             }
         }

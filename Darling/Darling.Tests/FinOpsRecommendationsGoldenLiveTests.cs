@@ -228,7 +228,7 @@ public sealed class FinOpsRecommendationsGoldenLiveTests
             "INSERT INTO running_jobs (collection_time, server_id, server_name, job_name, job_id, start_time, current_duration_seconds, avg_duration_seconds, p95_duration_seconds, percent_of_average, is_running_long) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
             at, ServerIdA, ServerNameA, job, "id-" + job, at.AddSeconds(-currentSeconds), currentSeconds, 60L, 90L, 300.0m, runningLong);
 
-    private static Task FileIo(NpgsqlConnection c, CancellationToken ct, DateTime at, string db, long reads, long readStallPerRead,
+    internal static Task FileIo(NpgsqlConnection c, CancellationToken ct, DateTime at, string db, long reads, long readStallPerRead,
         long writes, long writeStallPerWrite) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             "INSERT INTO file_io_stats (collection_id, collection_time, server_id, server_name, database_name, file_name, file_type, physical_name, size_mb, num_of_reads, num_of_writes, read_bytes, write_bytes, io_stall_read_ms, io_stall_write_ms, io_stall_queued_read_ms, io_stall_queued_write_ms, delta_reads, delta_writes, delta_read_bytes, delta_write_bytes, delta_stall_read_ms, delta_stall_write_ms, delta_stall_queued_read_ms, delta_stall_queued_write_ms) VALUES ($1,$2,$3,$4,$5,'data.mdf','ROWS','/data/data.mdf',100,10,5,8192,4096,50,25,0,0,$6,$7,8192,4096,$8,$9,0,0)",

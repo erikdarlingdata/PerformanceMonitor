@@ -164,6 +164,7 @@ VALUES ($1, $2, $3, $4, 61, 'TestDb', 'SELECT victim', 'running', 60, 'LCK_M_X',
     {
         await SeedAsync();
         await ExecAsync("UPDATE query_snapshots SET query_text = NULL WHERE session_id = 64"); // #12916: a row with no text is listed too
+        await ExecAsync("UPDATE query_snapshots SET wait_type = 'PAGELATCH_UP', wait_resource = CASE session_id WHEN 60 THEN '7:1:1' WHEN 63 THEN '2:1:1' ELSE '5:1:2' END"); // 60 is the monitor's
         await ExecAsync(@"
 INSERT INTO cpu_utilization_stats
     (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
@@ -182,6 +183,9 @@ VALUES ($1, $2, $3, $4, $2, $5, 95, 0)",
         var fact = Assert.Single(facts, f => f.Key == "ACTIVE_QUERIES");
         Assert.Equal(3, fact.Metadata["total_snapshots"]);
         Assert.Equal(3, fact.Metadata["distinct_sessions"]);
+        Assert.Equal(1, fact.Metadata["pagelatch_up_tempdb_count"]); // #13484
+        Assert.Equal(2, fact.Metadata["pagelatch_up_other_count"]);
+        Assert.Equal(5, fact.Metadata["pagelatch_up_other_database_id"]);
 
         var finding = new AnalysisFinding { RootFactKey = "CPU_SPIKE", StoryPath = "CPU_SPIKE", PathKeys = ["CPU_SPIKE"], Severity = 1.0 };
         await new DrillDownCollector(_duckDb).EnrichFindingsAsync([finding], context);

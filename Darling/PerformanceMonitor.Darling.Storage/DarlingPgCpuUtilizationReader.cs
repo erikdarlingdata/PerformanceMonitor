@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -51,20 +52,15 @@ public static class DarlingPgCpuUtilizationReader
     /// </summary>
     public static readonly TimeSpan MinimumHistoryForProvisioned = TimeSpan.FromMinutes(60);
 
-    /// <summary>The target's oldest stored row in the lookback, and whether any row in it carries a capacity figure.</summary>
-    internal const string CapacityHistorySql = """
-        SELECT (SELECT MIN(collection_time)
-                FROM pg_cpu_utilization
-                WHERE server_id = $1
-                AND   collection_time >= $2),
-               EXISTS (
-                SELECT 1
-                FROM pg_cpu_utilization
-                WHERE server_id = $1
-                AND   collection_time >= $2
-                AND   (acu_utilization_percent IS NOT NULL
-                       OR serverless_capacity_acu IS NOT NULL
-                       OR max_configured_acu IS NOT NULL))
+    /// <summary>The fleet card's own columns at the target's newest reading, so the alert and the card judge the hour at the same instant (#13481).</summary>
+    internal const string CapacityHistorySql = "SELECT " + CapacityHistoryColumns + """
+
+        FROM pg_cpu_utilization c
+        WHERE c.server_id = $1
+        AND   c.collection_time >= $2
+        AND   c.cpu_percent IS NOT NULL
+        ORDER BY c.collection_time DESC, c.sample_time DESC
+        LIMIT 1
         """;
 
     /// <summary>
@@ -86,30 +82,34 @@ public static class DarlingPgCpuUtilizationReader
         command.Parameters.AddWithValue(DateTime.SpecifyKind(nowUtc - CapacityHistoryLookback, DateTimeKind.Unspecified));
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken) || reader.IsDBNull(0))
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return false;
         }
 
-        /* The column is the naive-UTC `timestamp` the writers stamp, so the comparison is in the same clock as nowUtc. */
-        var oldest = DateTime.SpecifyKind(reader.GetDateTime(0), DateTimeKind.Utc);
-        return (waiveHistoryFloor || nowUtc - oldest >= MinimumHistoryForProvisioned) && !reader.GetBoolean(1);
+        return FleetCpuProvenance.IsKnownProvisioned(
+            isAurora: !waiveHistoryFloor, hasCapacityHistory: reader.GetBoolean(0), hasHourOfHistory: reader.GetBoolean(1));
     }
 
     /// <summary>
-    /// A SELECT-list column for a card read over <c>pg_cpu_utilization c</c> (#12274): whether any row of this server in the
-    /// <see cref="CapacityHistoryLookback"/> before the card's own row carries a capacity figure, the test
-    /// <see cref="CapacityHistorySql"/> makes for the High CPU alert. A card with no ACU figure bands on instance CPU only when this
-    /// is false, so a Serverless v2 target the Aurora probe missed is not banded as plain RDS. The outer table must be aliased <c>c</c>.
+    /// The two SELECT-list columns for a card read over <c>pg_cpu_utilization c</c> (#12274, #13481), the inputs of
+    /// <see cref="FleetCpuProvenance.IsKnownProvisioned"/> before the card's own row: whether a row of this server in the
+    /// <see cref="CapacityHistoryLookback"/> carries a capacity figure, and whether one is at least
+    /// <see cref="MinimumHistoryForProvisioned"/> old. The outer table must be aliased <c>c</c>.
     /// </summary>
-    public const string HasCapacityHistoryColumn = """
+    public const string CapacityHistoryColumns = """
         EXISTS (SELECT 1
                 FROM pg_cpu_utilization h
                 WHERE h.server_id = c.server_id
                 AND   h.collection_time >= c.collection_time - interval '7 days'
                 AND   (h.acu_utilization_percent IS NOT NULL
                        OR h.serverless_capacity_acu IS NOT NULL
-                       OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history
+                       OR h.max_configured_acu IS NOT NULL)) AS has_capacity_history,
+        EXISTS (SELECT 1
+                FROM pg_cpu_utilization o
+                WHERE o.server_id = c.server_id
+                AND   o.collection_time >= c.collection_time - interval '7 days'
+                AND   o.collection_time <= c.collection_time - interval '60 minutes') AS has_hour_of_history
         """;
 
     /// <param name="CpuPercent">Percent of the currently allocated capacity, not saturation on serverless (#3281).</param>

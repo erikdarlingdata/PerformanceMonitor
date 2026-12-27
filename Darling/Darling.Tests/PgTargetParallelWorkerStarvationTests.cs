@@ -119,6 +119,8 @@ public sealed class PgTargetParallelWorkerStarvationTests
         Assert.NotNull(advice);
         Assert.Contains("ALTER SYSTEM SET max_worker_processes = 14;", advice!.Remediation, StringComparison.Ordinal);
         Assert.Contains("ALTER SYSTEM SET max_parallel_workers = 14;", advice.Remediation, StringComparison.Ordinal);
+        /* The memory check is asked for before the first command (#13627). */
+        Assert.InRange(advice.Remediation.IndexOf("check memory first", StringComparison.Ordinal), 0, advice.Remediation.IndexOf("ALTER SYSTEM", StringComparison.Ordinal));
         Assert.Contains("restart", advice.Remediation, StringComparison.Ordinal);
         Assert.Contains("pg_reload_conf()", advice.Remediation, StringComparison.Ordinal);
     }

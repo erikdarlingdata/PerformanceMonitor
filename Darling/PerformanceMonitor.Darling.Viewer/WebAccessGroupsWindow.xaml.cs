@@ -29,6 +29,9 @@ public partial class WebAccessGroupsWindow : Window
     private bool _allowClose;
     private bool _confirming;
 
+    /* A token is shown once, so the window stays open from its write until it is shown or refused (#13503). */
+    private bool _handingOver;
+
     public WebAccessGroupsWindow(ViewerDataService data)
     {
         InitializeComponent();
@@ -147,6 +150,14 @@ public partial class WebAccessGroupsWindow : Window
         return result.Sealer;
     }
 
+    private async Task HandOverAsync(Func<Task<ViewerWebToken>> write)
+    {
+        StatusText.Text = "Making the token...";
+        _handingOver = true;
+        try { await RevealWhenActiveAsync(await write()); }
+        finally { _handingOver = false; }
+    }
+
     private async Task RevealWhenActiveAsync(ViewerWebToken token)
     {
         // No plaintext is shown for a pending/refused/stale generation. A timeout leaves the stored
@@ -198,7 +209,7 @@ public partial class WebAccessGroupsWindow : Window
                 throw new InvalidOperationException("Enter a group name and choose at least one tag or explicitly select All servers.");
             var sealer = await GetSealerAsync();
             if (sealer is null) return;
-            await RevealWhenActiveAsync(await _data.CreateWebAccessGroupAsync(NameBox.Text, scope, tags, sealer, _lifetime.Token));
+            await HandOverAsync(() => _data.CreateWebAccessGroupAsync(NameBox.Text, scope, tags, sealer, _lifetime.Token));
         }
         else
         {
@@ -219,7 +230,7 @@ public partial class WebAccessGroupsWindow : Window
             ClearToken();
             var sealer = await GetSealerAsync();
             if (sealer is not null)
-                await RevealWhenActiveAsync(await _data.RotateWebAccessGroupTokenAsync(group, sealer, _lifetime.Token));
+                await HandOverAsync(() => _data.RotateWebAccessGroupTokenAsync(group, sealer, _lifetime.Token));
         });
     }
 
@@ -275,7 +286,8 @@ public partial class WebAccessGroupsWindow : Window
             if (answer == MessageBoxResult.Cancel) return false;
             if (answer == MessageBoxResult.No) return true;
             await RunAsync(SaveAsync);
-            return !HasUnsavedChanges();
+            // A group created by this save shows its token now, and leaving would clear it.
+            return !HasUnsavedChanges() && TokenPanel.Visibility != Visibility.Visible;
         }
         finally { _confirming = false; }
     }
@@ -316,6 +328,7 @@ public partial class WebAccessGroupsWindow : Window
         // A window with nothing unsaved closes on this very event; Closed then clears the one-time token. Only unsaved edits hold
         // the close for the confirmation, and the close is then re-issued from a later dispatcher frame, because WPF refuses
         // Close() while the Closing event that asked is still running.
+        if (_handingOver) { e.Cancel = true; return; }
         if (_allowClose || !HasUnsavedChanges()) return;
         e.Cancel = true;
         if (!await ConfirmLeaveAsync()) return;

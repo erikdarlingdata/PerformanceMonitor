@@ -394,7 +394,7 @@ SELECT server_id FROM servers WHERE server_id IS NOT NULL", connection) { Comman
     /// </summary>
     public async Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
         string serverKey, string metricName, string resolutionTitle, string? subject = null,
-        CancellationToken cancellationToken = default)
+        DateTime? firedBeforeUtc = null, CancellationToken cancellationToken = default)
     {
         /* Same identity scope as the cooldown seeds (#3456): a key that is not a server id has no per-server rows. */
         var sid = AlertHistoryServerIdentity.SeedScope(serverKey);
@@ -412,7 +412,8 @@ FROM config_alert_log
 WHERE server_id = $1
 AND   metric_name = $2
 AND   alert_sent
-AND   NOT muted" + DigestExclusionFilter + (subject is null ? "" : "\nAND   (strpos(COALESCE(context_json, ''), $7) = 0 OR strpos(context_json, $8) > 0)") + @"
+AND   NOT muted" + DigestExclusionFilter + (subject is null ? "" : "\nAND   (strpos(COALESCE(context_json, ''), $7) = 0 OR strpos(context_json, $8) > 0)")
+            + (firedBeforeUtc is null ? "" : subject is null ? "\nAND   alert_time < $7" : "\nAND   alert_time < $9") + @"
 AND   alert_time > COALESCE(
           (SELECT MAX(r.alert_time) FROM config_alert_log AS r WHERE r.server_id = $1 AND r.metric_name = ANY($3)
            AND (strpos(COALESCE(r.context_json, ''), $5) = 0 OR strpos(r.context_json, $6) > 0)),
@@ -432,6 +433,14 @@ LIMIT $4", connection) { CommandTimeout = _commandTimeoutSeconds };
             /* A fire row with no subject was written by a version that stored none, and any subject's clear takes it. */
             command.Parameters.AddWithValue(firedMember);
             command.Parameters.AddWithValue(firedMember + subjectJson);
+        }
+
+        if (firedBeforeUtc is { } before)
+        {
+            command.Parameters.Add(new NpgsqlParameter
+            {
+                NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(before, DateTimeKind.Unspecified),
+            });
         }
 
         var rows = new System.Collections.Generic.List<DeliveredFireRow>();

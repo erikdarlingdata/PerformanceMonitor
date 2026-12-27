@@ -173,11 +173,11 @@ internal static class DarlingPlanRiskRead
             return PlanRiskEngine.Compute(new PlanRiskRequest([], null));
         }
 
-        var hashes = top.Select(t => t.QueryHash).ToList();
+        var queries = top.Select(t => (t.QueryHash, t.DatabaseName)).ToList();
         /* #11039: the spills read runs beside the plan and semaphore reads, each command on its own pooled connection, under its own
            deadline inside the section's token. Both are awaited before any candidate is built. */
         using var spillsCancel = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var spillsTask = ReadSpillsAsync(postgres, serverId, hashes, start, end, commandTimeoutSeconds, rollupsOf, beforeSpillsRead,
+        var spillsTask = ReadSpillsAsync(postgres, serverId, queries, start, end, commandTimeoutSeconds, rollupsOf, beforeSpillsRead,
             spillsReadDeadline ?? TimeSpan.FromSeconds(SpillsReadSeconds), spillsCancel, token);
         PlanRiskPlansRead read;
         List<ResourceSemaphoreRow> semaphores;
@@ -308,7 +308,7 @@ internal static class DarlingPlanRiskRead
             /* #11115: the row's database is the ranked one, the database with the most of the hash's CPU, whether or not a plan was read. */
             candidates.Add(spillsRead
                 ? new PlanRiskCandidate(hash, pick.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge,
-                    spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0, pick.OtherDatabases, pick.UnnamedCpu)
+                    spill?.Executions ?? 0, spill?.LastSpillUtc, spill?.Spills ?? 0, pick.OtherDatabases, pick.UnnamedCpu, spill?.OtherDatabases ?? 0)
                 : new PlanRiskCandidate(hash, pick.DatabaseName, Math.Round(cpuMs, 1), i + 1, facts, tooLarge, null, null, null,
                     pick.OtherDatabases, pick.UnnamedCpu));
         }
@@ -332,12 +332,12 @@ internal static class DarlingPlanRiskRead
     private static int NamedSeconds(TimeSpan? deadline) =>
         deadline is { } d ? Math.Max(1, (int)Math.Ceiling(d.TotalSeconds)) : SpillsReadSeconds;
 
-    /// <summary>The spill floor and the spills of <paramref name="hashes"/> under <paramref name="cancel"/>, which is linked to
+    /// <summary>The spill floor and the spills of <paramref name="queries"/> under <paramref name="cancel"/>, which is linked to
     /// <paramref name="sectionToken"/> and cancelled after <paramref name="deadline"/>. When that deadline trips and
     /// <paramref name="sectionToken"/> has not, the spills are not read (Read false, Floor null). A floor at or after <paramref name="end"/>
     /// means no spill row is in reach, so the spills are not read either (Read false, Floor kept, #11082). Any other failure throws.</summary>
     private static async Task<(bool Read, DateTime? Floor, IReadOnlyDictionary<string, PlanRiskSpill>? Spills)> ReadSpillsAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyList<string> hashes, DateTime start, DateTime end, int commandTimeoutSeconds,
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<(string QueryHash, string? DatabaseName)> queries, DateTime start, DateTime end, int commandTimeoutSeconds,
         Func<NpgsqlDataSource, CancellationToken, ValueTask<(RollupAvailability Rollups, RollupCoverage Coverage)>>? rollupsOf,
         Func<CancellationToken, Task>? beforeSpillsRead, TimeSpan deadline, CancellationTokenSource cancel, CancellationToken sectionToken)
     {
@@ -366,7 +366,7 @@ internal static class DarlingPlanRiskRead
 
             var spillFrom = spillFloor is { } floor && floor > start ? floor : start;
             var spills = await StoreReadDeadline.WithinAsync(
-                t => DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, hashes, spillFrom, end, commandTimeoutSeconds, t), ct);
+                t => DarlingHeadroomReader.ReadPlanRiskSpillsAsync(postgres, serverId, queries, spillFrom, end, commandTimeoutSeconds, t), ct);
             return (true, spillFloor, spills);
         }
         catch (Exception ex) when (IsCancellation(ex) && cancel.IsCancellationRequested && !sectionToken.IsCancellationRequested)

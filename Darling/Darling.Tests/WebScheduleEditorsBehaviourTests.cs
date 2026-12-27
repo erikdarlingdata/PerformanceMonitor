@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -153,6 +154,31 @@ public sealed class WebScheduleEditorsBehaviourTests
         Assert.Equal("Keep 7 days of wait_stats? Older data is deleted at the next daily purge.", Texts(page.GetProperty("asked"))[0]);
     }
 
+    /* #13424: a server_config run time with no frequency, and a server's hourly frequency under a run time for all servers. */
+    [Fact]
+    public void CollectorSchedules_ShowsTheTimesTheServiceUses()
+    {
+        DarlingCliCommands.CollectorScheduleReadbackRow[] rows = [new(1, "database_config", 60, null, null, null, "SRV1")];
+        DarlingCliCommands.CollectorRunTimeReadbackRow[] times = [new(null, "server_config", 180, null), new(null, "database_config", 180, null)];
+        var stored = CollectorScheduleResolver.MergeRunTimes(
+            [new ScheduleOverride(1, "database_config", 60, null, null)],
+            [new RunTimeOverride(null, "server_config", 180), new RunTimeOverride(null, "database_config", 180)]);
+
+        /* Server 2 has no row of its own, so it runs the all-servers schedule. */
+        foreach (var (scope, server) in new (int?, int)[] { (1, 1), (2, 2), (null, 2) })
+        {
+            var page = DarlingWebEndpoints.EffectiveSchedules(rows, times, scope)["collectors"]!.AsArray();
+            foreach (var shown in page)
+            {
+                var name = shown!["collector"]!.GetValue<string>();
+                var runs = CollectorScheduleResolver.ResolveSchedule(name, server, stored);
+                Assert.Equal(
+                    (name, runs.Enabled, runs.FrequencyMinutes, runs.RunAtMinute is null ? "" : "03:00"),
+                    (name, shown["enabled"]!.GetValue<bool>(), shown["frequency_minutes"]!.GetValue<int>(), shown["run_at"]!.GetValue<string>()));
+            }
+        }
+    }
+
     private static async Task<WebApplication> HostAsync(NpgsqlDataSource store, bool canEdit, bool managedStore = false)
     {
         var builder = WebApplication.CreateBuilder();
@@ -247,6 +273,45 @@ public sealed class WebScheduleEditorsBehaviourTests
         await using var app = await HostAsync(store, canEdit: true);
         var (status, body) = await SendAsync(app, HttpMethod.Put, "/api/database-states", "{\"server_name\":\"SRV1\",\"database_name\":\"nope\",\"reset\":true}");
         Assert.True(status == HttpStatusCode.NotFound, status + " " + body);
+    }
+
+    /* #13423: the page keeps the edits of a server that is gone, and another server's name can contain its name. */
+    [Fact]
+    public async Task APartOfAServerName_ReadsAndChangesNothing()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(baseConnectionString), "DARLING_TEST_PG is not set.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var store = await SeededStoreAsync(scratch);
+        await using (var seed = store.CreateCommand("""
+            INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby)
+            VALUES (1, (now() AT TIME ZONE 'UTC'), 1, 'SRV1', 'app', 5, 'ONLINE', false);
+            INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, enabled) VALUES (1, 'wait_stats', 7, true);
+            """))
+        {
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var app = await HostAsync(store, canEdit: true);
+        var answers = new List<string>();
+        foreach (var (method, url, json) in new[]
+        {
+            (HttpMethod.Get, "/api/database-states?server_name=SRV", ""),
+            (HttpMethod.Get, "/api/collector-schedules?server_name=SRV", ""),
+            (HttpMethod.Put, "/api/database-states", "{\"server_name\":\"SRV\",\"database_name\":\"app\",\"expected_state\":\"OFFLINE\"}"),
+            (HttpMethod.Put, "/api/database-states", "{\"server_name\":\"SRV\",\"database_name\":\"app\",\"reset\":true}"),
+            (HttpMethod.Put, "/api/collector-schedules", "{\"server_name\":\"SRV\",\"changes\":[{\"collector\":\"wait_stats\",\"frequency_minutes\":9}]}"),
+            (HttpMethod.Post, "/api/collector-schedules/reset", "{\"server_name\":\"SRV\"}"),
+        })
+        {
+            answers.Add($"{method} {url} {(int)(await SendAsync(app, method, url, json)).Status}");
+        }
+
+        Assert.All(answers, a => Assert.EndsWith(" 400", a, StringComparison.Ordinal));
+        await using var stored = store.CreateCommand(
+            "SELECT (SELECT count(*) FROM config.database_state_expected) || '/' || (SELECT string_agg(frequency_minutes::text, ',') FROM config.config_collector_schedules)");
+        Assert.Equal("0/7", await stored.ExecuteScalarAsync(ct));
     }
 
     [Fact]

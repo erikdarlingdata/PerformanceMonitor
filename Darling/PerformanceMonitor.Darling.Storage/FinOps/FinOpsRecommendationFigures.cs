@@ -76,6 +76,24 @@ public static class FinOpsRecommendationFigures
             .ToList();
 
     /// <summary>
+    /// The databases the server has now that <paramref name="configRows"/> does not list (#13588), ordered by name. The caller leaves out the rows of a
+    /// database created again since that capture (#13610). The names that
+    /// collector never lists are left out: the system databases, the <c>PerformanceMonitor</c> database and <paramref name="excluded"/>.
+    /// </summary>
+    public static List<string> DatabasesNotCaptured(
+        IEnumerable<string> currentDatabases, IEnumerable<DatabaseEncryptionFact> configRows, IReadOnlyList<string> excluded)
+    {
+        var captured = configRows.Select(r => r.DatabaseName).ToHashSet(StringComparer.Ordinal);
+        return currentDatabases
+            .Where(n => !captured.Contains(n)
+                && !SystemDatabases.Contains(n)
+                && !string.Equals(n, "PerformanceMonitor", StringComparison.OrdinalIgnoreCase)
+                && !DatabaseNamePattern.MatchesAny(excluded, n))
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>
     /// Matches database names against Lite's dev/test name patterns (<c>%dev% / %test% / %staging% / %qa%</c>, case-insensitive), excluding the system databases (<c>database_id &gt; 4</c>).
     /// </summary>
     public static List<string> MatchDevTestDatabases(IEnumerable<string> databaseNames)
@@ -152,14 +170,17 @@ public static class FinOpsRecommendationFigures
     /// non-basic <c>sys.availability_groups</c>, which Darling does not collect. A hosted Enterprise AG (role <c>Primary</c>) is
     /// effectively advanced, since Basic AGs are Standard-only, so primary role plus HADR stands in.
     /// </summary>
+    /// <param name="tdeDbNames">The databases that use TDE. Empty when none does, null when TDE was not read (#13429).</param>
+    /// <param name="notCaptured">With null <paramref name="tdeDbNames"/>: the databases the newest capture does not cover (<see cref="DatabasesNotCaptured"/>).</param>
     public static List<FinOpsRecommendation> EditionAudit(
         string edition,
         int majorVersion,
         int cpuCount,
-        IReadOnlyList<string> tdeDbNames,
+        IReadOnlyList<string>? tdeDbNames,
         decimal monthlyCost,
         string agReplicaRole,
-        bool isHadrEnabled)
+        bool isHadrEnabled,
+        IReadOnlyList<string>? notCaptured = null)
     {
         var recommendations = new List<FinOpsRecommendation>();
 
@@ -216,6 +237,23 @@ public static class FinOpsRecommendationFigures
                 Detail = "Since SQL Server 2019, TDE, compression, partitioning, columnstore and most other former Enterprise-only features are in Standard Edition. " +
                          "Before downgrading, check whether any other Enterprise-only feature is in use, such as Always On availability groups with multiple secondaries." + agDowngradeCaveat,
                 EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
+            });
+        }
+        else if (tdeDbNames is null)
+        {
+            recommendations.Add(new FinOpsRecommendation
+            {
+                Category = "Licensing",
+                Severity = "Low",
+                Confidence = "Low",
+                Finding = "Enterprise Edition: TDE use could not be checked",
+                Detail = notCaptured is { Count: > 0 }
+                    ? $"Whether every database uses Transparent Data Encryption (TDE) could not be checked, because the newest database configuration does not cover: {string.Join(", ", notCaptured.Take(20))}" +
+                      (notCaptured.Count > 20 ? $" and {notCaptured.Count - 20} more" : "") +
+                      ". On this version TDE needs Enterprise Edition, so check it before considering a downgrade." + agDowngradeCaveat
+                    : "Whether a database uses Transparent Data Encryption (TDE) could not be checked, because no database configuration has been collected for this server. " +
+                      "On this version TDE needs Enterprise Edition, so check it before considering a downgrade. Enable the database_config collector to have it checked here." +
+                      agDowngradeCaveat
             });
         }
         else if (tdeDbNames.Count == 0)

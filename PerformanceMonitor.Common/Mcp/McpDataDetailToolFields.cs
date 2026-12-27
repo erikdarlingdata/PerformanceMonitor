@@ -68,6 +68,7 @@ internal static class McpDataDetailToolFields
             new("holder", McpDataDetailClass.Host, McpToolFieldPart.WhenAddress),
             new("last_holder", McpDataDetailClass.Host, McpToolFieldPart.WhenAddress),
             new("winning_holder", McpDataDetailClass.Host, McpToolFieldPart.WhenAddress),
+            new("peak_holder", McpDataDetailClass.Host, McpToolFieldPart.WhenAddress),
         },
         /* A hint change's sentence quotes the hint text, whose OPTIMIZE FOR holds literals. */
         ["get_change_watches"] = new McpToolField[]

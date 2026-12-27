@@ -129,6 +129,8 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
     {
         ["get_pg_write_stats"] = BaselineOnTheStart,
         ["get_pg_checkpoint_trend"] = BaselineOnTheStart,
+        ["get_pg_wait_sampling"] = BaselineOnTheStart,
+        ["get_pg_wait_trend"] = BaselineOnTheStart,
     };
 
     /// <summary>
@@ -143,6 +145,7 @@ public sealed class McpEveryReadWindowPartitionLiveTests : IClassFixture<McpEver
         ["get_server_config_changes"] = ChangeIsADifference,
         ["get_trace_flag_changes"] = ChangeIsADifference,
         ["get_plan_corrections"] = "its automatic_tuning list is the newest capture of each database's setting, which may be older than the window; its rows are read by the window",
+        ["get_plan_force_precheck"] = "a plan with no row in the window is looked up outside it, so the answer can name its last run (#13445)",
     };
 
     private readonly McpEveryReadStore _store;

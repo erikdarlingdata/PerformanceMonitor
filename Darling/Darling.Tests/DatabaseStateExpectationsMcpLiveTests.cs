@@ -140,6 +140,23 @@ public sealed class DatabaseStateExpectationsMcpLiveTests
             Assert.Equal("ONLINE", (string)cleared["previous"]!["expected_state"]!);
             Assert.Equal("ONLINE", (string)cleared["undo"]!["arguments"]!["expected_state"]!);
             Assert.Equal("pending", (string)Parse(await DarlingMcpDatabaseStateTools.GetDatabaseStateExpectations(mcp, server, "Sales", ct))["databases"]![0]!["status"]!);
+
+            /* #13515: with no expected state an integrity state is deviating, as in the alert. */
+            await using (var owner = NpgsqlDataSource.Create(scratch.ConnectionString))
+            {
+                async Task SetStateAsync(string state)
+                {
+                    await using var update = owner.CreateCommand($"UPDATE collect.database_states SET state_desc = '{state}' WHERE database_name = 'Sales'");
+                    await update.ExecuteNonQueryAsync(ct);
+                }
+
+                await SetStateAsync("SUSPECT");
+                var suspect = Parse(await DarlingMcpDatabaseStateTools.GetDatabaseStateExpectations(mcp, server, "Sales", ct))["databases"]![0]!;
+                Assert.Equal("deviating", (string)suspect["status"]!);
+                Assert.Null(suspect["expected_state"]);
+                await SetStateAsync("ONLINE");
+            }
+
             Assert.Equal("unchanged", (string)Parse(await DarlingMcpDatabaseStateTools.SetDatabaseStateExpected(mcp, server, "Sales", "CLEAR", cancellationToken: ct))["status"]!);
 
             /* Refusals write nothing: an unknown state names the allowed list, an unknown database and an unknown server are refused. */

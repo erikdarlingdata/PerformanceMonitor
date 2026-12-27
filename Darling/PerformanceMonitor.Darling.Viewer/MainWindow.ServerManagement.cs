@@ -498,6 +498,11 @@ public partial class MainWindow
                config-driven set); on a pre-seed store showing collect.servers, seed a new definition from the
                server's name so the operator can add it to the store. */
             var row = await _dataService.GetMonitoredServerAsync(server.ServerId);
+            if (this.IsGone())
+            {
+                return;
+            }
+
             /* Filed under the server's id (#4768); the collected name and the row's host are what earlier
                versions filed it under, so a flag found under either is carried over here. */
             var favorite = _serverStore.IsFavorite(server.ServerId, server.ServerName, row?.Host);

@@ -1446,6 +1446,9 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
             if (firstBound is { } bound)
                 late.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, bound);
 
+            /* The fact's own read leaves these databases out, so their late rows are not counted (#5558). */
+            PgSecondaryReplicaScope.Apply(late, context, "PLAN_REGRESSION", "database_name");
+
             if ((bool)(await late.ExecuteScalarAsync(context.CancellationToken))!)
             {
                 context.RecordCollectionCaveat(

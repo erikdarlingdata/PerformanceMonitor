@@ -253,7 +253,7 @@ FROM range(1000000) a, range(1000000) b";
 
         var empty = await Task.Run(() => PerformanceMonitorLite.Controls.ServerTab.SafeQueryAsync<int>(
             () => throw new InvalidOperationException("a real failure")));
-        Assert.Empty(empty);
+        Assert.Null(empty);
         Assert.Contains(AppLogger.DrainBufferedLines(), l => l.Contains("Trend query failed", StringComparison.Ordinal));
     }
 
