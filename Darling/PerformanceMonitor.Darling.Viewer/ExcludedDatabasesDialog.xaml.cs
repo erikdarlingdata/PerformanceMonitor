@@ -264,6 +264,7 @@ public partial class ExcludedDatabasesDialog : Window
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            StatusText.Text = "Saving…";
             _writing = true;
             try
             {

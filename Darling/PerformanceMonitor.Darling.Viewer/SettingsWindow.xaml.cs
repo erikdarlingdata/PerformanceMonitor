@@ -2112,9 +2112,13 @@ public partial class SettingsWindow : Window
         GenericSigningKeyShownPanel.Visibility = Visibility.Collapsed;
     }
 
+    /* A key is shown once, so the window stays open from the click until it is on the screen (#13503). */
+    private bool _makingKey;
+
     private async void GenericSigningKeyButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null)
+        /* Save closes the window, so a key is not made while one runs, and Save is off while the key is made. */
+        if (_dataService is null || !SaveButton.IsEnabled)
         {
             return;
         }
@@ -2137,6 +2141,9 @@ public partial class SettingsWindow : Window
         }
 
         GenericSigningKeyButton.IsEnabled = false;
+        SaveButton.IsEnabled = false;
+        GenericSigningKeyStatusText.Text = "Making the key…";
+        _makingKey = true;
         try
         {
             var key = await ViewerPasswordKey.GetSealKeyAsync(_dataService, this);
@@ -2171,6 +2178,8 @@ public partial class SettingsWindow : Window
         }
         finally
         {
+            _makingKey = false;
+            SaveButton.IsEnabled = true;
             await RefreshGenericSigningKeyAsync();
         }
     }
@@ -2869,7 +2878,7 @@ public partial class SettingsWindow : Window
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
         /* Revert the live theme preview when closing without saving (the X button is handled in OnClosing). */
-        if (!_themeSaved)
+        if (!_themeSaved && !_makingKey)
         {
             ThemeManager.Apply(_originalTheme);
         }
@@ -2878,6 +2887,12 @@ public partial class SettingsWindow : Window
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        if (_makingKey)
+        {
+            e.Cancel = true;
+            return;
+        }
+
         RememberSelectedTab();
 
         /* Catches the title-bar X / Esc: an unsaved theme preview reverts to what was active on open. */

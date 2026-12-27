@@ -189,6 +189,46 @@ public sealed class ViewerWindowClosedMidReadTests
         Assert.Equal(("refused", true), (dialog.StatusText.Text, dialog.SaveButton.IsEnabled));
     });
 
+    /// <summary>A close refused during the write leaves nothing behind: the good answer closes the dialog with true.</summary>
+    [Fact]
+    public void ExcludedDatabases_AfterARefusedCancel_ClosesOnAGoodAnswer() => WithTheme(async _ =>
+    {
+        await using var data = new ViewerDataService(UnreachableStore);
+        var write = new TaskCompletionSource();
+        var dialog = new ExcludedDatabasesDialog(data, new MonitoredServerRow { ServerId = 7, Name = "S", Host = "sql01" }, "S") { WriteList = (_, _) => write.Task };
+        var openAfterCancel = false;
+        DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(ItemsControl))
+            .AddValueChanged(dialog.DatabasesItemsControl, (_, _) => dialog.Dispatcher.InvokeAsync(() =>
+            {
+                Raise(dialog, "Save_Click");
+                Raise(dialog, "Cancel_Click");
+                openAfterCancel = dialog.IsVisible;
+                write.SetResult();
+            }, DispatcherPriority.ApplicationIdle));
+        StaTestThread.PlaceOffScreen(dialog);
+
+        var saved = dialog.ShowDialog();
+
+        Assert.Equal((true, true, true), (openAfterCancel, saved == true, dialog.ExclusionsModified));
+    });
+
+    /// <summary>A signing key is shown once: closing while it is made leaves the window open, and Save off, until the key is on the screen.</summary>
+    [Fact]
+    public void ASigningKey_WhoseWindowIsClosedWhileItIsMade_IsStillShown() => WithTheme(async _ =>
+    {
+        await using var data = new ViewerDataService(UnreachableStore);
+        var made = new TaskCompletionSource<string?>();
+        /* A route without an id reads no key state from the store. */
+        var dialog = new NotificationRouteEditDialog(null, new NotificationRouteRow { MetricMatch = "High CPU" }, data) { MakeSigningKey = _ => made.Task };
+        StaTestThread.ShowOffScreen(dialog);
+
+        Raise(dialog, "SigningKeyButton_Click");
+        var saveWhileMade = dialog.SaveButton.IsEnabled;
+        await StaysOpenUntil(dialog, () => made.SetResult("new-key"));
+        Assert.Equal(("new-key", Visibility.Visible), (dialog.SigningKeyShownBox.Text, dialog.SigningKeyShownPanel.Visibility));
+        Assert.Equal((false, true), (saveWhileMade, dialog.SaveButton.IsEnabled));
+    });
+
     [Fact]
     public void ExcludedDatabases_ClosedDuringItsWrite_StaysToShowTheRefusal() => WithTheme(async _ =>
     {

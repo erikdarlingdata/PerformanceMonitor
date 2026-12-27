@@ -1034,6 +1034,7 @@ public partial class AddServerDialog : Window
             }
 
             string? refusal;
+            StatusText.Text = "Saving…";
             _writing = true;
             try
             {
@@ -1118,7 +1119,8 @@ public partial class AddServerDialog : Window
 
     private async void TestConnectionButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_dataService is null || _testInFlight)
+        /* A test turns Save back on when it ends, so none starts while a save has it off. */
+        if (_dataService is null || _testInFlight || !SaveButton.IsEnabled)
         {
             return;
         }

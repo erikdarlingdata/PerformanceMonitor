@@ -59,7 +59,7 @@ public partial class NotificationRouteEditDialog : Window
         /* The form scrolls above a pinned Save and Cancel when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
-        Closing += (_, e) => e.Cancel |= _saving;
+        Closing += (_, e) => e.Cancel |= _saving || _makingKey;
         _save = save;
         _generateKey = generateKey;
         _removeKey = removeKey;
@@ -198,18 +198,37 @@ public partial class NotificationRouteEditDialog : Window
         SigningShownOnceText.Visibility = Visibility.Collapsed;
     }
 
+    /* A key is shown once, so the window stays open from the click until it is on the screen (#13503). */
+    private bool _makingKey;
+
     private async void SigningGenerate_Click(object sender, RoutedEventArgs e)
     {
-        if (_stored is null || _generateKey is null)
+        /* Save closes the window, so a key is not made while one runs, and Save is off while the key is made. */
+        if (_stored is null || _generateKey is null || !SaveButton.IsEnabled)
         {
             return;
         }
 
+        SaveButton.IsEnabled = false;
+        _makingKey = true;
+        try
+        {
+            await MakeSigningKeyAsync(_generateKey, _stored.RouteId);
+        }
+        finally
+        {
+            _makingKey = false;
+            SaveButton.IsEnabled = true;
+        }
+    }
+
+    private async Task MakeSigningKeyAsync(Func<int, Task<(string? Key, string? Error)>> generate, int routeId)
+    {
         string? key;
         string? error;
         try
         {
-            (key, error) = await _generateKey(_stored.RouteId);
+            (key, error) = await generate(routeId);
         }
         catch (Exception ex)
         {
