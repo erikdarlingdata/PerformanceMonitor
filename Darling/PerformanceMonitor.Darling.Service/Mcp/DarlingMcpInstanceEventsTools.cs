@@ -219,6 +219,8 @@ public sealed class DarlingMcpInstanceEventsTools
                     await CollectorWatchReader.PartReadNoteAsync(
                         postgres, resolved.ServerId, "instance_cloud_events", windowStart, windowEnd,
                         onFailure: ex => logger?.LogWarning(ex, "Whether a read of {Collector} was cut could not be read.", "instance_cloud_events"), cancellationToken: cancellationToken));
+                (_, failedNote, _) = await Shared.FailedRunsAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", windowStart, windowEnd, source.Provider, source.EventLog, logger, cancellationToken, hasRows: true);
             }
 
             var truncated = page.Rows.Count > limit;
@@ -228,6 +230,11 @@ public sealed class DarlingMcpInstanceEventsTools
             var notice = emptyNotice ?? await DarlingMcpWindowNotice.ReadEventAsync(
                 () => CloudDataStart.ProbeEventsAsync(postgres, isSqlServer: true, isAws, resolved.ServerId, resolved.ServerName, windowStart, windowEnd, cancellationToken),
                 rows.Count == 0 ? null : rows.Min(r => r.EventTimeUtc), windowStart, windowEnd, "instance_cloud_events", logger: logger, cancellationToken: cancellationToken);
+
+            var withoutSignals = isAzure && signals.Count > 0 ? DarlingPgInstanceEventsReader.DatabasesWithoutSignals(signals, cluster) : null;
+            var turnsNote = withoutSignals is { } without
+                ? $" {without} of {cluster!.Members.Count} databases have no figures in this window. {DarlingPgInstanceEventsReader.DatabaseTurnsNote}"
+                : null;
 
             var payload = JsonSerializer.SerializeToNode(new
             {
@@ -250,7 +257,7 @@ public sealed class DarlingMcpInstanceEventsTools
                 failed_run_note = failedNote,
                 events = Shared.EventRows(rows),
                 instance_signals = Shared.SignalRows(signals, windowEnd),
-                signals_note = Shared.SignalsNote(signals.Count, signalsReason, source.MetricSource, source.ValueNote, everyMinutes: isAws ? 15 : 5),
+                signals_note = Shared.SignalsNote(signals.Count, signalsReason, source.MetricSource, source.ValueNote, everyMinutes: isAws ? 15 : 5) + turnsNote,
                 cluster_members = Shared.MemberRows(cluster, windowEnd, isGoogle: !isAws),
                 cluster_status = clusterStatus,
                 cluster_note = isAzure && cluster is not null

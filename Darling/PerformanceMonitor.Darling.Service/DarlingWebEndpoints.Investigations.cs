@@ -926,7 +926,8 @@ public static partial class DarlingWebEndpoints
             }
 
             var stopwatch = Stopwatch.StartNew();
-            var result = await Mcp.DarlingMcpAlertTools.UpdateMuteRuleCore(store, id, await ReadBodyAsync(context), serverNameLookup);
+            var result = await Mcp.DarlingMcpAlertTools.UpdateMuteRuleCore(store, id, await ReadBodyAsync(context), serverNameLookup,
+                name => Mcp.DarlingMcpAlertTools.MonitoredServerIdByNameAsync(postgres, name));
             return MuteRuleToolResult(result, "/api/mute-rules/{id}", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
         });
 

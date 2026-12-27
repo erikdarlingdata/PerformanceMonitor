@@ -99,6 +99,11 @@ public sealed class WebPgScreensTests
         Assert.Contains("1 of 30", failed[4], StringComparison.Ordinal);
         Assert.Contains("No client", failed[5], StringComparison.Ordinal);
         Assert.Contains("counts", failed[5], StringComparison.Ordinal);
+        var intros = Texts("bouncerIntros");
+        Assert.Null(intros[0]);
+        Assert.Contains("one process line", intros[1], StringComparison.Ordinal);
+        Assert.All(new[] { "failure line", "failure detail", "one process line", "one process detail" },
+            part => Assert.Contains(part, intros[2], StringComparison.Ordinal));
         Assert.Equal(new[] { "sev-Warning", null, null }, Texts("bouncerWaits"));
         Assert.Equal(new[] { "All other groups", "active" }, Texts("bouncerStates"));
         Assert.Equal(

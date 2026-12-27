@@ -139,14 +139,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await using var scope = await OpenAsync();
         using var command = new NpgsqlCommand(@"
 UPDATE config_mute_rules SET
-    enabled = $2, expires_at_utc = $3, reason = $4,
-    server_name = $5, metric_name = $6, database_pattern = $7,
-    query_text_pattern = $8, wait_type_pattern = $9, job_name_pattern = $10, server_id = $11, client_app_pattern = $12,
-    external_source = $13, starts_at_utc = $14,
-    recur_days = $15, recur_start_time = $16, recur_end_time = $17, recur_time_zone = $18, action = $19
+    expires_at_utc = $2, reason = $3,
+    server_name = $4, metric_name = $5, database_pattern = $6,
+    query_text_pattern = $7, wait_type_pattern = $8, job_name_pattern = $9, server_id = $10, client_app_pattern = $11,
+    external_source = $12, starts_at_utc = $13,
+    recur_days = $14, recur_start_time = $15, recur_end_time = $16, recur_time_zone = $17, action = $18
 WHERE id = $1", scope.Connection, scope.Transaction) { CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds };
         command.Parameters.AddWithValue(rule.Id);
-        command.Parameters.AddWithValue(rule.Enabled);
         AddNullable(command, rule.ExpiresAtUtc);
         AddNullableText(command, rule.Reason);
         AddNullableText(command, rule.ServerName);

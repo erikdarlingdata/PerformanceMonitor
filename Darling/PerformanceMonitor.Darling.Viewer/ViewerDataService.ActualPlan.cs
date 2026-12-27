@@ -144,17 +144,20 @@ public sealed partial class ViewerDataService
             s_planFetchArgsOptions);
 
     /// <summary>
-    /// Builds the <c>args_json</c> for a Wait drill-down (query snapshot) actual-plan capture — the stored-row key
-    /// ONLY (collection_time + session_id, plus database for the USE context), NO query text. The service resolves
-    /// the text from <c>query_snapshots</c> by the exact capture time + session. Pure.
+    /// Builds the <c>args_json</c> for a Wait drill-down (query snapshot) actual-plan capture: the stored-row key
+    /// (collection_time + session_id + request_id, plus database for the USE context) and the SHA-256 digest of the
+    /// confirmed text, NO query text. The service refuses a stored text whose digest differs (#13498). Pure.
     /// </summary>
-    public static string BuildActualPlanArgsForSnapshot(DateTime collectionTime, int sessionId, string? databaseName)
+    public static string BuildActualPlanArgsForSnapshot(
+        DateTime collectionTime, int sessionId, int requestId, string? databaseName, string queryText)
         => JsonSerializer.Serialize(
             new ActualPlanArgs
             {
                 SnapshotCollectionTime = DateTime.SpecifyKind(collectionTime, DateTimeKind.Unspecified),
                 SnapshotSessionId = sessionId,
+                SnapshotRequestId = requestId,
                 DatabaseName = NullIfBlank(databaseName),
+                ConfirmedSha256 = QueryTextDigest.Compute(queryText),
             },
             s_planFetchArgsOptions);
 
@@ -223,6 +226,7 @@ public sealed partial class ViewerDataService
         public long? QueryId { get; set; }
         public DateTime? SnapshotCollectionTime { get; set; }
         public int? SnapshotSessionId { get; set; }
+        public int? SnapshotRequestId { get; set; }
         public string? DatabaseName { get; set; }
         public string? ConfirmedSha256 { get; set; }
     }

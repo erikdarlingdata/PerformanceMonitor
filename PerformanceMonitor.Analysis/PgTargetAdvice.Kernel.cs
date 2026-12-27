@@ -145,6 +145,9 @@ public static partial class PgTargetAdvice
     /// <summary>See <see cref="DiskForecastDayKey"/>.</summary>
     public const string DiskForecastGrowthKey = "growth_bytes_per_day";
 
+    /// <summary>The start of the forecast's volume name for an RDS instance.</summary>
+    public const string RdsStorageName = "RDS storage";
+
     /// <summary>The start of the forecast's volume name for an Azure server, whose limit is the point where it goes read-only.</summary>
     public const string AzureStorageName = "Azure storage";
 
@@ -165,6 +168,8 @@ public static partial class PgTargetAdvice
             || !fact.Metadata.TryGetValue(DiskForecastDayKey, out var day)
             || !fact.Metadata.TryGetValue(DiskForecastGrowthKey, out var growth))
         {
+            if (fact is not null && fact.Metadata.TryGetValue(PgTargetScorer.DiskForecastLowFreeBytesKey, out var left))
+                return ComposeLowVolume(fact, left);
             return new AdviceBlock(Headline: "A volume is forecast to fill up", Investigation: Where, Remediation: Fix);
         }
 
@@ -195,6 +200,29 @@ public static partial class PgTargetAdvice
             Investigation: Where + $"{volume} grows about {KnobBytes(growth)} a day, which fills it on {date}. " +
                 "The 30 day and 7 day bars are chosen, not measured (threshold_lineage = 0).",
             Remediation: Fix);
+    }
+
+    /// <summary>The forecast finding for a volume that is low or at its limit and has no date or growth to state (#13469).</summary>
+    private static AdviceBlock ComposeLowVolume(Fact fact, double left)
+    {
+        var volume = string.IsNullOrEmpty(fact.ObjectName) ? "A volume" : fact.ObjectName;
+        var azure = volume.StartsWith(AzureStorageName, StringComparison.Ordinal);
+        var google = volume.StartsWith(GoogleStorageName, StringComparison.Ordinal);
+        var limit = KnobBytes(fact.Metadata.GetValueOrDefault(PgTargetScorer.LocalStorageTotalBytesKey));
+        var state = left <= 0
+            ? azure ? "has reached its read-only point" : "is full"
+            : azure ? $"is low: {KnobBytes(left)} left before it goes read-only" : $"is low: {KnobBytes(left)} free";
+        var platform = azure ? "An Azure server goes read-only at 95 percent used or under 5 GiB free, whichever comes first. "
+            : google ? "Cloud SQL adds disk by itself when automatic storage increase is on, and Darling does not read that setting. When it is off, " +
+                "an instance that runs out of storage is stopped and goes offline. "
+            : "An RDS instance that runs out of storage stops accepting connections and writes. ";
+
+        return new AdviceBlock(
+            Headline: $"{volume} {state}",
+            Investigation: platform + $"The newest reading is {KnobBytes(left)} left of the {limit} limit. " +
+                "get_pg_capacity_forecast shows the volume and the fastest growing databases. The bar is chosen, not measured (threshold_lineage = 0).",
+            Remediation: (google ? "Check that automatic storage increase is on for the instance, and that its limit leaves room. " : string.Empty) +
+                "Add storage first. Then find what uses the space: a replication slot that is not consuming WAL, table and index growth or bloat, or temp files.");
     }
 
     /// <summary>The metadata key that says how many tablespaces are known to live on the fact's subject mount (#12186).</summary>

@@ -108,7 +108,7 @@ public sealed class SqlServerReadSurfaceDefectsLiveTests
         e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
 
     [Fact]
-    public async Task TestNow_OnAServersScopeOfDisplayNames_NamesEachUnmatchedEntryAndTheRegistryNameItPointsAt()
+    public async Task TestNow_OnAServersScopeOfPartialNames_NamesEachUnmatchedEntryAndTheRegistryNameItPointsAt()
     {
         await WithStoreAsync(async (c, postgres, ct) =>
         {
@@ -120,7 +120,7 @@ public sealed class SqlServerReadSurfaceDefectsLiveTests
             var definition =
                 "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":1}," +
                 "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1000}," +
-                "\"scope\":{\"mode\":\"servers\",\"servers\":[\"Prod Core\",\"nowhere\"]}}";
+                "\"scope\":{\"mode\":\"servers\",\"servers\":[\"Prod Cor\",\"nowhere\"]}}";
 
             var answer = Root(await DarlingMcpCustomAlertTools.TestCustomAlertRule(postgres, null, definition));
             Assert.Equal("no_in_scope_servers", StringOrNull(answer, "status"));
@@ -128,10 +128,10 @@ public sealed class SqlServerReadSurfaceDefectsLiveTests
             Assert.True(answer.TryGetProperty("unmatched_servers", out var unmatched) && unmatched.ValueKind == JsonValueKind.Array,
                 "the answer does not list the scope entries that matched nothing: " + answer);
             var entries = unmatched.EnumerateArray().ToDictionary(u => u.GetProperty("entry").GetString()!, u => StringOrNull(u, "registry_name"));
-            Assert.Equal(registryName, entries["Prod Core"]);
+            Assert.Equal(registryName, entries["Prod Cor"]);
             Assert.True(entries.ContainsKey("nowhere"));
             Assert.Null(entries["nowhere"]);
-            Assert.Contains("Prod Core", StringOrNull(answer, "note"));
+            Assert.Contains("Prod Cor'", StringOrNull(answer, "note"));
         });
     }
 
