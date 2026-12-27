@@ -38,8 +38,14 @@ public sealed class SnapshotReadsAsOfLiveTests
         await using var connection = new NpgsqlConnection(cs);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
+        /* On a fresh database the migration creates the schemas after this connection opened. */
+        await using (var searchPath = new NpgsqlCommand("SET search_path = " + PgSchemaGenerator.SearchPath, connection))
+        {
+            await searchPath.ExecuteNonQueryAsync(ct);
+        }
+
         await DeleteRowsAsync(connection, ct);
-        await using var postgres = NpgsqlDataSource.Create(cs!);
+        await using var postgres = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(cs) { SearchPath = "collect,config,public" }.ConnectionString);
 
         (string Tool, Func<string?, string?, Task<string>> Call)[] Tools() =>
         [
@@ -85,7 +91,7 @@ VALUES ($1,$2,$3,'running_jobs',$4,0,'SUCCESS',0)",
         }
         finally
         {
-            await using var cleanup = new NpgsqlConnection(cs);
+            await using var cleanup = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(cs) { SearchPath = "collect,config,public" }.ConnectionString);
             await cleanup.OpenAsync(CancellationToken.None);
             await DeleteRowsAsync(cleanup, CancellationToken.None);
         }
