@@ -208,6 +208,56 @@ public static class CollectorWatchReader
         }
     }
 
+    /// <summary>The newest run of a collector in a range that did not read well. <see cref="AnyGood"/> is about the range, <see cref="GoodAfter"/> about any
+    /// time after this run.</summary>
+    public sealed record FailedRun(string Status, string? StoredMessage, DateTime AtUtc, bool AnyGood, bool GoodAfter)
+    {
+        /// <summary>Why a run that did not look read nothing, else null.</summary>
+        public string? NotLooked => CollectorHealthClassifier.DidNotLookReason(StoredMessage);
+
+        /// <summary>The stored sentence that says what to grant or set, or null for an error, whose text is not shown.</summary>
+        public string? Reason => NotLooked
+            ?? (Status == CollectorRuntimePrecondition.DegradedStatus && !string.IsNullOrWhiteSpace(StoredMessage) ? StoredMessage : null);
+
+        /// <summary>Whether later reads cover the whole range, so the failure left nothing out.</summary>
+        public bool MadeUpFor(WatchVerdict verdict) => verdict.IsAllClear && GoodAfter;
+    }
+
+    private const string NewestFailedRunSql = $$"""
+        SELECT status, error_message, collection_time, any_good,
+               EXISTS (
+                   SELECT 1
+                   FROM collect.collection_log
+                   WHERE server_id = $1 AND collector_name = $2 AND collection_time > runs.collection_time AND {{CollectorWatchRules.GoodRunPredicateSql}}
+               )
+        FROM (
+            SELECT status, error_message, collection_time, log_id, {{CollectorWatchRules.GoodRunPredicateSql}} AS good,
+                   bool_or({{CollectorWatchRules.GoodRunPredicateSql}}) OVER () AS any_good
+            FROM collect.collection_log
+            WHERE server_id = $1 AND collector_name = $2 AND collection_time > $3 AND collection_time <= $4
+        ) AS runs
+        WHERE NOT good
+        ORDER BY collection_time DESC, log_id DESC
+        LIMIT 1
+        """;
+
+    /// <summary>The newest failed run in the range, or null when none failed.</summary>
+    public static async Task<FailedRun?> NewestFailedRunAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        await using var command = Command(postgres, NewestFailedRunSql);
+        AddServerAndCollector(command, serverId, collectorName);
+        AddTimestamp(command, startUtc);
+        AddTimestamp(command, endUtc);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new FailedRun(
+                reader.IsDBNull(0) ? string.Empty : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
+                DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc), !reader.IsDBNull(3) && reader.GetBoolean(3), reader.GetBoolean(4))
+            : null;
+    }
+
     private static async Task<DateTime?> PartReadAtAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
     {
