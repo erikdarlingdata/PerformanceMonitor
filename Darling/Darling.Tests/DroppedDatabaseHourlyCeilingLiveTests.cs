@@ -42,9 +42,12 @@ public sealed class DroppedDatabaseHourlyCeilingLiveTests
     private static readonly DateTime H2 = WindowStart.AddHours(3);
     private static readonly DateTime End = WindowStart.AddHours(8);
 
-    private static Task PlantQueryAsync(NpgsqlConnection connection, int serverId, string serverName, string database, DateTime at, long weight, string tag, CancellationToken ct)
+    private static Task PlantQueryAsync(NpgsqlConnection connection, int serverId, string serverName, string database, DateTime at, long weight, string tag, CancellationToken ct) =>
+        PlantQueryAsync(connection, serverId, serverName, database, at, weight, tag, "0xQ" + database, "SELECT " + database, ct);
+
+    private static Task PlantQueryAsync(NpgsqlConnection connection, int serverId, string serverName, string database, DateTime at, long weight, string tag,
+        string hash, string? text, CancellationToken ct)
     {
-        var text = "SELECT " + database;
         return DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collect.query_stats
                   (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, sql_handle, plan_handle,
@@ -53,7 +56,7 @@ public sealed class DroppedDatabaseHourlyCeilingLiveTests
                    min_dop, max_dop, sample_interval_seconds)
               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 10, $12, $12, 100, 0, 0, 1, $12, 1, $12, 1, 1, 3600)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.TruncateToSeconds(at), serverId, serverName, database,
-            "0xQ" + database, "0xP" + database, "0xS" + database, "0xL" + database + tag, text, SHA256.HashData(Encoding.UTF8.GetBytes(text)), weight);
+            hash, "0xP" + database, "0xS" + database, "0xL" + database + tag, text, text is null ? null : SHA256.HashData(Encoding.UTF8.GetBytes(text)), weight);
     }
 
     private static Task PlantProcedureAsync(NpgsqlConnection connection, int serverId, string serverName, string database, DateTime at, long executions, CancellationToken ct) =>
@@ -72,6 +75,75 @@ public sealed class DroppedDatabaseHourlyCeilingLiveTests
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,$6,'ONLINE',FALSE)",
                 CollectionIdGenerator.Next(), DateTime.SpecifyKind(at, DateTimeKind.Unspecified), serverId, serverName, database, id++);
+        }
+    }
+
+    /// <summary>
+    /// #13804: a WAITFOR shell takes no place in the Viewer's hourly Top Queries. Seven shells rank above the listed database's statements, more than the
+    /// first step of a top-1 page reads texts for, and the dropped database's fill counts the rows that are left, its own shell out too.
+    /// </summary>
+    [Fact]
+    public async Task ViewerHourlyTopQueries_LeavesOutWaitforShells_AndFillsThePageFromTheNextRanked()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live hourly WAITFOR test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var timescaleEnabled = await TimescaleSupport.TryEnableAsync(connection, null, ct);
+        Assert.SkipWhen(!timescaleEnabled, "The live hourly WAITFOR test needs TimescaleDB.");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        Assert.True(await TimescaleSupport.EnsureCollectionLogHypertableAsync(connection, null, ct));
+        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+
+        const string serverName = "waitfor-hourly-top";
+        var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
+        await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            var statements = Enumerable.Range(0, 7)
+                .Select(i => (Database: Live, Hash: "0xW" + i, Weight: 900_000L - i, Text: (string?)(i % 2 == 0 ? "waitfor delay '00:00:05'" : "WAITFOR DELAY '00:00:05'")))
+                .Append((Live, "0xSelect", 500_000L, "SELECT 1"))
+                .Append((Live, "0xNoText", 400_000L, null))
+                .Append((Gone, "0xGoneShell", 990_000L, "WAITFOR DELAY '00:00:05'"))
+                .Append((Gone, "0xGoneSelect", 980_000L, "SELECT 2"))
+                .ToArray();
+            /* H0 is what the rollup ranks. H2 is past its ceiling and keeps each statement's text in raw. */
+            foreach (var (database, hash, weight, text) in statements)
+            {
+                await PlantQueryAsync(connection, serverId, serverName, database, H0.AddMinutes(10), weight, hash, hash, text, ct);
+                await PlantQueryAsync(connection, serverId, serverName, database, H2.AddMinutes(10), 1, hash + "H2", hash, text, ct);
+            }
+
+            await SnapshotAsync(connection, serverId, serverName, End.AddHours(-4), ct, Gone, Live);
+            await SnapshotAsync(connection, serverId, serverName, End.AddHours(-1), ct, Live);
+            foreach (var view in new[] { TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsIoHourlyView })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    $"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", WindowStart, H2);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats WHERE server_id = $1 AND collection_time < $2", serverId, H2);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var top1 = await viewer.GetTopQueriesByCpuRoutedAsync(serverId, H0, End, 1, cancellationToken: ct);
+            Assert.Equal("hourly", top1.Tier);
+            Assert.Equal("0xSelect", Assert.Single(top1.Rows).QueryHash);
+
+            var top3 = await viewer.GetTopQueriesByCpuRoutedAsync(serverId, H0, End, 3, cancellationToken: ct);
+            Assert.Equal(new[] { ("0xSelect", false), ("0xNoText", false), ("0xGoneSelect", true) }, top3.Rows.Select(r => (r.QueryHash, r.IsDropped)).ToArray());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
     }
 

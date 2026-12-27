@@ -155,13 +155,12 @@ namespace PerformanceMonitor.Ui
         public static void Restyle(WpfPlot chart) => Restyle(chart, ApplyThemeToChart);
 
         /// <summary>
-        /// #13804: the theme colours <see cref="ApplyThemeToChart"/> does not reach: the title, the text of a colour bar, and a heatmap's
-        /// blank cells, which are the plot's background.
+        /// #13804: the theme colours <see cref="ApplyThemeToChart"/> does not reach: the text of a colour bar, and a heatmap's blank
+        /// cells, which are the plot's background.
         /// </summary>
         public static void ApplyHeatmapColors(WpfPlot chart)
         {
             var text = chart.Plot.Axes.Bottom.TickLabelStyle.ForeColor;
-            chart.Plot.Axes.Title.Label.ForeColor = text;
             foreach (var colorBar in chart.Plot.Axes.GetPanels().OfType<ScottPlot.Panels.ColorBar>())
             {
                 colorBar.LabelStyle.ForeColor = text;
