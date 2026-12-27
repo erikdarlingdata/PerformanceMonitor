@@ -555,6 +555,24 @@ public sealed class WebTopCompareByQueryLiveTests
                         ? """{"status":"error","message":"timed out"}""" : """{"queries":[{"database_name":"x"}]}"""), ct)).RootElement;
                 Assert.Equal("error", answer.GetProperty("status").GetString());
             }
+
+            /* The databases without a name of their own have no data: the late one is still compared, and it is the only one. */
+            foreach (var status in new[] { "precondition", "not_collected", "unavailable" })
+            {
+                var answer = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(
+                    source, SteadyQueryStoreSeed.ServerName, hours, DatabaseFilter.Of(null), end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), 0, 1,
+                    (databases, _, _) => Task.FromResult(databases.Names is { Count: > 0 }
+                        ? """{"queries":[{"database_name":"d"}]}""" : $$"""{"status":"{{status}}","message":"nothing here"}"""), ct)).RootElement;
+                Assert.Equal("d", Assert.Single(answer.GetProperty("queries").EnumerateArray()).GetProperty("database_name").GetString());
+                Assert.Equal("d", Assert.Single(answer.GetProperty("compared_databases").EnumerateArray()).GetString());
+            }
+
+            /* A second database whose Query Store went read-only, with nothing stored in the range, that the newest run did not read either. */
+            await SteadyQueryStoreSeed.AddLateReadOnlyDatabaseAsync(connection, "full", ct);
+            var (withFull, counts) = await CompareAsync();
+            Assert.Equal([expected, expected], counts);
+            Assert.All(withFull, half => Assert.Equal(["full"], half.GetProperty("left_out_databases").EnumerateArray().Select(name => name.GetString())));
+            Assert.All(withFull, half => Assert.Contains("1 database has no Query Store data", half.GetProperty("no_data_note").GetString(), StringComparison.Ordinal));
         }
     }
 }

@@ -163,6 +163,24 @@ internal static class SteadyQueryStoreSeed
             FROM generate_series($3::timestamp, $4::timestamp, interval '5 minutes') AS runs(t)
             """, ServerId, ServerName, first, last, failed ? EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, ["d"], "timeout")! : DBNull.Value);
 
+    /// <summary>#13437: the newest run failed for a second database too, whose Query Store is read-only and has nothing stored. It was last read one run before the first one.</summary>
+    internal static async Task AddLateReadOnlyDatabaseAsync(NpgsqlConnection connection, string database, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, interval_length_minutes)
+            SELECT 5000 + h.config_id, h.capture_time, h.server_id, h.server_name, $1, 'READ_ONLY', 60
+            FROM collect.query_store_health AS h
+            """, database);
+        /* The run halfway through the last interval failed for it alone, so its last read is another one than the first database's and it is read by itself. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collect.collection_log SET error_message = $2 WHERE server_id = $1 AND error_message IS NULL AND collection_time > $3", ServerId,
+            EnumeratedCollectorDriver.BuildPartialFailureNote(1, 3, [database], "timeout")!, PickedEnd.AddHours(-3));
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collect.collection_log SET error_message = $2 WHERE server_id = $1 AND collection_time > $3", ServerId,
+            EnumeratedCollectorDriver.BuildPartialFailureNote(2, 3, ["d", database], "timeout")!, PickedEnd.AddMinutes(-30));
+        await LogRunsAsync(connection, PickedEnd.AddHours(-2).AddMinutes(15), PickedEnd.AddHours(-2).AddMinutes(15), failed: false, ct);
+    }
+
     /// <summary>One raw row of <paramref name="database"/> with another interval, collection time and count.</summary>
     internal static Task CopyAsync(NpgsqlConnection connection, string database, DateTime start, DateTime end, DateTime collectedAt, long executions, CancellationToken ct) =>
         DarlingMcpTestData.ExecAsync(connection, ct, """

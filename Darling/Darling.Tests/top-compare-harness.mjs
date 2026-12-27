@@ -186,6 +186,19 @@ async function finished(tc) {
         return days === "0" ? half : { ...half, queries: [{ ...half.queries[0], compared_hours: 12 }] };
       }, { hours: 36 }),
       shorterStart: localTime("2026-10-19T16:00:00Z"),
+      /* The earlier window has no data of the second database, and this window has rows of it. */
+      noDataBefore: await draw("querystore", (days) => {
+        const half = reply(88, days === "0" ? end : before);
+        return days === "0" ? { ...half, queries: [{ ...half.queries[0], database_name: "off" }, ...half.queries] }
+          : { ...half, left_out_databases: ["off"], no_data_note: "One has no data." };
+      }),
+      othersNoDataBefore: await draw("querystore", (days) => {
+        const half = reply(88, days === "0" ? end : before);
+        return days === "0" ? { ...half, queries: [{ ...half.queries[0], database_name: "off" }, ...half.queries] }
+          : { ...half, compared_databases: ["d"], no_data_note: "One has no data." };
+      }),
+      failedNow: await draw("querystore", (days) => (days === "0" ? { status: "error", message: "timed out." } : reply(88, before))),
+      failedBefore: await draw("querystore", (days) => (days === "0" ? reply(88, end) : { status: "error", message: "timed out." })),
       leftOutOnly: await draw("querystore", (days) => ({ ...reply(88, days === "0" ? end : before), left_out_databases: ["d"], left_out_note: "One is left out." })),
       planCache: await draw("queries", () => reply(88, end)),
     };

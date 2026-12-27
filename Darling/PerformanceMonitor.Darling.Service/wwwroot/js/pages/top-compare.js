@@ -303,7 +303,11 @@ export function planComparison(kind, currentRes, baselineRes, more = {}, asked =
   /* #6353: when the page's own window is the empty one (nothing there, or unread) its card already says so, and "no data for the
      comparison window" would blame the wrong window, so the plain grid is drawn with no notice. */
   if (currentRes && currentRes.kind === "empty" && currentRes.hints && currentRes.hints.no_finished_interval) return { mode: "plain", notice: currentRes.message, detail: null };
-  const leftOut = leftOutOf(currentRes).note;
+  const leftOut = sentences(leftOutOf(currentRes).note, leftOutOf(currentRes).noData, leftOutOf(baselineRes).noData);
+  /* The plain grid reads for itself and can succeed, so it does not say that this read failed. */
+  if (currentRes && currentRes.kind === "error" && KINDS[kind].finished) {
+    return { mode: "plain", notice: "This window could not be read for the comparison: " + (currentRes.message || "the read failed").replace(/\.$/, "") + ".", detail: null };
+  }
   if (currentRes && currentRes.kind === "empty" && asked.through) {
     /* Only an unfiltered "empty" says that nothing ran. Any other reply has its own reason. */
     const looked = currentRes.status === "empty" && !currentRes.notHeld;
@@ -343,17 +347,19 @@ export function planComparison(kind, currentRes, baselineRes, more = {}, asked =
 
 const sentences = (...parts) => parts.filter(Boolean).join(" ");
 
-/* #13342: the databases a reply says are not compared, and its sentence about them. */
+/* #13342: the databases a reply says are not compared, and its sentences about them. `only`: the compared ones, null when the reply does not name them. */
 function leftOutOf(res) {
   const from = (res && (res.kind === "data" ? res.data : res.hints)) || {};
-  return { databases: Array.isArray(from.left_out_databases) ? from.left_out_databases : [], note: from.left_out_note || "" };
+  return { databases: Array.isArray(from.left_out_databases) ? from.left_out_databases : [], only: Array.isArray(from.compared_databases) ? from.compared_databases : null, note: from.left_out_note || "", noData: from.no_data_note || "" };
 }
 
-/* The reply without the rows of `databases`. `listed`: how many rows its list had, which is where a cut list stops. */
-function withoutDatabases(kind, res, databases) {
+/* The reply without the rows of the databases that one of the `halves` leaves out. `listed`: how many rows its list had, which is where a cut list stops. */
+function withoutDatabases(kind, res, halves) {
   const rows = rowsIn(kind, res);
-  if (!databases.length || !rows.length) return res;
-  return { ...res, data: { ...res.data, listed: rows.length, [KINDS[kind].rowsKey]: rows.filter((r) => !databases.includes(r.database_name)) } };
+  const left = halves.map(leftOutOf);
+  const kept = rows.filter((r) => left.every((half) => !half.databases.includes(r.database_name) && (!half.only || half.only.includes(r.database_name))));
+  if (kept.length === rows.length) return res;
+  return { ...res, data: { ...res.data, listed: rows.length, [KINDS[kind].rowsKey]: kept } };
 }
 
 const comparedThrough = (end) => "Compared up to " + localTime(end) + ", the end of the last finished Query Store interval that was collected.";
@@ -490,16 +496,17 @@ export function compareCard(o) {
       readToolWithinKeptHistory(KINDS[o.kind].read, { ...half(shift / DAY_MS), as_of: asOf }, o.signal),
     ]);
     if (o.signal && o.signal.aborted) return;
-    const { databases: leftOut } = leftOutOf(answers[0]);
-    const currentRes = withoutDatabases(o.kind, answers[0], leftOut);
     let baselineRes = answers[1];
-    const through = finished ? finishedEnd(currentRes) : null;
+    const through = finished ? finishedEnd(answers[0]) : null;
     /* A collection between the two reads can finish one more interval for one of them: the earlier window then follows this one. */
     if (through != null && finishedEnd(baselineRes) != null && finishedEnd(baselineRes) !== through - shift) {
       baselineRes = await readToolWithinKeptHistory(KINDS[o.kind].read, { ...half(shift / DAY_MS), as_of: new Date(through - shift).toISOString() }, o.signal);
       if (o.signal && o.signal.aborted) return;
     }
-    baselineRes = withoutDatabases(o.kind, baselineRes, leftOut);
+    /* A database that one of the two windows has no data of is left out of both. */
+    const halves = [answers[0], baselineRes];
+    const currentRes = withoutDatabases(o.kind, answers[0], halves);
+    baselineRes = withoutDatabases(o.kind, baselineRes, halves);
     const hours = (currentRes.kind === "data" && currentRes.data && currentRes.data.compared_hours) || o.params.hours;
     const asked = {
       filtered: !!(params.tag || params.module_name || params.execution_type || params.database_name || getActiveDatabaseFilter()),

@@ -436,7 +436,8 @@ public sealed partial class DarlingMcpDataTools
     /// <paramref name="compareShiftDays"/> is how far the two halves are apart, so each half knows the interval lengths of both (#13437).
     /// <paramref name="read"/> is that read over the databases, the hours and the end it is given. An empty answer names the end under <c>hints.compared_through</c>.
     /// <c>left_out_databases</c> and <c>left_out_note</c>, in the answer or its hints, name the databases that are not compared or are compared up to an
-    /// earlier end. <c>counted_from</c> is where the counted intervals start when the store holds only a part of the window. <c>compared_hours</c> is the
+    /// earlier end. <c>no_data_note</c> says which databases are not compared because this half has no data of them, and <c>compared_databases</c> names the
+    /// only compared ones when the others have no names here. <c>counted_from</c> is where the counted intervals start when the store holds only a part of the window. <c>compared_hours</c> is the
     /// window's length when that is not <paramref name="hoursBack"/>, and on a row the length its own database was read over when that is another one.
     /// </summary>
     internal static async Task<string> GetQueryStoreTopOfFinishedIntervals(
@@ -470,14 +471,38 @@ public sealed partial class DarlingMcpDataTools
 
         /* The databases that are not compared leave before the rows are ranked. A database the newest run did not read has a window of its own. */
         var answers = new List<string>();
+        var noData = new List<string>();
+        string? noDataAnswer = null;
+        var othersHaveNoData = false;
+        void Add(string answer, IReadOnlyList<string> names)
+        {
+            /* The other half can hold rows of a database that has no data here, so the page drops it from both. */
+            if (HasNoData(answer))
+            {
+                noData.AddRange(names);
+                othersHaveNoData |= names.Count == 0;
+                noDataAnswer ??= answer;
+                return;
+            }
+
+            answers.Add(answer);
+        }
+
         if (databases.Without(window.Excluded) is { } compared)
         {
-            answers.Add(await read(compared, HoursOf(window.Start, window.End), end));
+            Add(await read(compared, HoursOf(window.Start, window.End), end), compared.Names);
         }
 
         foreach (var group in window.Late)
         {
-            answers.Add(await read(DatabaseFilter.Of(group.Databases), HoursOf(group.Start, group.End), WindowEndText(group.End.AddDays(-shiftDays))));
+            Add(await read(DatabaseFilter.Of(group.Databases), HoursOf(group.Start, group.End), WindowEndText(group.End.AddDays(-shiftDays))), group.Databases);
+        }
+
+        if (answers.Count == 0 && noDataAnswer is not null)
+        {
+            answers.Add(noDataAnswer);
+            noData.Clear();
+            othersHaveNoData = false;
         }
 
         if (answers.Count == 0)
@@ -496,7 +521,7 @@ public sealed partial class DarlingMcpDataTools
             return answers[0];
         }
 
-        if (reply["queries"] is not null && answers.Count > 1)
+        if (reply["queries"] is not null && (answers.Count > 1 || othersHaveNoData))
         {
             reply[WindowEndKey] = end;
         }
@@ -528,16 +553,34 @@ public sealed partial class DarlingMcpDataTools
             return answers[0];
         }
 
-        if (note.Length > 0)
+        if (noData.Count > 0 || othersHaveNoData)
         {
-            holder["left_out_databases"] = new JsonArray(window.LeftOut.Concat(window.NotRead).Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
-            holder["left_out_note"] = note;
+            var (subject, verb) = othersHaveNoData ? ("The other databases have", "are") : noData.Count == 1 ? ("1 database has", "is") : ($"{noData.Count} databases have", "are");
+            holder["no_data_note"] = $"{subject} no Query Store data for {(shiftDays == 0 ? "this window" : "the earlier window")} and {verb} not compared.";
+        }
+
+        if (othersHaveNoData)
+        {
+            holder["compared_databases"] = new JsonArray(window.Late.SelectMany(group => group.Databases).Except(noData).Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
+        }
+
+        if (note.Length > 0 || noData.Count > 0)
+        {
+            holder["left_out_databases"] = new JsonArray(window.LeftOut.Concat(window.NotRead).Concat(noData).Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
+            if (note.Length > 0)
+            {
+                holder["left_out_note"] = note;
+            }
         }
 
         return reply.ToJsonString(McpHelpers.JsonOptions);
     }
 
     private static int HoursOf(DateTime start, DateTime end) => (int)Math.Ceiling((end - start).TotalHours);
+
+    /// <summary>The words that say the store has no data of the databases asked for: an answer, and no failed read.</summary>
+    private static bool HasNoData(string answer) =>
+        JsonNode.Parse(answer) is JsonObject reply && (string?)reply["status"] is "precondition" or "not_collected" or "unavailable";
 
     private static bool HasRowsOrIsEmpty(string answer) =>
         JsonNode.Parse(answer) is JsonObject reply && (reply["queries"] is JsonArray || (string?)reply["status"] == "empty");
