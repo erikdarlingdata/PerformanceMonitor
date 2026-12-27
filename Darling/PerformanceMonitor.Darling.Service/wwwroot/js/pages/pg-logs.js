@@ -10,11 +10,11 @@
    and pg-logs-parts.js draws the body. */
 
 import { el, mount, readTool, errorStrip, storeHash } from "../util.js";
-import { pageRangePicker, windowOfSpec } from "../page-range.js";
-import { relativeSpec, fixedSpec } from "../time-range.js";
+import { pageRangePicker } from "../page-range.js";
+import { specId } from "../time-range.js";
 import { SERIES_COLORS } from "../charts.js";
 import { buildChips, fillPgLogs } from "./pg-logs-parts.js";
-import { pgLogsHref, pgLogsHours } from "./pg-logs-link.js";
+import { pgLogsHref, pgLogsSpec } from "./pg-logs-link.js";
 
 let loadToken = 0;
 
@@ -23,16 +23,13 @@ export function renderPgLogs(main, route) {
     mount(main, errorStrip("A log page needs a server, as #/pg-logs?server=<name>."));
     return;
   }
-  const spanMs = pgLogsHours(route) * 3600000;
-  const endMs = route.end ? Date.parse(route.end) : NaN;
   const { picker } = pageRangePicker({
     read: "get_pg_log_summary",
     server: route.server,
-    spec: Number.isFinite(endMs) ? fixedSpec(endMs - spanMs, endMs) : relativeSpec(spanMs),
+    spec: pgLogsSpec(route),
     label: "Time range",
     onChange: (spec) => {
-      const w = windowOfSpec(spec);
-      if (w) location.hash = pgLogsHref({ ...route, hours: w.hours, end: w.asOf, from: null, to: null });
+      location.hash = pgLogsHref({ ...route, range: specId(spec), hours: null, end: null, from: null, to: null });
     },
   });
   const summary = el("div", {});
