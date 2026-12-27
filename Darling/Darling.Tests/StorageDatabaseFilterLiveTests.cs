@@ -281,9 +281,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             Assert.All(chosen.GetProperty("trend").EnumerateArray(), t => Assert.Equal(2, t.GetProperty("points").GetArrayLength()));
 
             /* The reader-level calls the tool makes: the same sets. */
-            var rows = await DarlingPvsReader.GetPvsStatsLatestAsync(postgres, serverId, Of(A, B), ct);
+            var rows = await DarlingPvsReader.GetPvsStatsLatestAsync(postgres, serverId, Of(A, B), null, ct);
             Assert.Equal(new[] { A, B }, rows.Select(r => r.DatabaseName).ToArray());
-            var points = await DarlingPvsReader.GetPvsTrendAsync(postgres, serverId, now.AddHours(-24), Of(A, B), ct);
+            var points = await DarlingPvsReader.GetPvsTrendAsync(postgres, serverId, now.AddHours(-24), Of(A, B), null, ct);
             Assert.Equal(new[] { A, B }, points.Select(p => p.DatabaseName).Distinct().ToArray());
         }, Cleanup);
 

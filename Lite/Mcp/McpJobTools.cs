@@ -48,7 +48,7 @@ public sealed class McpJobTools
                 : null;
             var read = asOfRead is null
                 ? await dataService.ReadRunningJobsAsync(resolved.ServerId)
-                : new RunningJobsRead(asOfRead.Jobs, null);
+                : new LocalDataService.RunningJobsRead(asOfRead.Jobs, null);
             var rows = read.Jobs;
             if (rows.Count == 0)
             {
