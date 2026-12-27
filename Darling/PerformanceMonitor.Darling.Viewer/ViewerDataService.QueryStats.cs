@@ -1237,8 +1237,14 @@ public sealed partial class ViewerDataService
         /// <summary>#13253: false when hourly rows without reads answer a part of the window, so its average reads are blank.</summary>
         internal bool HasReads { get; init; } = true;
 
+        /// <summary>#13522: false when the hourly rows stand for the part before, or after, the whole hours too, so no raw row is added there.</summary>
+        internal bool RawBefore { get; init; } = true;
+
+        /// <inheritdoc cref="RawBefore"/>
+        internal bool RawAfter { get; init; } = true;
+
         /// <summary>The window in the words the slow-load line carries.</summary>
-        internal string Describe() => Whole is { } w ? $"hourly rollup {(int)(w.End - w.Start).TotalHours} h + raw edges" : "raw";
+        internal string Describe() => Whole is { } w ? $"hourly rollup {(int)(w.End - w.Start).TotalHours} h{(RawBefore || RawAfter ? " + raw edges" : "")}" : "raw";
     }
 
     /// <summary>#11952: the route one Top Queries comparison window takes (<see cref="PlanComparisonWindow"/>).</summary>
@@ -1251,8 +1257,8 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// Routes one comparison window over the io hourly rollup <paramref name="ioView"/> (#11952). Uses it when it reaches the start
-    /// and holds enough whole hours (#10434), else raw. Past raw retention the start hour is taken whole, adding up to 59 minutes (#11963).
-    /// There raw holds none of the window, so one that starts before the io rollup reads the hourly rows the grid reads
+    /// and holds enough whole hours (#10434), else raw. Past raw retention it takes the hours the grid takes (<see cref="GridHours"/>, #13522),
+    /// and one that starts before the io rollup reads the hourly rows the grid reads
     /// (<see cref="RollupCoverage.IoServedHourlyFor"/> over <paramref name="hourlyView"/>), which may have no reads (#13253).
     /// </summary>
     internal static ComparisonWindow PlanComparisonWindow(
@@ -1261,23 +1267,39 @@ public sealed partial class ViewerDataService
         var view = IoHourlyCoversWindow(rollups, coverage, ioView, startUtc) ? ioView
             : tier == RetentionTier.Hourly ? coverage.IoServedHourlyFor(hourlyView, startUtc)
             : null;
+        var pastRaw = tier == RetentionTier.Hourly;
+        var ceiling = view is null ? null : coverage.HourlyEndCeiling(view, startUtc);
         if (view is not null
-            && ProcSlicerWholeHours(startUtc, endUtc, coverage.HourlyEndCeiling(view, startUtc)) is { } whole
-            && (tier == RetentionTier.Hourly || (whole.End - whole.Start).TotalHours >= RankedFromRollupMinWholeHours))
+            && (pastRaw ? GridHours(startUtc, endUtc, ceiling) : ProcSlicerWholeHours(startUtc, endUtc, ceiling)) is { } whole
+            && (pastRaw || (whole.End - whole.Start).TotalHours >= RankedFromRollupMinWholeHours))
         {
-            if (tier == RetentionTier.Hourly)
-            {
-                whole = (SlicerBuckets.Floor(startUtc, SlicerHourlyMinutes), whole.End);
-            }
-
             var fromClause = coverage.StitchedRelationSql(view, "f", startUtc, RollupCoverage.StitchTier.Hourly);
             return new ComparisonWindow(startUtc, endUtc, fromClause, whole)
             {
                 HasReads = string.Equals(fromClause, $"collect.{ioView} AS f", StringComparison.Ordinal),
+                RawBefore = !pastRaw,
+                RawAfter = !pastRaw || whole.End < endUtc,
             };
         }
 
         return new ComparisonWindow(startUtc, endUtc, null, null);
+    }
+
+    /// <summary>
+    /// #13522: the hours the grid's hourly read takes (<see cref="BuildTopQueriesHourlySql"/>): each that starts in the range, the last one whole, and
+    /// none the rollup's <paramref name="ceiling"/> has not reached. Null when there is none.
+    /// </summary>
+    internal static (DateTime Start, DateTime End)? GridHours(DateTime startUtc, DateTime endUtc, DateTime? ceiling)
+    {
+        static DateTime Next(DateTime at) => SlicerBuckets.Floor(at.AddTicks(TimeSpan.TicksPerHour - 1), SlicerHourlyMinutes);
+        var start = Next(startUtc);
+        var end = Next(endUtc);
+        if (ceiling is { } c && c < end)
+        {
+            end = SlicerBuckets.Floor(c, SlicerHourlyMinutes);
+        }
+
+        return end > start ? (start, end) : null;
     }
 
     /// <summary>
@@ -1330,7 +1352,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The comparison statement when a window reads the rollup (#11952). Each row is in exactly one part: whole hours from the
-    /// rollup, raw for the partial edges. The rollup omits restart rows, which carry zero deltas, so sums are equal. No text, it comes
+    /// rollup, raw for the partial edges (<see cref="ComparisonWindow.RawBefore"/>). The rollup omits restart rows, which carry zero deltas, so sums are equal. No text, it comes
     /// from <see cref="HourlyTextBatchSql"/>. $1 server_id, $2/$3 current, $4/$5 baseline, $6 databases, then each window's whole hours.
     /// </summary>
     internal static string BuildQueryStatsComparisonSql(ComparisonWindow current, ComparisonWindow baseline) =>
@@ -1407,27 +1429,27 @@ public sealed partial class ViewerDataService
         {
             var wholeStart = next++;
             var wholeEnd = next++;
-            parts = $"""
+            string RawEdge(string range) => $"""
                 SELECT {rawColumns}
                 FROM {table}
                 WHERE server_id = $1
-                AND   collection_time > ${startParam} AND collection_time < ${wholeStart}
+                AND   {range}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
                 AND   delta_execution_count > 0
-                UNION ALL
-                SELECT {keyList}, execution_count_sum, worker_time_sum, elapsed_time_sum, {(window.HasReads ? "logical_reads_sum" : "NULL::numeric")}
+                """;
+            var hours = $"""
+                SELECT {keyList}, execution_count_sum AS execs, worker_time_sum AS cpu, elapsed_time_sum AS elapsed, {(window.HasReads ? "logical_reads_sum" : "NULL::numeric")} AS reads
                 FROM {window.FromClause}
                 WHERE server_id = $1
                 AND   bucket >= ${wholeStart} AND bucket < ${wholeEnd}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
-                UNION ALL
-                SELECT {rawColumns}
-                FROM {table}
-                WHERE server_id = $1
-                AND   collection_time >= ${wholeEnd} AND collection_time <= ${endParam}
-                AND   ($6::text[] IS NULL OR database_name = ANY($6))
-                AND   delta_execution_count > 0
                 """;
+            parts = string.Join("\nUNION ALL\n", new[]
+            {
+                window.RawBefore ? RawEdge($"collection_time > ${startParam} AND collection_time < ${wholeStart}") : null,
+                hours,
+                window.RawAfter ? RawEdge($"collection_time >= ${wholeEnd} AND collection_time <= ${endParam}") : null,
+            }.OfType<string>());
         }
 
         return $"""

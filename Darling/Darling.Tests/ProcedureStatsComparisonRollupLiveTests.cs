@@ -205,11 +205,11 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
         });
 
     [Fact]
-    public Task Comparison_WhenTheStartHourIsOlderThanRaw_TakesThatWholeHourFromTheRollup() =>
+    public Task Comparison_PastRawRetention_TakesTheHoursTheGridTakes() =>
         WithStoreAsync(async (scratch, connection, ct) =>
         {
-            /* #11963: a window starting past raw retention reads the hour its start falls in whole from the rollup, since raw cannot hold the early
-               minutes of it. Raw is not purged here, so the raw statement over the hour's own start is the oracle for what the rollup holds. */
+            /* A window starting past raw retention reads whole hours only, each that starts in it. Raw is not purged at first, so the raw statement over
+               those hours is the oracle for what the rollup holds. */
             var older = Hour.AddDays(-6);
             var current = (Start: older.AddMinutes(17), End: older.AddHours(8).AddMinutes(33));
             var baseline = (Start: older.AddDays(-1).AddMinutes(17), End: older.AddDays(-1).AddHours(8).AddMinutes(33));
@@ -230,14 +230,42 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
             await RefreshAsync(connection, Hour.AddDays(-8), ct);
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
-            Assert.Equal(older, (await viewer.PlanProcedureStatsComparisonWindowAsync(current.Start, current.End, ct)).Whole!.Value.Start);
+            Assert.Equal((older.AddHours(1), older.AddHours(9)), (await viewer.PlanProcedureStatsComparisonWindowAsync(current.Start, current.End, ct)).Whole!.Value);
 
             var asAsked = await RawAsync(connection, current, baseline, ct);
-            var wholeHour = await RawAsync(connection, (older.AddSeconds(-1), current.End), (older.AddDays(-1).AddSeconds(-1), baseline.End), ct);
+            var wholeHour = await RawAsync(connection, (older.AddHours(1).AddSeconds(-1), older.AddHours(9).AddSeconds(-1)),
+                (older.AddDays(-1).AddHours(1).AddSeconds(-1), older.AddDays(-1).AddHours(9).AddSeconds(-1)), ct);
             Assert.NotEqual(asAsked, wholeHour);
             Assert.Equal(wholeHour.Select(r => (r.Key, r.Exec, r.Duration, r.Cpu, r.Reads, r.BaselineExec, r.BaselineDuration, r.BaselineCpu, r.BaselineReads)),
                 Rows(await viewer.GetProcedureStatsComparisonAsync(ServerId, current.Start, current.End, baseline.Start, baseline.End, cancellationToken: ct))
                     .Select(r => (r.Key, r.Exec, r.Duration, r.Cpu, r.Reads, r.BaselineExec, r.BaselineDuration, r.BaselineCpu, r.BaselineReads)));
+
+            /* #13522: every range past raw retention compares the hours the grid shows for it, with the raw rows still there and with them gone. */
+            async Task AssertGridHoursAsync(int fromMinute, int toMinute)
+            {
+                var range = (Start: older.AddMinutes(fromMinute), End: older.AddMinutes(toMinute));
+                var grid = (await viewer.GetTopProceduresByCpuRoutedAsync(ServerId, range.Start, range.End, cancellationToken: ct)).Rows;
+                Assert.Equal(3, grid.Count);
+                var rows = Rows(await viewer.GetProcedureStatsComparisonAsync(ServerId, range.Start, range.End, range.Start.AddDays(-1), range.End.AddDays(-1), cancellationToken: ct));
+                Assert.Equal(grid.Select(r => (r.ObjectName, r.TotalExecutions)).Order(), rows.Select(r => (r.Object, r.Exec)).Order());
+                Assert.All(rows, r => Assert.Equal(r.Exec, r.BaselineExec));
+            }
+
+            (int From, int To)[] ranges = [(0, 60), (30, 90), (0, 120), (17, 513)];
+            foreach (var (from, to) in ranges)
+            {
+                await AssertGridHoursAsync(from, to);
+            }
+
+            await using (var purge = new NpgsqlCommand($"DELETE FROM collect.procedure_stats WHERE server_id = {ServerId}", connection))
+            {
+                Assert.True(await purge.ExecuteNonQueryAsync(ct) > 500);
+            }
+
+            foreach (var (from, to) in ranges)
+            {
+                await AssertGridHoursAsync(from, to);
+            }
         });
 
     /// <summary>#13253: raw is purged, the io hourly rollup starts inside the window and after the baseline, and the interval hourly rows reach back over
@@ -271,9 +299,9 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
                 await refresh.ExecuteNonQueryAsync(ct);
             }
 
-            /* The hour a window starts in is read whole and the minutes past the last whole hour are gone with raw. */
-            var wholeHours = await RawAsync(connection, (older.AddSeconds(-1), older.AddHours(8).AddSeconds(-1)),
-                (older.AddDays(-1).AddSeconds(-1), older.AddDays(-1).AddHours(8).AddSeconds(-1)), ct);
+            /* The hours that start in a window are read whole. */
+            var wholeHours = await RawAsync(connection, (older.AddHours(1).AddSeconds(-1), older.AddHours(9).AddSeconds(-1)),
+                (older.AddDays(-1).AddHours(1).AddSeconds(-1), older.AddDays(-1).AddHours(9).AddSeconds(-1)), ct);
             Assert.Equal(3, wholeHours.Count(r => r.Exec > 0 && r.BaselineExec > 0));
             await using (var purge = new NpgsqlCommand("DELETE FROM collect.procedure_stats", connection))
             {
