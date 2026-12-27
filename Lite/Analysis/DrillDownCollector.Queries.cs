@@ -19,23 +19,25 @@ public partial class DrillDownCollector
     private async Task CollectQueriesAtSpike(AnalysisFinding finding, AnalysisContext context)
     {
         // Find the peak CPU time, then get queries active within 2 minutes of it
-        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("cpu_utilization_stats", "collection_time", context.TimeRangeStart), new ArchiveWindow("query_snapshots", "collection_time", context.TimeRangeStart.AddMinutes(-2)));
+        /* #13645: the peak goes by the time a sample was measured, and a sample can be stamped shortly after its own collection_time. */
+        var stampsArePlatformUtc = await new LocalDataService(_duckDb).CpuStampsArePlatformUtcAsync(context.ServerId);
+        var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("cpu_utilization_stats", "collection_time", context.TimeRangeStart.AddSeconds(-LocalDataService.CpuNewestSampleToleranceSeconds - 1)), new ArchiveWindow("query_snapshots", "collection_time", context.TimeRangeStart.AddMinutes(-2)));
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
 
         // Step 1: Find when the spike occurred
         using var peakCmd = connection.CreateCommand();
-        peakCmd.CommandText = @"
-SELECT collection_time, sqlserver_cpu_utilization
-FROM v_cpu_utilization_stats
-WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
+        peakCmd.CommandText = $@"
+SELECT measured_utc, sqlserver_cpu_utilization
+FROM ({LocalDataService.CpuSamplesSqlFor("($2 - INTERVAL 1 MICROSECOND)", "$3", "$4")}) AS measured
 ORDER BY sqlserver_cpu_utilization DESC
 LIMIT 1";
 
         peakCmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
         peakCmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
         peakCmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+        peakCmd.Parameters.Add(new DuckDBParameter { Value = stampsArePlatformUtc });
 
         DateTime? peakTime = null;
         int peakCpu = 0;

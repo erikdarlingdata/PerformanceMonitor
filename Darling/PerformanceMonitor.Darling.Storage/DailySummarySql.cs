@@ -111,10 +111,9 @@ public static class DailySummarySql
                NOT the alert engine's configurable CPU threshold: this statement re-counts at read time, so
                binding it to a knob would recolour every past day the moment the knob moved. The count feeds
                a bar that scales with the window (DailyHealthThresholds.HighCpuCriticalSamplesFor). */
-            SELECT date_trunc('day', collection_time) AS d,
-                   COUNT(*) FILTER (WHERE (sqlserver_cpu_utilization + COALESCE(other_process_cpu_utilization, 0)) >= 80) AS c
-            FROM v_cpu_utilization_stats
-            WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
+            SELECT date_trunc('day', measured.sample_time) AS d,
+                   COUNT(*) FILTER (WHERE (measured.sqlserver_cpu_utilization + COALESCE(measured.other_process_cpu_utilization, 0)) >= 80) AS c
+            FROM (/*cpu-samples*/) AS measured
             GROUP BY 1
         ),
         /* coll counts runs and errors per day (#8549, #11247). The caller reads the run of stored days first (CollectionLogDaily.ReadRunAsync) and binds
@@ -328,6 +327,10 @@ public static class DailySummarySql
     /// blocked-process report rows, which repeat per wait (<see cref="BlockingWaits.WaitsCteSql"/>, #7028).
     /// </summary>
     public static readonly string RangeSql = RangeSqlTemplate.Replace(
+        "/*cpu-samples*/",
+        /* #13645: a sample belongs to the day it was measured. Samples reads (start, end], and the day window is [$2, $3). */
+        CpuSampleTimeSql.Samples("($2::timestamp - INTERVAL '1 microsecond')", "($3::timestamp - INTERVAL '1 microsecond')"),
+        StringComparison.Ordinal).Replace(
         "/*blocking-waits*/",
         /* The DMV rows are read once, from the lookback floor (a streak that began before $2 is seen), and the waits
            and the gate both take them from here. */

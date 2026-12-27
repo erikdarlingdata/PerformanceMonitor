@@ -118,18 +118,40 @@ public sealed class QueriesAtSpikeDistinctRequestsTests : IClassFixture<SharedDu
         Assert.Equal(4000L, entries[0].Cpu);
     }
 
-    private async Task<DateTime> SeedPeakAsync()
+    /// <summary>#13645: the busiest sample was measured 40 minutes before its collection stored it, so the spike's queries are those of that time.</summary>
+    [Fact]
+    public async Task PeakStoredLate_ListsTheQueriesOfTheTimeItWasMeasured()
+    {
+        var stored = await SeedPeakAsync(measuredAgo: TimeSpan.FromMinutes(40));
+        var measured = stored.AddMinutes(-40);
+        await SnapshotAsync(measured.AddSeconds(30), sessionId: 70, cpuTimeMs: 1000, "SELECT at the peak");
+        await SnapshotAsync(stored.AddSeconds(-30), sessionId: 71, cpuTimeMs: 2000, "SELECT when stored");
+
+        var entry = Assert.Single(await QueriesAtSpikeAsync(measured));
+
+        Assert.Equal(70, entry.Session);
+    }
+
+    /// <summary>One collection: the peak, measured <paramref name="measuredAgo"/> before it, and when that is not zero a quiet newest sample.</summary>
+    private async Task<DateTime> SeedPeakAsync(TimeSpan measuredAgo = default)
     {
         var now = DateTime.UtcNow;
         var peak = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc).AddMinutes(-10);
 
-        await ExecAsync(@"
-INSERT INTO cpu_utilization_stats
-    (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
-VALUES ($1, $2, $3, $4, $2, $5, 95, 0)",
-            _nextId--, Naive(peak), _serverId, ServerName, peak);
+        await CpuAsync(peak, peak - measuredAgo, 95);
+        if (measuredAgo != default)
+        {
+            await CpuAsync(peak, peak, 5);
+        }
+
         return peak;
     }
+
+    private Task CpuAsync(DateTime storedAt, DateTime measuredAt, int sqlCpu) => ExecAsync(@"
+INSERT INTO cpu_utilization_stats
+    (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES ($1, $2, $3, $4, $5, $5, $6, 0)",
+        _nextId--, Naive(storedAt), _serverId, ServerName, Naive(measuredAt), sqlCpu);
 
     private async Task<System.Collections.Generic.List<(int Session, long Cpu)>> QueriesAtSpikeAsync(DateTime peak)
     {
