@@ -49,7 +49,7 @@ public static partial class PgTargetScorer
     /// measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double JitShareSeverity = 0.6;
 
-    /// <summary>#12101: severity of a logical replication subscription with no apply worker or with errors in the window. Past the 0.5 ordinary line, because the
+    /// <summary>#12101: severity of a logical replication subscription with no apply worker or with errors that continue. Past the 0.5 ordinary line, because the
     /// fact is measured evidence and not a convention check, so it is not an advisory root.</summary>
     public const double SubscriptionStalledSeverity = 0.6;
     /// <summary>#12097: severity of a WAL directory that grew past the <c>PG_WAL_DIRECTORY_GROWTH</c> bars. Past the 0.5 ordinary line, because the

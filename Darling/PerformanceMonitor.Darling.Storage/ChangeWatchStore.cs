@@ -486,7 +486,7 @@ ON CONFLICT (server_id, source) DO UPDATE SET mark = greatest(config.change_watc
     /// <summary>The open watches whose window has ended, oldest first: a watch that ended while the service was down is among them.</summary>
     public Task<IReadOnlyList<ChangeWatchRow>> DueAsync(CancellationToken cancellationToken = default) =>
         ReadAsync("w.window_ends_at <= $1 AND (w.state = 'open' OR (w.state = 'evaluating' AND w.claimed_at <= $2))",
-            new object?[] { Now(), Now() - StaleClaim }, 500, cancellationToken);
+            new object?[] { Now(), Now() - StaleClaim }, 500, 0, cancellationToken);
 
     /// <summary>
     /// Takes a due watch for evaluation: one UPDATE from <c>open</c> (or a stale <c>evaluating</c>) to <c>evaluating</c>, guarded by the status
@@ -586,10 +586,10 @@ SELECT EXISTS (SELECT 1 FROM config.change_watch_changes WHERE watch_id = $1)
     }
 
     /// <summary>Watches for <c>get_change_watches</c>: open and closed, newest first, optionally one server, one state or result (<paramref name="state"/> matches a watch's <c>state</c> or its <c>result</c>) and one <paramref name="watchId"/> (#6591).</summary>
-    public Task<IReadOnlyList<ChangeWatchRow>> ListAsync(int? serverId, string? state, int limit, Guid? watchId = null, CancellationToken cancellationToken = default) =>
-        ReadAsync("($1::int IS NULL OR w.server_id = $1) AND ($2::text IS NULL OR w.state = $2 OR w.result = $2) AND ($3::uuid IS NULL OR w.watch_id = $3)", new object?[] { serverId, state, watchId }, Math.Clamp(limit, 1, 1000), cancellationToken);
+    public Task<IReadOnlyList<ChangeWatchRow>> ListAsync(int? serverId, string? state, int limit, Guid? watchId = null, int offset = 0, CancellationToken cancellationToken = default) =>
+        ReadAsync("($1::int IS NULL OR w.server_id = $1) AND ($2::text IS NULL OR w.state = $2 OR w.result = $2) AND ($3::uuid IS NULL OR w.watch_id = $3)", new object?[] { serverId, state, watchId }, Math.Clamp(limit, 1, 1000), offset, cancellationToken);
 
-    private async Task<IReadOnlyList<ChangeWatchRow>> ReadAsync(string where, object?[] parameters, int limit, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<ChangeWatchRow>> ReadAsync(string where, object?[] parameters, int limit, int offset, CancellationToken cancellationToken)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(StoreSessionNames.ChangeWatch, cancellationToken);
         var rows = new List<(Guid, int, string, DateTime, DateTime, DateTime, string, string?, Guid?, DateTime?, string?)>();
@@ -597,8 +597,8 @@ SELECT EXISTS (SELECT 1 FROM config.change_watch_changes WHERE watch_id = $1)
 SELECT w.watch_id, w.server_id, w.server_name, w.first_change_at, w.last_change_at, w.window_ends_at, w.state, w.result, w.request_id, w.closed_at, w.result_json
 FROM config.change_watches AS w
 WHERE {where}
-ORDER BY w.first_change_at DESC
-LIMIT {limit.ToString(CultureInfo.InvariantCulture)}", parameters))
+ORDER BY w.first_change_at DESC, w.watch_id
+LIMIT {limit.ToString(CultureInfo.InvariantCulture)} OFFSET {offset.ToString(CultureInfo.InvariantCulture)}", parameters))
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))

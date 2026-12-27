@@ -20,9 +20,11 @@ public sealed class McpQueryTools
     /// The way on from a get_top_queries_by_cpu page cut for the budget (#8568), as Darling's twin words it. The page is heaviest
     /// first, so a smaller top returns the heaviest again and a filter or the longer text lists the lighter ones left out.
     /// </summary>
-    internal static string TopQueriesCutRemedy(bool fullText) => fullText
-        ? "Omit full_text to fit more queries as 400-character previews, or narrow the page with database_name or tag to read the ones left out."
-        : "Narrow the page with database_name or tag to read the queries left out.";
+    internal static string TopQueriesCutRemedy(bool fullText, int kept, IReadOnlyList<string?> databases)
+    {
+        var rest = McpResponseBudget.RestRemedy(kept, databases.Count, null, new McpResponseBudget.ReadOnFilter("database_name", i => databases[i]));
+        return fullText ? "Omit full_text to fit more queries as 400-character previews. " + rest : rest;
+    }
 
     [McpServerTool(Name = "get_top_queries_by_cpu"), Description("Cached queries (sys.dm_exec_query_stats) ranked by CPU in a window ending at as_of. Filters (database_name, parallel_only, min_dop) apply before top: filter_applied names the floor; an empty page under it is the window's real answer, not a miss. min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes, not windowed; cpu_attribution's ratio is omitted when inputs are missing. window_truncated marks a window floor, not a page cut; effective_start is where it begins. Row cap is top, not limit; truncated if top or the 32 KB budget cut rows, budget_truncated the budget alone. <<GUIDE>> Gets expensive queries from sys.dm_exec_query_stats (plan cache). Best for: currently cached queries with detailed per-execution stats, DOP, spilled pages (total_spills counts 8 KB pages written to tempdb, not spill events), and query_hash for trending. Returns query_hash, query_plan_hash, sql_handle, plan_handle, and host_object (the hosting procedure/function for proc-hosted statements, null for ad-hoc): groups key on (database, query_hash, host_object), so INSERT...EXEC callers in different procedures report separately with their own text. distinct_texts counts statement texts merged into a group (>1 = ad-hoc literal variants or pre-upgrade history; query_text is one representative, 0 means no stored text for the group). Supports database and parallelism filtering; every filter is applied IN the query before the ranking and the cap, so the page is the top-N of the FILTERED population (filter_applied names the parallelism floor in force, null when none), and an empty page under parallel_only/min_dop is the window's answer rather than a page artefact. min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes for the plan's time in cache (same semantics as max_dop), not windowed: totals and avgs are windowed deltas; rows where an extreme provably predates the window carry extremes_note. max_dop comes from sys.dm_exec_query_stats and is a lifetime-max for the plan's time in cache, so a plan compiled before MAXDOP was lowered keeps reporting the old higher value until it is evicted or recompiled; confirm current parallelism when Query Store is on: find the statement in get_query_store_top (filter by database_name, match on query_hash) and pass that row's database_name and plan_id to analyze_query_store_plan, which fetches the compiled plan from the monitored server's Query Store (Lite keeps no plans, so analyze_query_plan cannot answer). Reads the raw tier only, which can be shorter than hours_back when the store holds less history than the window (a young install, or a window older than the archive keeps): window_truncated is the store's retention floor, not a page cut, and effective_start / effective_hours_back say where the answer begins. With no database_name, rows from a database the server no longer lists rank after the listed ones and carry database_dropped: true. query_text is a 400-character preview (query_text_truncated says it was cut); full_text = true returns up to 2,000 characters. The page is held to the 32,768-byte response budget, heaviest first, whole rows only. truncated = true says rows were left out, by the top cap or by the budget; budget_truncated = true and budget_note are the budget cut alone, and budget_note says how many of how many fit." + McpHelpers.WindowTruncatedDescription + " " + McpToolGuideTopics.CpuTimeExtremesAndAttribution)]
     public static async Task<string> GetTopQueriesByCpu(
@@ -158,7 +160,7 @@ public sealed class McpQueryTools
                 WatchVerdict judged;
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "query_stats")
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_stats")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_stats", range: (requestedStart, windowEnd))
                     ?? EmptyCollectorRan(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "query_stats", hours_back, asOfUtc: windowEnd),
                         "query_stats", hours_back, "executed statements", database_name,
@@ -191,7 +193,8 @@ public sealed class McpQueryTools
                ratio is omitted rather than invented when a denominator piece is missing. One nowUtc
                backs the aggregate read AND the ratio math, and the two independent reads run
                concurrently (review catches; Darling has both by construction). */
-            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, requestedStart, nowUtc);
+            /* #13457: the share starts where the list does, also inside the slack that calls the window truncated. */
+            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, effectiveStart, nowUtc);
             var propertiesTask = dataService.GetLatestServerPropertiesAsync(resolved.ServerId);
             await Task.WhenAll(cpuAggregateTask, propertiesTask);
             var cpuAggregate = await cpuAggregateTask;
@@ -199,11 +202,24 @@ public sealed class McpQueryTools
             /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
                which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
                an elastic pool (see CpuAttribution). */
-            var attribution = CpuAttribution.Compute(
-                rows.Sum(r => r.TotalCpuMs) / 1000.0,
-                requestedStart, nowUtc,
-                cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
-                properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+            object AttributionOf(double rankedCpuMs)
+            {
+                var attribution = CpuAttribution.Compute(
+                    rankedCpuMs / 1000.0,
+                    effectiveStart, nowUtc,
+                    cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
+                    properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+                var spanNote = truncated
+                    ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(effectiveStart)}: ranked CPU and the measured denominator both cover the time from there."
+                    : null;
+                return new
+                {
+                    ranked_cpu_seconds = attribution.RankedCpuSeconds,
+                    sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
+                    attributed_cpu_ratio = attribution.AttributedCpuRatio,
+                    note = spanNote is null ? attribution.Note : (attribution.Note is null ? spanNote : attribution.Note + " " + spanNote)
+                };
+            }
 
             var result = rows.Select(r => new
             {
@@ -264,13 +280,7 @@ public sealed class McpQueryTools
                     : null,
                 /* #3541 A13: the filter that shaped the population, stated on the payload; null when none. */
                 filter_applied = filterApplied,
-                cpu_attribution = new
-                {
-                    ranked_cpu_seconds = attribution.RankedCpuSeconds,
-                    sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
-                    attributed_cpu_ratio = attribution.AttributedCpuRatio,
-                    note = attribution.Note
-                },
+                cpu_attribution = AttributionOf(rows.Sum(r => r.TotalCpuMs)),
                 /* #7725: disclosed, never silent (get_top_procedures_by_cpu's rule, Darling's twin): the dropped databases this read left out
                    and that have no row in the reply. Null when every one of them got rows, or the read left none out. */
                 databases_left_out = DatabasesLeftOut.Named(droppedWithoutRows),
@@ -288,8 +298,13 @@ public sealed class McpQueryTools
                either cut, as Darling's twin does. */
             payload["truncated"] = moreThanTop;
             return McpResponseBudget.CapArray(
-                payload, "queries", "heaviest first", "queries", _ => TopQueriesCutRemedy(full_text), McpResponseBudget.DefaultBytes,
-                "budget_truncated", "budget_note", (kept, count) => kept["truncated"] = moreThanTop || count < rows.Count);
+                payload, "queries", "heaviest first", "queries", kept => TopQueriesCutRemedy(full_text, kept, rows.Select(r => (string?)r.DatabaseName).ToList()), McpResponseBudget.DefaultBytes,
+                "budget_truncated", "budget_note", (kept, count) =>
+                {
+                    kept["truncated"] = moreThanTop || count < rows.Count;
+                    /* #13490: the CPU share is that of the rows the cut leaves. */
+                    kept["cpu_attribution"] = JsonSerializer.SerializeToNode(AttributionOf(rows.Take(count).Sum(r => r.TotalCpuMs)), McpHelpers.JsonOptions);
+                });
         }
         catch (Exception ex)
         {
@@ -404,7 +419,7 @@ public sealed class McpQueryTools
                    by the SUCCESS-run rule the offline lead goes in front of them (Darling's twin does the same). */
                 var emptyPage = await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "procedure_stats")
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats", range: (requestedStart, windowEnd))
                     ?? EmptyProcedureStatsStatus(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "procedure_stats", hours_back, asOfUtc: windowEnd),
                         hours_back, leftOut?.Count ?? 0,
@@ -422,7 +437,8 @@ public sealed class McpQueryTools
 
             /* #2320: same attributed-CPU disclosure as the queries tool — one shared computation, one
                nowUtc backing aggregate and ratio, same concurrent independent reads. */
-            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, requestedStart, nowUtc);
+            /* #13457: the share starts where the list does, also inside the slack that calls the window truncated. */
+            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, effectiveStart, nowUtc);
             var propertiesTask = dataService.GetLatestServerPropertiesAsync(resolved.ServerId);
             await Task.WhenAll(cpuAggregateTask, propertiesTask);
             var cpuAggregate = await cpuAggregateTask;
@@ -430,11 +446,24 @@ public sealed class McpQueryTools
             /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
                which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
                an elastic pool (see CpuAttribution). */
-            var attribution = CpuAttribution.Compute(
-                rows.Sum(r => r.TotalCpuMs) / 1000.0,
-                requestedStart, nowUtc,
-                cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
-                properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+            object AttributionOf(double rankedCpuMs)
+            {
+                var attribution = CpuAttribution.Compute(
+                    rankedCpuMs / 1000.0,
+                    effectiveStart, nowUtc,
+                    cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
+                    properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+                var spanNote = truncated
+                    ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(effectiveStart)}: ranked CPU and the measured denominator both cover the time from there."
+                    : null;
+                return new
+                {
+                    ranked_cpu_seconds = attribution.RankedCpuSeconds,
+                    sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
+                    attributed_cpu_ratio = attribution.AttributedCpuRatio,
+                    note = spanNote is null ? attribution.Note : (attribution.Note is null ? spanNote : attribution.Note + " " + spanNote)
+                };
+            }
 
             var result = rows.Select(r => new
             {
@@ -477,13 +506,7 @@ public sealed class McpQueryTools
                 truncation_note = truncated
                     ? "The window reaches further back than this server's raw procedure_stats retains (or this server has been monitored for less time than that), so the older part of it was not read."
                     : null,
-                cpu_attribution = new
-                {
-                    ranked_cpu_seconds = attribution.RankedCpuSeconds,
-                    sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
-                    attributed_cpu_ratio = attribution.AttributedCpuRatio,
-                    note = attribution.Note
-                },
+                cpu_attribution = AttributionOf(rows.Sum(r => r.TotalCpuMs)),
                 /* #5633 review (finding D): null when the read left no database out. */
                 databases_left_out = DatabasesLeftOut.Named(leftOutWithoutRows),
                 databases_left_out_count = DatabasesLeftOut.Count(leftOutWithoutRows),
@@ -500,7 +523,9 @@ public sealed class McpQueryTools
                 node["truncated"] = moreThanTop;
             });
             /* #12909: the page ends at the last whole row that fits the response budget. */
-            return McpResponseBudget.CapProceduresReply(reply, offset, windowEnd, moreThanTop);
+            /* #13490: the CPU share is that of the rows the cut leaves. */
+            return McpResponseBudget.CapProceduresReply(reply, offset, windowEnd, moreThanTop, onKept: (kept, count) =>
+                kept["cpu_attribution"] = JsonSerializer.SerializeToNode(AttributionOf(rows.Take(count).Sum(r => r.TotalCpuMs)), McpHelpers.JsonOptions));
         }
         catch (Exception ex)
         {
@@ -679,11 +704,11 @@ public sealed class McpQueryTools
                        records actual_state per database every hour for exactly this purpose. Asking it turns
                        a hedge into a fact plus the ALTER DATABASE that fixes it, and it answers for the
                        database this read was scoped to rather than for the server's most flattering one. */
-                    ?? await McpRuntimePrecondition.QueryStoreStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, database_name)
+                    ?? await McpRuntimePrecondition.QueryStoreStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, database_name, windowEnd)
                     /* And the collector's own last run, for the case Query Store is on and the collector is
                        the thing that cannot read it. */
 
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_store")
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_store", range: (requestedStart, windowEnd))
                     /* #6181: a server just added stores no Query Store row until its first interval closes. When none was
                        ever stored but Query Store is READ_WRITE and the collector's last run succeeded, say that instead of
                        "may not be enabled". */
@@ -853,6 +878,7 @@ public sealed class McpQueryTools
         using var lockWaits = ReadLockWaitTally.Begin();
         var phases = new ReadPhaseSplit();
         EarlyLivePlanFetch? earlyFetch = null;
+        Task<int> StoredEdition() => McpEngineCapability.EngineEditionAsync(dataService, resolved.ServerId);
         try
         {
             var validation = McpHelpers.ValidateWindow(hours_back, as_of, out var windowEnd) ?? McpHelpers.ValidateTop(limit)
@@ -865,7 +891,7 @@ public sealed class McpQueryTools
                fetch, and not when a test's own fetch answers it. A call that needs no fetch (no rows, or every plan cached) disposes it
                unused in the finally block, and a connection that cannot open fails the fetch later, as it always did. */
             if (dataDetail != McpDataDetail.MetadataOnly && fetch is null)
-                earlyFetch = startEarlyFetch is not null ? startEarlyFetch() : McpQueryStoreLivePlans.StartForServer(serverManager, resolved.ServerName);
+                earlyFetch = startEarlyFetch is not null ? startEarlyFetch() : McpQueryStoreLivePlans.StartForServer(serverManager, resolved.ServerName, StoredEdition);
 
             /*
                 Over-fetch by one. Comparing the row count to the cap reports truncation for a server that
@@ -988,7 +1014,7 @@ public sealed class McpQueryTools
             }
 
             /* #10842: Lite's store holds no Query Store plan text, so a row whose recent plan has none gets it live from the monitored
-               instance: one connection, one query per database, one budget for the call. A failed or late fetch costs those rows their
+               instance: one query per database, one budget for the call. A failed or late fetch costs those rows their
                values (the note says why), never the rows. metadataOnly withholds the values, so it makes no round trip for them. */
             if (recentPlans is { Count: > 0 })
             {
@@ -1000,7 +1026,7 @@ public sealed class McpQueryTools
                 else
                 {
                     compiledParametersNote = await phases.TimeAsync("live plan fetch", () => McpQueryStoreLivePlans.FillMissingAsync(
-                        recentPlans, fetch ?? earlyFetch?.Fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName), liveBudget,
+                        recentPlans, fetch ?? earlyFetch?.Fetch ?? McpQueryStoreLivePlans.ForServer(serverManager, resolved.ServerName, StoredEdition), liveBudget,
                         livePlanCache ?? (fetch is null ? LivePlanValueCache.Shared : new LivePlanValueCache(LivePlanValueCache.MaxBytes)), resolved.ServerName,
                         livePlanHoldOff ?? (fetch is null ? LivePlanHoldOff.Shared : new LivePlanHoldOff(TimeProvider.System)), database_name));
                 }
@@ -1196,9 +1222,8 @@ public sealed class McpQueryTools
         if (!hasBaseline && !hasRecent)
         {
             /* #10212: the window holds no measured answer, so the collector's newest run speaks first: a named skip (Query Store off, a refused
-               grant) is asked before the window notice or the healthy-empty message. A replay skips it, as it skips the healthy-empty answer
-               below, because the newest run describes the server now and not the window. Darling's twin. */
-            if (!replay && await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "query_store") is { } precondition)
+               grant) is asked before the window notice or the healthy-empty message. Darling's twin. */
+            if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "query_store", range: (baselineStart, windowEnd)) is { } precondition)
             {
                 return precondition;
             }
@@ -1515,7 +1540,7 @@ public sealed class McpQueryTools
         /* #10212: the collector's newest run speaks only where the window holds no measured answer. A window with captures, all of them idle,
            is measured (the answer at the end), so today's run does not replace it. The rest says nothing was measured: a named skip is
            asked before the window notice, the healthy-empty message and the unavailable text. Darling's twin. */
-        if (!(hasAny && hasInWindow) && await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "query_stats") is { } precondition)
+        if (!(hasAny && hasInWindow) && await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, "query_stats", range: (windowEnd.AddHours(-hours_back), windowEnd)) is { } precondition)
         {
             return precondition;
         }
@@ -1569,7 +1594,7 @@ public sealed class McpQueryTools
             notice.AsHints());
     }
 
-    [McpServerTool(Name = "get_query_duration_trend"), Description("Gets elapsed_ms_per_second and executions_per_second across ALL queries, points ending at as_of. Not CPU. One query_hash: get_query_trend. A collection whose interval was unknowable is excluded, not counted as 0: unrated_collections counts it, and a point left with nothing else carries null rates (unrated_points), never zero. No points: unavailable means query_stats was never collected here; empty means it was (the message says quiet window or rollup coverage gap). window_truncated is the store's retention floor, not a page cut: effective_start says where the answer begins. <<GUIDE>> Gets a time-series of average query duration over time. Useful for spotting overall performance degradation or improvement trends across all queries. Points are time buckets (bucket, aggregate_note); rates are over each collection's STORED sample interval, and a collection whose interval was unknowable - a restart or counter reset, or the window's first collection when none was stored - is left out rather than counted as 0 (unrated_collections counts them; a point with nothing else carries null rates, unrated_points). Lite has one tier - nothing is rolled up. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit, the time of the first point returned, and the bucket_minutes that fits the window or a shorter hours_back or an earlier as_of; the bucket is never widened on its own." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_duration_trend"), Description("Gets elapsed_ms_per_second and executions_per_second across ALL queries, points ending at as_of. Not CPU. One query_hash: get_query_trend. A collection whose interval was unknowable is excluded, not counted as 0: unrated_collections counts it, and a point left with nothing else carries null rates (unrated_points), never zero. No points: unavailable means query_stats was never collected here; empty means it was (the message says quiet window or rollup coverage gap). window_truncated is the store's retention floor, not a page cut: effective_start says where the answer begins. <<GUIDE>> Gets a time-series of average query duration over time. Useful for spotting overall performance degradation or improvement trends across all queries. Points are time buckets (bucket, aggregate_note); rates are over each collection's STORED sample interval, and a collection whose interval was unknowable - a restart or counter reset, or the window's first collection when none was stored - is left out rather than counted as 0 (unrated_collections counts them; a point with nothing else carries null rates, unrated_points). Lite has one tier - nothing is rolled up. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit, the time of the first point returned, and the bucket_minutes that fits the window or an earlier as_of; the bucket is never widened on its own." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static async Task<string> GetQueryDurationTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -1613,7 +1638,7 @@ public sealed class McpQueryTools
 
                 /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the healthy-empty and window
                    messages. Darling's twin. */
-                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_stats") is { } precondition)
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_stats", range: (windowEnd.AddHours(-hours_back), windowEnd)) is { } precondition)
                 {
                     return McpHelpers.WithDatabase(precondition, database)!;
                 }
@@ -1671,7 +1696,7 @@ public sealed class McpQueryTools
         }
     }
 
-    [McpServerTool(Name = "get_procedure_duration_trend"), Description("Gets a time-series of stored-procedure elapsed_ms_per_second and executions_per_second, summed across every procedure and charged to the whole call rather than smeared across its statements the way query_stats attributes work. Points end at as_of. unrated_points, unrated_collections, the empty/unavailable split and window_truncated (a retention floor, not a page cut) all follow get_query_duration_trend exactly. <<GUIDE>> Gets a time-series of stored-procedure elapsed time per second and executions per second over time, summed across every procedure. The sibling of get_query_duration_trend, and NOT a duplicate of it: query_stats attributes a procedure's work to the individual statements inside it, so a procedure that got slower is smeared across however many statements it runs. This charges the whole call to the procedure. Read the two together to tell an ad-hoc SQL regression from a procedure regression. Points, rates and unrated collections (unrated_points, unrated_collections) follow get_query_duration_trend exactly. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit, the time of the first point returned, and the bucket_minutes that fits the window or a shorter hours_back or an earlier as_of; the bucket is never widened on its own." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_procedure_duration_trend"), Description("Gets a time-series of stored-procedure elapsed_ms_per_second and executions_per_second, summed across every procedure and charged to the whole call rather than smeared across its statements the way query_stats attributes work. Points end at as_of. unrated_points, unrated_collections, the empty/unavailable split and window_truncated (a retention floor, not a page cut) all follow get_query_duration_trend exactly. <<GUIDE>> Gets a time-series of stored-procedure elapsed time per second and executions per second over time, summed across every procedure. The sibling of get_query_duration_trend, and NOT a duplicate of it: query_stats attributes a procedure's work to the individual statements inside it, so a procedure that got slower is smeared across however many statements it runs. This charges the whole call to the procedure. Read the two together to tell an ad-hoc SQL regression from a procedure regression. Points, rates and unrated collections (unrated_points, unrated_collections) follow get_query_duration_trend exactly. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit, the time of the first point returned, and the bucket_minutes that fits the window or an earlier as_of; the bucket is never widened on its own." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static async Task<string> GetProcedureDurationTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -1711,7 +1736,7 @@ public sealed class McpQueryTools
 
                 /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the healthy-empty and window
                    messages. Darling's twin. */
-                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats") is { } precondition)
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "procedure_stats", range: (windowEnd.AddHours(-hours_back), windowEnd)) is { } precondition)
                 {
                     return McpHelpers.WithDatabase(precondition, database)!;
                 }
@@ -1745,7 +1770,7 @@ public sealed class McpQueryTools
         }
     }
 
-    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. An interval that overlaps the start of the window is returned whole, so the first point's time can be before the window and its execution_count includes work from before it. Each point is a rate over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none). A point with no stored end (a row collected before the end was recorded) falls back to the gap since the PREVIOUS point, so only such a point, when it is the window's first collection and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, or narrow hours_back); the bucket is never widened." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. An interval that overlaps the start of the window is returned whole, so the first point's time can be before the window and its execution_count includes work from before it. Each point is a rate over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none). A point with no stored end (a row collected before the end was recorded) falls back to the gap since the PREVIOUS point, so only such a point, when it is the window's first collection and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it); the bucket is never widened." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static async Task<string> GetQueryStoreDurationTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -1783,7 +1808,7 @@ public sealed class McpQueryTools
 
                 /* #10212: the collector's newest run recorded a named skip: that is the answer, asked before the healthy-empty and window
                    messages. Darling's twin. */
-                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_store") is { } precondition)
+                if (await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_store", range: (windowEnd.AddHours(-hours_back), windowEnd)) is { } precondition)
                 {
                     return McpHelpers.WithDatabase(precondition, database)!;
                 }

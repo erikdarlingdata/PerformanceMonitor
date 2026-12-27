@@ -1815,14 +1815,14 @@ public sealed partial class DarlingWorker
         RunTimeRule? runTime = null)
     {
         /* #4938: a collector that has a run time replaces all three arms below. Its answer is a slot, the instant on the
-           server's clock the run time falls on plus the server's spread (CollectorRunTime.NextDue holds the rules): a
+           server's clock the run time falls on plus the server's spread (CollectorRunTime.NextDueFromStoredRun holds the rules): a
            last run at or after today's slot waits for the next one, a collector that never ran waits for its first, and
            only inside the hour after a slot does one run now. NextDue answers "now" for that case and the seed jitter is
            added here, so the inside-the-grace answer is the one place now + jitter survives. Outside the grace
            now + jitter would step on the quiet hour the run time exists to keep, so it is never returned there. */
         if (runTime is { } rule && CollectorRunTime.AllowsRunAt(frequencyMinutes))
         {
-            var slot = CollectorRunTime.NextDue(nowUtc, lastRunUtc, rule.RunAtMinute, frequencyMinutes, rule.ServerId, rule.LocalToUtc);
+            var slot = CollectorRunTime.NextDueFromStoredRun(nowUtc, lastRunUtc, rule.RunAtMinute, frequencyMinutes, rule.ServerId, rule.LocalToUtc);
             return slot <= nowUtc ? nowUtc + jitter : slot;
         }
 
@@ -1840,7 +1840,7 @@ public sealed partial class DarlingWorker
     /// not due, up to <see cref="CollectorRunTime.MaxStampAhead"/> (further ahead is a clock that stepped back). A stamp reached
     /// within the grace is handed off, and the next stamp is <c>interval / 1440</c> days on from that date's local time (adding
     /// 1440 minutes is an hour off across a daylight-saving change). Past the grace the day is skipped (#4636): the next stamp is
-    /// the next slot, or now plus the seed jitter when a later slot's grace is running. A skip counts 1 skipped slot only when the
+    /// the next day's slot, or now plus the seed jitter when a later slot's grace is running. A skip counts 1 skipped slot only when the
     /// loop ran through it (<paramref name="skipCreditFloor"/> is <see cref="SkipCreditFloor.Floor"/>). A handed-off run is
     /// delayed by the fleet cap, never dropped.
     /// </summary>
@@ -1859,7 +1859,8 @@ public sealed partial class DarlingWorker
             return new RunTimeStep(RunTimeAction.HandOff, next, 0);
         }
 
-        var following = CollectorRunTime.NextDue(nowUtc, due, rule.RunAtMinute, intervalMinutes, rule.ServerId, rule.LocalToUtc);
+        /* #13609: as after a missed slot at a start: the next day's slot, whatever the interval. */
+        var following = CollectorRunTime.NextDue(nowUtc, null, rule.RunAtMinute, intervalMinutes, rule.ServerId, rule.LocalToUtc);
         return new RunTimeStep(
             RunTimeAction.SkipDay,
             following <= nowUtc ? nowUtc + jitter : following,
@@ -1867,8 +1868,8 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>How far back <see cref="ReadCollectorWatermarksAsync"/> looks for every collector's last run (#4469). A collector
-    /// with a longer interval gets a second look (<see cref="CollectorRunTimeReads.LastRunLookbackFor"/>).</summary>
-    internal static readonly TimeSpan WatermarkFloorLookback = PerformanceMonitor.Darling.Storage.CollectorRunTimeReads.LastRunLookback;
+    /// with a longer interval gets a second look (<see cref="CollectorRunTime.LastRunFloor"/>).</summary>
+    internal static readonly TimeSpan WatermarkFloorLookback = TimeSpan.FromDays(2);
 
     /// <summary>$1 server_id, $2 the floor, $3 collector names as a <c>text[]</c>
     /// (#4469/#4477). $2 is bound Unspecified to match the naive <c>timestamp</c> column, so TimescaleDB excludes old chunks with
@@ -1910,7 +1911,7 @@ public sealed partial class DarlingWorker
             foreach (var name in CollectorScheduleDefaults.All.Keys)
             {
                 var schedule = StoreConfigProvider.ResolveSchedule(name, serverId, overrides);
-                var lookback = CollectorRunTimeReads.LastRunLookbackFor(
+                var lookback = CollectorRunTime.LastRunFloor(
                     CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes));
                 if (schedule.Enabled && lookback > WatermarkFloorLookback && !watermarks.ContainsKey(name))
                 {

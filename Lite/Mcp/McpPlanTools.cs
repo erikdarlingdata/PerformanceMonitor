@@ -65,14 +65,40 @@ public sealed class McpPlanTools
         TimeSpan budget, CancellationToken cancellationToken)
         => LocalDataService.FetchQueryStorePlansAsync(connectionString, planIdsByDatabase, budget, cancellationToken, opened);
 
+    /// <summary>#13652: <see cref="FetchLiveQueryStorePlansAsync"/> with a connection per database (<see cref="LiveQueryStoreConnectionPerDatabaseAsync"/>). Raw plans, as there.</summary>
+    internal static Task<LiveQueryStorePlans> FetchLiveQueryStorePlansPerDatabaseAsync(
+        Func<string, string> connectionStringFor, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase,
+        TimeSpan budget, CancellationToken cancellationToken)
+        => LocalDataService.FetchQueryStorePlansPerDatabaseAsync(connectionStringFor, planIdsByDatabase, budget, cancellationToken);
+
     /// <summary>#11245: the connection string of the live Query Store fetch for the server whose storage name is given. Throws when the server is not enabled.</summary>
     internal static string LiveQueryStoreConnectionString(ServerManager serverManager, string storageName)
+        => serverManager.CredentialResolver.GetConnectionString(LiveQueryStoreServer(serverManager, storageName));
+
+    /// <summary>
+    /// #13652: the connection string per database of the live Query Store fetch, for an Azure SQL Database server registered without a
+    /// database. Null for every other server, whose one connection reads all its databases. The edition is the connection check's, else
+    /// <paramref name="storedEdition"/>'s. Throws when the server is not enabled.
+    /// </summary>
+    internal static async Task<Func<string, string>?> LiveQueryStoreConnectionPerDatabaseAsync(
+        ServerManager serverManager, string storageName, Func<Task<int>> storedEdition)
     {
-        var server = serverManager.GetEnabledServers().Find(s =>
+        var server = LiveQueryStoreServer(serverManager, storageName);
+        if (AzureSweepScope.OwnDatabaseOrEmpty(server.DatabaseName?.Trim()).Count > 0)
+            return null;
+
+        var edition = serverManager.GetConnectionStatus(server.Id).SqlEngineEdition;
+        if (edition == CollectorEngineCapability.UnknownEngineEdition)
+            edition = await storedEdition();
+        return edition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition
+            ? databaseName => serverManager.CredentialResolver.GetLivePlanConnectionString(server, edition, databaseName)
+            : null;
+    }
+
+    private static ServerConnection LiveQueryStoreServer(ServerManager serverManager, string storageName) =>
+        serverManager.GetEnabledServers().Find(s =>
             string.Equals(RemoteCollectorService.GetServerNameForStorage(s), storageName, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException("no connection details for this server");
-        return serverManager.CredentialResolver.GetConnectionString(server);
-    }
 
     /// <summary>
     /// The statement filter's XML judge over a plan read. A missing plan stays missing, and a plan the judge cannot finish comes back
@@ -245,7 +271,11 @@ public sealed class McpPlanTools
             if (server == null)
                 return $"Could not find connection details for server '{resolved.DisplayName}'.";
 
-            var connectionString = serverManager.CredentialResolver.GetConnectionString(server);
+            /* #13640: the connection check's edition, else the stored one. */
+            var edition = serverManager.GetConnectionStatus(server.Id).SqlEngineEdition;
+            if (edition == CollectorEngineCapability.UnknownEngineEdition)
+                edition = await McpEngineCapability.EngineEditionAsync(dataService, resolved.ServerId);
+            var connectionString = serverManager.CredentialResolver.GetLivePlanConnectionString(server, edition, database_name);
 
             /* Deliberately NOT PlansNotKept: this tool reads no stored plan column. It fetches the plan from
                Query Store on the monitored instance, so "no plan found" here is a statement about that instance

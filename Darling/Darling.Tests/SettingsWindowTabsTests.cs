@@ -286,7 +286,7 @@ public sealed class SettingsWindowTabsTests : IDisposable
                 var box = (TextBox)window.FindName(name);
                 foreach (var (count, refused) in new[] { (256, 0), (257, 1) })
                 {
-                    box.Text = string.Join(",", Enumerable.Range(0, count).Select(i => "n" + i));
+                    box.Text = string.Join("\n", Enumerable.Range(0, count).Select(i => "n" + i));
                     var errors = new SettingsValidationErrors();
                     window.BuildAlertRowFromControls(errors);
                     Assert.Equal(refused, errors.Count);
@@ -365,6 +365,27 @@ public sealed class SettingsWindowTabsTests : IDisposable
             var window = NewWindow();
             /* Nothing selected yet (the tab strip takes its first tab when it shows) or the first tab: never another. */
             Assert.True(window.SettingsTabs.SelectedIndex <= 0, $"opened on tab {window.SettingsTabs.SelectedIndex}");
+        });
+    }
+
+    [Fact]
+    public void AnExclusionWithAComma_SurvivesASave_AndATypedLineIsOneEntry()
+    {
+        StaTestThread.Run(() =>
+        {
+            var window = NewWindow();
+            var stored = AlertSettingsRow.Defaults();
+            stored.LongRunningQueryExcludedProgramNamePrefixes = new List<string> { "ETL, Nightly", "Loader" };
+            stored.LongRunningQueryExcludedLogins = new List<string> { "svc, etl" };
+            window.SeedAlertControlsFrom(stored);
+
+            var saved = window.BuildAlertRowFromControls(new SettingsValidationErrors());
+            Assert.Equal(new[] { "ETL, Nightly", "Loader" }, saved.LongRunningQueryExcludedProgramNamePrefixes);
+            Assert.Equal(new[] { "svc, etl" }, saved.LongRunningQueryExcludedLogins);
+
+            ((TextBox)window.FindName("AlertLrqExcludedLoginsBox")).Text = "a, b\r\nc";
+            saved = window.BuildAlertRowFromControls(new SettingsValidationErrors());
+            Assert.Equal(new[] { "a, b", "c" }, saved.LongRunningQueryExcludedLogins);
         });
     }
 }

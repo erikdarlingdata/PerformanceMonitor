@@ -240,7 +240,7 @@ public partial class ServerTab : UserControl
         if (QueryStatsGrid.SelectedItem is not QueryStatsRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || string.IsNullOrEmpty(item.QueryHash)) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
         var (fromUtc, toUtc) = RowsRangeUtc(QueryStatsGrid);
         var window = new Windows.QueryStatsHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryHash, GetHoursBack(), item.QueryText, connStr, GetPickerZone, () => _serverClock, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
@@ -253,7 +253,7 @@ public partial class ServerTab : UserControl
         if (ProcedureStatsGrid.SelectedItem is not ProcedureStatsRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || string.IsNullOrEmpty(item.ObjectName)) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
         var (fromUtc, toUtc) = RowsRangeUtc(ProcedureStatsGrid);
         var window = new Windows.ProcedureHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.SchemaName, item.ObjectName, GetHoursBack(), connStr, GetPickerZone, () => _serverClock, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
@@ -266,7 +266,7 @@ public partial class ServerTab : UserControl
         if (QueryStoreGrid.SelectedItem is not QueryStoreRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || item.QueryId == 0) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
         var (fromUtc, toUtc) = RowsRangeUtc(QueryStoreGrid);
         var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, item.PlanId, item.QueryText, GetHoursBack(), connStr, GetPickerZone, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);

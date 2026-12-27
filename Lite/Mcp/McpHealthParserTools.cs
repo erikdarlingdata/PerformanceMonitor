@@ -379,7 +379,7 @@ public sealed class McpHealthParserTools
                is the oldest event kept, since the events are newest first. Darling's twin does the same. */
             return McpResponseBudget.CapArrayInReply(
                 reply, "events", "newest first", "events",
-                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[kept - 1].EventTime),
+                kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[kept - 1].EventTime, rows[0].EventTime),
                 "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes,
                 onKept: (payload, kept) => payload["shown"] = kept);
         }
@@ -738,7 +738,7 @@ public sealed class McpHealthParserTools
 
         /* #10212: the precondition answers only where the window holds no measured answer, so it comes after rung 1 and the truncation rung above
            (events of this type captured, or a truncated run in the window, are measured) and before the rungs that say nothing was measured. */
-        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName) is { } precondition)
+        if (await McpRuntimePrecondition.StatusAsync(dataService, serverId, serverName, SystemHealthCollectorName, range: (windowEnd.AddHours(-hoursBack), windowEnd)) is { } precondition)
         {
             return precondition;
         }

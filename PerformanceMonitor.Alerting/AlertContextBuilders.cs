@@ -23,6 +23,20 @@ namespace PerformanceMonitor.Alerting;
 public static class AlertContextBuilders
 {
     /// <summary>
+    /// Keys an alert that fires once per subject (a database, a plan, a wait type), so each subject has its own cooldown and
+    /// PagerDuty incident (#13544). The key hashes the exact subject because <see cref="AlertFingerprint.ForKey"/> lowercases
+    /// it, and two databases can differ by case only. No involved objects: they would add a line to every card.
+    /// </summary>
+    public static void KeyBySubject(AlertContext context, string fingerprintServer, string metricName, string subject)
+    {
+        context.Incidents = new List<AlertIncident>
+        {
+            AlertFingerprint.ForKey(fingerprintServer, metricName, AlertFingerprint.Hash(subject))!,
+        };
+        context.IncidentOnlyKeysAlert = true;
+    }
+
+    /// <summary>
     /// The blocking-alert context from the store's blocked-process rows (see
     /// <see cref="IAlertReadAdapter.GetRecentBlockedProcessReportsAsync"/>). Excluded databases drop their rows,
     /// no-database rows pass. Null when nothing renders.

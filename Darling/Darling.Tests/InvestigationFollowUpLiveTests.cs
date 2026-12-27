@@ -200,6 +200,37 @@ VALUES (ARRAY[7], $1, $2, 'script', 'test')", connection))
         });
     }
 
+    /// <summary>#13646: a follow-up the store refuses holds back no other. It is named in the failures, tried on the next pass, then sits one
+    /// out, and opens once the store takes it.</summary>
+    [Fact]
+    public async Task AFollowUpThatFails_HoldsBackNoOther_AndIsTriedAgain()
+    {
+        await RunAsync(async (store, dataSource, connection, ct) =>
+        {
+            var due = DateTime.UtcNow.AddHours(1);
+            var refused = await ClaimedAsync(store, "blocking", ct);
+            await SubmitAsync(store, refused, At(due), ct);
+            var other = await ClaimedAsync(store, "resources", ct, "High CPU");
+            await SubmitAsync(store, other, At(due.AddMinutes(1)), ct);
+            await ScalarAsync(connection, $@"CREATE FUNCTION config.refuse_follow_up() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+CREATE TRIGGER refuse_follow_up BEFORE INSERT ON config.investigation_requests FOR EACH ROW
+WHEN (NEW.follow_up_of = '{refused.Id}') EXECUTE FUNCTION config.refuse_follow_up()", ct);
+
+            var later = new InvestigationRequestStore(dataSource, 30, () => due.AddMinutes(5));
+            var swept = await later.SweepAsync(ct);
+            Assert.Equal(1, swept.FollowUps);
+            Assert.Contains(refused.Id.ToString(), Assert.Single(swept.Failures).Step, StringComparison.Ordinal);
+            Assert.Equal(other.Id.ToString(), await ScalarAsync(connection, "SELECT string_agg(follow_up_of::text, ',') FROM config.investigation_requests WHERE follow_up_of IS NOT NULL", ct));
+
+            Assert.Single((await later.SweepAsync(ct)).Failures);
+            Assert.Empty((await later.SweepAsync(ct)).Failures);
+
+            await ScalarAsync(connection, "DROP TRIGGER refuse_follow_up ON config.investigation_requests", ct);
+            Assert.Equal(1, (await later.SweepAsync(ct)).FollowUps);
+            Assert.Equal(0, (await later.SweepAsync(ct)).FollowUps);
+        });
+    }
+
     /// <summary>#13433: a sweep that has time for one check takes the oldest force, and after that one failed, the other force first.</summary>
     [Fact]
     public async Task AForceCheckThatFailed_GoesAfterTheOthers_OnTheNextSweep()
@@ -271,6 +302,9 @@ VALUES (ARRAY[7], $1, $2, 'script', 'test')", connection))
             await IntervalAsync(connection, 5, 9, 1, forced.AddMinutes(-70), forced.AddMinutes(-15), forced.AddMinutes(5), 1000, 90_000, ct);
             await IntervalAsync(connection, 5, 9, 2, forced.AddMinutes(-10), forced.AddMinutes(20), forced.AddMinutes(25), 100, 50_000, ct);
             await IntervalAsync(connection, 5, 9, 3, forced.AddMinutes(50), forced.AddMinutes(80), forced.AddMinutes(85), 7, 2_000, ct);
+            /* #13642: plan 7 was busy in the mixed interval only, plan 8 ran twice after the force. */
+            await IntervalAsync(connection, 5, 7, 2, forced.AddMinutes(-10), forced.AddMinutes(20), forced.AddMinutes(25), 900, 50_000, ct);
+            await IntervalAsync(connection, 5, 8, 3, forced.AddMinutes(50), forced.AddMinutes(80), forced.AddMinutes(85), 2, 2_000, ct);
             /* Query 6 has only the interval the force falls in. */
             await IntervalAsync(connection, 6, 12, 2, forced.AddMinutes(-10), forced.AddMinutes(20), forced.AddMinutes(25), 100, 50_000, ct);
             if (captured)
@@ -289,6 +323,7 @@ VALUES ($1, $2, 7, 'srv-7', 'Sales', $3, $4, 'MANUAL', 0)", CollectionIdGenerato
             Assert.Equal(2.0, plan5.GetProperty("max_duration_ms").GetDouble());
             Assert.Equal(100, plan5.GetProperty("mixed_interval").GetProperty("executions").GetInt64());
             Assert.Equal(JsonValueKind.Null, five.GetProperty("note").ValueKind);
+            Assert.Equal(new long[] { 9, 8, 7 }, five.GetProperty("plans").EnumerateArray().Select(p => p.GetProperty("plan_id").GetInt64()).ToArray());
 
             var six = await SinceForceAsync(connection, 6, ct);
             Assert.Equal(JsonValueKind.Null, six.GetProperty("forced_plan").GetProperty("executions").ValueKind);

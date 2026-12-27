@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 
@@ -80,6 +81,9 @@ public static partial class PgTargetAdvice
         var ops = fact.Metadata.GetValueOrDefault(PgTargetScorer.IoOpsKey);
         var opsPerSec = fact.Metadata.GetValueOrDefault(PgTargetScorer.IoOpsPerSecKey);
         var windowClause = IoWindowClause(fact);
+        var timedOps = PgTargetScorer.IoTimedOps(fact);
+        var timedClause = IoTimedWindowClause(fact);
+        var timingPart = IoTimingPartSentence(fact, timedOps, ops, "reads", "track_io_timing");
 
         if (fact.Metadata.GetValueOrDefault(PgTargetScorer.IoReasonPgStatIoAbsentKey) >= 1)
         {
@@ -106,13 +110,20 @@ public static partial class PgTargetAdvice
                     ? " The config snapshot reports track_io_timing = on, so the flip happened inside this window: the next window will measure."
                     : " The config snapshot confirms track_io_timing = off; the CONFIG_PG_TRACK_IO_TIMING advisory is the card for that.")
                 : " The config snapshot was not collected for this window; the data alone says the timings were not taken.";
+            var uncounted = fact.Metadata.GetValueOrDefault(PgTargetScorer.IoUncountedTimeMsKey) > 0;
             return s_ioReadStatic with
             {
-                Headline = $"Data-file read latency cannot be measured: {IoCount(ops)} reads counted{windowClause}, none timed (track_io_timing is off)",
+                Headline = uncounted
+                    ? $"Data-file read latency cannot be measured: {IoCount(ops)} reads counted{windowClause}, none while track_io_timing is known to be on"
+                    : $"Data-file read latency cannot be measured: {IoCount(ops)} reads counted{windowClause}, none timed (track_io_timing is off)",
                 Investigation =
-                    $"pg_stat_io counted {IoCount(ops)} data-file reads{windowClause} ({IoRate(opsPerSec)}/sec of observed time) and reported 0 " +
-                    "read time for all of them: the engine only records I/O time under track_io_timing = on, so the quotient is " +
-                    "undefined, not zero, and this pass makes no latency claim." + knobClause,
+                    $"pg_stat_io counted {IoCount(ops)} data-file reads{windowClause} ({IoRate(opsPerSec)}/sec of observed time) and " +
+                    (uncounted
+                        ? $"recorded a read time for some of them, but {PgIoTimingText.NoWholeInterval("track_io_timing")}, so " +
+                          "it is not known which reads the time belongs to, and this pass makes no latency claim." + IoTimingChange(fact, "track_io_timing")
+                        : "reported 0 " +
+                          "read time for all of them: the engine only records I/O time under track_io_timing = on, so the quotient is " +
+                          "undefined, not zero, and this pass makes no latency claim.") + knobClause,
                 Remediation =
                     "Turning track_io_timing on (reloadable, no restart) populates read_time here and blk_read_time in " +
                     "pg_stat_statements from the next window. Its cost is one clock read per I/O: run pg_test_timing on the host " +
@@ -127,11 +138,11 @@ public static partial class PgTargetAdvice
             return s_ioReadStatic with
             {
                 Headline = ops > 0
-                    ? $"Data-file reads averaged {IoMs(ms)} per operation over only {IoCount(ops)} reads{windowClause}, under the floor, not graded"
+                    ? $"Data-file reads averaged {IoMs(ms)} per operation over only {IoCount(timedOps)} reads{timedClause}, under the floor, not graded"
                     : $"No data-file reads reached storage{windowClause}: nothing to grade",
                 Investigation =
                     (ops > 0
-                        ? $"pg_stat_io timed {IoCount(ops)} data-file reads{windowClause} at {IoMs(ms)} per operation on average. "
+                        ? $"pg_stat_io timed {IoCount(timedOps)} data-file reads{timedClause} at {IoMs(ms)} per operation on average.{timingPart} "
                         : $"pg_stat_io counted no data-file reads{windowClause}. ") +
                     $"Under {IoCount(PgTargetScorer.IoMinimumOps)} operations in the window a per-operation average is a quotient over a handful of " +
                     "reads and the calibration read saw exactly that tail produce noise, so the figure is stated and not graded (the " +
@@ -154,9 +165,10 @@ public static partial class PgTargetAdvice
                 : " This is stock PostgreSQL: the bars are an Aurora-storage shape, and a host on local NVMe routinely reads under 1 ms, treat the warning line as generous for it, and read the number against what its volume class advertises.");
 
         var investigation =
-            $"Data-file reads averaged {IoMs(ms)} per operation{windowClause}{routineClause}: {IoCount(ops)} reads at {IoRate(opsPerSec)}/sec of observed time, " +
+            $"Data-file reads averaged {IoMs(ms)} per operation{timedClause}{routineClause}: {IoCount(ops)} reads at {IoRate(opsPerSec)}/sec of observed time, " +
             "read_time ÷ reads from pg_stat_io summed over every backend type and context that reads relation files " +
             "(a per-operation figure, so a 24-hour and a 4-hour window of steady storage say the same milliseconds)." +
+            timingPart +
             populationClause +
             (fired
                 ? " At or past the warning bar each read is costing what the measured fleet's worst hours cost."
@@ -181,8 +193,8 @@ public static partial class PgTargetAdvice
         return s_ioReadStatic with
         {
             Headline = fired
-                ? $"Data-file reads averaged {IoMs(ms)} per operation{windowClause}{(isAurora ? " (Aurora storage tier)" : string.Empty)}"
-                : $"Data-file reads averaged {IoMs(ms)} per operation{windowClause}, under the warning bar",
+                ? $"Data-file reads averaged {IoMs(ms)} per operation{timedClause}{(isAurora ? " (Aurora storage tier)" : string.Empty)}"
+                : $"Data-file reads averaged {IoMs(ms)} per operation{timedClause}, under the warning bar",
             Investigation = investigation,
             Remediation = remediation,
         };
@@ -193,16 +205,26 @@ public static partial class PgTargetAdvice
         var ops = fact.Metadata.GetValueOrDefault(PgTargetScorer.IoOpsKey);
         var opsPerSec = fact.Metadata.GetValueOrDefault(PgTargetScorer.IoOpsPerSecKey);
         var windowClause = IoWindowClause(fact);
+        var timedOps = PgTargetScorer.IoTimedOps(fact);
+        var timedClause = IoTimedWindowClause(fact);
+        var timingPart = IoTimingPartSentence(fact, timedOps, ops, "writes", "track_io_timing");
 
         if (fact.Metadata.GetValueOrDefault(PgTargetScorer.IoReasonTrackIoTimingOffKey) >= 1)
         {
+            var uncounted = fact.Metadata.GetValueOrDefault(PgTargetScorer.IoUncountedTimeMsKey) > 0;
             return s_ioWriteStatic with
             {
-                Headline = $"Data-file write latency cannot be measured: {IoCount(ops)} writes counted{windowClause}, none timed (track_io_timing is off)",
+                Headline = uncounted
+                    ? $"Data-file write latency cannot be measured: {IoCount(ops)} writes counted{windowClause}, none while track_io_timing is known to be on"
+                    : $"Data-file write latency cannot be measured: {IoCount(ops)} writes counted{windowClause}, none timed (track_io_timing is off)",
                 Investigation =
-                    $"pg_stat_io counted {IoCount(ops)} data-file writes{windowClause} ({IoRate(opsPerSec)}/sec of observed time) and reported 0 write " +
-                    "time for all of them: the engine records I/O time only under track_io_timing = on, so the quotient is undefined, " +
-                    "not zero. The CONFIG_PG_TRACK_IO_TIMING advisory is the card for the knob.",
+                    $"pg_stat_io counted {IoCount(ops)} data-file writes{windowClause} ({IoRate(opsPerSec)}/sec of observed time) and " +
+                    (uncounted
+                        ? $"recorded a write time for some of them, but {PgIoTimingText.NoWholeInterval("track_io_timing")}, so " +
+                          "it is not known which writes the time belongs to." + IoTimingChange(fact, "track_io_timing")
+                        : "reported 0 write " +
+                          "time for all of them: the engine records I/O time only under track_io_timing = on, so the quotient is undefined, " +
+                          "not zero.") + " The CONFIG_PG_TRACK_IO_TIMING advisory is the card for the knob.",
             };
         }
 
@@ -211,11 +233,11 @@ public static partial class PgTargetAdvice
             return s_ioWriteStatic with
             {
                 Headline = ops > 0
-                    ? $"Data-file writes averaged {IoMs(fact.Value)} per operation over only {IoCount(ops)} writes{windowClause}: stated, not graded"
+                    ? $"Data-file writes averaged {IoMs(fact.Value)} per operation over only {IoCount(timedOps)} writes{timedClause}: stated, not graded"
                     : $"No backend data-file writes{windowClause}: stated, not graded",
                 Investigation =
                     (ops > 0
-                        ? $"pg_stat_io timed {IoCount(ops)} data-file writes{windowClause} at {IoMs(fact.Value)} per operation on average, under the {IoCount(PgTargetScorer.IoMinimumOps)}-operation floor, a quotient over too few writes to describe the storage. "
+                        ? $"pg_stat_io timed {IoCount(timedOps)} data-file writes{timedClause} at {IoMs(fact.Value)} per operation on average, under the {IoCount(PgTargetScorer.IoMinimumOps)}-operation floor, a quotient over too few writes to describe the storage.{timingPart} "
                         : $"pg_stat_io counted no data-file writes{windowClause}: the checkpointer and background writer kept ahead, or the window was read-only. ") +
                     "Write latency has no bar in this release (see the family's static text), so this is context either way.",
             };
@@ -223,10 +245,10 @@ public static partial class PgTargetAdvice
 
         return s_ioWriteStatic with
         {
-            Headline = $"Data-file writes averaged {IoMs(fact.Value)} per operation{windowClause}: stated, not graded",
+            Headline = $"Data-file writes averaged {IoMs(fact.Value)} per operation{timedClause}: stated, not graded",
             Investigation =
-                $"Data-file writes averaged {IoMs(fact.Value)} per operation{windowClause}: {IoCount(ops)} writes at {IoRate(opsPerSec)}/sec of observed time, " +
-                "write_time ÷ writes from pg_stat_io summed over every backend type and context that writes relation files. No " +
+                $"Data-file writes averaged {IoMs(fact.Value)} per operation{timedClause}: {IoCount(ops)} writes at {IoRate(opsPerSec)}/sec of observed time, " +
+                "write_time ÷ writes from pg_stat_io summed over every backend type and context that writes relation files." + timingPart + " No " +
                 "bar grades it yet: the measured population (Aurora) does not report the counter, and a stock write bar has not " +
                 "been read. Context for the checkpoint and background-writer findings.",
         };
@@ -268,6 +290,56 @@ public static partial class PgTargetAdvice
         var median = anomaly.Metadata.GetValueOrDefault("baseline_median");
         var centre = median > 0 ? median : anomaly.Metadata.GetValueOrDefault("baseline_mean");
         return centre > 0 ? $" against a {IoMs(centre)} routine for this hour of the week" : string.Empty;
+    }
+
+    private static string IoTime(DateTime utc) => utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC";
+
+    /// <summary>When <paramref name="setting"/> changed in the window, with a leading space, or empty.</summary>
+    private static string IoTimingChange(Fact fact, string setting)
+    {
+        var total = (int)fact.Metadata.GetValueOrDefault(PgTargetScorer.IoTimingChangesKey);
+        var changes = new List<PgIoTimingText.Change>();
+        for (var i = 0; i < Math.Min(total, PgIoTimingText.NamedChanges); i++)
+        {
+            DateTime At(string field) =>
+                DateTimeOffset.FromUnixTimeSeconds((long)fact.Metadata.GetValueOrDefault(PgTargetScorer.IoTimingChangeKey(i, field))).UtcDateTime;
+            changes.Add(new(At("after_unix"), At("seen_unix"), fact.Metadata.GetValueOrDefault(PgTargetScorer.IoTimingChangeKey(i, "on")) >= 1,
+                fact.Metadata.ContainsKey(PgTargetScorer.IoTimingChangeKey(i, "other_node"))));
+        }
+
+        return PgIoTimingText.ChangeSentence(setting, changes, total, IoTime) is { } sentence ? " " + sentence : string.Empty;
+    }
+
+    /// <summary>Which part of the window the latency comes from, with a leading space. Empty when every operation was timed.</summary>
+    private static string IoTimingPartSentence(Fact fact, double timed, double all, string operations, string setting)
+    {
+        if (timed >= all) return string.Empty;
+        DateTime? Edge(string key) =>
+            fact.Metadata.TryGetValue(key, out var unix) ? DateTimeOffset.FromUnixTimeSeconds((long)unix).UtcDateTime : null;
+        var change = IoTimingChange(fact, setting);
+        var unknown = fact.Metadata.ContainsKey(PgTargetScorer.IoTimingUnknownKey) ? PgIoTimingText.UnknownSentence(setting) : PgIoTimingText.UnknownPartSentence(
+            setting, Edge(PgTargetScorer.IoTimingUnknownBeforeKey), Edge(PgTargetScorer.IoTimingUnknownAfterKey), IoTime);
+        var count = $"{IoCount(timed)} of the {IoCount(all)} {operations}";
+        return change
+            + (change.Length > 0
+                ? $" The latency comes only from the intervals with the setting on: {count}."
+                : $" The latency comes only from the intervals with a recorded time: {count}.")
+            + (unknown is null ? string.Empty
+                : change.Length > 0 ? $" {unknown} There it comes only from the intervals with a recorded time."
+                : $" {unknown}");
+    }
+
+    /// <summary><see cref="IoWindowClause"/> for a latency: it names the timed part when operations were left out and the settings history shows a
+    /// switch or an unknown part.</summary>
+    private static string IoTimedWindowClause(Fact fact)
+    {
+        var window = IoWindowClause(fact);
+        var part = PgTargetScorer.IoTimedOps(fact) < fact.Metadata.GetValueOrDefault(PgTargetScorer.IoOpsKey)
+            && (fact.Metadata.ContainsKey(PgTargetScorer.IoTimingChangesKey) || fact.Metadata.ContainsKey(PgTargetScorer.IoTimingUnknownKey)
+                || fact.Metadata.ContainsKey(PgTargetScorer.IoTimingUnknownBeforeKey) || fact.Metadata.ContainsKey(PgTargetScorer.IoTimingUnknownAfterKey));
+        return !part ? window
+            : window.Length == 0 ? " in the timed part of the window"
+            : " in the timed part of" + window[" over".Length..];
     }
 
     private static string IoWindowClause(Fact fact)

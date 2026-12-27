@@ -90,7 +90,7 @@ public sealed class DarlingMcpPgCpuUtilizationTools
 
                 /* #13452: a refused read is stored with the permission it lacks. */
                 if (await DarlingRuntimePrecondition.StatusAsync(
-                    postgres, resolved.ServerId, resolved.DisplayName, "pg_cpu_utilization", cancellationToken) is { } refused)
+                    postgres, resolved.ServerId, resolved.DisplayName, "pg_cpu_utilization", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken) is { } refused)
                 {
                     return refused;
                 }
@@ -146,7 +146,7 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                      + "up. acu_utilization_percent (os.general.acuUtilization.avg) is percent of the "
                      + "CONFIGURED ACU ceiling and is the saturation figure - 100% of it means the ceiling "
                      + "really is reached. A null acu_utilization_percent means no capacity sample in that "
-                     + "bucket, never headroom, except on plain Amazon RDS (not Aurora), which has no "
+                     + "bucket, never headroom, except on plain Amazon RDS and provisioned Aurora, which have no "
                      + "ACU figure and no serverless allocation: there cpu_percent is a share of fixed "
                      + "capacity and is the saturation figure. memory_free_bytes/memory_active_bytes are each bucket's "
                      + "WORST sample (minimum free, maximum active), not an average, so a pressure spike "

@@ -459,6 +459,20 @@ public sealed partial class ViewerDataService
         """;
 
     /// <summary>
+    /// When a collector looked at a server in the window: the runs <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good (#13614).
+    /// $1 server_id, $2 collector_name, $3 window start, $4 window end (naive UTC).
+    /// </summary>
+    public const string GoodRunTimesSql = $"""
+        SELECT collection_time
+        FROM v_collection_log
+        WHERE server_id = $1
+        AND   collector_name = $2
+        AND   collection_time > $3
+        AND   collection_time <= $4
+        AND   {CollectorWatchRules.GoodRunPredicateSql}
+        """;
+
+    /// <summary>
     /// Lite's per-collector drill read (<c>GetCollectionLogByCollectorAsync</c>), bounded on both sides like
     /// <see cref="RecentCollectionLogSql"/> (#4966): every collection_log row for one collector on one server between
     /// the window's start and end, newest first. $1 server_id, $2 collector_name, $3 window start, $4 window end (naive UTC).
@@ -568,17 +582,21 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// #12805: Run at, Next run and Run time, read as the web and <c>get_collection_health</c> read them. A store or role
     /// that cannot answer (42P01, 42501) or any other failed read leaves them empty and is logged.
+    /// #13585: also adds a row to <paramref name="rows"/> for each enabled collector with a run time and no run in the window,
+    /// in place of the ones the last load left there.
     /// </summary>
-    public async Task ApplyCollectorRunTimesAsync(int serverId, IReadOnlyList<CollectorHealthRow> rows, CancellationToken cancellationToken = default)
+    public async Task ApplyCollectorRunTimesAsync(int serverId, List<CollectorHealthRow> rows, CancellationToken cancellationToken = default)
     {
+        rows.RemoveAll(r => r.NoRunInWindow);
         try
         {
-            var readings = await CollectorRunTimeReads.ReadAsync(
+            var (readings, noRun) = await CollectorRunTimeReads.ReadAsync(
                 _dataSource, serverId, rows.Select(r => new CollectorLastRunRow(r.CollectorName, r.LastRunTime, r.FrequencyMinutes)).ToList(),
                 DateTime.UtcNow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
                 async token => (await GetRunTimeClockAsync(serverId, token) ?? PerformanceMonitor.Analysis.Baselines.ServerClock.Utc).ToUtc,
                 () => System.Diagnostics.Trace.TraceWarning("#12805 the viewer role cannot read config.config_collector_run_times (42501), so collector run times are not shown."),
                 ViewerReadScope.Effective(cancellationToken));
+            rows.AddRange(noRun.Select(NoRunRow));
             ApplyRunTimes(rows, readings);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -586,6 +604,16 @@ public sealed partial class ViewerDataService
             System.Diagnostics.Trace.TraceWarning($"#12805 the collector run time read failed for server {serverId}; those columns are left empty: {ex.GetType().Name}: {ex.Message}");
         }
     }
+
+    /// <summary>#13585: the grid row of a collector with no run in the window.</summary>
+    internal static CollectorHealthRow NoRunRow(CollectorNoRunRow row) => new()
+    {
+        CollectorName = row.CollectorName,
+        NoRunInWindow = true,
+        LastRunTime = row.LastRunTime,
+        LastSuccessTime = row.LastSuccessTime,
+        EffectiveFrequencyMinutes = row.IntervalMinutes,
+    };
 
     /// <summary>#12805: puts each collector's reading on its row. A row with no reading is left blank.</summary>
     internal static void ApplyRunTimes(
@@ -1180,6 +1208,26 @@ LIMIT 1";
         return await ReadCollectionLogAsync(command, cancellationToken);
     }
 
+    /// <summary>The times <see cref="GoodRunTimesSql"/> reads.</summary>
+    public async Task<List<DateTime>> GetGoodRunTimesAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = _dataSource.CreateCommand(GoodRunTimesSql);
+        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collectorName });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+
+        var times = new List<DateTime>();
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            times.Add(reader.GetDateTime(0));
+        }
+
+        return times;
+    }
+
     /// <summary>
     /// #4825: the run records a manual <c>purge_now</c> writes. The purge is fleet-wide, so they sit under server_id 0
     /// (<c>DarlingObservability.FleetServerId</c>) as <c>data_retention</c> rows: the sweep totals, then (TimescaleDB) the
@@ -1547,13 +1595,16 @@ public class CollectorHealthRow
     /// said HEALTHY and this collector stopped producing). Applied outside <c>Classify</c> because that signature takes
     /// run-class counts and the newest run's note (#4748), nothing about output, a discipline both suites pin.
     /// </summary>
-    public string HealthStatus => CollectorHealthClassifier.BandWithRegression(
+    public string HealthStatus => NoRunInWindow ? CollectorDetailNote.NoRunStatus(LastRunTime.HasValue) : CollectorHealthClassifier.BandWithRegression(
         CollectorHealthClassifier.Classify(
             TotalRuns, LadderSuccessCount, LadderErrorCount, PermissionDeniedCount, ExtensionMissingCount, AbandonedCount,
             HoursSinceLastSuccess, HoursSinceLastRun, FrequencyMinutes, LatestRunNote, TrailingSuccessRuns),
         RegressedFromProductive || ProducedThenStopped);
 
-    public string AvgDurationFormatted => AvgDurationMs < 1000
+    /// <summary>#13585: an enabled collector with a run time and no run in the health window. The row has no durations and is no health row.</summary>
+    public bool NoRunInWindow { get; init; }
+
+    public string AvgDurationFormatted => NoRunInWindow ? "" : AvgDurationMs < 1000
         ? $"{AvgDurationMs:F0} ms"
         : $"{AvgDurationMs / 1000:F1} s";
 
@@ -1566,7 +1617,7 @@ public class CollectorHealthRow
     internal long SessionMissingCount { get; set; }
     internal string? CurrentStatus { get; set; }
 
-    public string P95DurationFormatted => P95DurationMs is not double p95 ? "--"
+    public string P95DurationFormatted => NoRunInWindow ? "" : P95DurationMs is not double p95 ? "--"
         : p95 < 1000 ? $"{p95:F0} ms" : $"{p95 / 1000:F1} s";
 
     /// <summary>#12805: <c>get_collection_health</c>'s <c>output_finding</c>, from the same shared formatter. Null until the cost read ran.</summary>
@@ -1623,7 +1674,7 @@ public class CollectorHealthRow
     /// through <see cref="CollectorHealthClassifier.FormatCollectionNote"/>. Never feeds <see cref="HealthStatus"/>.
     /// </summary>
     public string NoteFormatted =>
-        EngineGated && EngineNotCollectedMessage is not null ? EngineNotCollectedMessage : CollectorHealthClassifier.FormatCollectionNoteForDisplay(LastNote, NoteCount, TotalRuns, CollectorName, TargetHasUserDatabases, RecoveredNote, ReadSource);
+        NoRunInWindow ? CollectorDetailNote.NoRunMessage(LastRunTime.HasValue) : EngineGated && EngineNotCollectedMessage is not null ? EngineNotCollectedMessage : CollectorHealthClassifier.FormatCollectionNoteForDisplay(LastNote, NoteCount, TotalRuns, CollectorName, TargetHasUserDatabases, RecoveredNote, ReadSource);
 
     /// <summary>#6254: where the newest Query Store run read its rows from (for example <c>replica 12, primary 2</c>), shown in the Note column.
     /// Null for every collector but Query Store and for every server with the replica setting off. Informational only: it never feeds <see cref="HealthStatus"/>.</summary>

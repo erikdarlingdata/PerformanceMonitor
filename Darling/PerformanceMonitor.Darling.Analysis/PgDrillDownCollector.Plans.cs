@@ -89,8 +89,8 @@ LIMIT 1";
         // Fetch plan XML live from SQL Server: the bad actor's own statement when its offsets are known, because a batch
         // plan can carry many statements and megabytes of XML (#9195).
         var planXml = statementStartOffset is { } start && statementEndOffset is { } end
-            ? await _planFetcher.FetchStatementPlanXmlAsync(context.ServerId, planHandle, start, end, context.CancellationToken)
-            : await _planFetcher.FetchPlanXmlAsync(context.ServerId, planHandle, context.CancellationToken);
+            ? await _planFetcher.FetchStatementPlanXmlAsync(context.ServerId, finding.DatabaseName, planHandle, start, end, context.CancellationToken)
+            : await _planFetcher.FetchPlanXmlAsync(context.ServerId, finding.DatabaseName, planHandle, context.CancellationToken);
         if (string.IsNullOrEmpty(planXml)) return;
         // #4348: the plan is judged BEFORE it is analyzed. A warning quotes up to 300 characters of a predicate or
         // a statement from the plan, so a statement the filter withholds must reach the analyzer already withheld,

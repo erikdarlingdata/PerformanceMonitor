@@ -320,6 +320,16 @@ const emptyRoot2 = await buildTab("queries");
 out.emptyRowsText = all(panelOf(emptyRoot2, "Active Queries"), (n) => String(n.className).includes("strip empty")).map((n) => n.textContent);
 
 /* A markup wait on the strip and the subtitle stays text. */
+activeAnswer = () => data({
+  truncated: true, order: "wait_time_ms_desc", oldest_returned_collection_time: iso(baseMs), snapshots_returned: 1, total_snapshots: 2,
+  wait_view: { kind: "filtered", description: "Filtered by wait type. Ranked from the 1 rows with the highest wait time of 2.", sorted_by: "wait_time_ms" },
+  queries: [{ collection_time: iso(baseMs), session_id: 51, wait_type: "PAGELATCH_EX", query_text: "select 1" }],
+});
+util.setQueryWaitFilter("A", "PAGELATCH_EX");
+const cutRoot = await buildTab("queries");
+out.cutStripText = all(cutRoot, (n) => String(n.className).includes("wait-filter-strip")).map((n) => n.textContent)[0];
+out.cutPanelText = panelOf(cutRoot, "Active Queries").textContent;
+activeAnswer = () => data({ queries: [] });
 util.setQueryWaitFilter("A", MARKUP);
 const markupRoot = await buildTab("queries");
 const markupStrip = all(markupRoot, (n) => String(n.className).includes("wait-filter-strip"))[0];

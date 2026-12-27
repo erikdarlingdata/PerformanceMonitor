@@ -96,7 +96,9 @@ FROM (VALUES (1, 'autovacuum: VACUUM public.orders'),
              (3, 'autovacuum: ANALYZE public.orders'),
              (4, 'SELECT 1'),
              (5, NULL),
-             (6, 'autovacuum: BRIN summarize public.orders_ts_brin 4096')) AS t(n, q)
+             (6, 'autovacuum: BRIN summarize public.orders_ts_brin 4096'),
+             (7, 'autovacuum: BRIN summarize public.sales by day 4096'),
+             (8, 'autovacuum: BRIN summarize public.sales by day')) AS t(n, q)
 ORDER BY t.n";
         await using var command = new NpgsqlCommand(sql, connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -113,6 +115,9 @@ ORDER BY t.n";
         Assert.Equal((null, (bool?)null), seen[4]);
         /* A BRIN summarize work item is the index, not the whole activity text (#12219). */
         Assert.Equal(("public.orders_ts_brin", false), seen[5]);
+        /* A name with spaces comes out whole, with or without the block number (#13627). */
+        Assert.Equal(("public.sales by day", false), seen[6]);
+        Assert.Equal(("public.sales by day", false), seen[7]);
     }
 
     private static async Task InsertAsync(

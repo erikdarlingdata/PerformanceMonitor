@@ -18,6 +18,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -109,6 +110,10 @@ public sealed class StripGridOlderAnswerTests : IDisposable
             "Deadlock" => new List<DeadlockRow> { new() { DeadlockTime = Day, DeadlockGraphXml = $"<deadlock><process-list><process id=\"p\" spid=\"{row}\"/></process-list></deadlock>" } },
             _ => new List<QuerySnapshotRow> { new() { SessionId = row } },
         });
+
+        internal void PressLiveSnapshot() => typeof(ServerTab).GetMethod("LiveSnapshot_Click", Private)!.Invoke(_tab, [_tab, new RoutedEventArgs()]);
+
+        internal async Task AnswerLiveSnapshotAsync(int index, params QuerySnapshotRow[] rows) => (await ReadAsync("LiveSnapshot", index)).SetResult(rows.ToList());
 
         internal async Task FailGridAsync(int index, Exception? error = null) => (await ReadAsync(_grid, index)).SetException(error ?? new InvalidOperationException("grid"));
 
@@ -312,6 +317,68 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await older;
         await SettleAsync();
         Assert.Equal(Day.AddDays(2), held.Strip.SelectionStartUtc);
+    });
+
+    /// <summary>#13614: the live rows follow the databases and the monitor switch chosen when they are drawn.</summary>
+    [Fact]
+    public Task ALiveSnapshot_ShowsTheDatabasesAndTheMonitorSwitch_ChosenWhileItRan() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        var picked = (HashSet<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!;
+        picked.Add("db_a");
+        held.PressLiveSnapshot();
+        picked.Clear();
+        picked.Add("db_b");
+        ((CheckBox)tab.FindName("ActiveQueriesIncludeMonitorCheckBox")).IsChecked = true;
+        await held.AnswerLiveSnapshotAsync(0,
+            new() { SessionId = 1, DatabaseName = "db_a" },
+            new() { SessionId = 2, DatabaseName = "db_b", ProgramName = "PerformanceMonitorLite" });
+        await SettleAsync();
+        Assert.Equal(2, held.Row);
+    });
+
+    /// <summary>#13614: a range picked on the strip after the click keeps the grid, and the line beside the button says why.</summary>
+    [Fact]
+    public Task ALiveSnapshot_ThatEndsAfterANewerPick_LeavesThePicksRows_AndSaysSo() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        held.PressLiveSnapshot();
+        held.PickSecondHalf(Day);
+        await held.AnswerLiveSnapshotAsync(0, new QuerySnapshotRow { SessionId = 1 });
+        await SettleAsync();
+        Assert.Null(held.Row);
+        await held.AnswerGridAsync(0, row: 2);
+        await UntilAsync(() => held.Row == 2);
+        Assert.NotEqual("", ((TextBlock)tab.FindName("LiveSnapshotIndicator")).Text);
+        Assert.True(((Button)tab.FindName("LiveSnapshotButton")).IsEnabled);
+    });
+
+    /// <summary>#13614: a refresh that ran meanwhile does not take the snapshot away.</summary>
+    [Fact]
+    public Task ALiveSnapshot_ThatEndsAfterARefresh_IsShown() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        held.PressLiveSnapshot();
+        var refresh = held.Load(Day);
+        await held.AnswerGridAsync(1, row: 2);
+        await held.AnswerStripAsync(1, Day);
+        await refresh;
+        await held.AnswerLiveSnapshotAsync(0, new QuerySnapshotRow { SessionId = 3 });
+        await UntilAsync(() => held.Row == 3);
+    });
+
+    /// <summary>#13614: this tab is in no window, as one that was closed while the graph was parsed.</summary>
+    [Fact]
+    public Task ADeadlockGraph_WhoseTabWasClosed_IsNotShown() => WithTabAsync(async tab =>
+    {
+        await (Task)typeof(ServerTab).GetMethod("OpenDeadlockGraphAsync", Private)!.Invoke(tab, [new DeadlockProcessDetail()])!;
+        var graphs = Application.Current.Windows.OfType<GraphViewerWindow>().ToList();
+        graphs.ForEach(graph => graph.Close());
+        Assert.Empty(graphs);
     });
 
     /// <summary>Lets everything already queued on the UI thread run.</summary>

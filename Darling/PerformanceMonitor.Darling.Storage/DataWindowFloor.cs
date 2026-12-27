@@ -537,6 +537,24 @@ public static class DataWindowFloor
         return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
     }
 
+    /// <summary>#13625: whether one server's collector has a good run in [start, end].</summary>
+    public static async Task<bool> HoldsGoodRunAsync(
+        NpgsqlDataSource postgres, Source source, int serverId, DateTime startUtc, DateTime endUtc, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(postgres);
+        ArgumentNullException.ThrowIfNull(source);
+
+        await using var command = postgres.CreateCommand(
+            $"SELECT EXISTS (SELECT 1 FROM {PgSchemaGenerator.CollectSchema}.collection_log WHERE server_id = $1 AND collector_name = $4{GoodRunClause(true)}"
+            + " AND collection_time >= $2 AND collection_time <= $3)");
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(source.CollectorName?.ToLowerInvariant() ?? throw new ArgumentException("the source names no collector.", nameof(source)));
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     /// <summary>
     /// #13575: one server's last row (or, with <paramref name="runs"/>, last good run) in [start, end] when it comes more than two collection intervals
     /// and <paramref name="minimumGap"/> before the end, else null. Null too when the window holds none. One index descent.

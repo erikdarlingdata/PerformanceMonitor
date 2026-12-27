@@ -1090,11 +1090,25 @@ OPTION(RECOMPILE);',
         using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
 
-        var quotedDbName = await GetValidatedDatabaseNameAsync(connection, databaseName)
-                           ?? "[master]";
+        var query = PlanBySqlHandleStatement(await GetValidatedDatabaseNameAsync(connection, databaseName));
 
-        var query = $@"
-EXECUTE {quotedDbName}.sys.sp_executesql
+        using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
+        command.Parameters.Add(new SqlParameter("@h", SqlDbType.VarBinary, 64) { Value = handleBytes });
+        command.Parameters.Add(new SqlParameter("@stmt_start", SqlDbType.Int) { Value = statementStartOffset });
+        command.Parameters.Add(new SqlParameter("@stmt_end", SqlDbType.Int) { Value = statementEndOffset });
+        // #11484: read in chunks, as the batch plan fetch does (#9195).
+        return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// The plan read of <see cref="FetchPlanBySqlHandleAsync"/>. Without a known database it runs in the connected one: an Azure SQL Database
+    /// refuses a call into any other, <c>master</c> included (#13640).
+    /// </summary>
+    internal static string PlanBySqlHandleStatement(string? quotedDbName)
+    {
+        var prefix = quotedDbName is null ? "" : quotedDbName + ".";
+        return $@"
+EXECUTE {prefix}sys.sp_executesql
     N'
 SELECT TOP (1)
     query_plan_text = tqp.query_plan
@@ -1109,13 +1123,6 @@ ORDER BY
 OPTION(RECOMPILE);',
     N'@h varbinary(64), @stmt_start integer, @stmt_end integer',
     @h, @stmt_start, @stmt_end;";
-
-        using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
-        command.Parameters.Add(new SqlParameter("@h", SqlDbType.VarBinary, 64) { Value = handleBytes });
-        command.Parameters.Add(new SqlParameter("@stmt_start", SqlDbType.Int) { Value = statementStartOffset });
-        command.Parameters.Add(new SqlParameter("@stmt_end", SqlDbType.Int) { Value = statementEndOffset });
-        // #11484: read in chunks, as the batch plan fetch does (#9195).
-        return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
     }
 
     private static byte[]? HexStringToBytes(string hex)

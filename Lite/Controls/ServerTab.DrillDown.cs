@@ -164,7 +164,8 @@ public partial class ServerTab : UserControl
         if (mine.TakeGrid())
         {
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
-            LiveSnapshotIndicator.Text = DrillDownIndicatorText(fromDate, toDate, GetPickerZone());
+            LiveLine.StoredRows(mine, DrillDownIndicatorText(fromDate, toDate, GetPickerZone()));
+            LiveSnapshotIndicator.Text = LiveLine.Text;
         }
 
         _ = LoadActiveQueriesSlicerAsync(mine);
@@ -175,7 +176,7 @@ public partial class ServerTab : UserControl
         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, fromDate, toDate, overRows: snapshots.Count > 0, mine: mine);
         if (!mine.IsNewest) return;
         HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
-        await ShowSnapshotGridNoteAsync(snapshots.Count);
+        await ShowSnapshotGridNoteAsync(snapshots.Count, (fromDate, toDate));
     }
 
     private async void OnBlockingDrillDown(DateTime time)
@@ -194,7 +195,7 @@ public partial class ServerTab : UserControl
            banner follows it, so it stops describing the last range read (#4966). */
         await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, fromDate, toDate, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: mine);
         if (!mine.IsNewest) return;
-        await ShowBlockedProcessGridNoteAsync(bprRead.Rows.Count);
+        await ShowBlockedProcessGridNoteAsync(bprRead.Rows.Count, (fromDate, toDate));
         /* #12948: the strip carries the grid's empty text. #13019: it is read with rows too, for a drill that no
            later load follows. */
         await LoadBlockingSlicerAsync(mine);
@@ -216,7 +217,7 @@ public partial class ServerTab : UserControl
         /* Same as OnBlockingDrillDown (#4966): the banner follows the drill window's UTC pair. */
         await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, fromDate, toDate, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: mine);
         if (!mine.IsNewest) return;
-        await ShowGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, ownText);
+        await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, ownText, (fromDate, toDate));
         await LoadDeadlockSlicerAsync(mine);
     }
 
@@ -239,7 +240,8 @@ public partial class ServerTab : UserControl
         if (mine.TakeGrid())
         {
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
-            LiveSnapshotIndicator.Text = DrillDownIndicatorText(fromDate, toDate, GetPickerZone());
+            LiveLine.StoredRows(mine, DrillDownIndicatorText(fromDate, toDate, GetPickerZone()));
+            LiveSnapshotIndicator.Text = LiveLine.Text;
         }
 
         _ = LoadActiveQueriesSlicerAsync(mine);
@@ -249,7 +251,7 @@ public partial class ServerTab : UserControl
         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, fromDate, toDate, overRows: snapshots.Count > 0, mine: mine);
         if (!mine.IsNewest) return;
         HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
-        await ShowSnapshotGridNoteAsync(snapshots.Count);
+        await ShowSnapshotGridNoteAsync(snapshots.Count, (fromDate, toDate));
     }
 
     /// <summary>

@@ -69,7 +69,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
         "first 5 lines each, secrets masked, cut at 160 characters, log_lines_truncated true when a line was dropped or cut), at_10_minutes and at_30_minutes (the counts at start + 10 and + 30 minutes, " +
         "null until then), upgrade_run and rungs. upgrade_run names the upgrade run before the start, from collect.upgrade_runs: the newest run that began at or before the start's process_started_at, so a start reads next to the upgrade that came before it (null when no run began that early; runs carry no service host, so on a store with several hosts a start can name a run another host made). It has run_id, state, recorded_state, target_build, started_at, ended_at (null until the run's file said it ended) and start_on_target_build (true when this start runs the run's target build, false when it runs another build, null when the run recorded no target build). recorded_state is what the store holds, which is what the upgrade script's file last said, and state is what the read makes of it: a run stored as in_progress reads as superseded once a newer run exists, and as ended_without_result once the service has started on its target build after the run began (the script's last write never landed, so the run ended with no recorded result), and ended_without_result wins when both hold. With a newer run the read says so at once. With no newer run, a run reads in_progress until its first start on the target build is 15 minutes old, because the script's last write can take three five-minute passes to be recorded, and ended_without_result from then on; a run with no start on its build and no newer run reads in_progress, and succeeded, failed, verified and stepped_back (a rollback stepped back from the run before its file said how it ended, and ended_at is the rollback's start) read as stored. When the store has no collect.upgrade_runs, upgrade_run is null on every start and upgrade_runs_note says why. A rung: version, name, attempt (a rung that failed and then applied has two rows), started_at, elapsed_ms, " +
         "outcome (applied or failed), objects (how many tables, columns, indexes, constraints, views, functions, hypertables and policies the rung created, changed or dropped, or the word fresh_install when the start's ladder began on an empty store, which records no objects) and error_text for a failure (cut at 160 characters). A start lists at most 10 rungs, the failed ones first and then the slowest, with rungs_total and rungs_omitted saying how many it tried and how many are not listed, and rungs_truncated true when any rung was left out or its text cut. Counts cover the service's own log lines from the start of the process. " +
-        "limit is the number of starts (default 10, max 100), and a reply too big for the response budget leaves the oldest starts off whole (truncated and budget_truncated true); service_host keeps one host's starts, and hours_back keeps the starts that began in the last that many hours (1 to 9600). " +
+        "limit is the number of starts (default 10, max 100), and a reply too big for the response budget leaves the oldest starts off whole (truncated and budget_truncated true); offset skips that many of the newest starts, and next_offset is the offset of the next page (null on the last one); service_host keeps one host's starts, and hours_back keeps the starts that began in the last that many hours (1 to 9600). " +
         "Pass rung (a schema version, 1 to the highest this build knows) to list what that rung changed instead: each start that applied it, newest first, with objects (schema, object, column for a column row, kind of table, column, index, constraint, view, function, hypertable or policy, and action of create, alter or drop; alter is a column type, nullability or default, an index or constraint definition, a view or function body or a policy setting that changed; a constraint row names the table and the constraint) and objects_total, objects_omitted and objects_truncated (a start lists at most 40). " +
         "A column or index of a table the same rung created or dropped is not listed, the table row says it. Only a start that applied the rung to a store that already had a version records objects. status precondition means the store predates " +
         "the start tables; empty means no start (or, with rung, no object row) is recorded for the filter.")]
@@ -79,8 +79,9 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
         [Description("Only this service host's starts. Omit for every host.")] string? service_host = null,
         [Description("List the objects this migration rung (a schema version) created, changed or dropped, for each start that applied it. Omit for the starts themselves.")] int? rung = null,
         [Description("Only the starts that began in the last this many hours (1 to 9600). Omit for every start.")] int? hours_back = null,
+        [Description("Starts to skip, newest first (a page start). Default 0; use next_offset when truncated is true.")] int offset = 0,
         CancellationToken cancellationToken = default) =>
-        GetServiceStarts(postgres, limit, service_host, rung, hours_back, McpResponseBudget.DefaultBytes, cancellationToken);
+        GetServiceStarts(postgres, limit, service_host, rung, hours_back, offset, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>The same read under a caller's reply budget. The web passes null and keeps every row it asked for.</summary>
     internal static async Task<string> GetServiceStarts(
@@ -89,6 +90,7 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
         string? service_host,
         int? rung,
         int? hours_back,
+        int offset,
         int? responseByteBudget,
         CancellationToken cancellationToken)
     {
@@ -112,6 +114,11 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
             }
         }
 
+        if (offset < 0 || offset > DarlingMcpPgServerStateTools.MaxPageOffset)
+        {
+            return McpHelpers.Refusal("offset", $"Invalid offset value '{offset}'. Must be 0-{DarlingMcpPgServerStateTools.MaxPageOffset}.");
+        }
+
         DateTime? sinceUtc = hours_back is { } hours ? DateTime.UtcNow.AddHours(-hours) : null;
 
         var host = string.IsNullOrWhiteSpace(service_host) ? null : service_host.Trim();
@@ -130,11 +137,16 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
 
             if (rung is { } rungVersion)
             {
-                return await ReadRungObjectsAsync(postgres, rungVersion, limit, host, hours_back, sinceUtc, responseByteBudget, cancellationToken);
+                return await ReadRungObjectsAsync(postgres, rungVersion, limit, host, hours_back, sinceUtc, offset, responseByteBudget, cancellationToken);
             }
 
             /* One more than asked, so the extra row proves the page was cut (the page contract). */
-            var fetched = await ServiceStartHistory.ReadAsync(postgres, limit + 1, host, sinceUtc, cancellationToken);
+            var fetched = await ServiceStartHistory.ReadAsync(postgres, limit + 1, host, sinceUtc, offset, cancellationToken);
+            if (fetched.Count == 0 && offset > 0)
+            {
+                return PastTheEnd(offset, host, hours_back);
+            }
+
             if (fetched.Count == 0)
             {
                 return McpHelpers.Status("empty", host is null && hours_back is null
@@ -154,10 +166,12 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
                 hours_back,
                 starts_returned = kept,
                 truncated = truncated || kept < page.Count,
+                next_offset = truncated || kept < page.Count ? offset + kept : (int?)null,
                 budget_truncated = kept < page.Count,
                 budget_note = kept < page.Count
                     ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "service starts",
-                        "Pass a smaller limit, or service_host to read one host's starts.")
+                        $"Call again with offset {offset + kept} for the next page"
+                        + (page.Any(r => r.Start.ServiceHost != page[0].Start.ServiceHost) ? ", or pass service_host to read one host's starts." : "."))
                     : null,
                 upgrade_runs_note = upgradeRunsNote,
                 starts = page.Take(kept).Select(r => Shape(r, upgradeRuns)),
@@ -177,15 +191,23 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
     /// <summary>The most objects one start lists for a rung. A rung that touches more says so (objects_truncated), and objects_total gives the count.</summary>
     internal const int MaxObjectsPerRung = 40;
 
+    private static string PastTheEnd(int offset, string? host, int? hoursBack) =>
+        McpHelpers.Status("empty", $"No service start is recorded past offset {offset}{FilterText(host, hoursBack)}. Pass a smaller offset.");
+
     private static string FilterText(string? host, int? hoursBack) =>
         (host is null ? string.Empty : $" (service_host '{host}')") + (hoursBack is null ? string.Empty : $" (started in the last {CountText.Plural(hoursBack.Value, "hour")})");
 
     /// <summary>The objects one rung created, changed or dropped, for each start that applied it (#9438).</summary>
     private static async Task<string> ReadRungObjectsAsync(
-        NpgsqlDataSource postgres, int rung, int limit, string? host, int? hoursBack, DateTime? sinceUtc, int? responseByteBudget, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int rung, int limit, string? host, int? hoursBack, DateTime? sinceUtc, int offset, int? responseByteBudget, CancellationToken cancellationToken)
     {
         /* One more than asked, so the extra row proves the page was cut (the page contract). */
-        var fetched = await ServiceStartRungObjects.ReadRungAsync(postgres, rung, limit + 1, host, sinceUtc, cancellationToken);
+        var fetched = await ServiceStartRungObjects.ReadRungAsync(postgres, rung, limit + 1, host, sinceUtc, offset, cancellationToken);
+        if (fetched.Count == 0 && offset > 0)
+        {
+            return PastTheEnd(offset, host, hoursBack);
+        }
+
         if (fetched.Count == 0)
         {
             return McpHelpers.Status("empty",
@@ -203,10 +225,12 @@ SELECT to_regclass('collect.service_starts') IS NOT NULL
             hours_back = hoursBack,
             starts_returned = kept,
             truncated = truncated || kept < page.Count,
+            next_offset = truncated || kept < page.Count ? offset + kept : (int?)null,
             budget_truncated = kept < page.Count,
             budget_note = kept < page.Count
                 ? McpResponseBudget.PageCutNote(page.Count, kept, "newest first", "service starts",
-                    "Pass a smaller limit, or service_host to read one host's starts.")
+                    $"Call again with offset {offset + kept} for the next page"
+                    + (page.Any(r => r.ServiceHost != page[0].ServiceHost) ? ", or pass service_host to read one host's starts." : "."))
                 : null,
             starts = page.Take(kept).Select(l => new
             {

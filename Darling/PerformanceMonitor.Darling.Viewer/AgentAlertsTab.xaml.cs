@@ -28,6 +28,9 @@ public partial class AgentAlertsTab : UserControl
     private readonly ScopedLoadGenerations _loads = new();
     private bool _binding;
 
+    /// <summary>The server whose figures are on screen (#13501).</summary>
+    internal PerformanceMonitor.Ui.ShownServer Shown { get; } = new();
+
     /// <summary>Raised with a short status message on load outcomes so the shell can show it.</summary>
     public event Action<string>? StatusChanged;
 
@@ -104,12 +107,15 @@ public partial class AgentAlertsTab : UserControl
             if (_loads.Superseded(nameof(LoadAlertsAsync), gen)) return;
 
             ViewerServerTab.ClientStep(timer, "alerts grid bind", () => Show(read));
+            Shown.Read(server.ServerId);
             LastRefreshedIndicator.Text = "Last refreshed " + ViewerTimeHelper.RefreshedStamp();
             StatusChanged?.Invoke($"agent alerts: refreshed {ViewerTimeHelper.RefreshedStamp()}");
         }
         catch (Exception ex)
         {
             if (_loads.Superseded(nameof(LoadAlertsAsync), gen)) return;
+
+            ShowFailedRead(server);
 
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             StatusChanged?.Invoke(ViewerRefreshFailure.Report("Agent Alerts", timer, ex));
@@ -122,6 +128,20 @@ public partial class AgentAlertsTab : UserControl
                 timer.FinishAndLog("Agent Alerts");
             }
         }
+    }
+
+    /// <summary>Another server's figures are emptied, this server's own stay with a note.</summary>
+    private void ShowFailedRead(DarlingServer server)
+    {
+        if (!Shown.MustEmpty(server.ServerId))
+        {
+            LastRefreshedIndicator.Text = PerformanceMonitor.Ui.ShownServer.WithKeptNote(LastRefreshedIndicator.Text);
+            return;
+        }
+
+        Show(null);
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, PerformanceMonitor.Ui.ShownServer.EmptiedText, null);
+        LastRefreshedIndicator.Text = "";
     }
 
     internal void Show(ViewerAgentAlertsRead? read)

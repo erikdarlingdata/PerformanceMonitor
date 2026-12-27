@@ -112,7 +112,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
                     ?? await DarlingEngineCapability.NotCollectedStatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", cancellationToken)
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_instance_events", (windowStart, windowEnd), cancellationToken)
                     ?? await StockPostgresStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, cancellationToken);
                 if (gateStatus is null)
                 {
@@ -244,7 +244,9 @@ public sealed class DarlingMcpPgInstanceEventsTools
                whole event that fits, newest first, and says so under budget_truncated and budget_note (truncated stays the limit cut). */
             var json = responseByteBudget is not int budget ? payload.ToJsonString(McpHelpers.JsonOptions) : McpResponseBudget.CapArray(
                 payload, "events", "newest first", "events",
-                _ => "Lower limit, set event_kind, or narrow hours_back, or move as_of back to the oldest_returned_at to read the older events.",
+                fit => McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.EventTimeUtc).ToList(), fit, "oldest_returned_at", "events",
+                    null,
+                    new McpResponseBudget.ReadOnFilter("event_kind", i => rows[i].EventKind)),
                 budget, "budget_truncated", "budget_note",
                 (kept, count) =>
                 {
@@ -532,7 +534,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
             : WithFailure(verdict.Sentence, await RefusedRunAsync(postgres, serverId, "pg_instance_cluster", windowStart, windowEnd, logger, cancellationToken));
         return (verdict.Kind == WatchKind.NotHeld
             ? verdict.Sentence
-            : PreconditionMessage(await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_cluster", cancellationToken))
+            : PreconditionMessage(await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_cluster", (windowStart, windowEnd), cancellationToken))
                 ?? unwatched, null);
     }
 
@@ -551,7 +553,7 @@ public sealed class DarlingMcpPgInstanceEventsTools
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken) =>
         await DarlingPgRdsOnlyStatus.AzureResourceIdMissingAsync(postgres, serverId, serverName, cancellationToken)
             ?? await DarlingPgRdsOnlyStatus.GoogleResourceNameMissingAsync(postgres, serverId, serverName, cancellationToken)
-            ?? await SignalsPreconditionAsync(postgres, serverId, serverName, cancellationToken)
+            ?? await SignalsPreconditionAsync(postgres, serverId, serverName, (windowStart, windowEnd), cancellationToken)
             ?? await UnwatchedSentenceAsync(postgres, serverId, "pg_instance_metrics", windowStart, windowEnd, logger, cancellationToken);
 
     internal static string SignalsNote(int signalCount, string? reason, string source, string? valueNote = null, int everyMinutes = 5)
@@ -568,13 +570,13 @@ public sealed class DarlingMcpPgInstanceEventsTools
 
     /// <summary>The message of the signals collector's own engine answer or stored precondition (a refused <c>cloudwatch:GetMetricData</c>), or null when neither applies.</summary>
     private static async Task<string?> SignalsPreconditionAsync(
-        NpgsqlDataSource postgres, int serverId, string serverName, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, string serverName, (DateTime StartUtc, DateTime EndUtc) range, CancellationToken cancellationToken)
         /* The same two questions as the events, asked of the signals collector: the engine first (a target the collector's gate shuts out),
            then what its own last run recorded (a refused cloudwatch:GetMetricData). The collector names stay literals: the wiring census
            reads them from the call. */
         => PreconditionMessage(
             await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken)
-            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_metrics", cancellationToken));
+            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "pg_instance_metrics", range, cancellationToken));
 
     internal static string? StatusWord(string answer)
     {

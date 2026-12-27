@@ -43,11 +43,14 @@ public static partial class PgTargetAdvice
         };
     }
 
+    /// <summary>Under this many timed syncs one slow sync can carry the average, so it says nothing about the WAL disk.</summary>
+    private const double MinimumWalSyncsForDisk = 100;
+
     /// <summary>
     /// <c>PG_WAL_BUFFERS_FULL</c> (#12136): backends wrote WAL themselves because <c>wal_buffers</c> filled. The text
     /// separates it from checkpoint pressure (requested checkpoints against <c>max_wal_size</c>). The remedy needs a
-    /// restart and the block says so. The sync-time sentence states a measured average, or says
-    /// <c>track_wal_io_timing</c> is off, or that PostgreSQL 18 moved the times to <c>pg_stat_io</c>.
+    /// restart and the block says so. The sync-time sentence states a measured average, or says that a recorded time belongs to no
+    /// known interval, that <c>track_wal_io_timing</c> is off, or that PostgreSQL 18 moved the times to <c>pg_stat_io</c>.
     /// </summary>
     private static AdviceBlock ComposeWalBuffersFull(IReadOnlyDictionary<string, Fact> facts)
     {
@@ -83,11 +86,21 @@ public static partial class PgTargetAdvice
 
         if ((KnobMeta(full, "wal_io_timing_in_pg_stat_io") ?? 0) > 0)
             sb.Append("PostgreSQL 18 moved the WAL write and sync times from pg_stat_wal to pg_stat_io, so no sync time per WAL sync is stated here. ");
+        else if ((KnobMeta(full, PgTargetScorer.IoUncountedTimeMsKey) ?? 0) > 0)
+            sb.Append("The server recorded a WAL sync time, but ").Append(PgIoTimingText.NoWholeInterval("track_wal_io_timing"))
+              .Append(", so it is not known which syncs the time belongs to, and no sync time per WAL sync can be stated.")
+              .Append(IoTimingChange(full, "track_wal_io_timing")).Append(' ');
         else if ((KnobMeta(full, "wal_io_timing_off") ?? 0) > 0)
             sb.Append("track_wal_io_timing is off, so the server did not time its WAL syncs and no sync time per WAL sync can be stated. ");
         else if (KnobMeta(full, "avg_wal_sync_ms") is { } avgSync)
-            sb.Append("WAL syncs averaged ").Append(KnobNum(avgSync)).Append(" ms each over ").Append(KnobNum(KnobMeta(full, "wal_sync_count") ?? 0))
-              .Append(" syncs. A slow sync holds the WAL buffers full while it runs, so a large figure here points at the WAL disk and not at wal_buffers. ");
+        {
+            var syncs = KnobMeta(full, "wal_sync_count") ?? 0;
+            var timedSyncs = KnobMeta(full, "timed_wal_sync_count") ?? syncs;
+            sb.Append("WAL syncs averaged ").Append(KnobNum(avgSync)).Append(" ms each over ").Append(KnobNum(timedSyncs)).Append(" syncs.")
+              .Append(IoTimingPartSentence(full, timedSyncs, syncs, "WAL syncs", "track_wal_io_timing"))
+              .Append(timedSyncs >= MinimumWalSyncsForDisk
+                  ? " A slow sync holds the WAL buffers full while it runs, so a large figure here points at the WAL disk and not at wal_buffers. " : " ");
+        }
 
         return new AdviceBlock(
             Headline: $"Backends are writing WAL themselves: wal_buffers filled {KnobNum(perHour)} times an hour",
@@ -106,6 +119,7 @@ public static partial class PgTargetAdvice
         double? automatic = sharedBuffers is { } shared
             ? Math.Clamp(shared / 32, 64.0 * 1024, PgTargetScorer.WalBuffersAutoTuneCapBytes) : null;
         var automaticIsLarger = automatic > current;
+        sb.Append("On a managed service, change wal_buffers " + ManagedSettings + " instead, where ALTER SYSTEM is not available. ");
         if (current is not null)
         {
             sb.Append("wal_buffers is ").Append(KnobBytes(current.Value)).Append(" now").Append(full is null ? string.Empty : SnapshotClause(full).Replace(" taken", ", per the configuration snapshot taken"))
@@ -123,8 +137,7 @@ public static partial class PgTargetAdvice
                       "A first step is ALTER SYSTEM SET wal_buffers = '16MB'. ");
         }
 
-        sb.Append("On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available. " +
-                  "Then restart PostgreSQL. wal_buffers can only change at server start, so this costs a restart and a pending_restart flag until then. " +
+        sb.Append("Then restart PostgreSQL. wal_buffers can only change at server start, so this costs a restart and a pending_restart flag until then. " +
                   "It takes shared memory from the same pool as shared_buffers, and the cost is small. Confirm wal_buffers_full stops rising on the next pass. " +
                   "If it keeps rising well past 16 MB, look at the WAL disk's sync latency instead.");
         return sb.ToString();
@@ -237,6 +250,11 @@ public static partial class PgTargetAdvice
                 "checkpointer series beside the background-writer figures Aurora does supply.");
     }
 
+    /// <summary>Said when max_wal_size is under the size for the measured WAL: a sizing target from an average rate, which does not show what requested a checkpoint.</summary>
+    private const string WalCanBeTheCause =
+        "At the measured WAL rate max_wal_size does not hold the WAL between two timed checkpoints with headroom, so WAL can be the cause. " +
+        "A CHECKPOINT statement and a base backup request a checkpoint too, and the counters do not say which one did. ";
+
     private static AdviceBlock ComposeCheckpointPressure(IReadOnlyDictionary<string, Fact> facts)
     {
         var pressure = KnobFact(facts, PgTargetFactKeys.CheckpointPressure);
@@ -248,11 +266,10 @@ public static partial class PgTargetAdvice
         if (pressure is null)
         {
             return new AdviceBlock(
-                Headline: "Checkpoints are being forced by WAL volume: requested checkpoints outnumber timed ones",
+                Headline: "Checkpoints are being requested early: requested checkpoints outnumber timed ones",
                 Investigation:
-                    "A checkpoint is TIMED when checkpoint_timeout elapses and REQUESTED when WAL reaches max_wal_size first. " +
-                    "When requested checkpoints dominate a window, WAL volume rather than the clock is deciding when every " +
-                    "dirty buffer is flushed: PostgreSQL's own report that max_wal_size is too small for this write rate. " +
+                    "A checkpoint is TIMED when checkpoint_timeout elapses and REQUESTED when WAL reaches max_wal_size first, or by a " +
+                    "CHECKPOINT statement or a base backup. When WAL is the cause, max_wal_size is too small for this write rate. " +
                     "The measured share, WAL rate and checkpoint timing were not frozen into this finding; " +
                     "get_pg_write_stats over the same window carries them.",
                 Remediation: MaxWalSizeRemediation(knob, pressure));
@@ -262,11 +279,11 @@ public static partial class PgTargetAdvice
         var timed = KnobMeta(pressure, "checkpoints_timed") ?? 0;
         var total = KnobMeta(pressure, "checkpoints_total") ?? (requested + timed);
         var share = pressure.Value;
-        var walFits = PgConfigSizing.MaxWalSizeHoldsMeasuredWal(knob, pressure) == true;
+        var walHolds = PgConfigSizing.MaxWalSizeHoldsMeasuredWal(knob, pressure);
 
         var sb = new StringBuilder(640);
         sb.Append("Over the observed window the engine ran ").Append(KnobNum(total)).Append(" checkpoints: ")
-          .Append(KnobNum(requested)).Append(walFits ? " requested and " : " requested (WAL reached max_wal_size) and ").Append(KnobNum(timed))
+          .Append(KnobNum(requested)).Append(" requested and ").Append(KnobNum(timed))
           .Append(" timed (checkpoint_timeout elapsed): a requested share of ").Append(KnobPct(share)).Append(". ");
 
         var expectedTimed = KnobMeta(pressure, "expected_timed_checkpoints");
@@ -275,10 +292,14 @@ public static partial class PgTargetAdvice
         {
             sb.Append("checkpoint_timeout is ").Append(KnobSeconds(timeoutSeconds.Value))
               .Append(", so the timer alone would have produced about ").Append(KnobNum(expectedTimed.Value))
-              .Append(walFits ? " over that time. " : " over that time; every checkpoint beyond it was WAL-driven. ");
+              .Append(" over that time. ");
         }
 
         AppendWalSentence(sb, pressure);
+        if (walHolds is null)
+            sb.Append("Whether WAL reached max_wal_size was not measured: a CHECKPOINT statement and a base backup request a checkpoint too. ");
+        else if (walHolds == false)
+            sb.Append(WalCanBeTheCause);
 
         var writeMs = KnobMeta(pressure, "checkpoint_write_ms") ?? 0;
         var syncMs = KnobMeta(pressure, "checkpoint_sync_ms") ?? 0;
@@ -307,7 +328,7 @@ public static partial class PgTargetAdvice
                   "on the clock.");
 
         return new AdviceBlock(
-            Headline: $"{(walFits ? "Checkpoints are being requested early" : "Checkpoints are being forced by WAL volume")}: {KnobNum(requested)} of {KnobNum(total)} checkpoints ({KnobPct(share)}) were requested, not timed",
+            Headline: $"Checkpoints are being requested early: {KnobNum(requested)} of {KnobNum(total)} checkpoints ({KnobPct(share)}) were requested, not timed",
             Investigation: sb.ToString(),
             Remediation: MaxWalSizeRemediation(knob, pressure));
     }
@@ -327,22 +348,24 @@ public static partial class PgTargetAdvice
         var sb = new StringBuilder(640);
         sb.Append("`max_wal_size` is the soft ceiling on WAL between checkpoints: when the WAL written since the last checkpoint " +
                   "reaches it, a checkpoint is REQUESTED regardless of checkpoint_timeout. ");
-        var walFits = PgConfigSizing.MaxWalSizeHoldsMeasuredWal(knob, pressure) == true;
-        if (!walFits)
+        var walHolds = PgConfigSizing.MaxWalSizeHoldsMeasuredWal(knob, pressure);
+        if (walHolds != true)
             sb.Append("1 GB is what every install ships with, sized for no workload in particular. ");
 
         if (pressure is not null && pressure.BaseSeverity > 0)
         {
-            sb.Append(walFits ? "Most checkpoints this window did not wait for the timer: " : "The engine's own exhaustion signal co-fired this window: ")
+            sb.Append("Most checkpoints this window did not wait for the timer: ")
               .Append(KnobNum(KnobMeta(pressure, "checkpoints_requested") ?? 0)).Append(" of ")
               .Append(KnobNum(KnobMeta(pressure, "checkpoints_total") ?? 0)).Append(" checkpoints (")
               .Append(KnobPct(pressure.Value)).Append(") were requested. ");
             AppendWalSentence(sb, pressure);
+            if (walHolds == false)
+                sb.Append(WalCanBeTheCause);
         }
         else if (pressure is not null)
         {
             sb.Append("Checkpoints ran on the clock this window (requested share ").Append(KnobPct(pressure.Value))
-              .Append(walFits ? "). " : "), so this is a convention finding: the default is in place, but the workload has not yet hit it. ");
+              .Append(walHolds == true ? "). " : "), so this is a convention finding: the default is in place, but the workload has not yet hit it. ");
             AppendWalSentence(sb, pressure);
         }
         else
@@ -365,6 +388,10 @@ public static partial class PgTargetAdvice
             Remediation: MaxWalSizeRemediation(knob, pressure));
     }
 
+    private const string UnmeasuredWalSteps =
+        "A CHECKPOINT statement on a schedule and a base backup request one too: check for both first. log_checkpoints writes the reason of each " +
+        "checkpoint to the server log. Only when it names WAL does a larger max_wal_size help. ";
+
     /// <summary>
     /// Why the WAL figures are absent from <c>PG_CHECKPOINT_PRESSURE</c> (#7457): each cause gets its own words, and
     /// only an Aurora target is told about Aurora. The collector stamps the cause (<c>not_applicable_on_aurora</c>,
@@ -376,27 +403,22 @@ public static partial class PgTargetAdvice
         if ((KnobMeta(pressure, "not_applicable_on_aurora") ?? 0) > 0)
             return ("WAL volume is not reported on this Aurora target (pg_stat_wal is not implemented on Aurora), so the bytes " +
                     "behind each requested checkpoint cannot be stated here. ",
-                    "WAL volume is not reported on Aurora, so size from the requested share: raise max_wal_size and " +
-                    "confirm the share falls on the next pass rather than computing a target from bytes this product cannot see. ");
+                    "WAL volume is not reported on Aurora, so WAL is not shown to be what requested these checkpoints. " + UnmeasuredWalSteps);
         if ((KnobMeta(pressure, "reason_pg_stat_wal_absent") ?? 0) > 0)
             return ("WAL volume is not reported because pg_stat_wal does not exist below PostgreSQL 14, so the bytes " +
                     "behind each requested checkpoint cannot be stated here. ",
-                    "WAL volume is not reported below PostgreSQL 14, so size from the requested share: raise max_wal_size and " +
-                    "confirm the share falls on the next pass rather than computing a target from bytes this server cannot report. ");
+                    "WAL volume is not reported below PostgreSQL 14, so WAL is not shown to be what requested these checkpoints. " + UnmeasuredWalSteps);
         if ((KnobMeta(pressure, "wal_not_populated") ?? 0) > 0)
             return ("pg_stat_wal reports no WAL for this window although checkpoints wrote buffers, so its counters are not " +
                     "being populated here (or the writes were to unlogged tables, which write no WAL), and the bytes behind each " +
                     "requested checkpoint cannot be stated. ",
-                    "pg_stat_wal is not being populated here, so size from the requested share: raise max_wal_size and " +
-                    "confirm the share falls on the next pass rather than computing a target from WAL bytes the server did not report. ");
+                    "pg_stat_wal is not being populated here, so WAL is not shown to be what requested these checkpoints. " + UnmeasuredWalSteps);
         if ((KnobMeta(pressure, "wal_cause_unknown") ?? 0) > 0)
             return ("The WAL columns came back NULL for this window and the cause could not be determined, because this server's " +
                     "engine and version are not known to the analysis, so the bytes behind each requested checkpoint cannot be stated here. ",
-                    "WAL volume is not available and its cause is not known, so size from the requested share: raise max_wal_size and " +
-                    "confirm the share falls on the next pass rather than computing a target from WAL bytes that were not reported. ");
+                    "WAL volume is not available and its cause is not known, so WAL is not shown to be what requested these checkpoints. " + UnmeasuredWalSteps);
         return ("WAL volume is not reported for this server, so the bytes behind each requested checkpoint cannot be stated here. ",
-                "WAL volume is not reported for this server, so size from the requested share: raise max_wal_size and " +
-                "confirm the share falls on the next pass rather than computing a target from bytes it does not report. ");
+                "WAL volume is not reported for this server, so WAL is not shown to be what requested these checkpoints. " + UnmeasuredWalSteps);
     }
 
     /// <summary>The WAL-volume sentence, or the honest gap: <see cref="WalGapWords"/> names which one, and a tracked zero
@@ -479,11 +501,10 @@ public static partial class PgTargetAdvice
         {
             sb.Append("max_wal_size is ").Append(current)
               .Append(". No measured WAL rate accompanies this finding, so there is no number to size against yet: read " +
-                      "get_pg_write_stats over a busy window for wal_bytes and the requested-vs-timed split, then raise " +
-                      "max_wal_size so one checkpoint_timeout of WAL fits inside it with headroom. ");
+                      "get_pg_write_stats over a busy window for wal_bytes and the requested-vs-timed split. ").Append(UnmeasuredWalSteps);
         }
 
-        sb.Append("It is reloadable (no restart; on a managed service it is changed " + ManagedSettings + "). Counter-objectives: pg_wal " +
+        sb.Append("The setting is reloadable (no restart; on a managed service it is changed " + ManagedSettings + "). Counter-objectives: pg_wal " +
                   "grows to roughly the new size on disk, and crash recovery replays up to that much WAL, size the volume and " +
                   "the recovery-time expectation with it. wal_compression trades CPU for fewer full-page-image bytes and is the " +
                   "other lever on the same ratio.");
@@ -638,9 +659,12 @@ public static partial class PgTargetAdvice
             : string.Empty;
         var checkpoint = KnobFact(facts, PgTargetFactKeys.CheckpointPressure);
         var pressure = checkpoint is not null && checkpoint.BaseSeverity > 0
-            ? PgConfigSizing.MaxWalSizeHoldsMeasuredWal(KnobFact(facts, PgTargetFactKeys.ConfigMaxWalSize), checkpoint) == true
-                ? " Checkpoint pressure co-fired this window, although max_wal_size holds the average WAL rate: that finding names the other causes."
-                : " Checkpoint pressure co-fired this window: the volume has already reached max_wal_size ahead of the timer; that finding carries the sizing arithmetic."
+            ? PgConfigSizing.MaxWalSizeHoldsMeasuredWal(KnobFact(facts, PgTargetFactKeys.ConfigMaxWalSize), checkpoint) switch
+            {
+                true => " Checkpoint pressure co-fired this window, although max_wal_size holds the average WAL rate: that finding names the other causes.",
+                false => " Checkpoint pressure co-fired this window: max_wal_size does not hold the average WAL rate with headroom, so WAL can be the cause; that finding names the others and carries the sizing arithmetic.",
+                null => " Checkpoint pressure co-fired this window: that finding names what can request a checkpoint.",
+            }
             : " Checkpoints were not yet forced this window: this is the leading edge, before the checkpointer or a slot consumer shows it.";
 
         return block with { Investigation = block.Investigation + against + pressure };

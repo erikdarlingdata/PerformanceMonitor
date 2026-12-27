@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Viewer;
@@ -86,6 +87,38 @@ public sealed class DarlingActiveQueriesLiveTests
 
         Assert.Equal(new[] { 61, 62, 63 }, ViewerDataService.LeaveOutMonitorRows(parsed, includeMonitor: false).ConvertAll(r => r.SessionId));
         Assert.Equal(5, ViewerDataService.LeaveOutMonitorRows(parsed, includeMonitor: true).Count);
+    }
+
+    /* #13644: the Viewer's live list and its status line follow the picked databases by exact name (#13444). */
+    [Fact]
+    public void TheViewersLiveList_FollowsThePickedDatabases_AndSaysWhatItLeftOut()
+    {
+        ViewerQuerySnapshotRow Row(int id, string database, string program = "Orders.Api")
+            => new() { SessionId = id, DatabaseName = database, ProgramName = program };
+        var rows = new[] { Row(1, "Sales"), Row(2, "sales"), Row(3, "hr", "PerformanceMonitorLite"), Row(4, "hr") };
+        (int[] Ids, string Line) View(IReadOnlyList<ViewerQuerySnapshotRow> read, params string[] picked)
+        {
+            var view = ViewerDataService.CurrentActiveQueriesView(read, includeMonitor: false, picked, "noon");
+            return (view.Rows.Select(r => r.SessionId).ToArray(), view.Line);
+        }
+
+        var one = View(rows, "Sales");
+        Assert.Equal(new[] { 1 }, one.Ids);
+        Assert.StartsWith("1 running request ", one.Line, StringComparison.Ordinal);
+        Assert.Contains("other databases", one.Line, StringComparison.Ordinal);
+        Assert.Equal(new[] { 2, 4 }, View(rows, "sales", "hr").Ids);
+        var all = View(rows);
+        Assert.Equal(new[] { 1, 2, 4 }, all.Ids);
+        Assert.DoesNotContain("other databases", all.Line, StringComparison.Ordinal);
+
+        var other = View(rows, "nobody");
+        Assert.Empty(other.Ids);
+        Assert.Contains("in the picked databases", other.Line, StringComparison.Ordinal);
+        Assert.Contains("other databases", other.Line, StringComparison.Ordinal);
+
+        /* The filter hides nothing when nothing runs, or only the monitor's statements do. */
+        Assert.DoesNotContain("databases", View([], "Sales").Line, StringComparison.Ordinal);
+        Assert.DoesNotContain("databases", View([Row(3, "hr", "PerformanceMonitorLite")], "hr").Line, StringComparison.Ordinal);
     }
 
     [Fact]

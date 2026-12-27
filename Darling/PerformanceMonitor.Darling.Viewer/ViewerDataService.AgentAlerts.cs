@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -69,8 +70,8 @@ public sealed partial class ViewerDataService
         var (text, _) = await ViewerServerTab.ReadEngineGapStateAsync(
             (serverId, collector) => GetCollectorLastRunAsync(serverId, collector, cancellationToken), null,
             server.ServerId, server.DisplayName, server.EngineEdition, server.EngineKind, "agent_alerts", 0,
-            (serverId, collector) => GetLatestCollectorOutcomeAsync(serverId, collector, cancellationToken), server.AwsRdsKind,
-            () => GetServiceStartedAsync(cancellationToken), isCloudSql: server.IsCloudSql);
+            (serverId, collector) => GetLatestCollectorOutcomeAsync(serverId, collector, (windowEndUtc.AddHours(-hoursBack), windowEndUtc), cancellationToken), server.AwsRdsKind,
+            () => GetServiceStartedAsync(cancellationToken), isCloudSql: server.IsCloudSql, pastRange: WatchedRange.EndsInThePast(windowEndUtc, DateTime.UtcNow));
         if (!string.IsNullOrEmpty(text))
         {
             /* #12900: a server with no collection at all stays unavailable, as on the web. */

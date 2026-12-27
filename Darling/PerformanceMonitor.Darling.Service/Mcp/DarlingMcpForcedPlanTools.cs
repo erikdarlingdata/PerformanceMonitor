@@ -79,6 +79,18 @@ public sealed class DarlingMcpForcedPlanTools
         "first_seen is the first capture in the window that shows the force. Query Store keeps no force time, so the real force can be up to one collector pass earlier (5 minutes by default). " +
         "Runs are counted from first_seen, and only from the Query Store intervals the collector stored.";
 
+    /// <summary>#13642: what an answer says when a listed plan has a <c>mixed_interval</c>, in the words of the force check's interval caveat.</summary>
+    internal const string MixedIntervalNote =
+        "Stored Query Store stats are per interval (60 minutes by default), and the interval first_seen falls in can hold executions from before and after it. " +
+        "The stored numbers cannot split them, so execution_count counts only intervals whose first execution is not before first_seen, and the executions of the other one are apart, under mixed_interval. " +
+        "execution_count is null for a plan that ran only in that one. last_execution_time and state use both, because the interval's last execution is after first_seen.";
+
+    /// <summary><see cref="MixedIntervalNote"/> when a plan <see cref="ForceNode"/> lists for one of the forces ran in a mixed interval, else null.</summary>
+    internal static string? MixedNote(IEnumerable<ForcedPlanFact> forces) =>
+        forces.Any(f => f.ForcedMixed is not null
+            || new[] { f.VariantPlans, f.OtherPlans, f.UnknownPlans }.Any(plans => plans.Take(MaxOtherPlans).Any(o => o.Mixed is not null)))
+            ? MixedIntervalNote : null;
+
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_forced_plans"), Description(
         "Whether each Query Store force works: one entry per plan forced in its database's newest capture in the window, with a state and the evidence. " +
@@ -88,6 +100,7 @@ public sealed class DarlingMcpForcedPlanTools
         "Reads the forced-plan collector (every 5 minutes) and the stored Query Store runs; never a monitored server. A database is judged by its own newest capture. " +
         "first_seen is the first capture that shows the force, so the real force can be up to one pass (5 minutes by default) earlier. " +
         "Evidence per force: forced_plan executions and last run since first_seen, the other plans' executions and last run since first_seen, failure count and reason. " +
+        "The Query Store interval that began before first_seen and ran after it is apart, under mixed_interval, because its executions can be from before first_seen; execution_count is null for a plan that ran only in it. " +
         "A REMOVED force is no longer in the newest capture, so its runs are not read: runs_read is false and forced_plan, variant_plans, other_plans and unknown_plans (with their totals) are null, which means not measured, not zero runs. " +
         "variant_plans lists plans of the query whose stored plan (read from the plan XML the Query Store collector stored, never from the monitored server) carries UsePlan=\"1\" and no plan guide name: SQL Server recompiled the force under a new plan id, so their runs count as the forced plan running, not as another plan " +
         "(an OPTION (USE PLAN ...) hint in the query's own text also sets UsePlan, which is rare on a forced query). " +
@@ -154,7 +167,7 @@ public sealed class DarlingMcpForcedPlanTools
                 /* #6753: no capture in the window is "could have it, does not now" (unavailable), as get_query_store_hints says for
                    the same state. Query Store OFF or in ERROR in every database in scope is a setup step, so it answers precondition. */
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store_forced_plans", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
+                    ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, windowEnd, cancellationToken)
                     ?? await NoCaptureAnswerAsync(postgres, resolved.ServerName, "query_store_forced_plans", "forced-plan capture", where, hours_back, start, windowEnd, cancellationToken);
             }
 
@@ -201,7 +214,7 @@ public sealed class DarlingMcpForcedPlanTools
                 /* #6753: the reader holds at most MaxForces forces (failing ones first, then the rest of each database's newest capture, then removed ones); say so when it cut. */
                 if (readCapped)
                     pageNote = (pageNote is null ? "" : pageNote + " ") +
-                        $"The read holds at most {DarlingForcedPlanStateReader.MaxForces} forces, failing ones first, and the window has more: the rest are not listed or counted. Filter by database_name, query_id or plan_id to reach them.";
+                        $"The read holds at most {DarlingForcedPlanStateReader.MaxForces} forces, failing ones first, and the window has more: the rest are not listed or counted. Pass query_id or plan_id to reach them.";
                 return JsonSerializer.Serialize(new Dictionary<string, object?>
                 {
                     ["server"] = resolved.DisplayName,
@@ -231,7 +244,7 @@ public sealed class DarlingMcpForcedPlanTools
                     ["page_note"] = pageNote,
                     ["captures"] = read.Captures.Select(CaptureNode),
                     ["stats_complete"] = read.StatsComplete,
-                    ["note"] = FirstSeenNote + (read.StatsComplete
+                    ["note"] = FirstSeenNote + (MixedNote(listed) is { } mixed ? " " + mixed : "") + (read.StatsComplete
                         ? ""
                         : " The stored Query Store runs start after the oldest first_seen here (or are absent), so NOT_EXERCISED and WORKING say what the store holds, not what the server ran."),
                 }, McpHelpers.JsonOptions);
@@ -302,7 +315,7 @@ public sealed class DarlingMcpForcedPlanTools
             if (read.Captures.Count == 0)
             {
                 return await HintsNotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
-                    ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
+                    ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, windowEnd, cancellationToken)
                     ?? await NoCaptureAnswerAsync(postgres, resolved.ServerName, "query_store_hints", "Query Store hint capture", where, hours_back, start, windowEnd, cancellationToken);
             }
 
@@ -449,6 +462,22 @@ public sealed class DarlingMcpForcedPlanTools
     };
 
     /// <summary>
+    /// One plan's runs since the force was first seen (#13642). <c>mixed_interval</c> is there only for a plan that ran in it, and a plan that ran
+    /// only there has a null <c>execution_count</c>, never 0.
+    /// </summary>
+    private static Dictionary<string, object?> RunNode(
+        long? planId, long executions, DateTime? lastExecution, DarlingForcedPlanStateReader.Ran? after, DarlingForcedPlanStateReader.Ran? mixed)
+    {
+        var node = new Dictionary<string, object?>();
+        if (planId is { } id) node["plan_id"] = id;
+        node["execution_count"] = after is null && mixed is not null ? null : executions;
+        node["last_execution_time"] = Format(lastExecution);
+        if (mixed is { } held)
+            node["mixed_interval"] = new { execution_count = held.Executions, last_execution_time = Format(held.LastExecution) };
+        return node;
+    }
+
+    /// <summary>
     /// One force and its evidence. A REMOVED force has no run evidence (#6598): the reader reads runs only for the forces in a database's newest
     /// capture, so its run fields are null and <c>runs_read</c> is false, never the zeros and empty lists of a force that was measured and did not run.
     /// </summary>
@@ -456,7 +485,7 @@ public sealed class DarlingMcpForcedPlanTools
     {
         var read = p.State != ForcedPlanState.Removed;
         object? Runs(IReadOnlyList<ForcedPlanOtherPlan> plans) =>
-            read ? plans.Take(MaxOtherPlans).Select(o => new { plan_id = o.PlanId, execution_count = o.Executions, last_execution_time = Format(o.LastExecution) }) : null;
+            read ? plans.Take(MaxOtherPlans).Select(o => RunNode(o.PlanId, o.Executions, o.LastExecution, o.Run, o.Mixed)) : null;
         return new
         {
             database_name = p.DatabaseName,
@@ -470,7 +499,7 @@ public sealed class DarlingMcpForcedPlanTools
             force_failure_count = p.FailureCount,
             last_force_failure_reason = p.FailureReason,
             runs_read = read,
-            forced_plan = read ? new { execution_count = (long?)p.ForcedExecutions, last_execution_time = Format(p.ForcedLastExecution) } : null,
+            forced_plan = read ? RunNode(null, p.ForcedExecutions, p.ForcedLastExecution, p.ForcedRun, p.ForcedMixed) : null,
             variant_plans = Runs(p.VariantPlans),
             variant_plans_total = read ? p.VariantPlans.Count : (int?)null,
             other_plans = Runs(p.OtherPlans),

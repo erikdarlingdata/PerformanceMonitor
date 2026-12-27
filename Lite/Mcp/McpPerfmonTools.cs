@@ -120,7 +120,7 @@ public sealed class McpPerfmonTools
                    collected in the window, or this counter was. An unknown counter over a window that holds other counters keeps its own answer
                    below. Darling's twin. */
                 if ((collected.Count == 0 || collected.Contains(counter_name))
-                    && await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "perfmon_stats") is { } precondition)
+                    && await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "perfmon_stats", range: (windowEnd.AddHours(-hours_back), windowEnd)) is { } precondition)
                 {
                     return precondition;
                 }

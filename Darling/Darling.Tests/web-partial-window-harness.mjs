@@ -58,6 +58,7 @@ out.activeStat = text(windowFloorStrip(active, { viz: "stat" }));
 out.activeNoCounts = cappedReadNote({ truncated: true, order: "collection_time_desc", oldest_returned_collection_time: OLDEST }, { viz: "table" }).text;
 out.notCut = text(windowFloorStrip({ ...active, truncated: false }, { viz: "table" }));
 out.rankedByOther = text(windowFloorStrip({ ...active, order: "total_elapsed" }, { viz: "table" }));
+out.rankedByFigure = text(windowFloorStrip({ ...active, order: "cpu_time_ms_desc" }, { viz: "table" }));
 out.noOldest = text(windowFloorStrip({ truncated: true, order: "collection_time_desc" }, { viz: "table" }));
 out.serverNoteWins = text(windowFloorStrip({ ...active, ...serverCapped }, { viz: "table" }));
 out.ownNote = text(windowFloorStrip(active, { viz: "table", noteKey: "truncation_note" }));

@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -20,24 +21,53 @@ public partial class LocalDataService
     /// The most recent run of one collector for one server, the evidence behind the #2546 runtime-precondition answer. Ordered by <c>log_id</c>,
     /// not <c>collection_time</c>, because two runs inside one cycle can share a timestamp. Lite stamps <c>collection_time</c> with the run's START
     /// but takes the id when the run is logged, so the id order is the completion order (Darling's <c>DarlingRuntimePrecondition</c> orders by time, #4974).
-    /// <para>Only the latest run, and no <c>asOfUtc</c>: a precondition is the server's current state, not a property of the caller's window.</para>
+    /// <para>Over a <paramref name="range"/> that ends in the past, the newest run inside it (#13447). The archived runs count there, since the
+    /// hot table can start after the range.</para>
     /// </summary>
     public async Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> GetLatestCollectorOutcomeAsync(
-        int serverId, string collectorName)
+        int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range = null)
+    {
+        var past = WatchedRange.IsPast(range) ? range : null;
+        var outcome = await ReadCollectorOutcomeAsync(serverId, collectorName, past);
+
+        /* One refused run does not explain a past range that was watched in part or read back later. The caller's own watch verdict does. */
+        return past is { } judged && CollectorRuntimePrecondition.IsNamedSkip(outcome.Status)
+            && (await JudgeWatchedRangeAsync(serverId, collectorName, judged.StartUtc, judged.EndUtc)).OutweighsRefusal
+            ? (null, null, null)
+            : outcome;
+    }
+
+    private async Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> ReadCollectorOutcomeAsync(
+        int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? past)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
-        command.CommandText = @"
+        command.CommandText = past is null
+            ? @"
 SELECT status, error_message, collection_time
 FROM collection_log
 WHERE server_id = $1
 AND   collector_name = $2
 ORDER BY log_id DESC
+LIMIT 1"
+            : @"
+SELECT status, error_message, collection_time
+FROM v_collection_log
+WHERE server_id = $1
+AND   collector_name = $2
+AND   collection_time > $3
+AND   collection_time <= $4
+ORDER BY collection_time DESC, log_id DESC
 LIMIT 1";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = collectorName });
+        if (past is { } bounds)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = bounds.StartUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = bounds.EndUtc });
+        }
 
         using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync())
@@ -111,8 +141,9 @@ SELECT (
     /// server-wide answer would hide an off database behind a healthy one.</para>
     /// </summary>
     public async Task<(List<CollectorRuntimePrecondition.QueryStoreDatabaseState> States, DateTime? ObservedUtc)>
-        GetQueryStoreStatesAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
+        GetQueryStoreStatesAsync(int serverId, IReadOnlyList<string>? databaseNames = null, DateTime? endUtc = null)
     {
+        var pastEnd = endUtc is { } end && WatchedRange.EndsInThePast(end, DateTime.UtcNow) ? endUtc : null;
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         var dbClause = BuildDbInClause(databaseNames, "database_name", 2, out var dbValues);
@@ -121,12 +152,14 @@ SELECT (
 SELECT database_name, actual_state, capture_time, interval_length_minutes, readonly_reason
 FROM v_query_store_health
 WHERE server_id = $1
-AND   capture_time = (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1)" + dbClause + @"
+AND   capture_time = (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1" + (pastEnd is null ? "" : $" AND capture_time <= ${dbValues.Count + 2}") + ")" + dbClause + @"
 ORDER BY lower(database_name), database_name";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        if (pastEnd is { } bound)
+            command.Parameters.Add(new DuckDBParameter { Value = bound });
 
         var states = new List<CollectorRuntimePrecondition.QueryStoreDatabaseState>();
         DateTime? observedUtc = null;

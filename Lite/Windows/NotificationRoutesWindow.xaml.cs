@@ -41,6 +41,11 @@ public partial class NotificationRoutesWindow : Window
     internal NotificationRoutesWindow(DuckDbNotificationRouteStore store, LocalDataService dataService, ServerManager serverManager)
     {
         InitializeComponent();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _routesLoad++;
+        };
         _store = store;
         _dataService = dataService;
         _serverManager = serverManager;
@@ -53,12 +58,28 @@ public partial class NotificationRoutesWindow : Window
         Loaded += async (_, _) => await LoadRoutesAsync();
     }
 
+    private int _routesLoad;
+    private bool _closed;
+
     private async Task LoadRoutesAsync()
     {
+        /* #13606: a closed window has nowhere to show an answer or a failure. */
+        if (_closed)
+        {
+            return;
+        }
+
+        var load = ++_routesLoad;
         try
         {
             var routes = await _store.ListAsync();
             var tags = await Task.Run(() => _dataService.GetServerTagsAsync());
+            /* #13606: a reload that began later owns the list. */
+            if (load != _routesLoad)
+            {
+                return;
+            }
+
             var servers = _serverManager.GetAllServers()
                 .Select(s => (Id: RemoteCollectorService.GetServerId(s), Name: ServerManager.NameForMessage(s)))
                 .GroupBy(s => s.Id)
@@ -79,7 +100,10 @@ public partial class NotificationRoutesWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Could not read the notification routes", ex);
+            if (load == _routesLoad)
+            {
+                ShowError("Could not read the notification routes", ex);
+            }
         }
     }
 

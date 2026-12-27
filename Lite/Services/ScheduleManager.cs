@@ -504,7 +504,7 @@ public class ScheduleManager
 
     /// <summary>One collector's run time on one server: the minutes after midnight on the server's clock, the interval
     /// the run time is judged on (a whole number of days), and whether the collector is enabled.</summary>
-    internal readonly record struct RunTimeSetting(string Collector, int RunAtMinute, int IntervalMinutes, bool Enabled);
+    internal readonly record struct RunTimeSetting(string Collector, int RunAtMinute, int IntervalMinutes, bool Enabled, DateTime? ScheduledLastRun = null);
 
     /// <summary>
     /// #4938: which collectors have a run time on one server, keyed by the storage id the health reads use. An invalid time,
@@ -533,7 +533,9 @@ public class ScheduleManager
                 var intervalMinutes = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes);
                 if (ResolveRunAtMinute(server.Id, schedule, intervalMinutes) is int minute)
                 {
-                    settings.Add(new RunTimeSetting(schedule.Name, minute, intervalMinutes, schedule.Enabled));
+                    /* #13491: the last run the sweep holds, which IsDue never floors again after the start-up seed. */
+                    DateTime? held = _serverRunState.TryGetValue(server.Id, out var runState) && runState.TryGetValue(schedule.Name, out var ran) ? ran : null;
+                    settings.Add(new RunTimeSetting(schedule.Name, minute, intervalMinutes, schedule.Enabled, held));
                 }
             }
         }
@@ -609,7 +611,7 @@ public class ScheduleManager
     /// and get_collection_health both apply it, so they name the same next run.
     /// </summary>
     internal static TimeSpan LastRunFloor(int effectiveIntervalMinutes) =>
-        TimeSpan.FromMinutes(effectiveIntervalMinutes) + TimeSpan.FromDays(1);
+        CollectorRunTime.LastRunFloor(effectiveIntervalMinutes);
 
     /// <summary>The last run when it is inside <see cref="LastRunFloor"/>, else null: never run.</summary>
     internal static DateTime? LastRunWithinFloor(DateTime? lastRunUtc, DateTime nowUtc, int effectiveIntervalMinutes)

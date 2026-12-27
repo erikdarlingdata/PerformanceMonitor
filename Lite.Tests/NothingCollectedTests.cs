@@ -89,6 +89,11 @@ public sealed class NothingCollectedTests
             Assert.Null(await ServerTab.SkippedRunNoteAsync(data, 7, "s", "wait_stats"));
             await Log(3, "PERMISSIONS");
             Assert.NotNull(await ServerTab.SkippedRunNoteAsync(data, 7, "s", "wait_stats"));
+
+            /* #13521: over a past range only a run inside it counts. */
+            var now = DateTime.UtcNow;
+            Assert.NotNull(await ServerTab.SkippedRunNoteAsync(data, 7, "s", "wait_stats", (now.AddHours(-1), now.AddMinutes(1))));
+            Assert.Null(await ServerTab.SkippedRunNoteAsync(data, 7, "s", "wait_stats", (now.AddDays(-3), now.AddDays(-2))));
         }
         finally
         {

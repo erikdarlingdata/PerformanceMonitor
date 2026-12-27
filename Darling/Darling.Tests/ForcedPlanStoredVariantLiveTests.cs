@@ -301,9 +301,18 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,FALSE,0)",
                 await StoredPlanSeed.AddAsync(rig.Connection, ct, ServerId, db, plan, StoredPlanSeed.Variant);
             }
 
+            /* #13642: plan 99's 9000 runs are in the interval that began before the force was first seen, so the plans that ran since are looked up first. */
+            await Exec(rig.Connection, ct, @"INSERT INTO query_store_stats
+(collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, runtime_stats_interval_id,
+ first_execution_time, last_execution_time, execution_count, avg_cpu_time_us, avg_duration_us)
+VALUES ($1,$2,$3,$4,$5,1,99,'Regular',1,$6,$7,9000,5000,7000)",
+                CollectionIdGenerator.Next(), T0.AddMinutes(5), ServerId, ServerName, db, T0.AddMinutes(-40), T0.AddMinutes(2));
+            await StoredPlanSeed.AddAsync(rig.Connection, ct, ServerId, db, 99, StoredPlanSeed.Variant);
+
             var fact = await ForceAsync(rig, db, 11, ct);
             Assert.Equal(DarlingForcedPlanStateReader.MaxStoredPlanChecks, fact.VariantPlans.Count);
-            Assert.Equal(5, fact.UnknownPlans.Count);
+            Assert.Equal(6, fact.UnknownPlans.Count);
+            Assert.Contains(99L, fact.UnknownPlans.Select(p => p.PlanId));
             Assert.Equal(ForcedPlanState.UnknownPlanNotCollected, fact.State);
             Assert.Contains("were not looked up", fact.UnknownReason, StringComparison.Ordinal);
         });

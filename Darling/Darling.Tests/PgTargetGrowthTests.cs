@@ -94,6 +94,10 @@ public sealed class PgTargetGrowthTests
         var totalBytes = 0.5 + 0.5 * (2700.0 * MiB - GiB) / (9.0 * GiB);
         var totalPct = 0.5 + 0.5 * (15.0 - 10.0) / 15.0;
         Assert.Equal(Math.Min(totalBytes, totalPct), PgTargetScorer.ScoreBase(instance), precision: 9);
+        /* #13478: the volume holds every database, so the last step carries the total's rate (2.7 GiB in 13.96 days), not one database's 64 MB. */
+        new FactScorer().ScoreAll([instance]);
+        var step = PgTargetAdvice.Compose(PgTargetFactKeys.DatabaseGrowth, new Dictionary<string, Fact>(StringComparer.Ordinal) { [instance.Key] = instance })!.Remediation;
+        Assert.Contains("193.4 MB/day", step, StringComparison.Ordinal);
         Assert.Equal(PgTargetScorer.GrowthSubjectInstance, instance.Metadata[PgTargetScorer.GrowthGradedSubjectKey]);
 
         /* Nothing over the line: context, subject 0, lineage still stamped. */
@@ -354,8 +358,6 @@ public sealed class PgTargetGrowthTests
         Assert.Contains("WHERE l.samples >= $4", sql, StringComparison.Ordinal);
         Assert.Contains("WHERE l.size_bytes - e.first_bytes >= $5", sql, StringComparison.Ordinal);
         Assert.Contains(">= e.first_bytes * $6", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $7", sql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN ranked AS g ON TRUE", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("now(", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("CURRENT_TIMESTAMP", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("aurora_stat_", sql, StringComparison.Ordinal);

@@ -106,8 +106,8 @@ public static class PgSeverityGrades
         {
             /* The slot is already unusable — its consumer cannot resume and needs recreating. */
             "lost" => "critical_slot_lost",
-            /* Required WAL has been removed; the consumer is about to find that out. */
-            "unreserved" => "critical_wal_already_removed",
+            /* Required WAL goes at the next checkpoint; a consumer that catches up before then can go on. */
+            "unreserved" => "critical_wal_removal_due",
             /* WAL is being retained BECAUSE of this slot. Inactive and still growing is the disk bomb. */
             "extended" when !isActive && retainedWalGrowing == true => "critical_orphan_filling_disk",
             "extended" when !isActive && retainedWalGrowing is null => "warning_retaining_wal_growth_unknown",

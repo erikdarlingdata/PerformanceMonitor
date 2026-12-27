@@ -192,7 +192,7 @@ public sealed class GatedCollectorRowsTests
 
         var with = run.GetProperty("withGated");
         var heads = with.GetProperty("heads").EnumerateArray().Select(h => h.GetString()).ToArray();
-        Assert.Equal("Why not collected", heads[^1]);
+        Assert.Equal("Message", heads[^1]);
         var rows = with.GetProperty("rows").EnumerateArray().ToArray();
         Assert.Equal(2, rows.Length);
 
@@ -206,10 +206,16 @@ public sealed class GatedCollectorRowsTests
 
         Assert.Equal("sev-Healthy", rows[0].EnumerateArray().ToArray()[1].GetProperty("cls").GetString());
 
+        /* #13585: an unavailable reply that lists a collector with no run still draws it. */
+        var noRun = Assert.Single(run.GetProperty("onlyNoRun").GetProperty("rows").EnumerateArray()).EnumerateArray().ToArray();
+        Assert.Equal("index_object_stats", noRun[0].GetProperty("text").GetString());
+        Assert.Equal("NO RECENT RUN", noRun[1].GetProperty("text").GetString());
+        Assert.Contains("sev-Unknown", noRun[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
+
         foreach (var arm in new[] { "withoutGated", "sqlServerWithout" })
         {
             var h = run.GetProperty(arm).GetProperty("heads").EnumerateArray().Select(x => x.GetString()).ToArray();
-            Assert.DoesNotContain("Why not collected", h);
+            Assert.DoesNotContain("Message", h);
         }
     }
 }

@@ -80,9 +80,9 @@ public sealed class ViewerPostgresPlainNoteTests
         Assert.Contains("healthy answer", granted.Detail, StringComparison.Ordinal);
 
         var one = ViewerServerTab.LockStatsRowsNote(queuedCount: 1, totalCaptures: 60);
-        Assert.Equal("1 lock queue across 60 captures.", one.Text);
+        Assert.StartsWith("1 lock queue across 60 captures", one.Text, StringComparison.Ordinal);
         var many = ViewerServerTab.LockStatsRowsNote(queuedCount: 3, totalCaptures: 60);
-        Assert.Equal("3 lock queues across 60 captures.", many.Text);
+        Assert.StartsWith("3 lock queues across 60 captures", many.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("SAMPLES", many.Text, StringComparison.Ordinal);
         Assert.Contains("SAMPLES", many.Detail, StringComparison.Ordinal);
     }

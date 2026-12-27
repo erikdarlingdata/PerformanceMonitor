@@ -36,7 +36,7 @@ internal static partial class AlertNotebookEndpoint
         {
             HeaderCell(metric, serverName, incident, row),
             StatusCell(status),
-            ServerOnlyReadCell("get_collection_health", "Collection health", serverName),
+            ServerOnlyReadCell("get_collection_health", "Collection health (now)", serverName),
             AuthoredReadCell("get_collection_log", "Collection log (failures)", serverName, asOf,
                 ("hours", "24"), ("limit", "50"), ("status", "ERROR")),
         };
@@ -45,7 +45,7 @@ internal static partial class AlertNotebookEndpoint
     }
 
     /// <summary>Failed Agent Job, Long-Running Job and Agent Not Running: header, status, <c>get_running_jobs</c>, then a note
-    /// that per-job run history is not available here (the read only answers what is running now).</summary>
+    /// that per-job run history is not available here (the read only answers what was running at the alert).</summary>
     private static JsonArray BuildAgentJobCells(
         string? metric, string? serverName, string? asOf, DateTime windowStart, DateTime windowEnd,
         AlertIncident? incident, DarlingAlertReader.AlertHistoryReadRow? row, string status)
@@ -54,22 +54,27 @@ internal static partial class AlertNotebookEndpoint
         {
             HeaderCell(metric, serverName, incident, row),
             StatusCell(status),
-            ServerOnlyReadCell("get_running_jobs", "Running jobs", serverName),
+            ServerOnlyReadCell("get_running_jobs", "Running jobs", serverName, asOf),
             AgentJobHistoryNoteCell(),
         };
 
         return cells;
     }
 
-    /// <summary>A read cell for a read that declares only <c>server</c> (#4223: <c>get_collection_health</c>,
-    /// <c>get_running_jobs</c>). <see cref="AuthoredReadCell"/> always adds <c>hours</c>, <c>limit</c> and <c>as_of</c>, which
-    /// would trip <c>ValidateReadPanelSpec</c>'s unknown-parameter check.</summary>
-    private static JsonObject ServerOnlyReadCell(string read, string title, string? serverName)
+    /// <summary>A read cell for a read with no <c>hours</c> or <c>limit</c> (<c>get_collection_health</c>, <c>get_running_jobs</c>),
+    /// which <see cref="AuthoredReadCell"/> would add and <c>ValidateReadPanelSpec</c> refuse (#4223). A snapshot read gets the
+    /// alert's time from <c>EndSnapshotCellsAtTheAlert</c>.</summary>
+    private static JsonObject ServerOnlyReadCell(string read, string title, string? serverName, string? asOf = null)
     {
         var parameters = new JsonObject();
         if (!string.IsNullOrWhiteSpace(serverName))
         {
             parameters["server"] = serverName;
+        }
+
+        if (asOf is not null)
+        {
+            parameters["as_of"] = asOf;
         }
 
         return new JsonObject
@@ -90,7 +95,7 @@ internal static partial class AlertNotebookEndpoint
     {
         ["type"] = "markdown",
         ["text"] = "Per-job run history isn't available in this notebook: `get_running_jobs` only shows jobs "
-            + "running right now. Check SQL Server Agent's own job history (SSMS: Agent > Job Activity Monitor, "
+            + "running when the alert fired. Check SQL Server Agent's own job history (SSMS: Agent > Job Activity Monitor, "
             + "or a job's History) for what ran before this alert fired.",
     };
 }

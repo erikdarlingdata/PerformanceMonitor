@@ -1032,13 +1032,13 @@ public sealed partial class DarlingWorker
                    outcome's tier into the persisted context (#2090, DarlingAlertDeliverer.SendAndRecordAsync)
                    before the row is written — the path every Tier-0 and Poison Wait fire in this file already
                    rides — so the history grids and get_alert_history read the tier this fire wore. */
-                /* #12274: a plain RDS fire is graded on its own reading, the figure the card bands it on. "Plain" here is the same
-                   decision the gate made: not Aurora by probe or endpoint, and the stored samples show no ACU figure. */
+                /* #12274, #13481: a fire of a target known to be provisioned is graded on its own reading, the figure the card bands it on,
+                   by the decision the gate made. */
                 var grade = GradePgCpuFire(
                     reading.CpuPercent,
                     FleetCpuProvenance.CapacityInputPercent(
                         reading.AcuUtilizationPercent, reading.CpuPercent, cpuSource,
-                        isAurora: !plainRds || knownProvisionedMemo != true),
+                        knownProvisioned: knownProvisionedMemo == true),
                     cpuSource);
 
                 var delivery = await _alertDeliverer.DeliverAndReportAsync(

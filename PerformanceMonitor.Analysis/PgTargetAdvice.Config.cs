@@ -269,8 +269,9 @@ public static partial class PgTargetAdvice
                 settingText + check,
             Remediation:
                 "Bring the named standby back: check its log, the network path and its primary_conninfo. " +
-                "To release the waiting commits now, make the standby asynchronous: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +
+                "You can release the waiting commits now by making the standby asynchronous. " +
                 "Counter-objective: until the standby is named again, a commit is no longer confirmed on it, so a failover can lose transactions that the application was told were committed. " +
+                "If that is acceptable: `ALTER SYSTEM SET synchronous_standby_names = ''; SELECT pg_reload_conf();` (a reload, no restart, and the waiting commits return). " +
                 "To spare only some sessions, `SET synchronous_commit = local` for them instead, which keeps the guarantee for the rest.");
     }
 
@@ -332,7 +333,7 @@ public static partial class PgTargetAdvice
                 "its entries in shared memory, so a larger value costs a little more of it.");
     }
 
-    /// <summary>The fact metadata keys <see cref="ComposeSubscriptionStalled"/> reads (#12101): how many subscriptions have no apply worker, and the apply and sync errors that rose in the window.</summary>
+    /// <summary>The fact metadata keys <see cref="ComposeSubscriptionStalled"/> reads (#12101): whether the named subscription has no apply worker, and its own apply and sync errors in the window.</summary>
     public const string SubscriptionNoWorkerKey = "no_worker";
     public const string SubscriptionApplyErrorsKey = "apply_errors";
     public const string SubscriptionSyncErrorsKey = "sync_errors";
@@ -351,7 +352,7 @@ public static partial class PgTargetAdvice
 
         var reasons = new List<string>();
         if (noWorker > 0)
-            reasons.Add($"{noWorker.ToString("0", CultureInfo.InvariantCulture)} enabled with no apply worker running");
+            reasons.Add("enabled with no apply worker running");
         if (applyErrors > 0)
             reasons.Add($"{applyErrors.ToString("0", CultureInfo.InvariantCulture)} apply error{(applyErrors == 1 ? string.Empty : "s")} in the window");
         if (syncErrors > 0)
@@ -359,7 +360,7 @@ public static partial class PgTargetAdvice
         var why = reasons.Count > 0 ? " (" + string.Join(", ", reasons) + ")" : string.Empty;
 
         return new AdviceBlock(
-            Headline: $"{name}{where} is not applying changes{why}{others}",
+            Headline: $"{name}{where} {(noWorker == 0 && applyErrors == 0 && syncErrors > 0 ? "cannot finish a table's initial copy" : "is not applying changes")}{why}{others}",
             Investigation:
                 "A logical subscription applies the publisher's changes through an apply worker. With no worker the subscriber falls behind and the publisher's replication slot " +
                 "keeps WAL until the subscriber returns. A worker restarts after an error and fails again on the same change, which counts an apply error each time, and a table " +
@@ -482,7 +483,9 @@ public static partial class PgTargetAdvice
             ? "Whether the archiver is the cause is not stored with this finding: get_pg_disk_usage shows its backlog and last failure."
             : !archiving
             ? "Archiving is off, so the archiver is not the cause."
-            : backlog is { } files && files > 0
+            : backlog is not { } files
+                ? "The archiver's backlog could not be checked, because the archive_status folder was not readable: a failing archiver is not ruled out."
+            : files > 0
                 ? $"The archiver has {files.ToString("0", CultureInfo.InvariantCulture)} segments waiting (.ready files), so it is not keeping up: check get_pg_disk_usage for the last failure."
                 : "The archiver has no .ready backlog, so it is keeping up.";
 
@@ -573,10 +576,10 @@ public static partial class PgTargetAdvice
                 var target = CommandName(index, o.Relation) ?? "<schema>.<index>";
                 if (scans is 0)
                 {
-                    var young = age is { } ya && ya < 7 ? $" The statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero." : string.Empty;
+                    var young = age is { } ya && ya < 7 ? $"{index}: the statistics were reset only {FmtDaysAgo(ya)}, so confirm a full business cycle has run since before you rely on the zero and run this. " : string.Empty;
                     var partitioned = Figure(o, IndexGapPartitionedKey) is >= 1;
                     anyPartitioned |= partitioned;
-                    actions.Add($"{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}{target};{young}");
+                    actions.Add($"{young}{(string.IsNullOrEmpty(o.DatabaseName) ? string.Empty : $"In {o.DatabaseName}: ")}DROP INDEX {(partitioned ? string.Empty : "CONCURRENTLY ")}{target};");
                 }
                 else if (scans is > 0)
                 {
@@ -822,8 +825,8 @@ public static partial class PgTargetAdvice
         var raised = raisedFrom > 0 ? Math.Max(raisedFrom * 2, 2) : 20;
         var change = aurora
             ? $"On Aurora this is a DB cluster parameter group setting: raise {setting} in the parameter group the cluster uses (it is a static parameter, so it applies at the next reboot of the instance)."
-            : $"Raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it. " +
-              "On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available.";
+            : "On a managed service, change it " + ManagedSettings + " instead, where ALTER SYSTEM is not available. " +
+              $"Otherwise raise it with ALTER SYSTEM SET {setting} = {F0(raised)}; and restart PostgreSQL, because {setting} is read at server start and a reload does not apply it.";
         var pendingLine = pending ? $" A change to {setting} is already waiting for a restart (pending_restart), so check that value before changing it again." : string.Empty;
         var lockTable = key == PgTargetFactKeys.LockTableHeadroom;
 

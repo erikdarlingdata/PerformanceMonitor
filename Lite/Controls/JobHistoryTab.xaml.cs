@@ -42,6 +42,10 @@ public partial class JobHistoryTab : UserControl
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
     private DateTime? _lastRefreshed;
+
+    /// <summary>The server (null is All Servers) whose job runs are on screen (#13501).</summary>
+    internal PerformanceMonitor.Ui.ShownServer Shown { get; } = new();
+    private bool _refreshFailed;
     private readonly DispatcherTimer _staleDataTimer;
 
     public JobHistoryTab()
@@ -126,6 +130,16 @@ public partial class JobHistoryTab : UserControl
             : ServerTimeHelper.DisplayZoneFor(mode, clock ?? ServerClock.Utc);
     }
 
+    /// <summary>The zone the notes over the grid are worded in, and the word All Servers ends them with (#13646): the zone the rows are drawn
+    /// in, which is one server's when All Servers holds the runs of one server only. No word when a server is picked.</summary>
+    internal static (TimeZoneInfo Zone, string? Word) NoteZone(
+        int? serverId, TimeDisplayMode mode, IReadOnlyCollection<JobHistoryRow> rows, IReadOnlyDictionary<int, ServerClock> readClocks)
+    {
+        var one = MultiServerTime.ServerOf(serverId, rows.Select(r => r.ServerId).ToList());
+        return (JobHistoryZone(one, mode, readClocks, null),
+            serverId is null ? MultiServerTime.ZoneWord(MultiServerTime.EffectiveMode(mode, one is null)) : null);
+    }
+
     private TimeZoneInfo PickerZone()
     {
         /* The open tabs' clocks are only asked for when the last read has none for this server (they are UI objects). */
@@ -178,7 +192,7 @@ public partial class JobHistoryTab : UserControl
             JobHistoryDataGrid.ItemsSource = all;
     }
 
-    private async System.Threading.Tasks.Task LoadJobsAsync()
+    internal async System.Threading.Tasks.Task LoadJobsAsync()
     {
         if (_dataService == null) return;
 
@@ -189,9 +203,10 @@ public partial class JobHistoryTab : UserControl
         NoJobsMessage.Visibility = Visibility.Collapsed;
         LoadingMessage.Visibility = Visibility.Visible;
 
+        int? serverId = GetSelectedServerId();
+        var bound = false;
         try
         {
-            int? serverId = GetSelectedServerId();
 
             /* #4966: the window's start is worked out ONCE, and the read and the data-start probe both take that instant: the note is
                worded against the window the rows were read over. The open tabs' clocks are taken here, on the UI thread (they are
@@ -238,6 +253,9 @@ public partial class JobHistoryTab : UserControl
                this method, the collapse sits behind this load's own supersession check. */
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
             LoadingMessage.Visibility = Visibility.Collapsed;
+            bound = true;
+            Shown.Read(serverId);
+            _refreshFailed = false;
 
             var choicesApplied = ApplyKnownCategoriesAsync(categoriesTask, choicesKey, gen, all);
 
@@ -274,8 +292,8 @@ public partial class JobHistoryTab : UserControl
             ShowNoJobsWatched(NoJobsMessage, JobHistoryWindowTruncatedBanner, all.Count, watched, filtered || all.Count > 0);
             if (_sharedCompleteFromUtc is { } completeFrom && completeFrom > startUtc)
             {
-                var mode = ServerTimeHelper.CurrentDisplayMode;
-                ShowSharedCutNote(JobHistoryWindowTruncatedBanner, completeFrom, JobHistoryZone(null, mode, readClocks, null), MultiServerTime.MixedZoneWord(mode));
+                var (zone, zoneWord) = NoteZone(serverId, ServerTimeHelper.CurrentDisplayMode, all, readClocks);
+                ShowSharedCutNote(JobHistoryWindowTruncatedBanner, completeFrom, zone, zoneWord);
             }
             await RefreshPickerDataStartAsync(oldestRead, gen);
             await choicesApplied;
@@ -286,9 +304,37 @@ public partial class JobHistoryTab : UserControl
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
 
             LoadingMessage.Visibility = Visibility.Collapsed;
+            if (!bound && ShowFailedRead(serverId)) return;
             if (NoJobsMessage.Text.Length == 0)
                 PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, WatchVerdict.Unknown.Sentence);
         }
+    }
+
+    /// <summary>
+    /// Another server's runs, count, Agent status and note are emptied: true. This server's own stay, with a note beside the refresh time: false.
+    /// </summary>
+    private bool ShowFailedRead(int? serverId)
+    {
+        if (!Shown.MustEmpty(serverId))
+        {
+            _refreshFailed = true;
+            UpdateStaleDataIndicator();
+            return false;
+        }
+
+        /* An Agent status read of the previous server that is still running must not fill the indicator again. */
+        _loads.Claim(nameof(UpdateAgentStatusAsync));
+        BindRows([], new Dictionary<int, ServerClock>());
+        JobCountIndicator.Text = "";
+        AgentStatusIndicator.Text = "";
+        JobHistoryWindowTruncatedBanner.Text = "";
+        JobHistoryWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+        _refreshFailed = false;
+        _lastRefreshed = null;
+        LastRefreshedIndicator.Text = "";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, PerformanceMonitor.Ui.ShownServer.EmptiedText);
+        NoJobsMessage.Visibility = Visibility.Visible;
+        return true;
     }
 
     internal static readonly string NoJobsText = JobHistoryFilterChoices.NoRunsText(false);
@@ -320,8 +366,8 @@ public partial class JobHistoryTab : UserControl
 
     /// <summary>
     /// The grid's "Showing since" note (#4966), worded in the grid's row zone
-    /// (<see cref="JobHistoryZone(int?, TimeDisplayMode, IReadOnlyDictionary{int, ServerClock}?, IReadOnlyDictionary{int, ServerClock}?)"/>).
-    /// One server uses the read's clock (<see cref="LocalDataService.ReadJobHistoryClockAsync"/>). All Servers names "UTC" or "local"
+    /// (<see cref="NoteZone"/>).
+    /// One server uses the read's clock (<see cref="LocalDataService.ReadJobHistoryClockAsync"/>). All Servers names its clock
     /// and probes the whole set (<see cref="LocalDataService.GetJobHistoryDataStartAsync"/>). A superseded load writes nothing.
     /// </summary>
     private async System.Threading.Tasks.Task<WatchVerdict?> ShowDataStartNoteAsync(
@@ -332,15 +378,14 @@ public partial class JobHistoryTab : UserControl
         var service = _dataService;
 
         /* One clock read: for one server the note is worded on the clock the read windowed on, handed back by the read. */
-        var mode = ServerTimeHelper.CurrentDisplayMode;
-        var zone = JobHistoryZone(serverId, mode, readClocks, null);
+        var (zone, zoneWord) = NoteZone(serverId, ServerTimeHelper.CurrentDisplayMode, read, readClocks);
 
         if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return null;
 
         return await ShowJobHistoryDataStartAsync(
             JobHistoryWindowTruncatedBanner,
             () => System.Threading.Tasks.Task.Run(() => service.GetJobHistoryDataStartAsync(serverId, startUtc, endUtc)),
-            startUtc, endUtc, read, zone, zoneWord: serverId is null ? MultiServerTime.MixedZoneWord(mode) : null,
+            startUtc, endUtc, read, zone, zoneWord: zoneWord,
             superseded: () => _loads.Superseded(nameof(LoadJobsAsync), gen),
             /* #12948: one server's collector can be judged. All Servers has no one sentence for the fleet and keeps the start alone. */
             judge: serverId is not { } one ? null : () => System.Threading.Tasks.Task.Run(() =>
@@ -395,7 +440,7 @@ public partial class JobHistoryTab : UserControl
     /// <param name="endUtc">The window's end.</param>
     /// <param name="read">The runs the read returned.</param>
     /// <param name="zone">The zone the time is worded in, to the second.</param>
-    /// <param name="zoneWord">"UTC" or "local" ending the All Servers text, null for a single server.</param>
+    /// <param name="zoneWord">"UTC", "local" or "server" ending the All Servers text, null for a single server.</param>
     /// <param name="superseded">True when a newer load started, checked after the probe and before the banner is written.</param>
     /// <param name="judge">How much of the window was watched (#12948), or null for no claim.</param>
     internal static async System.Threading.Tasks.Task<WatchVerdict?> ShowJobHistoryDataStartAsync(
@@ -725,12 +770,15 @@ public partial class JobHistoryTab : UserControl
         _filterPopup.IsOpen = true;
     }
 
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
     {
         if (_filterPopup != null)
             _filterPopup.IsOpen = false;
 
         _filterManager?.SetFilter(e.FilterState);
+
+        /* A grid that a failed read emptied has no count, and its message says that the read failed. */
+        if (_lastRefreshed is null) return;
 
         /* The count and the empty sentence follow the column filter. */
         var shown = JobHistoryDataGrid.Items.Count;
@@ -759,8 +807,14 @@ public partial class JobHistoryTab : UserControl
         UpdateStaleDataIndicator();
     }
 
-    private void UpdateStaleDataIndicator() =>
+    private void UpdateStaleDataIndicator()
+    {
         StaleDataIndicator.Update(LastRefreshedIndicator, ArchivalWarning, _lastRefreshed);
+        if (_refreshFailed)
+        {
+            LastRefreshedIndicator.Text = PerformanceMonitor.Ui.ShownServer.WithKeptNote(LastRefreshedIndicator.Text);
+        }
+    }
 
     #endregion
 

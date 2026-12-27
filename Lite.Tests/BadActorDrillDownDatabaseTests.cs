@@ -128,10 +128,12 @@ public sealed class BadActorDrillDownDatabaseTests : IClassFixture<SharedDuckDbF
         var expensive = new RecordingPlanFetcher();
         await new DrillDownCollector(_duckDb, expensive).EnrichFindingsAsync([NewFinding(ExpensiveDb)], Context());
         Assert.Equal(new[] { ExpensivePlan + "H" }, expensive.Handles);
+        Assert.Equal(new[] { ExpensiveDb }, expensive.Databases);
 
         var cheap = new RecordingPlanFetcher();
         await new DrillDownCollector(_duckDb, cheap).EnrichFindingsAsync([NewFinding(CheapDb)], Context());
         Assert.Equal(new[] { CheapSerialPlan + "H" }, cheap.Handles);
+        Assert.Equal(new[] { CheapDb }, cheap.Databases);
     }
 
     [Fact]
@@ -164,6 +166,20 @@ public sealed class BadActorDrillDownDatabaseTests : IClassFixture<SharedDuckDbF
     private sealed class RecordingPlanFetcher : IPlanFetcher
     {
         public List<string> Handles { get; } = [];
+        public List<string?> Databases { get; } = [];
+
+        public Task<string?> FetchPlanXmlAsync(int serverId, string? databaseName, string planHandle, CancellationToken cancellationToken)
+        {
+            Databases.Add(databaseName);
+            return FetchPlanXmlAsync(serverId, planHandle, cancellationToken);
+        }
+
+        public Task<string?> FetchStatementPlanXmlAsync(
+            int serverId, string? databaseName, string planHandle, int statementStartOffset, int statementEndOffset, CancellationToken cancellationToken)
+        {
+            Databases.Add(databaseName);
+            return FetchStatementPlanXmlAsync(serverId, planHandle, statementStartOffset, statementEndOffset, cancellationToken);
+        }
 
         public Task<string?> FetchPlanXmlAsync(int serverId, string planHandle, CancellationToken cancellationToken)
         {

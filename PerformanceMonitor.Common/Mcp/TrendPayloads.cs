@@ -694,7 +694,7 @@ internal static class TrendPayloads
                 counters_returned = count,
                 counters_total = counters.Count,
                 size_note = cut
-                    ? $"{counters.Count - count} of {counters.Count} counters were left off the end to keep this answer within about 32 KB. Pass counter_name (e.g. 'Batch Requests/sec') and/or instance_name (e.g. a database name) to read a narrower set in full."
+                    ? $"{counters.Count - count} of {counters.Count} counters were left off the end to keep this answer within about 32 KB. {McpResponseBudget.RestRemedy(count, counters.Count, null, new McpResponseBudget.ReadOnFilter("counter_name", i => counters[i]["counter_name"] as string), new McpResponseBudget.ReadOnFilter("instance_name", i => counters[i]["instance_name"] as string))}"
                     : null,
                 counters = counters.Take(count)
             }, McpHelpers.JsonOptions);
