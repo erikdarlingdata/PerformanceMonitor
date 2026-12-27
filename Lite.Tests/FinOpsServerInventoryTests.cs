@@ -582,6 +582,33 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         Assert.NotEqual("Secondary", reRead[0].AgReplicaRoleDisplay);
     }
 
+    /// <summary>#13616: a live role newer than the stored one, as between a failover and the next snapshot, takes the verdict of the other role away.</summary>
+    [Theory]
+    [InlineData("Primary", "Secondary", ProvisioningVerdict.NotJudgedSecondary, ProvisioningVerdict.NotJudgedRoleChanged)]
+    [InlineData("Secondary", "Primary", ProvisioningVerdict.OverProvisioned, ProvisioningVerdict.NotJudgedRoleChanged)]
+    [InlineData("Primary", "Standalone", ProvisioningVerdict.OverProvisioned, ProvisioningVerdict.OverProvisioned)]
+    [InlineData("Secondary", "Primary", null, null)]
+    public async Task ALiveRoleNewerThanTheStoredOne_TakesTheOtherRolesVerdictAway(string live, string stored, string? verdict, string? shown)
+    {
+        var server = Server("inv-live-role-newer");
+        var overlay = new Dictionary<int, LocalDataService.ServerMetricsRow>
+        {
+            [IdOf(server)] = new(AvgCpuPct: 5m, StorageTotalGb: 7m, IdleDbCount: 0, ProvisioningStatus: verdict)
+            {
+                AgRole = (stored == "Standalone" ? null : stored, DateTime.UtcNow.AddMinutes(-3)),
+                VerdictRole = stored,
+            },
+        };
+
+        var rows = (await FinOpsServerInventory.BuildAsync(new[] { server },
+            _ => Task.FromResult(new ServerPropertyRow { Edition = "Enterprise Edition", CpuCount = 8, AgReplicaRole = live, LastUpdated = DateTime.UtcNow }),
+            NoCollected, () => Overlay(overlay))).Rows;
+        Assert.Equal((live, shown), (rows[0].AgReplicaRole, rows[0].ProvisioningStatus));
+
+        FinOpsServerInventory.ReapplyCollectedMetrics(rows, overlay);
+        Assert.Equal((live, shown), (rows[0].AgReplicaRole, rows[0].ProvisioningStatus));
+    }
+
     /// <summary>A failed re-read says nothing about any server: a row keeps the values it has, a cell with no value reads "Could
     /// not read", and the next good re-read puts "Not collected" back.</summary>
     [Fact]

@@ -218,6 +218,9 @@ SELECT
         /// <summary>The role of the newest Availability Group snapshot since the properties row, in the live read's words, or null, and when it
         /// was taken (UTC).</summary>
         public (string? Role, DateTime AtUtc) AgRole { get; init; }
+
+        /// <summary>The stored role that <see cref="ProvisioningStatus"/> goes by, or null when the store has none.</summary>
+        public string? VerdictRole { get; init; }
     }
 
     /// <summary>
@@ -461,6 +464,7 @@ LEFT JOIN grants g ON g.server_id = s.server_id";
                 AgRole = reader.IsDBNull(23)
                     ? default
                     : (reader.GetString(23) == "PRIMARY" ? "Primary" : "Secondary", DateTime.SpecifyKind(reader.GetDateTime(24), DateTimeKind.Utc)),
+                VerdictRole = reader.IsDBNull(21) ? null : reader.GetString(21),
             };
         }
 

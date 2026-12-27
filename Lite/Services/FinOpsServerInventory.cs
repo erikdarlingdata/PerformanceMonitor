@@ -273,10 +273,19 @@ internal static class FinOpsServerInventory
         }
     }
 
-    /// <summary>A row's own read says the role of its time, so only a later snapshot replaces it (#13616). The verdict beside it goes by the same one.</summary>
+    /// <summary>A row's own read says the role of its time, so only a later snapshot replaces it (#13616). A verdict that
+    /// went by the other role is not shown beside it.</summary>
     private static void ApplyNewerAgRole(ServerPropertyRow item, LocalDataService.ServerMetricsRow row)
     {
         if (row.AgRole is { Role: { } role, AtUtc: var at } && at >= item.LastUpdated) item.AgReplicaRole = role;
+
+        /* The row's own read is newer than the stored role after a failover, until the next snapshot is stored. */
+        if (item.ProvisioningStatus is not (null or ProvisioningVerdict.NotApplicable)
+            && row.VerdictRole is { } judgedAs
+            && ProvisioningVerdict.IsSecondaryReplicaRole(judgedAs) != ProvisioningVerdict.IsSecondaryReplicaRole(item.AgReplicaRole))
+        {
+            item.ProvisioningStatus = ProvisioningVerdict.NotJudgedRoleChanged;
+        }
     }
 
     /// <summary>
