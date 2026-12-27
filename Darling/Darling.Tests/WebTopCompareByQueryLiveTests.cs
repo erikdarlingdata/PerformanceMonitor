@@ -472,6 +472,8 @@ public sealed class WebTopCompareByQueryLiveTests
                     "UPDATE collect.query_store_health SET interval_length_minutes = 60 WHERE server_id = $1 AND capture_time < $2", SteadyQueryStoreSeed.ServerId, end.AddHours(-20));
                 break;
             case "failed read":
+                /* The day before was watched, so a read of the other databases there is empty and not unavailable. */
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, yesterday.AddHours(-2), yesterday.AddHours(1), failed: false, ct);
                 await SteadyQueryStoreSeed.FailTheLastReadAsync(connection, intervalMinutes, end.AddMinutes(-2), ct);
                 break;
             case "failed ever since":
@@ -524,7 +526,7 @@ public sealed class WebTopCompareByQueryLiveTests
         var began = change == "began in the baseline";
         Assert.Equal([expected, began || change == "quiet start" ? expected * 3 / 4 : expected], executions);
         Assert.Equal(expectedEndHour, halves[0].GetProperty("window_end").GetDateTime().ToUniversalTime().TimeOfDay.TotalHours);
-        Assert.Equal(change == "failed read", halves[0].TryGetProperty("left_out_note", out _));
+        Assert.Equal(change == "failed read" || began, halves[0].TryGetProperty("left_out_note", out _));
         Assert.Equal(began, halves[1].TryGetProperty("counted_from", out var from));
         if (began)
         {
