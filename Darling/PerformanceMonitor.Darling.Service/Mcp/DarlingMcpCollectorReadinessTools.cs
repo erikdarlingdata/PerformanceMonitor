@@ -449,7 +449,7 @@ CROSS JOIN LATERAL (
 
     /// <summary>
     /// The newest run of each pair before the start, by one keyed index seek per pair, no further back than
-    /// <see cref="DarlingWorker.WatermarkFloorLookback"/>: the floor the worker seeds its schedule with. A pair with no run in that span has no entry.
+    /// <see cref="DarlingWorker.WatermarkFloorLookback"/>: the floor the worker seeds a collector due within a day with. A pair with no run in that span has no entry.
     /// </summary>
     internal const string LastRunBeforeStartSql = @"
 SELECT p.server_id, p.collector_name, l.collection_time

@@ -1895,7 +1895,7 @@ public sealed partial class DarlingWorker
     /// The newest <c>collection_time</c> per collector for a server (#1575), which <see cref="ComputeSeededNextDue"/> seeds from.
     /// Any status counts, since a failed attempt reset the cadence clock. The naive-UTC value is relabeled Kind=Utc, not shifted.
     /// A store error returns an empty map, so collectors seed as never-run and the connect goes on. Bounded to
-    /// <see cref="WatermarkFloorLookback"/> (#4469): it exceeds the longest shipped cadence, so anything older is overdue anyway.
+    /// <see cref="WatermarkFloorLookback"/> (#4469): it exceeds the longest shipped cadence. <see cref="ReadSeedWatermarksAsync"/> looks further back for a longer one.
     /// </summary>
     internal static Task<Dictionary<string, DateTime>> ReadCollectorWatermarksAsync(
         NpgsqlDataSource postgres, int serverId, ILogger? logger, CancellationToken cancellationToken) =>
@@ -1904,7 +1904,7 @@ public sealed partial class DarlingWorker
 
     /// <summary>
     /// #13609: <see cref="ReadCollectorWatermarksAsync(NpgsqlDataSource,int,ILogger?,CancellationToken)"/>, plus the last run of each
-    /// enabled collector with a run time whose interval reaches past those two days, as far back as
+    /// enabled collector with an interval over a day that those two days did not hold, as far back as
     /// <see cref="CollectorRunTime.LastRunFloor"/>. Every other collector keeps the two days.
     /// </summary>
     internal static async Task<Dictionary<string, DateTime>> ReadSeedWatermarksAsync(
@@ -1914,7 +1914,7 @@ public sealed partial class DarlingWorker
         var older = CollectorScheduleDefaults.All.Keys
             .Where(name => !watermarks.ContainsKey(name))
             .Select(name => (Name: name, Schedule: StoreConfigProvider.ResolveSchedule(name, serverId, overrides)))
-            .Where(c => c.Schedule.Enabled && c.Schedule.RunAtMinute is not null)
+            .Where(c => c.Schedule.Enabled)
             .Select(c => (c.Name, Floor: CollectorRunTime.LastRunFloor(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(c.Schedule.FrequencyMinutes))))
             .Where(c => c.Floor > WatermarkFloorLookback)
             .ToList();

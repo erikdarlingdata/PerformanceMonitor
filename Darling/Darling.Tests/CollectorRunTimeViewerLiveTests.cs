@@ -655,6 +655,66 @@ VALUES ($1, $2, $3, $4, 'db1', 'READ_ONLY', 'READ_WRITE', 8, 100, 1000, 'AUTO', 
         }
     }
 
+    /* #13585: Run now moves the slot the service holds to the one the reads name from its row, and a failed run counts too. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunNowOfAWeeklyCollector_MovesTheServicesSlotToTheOneTheReadsName(bool fails)
+    {
+        const int ServerId = 7;
+        const string ServerName = "run-time-run-now";
+        const string Weekly = "server_config";
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await ExecAsync(connection, "UPDATE servers SET engine_kind = 'sqlserver'", ct);
+
+            /* Half a day away, so the run is on neither side of a slot. */
+            var now = DateTime.UtcNow;
+            var runAt = ((now.Hour * 60) + now.Minute + 720) % 1440;
+            await ExecAsync(connection, ScheduleRows + $"({ServerId}, '{Weekly}', 10080)", ct);
+            await ExecAsync(connection, RunTimeRows + $"({ServerId}, '{Weekly}', {runAt})", ct);
+            ScheduleOverride[] overrides = [new(ServerId, Weekly, 10080, null, true, null, runAt)];
+
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var worker = DarlingRunTimeSchedulingTests.MakeWorker(overrides);
+            worker.StoreForTests = postgres;
+            worker.DispatchOverrideForTests = (_, _, _) => fails
+                ? Task.FromException<CollectorRunResult>(new InvalidOperationException("the run failed"))
+                : Task.FromResult(new CollectorRunResult(3, 5, 7, []));
+            var server = DarlingRunTimeSchedulingTests.MakeServer(ServerId);
+            await worker.SeedCollectorAtConnectAsync(
+                server, null!, Weekly, ServerId, StoreConfigProvider.ResolveSchedule(Weekly, ServerId, overrides),
+                new Dictionary<string, DateTime> { [Weekly] = now.AddDays(-3) }, now, ct);
+            var held = server.NextDue[Weekly];
+
+            var outcome = await worker.RunSnapshotAsync([server], null!, server.Config.ServerId, ct, [Weekly]);
+            Assert.True(outcome.Success, outcome.ResultJson);
+
+            using var doc = System.Text.Json.JsonDocument.Parse(
+                await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct));
+            var row = Assert.Single(doc.RootElement.GetProperty("collectors").EnumerateArray());
+            Assert.Equal(fails ? 1 : 0, row.GetProperty("errors").GetInt64());
+            Assert.Equal(held.AddDays(3), server.NextDue[Weekly]);
+            Assert.Equal(server.NextDue[Weekly], row.GetProperty("next_run_utc").GetDateTime().ToUniversalTime());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
     /* #13609: a restart, and a run time that was just set, keep the slot of a weekly run of 3 days ago, and each read names it. */
     [Fact]
     public async Task AWeeklyRunOfThreeDaysAgo_KeepsItsSlotAfterARestartAndAfterARunTimeIsSet_AndEveryReadNamesTheServicesSlot()
@@ -702,11 +762,16 @@ VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
             worker.StoreForTests = postgres;
 
             var watermarks = await DarlingWorker.ReadSeedWatermarksAsync(postgres, ServerId, overrides, logger: null, ct);
-            Assert.DoesNotContain(WeeklyWithoutRunTime, watermarks.Keys);
             var restarted = DarlingRunTimeSchedulingTests.MakeServer(ServerId);
             await worker.SeedCollectorAtConnectAsync(
                 restarted, null!, Weekly, ServerId, StoreConfigProvider.ResolveSchedule(Weekly, ServerId, overrides), watermarks, now, ct);
             Assert.Equal(slot, restarted.NextDue[Weekly]);
+
+            /* Without a run time the interval counts from that run too. */
+            await worker.SeedCollectorAtConnectAsync(
+                restarted, null!, WeeklyWithoutRunTime, ServerId,
+                StoreConfigProvider.ResolveSchedule(WeeklyWithoutRunTime, ServerId, overrides), watermarks, now, ct);
+            Assert.True(restarted.NextDue[WeeklyWithoutRunTime] > now.AddDays(3));
 
             /* The collector was on its plain cadence, and the reload brings the run time. */
             var reloaded = DarlingRunTimeSchedulingTests.MakeServer(ServerId);
