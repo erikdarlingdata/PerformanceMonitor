@@ -533,6 +533,7 @@ const pctCell = (key, sevKey) => ({
   label: null,
   align: "right",
   sevKey,
+  nullDash: true,
   render: (r) => document.createTextNode(formatDelta(r[key])),
   sortValue: (r) => r[key],
 });
@@ -552,13 +553,13 @@ function deltaColumns(kind, statement) {
     { key: "database_name", label: "Database", name: true, cellClass: () => "compare-db" },
     { key: "name", label: k.nameLabel, valueList: false, cellClass: () => "compare-name", ...(kind === "procedures" ? { name: true } : { wrap: true, render: (r) => statement(r.name), copyValue: (r) => withheldDisplayText(r.name) }) },
     { key: "execution_count", label: "Execs", format: "int" },
-    { key: "baseline_execution_count", label: "Before Execs", format: "int" },
+    { key: "baseline_execution_count", label: "Before Execs", format: "int", nullDash: true },
     col(pctCell("execution_delta_pct", "execution_delta_sev"), "Execs Δ"),
     { key: "avg_duration_ms", label: "Avg Duration", format: "ms" },
-    { key: "baseline_avg_duration_ms", label: "Before Avg Duration", format: "ms" },
+    { key: "baseline_avg_duration_ms", label: "Before Avg Duration", format: "ms", nullDash: true },
     col(pctCell("duration_delta_pct", "duration_delta_sev"), "Duration Δ"),
     { key: "avg_cpu_ms", label: "Avg CPU", format: "ms" },
-    { key: "baseline_avg_cpu_ms", label: "Before Avg CPU", format: "ms" },
+    { key: "baseline_avg_cpu_ms", label: "Before Avg CPU", format: "ms", nullDash: true },
     col(pctCell("cpu_delta_pct", "cpu_delta_sev"), "CPU Δ"),
   ].map((c) => ({ ...c, wrapHead: true }));
 }

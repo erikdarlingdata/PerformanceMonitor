@@ -134,6 +134,11 @@ public sealed class WebTopCompareBehaviourTests
         }
 
         Assert.Equal("+50.0%", DrawnRow(list, "0xBoth").Figures[5]);
+
+        /* #13800: the exported file has the same dashes. */
+        var exported = Run().GetProperty("lists").GetProperty(list).GetProperty("csv").EnumerateArray().Select(l => l.GetString()!)
+            .Single(l => l.Contains("0xOnly", System.StringComparison.Ordinal)).Split(',')[^9..];
+        Assert.Equal(row.Figures.Select(f => f == "—"), exported.Select(f => f == "—"));
     }
 
     [Theory]
