@@ -1903,7 +1903,7 @@ public sealed partial class DarlingWorker
         {
             var nowUtc = DateTime.UtcNow;
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
-            await ReadLogAsync(connection, CollectorScheduleDefaults.All.Keys.ToArray(), WatermarkFloorLookback);
+            await ReadLogAsync(CollectorScheduleDefaults.All.Keys.ToArray(), WatermarkFloorLookback);
 
             var lookbacks = new Dictionary<string, TimeSpan>(StringComparer.OrdinalIgnoreCase);
             foreach (var name in CollectorScheduleDefaults.All.Keys)
@@ -1919,7 +1919,7 @@ public sealed partial class DarlingWorker
 
             if (lookbacks.Count > 0)
             {
-                await ReadLogAsync(connection, lookbacks.Keys.ToArray(), lookbacks.Values.Max());
+                await ReadLogAsync(lookbacks.Keys.ToArray(), lookbacks.Values.Max());
                 foreach (var (name, lookback) in lookbacks)
                 {
                     if (!watermarks.TryGetValue(name, out var logged))
@@ -1937,9 +1937,9 @@ public sealed partial class DarlingWorker
                 }
             }
 
-            async Task ReadLogAsync(NpgsqlConnection open, string[] names, TimeSpan lookback)
+            async Task ReadLogAsync(string[] names, TimeSpan lookback)
             {
-                using var command = new NpgsqlCommand(ReadCollectorWatermarksSql, open);
+                using var command = new NpgsqlCommand(ReadCollectorWatermarksSql, connection);
                 command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
                 command.Parameters.AddWithValue(serverId);
                 command.Parameters.Add(new NpgsqlParameter<DateTime>
