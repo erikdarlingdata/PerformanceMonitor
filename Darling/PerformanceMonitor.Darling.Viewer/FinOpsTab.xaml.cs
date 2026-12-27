@@ -138,17 +138,26 @@ public partial class FinOpsTab : UserControl
         ApplyServerGate();
 
         /* The selection changed with SelectionChanged suppressed: the previously selected server is gone
-           (removed elsewhere), or a load that does not keep the selection moved it. Reset the drills and column
-           filters exactly as a deliberate server switch does, so the old server's filters cannot zero the new
-           server's grids (#2306). */
+           (removed elsewhere), or a load that does not keep the selection moved it. */
         if (previousId is not null && servers.Count > 0 && ServerSelector.SelectedItem is DarlingServer now && now.ServerId != previousId)
         {
-            ShowFinOpsStorageView(FinOpsStorageDrillLevel.Parent);
-            ShowFinOpsLockingView(FinOpsLockingLevel.Parent);
-            foreach (var manager in _filterManagers.Values)
-            {
-                manager.ClearFilters();
-            }
+            ResetForAnotherServer();
+        }
+    }
+
+    /// <summary>
+    /// What every switch to another server does, whichever control made it (#13510): forgets the zoomed views (#10090), closes the Storage Growth and
+    /// Locking drills, and clears the column filters (#2306). A filter set on server A hides server B's rows while the counts, taken from the
+    /// unfiltered list, stay full, and Refresh re-applies it. Every FinOps grid's manager registers in the map.
+    /// </summary>
+    private void ResetForAnotherServer()
+    {
+        _chartHelper.ForgetUserViews();
+        ShowFinOpsStorageView(FinOpsStorageDrillLevel.Parent);
+        ShowFinOpsLockingView(FinOpsLockingLevel.Parent);
+        foreach (var manager in _filterManagers.Values)
+        {
+            manager.ClearFilters();
         }
     }
 
@@ -169,10 +178,15 @@ public partial class FinOpsTab : UserControl
             return;
         }
 
+        var switched = ServerSelector.SelectedItem is DarlingServer;
         _populatingServers = true;
         ServerSelector.SelectedItem = match;
         _populatingServers = false;
         ApplyServerGate();
+        if (switched)
+        {
+            ResetForAnotherServer();
+        }
     }
 
     /// <summary>
@@ -216,24 +230,8 @@ public partial class FinOpsTab : UserControl
             return;
         }
 
-        _chartHelper.ForgetUserViews(); // #10090: another server's data is not the view the user zoomed
         ApplyServerGate();
-
-        /* A new server invalidates any open Storage Growth / Locking drill (their breadcrumbs + detail views
-           belong to the previous server), so reset both to their parent view before reloading. */
-        ShowFinOpsStorageView(FinOpsStorageDrillLevel.Parent);
-        ShowFinOpsLockingView(FinOpsLockingLevel.Parent);
-
-        /* #2306: column filters belong to the previous server too. A DatabaseName filter set against
-           server A silently zeroes server B's grid while the count indicators — computed from the
-           unfiltered list — stay full, and Refresh cannot clear it (UpdateData deliberately re-applies
-           active filters, which is right for same-server refresh and untouched here). Cleared via the
-           map every FinOps manager registers into, so a new grid inherits this without a second edit. */
-        foreach (var manager in _filterManagers.Values)
-        {
-            manager.ClearFilters();
-        }
-
+        ResetForAnotherServer();
         await RefreshActiveSubTabAsync();
     }
 

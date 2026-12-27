@@ -349,9 +349,9 @@ public partial class FinOpsTab
         var stolen = new StolenMemory(data.TotalMemoryMb, data.TargetMemoryMb, data.BufferPoolMb);
         var stolenPct = (double)stolen.Percent;
         FinOpsMemoryUtilText.Text = $"{stolenPct:N1}%"; /* one decimal, as the tooltip and the web tile say it (#7562) */
-        SetBar(FinOpsMemoryUtilBar, FinOpsMemUtilFilled, FinOpsMemUtilEmpty, stolenPct, flagHigh: ProvisioningVerdict.StolenMemoryIsHigh(stolen, data.EngineEdition));
+        SetBar(FinOpsMemoryUtilBar, FinOpsMemUtilFilled, FinOpsMemUtilEmpty, stolenPct, flagHigh: !data.MemoryIsStale && ProvisioningVerdict.StolenMemoryIsHigh(stolen, data.EngineEdition));
         /* A figure that reads amber or red says why (#6139); otherwise there is nothing to say. */
-        var stolenNote = ProvisioningVerdict.StolenMemoryNote(stolen, data.EngineEdition, System.Globalization.CultureInfo.CurrentCulture);
+        var stolenNote = data.MemoryIsStale ? "" : ProvisioningVerdict.StolenMemoryNote(stolen, data.EngineEdition, System.Globalization.CultureInfo.CurrentCulture);
         FinOpsMemoryUtilText.ToolTip = FinOpsMemoryUtilBar.ToolTip = stolenNote.Length == 0 ? null : stolenNote;
 
         /* Buffer Pool % = Buffer Pool / Physical Memory */
@@ -388,9 +388,9 @@ public partial class FinOpsTab
         /* Health score: CPU, memory and storage on every edition. The memory term reads memory_stats, which on an Azure SQL
            Database is the database's own. */
         data.HealthScore = data.ComputeHealthScore();
-        /* A window with no CPU sample has no score: the memory and storage terms alone would read a full 100 next to "No Data".
+        /* A window with no CPU or no memory sample has no score: the other terms alone could read a full 100.
            It shows a dash on a gray badge, and the tooltip says why. */
-        FinOpsHealthScoreBorder.ToolTip = data.HasCpuSample ? null : FinOpsHealthCalculator.NoScoreNote;
+        FinOpsHealthScoreBorder.ToolTip = data.HealthScoreNote;
         FinOpsHealthScoreText.Text = data.HealthScoreText;
         FinOpsHealthScoreBorder.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(data.HealthScoreColor));
         FinOpsHealthScoreBorder.Visibility = Visibility.Visible;
@@ -408,6 +408,8 @@ public partial class FinOpsTab
         };
         bar.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
 
+        /* #13510: a load with no data sets the bar's own width to 0, so the bar takes its column's width again here. */
+        bar.Width = double.NaN;
         filled.Width = new GridLength(Math.Max(clamped, 0.1), GridUnitType.Star);
         empty.Width = new GridLength(Math.Max(100 - clamped, 0.1), GridUnitType.Star);
     }
@@ -438,9 +440,12 @@ public partial class FinOpsTab
         var server = _server;
         var hoursBack = HoursBackFromPicker(FinOpsResourceUsageTimeRangeCombo);
         await _finopsDatabaseResourcesLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "database resources read", _dataService.GetDatabaseResourceUsageAsync(server.ServerId, hoursBack)),
-            data => ViewerServerTab.ClientStep(timer, "database resources bind", () =>
+            () => ViewerServerTab.Timed(timer, "database resources read", _dataService.GetDatabaseResourceUsageWithNoteAsync(server.ServerId, hoursBack)),
+            read => ViewerServerTab.ClientStep(timer, "database resources bind", () =>
             {
+                var data = read.Rows;
+                FinOpsDbResourcesNote.Text = read.Note?.Text ?? "";
+                FinOpsDbResourcesNote.ToolTip = read.Note?.Detail;
                 _finopsDbResourcesFilterMgr!.UpdateData(data);
                 FinOpsNoDatabaseResourcesMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 FinOpsDbResourcesCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
@@ -724,17 +729,7 @@ public partial class FinOpsTab
 
     private void ShowExpensiveQueries(List<ExpensiveQueryRow> data, string? emptyText, int hoursBack)
     {
-        /* Proportional cost share scaled to the window (mirrors Lite: the monthly budget scaled by the window hours). */
-        if (_server.MonthlyCostUsd > 0 && data.Count > 0)
-        {
-            var windowBudget = FinOpsCost.WindowBudget(_server.MonthlyCostUsd, hoursBack);
-            var totalCpu = data.Sum(q => q.TotalCpuMs);
-            if (totalCpu > 0)
-            {
-                foreach (var q in data)
-                    q.MonthlyCostShare = FinOpsCost.Share(q.TotalCpuMs, (decimal)totalCpu, windowBudget);
-            }
-        }
+        ExpensiveQueryRow.SetCostShares(data, _server.MonthlyCostUsd, hoursBack, DateTime.UtcNow);
 
         if (emptyText != null) PerformanceMonitor.Ui.EmptyState.SetMessage(FinOpsExpensiveQueriesNoDataMessage, emptyText);
         _finopsExpensiveQueriesFilterMgr!.UpdateData(data);

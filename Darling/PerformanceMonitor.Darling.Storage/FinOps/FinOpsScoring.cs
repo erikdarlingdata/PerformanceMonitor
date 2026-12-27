@@ -55,10 +55,10 @@ public static class FinOpsHealthCalculator
     /// <summary>The tooltip on the dash shown in place of a health score when the last 24 hours hold no CPU sample.</summary>
     public const string NoScoreNote = "No health score: the last 24 hours hold no CPU sample.";
     /// <summary>The note on an MCP Server Inventory row with no health score. That score is null for two reasons: the last 24 hours hold no
-    /// CPU sample, or no memory sample has been collected (memory_stats off in the schedule, or not yet run on a new server), and the note
+    /// CPU sample, or no memory sample (memory_stats off in the schedule, or not yet run on a new server), and the note
     /// names both. The Viewer's grid names the one that applies (<see cref="PerformanceMonitor.Common.ProvisioningVerdict.NoHealthScoreNote"/>).
-    /// The Utilization view keeps <see cref="NoScoreNote"/>: it has no row at all without a memory sample.</summary>
-    public const string NoInventoryScoreNote = "No health score: the last 24 hours hold no CPU sample, or no memory sample has been collected.";
+    /// The Utilization view names the one that applies.</summary>
+    public const string NoInventoryScoreNote = "No health score: the last 24 hours hold no CPU sample, or no memory sample.";
 
     public static string ScoreColor(int score) => score switch
     {

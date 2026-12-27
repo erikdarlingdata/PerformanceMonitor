@@ -201,6 +201,30 @@ public sealed class LiteEmptyAndCountTextTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    /// <summary>#13502: a server whose connection is refused is still the newest choice, so the read of the server before it no longer draws.</summary>
+    [Fact]
+    public void ARefusedServer_ReplacesTheRecommendationsReadOfTheServerBefore()
+    {
+        var (superseded, caption) = StaTestThread.Run(() => WithTheme("DarkTheme", _ =>
+        {
+            var tab = new FinOpsTab();
+            tab.ServerSelector.ItemsSource = new[] { new ServerConnection { DisplayName = "refused", ServerName = "refused.invalid" } };
+            tab.ServerSelector.SelectedIndex = 0;
+            void Set(string field, object value) => typeof(FinOpsTab).GetField(field, Instance)!.SetValue(tab, value);
+            Set("_dataService", RuntimeHelpers.GetUninitializedObject(typeof(LocalDataService)));
+            /* No host is confirmed, so the resolver refuses the server before any read. */
+            Set("_credentialResolver", new CredentialResolver(new CredentialService(), null, new ServerHostBindings(null)));
+
+            var loads = (PerformanceMonitor.Ui.ScopedLoadGenerations)typeof(FinOpsTab).GetField("_loads", Instance)!.GetValue(tab)!;
+            var before = loads.Claim("LoadRecommendationsAsync");
+            tab.RecommendationsCountIndicator.Text = FinOpsTab.RecommendationsLoadingText;
+            ((System.Threading.Tasks.Task)typeof(FinOpsTab).GetMethod("LoadRecommendationsAsync", Instance)!.Invoke(tab, [1])!).GetAwaiter().GetResult();
+            return (loads.Superseded("LoadRecommendationsAsync", before), tab.RecommendationsCountIndicator.Text);
+        }));
+        Assert.True(superseded);
+        Assert.NotEqual(FinOpsTab.RecommendationsLoadingText, caption);
+    }
+
     [Theory]
     [MemberData(nameof(Themes))]
     public void TheFinOpsCountLabelsHintAndEmptySentences_ReadTheRefreshedWay(string theme)
