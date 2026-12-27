@@ -93,6 +93,22 @@ const answers = {
 if (scenario === "plainWrite") {
   answers.get_pg_write_stats = { checkpoints_timed: 2, checkpoints_requested: 1, buffers_checkpoint: 100, buffers_backend: 4, postmaster_restarted: false };
 }
+if (scenario.startsWith("slru:")) {
+  /* "slru:<status>": the reply of get_pg_write_stats with its SLRU list (#13379). The two statuses with no movement still list a cache of zeros. */
+  const status = scenario.slice(5);
+  const cache = (name, hit, read, pct, judged) => ({
+    name, blocks_hit: hit, blocks_read: read, read_pct: pct, meets_block_floor: judged, blocks_zeroed: 3, blocks_written: 4, flushes: 5, old_segment_removals: 6,
+    counter_reset: false, interval_left_out: false,
+  });
+  answers.get_pg_write_stats = {
+    checkpoints_timed: 2, checkpoints_requested: 1, postmaster_restarted: false,
+    slru_status: status,
+    slru_note: status + ": FULL-" + status,
+    slru: status === "ok" ? [cache("Subtrans", 15000, 5000, 25, true), cache("Notify", 1, 9, 90, false), cache("Serial", 0, 0, null, false)]
+      : status === "not_collected" ? [] : [cache("Subtrans", 0, 0, null, false)],
+  };
+  if (status === "noWrites") answers.get_pg_write_stats = { slru_status: "ok", slru: [cache("Subtrans", 15000, 5000, 25, true)] };
+}
 if (scenario === "plainTrends") {
   /* No source sentence: a subject somebody asked for by name is not labelled as a guess. */
   answers.get_pg_wait_trend.wait_event_source = "as requested";
@@ -114,6 +130,7 @@ if (scenario === "partialIo") {
 globalThis.fetch = async (url) => {
   const u = new URL(String(url), "http://viewer.test");
   const name = u.pathname.replace("/api/read/", "");
+  fetched.push(name);
   const body = answers[name] || {};
   return { status: 200, ok: true, text: async () => JSON.stringify(body) };
 };
@@ -134,6 +151,7 @@ try {
 }
 
 const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, out); return out; };
+const fetched = [];
 const flush = async () => { await turns(40); };
 const draw = async (tabId) => {
   const tab = modules.tabs.POSTGRES_TABS.find((t) => t.id === tabId);
@@ -167,4 +185,5 @@ const report = (root) => {
 
 const out = {};
 for (const id of ["activity", "waits", "io", "vacuum"]) out[id] = report(await draw(id));
+out.writeStatsReads = fetched.filter((n) => n === "get_pg_write_stats").length;
 console.log(JSON.stringify(out));
