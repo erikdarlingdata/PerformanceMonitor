@@ -76,6 +76,11 @@ public sealed class PlanNavigationController
             return;
         }
 
+        if (_owner.IsGone())
+        {
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(planXml))
         {
             _setStatus?.Invoke("No plan available.");
@@ -128,6 +133,12 @@ public sealed class PlanNavigationController
                 {
                     estimatedPlanXml = null; /* a failed lookup is the same as no plan: the warning shows */
                 }
+            }
+
+            /* A closed window asks nothing and runs nothing (#13503). */
+            if (_owner.IsGone())
+            {
+                return;
             }
 
             if (target != null && !target.IsCurrent())

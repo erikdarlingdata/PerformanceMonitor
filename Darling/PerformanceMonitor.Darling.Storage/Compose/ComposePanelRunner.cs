@@ -689,6 +689,7 @@ internal static class ComposePanelRunner
                notice the page, the Viewer and the MCP tool already show, after any partial-window sentence. */
             if (ComposeStoreAvailability.CombineNotices(
                     retentionNotice,
+                    compiled.Route.EdgeNotice,
                     ComposeStoreAvailability.BuildRowCapNotice(plan.Mode, rows.Count, rows.Count >= ComposeLimits.HardRowCap ? EarliestBucket(rows) : null),
                     defaultTopNCut ? ComposeStoreAvailability.BuildDefaultTopNNotice(plan.TopN) : null,
                     HoldsNothing(rows) ? null : QueryStoreHourStraddleNotice(plan, compiled.Route),
@@ -1101,9 +1102,9 @@ internal static class ComposePanelRunner
     }
 
     /// <summary>
-    /// #13096: <see cref="ResolveQueryStoreWideEligibleAsync"/> for a window whose age alone picks <paramref name="rollup"/>. Raw no longer answers
-    /// such a window, so there is no split: the table serves only when every server with rollup rows in the window passes from the window's own start.
-    /// Anything else, a fault included, is the default, and the rollup answers the whole panel.
+    /// #13096: <see cref="ResolveQueryStoreWideEligibleAsync"/> for a window whose age alone picks <paramref name="rollup"/>. The table serves only
+    /// when every server with rollup rows in the window passes from the window's own start. While raw still reaches the start of a window with a
+    /// fixed end, a server that does not pass reads raw (#13438). Anything else, a fault included, is the default, and the rollup answers the panel.
     /// </summary>
     private static async Task<(bool Eligible, DateTime? WideStart, QueryStoreIntervalWide.WideStartBound Bound, string? SettingServer, long? GroupMembers, DateTime? StampThrough, IReadOnlyList<int>? RawServerIds, bool FleetReady, int RawServersShortOfStart, bool LastIntervalMayBeMissing)> ResolveQueryStoreWideForRollupRangeAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string>? serverScope, DateTime start, DateTime end,
@@ -1170,11 +1171,14 @@ internal static class ComposePanelRunner
             var storeWide = new QueryStoreIntervalWide.StoreWideInputsCache();
             storeWide.ReadTableFloorsTogether(held, inTransaction: false);
             var lastIntervalMayBeMissing = false;
+            var rawReachesStart = literalWindowEnd is null ? [] : await ReadServersRawReachesAsync(connection, storeWide, [.. held], start, cancellationToken);
+            var rawServers = new List<int>();
             foreach (var serverId in held)
             {
-                /* No literal end and no minimum window: both send a server to raw, which is not a source for a window this old. */
+                /* The literal end sends a server to raw, so it is passed only where raw is a source. The minimum window would too, and is not. */
+                var gateEnd = rawReachesStart.Contains(serverId) ? literalWindowEnd : null;
                 var read = await QueryStoreIntervalWide.ResolveReadAsync(
-                    connection, serverId, start, end, literalWindowEnd: null, TimeSpan.Zero,
+                    connection, serverId, start, end, gateEnd, TimeSpan.Zero,
                     StorageCommandDeadlines.ComposedReadSeconds, ComposeReadNotes.CurrentLogger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, storeWide: storeWide);
                 if (!read.UseTable || read.ReadStart > start)
                 {
@@ -1183,15 +1187,21 @@ internal static class ComposePanelRunner
                         ComposeReadNotes.Note(ReadFallback.GateFailed);
                     }
 
-                    return default;
+                    if (gateEnd is null)
+                    {
+                        return default;
+                    }
+
+                    rawServers.Add(serverId);
+                    continue;
                 }
 
-                lastIntervalMayBeMissing |= literalWindowEnd < read.AppliedThrough;
+                lastIntervalMayBeMissing |= gateEnd is null && literalWindowEnd < read.AppliedThrough;
             }
 
             var groupMembers = await QueryStoreGroupMembers.ResolveAsync(connection, plan, held.Count, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, ComposeReadNotes.CurrentLogger);
             var stampThrough = await ResolveQueryStoreStampThroughAsync(connection, start, end, schemaVersion, cancellationToken);
-            return (true, start, QueryStoreIntervalWide.WideStartBound.Window, null, groupMembers, stampThrough, null, schemaVersion >= QueryStoreComposeStamp.FleetRungVersion, 0, lastIntervalMayBeMissing);
+            return (true, start, QueryStoreIntervalWide.WideStartBound.Window, null, groupMembers, stampThrough, rawServers.Count > 0 ? rawServers : null, schemaVersion >= QueryStoreComposeStamp.FleetRungVersion, 0, lastIntervalMayBeMissing);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1220,16 +1230,19 @@ internal static class ComposePanelRunner
     internal const string QueryStoreHourStraddleText =
         "In this range, a Query Store interval that was collected across an hour boundary counts in both hours, so totals can be too high and averages can be off.";
 
-    /// <summary>#13096: what a Query Store panel says when a rollup answered it, or null. The day-grain daily keeps an interval once a day, and a
-    /// repeated running total changes no minimum or maximum.</summary>
+    /// <summary>The words of <see cref="QueryStoreHourStraddleNotice"/> for the day-grain daily (#13438).</summary>
+    internal const string QueryStoreDayStraddleText =
+        "In this range, a Query Store interval that was collected across midnight UTC counts in both days, so totals can be too high and averages can be off.";
+
+    /// <summary>#13096: what a Query Store panel says when a rollup answered it, or null. The day-grain daily keeps an interval once a day, so one
+    /// over midnight counts on both days. A repeated running total changes no minimum or maximum.</summary>
     private static string? QueryStoreHourStraddleNotice(PanelPlan plan, ComposeRoute route)
     {
         static bool Repeats(ComposeAggregate aggregate) => aggregate is not (ComposeAggregate.Min or ComposeAggregate.Max);
         return route.IsCagg
             && plan.Measure.SourceTable == "query_store_stats"
-            && route.CaggRelation != TimescaleSupport.QueryStoreStatsDayGrainDailyView
             && (Repeats(plan.Aggregate) || (plan.Overlay is { } overlay && Repeats(overlay.Aggregate)))
-                ? QueryStoreHourStraddleText
+                ? route.CaggRelation == TimescaleSupport.QueryStoreStatsDayGrainDailyView ? QueryStoreDayStraddleText : QueryStoreHourStraddleText
                 : null;
     }
 

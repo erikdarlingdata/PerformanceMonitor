@@ -104,17 +104,17 @@ function strip(key, title, unit, res, label, series, extra) {
 }
 
 /** A marker row: its marks and, when there are none, the sentence that replaces them. */
-function markerRow(key, title, color, answer, label, marks, limit) {
+function markerRow(key, title, color, answer, label, marks, limit, capText = (n) => "newest " + n + " shown") {
   const res = withFindingAsMessage(answer);
   const status = timelineStatusSentence(res, label);
   return {
     key, title, color, markers: marks,
     note: marks.length ? null : key !== "restarts" && foundNothing(res) ? quietLine(key, res) : (status || (key === "autovacuum" ? NONE_LOGGED : "None") + " in this window."),
     status: marks.length ? null : status,
-    /* The read was capped: the newest rows came back, so older marks may be missing from the left of the axis. The note comes from the read's own
+    /* The read was capped, so marks may be missing. The note comes from the read's own
        `truncated` flag (#12339), never from the mark count: a page of exactly `limit` rows that held everything is not capped, and the alerts row
        filters to (start, end] after the cut, so a count of what is left would hide a cap the filter thinned. `limit` only words the note. */
-    capNote: limit && res && res.kind === "data" && res.data && res.data.truncated === true ? "newest " + limit + " shown" : null,
+    capNote: limit && res && res.kind === "data" && res.data && res.data.truncated === true ? capText(limit) : null,
   };
 }
 
@@ -137,7 +137,8 @@ function autovacuumRunText(r) {
 /** The reads the timeline asks, by key: `[key, tool param overrides, row cap or 0]`. The tool name comes from the registry. */
 export const TIMELINE_READ_PARAMS = {
   waits: {}, cpu: {}, server: {}, checkpoints: {},
-  blocking: {}, deadlocks: {}, config: {}, schema: { limit: 50 }, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { family: "autovacuum", limit: 100 }, events: { limit: 50 },
+  blocking: { limit: 50, one_per_root: true }, deadlocks: { limit: 25 }, config: { limit: 100 },
+  schema: { limit: 50 }, logs: { min_severity: "ERROR", limit: 50 }, vacuum: { family: "autovacuum", limit: 100 }, events: { limit: 50 },
   /* #12339: the alert log is the engine-neutral get_alert_history, scoped to this server by the same `server` parameter; newest first. */
   alerts: { limit: 100 },
 };
@@ -198,11 +199,12 @@ export function buildTimeline(reads, window) {
 
   const rows = [
     markerRow("blocking", "Blocking roots", "#2a78d6", reads.blocking, "blocking",
-      marksOf(rowsOf(reads.blocking, "chains"), "captured_at", (r) => (r.root_pid === 0 ? "Prepared transaction" : "Root PID " + r.root_pid) + (r.total_victims != null ? ", " + r.total_victims + " blocked" : ""))),
+      marksOf(rowsOf(reads.blocking, "chains"), "captured_at", (r) => (r.root_pid === 0 ? "Prepared transaction" : "Root PID " + r.root_pid) + (r.total_victims != null ? ", " + r.total_victims + " blocked" : "")),
+      TIMELINE_READ_PARAMS.blocking.limit, (n) => "worst " + n + " shown"),
     markerRow("deadlocks", "Deadlocks", "#ef5350", reads.deadlocks, "deadlocks",
-      marksOf(rowsOf(reads.deadlocks, "deadlocks"), "occurred_at", () => "Deadlock")),
+      marksOf(rowsOf(reads.deadlocks, "deadlocks"), "occurred_at", () => "Deadlock"), TIMELINE_READ_PARAMS.deadlocks.limit),
     markerRow("config", "Config changes", "#ffb74d", reads.config, "configuration changes",
-      marksOf(rowsOf(reads.config, "changes"), "changed_at", (r) => r.name + (r.new_value != null ? " = " + r.new_value : ""))),
+      marksOf(rowsOf(reads.config, "changes"), "changed_at", (r) => r.name + (r.new_value != null ? " = " + r.new_value : "")), TIMELINE_READ_PARAMS.config.limit),
     markerRow("schema", "Schema changes", "#64b5f6", reads.schema, "schema changes",
       marksOf(rowsOf(reads.schema, "changes"), "detected_at", (r) => (pgSchemaChangeKind(r) + " " + pgSchemaObject(r)).trim()), TIMELINE_READ_PARAMS.schema.limit),
     markerRow("restarts", "Restarts", "#ef5350", reads.checkpoints, "restarts", restartMarks),

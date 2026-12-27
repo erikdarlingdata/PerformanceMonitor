@@ -92,11 +92,11 @@ public sealed class ComposeRollupDataFloorLiveTests
         Assert.Contains(Minute(today.AddDays(-10).AddHours(10)) + " UTC", notice, StringComparison.Ordinal);
         Assert.DoesNotContain(today.AddDays(-3).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), notice, StringComparison.Ordinal);
 
-        /* The old server's hourly rows cover the whole window: no notice. */
+        /* The old server's hourly rows cover every whole hour of the window: no data-start notice. */
         var oldServer = await RunAsync(dataSource, OldServerName, now, ct);
         Assert.True(oldServer.Error is null, $"compose run failed: {oldServer.Error}");
         Assert.Contains("_hourly", (string)oldServer.Payload!["sql"]!, StringComparison.Ordinal);
-        Assert.Null(oldServer.Payload["notice"]);
+        Assert.DoesNotContain("partial window:", oldServer.Payload["notice"]?.GetValue<string>() ?? string.Empty, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -148,11 +148,11 @@ public sealed class ComposeRollupDataFloorLiveTests
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         /* The first run measures the store's coverage and caches it per data source: the boundary is the successor's
-           first bucket, 8 days back. The deep server's superseded hourly covers the whole window, so it has no notice. */
+           first bucket, 8 days back. The deep server's superseded hourly covers every whole hour of the window, so it has no data-start notice. */
         var deep = await RunAsync(dataSource, StitchedDeepServerName, now, ct);
         Assert.True(deep.Error is null, $"compose run failed: {deep.Error}");
         Assert.Contains("UNION ALL", (string)deep.Payload!["sql"]!, StringComparison.Ordinal);
-        Assert.Null(deep.Payload["notice"]);
+        Assert.DoesNotContain("partial window:", deep.Payload["notice"]?.GetValue<string>() ?? string.Empty, StringComparison.Ordinal);
 
         await InsertDailyAsync(connection, StitchedScopedServerId, StitchedScopedServerName, today.AddDays(-19), today.AddDays(-1), ct);
         await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, today.AddDays(-21), today.AddDays(1), ct);

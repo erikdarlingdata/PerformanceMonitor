@@ -11,8 +11,10 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -209,6 +211,47 @@ VALUES ($1, $2, $3, $4, 'appdb', 'public', $5, 'id', -1, 0, 8, 0.1, $6, 3)",
                 await DarlingMcpPgBlockingTools.GetPgBlocking(dataSource, ServerName, limit: 25)).RootElement;
             Assert.False(whole.GetProperty("truncated").GetBoolean(),
                 "a page that holds every chain must not say it was cut");
+        });
+    }
+
+    /// <summary>#13525: a root with more samples than the page holds pushes no other root out when the caller asks for one chain per root.</summary>
+    [Fact]
+    public async Task Blocking_OnePerRoot_NamesEachRoot_AndCountsRootsForTheCut()
+    {
+        await RunSeededAsync(async (dataSource, connection, ct, at) =>
+        {
+            /* Pid 200 is sampled three times with two victims. Pid 400 is sampled once with one victim. */
+            for (var minute = 0; minute < 3; minute++)
+            {
+                var collectionId = CollectionIdGenerator.Next();
+                await SeedBlockingEdgeAsync(connection, ct, at.AddMinutes(minute), 1, 100, 2, 200, collectionId);
+                await SeedBlockingEdgeAsync(connection, ct, at.AddMinutes(minute), 3, 101, 2, 200, collectionId);
+            }
+
+            await SeedBlockingEdgeAsync(connection, ct, at.AddMinutes(3), 5, 300, 4, 400);
+
+            async Task<(int[] Roots, bool Truncated, bool Stated)> ReadAsync(int limit, bool onePerRoot)
+            {
+                var context = new DefaultHttpContext { RequestAborted = ct };
+                context.Request.QueryString = new QueryString($"?server={ServerName}&limit={limit}" + (onePerRoot ? "&one_per_root=true" : ""));
+                var reply = JsonDocument.Parse(await DarlingWebEndpoints.BuildReadDispatch()["get_pg_blocking"](context, dataSource, null!)).RootElement;
+                return (reply.GetProperty("chains").EnumerateArray().Select(c => c.GetProperty("root_pid").GetInt32()).ToArray(),
+                    reply.GetProperty("truncated").GetBoolean(), reply.TryGetProperty("one_per_root", out _));
+            }
+
+            var samples = await ReadAsync(2, onePerRoot: false);
+            Assert.Equal(new[] { 200, 200 }, samples.Roots);
+            Assert.True(samples.Truncated);
+            Assert.False(samples.Stated);
+
+            var roots = await ReadAsync(2, onePerRoot: true);
+            Assert.Equal(new[] { 200, 400 }, roots.Roots);
+            Assert.False(roots.Truncated, "both roots are on the page");
+            Assert.True(roots.Stated);
+
+            var cut = await ReadAsync(1, onePerRoot: true);
+            Assert.Equal(new[] { 200 }, cut.Roots);
+            Assert.True(cut.Truncated, "a page of 1 root cut from 2 must say it was cut");
         });
     }
 

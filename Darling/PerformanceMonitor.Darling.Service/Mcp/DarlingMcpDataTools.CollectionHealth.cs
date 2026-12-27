@@ -891,7 +891,7 @@ ORDER BY server_name";
     /// the tool answers with.</summary>
     internal static IReadOnlyList<object> HeaviestCollectorRows(
         IEnumerable<CollectorHealth> rows, IReadOnlyDictionary<string, CollectorRunTimeReading> runTimes) =>
-        SweepPressureReport.HeaviestOf(rows.Select(ToSweepCost))
+        SweepPressureReport.HeaviestOf(rows.Where(r => !r.SwitchedOff).Select(ToSweepCost))
             .Select(r => (object)new
             {
                 collector = r.Collector,
@@ -926,7 +926,7 @@ ORDER BY server_name";
     /// row's scheduled interval, so an interval override that crosses the daily line moves the row here too.
     /// </summary>
     internal static IEnumerable<CollectorHealth> SweepBodyRows(IEnumerable<CollectorHealth> rows) =>
-        rows.Where(r => !DarlingWorker.RunsDetached(r.CollectorName, r.FrequencyMinutes));
+        rows.Where(r => !r.SwitchedOff && !DarlingWorker.RunsDetached(r.CollectorName, r.FrequencyMinutes));
 
     /// <summary>
     /// #4999: <see cref="SweepBodyRows"/> for <see cref="SweepPressureClassifier.Compute"/>. It charges <see cref="CollectorHealth.P95ChargedMs"/>

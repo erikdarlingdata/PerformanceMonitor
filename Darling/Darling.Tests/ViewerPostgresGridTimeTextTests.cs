@@ -355,8 +355,8 @@ public sealed class ViewerPostgresGridTimeTextTests
             }
 
             /* #7428: text the display row derives from reader columns (the Query ID cell's words, the Statement column's
-               placeholder, the Counter Reset column's Yes or No), so there is no reader property of the same name. */
-            if (property.Name is "QueryIdText" or "StatementText" or "CounterResetText")
+               placeholder, the Counter Reset and Granted columns' Yes or No), so there is no reader property of the same name. */
+            if (property.Name is "QueryIdText" or "StatementText" or "CounterResetText" or "GrantedText")
             {
                 continue;
             }
