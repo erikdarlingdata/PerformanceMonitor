@@ -414,6 +414,75 @@ public sealed class ActiveQueriesSnapshotListLiveTests
         }
     }
 
+    /// <summary>
+    /// #13720: every run of the range failed for one database of an Azure SQL Database server, so nobody knows whether something ran there. One
+    /// run that did read it makes the answer empty again, and it still names the database.
+    /// </summary>
+    [Fact]
+    public async Task ARangeInWhichNoRunReadThePickedDatabase_IsUnavailable_AndOneRunThatDidMakesItEmpty()
+    {
+        const string missed = "SnapDbMissed";
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live active-queries snapshot list test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            var end = await SeedAsync(cs!, ct);
+            using var connection = new NpgsqlConnection(cs);
+            await connection.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"UPDATE collect.servers SET sql_engine_edition = 5 WHERE server_id = {ServerId}");
+            async Task LogAsync(double minutesAgo, string? note) =>
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message) VALUES ($1, $2, $3, 'query_snapshots', $4, 1000, 'SUCCESS', 1, $5)",
+                    CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(end.AddMinutes(-minutesAgo)), (object?)note ?? DBNull.Value);
+            foreach (var minutesAgo in new[] { 4.9, 3.9, 2.9 })
+                await LogAsync(minutesAgo, EnumeratedCollectorDriver.BuildPartialFailureNote(1, 3, [missed], "timeout"));
+
+            async Task<JsonElement> AskAsync(string? database, bool list = false, string? wait = null, bool related = false) =>
+                Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, database_name: database, wait_type: wait, snapshots_only: list, related: related, cancellationToken: ct));
+            static string? Incomplete(JsonElement answer) =>
+                (answer.TryGetProperty("hints", out var hints) ? hints : answer).TryGetProperty("snapshot_incomplete", out var text) ? text.GetString() : null;
+
+            foreach (var list in new[] { false, true })
+            {
+                var none = await AskAsync(missed, list);
+                Assert.Equal("unavailable", none.GetProperty("status").GetString());
+                Assert.Contains(missed, Incomplete(none), StringComparison.Ordinal);
+                Assert.Contains(missed, none.GetProperty("message").GetString(), StringComparison.Ordinal);
+            }
+
+            Assert.Null(Incomplete(await AskAsync(DbA)));
+            var rows = await AskAsync(null);
+            Assert.True(rows.GetProperty("queries").GetArrayLength() > 0);
+            Assert.Contains("3 of 3", Incomplete(rows), StringComparison.Ordinal);
+
+            await LogAsync(1, null);
+            foreach (var list in new[] { false, true })
+            {
+                var some = await AskAsync(missed, list);
+                Assert.Equal("empty", some.GetProperty("status").GetString());
+                Assert.Contains("3 of 4", Incomplete(some), StringComparison.Ordinal);
+            }
+
+            var filtered = await AskAsync(missed);
+            Assert.True(filtered.GetProperty("hints").TryGetProperty("window_truncated", out _));
+            var drill = await AskAsync(null, wait: "PAGEIOLATCH_SH", related: true);
+            Assert.Equal("empty", drill.GetProperty("status").GetString());
+            Assert.Contains("3 of 4", Incomplete(drill), StringComparison.Ordinal);
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"UPDATE collect.servers SET sql_engine_edition = 3 WHERE server_id = {ServerId}");
+            Assert.Null(Incomplete(await AskAsync(missed)));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static async Task<DateTime> SeedAsync(string cs, CancellationToken ct)
     {
         using var connection = new NpgsqlConnection(cs);

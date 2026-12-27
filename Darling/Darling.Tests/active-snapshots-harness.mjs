@@ -86,7 +86,7 @@ const answerFor = (name, q) => {
   }
   if (q.get("snapshots_only") === "true") {
     if (scenario === "listEmptyIncomplete") return { status: "unavailable", message: "No snapshot to list.", hints: { snapshot_incomplete: "LIST-MISSED db9" } };
-    if (scenario === "listEmpty") return { status: "empty", message: "No active query snapshots found in the requested time range." };
+    if (scenario === "listEmpty" || scenario.startsWith("range")) return { status: "empty", message: "No active query snapshots found in the requested time range." };
     return { server: "a", hours_back: 1, total_snapshot_times: 3, snapshot_times_returned: 3, truncated: false, snapshots: SNAPSHOTS, ...(scenario === "incomplete" ? { snapshot_incomplete: "LIST-MISSED db9" } : {}) };
   }
   const one = q.get("collection_time");
@@ -95,6 +95,11 @@ const answerFor = (name, q) => {
     return { server: "a", hours_back: 1, collection_time: one, queries: rowsAt(one, hit ? hit.row_count : 0), ...(scenario === "incomplete" ? { snapshot_incomplete: "ROWS-MISSED db9" } : {}) };
   }
   if (scenario === "listEmptyIncomplete") return { status: "empty", message: "No rows." };
+  /* Longer than the page shows of a tool's own message, so the page words the answer itself. */
+  const long = "The tool's own long sentence. " + "It goes on. ".repeat(40);
+  if (scenario === "rangeUnavailable") return { status: "unavailable", message: long, hints: { snapshot_incomplete: "RANGE-MISSED db9" } };
+  if (scenario === "rangeEmpty") return { status: "empty", message: long, hints: { snapshot_incomplete: "RANGE-MISSED db9", window_truncated: false } };
+  if (scenario === "rangeRows") return { server: "a", hours_back: 1, queries: rowsAt(SNAPSHOTS[0].collection_time, 1), snapshot_incomplete: "RANGE-MISSED db9" };
   return { server: "a", hours_back: 1, queries: SNAPSHOTS.flatMap((s) => rowsAt(s.collection_time, s.row_count)) };
 };
 globalThis.fetch = async (url) => {
@@ -154,7 +159,7 @@ const choose = async (root, value) => {
 };
 
 const out = {};
-if (scenario === "default" || scenario === "incomplete" || scenario === "listEmpty" || scenario === "listEmptyIncomplete" || scenario === "kept") {
+if (scenario === "default" || scenario === "incomplete" || scenario === "listEmpty" || scenario.startsWith("range") || scenario === "listEmptyIncomplete" || scenario === "kept") {
   out.first = report(await draw());
 } else if (scenario === "pick") {
   const root = await draw();

@@ -146,7 +146,7 @@ public partial class ViewerServerTab
     /// The newest stored batch, and what its run did not read (#13682, #13703). Only a server read database by database has a run
     /// that can leave some out. A failed read of that says nothing and leaves the batch.
     /// </summary>
-    private async Task<(LatestSnapshotRead Batch, PerformanceMonitor.Darling.Storage.SnapshotRunReach? Reach)> ReadLatestSnapshotAsync(bool includeMonitor)
+    private async Task<(LatestSnapshotRead Batch, PerformanceMonitor.Collectors.SnapshotRunReach? Reach)> ReadLatestSnapshotAsync(bool includeMonitor)
     {
         LatestSnapshotRead batch;
         if (QueriesReadsOverride?.ActiveQueriesLatest is { } latest)
@@ -338,7 +338,7 @@ public partial class ViewerServerTab
 
             LatestSnapshotIndicator.Text = "Loading...";
             LatestSnapshotRead batch;
-            PerformanceMonitor.Darling.Storage.SnapshotRunReach? reach;
+            PerformanceMonitor.Collectors.SnapshotRunReach? reach;
             IReadOnlyList<string> databases;
             bool includeMonitor;
             do

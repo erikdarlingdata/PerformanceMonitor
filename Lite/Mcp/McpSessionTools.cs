@@ -86,6 +86,15 @@ public sealed partial class McpSessionTools
                 () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.QuerySnapshots, resolved.ServerId, requestedStart, windowEnd),
                 requestedStart, windowEnd, "query_snapshots", emptyAnswer: rows.Count == 0);
 
+            /* #13720: a run that did not read a database is no proof that nothing ran there. Darling's twin is SnapshotRangeAsync. */
+            var range = await ExplainingRead.OrElseAsync(
+                async _ => await dataService.GetSqlEngineEditionAsync(resolved.ServerId) == CollectorEngineCapability.AzureSqlDatabaseEngineEdition
+                    ? await dataService.GetSnapshotRangeReachAsync(resolved.ServerId, requestedStart, windowEnd, filter is null ? [] : [filter])
+                    : SnapshotRangeReach.Complete,
+                SnapshotRangeReach.Complete,
+                ex => AppLogger.Warn("Mcp", $"The runs behind a range of query snapshots could not be read, so get_active_queries answers without what they left out: {ex.Message}"),
+                System.Threading.CancellationToken.None);
+
             if (rows.Count == 0)
             {
                 /* A filtered miss is not a collection miss — Darling's twin's words. */
@@ -97,13 +106,12 @@ public sealed partial class McpSessionTools
                 if (drillEmpty != null && !showsAll)
                 {
                     return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd,
-                        McpHelpers.Status("empty", drillEmpty, notice.AsHints()), requestedStart, "query_snapshots");
+                        range.EmptyAnswer(drillEmpty, notice.AsHints()), requestedStart, "query_snapshots");
                 }
 
                 if (narrowed || (waitFilter != null && !showsAll))
                 {
-                    return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status(
-                        "empty",
+                    return await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, range.EmptyAnswer(
                         $"No active query snapshots on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} matched "
                         + DescribeActiveQueryFilters(filter, blocking_only, showsAll ? null : waitFilter)
                         + (tagScope.Active ? $" (query tag '{tagScope.Requested}')" : "")
@@ -118,7 +126,7 @@ public sealed partial class McpSessionTools
                     /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Darling's twin. */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "query_snapshots",
                         await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd,
-                            McpHelpers.Status("empty", drillEmpty ?? "No active query snapshots found in the requested time range." + (include_monitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them."), notice.AsHints()), requestedStart, "query_snapshots"));
+                            range.EmptyAnswer(drillEmpty ?? "No active query snapshots found in the requested time range." + (include_monitor ? "" : " The monitor's own statements are left out. Pass include_monitor=true to include them."), notice.AsHints()), requestedStart, "query_snapshots"));
             }
 
             var truncated = rows.Count > limit;
@@ -214,6 +222,7 @@ public sealed partial class McpSessionTools
                 appliedFilters["tag"] = sessionTagName;
             }
 
+            if (range.Text != null) activePayload["snapshot_incomplete"] = range.Text;
             if (view != null)
             {
                 activePayload["wait_view"] = new System.Text.Json.Nodes.JsonObject

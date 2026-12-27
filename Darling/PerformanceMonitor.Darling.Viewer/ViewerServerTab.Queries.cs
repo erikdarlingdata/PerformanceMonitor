@@ -19,6 +19,8 @@ using System.Windows.Controls;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
+using SnapshotRunReach = PerformanceMonitor.Collectors.SnapshotRunReach;
+
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>

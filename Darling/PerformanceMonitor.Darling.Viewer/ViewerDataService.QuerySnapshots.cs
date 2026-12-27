@@ -14,6 +14,8 @@ using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
+using SnapshotRunReach = PerformanceMonitor.Collectors.SnapshotRunReach;
+
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>The newest stored capture: its time, null when none passes the filter on the monitor's own statements, and the rows to show.</summary>
@@ -407,7 +409,7 @@ public sealed partial class ViewerDataService
     /// <summary>What the run behind the capture at <paramref name="captureTimeUtc"/> did not read (#13682, #13703). Null when it read every
     /// database, or when no run can be tied to the capture for certain.</summary>
     internal Task<SnapshotRunReach?> GetSnapshotRunReachAsync(int serverId, DateTime captureTimeUtc, CancellationToken cancellationToken = default) =>
-        SnapshotRunReach.ReadAsync(_dataSource, serverId, captureTimeUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+        SnapshotRunNotes.ReadAsync(_dataSource, serverId, captureTimeUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
 
     /// <summary>
     /// The stored estimated plan for one snapshot row. query_snapshots enforces no key uniqueness, so <c>IS NOT NULL</c> and

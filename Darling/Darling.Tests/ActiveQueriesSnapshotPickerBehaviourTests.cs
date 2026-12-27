@@ -94,6 +94,14 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
         Assert.Contains("LIST-MISSED db9", none.GetProperty("subtitle").GetString());
     }
 
+    /// <summary>#13720: the table over the whole window names the database its runs did not read, with rows and without.</summary>
+    [Theory]
+    [InlineData("rangeRows")]
+    [InlineData("rangeEmpty")]
+    [InlineData("rangeUnavailable")]
+    public void ARangeThatMissedADatabase_SaysSoInTheTable(string scenario) =>
+        Assert.Contains("RANGE-MISSED db9", Run(scenario).GetProperty("first").GetProperty("subtitle").GetString());
+
     [Fact]
     public void ThePickerListsEverySnapshotWithItsRowCount_BetweenTheLatestAndAllChoices()
     {

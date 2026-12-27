@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -215,7 +216,9 @@ public sealed partial class DarlingMcpSessionTools
             var rows = view?.Rows ?? page!.Rows;
 
             /* #13703: a snapshot that did not read a database is no proof that nothing ran there. */
-            var incomplete = snapshotAt == null ? null
+            var range = snapshotAt != null ? SnapshotRangeReach.Complete
+                : await SnapshotRangeAsync(postgres, resolved.ServerId, from, to, databases, logger, cancellationToken);
+            var incomplete = snapshotAt == null ? range.Text
                 : await SnapshotIncompleteAsync(postgres, resolved.ServerId, snapshotAt, from, to, databases, includeMonitor, logger, cancellationToken);
             if (snapshotAt != null && rows.Count == 0)
                 return McpHelpers.Status(
@@ -246,13 +249,12 @@ public sealed partial class DarlingMcpSessionTools
                 if (drillEmpty != null && !showsAll)
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
-                        McpHelpers.Status("empty", drillEmpty, notice.AsHints()), cancellationToken, windowStart, snapshotCollector: "query_snapshots");
+                        range.EmptyAnswer(drillEmpty, notice.AsHints()), cancellationToken, windowStart, snapshotCollector: "query_snapshots");
                 }
 
                 if (narrowed || (waitFilter != null && !showsAll))
                 {
-                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status(
-                        "empty",
+                    return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, range.EmptyAnswer(
                         $"No active query snapshots on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} matched "
                         + DescribeActiveQueryFilters(databases, blocking_only, showsAll ? null : waitFilter)
                         + (tagFilter.Active ? $" (query tag '{tagFilter.Requested}')" : "")
@@ -266,7 +268,7 @@ public sealed partial class DarlingMcpSessionTools
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", (windowStart, now), cancellationToken)
                     /* #10204: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Lite's twin. */
                     ?? await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots",
-                        await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty", drillEmpty ?? "No active query snapshots found in the requested time range." + MonitorLeftOutNote(includeMonitor), notice.AsHints()), cancellationToken, windowStart, snapshotCollector: "query_snapshots"), cancellationToken);
+                        await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, range.EmptyAnswer(drillEmpty ?? "No active query snapshots found in the requested time range." + MonitorLeftOutNote(includeMonitor), notice.AsHints()), cancellationToken, windowStart, snapshotCollector: "query_snapshots"), cancellationToken);
             }
 
             var truncated = rows.Count > limit;
