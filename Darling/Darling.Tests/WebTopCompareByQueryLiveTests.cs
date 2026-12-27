@@ -445,6 +445,7 @@ public sealed class WebTopCompareByQueryLiveTests
     [InlineData("changed after the range", 60, 16)]
     [InlineData("changed between the periods", 15, 16)]
     [InlineData("failed read", 60, 16)]
+    [InlineData("failed since before the window", 60, 16)]
     [InlineData("failed ever since", 60, 16)]
     [InlineData("began in the baseline", 60, 16)]
     [InlineData("quiet start", 60, 16)]
@@ -475,6 +476,14 @@ public sealed class WebTopCompareByQueryLiveTests
                 /* The day before was watched, so a read of the other databases there is empty and not unavailable. */
                 await SteadyQueryStoreSeed.LogRunsAsync(connection, yesterday.AddHours(-2), yesterday.AddHours(1), failed: false, ct);
                 await SteadyQueryStoreSeed.FailTheLastReadAsync(connection, intervalMinutes, end.AddMinutes(-2), ct);
+                break;
+            case "failed since before the window":
+                /* Its last read was at 15:03, and the other databases are idle: raw holds no row of 15:00 to 16:00, and the database is read over 14:00 to 15:00. */
+                await SteadyQueryStoreSeed.ReadRawOnlyAsync(connection, ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND collection_time > $2", SteadyQueryStoreSeed.ServerId, end.Date.AddHours(15));
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, yesterday.AddHours(-2), yesterday.AddHours(1), failed: false, ct);
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, end.Date.AddHours(15.05), end.Date.AddHours(15.05), failed: false, ct);
+                await SteadyQueryStoreSeed.LogRunsAsync(connection, end.Date.AddHours(15.1), end.AddMinutes(-2), failed: true, ct);
                 break;
             case "failed ever since":
                 /* The run at 16:58 is the last that read it, more than two days of runs ago. */
@@ -509,6 +518,7 @@ public sealed class WebTopCompareByQueryLiveTests
                 read.Add(JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top", query)).RootElement);
             }
 
+            Assert.All(read, half => Assert.True(half.TryGetProperty("queries", out _), half.ToString()));
             return (read, read.Select(half => Assert.Single(half.GetProperty("queries").EnumerateArray()).GetProperty("execution_count").GetInt64()).ToArray());
         }
 
@@ -526,7 +536,7 @@ public sealed class WebTopCompareByQueryLiveTests
         var began = change == "began in the baseline";
         Assert.Equal([expected, began || change == "quiet start" ? expected * 3 / 4 : expected], executions);
         Assert.Equal(expectedEndHour, halves[0].GetProperty("window_end").GetDateTime().ToUniversalTime().TimeOfDay.TotalHours);
-        Assert.Equal(change == "failed read" || began, halves[0].TryGetProperty("left_out_note", out _));
+        Assert.Equal(change is "failed read" or "failed since before the window" || began, halves[0].TryGetProperty("left_out_note", out _));
         Assert.Equal(began, halves[1].TryGetProperty("counted_from", out var from));
         if (began)
         {
@@ -542,6 +552,27 @@ public sealed class WebTopCompareByQueryLiveTests
             var (again, counts) = await CompareAsync();
             Assert.Equal([expected, expected], counts);
             Assert.False(again[0].TryGetProperty("left_out_note", out _));
+        }
+        else if (change == "failed since before the window")
+        {
+            /* The window without a row says nothing about the one that was read, and a read by keys answers the same facts. */
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var keyed = JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top",
+                Query(SteadyQueryStoreSeed.ServerName, hours, end) + "&with_window_end=true&compare_shift_days=1&finished_shift_days=0&keys="
+                + Uri.EscapeDataString("""[["d","0x0000000000000001"]]"""))).RootElement;
+            foreach (var half in new[] { halves[0], keyed })
+            {
+                Assert.False(half.GetProperty("window_truncated").GetBoolean());
+                Assert.Equal(halves[0].GetProperty("effective_start").GetString(), half.GetProperty("effective_start").GetString());
+            }
+
+            /* The data of the others starts inside their window, after the late one's: that one counts its whole hour. */
+            var part = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTopOfFinishedIntervals(
+                source, SteadyQueryStoreSeed.ServerName, hours, DatabaseFilter.Of(null), end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), 0, 1,
+                (databases, _, _) => Task.FromResult(databases.Names is { Count: > 0 } ? """{"queries":[{"database_name":"d"}]}"""
+                    : """{"queries":[{"database_name":"x"}],"history_source":"raw","window_truncated":true,"effective_start":"2026-09-20T15:30:00Z"}"""), null, null, ct)).RootElement;
+            var late = part.GetProperty("queries").EnumerateArray().Single(row => row.GetProperty("database_name").GetString() == "d");
+            Assert.Equal(1, late.GetProperty("compared_hours").GetDouble());
         }
         else if (change == "failed read")
         {
