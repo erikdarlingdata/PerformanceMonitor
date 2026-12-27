@@ -115,7 +115,7 @@ VALUES
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
 
         /* The seeded reading is 16. */
-        foreach (var (schedulers, expected) in new (int?, int)[] { (4, 0), (32, 1), (null, 1) })
+        foreach (var (cpus, online, expected) in new (int?, int?, int)[] { (4, null, 0), (32, null, 1), (null, null, 1), (32, 8, 0), (32, 0, 1), (4, 32, 1) })
         {
             await using (var connection = await OpenWithSearchPathAsync(scratch.ConnectionString, ct))
             {
@@ -126,7 +126,12 @@ VALUES
                     "DELETE FROM server_properties WHERE server_id = $1", TestServerId);
                 await DarlingMcpTestData.ExecAsync(connection, ct,
                     "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, cpu_count) VALUES ($1,$2,$3,$4,$5)",
-                    CollectionIdGenerator.Next(), seedTime, TestServerId, TestServerName, (object?)schedulers ?? DBNull.Value);
+                    CollectionIdGenerator.Next(), seedTime, TestServerId, TestServerName, (object?)cpus ?? DBNull.Value);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "DELETE FROM cpu_scheduler_stats WHERE server_id = $1", TestServerId);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO cpu_scheduler_stats (collection_id, collection_time, server_id, server_name, scheduler_count) VALUES ($1,$2,$3,$4,$5)",
+                    CollectionIdGenerator.Next(), seedTime, TestServerId, TestServerName, (object?)online ?? DBNull.Value);
             }
 
             var facts = await new PgFactCollector(postgres).CollectFactsAsync(context);

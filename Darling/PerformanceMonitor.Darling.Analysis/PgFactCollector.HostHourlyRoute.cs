@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -73,29 +74,33 @@ public sealed partial class PgFactCollector
 
     /// <summary>
     /// #11356: the two cases where a test against the rollup's per-hour maximum can differ from the per-row test. A max degree of parallelism
-    /// above the high-DOP floor keeps the read on raw. An unlimited one with more schedulers than the floor returns that count (#13799),
-    /// and the read stays on raw only when the rollup holds a maximum above it.
+    /// above the high-DOP floor keeps the read on raw. An unlimited one returns the scheduler limit (#13799), which the statement is bound to,
+    /// and above the floor the read stays on raw when the rollup holds a maximum above it.
     /// </summary>
     private static async Task<(bool CapsAboveFloor, long? SchedulerLimit)> ReadDopLimitAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, AnalysisContext context)
     {
-        async Task<long?> ReadAsync(string sql)
+        await using var settingCmd = new NpgsqlCommand(CurrentMaxDopSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
+        settingCmd.Parameters.AddWithValue(context.ServerId);
+        settingCmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+        var setting = await settingCmd.ExecuteScalarAsync(context.CancellationToken);
+        if (setting is null or DBNull)
         {
-            await using var cmd = new NpgsqlCommand(sql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
-            cmd.Parameters.AddWithValue(context.ServerId);
-            cmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
-            var value = await cmd.ExecuteScalarAsync(context.CancellationToken);
-            return value is null or DBNull ? null : ToInt64(value);
+            return (false, null);
         }
 
-        var setting = await ReadAsync(CurrentMaxDopSql);
-        if (setting != FactThresholds.QueryHighDop.MaxDopUnlimited)
+        var cap = ToInt64(setting);
+        if (cap != FactThresholds.QueryHighDop.MaxDopUnlimited)
         {
-            return (setting > FactThresholds.QueryHighDop.DopFloor, null);
+            return (cap > FactThresholds.QueryHighDop.DopFloor, null);
         }
 
-        var schedulers = await ReadAsync(SchedulerCountSql);
-        return (false, schedulers > FactThresholds.QueryHighDop.DopFloor ? schedulers : null);
+        await using var limitCmd = new NpgsqlCommand(SchedulerLimitSql, connection, transaction) { CommandTimeout = FactCommandTimeoutSeconds };
+        limitCmd.Parameters.AddWithValue(context.ServerId);
+        limitCmd.Parameters.AddWithValue(AsNaive(context.LatestValueStartFor(CpuSchedulerStatsCollector.Instance.Name)));
+        limitCmd.Parameters.AddWithValue(AsNaive(context.TimeRangeEnd));
+        var limit = await limitCmd.ExecuteScalarAsync(context.CancellationToken);
+        return (false, limit is null or DBNull ? null : ToInt64(limit));
     }
 
     private static async Task<long?> HostHourlyMaxDopAsync(

@@ -30,7 +30,7 @@ public sealed partial class PgFactCollector
        (#13799), and an unknown setting or scheduler count leaves the count unchanged. The setting is the newest capture at or before $3, the window's end. */
     public static string QueryStatsSql => QueryStatsStatement(hostHourly: false);
 
-    /// <summary>#11356: <see cref="QueryStatsSql"/> with the whole hours <c>[$4, $5)</c> read from <c>query_stats_host_hourly</c> and every other row of the window read from raw. Same five columns.
+    /// <summary>#11356: <see cref="QueryStatsSql"/> (whose $4 is the scheduler limit, here $6) with the whole hours <c>[$4, $5)</c> read from <c>query_stats_host_hourly</c> and every other row of the window read from raw. Same five columns.
     /// Not in <see cref="AllSql"/>: that list holds the statements the ungated pins run against the V4 views, and this one reads the rollup table.</summary>
     internal static string QueryStatsHostHourlySql => QueryStatsStatement(hostHourly: true);
 
@@ -76,14 +76,26 @@ AND   capture_time <= $2
 ORDER BY capture_time DESC
 LIMIT 1";
 
-    /// <summary>#13799: the scheduler count an unlimited setting is held to, $1 server, $2 the window's end.</summary>
-    internal const string SchedulerCountSql = @"
-SELECT cpu_count
-FROM server_properties
-WHERE server_id = $1
-AND   collection_time <= $2
-ORDER BY collection_time DESC
-LIMIT 1";
+    /// <summary>
+    /// #13799: the schedulers an unlimited setting is held to, $1 server, $2 the scheduler stats lookback start, $3 the window's end: the newest
+    /// online count, else the CPU count, which affinity and edition limits do not lower.
+    /// </summary>
+    internal const string SchedulerLimitSql = @"
+SELECT COALESCE(
+    (SELECT scheduler_count
+     FROM cpu_scheduler_stats
+     WHERE server_id = $1
+     AND   collection_time >= $2
+     AND   collection_time <= $3
+     AND   scheduler_count > 0
+     ORDER BY collection_time DESC
+     LIMIT 1),
+    (SELECT CASE WHEN cpu_count >= 1 THEN cpu_count END
+     FROM server_properties
+     WHERE server_id = $1
+     AND   collection_time <= $3
+     ORDER BY collection_time DESC
+     LIMIT 1))";
 
     /// <summary>
     /// #13799: the highest <c>max_dop</c> the rollup holds in <c>[$2, $3)</c>. Above the scheduler count, one hour's maximum can hide a real
@@ -107,16 +119,6 @@ WITH current_maxdop AS
     AND   capture_time <= $3
     ORDER BY capture_time DESC
     LIMIT 1
-),
-/* #13799: unlimited MAXDOP is held to the schedulers: cpu_count, not vcore_count, since a query can use every scheduler. */
-current_schedulers AS
-(
-    SELECT CASE WHEN cpu_count >= 1 THEN cpu_count END AS scheduler_limit
-    FROM server_properties
-    WHERE server_id = $1
-    AND   collection_time <= $3
-    ORDER BY collection_time DESC
-    LIMIT 1
 )
 /* #11344: one row per query, then the counts. The COUNT(DISTINCT ...) form sorted every snapshot row on its key (a spill to disk on a
    busy store) after joining each row to current_maxdop. The group key is the one the DISTINCT counts used, so the counts are the same.
@@ -125,7 +127,7 @@ current_schedulers AS
    severity as 20 queries. A NULL hash collapses to one per database, as for spilling_queries. The concatenated key is kept: a
    database name that contains '/' makes a two-column key count differently. bool_or ignores a NULL test, as the CASE did, and the
    current setting is read once as a scalar, with the same rule as QueryHighDopSignature.HighDopQueriesCountSql (a missing row
-   makes no claim, 0 is held to the scheduler count when one is known). */
+   makes no claim, 0 is held to the scheduler count, bound as the last parameter, when one is known). */
 SELECT
     SUM(g.spills) AS total_spills,
     COUNT(*) FILTER (WHERE g.high_dop) AS high_dop_queries,
@@ -139,8 +141,7 @@ FROM
         bool_or(v.max_dop > {FactThresholds.QueryHighDop.DopFloor}
                 AND ((SELECT value_in_use FROM current_maxdop) IS NULL
                      OR ((SELECT value_in_use FROM current_maxdop) = {FactThresholds.QueryHighDop.MaxDopUnlimited}
-                         AND ((SELECT scheduler_limit FROM current_schedulers) IS NULL
-                              OR v.max_dop <= (SELECT scheduler_limit FROM current_schedulers)))
+                         AND ({(hostHourly ? "$6" : "$4")}::bigint IS NULL OR v.max_dop <= {(hostHourly ? "$6" : "$4")}::bigint))
                      OR v.max_dop <= (SELECT value_in_use FROM current_maxdop))) AS high_dop,
         bool_or(v.spills > 0) AS spilled,
         SUM(v.executions) AS executions,
@@ -280,7 +281,8 @@ AND   collection_time <= $3";
                 }
                 else
                 {
-                    statsMid = await UsableHostHourlyMidAsync(connection, transaction, context, queryStatsFamily, "totals", schedulerLimit);
+                    statsMid = await UsableHostHourlyMidAsync(connection, transaction, context, queryStatsFamily, "totals",
+                        schedulerLimit > FactThresholds.QueryHighDop.DopFloor ? schedulerLimit : null);
                 }
 
                 /* #11406: the stamp is read here, on this snapshot, for the span this read takes from raw. */
@@ -294,6 +296,8 @@ AND   collection_time <= $3";
                 {
                     AddMidParameters(cmd, statsSpan);
                 }
+
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = (object?)schedulerLimit ?? DBNull.Value });
 
                 using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
                 if (!await reader.ReadAsync(context.CancellationToken)) return;

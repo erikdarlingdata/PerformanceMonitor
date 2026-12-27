@@ -196,23 +196,45 @@ public sealed class QueryHighDopStaleMaxDopTests : IClassFixture<SharedDuckDbFix
     }
 
     [Theory]
-    [InlineData(4, 39, 0)]
-    [InlineData(32, 16, 1)]
-    [InlineData(32, 39, 0)]
-    [InlineData(128, 64, 1)]
-    [InlineData(128, 96, 1)]
-    [InlineData(128, 129, 0)]
-    [InlineData(null, 39, 1)]
-    public async Task UnlimitedMaxDop_IsHeldToTheSchedulers(int? schedulers, long maxDop, int expected)
+    [InlineData(4, null, 39, 0)]
+    [InlineData(32, null, 16, 1)]
+    [InlineData(32, null, 39, 0)]
+    [InlineData(128, null, 96, 1)]
+    [InlineData(128, null, 129, 0)]
+    [InlineData(null, null, 39, 1)]
+    [InlineData(32, 8, 16, 0)]
+    [InlineData(32, 0, 16, 1)]
+    [InlineData(4, 32, 16, 1)]
+    [InlineData(null, 8, 16, 0)]
+    public async Task UnlimitedMaxDop_IsHeldToTheSchedulers(int? cpus, int? online, long maxDop, int expected)
     {
         await ClearAsync();
         await SeedHighDopQueryStatsAsync(maxDop: maxDop);
         await SeedServerConfigMaxDopAsync(valueInUse: 0, capturedMinutesBeforeWindowEnd: 5);
-        await SeedSchedulersAsync(schedulers);
+        await SeedSchedulersAsync(cpus);
+        await SeedOnlineSchedulersAsync(online);
 
         var facts = await new DuckDbFactCollector(_duckDb).CollectFactsAsync(Context());
 
         Assert.Equal(expected, facts.Count(f => f.Key == "QUERY_HIGH_DOP"));
+    }
+
+    private async Task SeedOnlineSchedulersAsync(int? schedulerCount)
+    {
+        if (schedulerCount is null) return;
+
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO cpu_scheduler_stats (collection_id, collection_time, server_id, server_name, scheduler_count)
+VALUES ($1, $2, $3, $4, $5)";
+        cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+        cmd.Parameters.Add(new DuckDBParameter { Value = WindowEnd.AddMinutes(-5) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+        cmd.Parameters.Add(new DuckDBParameter { Value = schedulerCount.Value });
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private async Task SeedSchedulersAsync(int? cpuCount)
@@ -247,7 +269,7 @@ VALUES ($1, $2, $3, $4, 'Developer Edition (64-bit)', '16.0.4150.1', 'RTM', 3, $
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
-        foreach (var table in new[] { "query_stats", "server_config", "server_properties" })
+        foreach (var table in new[] { "query_stats", "server_config", "server_properties", "cpu_scheduler_stats" })
         {
             using var cmd = connection.CreateCommand();
             cmd.CommandText = $"DELETE FROM {table} WHERE server_id = $1";
