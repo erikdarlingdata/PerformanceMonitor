@@ -105,9 +105,9 @@ public sealed class DarlingMcpQueryTagRuleToolsLiveTests
     {
         var advice = DarlingMcpQueryTagRuleTools.AfterTimeout(serverId, windowHours, 7);
 
-        Assert.Contains("again", advice, StringComparison.Ordinal);
         Assert.Equal(namesServer, advice.Contains("server_id", StringComparison.Ordinal));
         Assert.Equal(namesWindow, advice.Contains("window_hours", StringComparison.Ordinal));
+        Assert.Contains("again", advice, StringComparison.Ordinal);
     }
 
     [Fact]
