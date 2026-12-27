@@ -74,6 +74,7 @@ public partial class ViewerServerTab
             var lastError = read.Run is { } run && run.Status != "SUCCESS" ? run.Error : null;
             var status = newest.Count == 0
                 ? failure?.Message ?? lastError ?? DarlingPgBouncerReader.NoSample(_server.DisplayName)
+                    + (read.RunRead ? "" : " The newest run could not be read, so its error is not known.")
                 : null;
 
             PgBouncerTab.Visibility = Visibility.Visible;

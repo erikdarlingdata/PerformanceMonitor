@@ -374,7 +374,7 @@ public partial class ViewerServerTab
     {
         /* #3691 part a2: the persisted analysis collection caveats, as on the SQL Server Collection Health tab. */
         var caveats = await ExplainOrAsync<List<CollectionCaveatRow>?>(
-            Timed(timer, "collection caveats read", _dataService.GetCollectionCaveatsAsync(_server.ServerId)), null, "Collection Health analysis caveats");
+            Timed(timer, "collection caveats read", _dataService.GetCollectionCaveatsAsync(_server.ServerId))!, null, "Collection Health analysis caveats");
         ClientStep(timer, "PostgreSQL collection caveats grid build", () => ShowCaveats(PgCollectionCaveatsExpander, PgCollectionCaveatsGrid, caveats));
     }
 
@@ -575,7 +575,8 @@ public partial class ViewerServerTab
         }
 
         using var readFanOut = ViewerReadFanOut.Of(2);
-        var coverageTask = Timed(timer, "PostgreSQL schema changes coverage read", _dataService.GetPgSchemaChangesCoverageAsync(_server.ServerId, startUtc, endUtc));
+        var coverageTask = ExplainOrAsync<DarlingPgSchemaChangesReader.PgSchemaCoverage?>(
+            Timed(timer, "PostgreSQL schema changes coverage read", _dataService.GetPgSchemaChangesCoverageAsync(_server.ServerId, startUtc, endUtc))!, null, "PostgreSQL Schema Changes coverage");
         var fetchedTask = Timed(timer, "PostgreSQL schema changes read", _dataService.GetPgSchemaChangesAsync(
             _server.ServerId, startUtc, endUtc, ViewerDataService.PgSchemaChangesRowCap + 1));
         await Task.WhenAll(coverageTask, fetchedTask);
@@ -586,22 +587,23 @@ public partial class ViewerServerTab
         var (rows, truncated, bannerRowCap) = TrimSchemaChanges(fetched);
 
         ClientStep(timer, "PostgreSQL schema changes grid build", () => PgSchemaChangesGrid.ItemsSource = rows.Select(PgDisplay.SchemaChange).ToList());
-        await ShowEventDataStartAsync(PgSchemaChangesDataStartBanner, Task.FromResult(coverage.SinceUtc), "PostgreSQL Schema Changes", startUtc,
+        await ShowEventDataStartAsync(PgSchemaChangesDataStartBanner, Task.FromResult(coverage?.SinceUtc), "PostgreSQL Schema Changes", startUtc,
             rows.Select(r => (DateTime?)r.DetectedAt), bannerRowCap);
 
         var empty = SchemaChangesEmptyText(coverage, _server.DisplayName);
-        var (emptyShort, emptyFull) = coverage.Captured
+        var (emptyShort, emptyFull) = coverage is { Captured: true }
             ? PgRangeNote(await PgWatchedAsync("pg_schema_changes", rows.Count, startUtc, endUtc, timer), empty.Text, empty.Detail ?? empty.Text)
             : (empty.Text, empty.Text);
-        var note = rows.Count > 0 && coverage.Unread.Count > 0 ? empty : PanelNoteParts("pg_schema_changes", rows.Count, emptyShort, emptyFull);
+        var note = rows.Count > 0 && coverage is null or { Unread.Count: > 0 } ? empty : PanelNoteParts("pg_schema_changes", rows.Count, emptyShort, emptyFull);
         ShowNote(PgSchemaChangesNote, note,
             truncated ? (note.Text.Length > 0 ? " " : string.Empty) + $"Showing the newest {ViewerDataService.PgSchemaChangesRowCap}; narrow the window to see the rest." : string.Empty);
     }
 
     /// <summary>#12809: what an empty Schema Changes grid says. A server or a database that no pass has read is not "no change".
     /// The tooltip names every part that was not read, and the note names the first two.</summary>
-    internal static PanelNoteText SchemaChangesEmptyText(DarlingPgSchemaChangesReader.PgSchemaCoverage coverage, string serverName) =>
-        !coverage.Captured ? new($"The schema of {serverName} has not been collected yet.", null)
+    internal static PanelNoteText SchemaChangesEmptyText(DarlingPgSchemaChangesReader.PgSchemaCoverage? coverage, string serverName) =>
+        coverage is null ? new("Which databases were read is not known, so changes can be missing here.", null)
+        : !coverage.Captured ? new($"The schema of {serverName} has not been collected yet.", null)
         : coverage.Unread.Count == 0 ? new("No schema change in this window.", null)
         : new(DarlingPgSchemaChangesReader.UnreadNote(coverage.Unread, 2), DarlingPgSchemaChangesReader.UnreadNote(coverage.Unread));
 
@@ -900,7 +902,8 @@ public partial class ViewerServerTab
         /* Three reads and the data-start probe (#4966): priced together. */
         using var readFanOut = ViewerReadFanOut.Of(4);
 
-        var countsTask = Timed(timer, "PostgreSQL blocking capture counts read", _dataService.GetPgBlockingCaptureCountsAsync(_server.ServerId, startUtc, endUtc));
+        var countsTask = ExplainOrAsync<DarlingPgBlockingReader.PgBlockingCaptureCounts?>(
+            Timed(timer, "PostgreSQL blocking capture counts read", _dataService.GetPgBlockingCaptureCountsAsync(_server.ServerId, startUtc, endUtc))!, null, "PostgreSQL Blocking capture counts");
         var chainsTask = Timed(timer, "PostgreSQL blocking chains read", _dataService.GetPgBlockingChainsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         var cyclesTask = Timed(timer, "PostgreSQL blocking cycles read", _dataService.GetPgBlockingCyclesAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
 
@@ -929,16 +932,23 @@ public partial class ViewerServerTab
            reason the read carries capture counts from collection_log. */
         PerformanceMonitor.Ui.EmptyState.SetMessage(PgBlockingNote, PgCollectorIsGatedOff("pg_blocking")
             ? PanelNote("pg_blocking", 0, string.Empty)
+            : BlockingCapturesNote(counts, chains.Count == 0 && cycles.Count == 0));
+
+        UpdateTruncationBanner(PgBlockingDataStartBanner, await DataStartOrNullAsync(blockingStartTask, "PostgreSQL Blocking"), startUtc);
+    }
+
+    /// <summary>What the blocking grids' note says of the captures. Null counts mean their read failed (#13660).</summary>
+    internal static string BlockingCapturesNote(DarlingPgBlockingReader.PgBlockingCaptureCounts? counts, bool gridsEmpty) =>
+        counts is null
+            ? "How many captures ran is not known, because that read failed."
+              + (gridsEmpty ? " This grid being empty says nothing about whether anything blocked." : "")
             : counts.CapturesTotal == 0
                 ? "No blocking capture ran for this server in this window, so this grid being empty says "
                   + "nothing about whether anything blocked. Check the Overview tab for the pg_blocking "
                   + "collector's status."
                 : $"{counts.CapturesWithBlocking:N0} of {counts.CapturesTotal:N0} captures in this window "
-                  + $"saw blocking{(chains.Count == 0 && cycles.Count == 0 ? ", and none of them produced a chain or a cycle in view" : "")}."
-                  + " Blocking is sampled, so read chain counts against the number of samples.");
-
-        UpdateTruncationBanner(PgBlockingDataStartBanner, await DataStartOrNullAsync(blockingStartTask, "PostgreSQL Blocking"), startUtc);
-    }
+                  + $"saw blocking{(gridsEmpty ? ", and none of them produced a chain or a cycle in view" : "")}."
+                  + " Blocking is sampled, so read chain counts against the number of samples.";
 
     private async Task LoadPgDatabasesSectionAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
@@ -958,6 +968,10 @@ public partial class ViewerServerTab
 
         UpdateTruncationBanner(PgDatabasesDataStartBanner, await DataStartOrNullAsync(databasesStartTask, "PostgreSQL Database Stats"), startUtc);
     }
+
+    /// <summary>The eviction caveat. Null means its read failed, which names no cause on the server (#13660).</summary>
+    internal static string? EvictionNote(DarlingPgStatementReader.PgEvictionInfo? evictions) =>
+        evictions is null ? "Eviction count unknown: its read failed." : PgStatementEvictionNote.Build(evictions);
 
     private async Task LoadPgTopQueriesSectionAsync(DateTime startUtc, DateTime endUtc, bool byStatement, ViewerLoadTimer? timer)
     {
@@ -981,8 +995,9 @@ public partial class ViewerServerTab
         /* #4677: the eviction inputs behind the caveat under the statement grid. Not read when the collector is
            gated off: there are no statements to qualify. */
         var evictionsTask = statementsGatedOff
-            ? Task.FromResult(new DarlingPgStatementReader.PgEvictionInfo(false, null, null))
-            : Timed(timer, "PostgreSQL statement evictions read", _dataService.GetPgStatementEvictionsAsync(_server.ServerId, startUtc, endUtc));
+            ? Task.FromResult<DarlingPgStatementReader.PgEvictionInfo?>(null)
+            : ExplainOrAsync<DarlingPgStatementReader.PgEvictionInfo?>(
+                Timed(timer, "PostgreSQL statement evictions read", _dataService.GetPgStatementEvictionsAsync(_server.ServerId, startUtc, endUtc))!, null, "PostgreSQL statement evictions");
 
         /* #4966: where the grid's table starts, kept OUT of the WhenAll so a probe that throws costs only its banner. */
         var statementsStartTask = statementsGatedOff ? Task.FromResult<DateTime?>(null) : Timed(timer, "PostgreSQL statement stats data start read", StartPgDataStartProbe("pg_statement_stats", startUtc, endUtc));
@@ -1026,7 +1041,7 @@ public partial class ViewerServerTab
         }
 
         /* Same wording as get_pg_top_queries' evictions.note: unknown says so, a counter read as 0 says nothing. */
-        if (!statementsGatedOff && PgStatementEvictionNote.Build(evictionsTask.Result) is { } evictionNote)
+        if (!statementsGatedOff && EvictionNote(evictionsTask.Result) is { } evictionNote)
         {
             PerformanceMonitor.Ui.EmptyState.AddMessage(PgStatementsNote, evictionNote);
         }
@@ -1442,6 +1457,8 @@ public partial class ViewerServerTab
         }
     }
 
+    private static async Task<(bool Read, string? Value)> TrackFunctionsAsync(Task<string?> read) => (true, await read);
+
     /// <summary>#12757: the Functions sub-tab, time per function ordered by self time.</summary>
     private async Task LoadPgFunctionStatsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
@@ -1455,7 +1472,8 @@ public partial class ViewerServerTab
 
         using var readFanOut = ViewerReadFanOut.Of(3);
         var dataStartTask = Timed(timer, "PostgreSQL function stats data start read", StartPgDataStartProbe("pg_function_stats", startUtc, endUtc));
-        var settingTask = Timed(timer, "PostgreSQL track_functions read", _dataService.GetPgTrackFunctionsAsync(_server.ServerId, endUtc));
+        var settingTask = ExplainOrAsync<(bool Read, string? Value)>(
+            TrackFunctionsAsync(Timed(timer, "PostgreSQL track_functions read", _dataService.GetPgTrackFunctionsAsync(_server.ServerId, endUtc))), (false, null), "PostgreSQL track_functions");
         var pageTask = Timed(timer, "PostgreSQL top functions read", _dataService.GetPgTopFunctionsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         await AwaitReadWatchingProbeAsync(Task.WhenAll(pageTask, settingTask), dataStartTask, "PostgreSQL Functions");
         var page = pageTask.Result;
@@ -1465,8 +1483,9 @@ public partial class ViewerServerTab
         UpdateTruncationBanner(PgFunctionStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL Functions"), startUtc);
 
         /* With track_functions off nothing is recorded however well the range was watched, so that reason goes first (#12948). */
-        var emptyNote = PgDisplay.FunctionsEmptyNote(settingTask.Result);
-        var note = settingTask.Result == "none"
+        var setting = settingTask.Result;
+        var emptyNote = setting.Read ? PgDisplay.FunctionsEmptyNote(setting.Value) : PgDisplay.FunctionsSettingUnreadNote;
+        var note = setting.Value == "none"
             ? PanelNote("pg_function_stats", page.Rows.Count, emptyNote)
             : await WatchedPanelNoteAsync("pg_function_stats", page.Rows.Count, emptyNote, startUtc, endUtc, timer);
         if (page.Rows.Count > 0 && page.Rows.Count < page.ActiveFunctions)
@@ -2387,10 +2406,10 @@ public partial class ViewerServerTab
 
             PgPatroniGrid.ItemsSource = PgDisplay.PatroniMembers(read.Snapshot?.Members ?? []);
             PgPatroniPromotionsGrid.ItemsSource = PgDisplay.PatroniPromotions(read.History);
-            var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, endUtc);
+            var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, endUtc, read.RunRead);
             ShowNote(PgPatroniNote, new PanelNoteText(note, null));
             PgPatroniNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated);
+            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun, read.HistoryTruncated, read.HistoryRunRead);
             ShowNote(PgPatroniPromotionsNote, historyNote);
             PgPatroniPromotionsNote.Visibility = historyNote.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             PgPatroniPanel.Visibility = Visibility.Visible;

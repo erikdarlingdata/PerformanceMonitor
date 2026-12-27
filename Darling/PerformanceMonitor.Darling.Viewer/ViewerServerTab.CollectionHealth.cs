@@ -68,7 +68,7 @@ public partial class ViewerServerTab
            Lite wraps a read (SafeQueryAsync), its failure is logged and said on the chart, where a bare one would fail the join below
            and leave both grids, the note and the caveats undrawn. */
         var durationTask = ReadOrNullAsync(() => _dataService.GetCollectorDurationTrendAsync(_server.ServerId, startUtc, endUtc), "Collection Health duration chart");
-        var caveatsTask = ExplainOrAsync<List<CollectionCaveatRow>?>(_dataService.GetCollectionCaveatsAsync(_server.ServerId), null, "Collection Health analysis caveats");
+        var caveatsTask = ExplainOrAsync<List<CollectionCaveatRow>?>(_dataService.GetCollectionCaveatsAsync(_server.ServerId)!, null, "Collection Health analysis caveats");
         /* #8913: the extensions this Aurora engine does not offer ride the same width as the other reads, so the gate below never waits on a read of its own. Other engines have nothing to ask. */
         var notOfferedTask = MonitoredEngineKind.IsAurora(_server.EngineKind)
             ? ExplainOrAsync(_dataService.GetExtensionsNotOfferedAsync(_server.ServerId), _extensionsNotOffered, "Extensions not offered")

@@ -947,7 +947,7 @@ LIMIT 1";
     public sealed record PgPatroniPanelRead(
         DarlingPgPatroniReader.PgPatroniSnapshot? Snapshot, DarlingPgPatroniReader.PgPatroniRun? Run,
         IReadOnlyList<DarlingPgPatroniReader.PgPatroniHistoryRow> History, DarlingPgPatroniReader.PgPatroniRun? HistoryRun,
-        bool HistoryTruncated);
+        bool HistoryTruncated, bool RunRead = true, bool HistoryRunRead = true);
 
     private const int PatroniPromotionsShown = 20;
 
@@ -961,13 +961,21 @@ LIMIT 1";
         }
 
         var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, endUtc, cancellationToken);
-        var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, endUtc, cancellationToken);
-        var historyRun = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, endUtc, cancellationToken);
+        var token = ViewerReadScope.Effective(cancellationToken);
+        var run = DarlingPgPatroniReader.NewestRunOrUnreadAsync(
+            _dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, endUtc, e => LogUnreadRun("Patroni", e), token);
+        var historyRun = DarlingPgPatroniReader.NewestRunOrUnreadAsync(
+            _dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, endUtc, e => LogUnreadRun("Patroni history", e), token);
         var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, PatroniPromotionsShown + 1, endUtc, cancellationToken);
         await Task.WhenAll(snapshot, run, history, historyRun);
         var (promotions, truncated) = McpHelpers.BoundPage(await history, PatroniPromotionsShown);
-        return new PgPatroniPanelRead(await snapshot, await run, promotions, await historyRun, truncated);
+        var (runRead, newestRun) = await run;
+        var (historyRunRead, newestHistoryRun) = await historyRun;
+        return new PgPatroniPanelRead(await snapshot, newestRun, promotions, newestHistoryRun, truncated, runRead, historyRunRead);
     }
+
+    private static void LogUnreadRun(string collector, Exception e) =>
+        ViewerLogger.Warn("ViewerDataService", $"{collector}: the newest run could not be read, so its error is shown as not known | {e.GetType().Name}: {e.Message}");
 
     /// <summary>Whether a PgBouncer address is stored for the server, and the pools to show for the window (#12844).</summary>
     public async Task<(bool HasAddress, DarlingPgBouncerReader.PoolsView Pools)> GetPgBouncerPresenceAsync(
@@ -980,16 +988,19 @@ LIMIT 1";
     }
 
     /// <summary>The other PgBouncer reads of the window (#12844), the same reads <c>get_pg_bouncer</c> serves.</summary>
-    public async Task<(List<DarlingPgBouncerReader.ConsoleRow> Consoles, List<DarlingPgBouncerReader.WaitingPoint> Waiting, DarlingPgBouncerReader.TrafficPage Traffic, DarlingPgBouncerReader.ClientPage Clients, (string Status, string? Error)? Run)> GetPgBouncerAsync(
+    public async Task<(List<DarlingPgBouncerReader.ConsoleRow> Consoles, List<DarlingPgBouncerReader.WaitingPoint> Waiting, DarlingPgBouncerReader.TrafficPage Traffic, DarlingPgBouncerReader.ClientPage Clients, (string Status, string? Error)? Run, bool RunRead)> GetPgBouncerAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default)
     {
         var consoles = DarlingPgBouncerReader.GetConsolesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
         var waiting = DarlingPgBouncerReader.GetWaitingAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
         var traffic = DarlingPgBouncerReader.GetTrafficAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
         var clients = DarlingPgBouncerReader.GetClientsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
-        var run = DarlingPgBouncerReader.GetNewestRunAsync(_dataSource, serverId, endUtc, cancellationToken);
+        var run = ExplainingRead.OrElseAsync(
+            async ct => (Read: true, Run: await DarlingPgBouncerReader.GetNewestRunAsync(_dataSource, serverId, endUtc, ct)),
+            (Read: false, Run: null), e => LogUnreadRun("PgBouncer", e), ViewerReadScope.Effective(cancellationToken));
         await Task.WhenAll(consoles, waiting, traffic, clients, run);
-        return (await consoles, await waiting, await traffic, await clients, await run);
+        var (runRead, newestRun) = await run;
+        return (await consoles, await waiting, await traffic, await clients, newestRun, runRead);
     }
 
     /// <summary>The workers of the newest autovacuum sample in the window and the window's saturation counts (#12132), the same reads <c>get_pg_autovacuum_workers</c> serves.</summary>
