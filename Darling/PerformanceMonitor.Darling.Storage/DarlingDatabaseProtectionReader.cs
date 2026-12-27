@@ -269,7 +269,7 @@ ORDER BY lower(r.database_name), r.database_name";
     /// #10465: the facts without the databases on the server's Excluded Databases list, matched as the collector matches them
     /// (<see cref="DatabaseNamePattern.MatchesAny"/>). The newest capture can predate the save, and a server with every database excluded
     /// writes no newer capture, so filtering at read time makes a save reach every surface. A platform-managed row stays: the collector
-    /// reads an Azure SQL Database's one database regardless, and it is never overdue.
+    /// reads the Azure SQL Database a server was added with even when it is excluded, and the row is never overdue.
     /// </summary>
     public static List<DatabaseProtectionFact> WithoutExcluded(IReadOnlyList<DatabaseProtectionFact> facts, IReadOnlyList<string>? excluded)
     {
