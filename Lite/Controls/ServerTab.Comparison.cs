@@ -216,7 +216,7 @@ public partial class ServerTab : UserControl
     /// <summary>#13665: the Query Stores that stopped in either period, for the databases the grid shows. Null, and nothing is asked, when neither period
     /// has a row. The baseline is asked from its first stored row on, whose read is already under way.</summary>
     private async Task<ComparedQueryStores?> ReadComparedQueryStoresAsync(
-        System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, (DateTime From, DateTime To) current, (DateTime From, DateTime To) baseline, Task<DateTime?> dataStart)
+        System.Collections.Generic.List<QueryStatsComparisonItem> items, (DateTime From, DateTime To) current, (DateTime From, DateTime To) baseline, Task<DateTime?> dataStart)
     {
         if (items.Count == 0)
         {

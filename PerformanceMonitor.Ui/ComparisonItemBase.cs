@@ -57,7 +57,7 @@ public abstract class ComparisonItemBase
     /// <summary>The column tooltip for Exec Delta (#11995).</summary>
     public const string ExecutionDeltaToolTip =
         "Change in executions between the window and the baseline. When the two differ in length (Past week against Yesterday, "
-        + "or older history that is read in whole hours) or only a part of one of them is known, the delta compares executions per hour of each, and the counts shown stay the raw totals.";
+        + "or older history that is read in whole hours) or only a part of one of them is known, the delta compares executions per hour of each, and the counts shown stay the raw totals. It is blank when too much of one was not watched or stored.";
 
     /// <summary>
     /// #11995: records the lengths of the two windows a comparison read covered, so the execution delta compares like with like
