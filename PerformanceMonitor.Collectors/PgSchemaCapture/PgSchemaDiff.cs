@@ -201,14 +201,14 @@ public static class PgSchemaDiff
             ["member_of"] = "member_options"
         };
 
-        private static IReadOnlyDictionary<string, JsonElement> Values(Definition of, string key) =>
+        private static Dictionary<string, JsonElement> Values(Definition of, string key) =>
             of.Properties.TryGetValue(key, out var values) && values.ValueKind == JsonValueKind.Object
                 ? values.EnumerateObject().ToDictionary(v => v.Name, v => v.Value, StringComparer.Ordinal)
-                : new Dictionary<string, JsonElement>();
+                : [];
 
         /// <summary>The names of a list, each name in <paramref name="changed"/> with what is known about its value. A setting's value is never shown.</summary>
         private static string? Named(
-            Definition of, string key, IReadOnlyDictionary<string, JsonElement> values, HashSet<string> changed, bool after) =>
+            Definition of, string key, Dictionary<string, JsonElement> values, HashSet<string> changed, bool after) =>
             !of.Properties.TryGetValue(key, out var names) || names.ValueKind != JsonValueKind.Array
                 ? Text(of.Properties, key)
                 : string.Join(", ", names.EnumerateArray().Select(n => Text(n) ?? string.Empty).Select(name =>
