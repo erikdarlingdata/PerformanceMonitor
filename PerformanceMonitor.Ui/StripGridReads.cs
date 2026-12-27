@@ -22,6 +22,7 @@ internal sealed class StripGridReads
     private int _newestPick;
     private int _drawnLoad;
     private int _drawnPick;
+    private (DateTime StartUtc, DateTime EndUtc) _drawnPickRange;
     private int _loadWhenPickDrew;
     private int _emptiedPick;
     private int _drawnAlone;
@@ -30,8 +31,9 @@ internal sealed class StripGridReads
     /// <summary>Starts a load of the given UTC range. Call it before the load's first await.</summary>
     internal Ticket BeginLoad(DateTime startUtc, DateTime endUtc) => new(this, _newestLoad = ++_newest, isPick: false, startUtc, endUtc);
 
-    /// <summary>Starts a pick. Call it before the pick's first await. <paramref name="carried"/>: the strip raised it again by itself.</summary>
-    internal Ticket BeginPick(bool carried = false)
+    /// <summary>Starts a pick. Call it before the pick's first await. <paramref name="carried"/>: the strip raised it again by itself.
+    /// The UTC range it reads, when given, tells a later load that fails whether the pick's rows lie in the load's range.</summary>
+    internal Ticket BeginPick(bool carried = false, DateTime startUtc = default, DateTime endUtc = default)
     {
         _newestPick = ++_newest;
         if (!carried)
@@ -39,7 +41,7 @@ internal sealed class StripGridReads
             _chosenPick = _newest;
         }
 
-        return new(this, _newestPick, isPick: true, default, default);
+        return new(this, _newestPick, isPick: true, startUtc, endUtc);
     }
 
     /// <summary>The number of the newest read, to ask later what began after it.</summary>
@@ -78,6 +80,9 @@ internal sealed class StripGridReads
             ? number == owner._newestPick && number > owner._drawnLoad && number > owner._emptiedPick
             : number == owner._newest;
 
+        /// <summary>True once this read has drawn its rows, so what fails after that is not the grid's read.</summary>
+        internal bool Drew => number == (isPick ? owner._drawnPick : owner._drawnLoad);
+
         /// <summary>True when this read began after the read <paramref name="other"/>.</summary>
         internal bool BeganAfter(int other) => number > other;
 
@@ -95,6 +100,7 @@ internal sealed class StripGridReads
             if (isPick)
             {
                 (owner._drawnPick, owner._loadWhenPickDrew) = (number, owner._newestLoad);
+                owner._drawnPickRange = (startUtc, endUtc);
             }
             else
             {
@@ -104,8 +110,10 @@ internal sealed class StripGridReads
             return true;
         }
 
-        /// <summary>True when a pick has drawn its rows while this load ran: they are newer than the load, so its failure leaves them.</summary>
-        internal bool PickDrewMeanwhile => !isPick && owner._drawnPick > owner._drawnLoad && owner._loadWhenPickDrew == number;
+        /// <summary>True when a pick has drawn its rows while this load ran: they are newer than the load, so its failure leaves them.
+        /// Rows of a pick that lies outside the load's range do not count: the tab names another range by then (#13796).</summary>
+        internal bool PickDrewMeanwhile => !isPick && owner._drawnPick > owner._drawnLoad && owner._loadWhenPickDrew == number
+            && (owner._drawnPickRange.EndUtc == default || (owner._drawnPickRange.StartUtc < endUtc && owner._drawnPickRange.EndUtc > startUtc));
 
         /// <summary>
         /// #13010: asked once this read's grid read has failed. True when the grid is to be emptied. A pick whose rows go that way is

@@ -309,8 +309,6 @@ SELECT
     transaction_isolation_level,
     dop,
     parallel_worker_count,
-    query_plan IS NOT NULL AS has_query_plan,
-    live_query_plan IS NOT NULL AS has_live_query_plan,
     collection_time,
     login_name,
     host_name,
@@ -370,16 +368,16 @@ ORDER BY w.collection_time DESC, w.cpu_time_ms DESC";
                 TransactionIsolationLevel = reader.IsDBNull(15) ? "" : reader.GetString(15),
                 Dop = reader.IsDBNull(16) ? 0 : reader.GetInt32(16),
                 ParallelWorkerCount = reader.IsDBNull(17) ? 0 : reader.GetInt32(17),
-                HasQueryPlan = reader.IsDBNull(18) ? false : reader.GetBoolean(18),
-                HasLiveQueryPlan = reader.IsDBNull(19) ? false : reader.GetBoolean(19),
-                CollectionTime = reader.IsDBNull(20) ? DateTime.MinValue : reader.GetDateTime(20),
-                LoginName = reader.IsDBNull(21) ? "" : reader.GetString(21),
-                HostName = reader.IsDBNull(22) ? "" : reader.GetString(22),
-                ProgramName = reader.IsDBNull(23) ? "" : reader.GetString(23),
-                OpenTransactionCount = reader.IsDBNull(24) ? 0 : reader.GetInt32(24),
-                PercentComplete = reader.IsDBNull(25) ? 0m : Convert.ToDecimal(reader.GetValue(25)),
-                QueryHash = reader.IsDBNull(26) ? "" : reader.GetString(26),
-                RequestId = reader.IsDBNull(27) ? 0 : reader.GetInt32(27)
+                HasQueryPlan = true, // not asked: see QuerySnapshotRow.HasQueryPlan
+                HasLiveQueryPlan = true,
+                CollectionTime = reader.IsDBNull(18) ? DateTime.MinValue : reader.GetDateTime(18),
+                LoginName = reader.IsDBNull(19) ? "" : reader.GetString(19),
+                HostName = reader.IsDBNull(20) ? "" : reader.GetString(20),
+                ProgramName = reader.IsDBNull(21) ? "" : reader.GetString(21),
+                OpenTransactionCount = reader.IsDBNull(22) ? 0 : reader.GetInt32(22),
+                PercentComplete = reader.IsDBNull(23) ? 0m : Convert.ToDecimal(reader.GetValue(23)),
+                QueryHash = reader.IsDBNull(24) ? "" : reader.GetString(24),
+                RequestId = reader.IsDBNull(25) ? 0 : reader.GetInt32(25)
             });
         }
 
@@ -439,7 +437,7 @@ LIMIT 1";
 
     /// <summary>Estimated plan for a grid row: the in-row <see cref="QuerySnapshotRow.QueryPlan"/> when a
     /// caller (the Live Snapshot handler) already populated it, else a store fetch gated on
-    /// <see cref="QuerySnapshotRow.HasQueryPlan"/> so a row that never had a plan never reaches the store.</summary>
+    /// <see cref="QuerySnapshotRow.HasQueryPlan"/> so a live row without a plan never reaches the store.</summary>
     public Task<string?> ResolveSnapshotEstimatedPlanAsync(int serverId, QuerySnapshotRow row)
     {
         if (row.QueryPlan != null)
@@ -1838,8 +1836,8 @@ public class QuerySnapshotRow
     public bool BlockerInPopulation { get; set; }
 
     /// <summary>
-    /// Whether a plan exists for this capture (#4239). Bulk reads set it from <c>query_plan IS NOT NULL</c> without
-    /// selecting the payload, which is fetched on click. A row built with the payload sets it too.
+    /// False when this capture is known to have no plan. A bulk read makes it true for every row, as DuckDB answers <c>query_plan IS NOT NULL</c> only by
+    /// loading the plans themselves, from the table as from Parquet (#13796). The click reads the plan (#4239), or says that none was stored.
     /// </summary>
     public bool HasQueryPlan { get; set; }
     /// <summary>See <see cref="HasQueryPlan"/> — the same independence, for <see cref="LiveQueryPlan"/>.</summary>

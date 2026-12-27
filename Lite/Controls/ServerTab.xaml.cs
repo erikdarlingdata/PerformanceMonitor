@@ -670,6 +670,8 @@ public partial class ServerTab : UserControl
             /* Live rows come from the server itself, so a collector note from the last range read does not apply. */
             PerformanceMonitor.Ui.EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
             _querySnapshotsFilterMgr!.UpdateData(results);
+            /* #13796: the live rows answer for themselves, so the sentence of an emptied strip does not stand over them. */
+            EndQueriesFailure(ActiveQueriesSubTabIndex, results.Count);
             /* #4953: the grid now holds the live rows, not the range the "Showing since" banner described, so the banner
                comes down (collapsed, text cleared) through the same step that hides it for a window nothing cuts short.
                The next range read raises it again through RefreshWindowTruncatedBannerAsync. A failed live read never

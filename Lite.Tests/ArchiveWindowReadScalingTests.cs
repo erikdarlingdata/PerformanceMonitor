@@ -276,6 +276,42 @@ VALUES ({_nextId++}, {Ts(collected)}, {ServerId}, 'TestSrv', 55, 'Db', 'SELECT {
         Assert.Equal(2, heatmap.Count);
     }
 
+    /// <summary>#13796: the plans of the range hold several times the memory limit once unpacked. The last row has no plan, and only its click can say so.</summary>
+    [Theory]
+    [InlineData("active queries")]
+    [InlineData("one wait")]
+    [InlineData("whole range")]
+    public async Task ASnapshotReadOverTheArchive_DoesNotUnpackThePlans(string read)
+    {
+        const int rows = 1024;
+        var first = Whole(NowUtc.AddDays(-2));
+        var path = DuckDbInitializer.EscapeSqlPath(Path.Combine(_archiveDir, "20260101_000000_query_snapshots.parquet").Replace("\\", "/"));
+        await ExecuteAsync($@"COPY (
+SELECT * FROM query_snapshots WHERE false
+UNION ALL BY NAME
+SELECT i AS collection_id, {Ts(first)} + to_seconds(i) AS collection_time, {ServerId} AS server_id, 'TestSrv' AS server_name, 60 AS session_id, 0 AS request_id,
+       'Db' AS database_name, 'SELECT 1' AS query_text, 'LCK_M_X' AS wait_type, i AS cpu_time_ms,
+       CASE WHEN i < {rows - 1} THEN repeat(md5(i::VARCHAR), 20000) END AS query_plan
+FROM range({rows}) AS r(i)) TO '{path}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 2048)");
+        await _duckDb.CreateArchiveViewsAsync();
+        await ExecuteAsync("SET memory_limit = '200MB'");
+
+        var (from, to) = (first.AddMinutes(-1), first.AddHours(1));
+        var answer = read switch
+        {
+            "active queries" => await _service.GetLatestQuerySnapshotsAsync(ServerId, 0, from, to),
+            "one wait" => await _service.GetQuerySnapshotsByWaitTypeAsync(ServerId, "LCK_M_X", 0, from, to),
+            _ => await _service.GetAllQuerySnapshotsInRangeAsync(ServerId, 0, from, to),
+        };
+
+        Assert.Equal(read == "one wait" ? 500 : rows, answer.Count);
+        var newest = answer.MaxBy(r => r.CollectionTime)!;
+        Assert.True(newest.HasQueryPlan);
+        await ExecuteAsync("SET memory_limit = '2GB'");
+        Assert.Null(await _service.ResolveSnapshotEstimatedPlanAsync(ServerId, newest));
+        Assert.StartsWith("c4ca4238a0b923820dcc509a6f75849b", await _service.GetSnapshotPlanTextAsync(ServerId, first.AddSeconds(1), 60, 0, live: false), StringComparison.Ordinal);
+    }
+
     private string ProcedureRow(DateTime collected, string procedure, long cpu) =>
         $@"INSERT INTO procedure_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type,
      last_execution_time, delta_execution_count, delta_worker_time, delta_elapsed_time)

@@ -88,6 +88,21 @@ public partial class ServerTab : UserControl
     /// <summary>What a surface says when its read failed, in place of any all-clear (#13508). One sentence, so none of it is cut.</summary>
     internal static string ReadFailedText(string what) => $"The read of {what} failed, and the log has the error.";
 
+    /// <summary>
+    /// <see cref="ReadFailedText(string)"/> with the reason (#13796). A short surface shows the first sentence alone, so the reason stands in it.
+    /// </summary>
+    internal static string ReadFailedText(string what, Exception ex)
+    {
+        if (DuckDbMemoryLimitSetting.IsOutOfMemory(ex))
+        {
+            return $"The read of {what} failed because Lite ran out of memory. Pick a shorter range. "
+                + DuckDbMemoryLimitSetting.OutOfMemoryHint(PerformanceMonitorLite.Database.DuckDbInitializer.ConfiguredMemoryLimitGb);
+        }
+
+        var reason = ex.Message.Split('\n')[0].Trim().TrimEnd('.');
+        return reason.Length == 0 ? ReadFailedText(what) : $"The read of {what} failed: {reason}.";
+    }
+
     /* A grid's own empty text, kept while it says that its read failed. */
     private static readonly ConditionalWeakTable<DataGrid, object?> s_ownTextUnderFailure = new();
 
@@ -95,13 +110,16 @@ public partial class ServerTab : UserControl
     /// Words a grid after its rows are bound: the failed read while <paramref name="rows"/> is null, its own text again after it.
     /// <paramref name="rows"/> counts what the read returned, since a column filter can hide every row and has its own text.
     /// </summary>
-    private static void ShowGridReadState(DataGrid grid, int? rows, string what)
+    private static void ShowGridReadState(DataGrid grid, int? rows, string what) => ShowGridReadFailure(grid, rows, ReadFailedText(what));
+
+    /// <summary><see cref="ShowGridReadState"/> with the whole sentence of the failure, shown while <paramref name="rows"/> is null.</summary>
+    private static void ShowGridReadFailure(DataGrid grid, int? rows, string failure)
     {
         if (rows is null)
         {
             BeginEmptyLoad(grid); // a late verdict of an older load leaves this alone
             if (!s_ownTextUnderFailure.TryGetValue(grid, out _)) s_ownTextUnderFailure.Add(grid, EmptyState.GetText(grid));
-            EmptyState.SetText(grid, ReadFailedText(what));
+            EmptyState.SetText(grid, failure);
             EmptyState.Show(grid, isEmpty: true);
         }
         else if (s_ownTextUnderFailure.TryGetValue(grid, out var own))
@@ -277,10 +295,10 @@ public partial class ServerTab : UserControl
     /// flashes the plain empty chart over a range nobody watched.
     /// </summary>
     private static async Task<(List<QueryTrendPoint> Points, string? Unwatched)> WithWatchAsync(
-        Task<List<QueryTrendPoint>?> read, string what, Func<Task<string?>> unwatched)
+        Task<List<QueryTrendPoint>?> read, string what, Func<Task<string?>> unwatched, Func<Exception?> error)
     {
         var points = await read;
-        if (points is null) return ([], ReadFailedText(what)); // #13508
+        if (points is null) return ([], error() is { } ex ? ReadFailedText(what, ex) : ReadFailedText(what)); // #13508
         return (points, points.Count > 0 ? null : await unwatched());
     }
 
@@ -306,4 +324,159 @@ public partial class ServerTab : UserControl
         return Task.Run(async () => (WatchVerdict?)await _dataService.JudgeWatchedRangeAsync(_serverId, collectorName, startUtc, endUtc,
             t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")));
     }
+
+    /* #13796: what a grid with a strip on the Queries tab shows once a read of it has failed. */
+
+    private const int TopProceduresSubTabIndex = 3;
+
+    /// <summary>
+    /// A load of a Queries sub-tab failed. The rows and the strip of the earlier range go, unless a newer read owns the grid or a pick inside the
+    /// range drew meanwhile. <paramref name="unreadStrip"/> is null once the rows are drawn: a later step failed, so only its comparison goes.
+    /// Returns the failure for the status line, null when a newer load answers for the tab.
+    /// </summary>
+    private string? FailQueriesLoad(int subTab, StripGridReads.Ticket? mine, TimeRangeSlicerControl? unreadStrip, Exception ex)
+    {
+        var failure = LogQueriesFailure(subTab, ex);
+        if (mine is { OwnsStrip: false }) return null;
+        if (mine is null) return failure;
+
+        if (unreadStrip is null)
+        {
+            if (mine.IsNewest) DropFailedComparison(subTab, failure);
+        }
+        else if (mine.EmptiesGridAfterFailure() && mine.TakeGrid())
+        {
+            EmptyFailedGrid(subTab, mine, failure);
+            EmptyStrip(unreadStrip, failure);
+        }
+
+        return failure;
+    }
+
+    /// <summary>A pick on the strip failed: the rows of the earlier pick go. The strip stays, so another part of it can be picked.</summary>
+    private void FailQueriesPick(int subTab, StripGridReads.Ticket mine, Exception ex)
+    {
+        var failure = LogQueriesFailure(subTab, ex);
+        if (mine.Drew)
+        {
+            if (mine.IsNewest) DropFailedComparison(subTab, failure);
+            return;
+        }
+
+        if (!mine.EmptiesGridAfterFailure()) return;
+
+        EmptyFailedGrid(subTab, mine, failure);
+        var strip = StripOf(subTab);
+        if (!strip.HasData) EmptyStrip(strip, failure);
+    }
+
+    /// <summary>A read of the sub-tab's grid has answered with <paramref name="rows"/> rows. Call it right after they are bound.</summary>
+    private void EndQueriesFailure(int subTab, int rows)
+    {
+        ShowGridReadFailure(GridOf(subTab), rows, "");
+        var strip = StripOf(subTab);
+        if (_failedStripText is { } text && strip.EmptyText == text && rows > 0 && strip.EmptyMessage is { } message)
+        {
+            message.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>The sentence of the newest failure, to tell it from a strip's own empty text.</summary>
+    private string? _failedStripText;
+
+    private string LogQueriesFailure(int subTab, Exception ex)
+    {
+        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of {WhatOf(subTab)} failed: {ex.Message}");
+        return ReadFailedText(WhatOf(subTab), ex);
+    }
+
+    private void EmptyFailedGrid(int subTab, StripGridReads.Ticket mine, string failure)
+    {
+        _failedStripText = failure;
+        DropFailedComparison(subTab, null);
+        switch (subTab)
+        {
+            case ActiveQueriesSubTabIndex:
+                _snapshotGridNotes++; // a note still being read describes the rows that go
+                _querySnapshotsFilterMgr!.UpdateData([]);
+                ActiveQueriesWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+                LiveLine.StoredRows(mine);
+                LiveSnapshotIndicator.Text = LiveLine.Text;
+                break;
+            case TopQueriesByDurationSubTabIndex:
+                _queryStatsFilterMgr!.UpdateData([]);
+                _queryStatsRowCount = 0;
+                QueryStatsWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+                break;
+            case TopProceduresSubTabIndex:
+                _procStatsFilterMgr!.UpdateData([]);
+                ProcStatsWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+                ProcStatsLeftOutBanner.Visibility = Visibility.Collapsed;
+                break;
+            case QueryStoreByDurationSubTabIndex:
+                _queryStoreFilterMgr!.UpdateData([]);
+                _queryStoreGridRows = 0;
+                QueryStoreWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+                break;
+        }
+
+        ShowGridReadFailure(GridOf(subTab), rows: null, failure);
+    }
+
+    /// <summary>
+    /// Empties the comparison beside a grid and ends one that is still being read. With a <paramref name="failure"/> the comparison itself
+    /// failed and says so in its place. Without one the grid takes its place back.
+    /// </summary>
+    private void DropFailedComparison(int subTab, string? failure)
+    {
+        switch (subTab)
+        {
+            case TopQueriesByDurationSubTabIndex:
+                _loads.Claim(nameof(RefreshQueryStatsComparisonAsync));
+                QueryStatsComparisonGrid.ItemsSource = null;
+                if (failure is null) SetQueryStatsComparisonMode(false);
+                else if (QueryStatsComparisonGrid.Visibility == Visibility.Visible)
+                    ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote, failure, hasRows: false);
+                break;
+            case TopProceduresSubTabIndex:
+                _loads.Claim(nameof(RefreshProcStatsComparisonAsync));
+                ProcStatsComparisonGrid.ItemsSource = null;
+                if (failure is null) SetProcStatsComparisonMode(false);
+                else if (ProcStatsComparisonGrid.Visibility == Visibility.Visible)
+                    ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote, failure, hasRows: false);
+                break;
+            case QueryStoreByDurationSubTabIndex:
+                _loads.Claim(nameof(RefreshQueryStoreComparisonAsync));
+                QueryStoreComparisonGrid.ItemsSource = null;
+                if (failure is null) SetQueryStoreComparisonMode(false);
+                else if (QueryStoreComparisonGrid.Visibility == Visibility.Visible)
+                    ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, failure, hasRows: false);
+                break;
+        }
+    }
+
+    private DataGrid GridOf(int subTab) => subTab switch
+    {
+        TopQueriesByDurationSubTabIndex => QueryStatsGrid,
+        TopProceduresSubTabIndex => ProcedureStatsGrid,
+        QueryStoreByDurationSubTabIndex => QueryStoreGrid,
+        _ => QuerySnapshotsGrid,
+    };
+
+    private TimeRangeSlicerControl StripOf(int subTab) => subTab switch
+    {
+        TopQueriesByDurationSubTabIndex => QueryStatsSlicer,
+        TopProceduresSubTabIndex => ProcStatsSlicer,
+        QueryStoreByDurationSubTabIndex => QueryStoreSlicer,
+        _ => ActiveQueriesSlicer,
+    };
+
+    private static string WhatOf(int subTab) => subTab switch
+    {
+        ActiveQueriesSubTabIndex => "the active queries",
+        TopQueriesByDurationSubTabIndex => "the top queries",
+        TopProceduresSubTabIndex => "the top procedures",
+        QueryStoreByDurationSubTabIndex => "the Query Store queries",
+        _ => "this tab",
+    };
 }

@@ -135,6 +135,13 @@ public partial class ServerTab : UserControl
         }
     }
 
+    /// <summary>#13796: a stored plan whose read failed, which is not "no plan".</summary>
+    private void ShowStoredPlanNotRead(Exception ex)
+    {
+        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of the stored plan failed: {ex.Message}");
+        InAppMessage.Show(Window.GetWindow(this), "Plan Not Read", $"The stored plan could not be read: {DuckDbMemoryLimitSetting.Describe(ex)}");
+    }
+
     private async void DownloadSnapshotPlan_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.DataContext is not QuerySnapshotRow row) return;
@@ -142,7 +149,7 @@ public partial class ServerTab : UserControl
         if (!row.HasQueryPlan)
         {
             InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No estimated plan is available for this snapshot. The plan may have been evicted from the plan cache.");
+                "No estimated plan was stored for this snapshot. The plan may have left the plan cache before it could be captured.");
             return;
         }
 
@@ -156,11 +163,15 @@ public partial class ServerTab : UserControl
             if (plan == null)
             {
                 InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No estimated plan is available for this snapshot. The plan may have been evicted from the plan cache.");
+                "No estimated plan was stored for this snapshot. The plan may have left the plan cache before it could be captured.");
                 return;
             }
 
             SavePlanFile(plan, $"EstimatedPlan_Session{row.SessionId}");
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            ShowStoredPlanNotRead(ex);
         }
         finally
         {
@@ -176,7 +187,7 @@ public partial class ServerTab : UserControl
         if (!row.HasLiveQueryPlan)
         {
             InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No live query plan is available for this snapshot. The query may have completed before the plan could be captured.");
+                "No live query plan was stored for this snapshot. The query may have completed before the plan could be captured.");
             return;
         }
 
@@ -189,11 +200,15 @@ public partial class ServerTab : UserControl
             if (plan == null)
             {
                 InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No live query plan is available for this snapshot. The query may have completed before the plan could be captured.");
+                "No live query plan was stored for this snapshot. The query may have completed before the plan could be captured.");
                 return;
             }
 
             SavePlanFile(plan, $"ActualPlan_Session{row.SessionId}");
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            ShowStoredPlanNotRead(ex);
         }
         finally
         {
@@ -391,12 +406,20 @@ public partial class ServerTab : UserControl
                 /* #4239: fetch by capture key (or read the in-row XML a Live Snapshot row already has —
                    ResolveSnapshot*PlanAsync tries that first). Live preferred over estimated, same as the
                    old in-row `LiveQueryPlan ?? QueryPlan`. */
-                planXml = await Task.Run(() => _dataService.ResolveSnapshotLivePlanAsync(_serverId, snap));
-                label = planXml != null
-                    ? $"Plan - SPID {snap.SessionId}"
-                    : $"Est Plan - SPID {snap.SessionId}";
-                if (planXml == null)
-                    planXml = await Task.Run(() => _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, snap));
+                try
+                {
+                    planXml = await Task.Run(() => _dataService.ResolveSnapshotLivePlanAsync(_serverId, snap));
+                    label = planXml != null
+                        ? $"Plan - SPID {snap.SessionId}"
+                        : $"Est Plan - SPID {snap.SessionId}";
+                    if (planXml == null)
+                        planXml = await Task.Run(() => _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, snap));
+                }
+                catch (Exception ex) when (!ReadScope.IsCancelled)
+                {
+                    ShowStoredPlanNotRead(ex);
+                    return;
+                }
                 break;
             case QueryStatsRow stats:
                 planXml = stats.QueryPlan;
@@ -456,7 +479,9 @@ public partial class ServerTab : UserControl
         else
         {
             InAppMessage.Show(Window.GetWindow(this), "No Plan Available",
-                "No query plan is available for this row. The plan may have been evicted from the plan cache since it was last collected.");
+                grid.CurrentItem is QuerySnapshotRow
+                    ? "No plan was stored for this snapshot. The plan may have left the plan cache before it could be captured."
+                    : "No query plan is available for this row. The plan may have been evicted from the plan cache since it was last collected.");
         }
     }
 
@@ -489,9 +514,15 @@ public partial class ServerTab : UserControl
                         label = $"Actual Plan - SPID {snapshot.SessionId}";
                         /* #4239: fetch BEFORE QueryModificationDetector.Detect below judges planXml — a null plan
                            fails safe to "this may modify data" for every click, not just the genuinely plan-less ones. */
-                        planXml = await Task.Run(() => _dataService.ResolveSnapshotLivePlanAsync(_serverId, snapshot));
-                        if (planXml == null)
-                            planXml = await Task.Run(() => _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, snapshot));
+                        try
+                        {
+                            planXml = await Task.Run(() => _dataService.ResolveSnapshotLivePlanAsync(_serverId, snapshot))
+                                ?? await Task.Run(() => _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, snapshot));
+                        }
+                        catch (Exception ex) when (!ReadScope.IsCancelled)
+                        {
+                            AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of the stored plan failed: {ex.Message}");
+                        }
                         break;
                     case QueryStatsRow stats:
                         queryText = stats.QueryText;

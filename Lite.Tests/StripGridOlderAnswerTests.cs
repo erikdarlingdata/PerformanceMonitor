@@ -209,6 +209,127 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(2, held.GridReads);
     });
 
+    private const string OutOfMemory = "Out of Memory Error: could not allocate block of size 128.0 MiB (1.8 GiB/1.8 GiB used)";
+
+    private static async Task<string?> FailureOfAsync(Task load)
+    {
+        await load;
+        return load is Task<string?> named ? await named : null;
+    }
+
+    private static string GridText(ServerTab tab, string grid) => EmptyState.GetText((DataGrid)tab.FindName(grid)) ?? "";
+
+    /// <summary>#13796: the range that failed shows nothing of the range before it and says why, until a read works again.</summary>
+    [Fact]
+    public Task AFailedLoad_EmptiesTheGridAndItsStrip_AndSaysWhy_UntilTheNextGoodRead() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        await SettleAsync();
+        Assert.True(held.Strip.HasData);
+        var ownText = GridText(tab, "QuerySnapshotsGrid");
+
+        var failed = held.Load(Day.AddDays(2));
+        await held.FailGridAsync(1, new InvalidOperationException(OutOfMemory));
+        await failed;
+        await SettleAsync();
+        Assert.Null(held.Row);
+        Assert.False(held.Strip.HasData);
+        Assert.Contains("ran out of memory", held.Strip.EmptyText, StringComparison.Ordinal);
+        Assert.Contains("ran out of memory", await FailureOfAsync(failed), StringComparison.Ordinal);
+
+        var good = held.Load(Day.AddDays(3));
+        await held.AnswerGridAsync(2, row: 3);
+        await held.AnswerStripAsync(1, Day.AddDays(3));
+        Assert.Null(await FailureOfAsync(good));
+        await SettleAsync();
+        Assert.Equal(3, held.Row);
+        Assert.True(held.Strip.HasData);
+        Assert.Equal(ownText, GridText(tab, "QuerySnapshotsGrid"));
+    });
+
+    /// <summary>#13796: rows of a pick outside the range that failed do not stay under it. The pick answered while the load ran.</summary>
+    [Fact]
+    public Task AFailedLoad_DropsTheRowsOfAPickOfAnotherRange() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        held.PickSecondHalf(Day);
+        var load = held.Load(Day.AddDays(2));
+        await held.AnswerGridAsync(0, row: 1);
+        await UntilAsync(() => held.Row == 1);
+        await held.FailGridAsync(1);
+        await load;
+        await SettleAsync();
+        Assert.Null(held.Row);
+    });
+
+    [Fact]
+    public Task AFailedPick_EmptiesTheGrid_AndKeepsTheStrip() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        await SettleAsync();
+        held.PickSecondHalf(Day);
+        await held.FailGridAsync(1, new InvalidOperationException(OutOfMemory));
+        await UntilAsync(() => held.Row is null);
+        Assert.True(held.Strip.HasData);
+        Assert.Contains("ran out of memory", GridText(tab, "QuerySnapshotsGrid"), StringComparison.Ordinal);
+    });
+
+    /// <summary>#13796: the status line names the failed read, and a tab-only read that works gives back the line it covered.</summary>
+    [Fact]
+    public Task AFailedRead_StandsOnTheStatusLine_UntilTheNextGoodRead() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = 2;
+        var status = (TextBlock)tab.FindName("ConnectionStatusText");
+        status.Text = "Last refresh: 10:00:00";
+        Task Pass() => (Task)Call(tab, "RunRefreshPassAsync", RefreshScope.VisibleTab, CancellationToken.None)!;
+
+        var before = held.GridReads;
+        var failed = Pass();
+        await held.FailGridAsync(before, new InvalidOperationException(OutOfMemory));
+        await failed;
+        Assert.StartsWith("Error: The read of the active queries failed", status.Text, StringComparison.Ordinal);
+
+        before = held.GridReads;
+        var good = Pass();
+        await held.AnswerGridAsync(before, row: 1);
+        await good;
+        Assert.Equal("Last refresh: 10:00:00", status.Text);
+    });
+
+    /// <summary>#13796: the other sub-tabs whose read fails, here for a table that is gone.</summary>
+    [Theory]
+    [InlineData("query_stats", 2, "QueryStatsGrid")]
+    [InlineData("procedure_stats", 3, "ProcedureStatsGrid")]
+    [InlineData("query_store_stats", 4, "QueryStoreGrid")]
+    [InlineData("query_stats", 6, null)]
+    public Task AFailedReadOfAnotherQueriesSubTab_IsReported(string table, int subTab, string? grid) => WithTabAsync(async tab =>
+    {
+        using (_duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            connection.Open();
+            using var drop = connection.CreateCommand();
+            drop.CommandText = $"DROP VIEW IF EXISTS v_{table}; DROP TABLE {table}";
+            drop.ExecuteNonQuery();
+        }
+
+        ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = subTab;
+        var load = subTab == 4
+            ? (Task)Call(tab, "RefreshQueryStoreByDurationAsync", 24, Day, Day.AddDays(1), CancellationToken.None)!
+            : (Task)Call(tab, "RefreshQueriesAsync", 24, Day, Day.AddDays(1))!;
+        Assert.Contains("failed", await FailureOfAsync(load), StringComparison.Ordinal);
+        if (grid is not null) Assert.Contains("failed", GridText(tab, grid), StringComparison.Ordinal);
+    });
+
     /// <summary>#13502: the live rows land after a refresh drew its grid and before its strip is in, so the range the strip carries over does not read over them.</summary>
     [Fact]
     public Task ACarriedRange_LeavesTheLiveSnapshotAlone() => WithTabAsync(async tab =>
