@@ -414,6 +414,26 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
         return await HasAnyCollectorRowAsync(connection, serverId);
     }
 
+    /// <summary>Whether any collector ran against the server after <paramref name="startUtc"/> and up to <paramref name="endUtc"/>, a failed
+    /// attempt included (#13756). The loop's skipped-slots row does not count.</summary>
+    public async Task<bool> HasCollectorRunInRangeAsync(int serverId, DateTime startUtc, DateTime endUtc)
+    {
+        using var connection = await OpenConnectionAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $@"
+SELECT 1
+FROM v_collection_log
+WHERE server_id = $1
+AND   collection_time > $2
+AND   collection_time <= $3
+AND   collector_name <> '{CollectionCycleSkip.CollectorName}'
+LIMIT 1";
+        cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+        return await cmd.ExecuteScalarAsync() is not (null or DBNull);
+    }
+
     /// <summary>The probe over a connection the caller already holds, so a reader that has the store's read lock in hand (the Overview
     /// card's summary) never asks for a second one.</summary>
     private static async Task<bool> HasAnyCollectorRowAsync(LockedConnection connection, int serverId)

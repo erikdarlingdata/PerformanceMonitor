@@ -132,7 +132,8 @@ public sealed class McpServerInfoTools
                            await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "database_size_stats"),
                            McpDatabaseSelection.Describe(names))
                     ?? (asOfUtc is DateTime at
-                        ? McpHelpers.StatusForDatabase("unavailable", AsOfSnapshot.NoneMessage("database size", AsOfSnapshot.HourlyLookback, at), McpDatabaseSelection.Describe(names))
+                        ? await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, at - AsOfSnapshot.HourlyLookback, at,
+                            McpHelpers.StatusForDatabase("unavailable", AsOfSnapshot.NoneMessage("database size", AsOfSnapshot.HourlyLookback, at), McpDatabaseSelection.Describe(names)))
                         : null)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
                     ?? McpHelpers.WithDatabase(
