@@ -147,7 +147,31 @@ public sealed class PgBouncerIngestorTests
 
         Assert.Equal(51, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_clients"));
         Assert.Equal(60, await CountAsync(postgres, "SELECT SUM(clients) FROM collect.pg_pgbouncer_clients"));
-        Assert.Equal(1, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_clients WHERE is_other AND clients = 10 AND groups_total = 60 AND max_wait_us = 5"));
+        Assert.Equal(1, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_clients WHERE is_other AND clients = 10 AND groups_total = 60 AND max_wait_us IS NULL"));
+    }
+
+    [Fact]
+    public async Task OnlyAClientThatWaitsForAServerHasAWait()
+    {
+        var (scratch, postgres) = await StoreAsync();
+        await using var _ = scratch;
+        await using var __ = postgres;
+        using var server = Console(
+            Enumerable.Range(0, 50).SelectMany(i => Enumerable.Repeat(new string?[] { "C", "web", "app", "active", "10.0.0.1", "app-" + i, "20", "0" }, 3))
+                .Append(["C", "web", "app", "waiting", "10.0.0.1", "queued", "2", "5"])
+                .Append(["C", "web", "app", "waiting", "10.0.0.1", "queued", "1", "0"])
+                .Append(["C", "web", "app", "waiting", "10.0.0.1", "queued", "1", "0"])
+                .Append(["C", "web", "app", "waiting", "10.0.0.1", "queued", "1", "0"])
+                .Append(["C", "web", "app", "waiting_cancel_req", "10.0.0.1", "cancel", "3", "0"])
+                .Append(["C", "web", "app", "active_cancel_req", "10.0.0.1", "cancel", "30", "0"])
+                .ToArray());
+
+        await new PgBouncerIngestor(postgres).IngestClientsAsync(ServerId, Name, [PgBouncerConsoleTests.Options(server)], Ct);
+
+        Assert.Equal(0, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_clients WHERE state = 'active' AND max_wait_us IS NOT NULL"));
+        Assert.Equal(1, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_clients WHERE state = 'waiting' AND clients = 4 AND max_wait_us = 2000005"));
+        /* The rest holds running clients and one waiting cancel request, and only that one waits. */
+        Assert.Equal(1, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_clients WHERE is_other AND max_wait_us = 3000000"));
     }
 
     [Fact]
