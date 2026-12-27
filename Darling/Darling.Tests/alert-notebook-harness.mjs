@@ -73,6 +73,8 @@ const read = { type: "read", read: "get_blocking", viz: "table", title: "Blockin
 const storyText = [
   "**Window:** 2026-01-01T08:00:00.0000000 – 2026-01-01T12:00:00.0000000", "**Last analyzed:** 2026-01-01T12:00:05.0000000Z",
   "```text\nFirst seen at 2026-01-01 09:30 UTC, last at 2026-01-01 10:15:20 UTC, from 2026-01-01 07:00 to 2026-01-01 07:45 UTC.\n```",
+  /* The "u" format, as the certificate findings write it. */
+  "```text\nThe server's TLS certificate has expired (2026-01-01 05:06:07Z)\n```", "```text\nThe certificate expired on 2026-01-01 05:06:08Z (3 day(s) ago). where d = '2026-01-01 05:06:09Z'\n```",
   "```text\nwhere d = '2026-01-01 09:30:00 UTC' and e = '2026-01-01T09:30:00'; open since 2026-01-01 03:00:00 on the server's clock\n```",
 ].join("\n\n");
 const markdown = { type: "markdown", text: "**Category:** blocking" };
@@ -214,7 +216,7 @@ console.log(JSON.stringify({
   markdown: calls.markdown,
   /* The story's instants as this machine's zone writes them: with seconds, and without. */
   storyLocal: scenario === "story"
-    ? [...["08:00:00", "12:00:00", "12:00:05", "10:15:20"].map((t) => new Date("2026-01-01T" + t + "Z").toLocaleString()),
+    ? [...["08:00:00", "12:00:00", "12:00:05", "10:15:20", "05:06:07", "05:06:08"].map((t) => new Date("2026-01-01T" + t + "Z").toLocaleString()),
        ...["09:30", "07:00", "07:45"].map((t) => new Date("2026-01-01T" + t + ":00Z").toLocaleString(undefined, { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }))]
     : [],
 }));

@@ -182,6 +182,7 @@ switch (process.argv[3]) {
   case "noGraph": {
     out.whole = mod.deadlockGraphCell("srv", { deadlock_graph_xml: "<deadlock><process-list/></deadlock>" }).textContent;
     out.empty = mod.deadlockGraphCell("srv", { deadlock_graph_xml: "" }).textContent;
+    out.withheld = mod.deadlockGraphCell("srv", { deadlock_graph_xml: "-- statement text withheld (#4348)", deadlock_graph_xml_truncated: false }).textContent;
     out.preview = mod.deadlockGraphCell("srv", { deadlock_graph_xml: "<deadlock>", deadlock_graph_xml_truncated: true }).textContent;
     break;
   }
@@ -211,6 +212,24 @@ switch (process.argv[3]) {
         out.pictures.push({ name: shape + "/" + length, arrows: pairs.length, view: { x: vx, y: vy, w: vw, h: vh }, labels, cards: xy.map(([x, y]) => ({ x, y, w: 240, h: 150 })), lines });
       }
     }
+    break;
+  }
+  /* #13781: more arrows than labels fit. `crowd`: ten cards with 2,500 arrows, then one arrow between two cards with empty space around them. */
+  case "fullPicture": {
+    const at = (n) => [...Array(n)].map((_, i) => [40 + (i % 5) * 360, 40 + Math.floor(i / 5) * 360]);
+    const draw = (xy, pairs) => {
+      const g = {
+        width: Math.max(...xy.map((p) => p[0])) + 280, height: Math.max(...xy.map((p) => p[1])) + 190, node_width: 240, node_height: 150, cycles: [],
+        processes: xy.map(([x, y], i) => proc("p" + i, 51 + i, x, y)),
+        edges: pairs.map(([w, o]) => ({ waiter: "p" + w, owner: "p" + o, self: w === o, resource_kind: "exchangeEvent", resource_label: "exchangeEvent", request_mode: "X", owner_mode: "X" })),
+      };
+      const drawn = mod.drawDeadlockGraph(g, {});
+      const tipped = (n) => n.children.some((c) => c.tag === "title");
+      const lines = drawn.all((n) => n.hasClass("dlg-edge"));
+      return { arrows: pairs.length, labels: drawn.all((n) => n.hasClass("dlg-edge-label") && tipped(n)).length, tipsOnLines: lines.filter(tipped).length, lastLineHasTip: tipped(lines[lines.length - 1]) };
+    };
+    out.loops = draw([[40, 40], [40, 393]], [...Array(40)].map(() => [0, 0]));
+    out.crowd = draw([...at(10), [40, 1600], [40, 1953]], [...[...Array(2500)].map((_, i) => [i % 10, (i + 1 + (Math.floor(i / 10) % 9)) % 10]), [10, 11]]);
     break;
   }
   case "openSurvivesRebuild": {

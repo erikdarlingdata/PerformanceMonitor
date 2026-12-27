@@ -78,6 +78,7 @@ public sealed class AlertNotebookRenderBehaviourTests
         Assert.All(local, t => Assert.Contains(t, story, StringComparison.Ordinal));
         Assert.Contains("'2026-01-01 09:30:00 UTC'", story, StringComparison.Ordinal);
         Assert.Contains("'2026-01-01T09:30:00'", story, StringComparison.Ordinal);
+        Assert.Contains("'2026-01-01 05:06:09Z'", story, StringComparison.Ordinal);
         Assert.Contains("since 2026-01-01 03:00:00 on the server", story, StringComparison.Ordinal);
     }
 

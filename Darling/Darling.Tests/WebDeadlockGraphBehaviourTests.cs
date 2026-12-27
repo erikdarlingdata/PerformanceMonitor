@@ -200,6 +200,9 @@ public sealed class WebDeadlockGraphBehaviourTests
         var r = Run("noGraph");
         Assert.Contains("Save XML", Str(r, "whole"), StringComparison.Ordinal);
         Assert.Equal("—", Str(r, "empty"));
+        /* The filter's marker in place of the document: nothing to save. */
+        Assert.Contains("withheld", Str(r, "withheld"), StringComparison.Ordinal);
+        Assert.DoesNotContain("Save XML", Str(r, "withheld"), StringComparison.Ordinal);
         Assert.Contains("needs the full XML", Str(r, "preview"), StringComparison.Ordinal);
     }
 
@@ -231,6 +234,21 @@ public sealed class WebDeadlockGraphBehaviourTests
                 Assert.False(boxes.Skip(i + 1).Any(o => Covers(b, o)), name + ": label " + i + " covers another");
             }
             Assert.All(picture.GetProperty("lines").EnumerateArray(), l => Assert.True(l.GetProperty("right").GetDouble() <= 240, name + ": " + Str(l, "text")));
+        }
+    }
+
+    /// <summary>#13781: an arrow or loop whose label has no place carries the tooltip, and the search for places ends in a graph with very many arrows.</summary>
+    [Fact]
+    public void WhenThePictureIsFull_TheRemainingArrowsCarryTheirTooltips()
+    {
+        var r = Run("fullPicture");
+        foreach (var name in new[] { "loops", "crowd" })
+        {
+            var picture = r.GetProperty(name);
+            Assert.True(Int(picture, "labels") > 0, name);
+            Assert.Equal(Int(picture, "arrows"), Int(picture, "labels") + Int(picture, "tipsOnLines"));
+            /* The crowd's last arrow has room, and the work for the picture is used up before it. */
+            Assert.True(picture.GetProperty("lastLineHasTip").GetBoolean(), name);
         }
     }
 

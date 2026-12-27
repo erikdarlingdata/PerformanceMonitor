@@ -16,7 +16,7 @@
  */
 
 import { el, disclosure } from "../util.js";
-import { withheldDisplayText } from "../mute-context.js";
+import { isWithheldMarker, withheldDisplayText } from "../mute-context.js";
 
 /* The W3C namespace identifier createElementNS needs. It is never fetched, and the self-containment test allows
    it. charts.js keeps the same constant; it is repeated here so this file does not import the chart code. */
@@ -94,6 +94,8 @@ export function processRowsInDatabases(rows, names) {
 export function deadlockGraphCell(server, row) {
   const graph = row.graph;
   if (!graph) {
+    /* The statement filter withheld the whole document: the row holds its marker, so there is no report to save. */
+    if (isWithheldMarker(row.deadlock_graph_xml)) return document.createTextNode("This deadlock's XML was withheld by the statement filter.");
     if (row.deadlock_graph_xml_truncated === true) {
       return document.createTextNode("The graph needs the full XML, and only a preview was sent.");
     }
@@ -200,6 +202,10 @@ const LABEL_SPOTS = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8];
 const LABEL_SPOTS_SHARED = [0.4, 0.3, 0.2, 0.5, 0.6, 0.7, 0.8];
 const LABEL_GAP = 3;
 const LABEL_REACH = 120;
+/* The box comparisons one picture may spend on its labels. Past the first limit a label is only tried on its own curve, past the second not at all:
+   the service limits the processes of a graph and not its arrows. */
+const NEARBY_CHECKS = 1000000;
+const ALL_CHECKS = 2000000;
 
 function overlaps(a, b) {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
@@ -212,16 +218,20 @@ NEARBY.sort((a, b) => Math.hypot(a[0], a[1]) - Math.hypot(b[0], b[1]));
 
 /**
  * Where an arrow's label goes (#13781): the first place along its own curve where the text lies inside the picture and on no card, loop or
- * other label, cut shorter before it leaves the curve, then the nearest free place. Null when there is none. `taken` gets the place.
+ * other label, cut shorter before it leaves the curve, then the nearest free place. Null when there is none or `work` is used up. `taken` gets the place.
  */
-function placeLabel(name, mode, points, taken, area) {
+function placeLabel(name, mode, points, taken, area, work) {
+  if (work.checks >= ALL_CHECKS) return null;
   const tries = [...new Set(LABEL_ROOMS.map((room) => fitLabel(name, mode, Math.min(room, area.w - 2 * LABEL_GAP))))];
   const at = (text, x, y) => {
     const w = textWidth(text, LABEL_PX);
     const cx = Math.min(Math.max(x, area.x + LABEL_GAP + w / 2), area.x + area.w - LABEL_GAP - w / 2);
     /* From the top of the letters to under the baseline, with the gap around it. */
     const box = { x: cx - w / 2 - LABEL_GAP, y: y - LABEL_PX - LABEL_GAP, w: w + 2 * LABEL_GAP, h: LABEL_PX + 3 + 2 * LABEL_GAP };
-    if (box.y < area.y || box.y + box.h > area.y + area.h || taken.some((t) => overlaps(box, t))) return null;
+    if (box.y < area.y || box.y + box.h > area.y + area.h) return null;
+    const hit = taken.findIndex((t) => overlaps(box, t));
+    work.checks += hit < 0 ? taken.length : hit + 1;
+    if (hit >= 0) return null;
     taken.push(box);
     return { text, x: cx, y };
   };
@@ -233,6 +243,7 @@ function placeLabel(name, mode, points, taken, area) {
   }
   for (const text of tries) {
     for (const [dx, dy] of NEARBY) {
+      if (work.checks >= NEARBY_CHECKS) return null;
       const spot = at(text, points[0][0] + dx, points[0][1] + dy);
       if (spot) return spot;
     }
@@ -313,6 +324,7 @@ export function drawDeadlockGraph(graph, row) {
   }
   if (cycles.length > 1) cycles.forEach((c, i) => taken.push({ x: num(c.x) - CYCLE_PAD + 6, y: num(c.y) - CYCLE_PAD + 3, w: textWidth("Cycle " + (i + 1), LABEL_PX), h: LABEL_PX + 3 }));
   const pairOf = (e) => (e.waiter < e.owner ? [e.waiter, e.owner] : [e.owner, e.waiter]).join("\u0001");
+  const work = { checks: 0 };
   const pairs = new Map();
   for (const e of edges) pairs.set(pairOf(e), (pairs.get(pairOf(e)) || 0) + 1);
   for (const e of edges) {
@@ -329,7 +341,8 @@ export function drawDeadlockGraph(graph, row) {
       /* A parallel thread waiting on its own exchange: a loop over the top of the card. */
       const top = num(waiter.y);
       const cy = top - LOOP_RY;
-      canvas.appendChild(svg("ellipse", { class: "dlg-edge dlg-loop", cx: round1(wx), cy: round1(cy), rx: LOOP_RX, ry: LOOP_RY }));
+      line = svg("ellipse", { class: "dlg-edge dlg-loop", cx: round1(wx), cy: round1(cy), rx: LOOP_RX, ry: LOOP_RY });
+      canvas.appendChild(line);
       /* The arrowhead at the foot of the loop, pointing down into the card. */
       canvas.appendChild(svg("path", { class: "dlg-arrowhead dlg-loop-head", d: "M " + round1(wx + 6) + " " + round1(top) + " L " + round1(wx) + " " + round1(top - 12) + " L " + round1(wx + 12) + " " + round1(top - 12) + " z" }));
       points = [[wx, top - 38]]; /* above the loop, as the desktop puts it */
@@ -356,13 +369,13 @@ export function drawDeadlockGraph(graph, row) {
       tip.textContent =
         (e.resource_label ? e.resource_label + "\n" : "") +
         "Waiter requests " + (e.request_mode || "?") + ", owner holds " + (e.owner_mode || "?") + (e.resource_kind ? " (" + e.resource_kind + ")" : "");
-      const spot = placeLabel(name, e.request_mode || "", points, taken, area);
+      const spot = placeLabel(name, e.request_mode || "", points, taken, area, work);
       if (spot) {
         const t = svgText({ class: "dlg-edge-label", x: round1(spot.x), y: round1(spot.y), "text-anchor": "middle" }, spot.text);
         t.appendChild(tip);
         edgeLabels.push(t);
-      } else if (line) {
-        /* No free place: the arrow itself carries the tooltip. */
+      } else {
+        /* No free place: the arrow or loop itself carries the tooltip. */
         line.appendChild(tip);
       }
     }

@@ -195,7 +195,11 @@ public sealed class WebDeadlockGraphShapeTests
             sb.Append("<process id=\"p").Append(i).Append("\" spid=\"").Append(50 + i).Append("\" waitresource=\"KEY: 5:1 (a)\" lockMode=\"X\"><executionStack/><inputbuf>select ").Append(i).Append("</inputbuf></process>");
         sb.Append("</process-list><resource-list/></deadlock>");
 
-        var g = GraphOf(DarlingWebDeadlockGraph.AddGraphs(Payload((sb.ToString(), false))));
+        /* A real row lists its processes too. */
+        var payload = (JsonObject)JsonNode.Parse(Payload((sb.ToString(), false)))!;
+        payload["deadlocks"]![0]!["processes"] = new JsonArray(new JsonObject { ["process_id"] = "p0", ["sql_text"] = "select 0" });
+
+        var g = Assert.IsType<JsonObject>(JsonNode.Parse(DarlingWebDeadlockGraph.AddGraphs(payload.ToJsonString()))!["deadlocks"]![0]!["graph"]);
         Assert.True(g["too_large"]!.GetValue<bool>());
         Assert.Equal(DarlingWebDeadlockGraph.MaxGraphProcesses + 1, g["process_count"]!.GetValue<int>());
         Assert.Null(g["processes"]);

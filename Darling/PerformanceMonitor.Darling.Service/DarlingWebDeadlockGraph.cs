@@ -213,7 +213,8 @@ public static class DarlingWebDeadlockGraph
     /// process the preview left out, keeps its own text.</summary>
     private static void DropRepeatedStatements(Dictionary<string, object?> graph, JsonObject row)
     {
-        if (row["processes"] is not JsonArray previews || graph["processes"] is not List<Dictionary<string, object?>> drawn) return;
+        /* A too_large graph has no processes key. */
+        if (row["processes"] is not JsonArray previews || !graph.TryGetValue("processes", out var cards) || cards is not List<Dictionary<string, object?>> drawn) return;
 
         var seen = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var node in previews)
