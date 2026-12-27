@@ -13,9 +13,9 @@ using System.Collections.Generic;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Which databases of an Azure SQL Database server the last query_snapshots passes reached (#13661). A pass its time budget stopped is not
-/// the whole server, so an alert read takes each database's own last capture then. The collector writes this and the alert read of the same
-/// process reads it. It is empty after a restart, until the first pass ends.
+/// Which databases of an Azure SQL Database server the last query_snapshots passes read (#13661). A pass that its time budget stopped, or
+/// in which a database failed, is not the whole server, so an alert read takes each database's own last capture then. The collector writes
+/// this and the alert read of the same process reads it. It is empty after a restart, until the first pass ends.
 /// </summary>
 public sealed class SnapshotPassReach
 {
@@ -30,8 +30,8 @@ public sealed class SnapshotPassReach
     private sealed record State(IReadOnlyDictionary<string, DateTime> Reached, bool NewestIsPartial);
 
     /// <summary>
-    /// Call before the rows of a stopped pass are written, so a read between the write and <see cref="PassEnded"/> does not take them for
-    /// the whole server.
+    /// Call before the rows of a pass that did not read every database are written, so a read between the write and
+    /// <see cref="PassEnded"/> does not take them for the whole server.
     /// </summary>
     public void PartialPassWrites(int serverId) =>
         _servers.AddOrUpdate(
@@ -44,7 +44,7 @@ public sealed class SnapshotPassReach
     /// <paramref name="listed"/> keep their last capture.
     /// </summary>
     public void PassEnded(
-        int serverId, IReadOnlyCollection<string> listed, IReadOnlyCollection<string> reached, DateTime collectionTime, bool stopped, bool storedRows)
+        int serverId, IReadOnlyCollection<string> listed, IReadOnlyCollection<string> reached, DateTime collectionTime, bool storedRows)
     {
         ArgumentNullException.ThrowIfNull(listed);
         ArgumentNullException.ThrowIfNull(reached);
@@ -66,8 +66,8 @@ public sealed class SnapshotPassReach
             times[database] = stored;
         }
 
-        /* A complete pass without a row leaves a stopped pass's rows as the newest ones, so the reads stay per database until rows come. */
-        _servers[serverId] = new State(times, stopped || (!storedRows && before is { NewestIsPartial: true }));
+        /* A complete pass without a row leaves a partial pass's rows as the newest ones, so the reads stay per database until rows come. */
+        _servers[serverId] = new State(times, reached.Count < listed.Count || (!storedRows && before is { NewestIsPartial: true }));
     }
 
     /// <summary>The last capture of each database when the newest stored one is not the whole server, else null.</summary>

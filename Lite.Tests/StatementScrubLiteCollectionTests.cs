@@ -191,8 +191,8 @@ public sealed class StatementScrubLiteCollectionTests : IClassFixture<SharedDuck
     }
 
     /// <summary>
-    /// #13661: a pass its budget stopped does not end a long query of a database it did not reach. A database it reached and found quiet is
-    /// quiet, and a complete pass counts alone.
+    /// #13661: a pass its budget stopped, or in which a database failed, does not end a long query of the database it did not read. A
+    /// database it read and found quiet is quiet, and a complete pass counts alone.
     /// </summary>
     [Fact]
     public async Task LongRunningQueries_AfterAStoppedAzurePass_KeepWhatTheUnreachedDatabaseLastShowed()
@@ -200,11 +200,13 @@ public sealed class StatementScrubLiteCollectionTests : IClassFixture<SharedDuck
         var clock = new HandClock();
         var busy = new HashSet<string> { "alpha", "beta" };
         var stops = true;
+        string? failing = null;
         _collector.PassBudgetClockForTests = clock;
         _collector.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
         _collector.AzureDatabaseReaderOverrideForTests = (database, _) =>
         {
             if (stops) clock.Advance(TimeSpan.FromHours(1));
+            if (database == failing) throw new InvalidOperationException("no answer");
             return SnapshotsReader(database, elapsedMs: 3_600_000, quiet: !busy.Contains(database));
         };
 
@@ -224,6 +226,14 @@ public sealed class StatementScrubLiteCollectionTests : IClassFixture<SharedDuck
         busy.Remove("beta");
         busy.Add("alpha");
         Assert.Equal("alpha", await LongAfterAPassAsync());
+
+        /* A run that asked every database and lost one is not the whole server either. */
+        failing = "alpha";
+        busy.Add("beta");
+        Assert.Equal("alpha,beta", await LongAfterAPassAsync());
+        failing = null;
+        busy.Remove("alpha");
+        Assert.Equal("beta", await LongAfterAPassAsync());
     }
 
     /// <summary>#13661: a first database that uses up the pass and fails is not a server that failed whole: the others were not asked.</summary>
