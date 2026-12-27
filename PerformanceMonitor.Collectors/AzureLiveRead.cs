@@ -29,8 +29,8 @@ public static class AzureLiveRead
     public sealed record Answer<TRow>(List<TRow> Rows, string? Note);
 
     /// <summary>
-    /// Lists the databases and reads each. The limit covers both. When no database answered, the first failure is thrown, or a
-    /// <see cref="TimeoutException"/> when time ran out first. <paramref name="timeProvider"/> measures the limit, null for the system clock.
+    /// Lists the databases and reads each. The limit covers both. When no database answered, the first one that refused by itself is thrown,
+    /// or a <see cref="TimeoutException"/> when none did before time ran out. <paramref name="timeProvider"/> measures the limit, null for the system clock.
     /// </summary>
     public static async Task<Answer<TRow>> ReadAsync<TRow>(
         Func<CancellationToken, Task<List<string>>> listDatabases,
@@ -76,7 +76,8 @@ public static class AzureLiveRead
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                failures[index] = ex;
+                /* A driver can report its cancellation as an error of its own, so whatever fails after the limit counts as out of time. */
+                failures[index] = timed.IsCancellationRequested && ex is not OperationCanceledException ? new OperationCanceledException(ex.Message, ex) : ex;
             }
         }
 
@@ -109,7 +110,7 @@ public static class AzureLiveRead
 
         if (databases.Count > 0 && notRead.Count == databases.Count)
         {
-            if (firstFailure is null or OperationCanceledException || timed.IsCancellationRequested)
+            if (firstFailure is null or OperationCanceledException)
             {
                 throw new TimeoutException("No database answered in time.", firstFailure);
             }

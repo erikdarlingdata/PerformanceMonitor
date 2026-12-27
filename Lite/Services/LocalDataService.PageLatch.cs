@@ -40,11 +40,14 @@ public partial class LocalDataService
             .Where(db => db > 2)
             .Distinct()
             .ToList();
+        var perDatabase = false;
         DateTime? snapshotTime = null;
         var stats = new List<PageLatchIndexStat>();
         if (databaseIds.Count > 0)
         {
-            (snapshotTime, stats) = await ReadPageLatchIndexStatsAsync(serverId, databaseIds);
+            perDatabase = await SessionIdsPerDatabaseAsync(serverId);
+            var names = perDatabase ? pageRows.Select(r => r.DatabaseName).Distinct().ToList() : null;
+            (snapshotTime, stats) = await ReadPageLatchIndexStatsAsync(serverId, databaseIds, names);
         }
 
         var parsed = new Dictionary<string, IReadOnlyList<PlanIndexReference>>(StringComparer.Ordinal);
@@ -67,7 +70,8 @@ public partial class LocalDataService
                     }
 
                     return references;
-                });
+                },
+                perDatabase ? row.DatabaseName : null);
             if (answer != null) answers[key] = answer;
         }
 
@@ -119,8 +123,8 @@ AND   ({where})";
     /// <summary>The newest index snapshot's time, and its rows for the given databases: every row with a page latch or page I/O latch
     /// wait, plus the highest-waiting row of each database so its id can be named even when nothing in it waited (Darling's
     /// <c>DarlingPageLatchReader.IndexStatsSql</c>). The database ids are integers parsed from wait resources, so they are written
-    /// into the statement.</summary>
-    private async Task<(DateTime? SnapshotTime, List<PageLatchIndexStat> Stats)> ReadPageLatchIndexStatsAsync(int serverId, List<int> databaseIds)
+    /// into the statement. <paramref name="databaseNames"/> is set on Azure SQL Database, where two databases can have one id (#13661).</summary>
+    private async Task<(DateTime? SnapshotTime, List<PageLatchIndexStat> Stats)> ReadPageLatchIndexStatsAsync(int serverId, List<int> databaseIds, List<string>? databaseNames)
     {
         using var connection = await OpenConnectionAsync();
         /* #7216: the hot table holds the newest snapshot of any server still collected; the view is read only for a server with no hot row. */
@@ -140,6 +144,7 @@ AND   ({where})";
 
         using var command = connection.CreateCommand();
         var ids = string.Join(", ", databaseIds.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        var ofNames = databaseNames == null ? "" : $"AND   lower(database_name) IN ({string.Join(", ", databaseNames.Select((_, i) => $"lower(${i + 3})"))})";
         command.CommandText = $@"
 SELECT database_id, database_name, schema_name, table_name, index_name,
        page_latch_wait_in_ms, page_latch_wait_count, page_io_latch_wait_in_ms, page_io_latch_wait_count
@@ -151,19 +156,21 @@ FROM (
         COALESCE(page_io_latch_wait_in_ms, 0) AS page_io_latch_wait_in_ms,
         COALESCE(page_io_latch_wait_count, 0) AS page_io_latch_wait_count,
         row_number() OVER (
-            PARTITION BY database_id
+            PARTITION BY database_id, database_name
             ORDER BY COALESCE(page_latch_wait_in_ms, 0) + COALESCE(page_io_latch_wait_in_ms, 0) DESC, schema_name, table_name, index_name
         ) AS rn
     FROM {relation}
     WHERE server_id = $1
     AND   collection_time = $2
     AND   database_id IN ({ids})
+    {ofNames}
 ) AS ranked
 WHERE rn = 1
 OR    page_latch_wait_in_ms > 0
 OR    page_io_latch_wait_in_ms > 0";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = snapshotTime.Value });
+        foreach (var name in databaseNames ?? []) command.Parameters.Add(new DuckDBParameter { Value = name });
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {

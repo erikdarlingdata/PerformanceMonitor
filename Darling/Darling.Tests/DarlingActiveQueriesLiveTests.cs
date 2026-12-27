@@ -269,6 +269,26 @@ public sealed class DarlingActiveQueriesLiveTests
             TimeSpan.FromSeconds(30), limit, ct));
     }
 
+    /// <summary>#13661: a database that refused at once tells more than one that ran out of time, so its error is the answer when none was read.</summary>
+    [Fact]
+    public async Task AzureLiveRead_OutOfTime_WithARefusal_ThrowsTheRefusal()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var never = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var limit = new HandLimit();
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => AzureLiveRead.ReadAsync<string>(
+            _ => Task.FromResult(new List<string> { "refuses", "held" }),
+            (database, _) =>
+            {
+                /* The first read has failed before the second one starts. */
+                if (database == "refuses") throw new InvalidOperationException("no grant");
+                limit.End();
+                return never.Task;
+            },
+            TimeSpan.FromSeconds(30), limit, ct));
+        Assert.Equal("no grant", thrown.Message);
+    }
+
     /// <summary>A clock whose newest timer goes off when the test says so.</summary>
     private sealed class HandLimit : TimeProvider
     {

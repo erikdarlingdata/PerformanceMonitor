@@ -743,9 +743,9 @@ LIMIT 500";
 
         async Task<PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainRead> ReadChainsAsync(string relation)
         {
+            var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
-            var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
             var dbClause = BuildDbInClause(
                 string.IsNullOrWhiteSpace(databaseName) ? null : new[] { databaseName.Trim() }, "w.database_name", 5, out var dbValues);
             var sql = ApplySessionScope(PerformanceMonitor.Common.WaitDrillDownHelper.BlockingChainSql(

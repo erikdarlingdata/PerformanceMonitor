@@ -101,9 +101,9 @@ public sealed class LiteActiveQueriesPageLatchTests : IDisposable
         "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, wait_type, wait_time_ms, wait_resource, query_plan, request_id) VALUES ($1, $2, $3, 'x', $4, $10, 'SELECT 1', 'suspended', $5, $6, $7, $8, $9)",
         _nextId++, at, _serverId, session, waitType, waitType == null ? 0L : 250L, waitResource, plan, requestId, database);
 
-    private Task IndexAsync(DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount, string database = "Shop", int databaseId = 5) => ExecAsync(
-        "INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, sqlserver_start_time, database_name, database_id, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, page_latch_wait_count, page_latch_wait_in_ms, page_io_latch_wait_count, page_io_latch_wait_in_ms) VALUES ($1, $2, $3, 'x', $4, $13, $14, 'dbo', $5, $6, $7, $8, 'CLUSTERED', 10, 9, 1000, $9, $10, $11, $12)",
-        _nextId++, at, _serverId, at.AddDays(-30), 100 + table.Length, table, index.Length, index, pageLatchCount, pageLatchMs, ioCount, ioMs, database, databaseId);
+    private Task IndexAsync(DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount, string database = "Shop") => ExecAsync(
+        "INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, sqlserver_start_time, database_name, database_id, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, page_latch_wait_count, page_latch_wait_in_ms, page_io_latch_wait_count, page_io_latch_wait_in_ms) VALUES ($1, $2, $3, 'x', $4, $13, 5, 'dbo', $5, $6, $7, $8, 'CLUSTERED', 10, 9, 1000, $9, $10, $11, $12)",
+        _nextId++, at, _serverId, at.AddDays(-30), 100 + table.Length, table, index.Length, index, pageLatchCount, pageLatchMs, ioCount, ioMs, database);
 
     private static JsonElement Parse(string json) => JsonDocument.Parse(json).RootElement;
 
@@ -132,17 +132,11 @@ public sealed class LiteActiveQueriesPageLatchTests : IDisposable
         await RowAsync(captured, 57, "PAGELATCH_SH", "5:1:4096", "<not a plan", 0);
         await RowAsync(captured, 58, "PAGELATCH_SH", "5:1:4096", OtherDatabasePlan, 0);
 
-        /* #13661: another database's session 60 has a plan of its own. */
-        await IndexAsync(newer, "PK_OtherTable", "OtherTable", 30, 3, 0, 0, database: "Other", databaseId: 6);
-        await RowAsync(captured, 60, "PAGELATCH_SH", "5:1:4096", SeekPlan, 0);
-        await RowAsync(captured, 60, "PAGELATCH_SH", "6:1:4096", OtherDatabasePlan, 0, database: "Other");
+        /* The page's id names its database, also when the request runs in another one. */
+        await RowAsync(captured, 59, "PAGELATCH_SH", "5:1:4096", null, 0, database: "Other");
 
         var root = Parse(await McpSessionTools.GetActiveQueries(_service, _serverManager, ServerName, 1, limit: 50));
-        var all = root.GetProperty("queries").EnumerateArray().ToList();
-        Assert.Equal(["Other PK_OtherTable", "Shop IX_Orders_Date"], all.Where(r => r.GetProperty("session_id").GetInt32() == 60)
-            .Select(r => r.GetProperty("database_name").GetString() + " " + Assert.Single(r.GetProperty("page_latch").GetProperty("indexes").EnumerateArray()).GetProperty("index_name").GetString())
-            .Order(StringComparer.Ordinal).ToArray());
-        var rows = all.Where(r => r.GetProperty("session_id").GetInt32() != 60).ToDictionary(r => r.GetProperty("session_id").GetInt32());
+        var rows = root.GetProperty("queries").EnumerateArray().ToDictionary(r => r.GetProperty("session_id").GetInt32());
 
         Assert.Equal("5:1:4096", rows[51].GetProperty("wait_resource").GetString());
         Assert.Equal("KEY: 5:72057594043432960 (a1b2c3d4e5f6)", rows[56].GetProperty("wait_resource").GetString());
@@ -183,12 +177,45 @@ public sealed class LiteActiveQueriesPageLatchTests : IDisposable
         Assert.False(rows[56].TryGetProperty("page_latch", out _));
 
         /* An unreadable plan and a plan with only another database's objects both fall back to the newest snapshot's ranking. */
-        foreach (var session in new[] { 57, 58 })
+        foreach (var session in new[] { 57, 58, 59 })
         {
             var fallback = rows[session].GetProperty("page_latch");
             Assert.Equal("inferred", fallback.GetProperty("match").GetString());
             Assert.Equal(["IX_Orders_Date", "PK_Orders", "PK_Customers"], fallback.GetProperty("indexes").EnumerateArray().Select(i => i.GetProperty("index_name").GetString()).ToArray());
         }
+    }
+
+    /// <summary>A get_active_queries row's database, match kind and listed indexes, the last two empty when it lists none.</summary>
+    private static string IndexesOf(System.Text.Json.JsonElement row)
+    {
+        var latch = row.GetProperty("page_latch");
+        var listed = latch.TryGetProperty("indexes", out var indexes) ? indexes.EnumerateArray().Select(i => i.GetProperty("index_name").GetString()) : [];
+        return $"{row.GetProperty("database_name").GetString()} {(latch.TryGetProperty("match", out var match) ? match.GetString() : "")} {string.Join(",", listed)}";
+    }
+
+    /// <summary>#13661: two databases of one Azure SQL Database server can have one id, so a page's indexes are those of the row's own database.</summary>
+    [Fact]
+    public async Task TwoAzureDatabasesWithOneId_EachNameTheirOwnIndexes()
+    {
+        var captured = _now.AddMinutes(-5);
+        var snapshot = _now.AddHours(-6);
+        await ExecAsync("INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES (1, $1, $2, 'x', 'E', '16.0.1000.6', 'RTM', 5, 0)", captured, _serverId);
+        await IndexAsync(snapshot, "IX_Orders_Date", "Orders", 400, 40, 0, 0);
+        await IndexAsync(snapshot, "PK_Customers", "Customers", 50, 5, 0, 0);
+        /* Nothing in Other waited, so only the row that names a database makes it known. */
+        await IndexAsync(snapshot, "PK_OtherTable", "OtherTable", 0, 0, 0, 0, database: "Other");
+        await IndexAsync(snapshot, "PK_Third", "Third", 30, 3, 0, 0, database: "Third");
+
+        await RowAsync(captured, 60, "PAGELATCH_SH", "5:1:4096", SeekPlan, 0);
+        await RowAsync(captured, 60, "PAGELATCH_SH", "5:1:4096", OtherDatabasePlan, 0, database: "Other");
+        await RowAsync(captured, 60, "PAGELATCH_SH", "5:1:4096", null, 0, database: "Third");
+        await RowAsync(captured, 61, "PAGELATCH_SH", "2:1:4096", SeekPlan, 0);
+
+        var root = Parse(await McpSessionTools.GetActiveQueries(_service, _serverManager, ServerName, 1, limit: 50));
+
+        Assert.Equal(
+            ["Other exact PK_OtherTable", "Shop  ", "Shop exact IX_Orders_Date", "Third inferred PK_Third"],
+            root.GetProperty("queries").EnumerateArray().Select(IndexesOf).Order(StringComparer.Ordinal).ToArray());
     }
 
     [Fact]

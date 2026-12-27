@@ -401,7 +401,7 @@ public sealed class DarlingMcpPlanTools
         var databases = await DarlingStoredPlanReader.GetQuerySnapshotDatabasesAsync(postgres, serverId, collectionTimeUtc, sessionId, requestId, cancellationToken);
         return databases.Count < 2
             ? null
-            : McpHelpers.Refusal("database_name", $"session_id {sessionId} ran in {databases.Count} databases at that collection_time. Pass the row's database_name, one of: {string.Join(", ", databases)}.");
+            : McpHelpers.Refusal("database_name", $"session_id {sessionId} ran in {CountText.Grouped(databases.Count)} databases at that collection_time: {CountText.Names(databases, 10)}. Pass the row's database_name.");
     }
 
     /// <summary>

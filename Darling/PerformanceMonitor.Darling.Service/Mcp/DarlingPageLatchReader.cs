@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.PlanAnalysis;
 
 namespace PerformanceMonitor.Darling.Service.Mcp;
@@ -27,7 +28,7 @@ internal static class DarlingPageLatchReader
     /// <summary>The newest index snapshot's rows for the given databases: every row with a page latch or page I/O latch wait, plus the
     /// highest-waiting row of each database so its id can be named even when nothing in it waited. $1 server_id,
     /// $2 snapshot time (the instant <see cref="DarlingObjectStatsReader.GetLatestIndexObjectStatsSnapshotTimeAsync"/> resolved),
-    /// $3 database ids.</summary>
+    /// $3 database ids, $4 the database names on Azure SQL Database, where two databases can have one id (#13661), null elsewhere.</summary>
     public const string IndexStatsSql = """
         SELECT database_id, database_name, schema_name, table_name, index_name,
                page_latch_wait_in_ms, page_latch_wait_count, page_io_latch_wait_in_ms, page_io_latch_wait_count
@@ -39,13 +40,14 @@ internal static class DarlingPageLatchReader
                 COALESCE(page_io_latch_wait_in_ms, 0) AS page_io_latch_wait_in_ms,
                 COALESCE(page_io_latch_wait_count, 0) AS page_io_latch_wait_count,
                 row_number() OVER (
-                    PARTITION BY database_id
+                    PARTITION BY database_id, database_name
                     ORDER BY COALESCE(page_latch_wait_in_ms, 0) + COALESCE(page_io_latch_wait_in_ms, 0) DESC, schema_name, table_name, index_name
                 ) AS rn
             FROM v_index_object_stats
             WHERE server_id = $1
             AND   collection_time = $2
             AND   database_id = ANY($3)
+            AND   ($4::text[] IS NULL OR lower(database_name) IN (SELECT lower(n) FROM unnest($4::text[]) AS n))
         ) AS ranked
         WHERE rn = 1
         OR    page_latch_wait_in_ms > 0
@@ -75,12 +77,18 @@ internal static class DarlingPageLatchReader
             .Where(db => db > 2)
             .Distinct()
             .ToArray();
+        var perDatabase = false;
         DateTime? snapshotTime = null;
         var stats = new List<PageLatchIndexStat>();
         if (databaseIds.Length > 0)
         {
             snapshotTime = await DarlingObjectStatsReader.GetLatestIndexObjectStatsSnapshotTimeAsync(postgres, serverId, cancellationToken);
-            if (snapshotTime != null) stats = await ReadIndexStatsAsync(postgres, serverId, snapshotTime.Value, databaseIds, cancellationToken);
+            if (snapshotTime != null)
+            {
+                perDatabase = await DarlingEngineCapability.EngineEditionAsync(postgres, serverId, cancellationToken) == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
+                var names = perDatabase ? pageRows.Select(r => r.DatabaseName ?? "").Distinct().ToArray() : null;
+                stats = await ReadIndexStatsAsync(postgres, serverId, snapshotTime.Value, databaseIds, names, cancellationToken);
+            }
         }
 
         /* A plan shared by several rows is parsed once. */
@@ -102,7 +110,8 @@ internal static class DarlingPageLatchReader
                     }
 
                     return references;
-                });
+                },
+                perDatabase ? row.DatabaseName ?? "" : null);
             if (answer != null) answers[key] = answer;
         }
 
@@ -114,7 +123,7 @@ internal static class DarlingPageLatchReader
         (row.CollectionTime, row.SessionId, row.RequestId ?? 0, row.DatabaseName ?? "");
 
     private static async Task<List<PageLatchIndexStat>> ReadIndexStatsAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime snapshotTime, int[] databaseIds, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, DateTime snapshotTime, int[] databaseIds, string[]? databaseNames, CancellationToken cancellationToken)
     {
         var stats = new List<PageLatchIndexStat>();
         await using var command = postgres.CreateCommand(IndexStatsSql);
@@ -122,6 +131,7 @@ internal static class DarlingPageLatchReader
         DarlingMcpReadParameters.AddInt(command, serverId);
         DarlingMcpReadParameters.AddTimestamp(command, snapshotTime);
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = databaseIds });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = (object?)databaseNames ?? DBNull.Value });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

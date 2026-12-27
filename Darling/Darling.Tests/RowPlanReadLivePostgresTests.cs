@@ -114,8 +114,8 @@ public sealed class RowPlanReadLivePostgresTests
             var elsewhere = await DarlingMcpPlanTools.GetActiveQueryPlanXml(postgres, key, 51, ServerName, 3, database_name: "another", cancellationToken: ct);
             Assert.Equal("unavailable", StatusOf(elsewhere));
             Assert.Contains("'another'", MessageOf(elsewhere), StringComparison.Ordinal);
-            /* A key that names rows of two databases is refused with both names. With a name it is that database's plan. */
-            foreach (var database in new[] { "beta", "alpha" })
+            /* A key that names rows of several databases is refused with the first ten names. With a name it is that database's plan. */
+            foreach (var database in new[] { "beta", "alpha" }.Concat(Enumerable.Range(1, 10).Select(i => $"db{i:00}")))
             {
                 await InsertSnapshotAsync(connection, Anchor, 54, 0, PlanXml(database), null, ct);
                 await using var name = new NpgsqlCommand("UPDATE query_snapshots SET database_name = $1 WHERE server_id = $2 AND session_id = 54 AND database_name IS NULL", connection);
@@ -126,7 +126,8 @@ public sealed class RowPlanReadLivePostgresTests
 
             var refused = await DarlingMcpPlanTools.GetActiveQueryPlanXml(postgres, key, 54, ServerName, cancellationToken: ct);
             Assert.Equal("invalid", StatusOf(refused));
-            Assert.Contains("alpha, beta", MessageOf(refused), StringComparison.Ordinal);
+            Assert.Contains("alpha, beta, db01", MessageOf(refused), StringComparison.Ordinal);
+            Assert.Contains("db08 and 2 more", MessageOf(refused), StringComparison.Ordinal);
             Assert.Equal(PlanXml("beta"), await DarlingMcpPlanTools.GetActiveQueryPlanXml(postgres, key, 54, ServerName, database_name: "beta", cancellationToken: ct));
             Assert.Equal("unavailable", StatusOf(await DarlingMcpPlanTools.GetActiveQueryPlanXml(postgres, key, 52, ServerName, 0, live: true, cancellationToken: ct)));
 

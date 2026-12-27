@@ -71,19 +71,13 @@ public sealed class DarlingActiveQueriesPageLatchLiveTests
             await SeedRowAsync(connection, ct, captured, 57, "PAGELATCH_SH", "5:1:4096", "<not a plan", requestId: 0);
             await SeedRowAsync(connection, ct, captured, 58, "PAGELATCH_SH", "5:1:4096", PageLatchResourceTests.OtherDatabasePlan, requestId: 0);
 
-            /* #13661: another database's session 60 has a plan of its own. */
-            await SeedIndexAsync(connection, ct, newer, "PK_OtherTable", "OtherTable", 30, 3, 0, 0, database: "Other", databaseId: 6);
-            await SeedRowAsync(connection, ct, captured, 60, "PAGELATCH_SH", "5:1:4096", PageLatchResourceTests.SeekPlan, requestId: 0);
-            await SeedRowAsync(connection, ct, captured, 60, "PAGELATCH_SH", "6:1:4096", PageLatchResourceTests.OtherDatabasePlan, requestId: 0, database: "Other");
+            /* The page's id names its database, also when the request runs in another one. */
+            await SeedRowAsync(connection, ct, captured, 59, "PAGELATCH_SH", "5:1:4096", plan: null, requestId: 0, database: "Other");
 
             var json = await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, limit: 50);
             DarlingMcpTestData.AssertEnvelope(json, ServerName, "queries");
             using var parsed = JsonDocument.Parse(json);
-            var all = parsed.RootElement.GetProperty("queries").EnumerateArray().ToList();
-            Assert.Equal(["Other PK_OtherTable", "Shop IX_Orders_Date"], all.Where(r => r.GetProperty("session_id").GetInt32() == 60)
-                .Select(r => r.GetProperty("database_name").GetString() + " " + Assert.Single(r.GetProperty("page_latch").GetProperty("indexes").EnumerateArray()).GetProperty("index_name").GetString())
-                .Order(StringComparer.Ordinal).ToArray());
-            var rows = all.Where(r => r.GetProperty("session_id").GetInt32() != 60).ToDictionary(r => r.GetProperty("session_id").GetInt32());
+            var rows = parsed.RootElement.GetProperty("queries").EnumerateArray().ToDictionary(r => r.GetProperty("session_id").GetInt32());
 
             Assert.Equal("5:1:4096", rows[51].GetProperty("wait_resource").GetString());
 
@@ -126,6 +120,53 @@ public sealed class DarlingActiveQueriesPageLatchLiveTests
             Assert.Equal("inferred", rows[57].GetProperty("page_latch").GetProperty("match").GetString());
             Assert.Equal("inferred", rows[58].GetProperty("page_latch").GetProperty("match").GetString());
             Assert.Equal(["IX_Orders_Date", "PK_Orders", "PK_Customers"], rows[58].GetProperty("page_latch").GetProperty("indexes").EnumerateArray().Select(i => i.GetProperty("index_name").GetString()).ToArray());
+            Assert.Equal(["IX_Orders_Date", "PK_Orders", "PK_Customers"], rows[59].GetProperty("page_latch").GetProperty("indexes").EnumerateArray().Select(i => i.GetProperty("index_name").GetString()).ToArray());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13661: two databases of one Azure SQL Database server can have one id, so a page's indexes are those of the row's own database.</summary>
+    [Fact]
+    public async Task GetActiveQueries_TwoAzureDatabasesWithOneId_EachNameTheirOwnIndexes()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live page latch test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1", ServerId);
+            var captured = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-5);
+            var snapshot = captured.AddHours(-6);
+            await SeedIndexAsync(connection, ct, snapshot, "IX_Orders_Date", "Orders", 400, 40, 0, 0);
+            await SeedIndexAsync(connection, ct, snapshot, "PK_Customers", "Customers", 50, 5, 0, 0);
+            /* Nothing in Other waited, so only the row that names a database makes it known. */
+            await SeedIndexAsync(connection, ct, snapshot, "PK_OtherTable", "OtherTable", 0, 0, 0, 0, database: "Other");
+            await SeedIndexAsync(connection, ct, snapshot, "PK_Third", "Third", 30, 3, 0, 0, database: "Third");
+
+            await SeedRowAsync(connection, ct, captured, 60, "PAGELATCH_SH", "5:1:4096", PageLatchResourceTests.SeekPlan, requestId: 0);
+            await SeedRowAsync(connection, ct, captured, 60, "PAGELATCH_SH", "5:1:4096", PageLatchResourceTests.OtherDatabasePlan, requestId: 0, database: "Other");
+            await SeedRowAsync(connection, ct, captured, 60, "PAGELATCH_SH", "5:1:4096", plan: null, requestId: 0, database: "Third");
+            await SeedRowAsync(connection, ct, captured, 61, "PAGELATCH_SH", "2:1:4096", PageLatchResourceTests.SeekPlan, requestId: 0);
+
+            using var parsed = JsonDocument.Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, limit: 50));
+            Assert.Equal(
+                ["Other exact PK_OtherTable", "Shop  ", "Shop exact IX_Orders_Date", "Third inferred PK_Third"],
+                parsed.RootElement.GetProperty("queries").EnumerateArray().Select(PageLatchResourceTests.IndexesOf).Order(StringComparer.Ordinal).ToArray());
 
             bodySucceeded = true;
         }
@@ -178,11 +219,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
             CollectionIdGenerator.Next(), at, ServerId, ServerName, session, database, "SELECT 1", "suspended", waitType, waitType == null ? 0L : 250L, waitResource, plan, requestId);
 
     private static Task SeedIndexAsync(
-        NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount, string database = "Shop", int databaseId = 5) =>
+        NpgsqlConnection connection, System.Threading.CancellationToken ct, DateTime at, string index, string table, long pageLatchMs, long pageLatchCount, long ioMs, long ioCount, string database = "Shop") =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO index_object_stats (collection_id, collection_time, server_id, server_name, database_id, database_name, schema_name, object_id, table_name, index_id, index_name, index_type_desc, reserved_mb, used_mb, total_rows, page_latch_wait_count, page_latch_wait_in_ms, page_io_latch_wait_count, page_io_latch_wait_in_ms)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, databaseId, database, "dbo", 100 + table.Length, table, index.Length, index, "CLUSTERED", 10m, 9m, 1000L,
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, 5, database, "dbo", 100 + table.Length, table, index.Length, index, "CLUSTERED", 10m, 9m, 1000L,
             pageLatchCount, pageLatchMs, ioCount, ioMs);
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
