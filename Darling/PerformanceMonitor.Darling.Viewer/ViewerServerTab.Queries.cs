@@ -216,6 +216,7 @@ public partial class ViewerServerTab
         /* #13019: the grid reads of a strip pick on three grids outside the Queries sub-tabs above. */
         public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLoad { get; init; }
         public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesPick { get; init; }
+        public Func<Task<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesLatest { get; init; }
         public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessLoad { get; init; }
         public Func<DateTime, DateTime, Task<List<ViewerDeadlockRow>>>? DeadlockLoad { get; init; }
         public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessPick { get; init; }

@@ -203,6 +203,11 @@ public partial class ServerTab : UserControl
 
     private async void OnActiveQueriesSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
+        if (e.Carried && _activeQueriesReads.ShowsRowsWithoutStrip)
+        {
+            return;
+        }
+
         var mine = _activeQueriesReads.BeginPick();
         var includeMonitor = ActiveQueriesIncludeMonitor;
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */

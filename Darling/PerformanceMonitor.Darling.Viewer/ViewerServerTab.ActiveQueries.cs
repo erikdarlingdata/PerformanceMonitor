@@ -36,6 +36,12 @@ public partial class ViewerServerTab
     /// <summary>Counts drags, drill-downs and Latest Snapshot clicks: a Latest Snapshot answer draws only while its click is the newest.</summary>
     private int _activeQueriesChoice;
 
+    /// <summary>The choice number of the Latest Snapshot click that still waits for its rows, 0 when none does.</summary>
+    private int _latestSnapshotWaiting;
+
+    /// <summary>A strip selection carried over a reload was held back for the waiting Latest Snapshot click.</summary>
+    private bool _carriedPickHeld;
+
     /* Set around a programmatic drill-down navigation (heatmap / per-chart "Show Active Queries at This
        Time" / Overview lane) so the inner-tab AND sub-tab SelectionChanged auto-refreshes don't clobber the
        drill-down's own filtered read via an async race — Lite's _suppressActiveQueriesAutoRefresh. Gated in
@@ -167,7 +173,20 @@ public partial class ViewerServerTab
 
     private async void OnActiveQueriesSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
-        _activeQueriesChoice++;
+        if (!e.Carried)
+        {
+            _activeQueriesChoice++;
+        }
+        else if (_latestSnapshotWaiting != 0 && _latestSnapshotWaiting == _activeQueriesChoice)
+        {
+            _carriedPickHeld = true;
+            return;
+        }
+        else if (_activeQueriesReads.ShowsRowsWithoutStrip)
+        {
+            return;
+        }
+
         await PickActiveQueriesAsync(e);
     }
 
@@ -258,7 +277,8 @@ public partial class ViewerServerTab
     private async void LatestSnapshot_Click(object sender, RoutedEventArgs e)
     {
         LatestSnapshotButton.IsEnabled = false;
-        var choice = ++_activeQueriesChoice;
+        var choice = _latestSnapshotWaiting = ++_activeQueriesChoice;
+        _carriedPickHeld = false;
         var timer = new ViewerLoadTimer();
         try
         {
@@ -289,7 +309,7 @@ public partial class ViewerServerTab
             }
 
             LatestSnapshotIndicator.Text = "Loading...";
-            var (batchTime, rows) = await Timed(timer, "latest snapshot read", _dataService.GetLatestQuerySnapshotBatchAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
+            var (batchTime, rows) = await Timed(timer, "latest snapshot read", QueriesReadsOverride?.ActiveQueriesLatest?.Invoke() ?? _dataService.GetLatestQuerySnapshotBatchAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
             if (choice != _activeQueriesChoice)
             {
                 return;
@@ -316,10 +336,16 @@ public partial class ViewerServerTab
             {
                 LatestSnapshotIndicator.Text = "";
                 StatusChanged?.Invoke(failure);
+                _latestSnapshotWaiting = 0;
+                if (_carriedPickHeld && ActiveQueriesSlicer.IsNarrowed)
+                {
+                    ActiveQueriesSlicer.RaiseSelection();
+                }
             }
         }
         finally
         {
+            _latestSnapshotWaiting = 0;
             if (LatestSnapshotIndicator.Text is "Capturing..." or "Loading...")
             {
                 LatestSnapshotIndicator.Text = "";

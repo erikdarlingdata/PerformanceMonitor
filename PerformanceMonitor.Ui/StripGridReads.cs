@@ -24,6 +24,7 @@ internal sealed class StripGridReads
     private int _drawnPick;
     private int _loadWhenPickDrew;
     private int _emptiedPick;
+    private int _drawnAlone;
 
     /// <summary>Starts a load of the given UTC range. Call it before the load's first await.</summary>
     internal Ticket BeginLoad(DateTime startUtc, DateTime endUtc) => new(this, _newestLoad = ++_newest, isPick: false, startUtc, endUtc);
@@ -32,7 +33,10 @@ internal sealed class StripGridReads
     internal Ticket BeginPick() => new(this, _newestPick = ++_newest, isPick: true, default, default);
 
     /// <summary>Rows that come with no strip of their own are drawn now: no older read draws over them, and a running load keeps its strip.</summary>
-    internal void DrawWithoutStrip() => _drawnLoad = ++_newest;
+    internal void DrawWithoutStrip() => _drawnLoad = _drawnAlone = ++_newest;
+
+    /// <summary>True while the grid shows the rows of <see cref="DrawWithoutStrip"/>: a selection the strip carries over a reload must not replace them.</summary>
+    internal bool ShowsRowsWithoutStrip => _drawnAlone > _newestPick && _drawnAlone == _drawnLoad;
 
     /// <summary>What the strip does once a load, or its strip read, has failed.</summary>
     internal enum AfterFailure
@@ -96,6 +100,7 @@ internal sealed class StripGridReads
             }
 
             owner._emptiedPick = owner._drawnPick;
+            owner._drawnAlone = 0;
             return true;
         }
 
