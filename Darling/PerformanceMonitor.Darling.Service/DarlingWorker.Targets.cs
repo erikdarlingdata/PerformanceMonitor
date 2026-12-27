@@ -1605,16 +1605,19 @@ WHERE r.query_text IS NOT NULL
 ORDER BY ((m.plan_id IS NULL AND r.query_plan_text IS NOT NULL) OR d.query_plan_xml IS NOT NULL OR d.query_plan_gz IS NOT NULL) DESC, r.collection_time DESC
 LIMIT 1";
 
-    /// <summary>The <c>query_snapshots</c> resolver: server_id + collection_time + session_id (+ database_name, matched like the
-    /// other two resolvers, a row with no database matching a request with none) to the request's text, plan (live preferred)
-    /// and isolation level. $1 server_id, $2 collection_time, $3 session_id, $4 database_name.</summary>
+    /// <summary>The <c>query_snapshots</c> resolver: server_id + collection_time + session_id + request_id (+ database_name, matched
+    /// like the other two resolvers, a row with no database matching a request with none) to the request's text, plan (live
+    /// preferred) and isolation level, and whether the matching rows hold more than one text (#13498). $1 server_id,
+    /// $2 collection_time, $3 session_id, $4 database_name, $5 request_id (NULL matches every request of the session).</summary>
     public const string ResolveStoredSnapshotForActualPlanSql = @"
-SELECT query_text, COALESCE(live_query_plan, query_plan), transaction_isolation_level, NULL::bytea AS query_plan_gz
+SELECT query_text, COALESCE(live_query_plan, query_plan), transaction_isolation_level, NULL::bytea AS query_plan_gz,
+       min(query_text) OVER () <> max(query_text) OVER () AS several_texts
 FROM query_snapshots
 WHERE server_id = $1
 AND   collection_time = $2
 AND   session_id = $3
 AND   database_name IS NOT DISTINCT FROM $4
+AND   ($5 IS NULL OR COALESCE(request_id, 0) = $5)
 AND   query_text IS NOT NULL
 ORDER BY collection_time DESC
 LIMIT 1";
@@ -1787,7 +1790,10 @@ LIMIT 1";
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(3) ? null : reader.GetFieldValue<byte[]>(3)),
             reader.IsDBNull(2) ? null : reader.GetString(2),
-            Refusal: null);
+            request.Source == ActualPlanSource.QuerySnapshot && reader.GetBoolean(4)
+                ? "This session ran more than one statement in that snapshot, and the request does not say which one you confirmed. "
+                    + "Nothing was run. Update the viewer to the same version as the service and try again."
+                : null);
     }
 
     /// <summary>Picks the store-resolution SQL for the actual-plan request's identifier kind.</summary>
@@ -1802,8 +1808,8 @@ LIMIT 1";
     /// <summary>
     /// #5639: the checks a <c>query_stats</c> actual-plan request must pass before the store is read. Returns the refusal
     /// message, or null. The request needs the digest of the text the operator confirmed (older viewers without it are refused)
-    /// and a hash naming one query (an empty or all-zero hash would let the lookup pick any statement). Query Store and snapshot
-    /// requests name one stored row and are not checked.
+    /// and a hash naming one query (an empty or all-zero hash would let the lookup pick any statement). A Query Store request names one
+    /// statement. A snapshot request is checked against the rows it matches (<see cref="ReadStoredActualPlanTextAsync"/>).
     /// </summary>
     internal static string? RefuseActualPlanRequest(ActualPlanRequest request)
     {
@@ -1829,11 +1835,13 @@ LIMIT 1";
 
     /// <summary>
     /// #5639: compares the confirmed text's digest with the digest of the resolved text. Returns the refusal on a mismatch, or
-    /// null when they match or the request is not a <c>query_stats</c> one.
+    /// null when they match. A Query Store request carries no digest and is not compared. A snapshot request without one comes from
+    /// an older viewer, and the store read refuses it when it matches more than one statement (#13498).
     /// </summary>
     internal static string? RefuseChangedActualPlanText(ActualPlanRequest request, string resolvedQueryText)
     {
-        if (request.Source != ActualPlanSource.QueryStats)
+        if (request.Source == ActualPlanSource.QueryStore
+            || (request.Source == ActualPlanSource.QuerySnapshot && request.ConfirmedSha256 is null))
         {
             return null;
         }
@@ -1844,7 +1852,7 @@ LIMIT 1";
     }
 
     /// <summary>Binds the store-resolution parameters ($1 server_id, then the identifier's $2/$3) for the request's
-    /// identifier kind (a snapshot also binds $4, the database name). The snapshot's collection_time binds as a
+    /// identifier kind (a snapshot also binds $4, the database name, and $5, the request id). The snapshot's collection_time binds as a
     /// naive-UTC timestamp (Unspecified), matching how the collector stores it.</summary>
     internal static void BindActualPlanResolveParameters(NpgsqlCommand command, int serverId, ActualPlanRequest request)
     {
@@ -1870,6 +1878,11 @@ LIMIT 1";
                 {
                     NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text,
                     Value = request.DatabaseName is null ? DBNull.Value : request.DatabaseName,
+                });
+                command.Parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Integer,
+                    Value = request.SnapshotRequestId is int requestId ? requestId : DBNull.Value,
                 });
                 break;
             default:
