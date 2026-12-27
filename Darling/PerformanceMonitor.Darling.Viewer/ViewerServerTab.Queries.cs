@@ -1154,6 +1154,11 @@ public partial class ViewerServerTab
     private async Task LoadQueryStatsSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again, ViewerLoadTimer? timer = null)
     {
         var data = await ReadSlicerWithOneRetryAsync("Queries > Top Queries by Duration", read, again);
+        if (!mine.OwnsStrip)
+        {
+            return;
+        }
+
         var runs = await StripRunsAsync("query_stats", startUtc, endUtc, data?.Count ?? 0, timer);
         /* #13019: a newer load owns the strip. */
         if (!mine.OwnsStrip)
@@ -1236,6 +1241,11 @@ public partial class ViewerServerTab
     private async Task LoadProcStatsSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again, ViewerLoadTimer? timer = null)
     {
         var data = await ReadSlicerWithOneRetryAsync("Queries > Top Procedures by Duration", read, again);
+        if (!mine.OwnsStrip)
+        {
+            return;
+        }
+
         var runs = await StripRunsAsync("procedure_stats", startUtc, endUtc, data?.Count ?? 0, timer);
         /* #13019: a newer load owns the strip. */
         if (!mine.OwnsStrip)

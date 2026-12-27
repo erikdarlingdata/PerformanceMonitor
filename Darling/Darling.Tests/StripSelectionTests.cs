@@ -121,6 +121,36 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (0, 36), (84, 36) }, StripGaps.RunsOverFilledBuckets(hours, hours.Where((_, i) => i is < 36 or >= 84).ToList(), 60));
     }
 
+    private static System.Collections.Generic.List<(int, int)> GapRuns(System.Collections.Generic.IEnumerable<int> rows, System.Collections.Generic.IEnumerable<int> runs) =>
+        StripGaps.RunsOverFilledBuckets(Enumerable.Range(0, 120).Select(i => DayStart.AddMinutes(i)).ToList(), rows.Select(i => DayStart.AddMinutes(i)).ToList(), 1,
+            runs.Select(i => DayStart.AddMinutes(i).AddSeconds(20)).ToList());
+
+    /// <summary>A storm of deadlocks puts a row in every minute, at the time of the event. The gaps still follow how often the collector runs.</summary>
+    [Fact]
+    public void AStormOfEvents_DoesNotChangeWhatCountsAsAGap()
+    {
+        var every5 = Enumerable.Range(0, 24).Select(i => 1 + 5 * i).ToList();
+        var stopped = every5.Where(m => m <= 56).ToList();
+
+        Assert.Equal(new[] { (0, 57) }, GapRuns(Enumerable.Range(10, 11), stopped));
+        Assert.Equal(new[] { (0, 47), (101, 19) }, GapRuns(Enumerable.Range(10, 15), every5.Where(m => m is <= 46 or >= 101)));
+        Assert.Equal(new[] { (0, 120) }, GapRuns(Enumerable.Range(20, 25), Enumerable.Range(0, 8).Select(i => 2 + 15 * i)));
+
+        /* A row in a time without runs is still drawn. */
+        Assert.Equal(new[] { (0, 57), (90, 1) }, GapRuns([90], stopped));
+    }
+
+    /// <summary>Two runs can be a restart or an hourly schedule, so they do not tell how often the collector runs. Three do.</summary>
+    [Fact]
+    public void FewerThanThreeRuns_MakeNoGap()
+    {
+        Assert.Equal(new[] { (0, 120) }, GapRuns([3], []));
+        Assert.Equal(new[] { (0, 120) }, GapRuns([3], [3]));
+        Assert.Equal(new[] { (0, 120) }, GapRuns([3], [3, 4]));
+        Assert.Equal(new[] { (0, 120) }, GapRuns([3], [10, 70]));
+        Assert.Equal(new[] { (0, 6) }, GapRuns([3], [3, 4, 5]));
+    }
+
     /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>
     [Fact]
     public void AZoom_StaysAnOrderedPartOfTheStrip()

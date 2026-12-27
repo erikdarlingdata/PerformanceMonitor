@@ -117,4 +117,33 @@ public sealed class TopQueriesSlicerWindowTests
         Assert.Equal((eight, eight.AddHours(4)), whole);
         Assert.Equal(2, sent);
     }
+
+    /// <summary>A notch of the wheel while a handle is held changes nothing, and after the drag it zooms again.</summary>
+    [Fact]
+    public void TheWheel_DuringADrag_IsLeftOut()
+    {
+        var eight = new DateTime(2026, 10, 22, 8, 0, 0, DateTimeKind.Utc);
+        var (held, during, after, sent) = StaTestThread.Run(() =>
+        {
+            var slicer = new TimeRangeSlicerControl();
+            slicer.Measure(new Size(800, 200));
+            slicer.Arrange(new Rect(0, 0, 800, 200));
+            slicer.LoadData(Hourly(eight, 4), "Sessions", eight, eight.AddHours(4));
+            var count = 0;
+            slicer.RangeChanged += (_, _) => count++;
+            var w = slicer.SlicerBorder.ActualWidth;
+            var pressed = slicer.PressAt(0);
+            slicer.DragTo(0.5 * w);
+            var zoomed = slicer.ZoomAt(0.3 * w, zoomIn: true);
+            var range = (slicer.SelectionStartUtc, slicer.SelectionEndUtc);
+            slicer.EndDrag();
+            var drags = count;
+            return ((pressed, zoomed), range, slicer.ZoomAt(0.3 * w, zoomIn: false), drags);
+        });
+
+        Assert.Equal((true, false), held);
+        Assert.Equal((eight.AddHours(2), eight.AddHours(4)), during);
+        Assert.True(after);
+        Assert.Equal(1, sent);
+    }
 }

@@ -182,6 +182,7 @@ public partial class ServerTab : UserControl
 
             var includeMonitorStrip = ActiveQueriesIncludeMonitor;
             var data = await StripReadAsync("ActiveQueriesSlicer", fromDate, () => Task.Run(() => _dataService.GetActiveQuerySlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, includeMonitorStrip)));
+            if (mine is { OwnsStrip: false }) return;
             var runs = await StripRunsAsync("query_snapshots", hoursBack, fromDate, toDate, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _activeQueriesSlicerData = data;
@@ -264,6 +265,7 @@ public partial class ServerTab : UserControl
         try
         {
             var data = await StripReadAsync("QueryStatsSlicer", startUtc, () => Task.Run(() => _dataService.GetQueryStatsSlicerDataAsync(_serverId, 0, startUtc, endUtc, SelectedDatabaseFilter)));
+            if (mine is { OwnsStrip: false }) return;
             var runs = await StripRunsAsync("query_stats", 0, startUtc, endUtc, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _queryStatsSlicerData = data;
@@ -339,6 +341,7 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, ct), ct));
+            if (mine is { OwnsStrip: false }) return;
             var runs = await StripRunsAsync("query_store", hoursBack, fromDate, toDate, data.Count);
             if (ct.IsCancellationRequested || mine is { OwnsStrip: false })
             {
@@ -484,6 +487,7 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await StripReadAsync("ProcStatsSlicer", fromDate, () => Task.Run(() => _dataService.GetProcStatsSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
+            if (mine is { OwnsStrip: false }) return;
             var runs = await StripRunsAsync("procedure_stats", hoursBack, fromDate, toDate, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _procStatsSlicerData = data;

@@ -663,11 +663,11 @@ public partial class TimeRangeSlicerControl : UserControl
         if (ZoomAt(e.GetPosition(SlicerCanvas).X, zoomIn: e.Delta > 0)) e.Handled = true;
     }
 
-    /// <summary>One notch of the wheel at <paramref name="x"/>. False when there is nothing to zoom.</summary>
+    /// <summary>One notch of the wheel at <paramref name="x"/>. False when there is nothing to zoom, and while a drag holds the range.</summary>
     internal bool ZoomAt(double x, bool zoomIn)
     {
         var w = SlicerBorder.ActualWidth;
-        if (_data.Count < 2 || w <= 0) return false;
+        if (_data.Count < 2 || w <= 0 || _dragMode != DragMode.None) return false;
 
         (_rangeStart, _rangeEnd) = StripSelection.Zoom(_rangeStart, _rangeEnd, Math.Clamp(x / w, 0, 1), zoomIn ? 0.85 : 1.0 / 0.85);
         UpdateRangeLabel();
