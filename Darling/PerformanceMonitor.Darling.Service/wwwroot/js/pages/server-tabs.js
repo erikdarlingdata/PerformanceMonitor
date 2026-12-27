@@ -61,7 +61,7 @@ import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs
 import { pgOnlyCyclesText } from "../pg-grid-text.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { pgSecurityNotReadShort, PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
-import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_SLRU_PANEL, pgBufferScanSkippedText, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
+import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_SLRU_PANEL, pgBufferScanSkippedText, pgIoTimingNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
 import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_PATRONI_PANELS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
 import { pgBouncerSpecs, pgBouncerIntro } from "./server-tabs/pg-bouncer.js";
@@ -2131,6 +2131,9 @@ export const POSTGRES_TABS = [
           viz: "table",
           rowsKey: "combinations",
           columns: PG_IO_COLUMNS,
+          subtitleFrom: (data) => (data && data.order === "reads_desc" ? "most reads first" : null),
+          noteFrom: pgIoTimingNote,
+          noteQuiet: true,
           emptyText:
             "No I/O in this window. pg_stat_io needs PostgreSQL 16 or newer; on an older major the collector does not run at all, and the Collection Health panels on the Overview tab are where that shows.",
         },

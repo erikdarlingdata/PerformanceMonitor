@@ -104,8 +104,22 @@ public partial class JobHistoryTab : UserControl
     /// run in <paramref name="read"/>. The read lists the newest <see cref="RowCap"/> runs, so a full page names its oldest run. Status
     /// and Category filter in the read, ahead of the cap (#5703), so the cap label counts the same rows. A separate step so tests run it.
     /// </summary>
-    internal static Task ShowJobHistoryDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<ViewerJobHistoryRow> read) =>
-        ViewerServerTab.ShowEventDataStartAsync(banner, probe, "Job History", startUtc, read.Select(r => r.RunDateTimeUtc), RowCap);
+    internal static Task ShowJobHistoryDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<ViewerJobHistoryRow> read,
+        TimeZoneInfo? zone = null) =>
+        ViewerServerTab.ShowEventDataStartAsync(banner, probe, "Job History", startUtc, read.Select(r => r.RunDateTimeUtc), RowCap, zone: zone);
+
+    /// <summary>#13514: a cut All Servers page is not complete from its oldest row, so this replaces that banner.</summary>
+    internal static void ShowSharedCutNote(TextBlock banner, DateTime? completeFromUtc, DateTime startUtc)
+    {
+        if (completeFromUtc is { } from && from > startUtc)
+        {
+            /* A list of several servers reads on one clock, as its rows do. */
+            var mode = ViewerTimeHelper.CurrentDisplayMode;
+            var shown = ViewerTimeHelper.ConvertToDisplay(from, MultiServerTime.EffectiveMode(mode, true), ViewerTimeHelper.ActiveServerClock);
+            banner.Text = JobHistoryCap.SharedCutNote($"{shown:yyyy-MM-dd HH:mm:ss} {MultiServerTime.MixedZoneWord(mode)}");
+            banner.Visibility = Visibility.Visible;
+        }
+    }
 
     /// <summary>The scope (a server id, or null for All Servers) the picker's "Data starts" note was last read for, when, and what it
     /// read, so a load within the read's life writes the note again: a failed read on another scope hides it in between.</summary>
@@ -288,8 +302,13 @@ public partial class JobHistoryTab : UserControl
             }
 
             _watchSentence = watchSentence;
+            _readFiltered = statusFilter is not null || categoryFilter is not null;
+            _lastReadRowCount = all.Count;
+            _sharedCompleteFromUtc = serverId is null
+                ? JobHistoryCap.SharedCompleteFrom(all.Select(r => (r.ServerId, r.RunDateTimeUtc)), RowCap)
+                : null;
             var displayCount = JobHistoryDataGrid.Items.Count;
-            EmptyState.SetMessage(NoJobsMessage, EmptyNote(GetSelectedServerId(), _servers, _watchSentence));
+            EmptyState.SetMessage(NoJobsMessage, CurrentEmptyNote());
             NoJobsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
             RunTimeHeaderText.Text = TimeColumnTitle.For("Run Time", ViewerTimeHelper.CurrentDisplayMode, all.Any(r => r.MixedServers)); // D5: the column names its clock
             DataGridHeaderFit.Apply(JobHistoryDataGrid); // #6136: the longer title ("Run Time (server)") widens its column
@@ -298,8 +317,7 @@ public partial class JobHistoryTab : UserControl
                narrowing the grid must not make the "newest 2,000" label disappear when the underlying read still hit the cap.
                The Status and Category filters are in the read itself (#5703), so the count is of the runs they matched. The
                column-filter handler builds the same text from the same row count (#4966). */
-            _lastReadRowCount = all.Count;
-            JobCountIndicator.Text = JobHistoryCap.CountText(displayCount, _lastReadRowCount, RowCap);
+            JobCountIndicator.Text = CountTextFor(displayCount);
 
             _lastRefreshed = DateTime.UtcNow;
             UpdateStaleDataIndicator();
@@ -317,7 +335,8 @@ public partial class JobHistoryTab : UserControl
             await ((Task)dataStartTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
 
-            await ShowJobHistoryDataStartAsync(JobHistoryTruncationBanner, dataStartTask, sinceUtc, all);
+            await ShowJobHistoryDataStartAsync(JobHistoryTruncationBanner, dataStartTask, sinceUtc, all, PickerZone());
+            ShowSharedCutNote(JobHistoryTruncationBanner, _sharedCompleteFromUtc, sinceUtc);
             await RefreshPickerDataStartAsync(serverId, gen, pickerStartRead);
             await choicesApplied;
             /* #8549: the grid's rows are measured and drawn after this method's own code, so the clock waits for that pass and the line names it. */
@@ -531,7 +550,7 @@ public partial class JobHistoryTab : UserControl
         PopulateCategoryFilter(rows);
 
         /* #6391: the empty-grid sentence follows the picked server, and the engine list may have arrived after the grid bound. */
-        EmptyState.SetMessage(NoJobsMessage, EmptyNote(GetSelectedServerId(), _servers, _watchSentence));
+        EmptyState.SetMessage(NoJobsMessage, CurrentEmptyNote());
     }
 
     /// <summary>The Azure SQL Database servers among the Server choices, as the last read found them (they have no SQL Agent, so they never have rows).</summary>
@@ -545,9 +564,9 @@ public partial class JobHistoryTab : UserControl
     /// engine's own sentence for a PostgreSQL target (#8564: the collector never runs against another engine), else the usual
     /// note. At All Servers the engine's sentence replaces the usual note only when every registered server is such a target.
     /// </summary>
-    internal static string EmptyNote(int? pickedServerId, ViewerDataService.JobHistoryServers? servers, string? watchSentence = null)
+    internal static string EmptyNote(int? pickedServerId, ViewerDataService.JobHistoryServers? servers, string? watchSentence = null, bool filtered = false)
     {
-        var usual = watchSentence ?? UsualEmptyNote;
+        var usual = watchSentence ?? JobHistoryFilterChoices.NoRunsText(filtered);
         if (servers is null)
         {
             return usual;
@@ -568,7 +587,19 @@ public partial class JobHistoryTab : UserControl
     /// <summary>#12948: what the last empty read may claim, or null when its range was watched to its end.</summary>
     private string? _watchSentence;
 
-    private const string UsualEmptyNote = "No job runs recorded in this window.";
+    /// <summary>Whether the last read had a Status or Category filter (#13537).</summary>
+    private bool _readFiltered;
+
+    /// <summary>The time from which the cut All Servers page on screen is complete (#13514), else null.</summary>
+    private DateTime? _sharedCompleteFromUtc;
+
+    /// <summary>Filtered when the read was, or when the column filters emptied a grid that read rows.</summary>
+    private string CurrentEmptyNote() =>
+        EmptyNote(GetSelectedServerId(), _servers, _watchSentence, _readFiltered || _lastReadRowCount > 0);
+
+    private string CountTextFor(int shownCount) => _sharedCompleteFromUtc is null
+        ? JobHistoryCap.CountText(shownCount, _lastReadRowCount, RowCap)
+        : JobHistoryCap.SharedCountText(shownCount, RowCap);
 
     /// <summary>The web Job History's sentence for an Azure SQL Database (job-history.js AZURE_NO_AGENT_LINE).</summary>
     internal const string AzureNoAgentLine = "Azure SQL Database has no SQL Agent, so it has no job history.";
@@ -764,7 +795,7 @@ public partial class JobHistoryTab : UserControl
         _filterPopup.IsOpen = true;
     }
 
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
     {
         if (_filterPopup != null)
         {
@@ -773,9 +804,17 @@ public partial class JobHistoryTab : UserControl
 
         _filterManager?.SetFilter(e.FilterState);
 
+        /* A grid that a failed read emptied has no count, and its message says that the read failed. */
+        if (_lastRefreshed is null)
+        {
+            return;
+        }
+
         /* The count follows the column filter, and keeps the cap label whenever the read hit the cap (#4966): this used
            to rewrite it as a bare "N run(s)", which took the label off a count whose read was still cut. */
-        JobCountIndicator.Text = JobHistoryCap.CountText(JobHistoryDataGrid.Items.Count, _lastReadRowCount, RowCap);
+        JobCountIndicator.Text = CountTextFor(JobHistoryDataGrid.Items.Count);
+        EmptyState.SetMessage(NoJobsMessage, CurrentEmptyNote());
+        NoJobsMessage.Visibility = JobHistoryDataGrid.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void FilterPopup_FilterCleared(object? sender, EventArgs e)
@@ -838,7 +877,9 @@ public partial class JobHistoryTab : UserControl
             CategoryFilterComboBox.SelectionChanged += Filter_SelectionChanged;
         }
 
-        EmptyState.SetMessage(NoJobsMessage, EmptyNote(GetSelectedServerId(), _servers, _watchSentence = null));
+        _watchSentence = null;
+        _readFiltered = false;
+        EmptyState.SetMessage(NoJobsMessage, CurrentEmptyNote());
 
         if (IsLoaded)
         {

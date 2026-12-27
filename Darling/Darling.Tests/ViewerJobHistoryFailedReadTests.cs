@@ -10,6 +10,7 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -39,6 +40,11 @@ public sealed class ViewerJobHistoryFailedReadTests
             tab.Shown.Read(1);
 
             await tab.RefreshJobsAsync();
+
+            if (!kept)
+            {
+                tab.FilterPopup_FilterApplied(null, new FilterAppliedEventArgs());
+            }
 
             Assert.Equal(kept ? 1 : 0, tab.JobHistoryDataGrid.Items.Count);
             Assert.Equal(kept, tab.JobCountIndicator.Text.Length > 0);

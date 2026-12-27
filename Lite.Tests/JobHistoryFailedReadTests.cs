@@ -9,6 +9,7 @@
 using System;
 using System.IO;
 using System.Windows.Controls;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -41,6 +42,11 @@ public sealed class JobHistoryFailedReadTests
 
             tab.Initialize(new LocalDataService(store));
             await tab.LoadJobsAsync();
+
+            if (!kept)
+            {
+                tab.FilterPopup_FilterApplied(null, new FilterAppliedEventArgs());
+            }
 
             Assert.Equal(kept ? 1 : 0, tab.JobHistoryDataGrid.Items.Count);
             Assert.Equal(kept, tab.JobCountIndicator.Text.Length > 0);
