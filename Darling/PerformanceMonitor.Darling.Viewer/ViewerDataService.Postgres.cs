@@ -343,6 +343,11 @@ public sealed partial class ViewerDataService
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
         DarlingPgBlockingReader.GetPgBlockingChainsAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
 
+    /// <summary>Timeline tab: each blocking root once, at its worst sample, so a long chain takes one place of the limit (#13528).</summary>
+    public Task<List<DarlingPgBlockingReader.PgBlockingChainRow>> GetPgTimelineBlockingRootsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
+        DarlingPgBlockingReader.GetPgBlockingChainsDedupedByRootAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+
     /// <summary>Activity tab, panel 3 — lock cycles, which have no root and so appear on no chain.</summary>
     public Task<List<DarlingPgBlockingReader.PgBlockingCycleRow>> GetPgBlockingCyclesAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = 50, CancellationToken cancellationToken = default) =>
