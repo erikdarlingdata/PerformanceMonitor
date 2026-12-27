@@ -578,6 +578,16 @@ public static class CollectorEngineCapability
     /// (<c>DarlingWorker.WatermarkFloorLookback</c>), kept here because the Viewer cannot reference the service.</summary>
     public static readonly TimeSpan RdsEndpointRunLookback = TimeSpan.FromDays(2);
 
+    /// <summary>The managed PostgreSQL services the collector runs on, by its own gate: "an Aurora, Amazon RDS or Azure server".</summary>
+    public static string CloudHostsOf(ICollectorSchemaInfo definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        var hosts = new List<string> { "Aurora", "Amazon RDS" };
+        if (IsCollectedOnEngineKind(definition, MonitoredEngineKind.AzurePostgres)) hosts.Add("Azure");
+        if (IsCollectedOnEngineKind(definition, MonitoredEngineKind.CloudSqlPostgres) || IsCollectedOnEngineKind(definition, MonitoredEngineKind.AlloyDbPostgres)) hosts.Add("Google Cloud");
+        return $"an {string.Join(", ", hosts.Take(hosts.Count - 1))} or {hosts[^1]} server";
+    }
+
     /// <summary>
     /// The not-collected sentence for an Aurora or RDS only collector on a stock-kind server with no run on record,
     /// else null. The run record is the evidence, since the RDS fact can be NULL (#12296, #12551).
@@ -590,8 +600,8 @@ public static class CollectorEngineCapability
             return null;
         }
 
-        return $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, where the {collectorName} collector runs only through an Aurora or RDS endpoint. " +
-               $"It has not run for this server in the last two days, and the service sends it only to a target whose connection host is an Aurora or RDS endpoint, so this server does not collect {CapturePathOf(collectorName)}. " +
+        return $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, where the {collectorName} collector runs only on {CloudHostsOf(definition)}. " +
+               $"It has not run for this server in the last two days, and the service sends it only to a server of those services, so this server does not collect {CapturePathOf(collectorName)}. " +
                "That is an engine capability gap, not a collection outage, with two exceptions. " +
                "One is an RDS instance reached through a custom DNS name or a proxy: monitor it by its own RDS endpoint. " +
                "The other is an RDS endpoint whose collector stopped more than two days ago: the collection log shows why.";
