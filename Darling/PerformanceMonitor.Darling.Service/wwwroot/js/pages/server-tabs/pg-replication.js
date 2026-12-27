@@ -7,6 +7,7 @@
  */
 
 import { pgSeverityWord } from "./shared.js";
+import { pgSeverityClass } from "./pg-vacuum.js";
 import { fmtBytes, localTime } from "../../util.js";
 
 /* #12875: the Patroni cluster, both panels over one get_pg_patroni reply. */
@@ -74,15 +75,18 @@ export const PG_PATRONI_PANELS = [
 /* worst_* beside latest on every lag measure. Lag is spiky, a sample catches one instant, and a grid showing
    only the latest value reports a replica that fell an hour behind and caught up as perfectly healthy. */
 /* #12101: the logical replication subscribers, stalled ones first as the read returns them. */
+/* The replay lag at which a standby counts as stalled (PostgresOutagePredictorThresholds.StandbyReplayLagSeconds). */
+const SUBSCRIPTION_LONG_LAG_SECONDS = 300;
+
 export const PG_SUBSCRIPTION_COLUMNS = [
   { key: "database", label: "Database" },
   { key: "subscription", label: "Subscription" },
-  { key: "state", label: "State", display: (r) => (r.state === "no_worker" ? "no worker" : r.state) },
-  { key: "lag_seconds", label: "Lag (s)", format: "num1" },
+  { key: "state", label: "State", display: (r) => (r.state === "no_worker" ? "no worker" : r.state), cellClass: (r) => (r.state === "no_worker" ? "sev-Warning" : null) },
+  { key: "lag_seconds", label: "Lag (s)", format: "num1", cellClass: (r) => (r.lag_seconds >= SUBSCRIPTION_LONG_LAG_SECONDS ? "sev-Warning" : null) },
   { key: "sync_workers", label: "Sync Workers" },
-  { key: "apply_errors_in_window", label: "Apply Errors" },
-  { key: "sync_errors_in_window", label: "Sync Errors" },
-  { key: "sync_seq_errors_in_window", label: "Sequence Sync Errors" },
+  { key: "apply_errors_in_window", label: "Apply Errors", cellClass: (r) => (r.apply_errors_in_window > 0 ? "sev-Warning" : null) },
+  { key: "sync_errors_in_window", label: "Sync Errors", cellClass: (r) => (r.sync_errors_in_window > 0 ? "sev-Warning" : null) },
+  { key: "sync_seq_errors_in_window", label: "Sequence Sync Errors", cellClass: (r) => (r.sync_seq_errors_in_window > 0 ? "sev-Warning" : null) },
 ];
 
 export const PG_REPLICATION_STATS_COLUMNS = [
@@ -99,7 +103,7 @@ export const PG_REPLICATION_STATS_COLUMNS = [
 export const PG_SLOT_COLUMNS = [
   { key: "slot_name", label: "Slot" },
   /* #7655: the read's token, printed as the word the Slot Summary tile prints for it (pgSeverityWord). */
-  { key: "severity", label: "Severity", display: (r) => pgSeverityWord(r.severity) },
+  { key: "severity", label: "Severity", display: (r) => pgSeverityWord(r.severity), cellClass: (r) => pgSeverityClass(r.severity) },
   { key: "slot_type", label: "Type" },
   { key: "plugin", label: "Plugin" },
   { key: "database_name", label: "Database" },
@@ -107,7 +111,7 @@ export const PG_SLOT_COLUMNS = [
   { key: "wal_status", label: "WAL Status" },
   { key: "retained_wal_gb", label: "Retained WAL (GB)", format: "num2" },
   { key: "retained_wal_growth_gb_per_hour", label: "Growth (GB/h)", format: "num2" },
-  { key: "safe_wal_size_bytes", label: "Safe WAL (bytes)", format: "int" },
+  { key: "safe_wal_size_bytes", label: "Safe WAL", format: "bytes" },
   { key: "xmin_age", label: "xmin Age", format: "int" },
   { key: "catalog_xmin_age", label: "Catalog xmin Age", format: "int" },
   { key: "inactive_since", label: "Inactive Since", format: "time" },

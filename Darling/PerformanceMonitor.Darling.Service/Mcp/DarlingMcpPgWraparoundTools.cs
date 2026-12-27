@@ -56,17 +56,25 @@ public sealed class DarlingMcpPgWraparoundTools
     private static string Grade(double pctTowardWraparound, double pctTowardEmergencyVacuum) =>
         pctTowardWraparound switch
         {
-            /* PostgreSQL starts its own "must be vacuumed within N transactions" warnings at
-               wrapLimit - 100M for BOTH counters (varsup.c SetTransactionIdLimit, multixact.c
-               SetMultiXactIdLimit) = ~95.3% of 2^31 — an earlier draft said 98% ("~40M left"),
-               which put this rung ~57M ids AFTER the server began warning. The tool should never
-               grade calmer than the engine. */
+            /* This tool's own grade, about 100 million IDs before the limit. No supported major starts its own warnings
+               earlier than that (ServerWarningsBeginAtPct), so the tool never grades calmer than the engine. */
             >= 95.3 => "critical_wraparound_imminent",
             /* vacuum_failsafe_age (1.6B) — cost limits and index cleanup are abandoned to catch up. */
             >= 74.5 => "critical_failsafe_range",
             >= 50.0 => "warning",
             _ => pctTowardEmergencyVacuum >= 100.0 ? "info_anti_wraparound_vacuum_expected" : "ok",
         };
+
+    /// <summary>
+    /// Where the server starts its own "must be vacuumed within N transactions" warnings, for both counters: 40 million IDs before the wrap
+    /// limit on PostgreSQL 14 to 18 and 100 million from 19 (varsup.c <c>SetTransactionIdLimit</c>, multixact.c). Null for an unknown or older major.
+    /// </summary>
+    internal static double? ServerWarningsBeginAtPct(int postgresMajorVersion)
+    {
+        if (postgresMajorVersion < 14) return null;
+        var idsBeforeWrap = postgresMajorVersion >= 19 ? 100_000_000d : 40_000_000d;
+        return Math.Round(100.0 * (1.0 - idsBeforeWrap / 2_147_483_648d), 1);
+    }
 
     private static int Rank(string label) => label switch
     {
@@ -179,6 +187,7 @@ public sealed class DarlingMcpPgWraparoundTools
                 .ToList();
 
             var worst = databases[0];
+            var postgresMajorVersion = (await DarlingEngineCapability.ReadServerEngineGateAsync(postgres, resolved.ServerId, cancellationToken)).PostgresMajorVersion;
 
             /* #7010: window_peak_frozen_xid_age and freezing_is_keeping_up are read over the window, so the answer names where the
                store's coverage of it starts. The table gets a row per database every collection, so the table's own start is the probe. */
@@ -203,7 +212,7 @@ public sealed class DarlingMcpPgWraparoundTools
                 {
                     anti_wraparound_vacuum_forced_at_pct_of_freeze_max_age = 100,
                     failsafe_engages_around_pct = 74.5,
-                    server_warnings_begin_around_pct = 95.3,
+                    server_warnings_begin_around_pct = ServerWarningsBeginAtPct(postgresMajorVersion),
                     writes_stop_at_pct = 99.86,
                 },
                 databases,

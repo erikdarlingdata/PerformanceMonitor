@@ -183,7 +183,15 @@ internal static class PgDisplay
     /// holder: a session that won both of its 2 rows out of 288 captures is not a standing holder.</param>
     internal static XminRow Xmin(DarlingPgXminReader.PgXminRow row, long capturesInWindow) => new()
     {
-        Source = row.Source,
+        Source = row.Source switch
+        {
+            "session" => "Session",
+            "replication_slot" => "Replication slot",
+            "replication_slot_catalog" => "Replication slot (catalog)",
+            "standby_feedback" => "Standby feedback",
+            "prepared_transaction" => "Prepared transaction",
+            _ => row.Source,
+        },
         IsWinnerText = row.IsWinner ? "yes" : "",
         XminAge = Count(row.XminAge),
         PeakXminAge = Count(row.PeakXminAge),
@@ -3222,6 +3230,8 @@ internal static class PgDisplay
         public DateTime CaptureTimeUtc { get; init; }
         /// <summary>True for a subscription the analysis flags: enabled with no apply worker, or with errors in the window. The row is tinted.</summary>
         public bool IsStalled { get; init; }
+        /// <summary>True when the lag is at or over the replay lag at which a standby counts as stalled. The row is tinted.</summary>
+        public bool IsLagging { get; init; }
     }
 
     /// <summary>The Logical Subscriptions grid's rows, stalled ones first and then by name, from the reader <c>get_pg_subscriptions</c> shares.</summary>
@@ -3243,6 +3253,7 @@ internal static class PgDisplay
             CaptureTime = SnapshotTime(r.CapturedAt),
             CaptureTimeUtc = r.CapturedAt,
             IsStalled = PerformanceMonitor.Darling.Analysis.PgTargetSubscriptionStalledFinding.Decide([r]) is not null,
+            IsLagging = r.LagSeconds >= PerformanceMonitor.Analysis.PostgresOutagePredictorThresholds.StandbyReplayLagSeconds,
         })
         .OrderByDescending(r => r.IsStalled)
         .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
