@@ -91,11 +91,11 @@ public sealed class McpPvsTools
                         ? serverManager.GetEnabledServers().FirstOrDefault(s =>
                             RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(s)) == resolved.ServerId)?.ExcludedDatabases
                         : null;
-                    var notCollected = names!.Where(n => DatabaseNamePattern.MatchesAny(excluded, n)).ToList();
+                    var excludedNames = names!.Where(n => DatabaseNamePattern.MatchesAny(excluded, n)).ToList();
                     return McpHelpers.WithSecondaryReplicaNote(McpHelpers.StatusForDatabase("empty",
                         $"No PVS rows for {McpDatabaseSelection.Scope(names)} on {resolved.DisplayName} in the snapshot taken at "
                         + $"{serverRows[0].CollectionTime:o}, though it holds {CountText.Plural(serverRows.Count, "other database")}. "
-                        + PvsSecondaryNote.EmptyReason(names!, listed, secondaryCopies, notCollected),
+                        + PvsSecondaryNote.EmptyReason(names!, listed, secondaryCopies, excludedNames),
                         McpDatabaseSelection.Describe(names)),
                         secondaryNote)!;
                 }
