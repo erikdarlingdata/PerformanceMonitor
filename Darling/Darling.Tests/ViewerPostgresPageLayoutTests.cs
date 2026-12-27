@@ -74,7 +74,7 @@ public sealed class ViewerPostgresPageLayoutTests
 
         var ticks = plot.Axes.Left.TickGenerator.Ticks.Where(t => t.Position > 0).ToList();
         Assert.True(ticks.Count >= 2, $"{ticks.Count} ticks above zero");
-        Assert.All(ticks, t => Assert.Equal(0, t.Position % 1024));
+        Assert.All(ticks, t => Assert.Equal(0d, t.Position % 1024));
     }
 
     /// <summary>The Replication tab in a 1280x800 box, with the Patroni panel, its notes and every grid filled.</summary>
