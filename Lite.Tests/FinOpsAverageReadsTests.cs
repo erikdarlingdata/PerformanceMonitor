@@ -82,7 +82,7 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
         var applications = await new LocalDataService(_fixture.DuckDb).GetApplicationConnectionsAsync(ServerId, ct);
 
         Assert.Equal([("Burst", 25m, 100, 25m, 1L), ("Steady", 2m, 2, 2m, 4L)],
-            applications.Select(a => (a.ApplicationName, a.AvgConnections, a.MaxConnections, a.AvgRunning, a.SampleCount)));
+            applications.Select(a => (a.ApplicationName, Convert.ToDecimal(a.AvgConnections), a.MaxConnections, Convert.ToDecimal(a.AvgRunning), a.SampleCount)));
     }
 
     /// <summary>#13431: a capture with no user session stores no row and logs a run with zero rows. It counts, a failed run and another collector do not.</summary>
