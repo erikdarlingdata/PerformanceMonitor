@@ -27,8 +27,8 @@ public sealed partial class PgTargetFactCollector
     /// table's previous sample (#13335), and a table missing from its database's newest capture is left out (#13467). The <c>const</c> concatenation lets reflection read the finished SQL.
     /// </summary>
     public const string PgTargetAutovacuumBacklogSql = BacklogRunsCte + BacklogProjection + @"
-WHERE l.collection_time = l.database_newest
-AND   l.trailing_samples_past_line >= $4
+WHERE l.trailing_samples_past_line >= $4
+AND   l.collection_time = l.database_newest
 ORDER BY
     l.autovacuum_disabled DESC,
     backlog_ratio DESC NULLS LAST,
@@ -41,8 +41,8 @@ LIMIT $5";
     /// </summary>
     public const string PgTargetAutovacuumDisabledSql = BacklogRunsCte + BacklogProjection + @"
 WHERE l.autovacuum_disabled
-AND   l.collection_time = l.database_newest
 AND   l.trailing_samples_past_line >= $4
+AND   l.collection_time = l.database_newest
 ORDER BY
     backlog_ratio DESC NULLS LAST,
     GREATEST(l.dead_tuples, l.inserts_since_vacuum) DESC

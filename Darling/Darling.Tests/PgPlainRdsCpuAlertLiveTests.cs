@@ -99,6 +99,12 @@ public sealed class PgPlainRdsCpuAlertLiveTests
 
         Assert.Equal(FleetCpuSource.PerformanceInsights, card.CpuSource);
         Assert.Equal(HealthSeverity.Critical, card.CpuSeverity);
+
+        /* #13481: an Aurora target needs an hour of history without a capacity figure before its CPU is a verdict. */
+        card.IsAurora = true;
+        Assert.Equal(HealthSeverity.Unknown, card.CpuSeverity);
+        card.HasHourOfHistory = true;
+        Assert.Equal(HealthSeverity.Critical, card.CpuSeverity);
     }
 
     [Fact]
