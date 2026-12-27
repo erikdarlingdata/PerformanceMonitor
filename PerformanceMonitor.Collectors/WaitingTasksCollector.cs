@@ -15,8 +15,8 @@ using System.Threading.Tasks;
 namespace PerformanceMonitor.Collectors;
 
 /// <summary>
-/// Point-in-time waiting tasks from sys.dm_os_waiting_tasks. Extracted verbatim from Lite's
-/// RemoteCollectorService.WaitingTasks.cs: session ids read as smallint and widened to int, resource_description
+/// Point-in-time waiting tasks from sys.dm_os_waiting_tasks. On Azure SQL Database one run reads every database (#13667).
+/// Session ids read as smallint and widened to int, resource_description
 /// stays a NULL placeholder, the database-exclusion filter splices at /*EXCLUSION_FILTER*/. Ignored wait types
 /// are skipped in <see cref="ReadAsync"/> via <c>context.IgnoredWaitTypes</c>, the same filter
 /// <see cref="WaitStatsCollector"/> applies.
@@ -61,11 +61,33 @@ OPTION(RECOMPILE);";
 
     public override string TargetTable => "waiting_tasks";
 
+    /// <summary>
+    /// Azure SQL Database limits the session and wait views to the connected database, so the statement runs once in each
+    /// (#13667). A server added with a database name has a list of that one database.
+    /// </summary>
+    public override bool RunsPerDatabase(CollectorTargetInfo target) => target.IsAzureSqlDb;
+
+    /// <summary>A database that is also monitored as its own server is read there. <c>master</c> is read here (#13667).</summary>
+    public override bool SkipsSeparatelyMonitoredDatabases => true;
+
+    /// <summary>A pass over many databases stops starting new ones here, and the next pass goes on after the last one read (#13667).</summary>
+    public override TimeSpan? PassWallClockBudget => TimeSpan.FromSeconds(40);
+
+    /// <summary>One snapshot is one write, so a reader of the newest one never sees only some of the databases (#13667).</summary>
+    public override bool StoresPassAsOneBatch => true;
+
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
-        var (exclusionClause, exclusionParameters) = DatabaseExclusionFilter.Build(context.ExcludedDatabases, "d.name");
+        /* #13667: on Azure SQL Database the host leaves excluded databases out of its list, and d.name can be NULL or another
+           database's name there, because sys.databases can carry another database_id than sys.dm_exec_requests. */
+        var isAzureSqlDb = context.Target.IsAzureSqlDb;
+        var (exclusionClause, exclusionParameters) = DatabaseExclusionFilter.Build(
+            isAzureSqlDb ? Array.Empty<string>() : context.ExcludedDatabases, "d.name");
+        var text = isAzureSqlDb
+            ? QueryText.Replace("database_name = d.name", "database_name = DB_NAME()", StringComparison.Ordinal)
+            : QueryText;
         return new CollectorQuery(
-            QueryText.Replace("/*EXCLUSION_FILTER*/", exclusionClause, StringComparison.Ordinal),
+            text.Replace("/*EXCLUSION_FILTER*/", exclusionClause, StringComparison.Ordinal),
             exclusionParameters);
     }
 
@@ -105,7 +127,7 @@ OPTION(RECOMPILE);";
                 waitType,
                 reader.IsDBNull(2) ? 0L : reader.GetInt64(2),
                 reader.IsDBNull(3) ? null : reader.GetInt16(3),
-                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.IsDBNull(4) ? context.CurrentDatabaseName : reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetString(5)));
         }
 

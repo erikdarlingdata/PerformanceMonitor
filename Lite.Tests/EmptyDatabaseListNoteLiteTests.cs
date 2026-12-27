@@ -224,6 +224,83 @@ public sealed class EmptyDatabaseListNoteLiteTests : IDisposable
         Assert.Null(fixture.Service.TelemetryFor(fixture.ServerId).Note);
     }
 
+    /// <summary>
+    /// The blocking snapshot and the waiting tasks read <c>master</c> and every user database but the one monitored as its own
+    /// server. A failed database costs only its own rows (#13667).
+    /// </summary>
+    [Theory]
+    [InlineData("dmv_blocking_snapshot")]
+    [InlineData("waiting_tasks")]
+    public async Task BlockingAndWaits_StoreEveryDatabaseButTheSeparatelyMonitoredOne_InOneRun(string collector)
+    {
+        var fixture = await BuildFixtureAsync(registeredDatabases: new[] { "own" }, excludedDatabases: Array.Empty<string>());
+        var read = new List<string>();
+        fixture.Service.AzureDatabaseListOverrideForTests =
+            (_, _) => Task.FromResult(new List<string> { "alpha", "broken", "beta", "master", "own" });
+        fixture.Service.AzureDatabaseReaderOverrideForTests = (database, _) =>
+        {
+            read.Add(database);
+            return database == "broken"
+                ? throw new InvalidOperationException("the login may not open " + database)
+                : Rows(collector, database).CreateDataReader();
+        };
+
+        var isBlocking = collector == "dmv_blocking_snapshot";
+        var written = isBlocking
+            ? await fixture.Service.RunCollectorDefinitionAsync(DmvBlockingSnapshotCollector.Instance, fixture.Server, CancellationToken.None)
+            : await fixture.Service.RunCollectorDefinitionAsync(WaitingTasksCollector.Instance, fixture.Server, CancellationToken.None);
+
+        Assert.Equal(3, written);
+        Assert.Equal(new[] { "alpha", "broken", "beta", "master" }, read);
+        Assert.Contains("broken", fixture.Service.TelemetryFor(fixture.ServerId).Note, StringComparison.Ordinal);
+
+        var stored = new List<(string Name, DateTime At, int Loop)>();
+        using (var connection = _initializers[0].CreateConnection())
+        {
+            await connection.OpenAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = isBlocking
+                ? "SELECT database_name, collection_time, monitor_loop FROM dmv_blocking_snapshots WHERE blocking_spid = 82"
+                : "SELECT database_name, collection_time, 0 FROM waiting_tasks WHERE blocking_session_id = 82";
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                stored.Add((reader.GetString(0), reader.GetDateTime(1), reader.GetInt32(2)));
+            }
+        }
+
+        Assert.Equal(new[] { "alpha", "beta", "master" }, stored.Select(r => r.Name).Order(StringComparer.Ordinal));
+        Assert.Single(stored.Select(r => (r.At, r.Loop)).Distinct());
+
+        if (isBlocking)
+        {
+            var partial = Assert.Single(SnapshotPassReach.For(collector)!.PartialPasses(fixture.ServerId));
+            Assert.Equal(new[] { "broken" }, partial.Missed);
+        }
+    }
+
+    /// <summary>The one row a collector's statement returns: session 82 blocks session 71 in every database. <c>master</c> gives no name.</summary>
+    private static DataTable Rows(string collector, string database)
+    {
+        var table = new DataTable();
+        object name = database == "master" ? DBNull.Value : database;
+        object[] values = collector == "waiting_tasks"
+            ? [(short)71, "LCK_M_X", 4500L, (short)82, name, DBNull.Value]
+            :
+            [
+                name, 71, 0, DBNull.Value, 82, 0, DBNull.Value, 4500L, "X", "sleeping", "[dbo].[Orders]", "UPDATE", "BEGIN TRAN",
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+                DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
+            ];
+        foreach (var value in values)
+        {
+            table.Columns.Add(null, value is DBNull ? typeof(string) : value.GetType());
+        }
+
+        table.Rows.Add(values);
+        return table;
+    }
+
     private sealed record Fixture(RemoteCollectorService Service, ServerConnection Server, int ServerId);
 
     /// <summary>
