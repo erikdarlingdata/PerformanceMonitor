@@ -65,6 +65,7 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
         ["get_pg_server_trend"] = "pg_database_stats",
         ["get_pg_checkpoint_trend"] = "pg_write_stats",
         ["get_pg_deadlocks"] = "pg_deadlocks",
+        ["get_pg_deadlock_detail"] = "pg_deadlocks",
         ["get_pg_extensions"] = "pg_extension_availability",
         ["get_pg_index_usage"] = "pg_index_usage_stats",
         ["get_pg_io_stats"] = "pg_io_stats",

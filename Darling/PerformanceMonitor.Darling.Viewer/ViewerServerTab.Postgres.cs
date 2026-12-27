@@ -541,6 +541,12 @@ public partial class ViewerServerTab
 
     private const string BufferUsageSetupText = "Nothing recorded. This panel needs the pg_buffercache extension, see Extensions on the Overview tab.";
 
+    /// <summary>The empty buffer pool panel (#13761): the setup step only when the runs were refused for it, else the range's own answer.</summary>
+    internal static string BufferUsageEmptyText(WatchVerdict? watched, bool endsInThePast) =>
+        !endsInThePast && PgSetupIsMissing(watched)
+            ? BufferUsageSetupText
+            : PgRangeNote(watched, "No buffer pool contents recorded in this window.", string.Empty).Short;
+
     /// <summary>The PostgreSQL Configuration Audit grid, with its one sentence when the audit has no row.</summary>
     internal void ShowPgConfigAudit(List<PgConfigRecommendation> rows, string emptyNote = "No configuration settings to audit.")
     {
@@ -2294,7 +2300,8 @@ public partial class ViewerServerTab
         }
 
         PerformanceMonitor.Ui.EmptyState.SetShortened(PgBufferUsageNote, rows.Count == 0
-            ? (await WatchedPanelNotePartsAsync("pg_buffer_usage", 0, BufferUsageSetupText, BufferUsageSetupText, startUtc, endUtc, timer, setupInText: true)).Text
+            ? PanelNoteParts("pg_buffer_usage", 0, BufferUsageEmptyText(
+                await PgWatchedAsync("pg_buffer_usage", 0, startUtc, endUtc, timer), WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow)), string.Empty).Text
             : $"Latest snapshot: {used:N0} of {total:N0} buffers in use "
               + $"({(total == 0 ? 0 : 100.0 * used / total):N1}% of the pool)"
               + (rows[0].RelationsInSnapshot > rows.Count

@@ -65,9 +65,11 @@ globalThis.document = {
 
 /* One scripted answer per read name. A scenario replaces the table before it builds a tab. */
 let answers = {};
+const asked = [];
 globalThis.fetch = async (url) => {
   const u = new URL(String(url), "http://viewer.test");
   const name = u.pathname.split("/").pop();
+  asked.push(name + u.search);
   const body = answers[name] || {};
   return { status: 200, ok: true, text: async () => JSON.stringify(body) };
 };
@@ -155,6 +157,10 @@ try {
   const columnFloor = await draw("activity", {
     get_pg_column_stats: { status: "empty", message: "No column statistics for pg-a in the last 24 hour(s). CAUSE: the size floor. Nothing to fix." },
   });
+  const graphAsked = asked.find((a) => a.startsWith("get_pg_deadlock_detail")) || "";
+  /* #13761: replies with no row and no reason of their own, so each panel says its own line. */
+  const ioNoRows = await draw("io", { get_pg_buffer_usage: { relations: [] } });
+  const storageNoRows = await draw("storage", { get_pg_index_bloat: { indexes: [] } });
   const storage = await draw("storage", { get_pg_index_bloat: bloatReply("ColumnWidthsNotVisible") });
   const storageOther = await draw("storage", { get_pg_index_bloat: bloatReply("Partial") });
   /* #8840: a server with no index bloat run in the window. Both Index Bloat panels read the same empty reply. */
@@ -224,6 +230,9 @@ try {
 
   console.log(JSON.stringify({
     withheld,
+    graphAsked,
+    bufferNoRows: strip(panelTitled(ioNoRows, "Buffer Pool Residency")),
+    bloatNoRows: strip(panelTitled(storageNoRows, "Index Bloat (estimated)")),
     deadlocks: strip(panelTitled(activity, "Deadlocks")),
     graphs: strip(panelTitled(activity, "Deadlock Graphs")),
     columns: strip(panelTitled(activity, "Column Statistics")),

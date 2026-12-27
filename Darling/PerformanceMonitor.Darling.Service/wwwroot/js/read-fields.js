@@ -192,7 +192,7 @@ export const READ_FIELDS = {
   get_pg_deadlock_detail: {
     table: {
       rowsKey: "deadlocks",
-      emptyText: "No deadlock graph stored for this server.",
+      emptyText: "No deadlock graph to show.",
       columns: [
         { key: "occurred_at", label: "When", format: "time" },
         { key: "victim_pid", label: "Victim PID", format: "id" },
