@@ -36,14 +36,35 @@ public sealed partial class ViewerDataService
     /// service waits up to 60 s for it, so the viewer waits 60 s plus the claim's poll and the report (#5632).</summary>
     public static readonly TimeSpan PauseCommandTimeout = TimeSpan.FromSeconds(75);
 
-    /// <summary>Enqueues a <c>pause</c> (service stops collecting on its next reconcile) and waits for the
-    /// terminal result. Returns null on timeout. Read-only seats throw <see cref="ViewerReadOnlyException"/>.</summary>
-    public Task<CommandResult?> PauseServiceAsync(CancellationToken cancellationToken = default) =>
-        RunCommandAsync(CommandPause, targetServerId: null, argsJson: null, RequestedBy(), PauseCommandTimeout, cancellationToken);
+    /// <summary>Enqueues a <c>pause</c> or <c>resume</c> and returns its command id, so the caller can still follow the command after
+    /// <see cref="PollCommandResultAsync"/> stops waiting. Read-only seats throw <see cref="ViewerReadOnlyException"/>.</summary>
+    public Task<long> EnqueuePauseAsync(bool pause, CancellationToken cancellationToken = default) =>
+        EnqueueCommandAsync(pause ? CommandPause : CommandResume, targetServerId: null, argsJson: null, RequestedBy(), cancellationToken);
 
-    /// <summary>Enqueues a <c>resume</c> (service resumes collecting) and waits for the terminal result.</summary>
-    public Task<CommandResult?> ResumeServiceAsync(CancellationToken cancellationToken = default) =>
-        RunCommandAsync(CommandResume, targetServerId: null, argsJson: null, RequestedBy(), timeout: null, cancellationToken);
+    /// <summary>
+    /// Follows a command the service was still running when the wait for it ended (#13500): reads it after each <paramref name="delay"/> until it
+    /// has finished, then reads the real paused state. A failed read is tried again after the next delay. Ends by <paramref name="delay"/> throwing.
+    /// </summary>
+    internal static async Task<(CommandResult? Result, bool Paused)> FollowPauseAsync(
+        Func<Task<CommandResult?>> readCommand, Func<Task<ServiceConfigRow?>> readState, Func<Task> delay)
+    {
+        while (true)
+        {
+            await delay();
+            try
+            {
+                var result = await readCommand();
+                if ((result is null || IsTerminal(result.Status)) && await readState() is { } state)
+                {
+                    return (result, state.Paused);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ViewerLogger.Warn("SettingsWindow", "The pause command could not be read, trying again: " + ex.Message);
+            }
+        }
+    }
 
     /// <summary>Enqueues a <c>snapshot_now</c> for one server (run its collectors now, even while paused) and
     /// waits for the terminal result. Returns null on timeout.</summary>

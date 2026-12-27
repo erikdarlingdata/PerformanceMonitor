@@ -57,4 +57,19 @@ public class ServerAnswerNameTests
         Assert.Equal(second.resolved.ServerId, backSecond.resolved.ServerId);
         Assert.NotEqual(backFirst.resolved.ServerId, backSecond.resolved.ServerId);
     }
+
+    [Fact]
+    public void ADisplayNameThatIsAnotherServersStoredName_AnswersWithTheStoredName()
+    {
+        var servers = new List<ServerConnection>
+        {
+            new() { ServerName = "sql-east", DisplayName = "sql-west" },
+            new() { ServerName = "sql-west", DisplayName = "West Production" },
+        };
+
+        var east = ServerResolver.ResolveIn(servers, "sql-east");
+
+        Assert.Equal(east.resolved.ServerId, ServerResolver.ResolveIn(servers, east.resolved.DisplayName).resolved.ServerId);
+        Assert.Equal("West Production", ServerResolver.ResolveIn(servers, "sql-west").resolved.DisplayName);
+    }
 }
