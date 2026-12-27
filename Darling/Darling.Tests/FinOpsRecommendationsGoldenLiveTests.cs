@@ -83,7 +83,7 @@ public sealed class FinOpsRecommendationsGoldenLiveTests
                 };
             }
 
-            AssertGolden(FinOpsOptimizationGoldenLiveTests.Serialize(anchor, map));
+            AssertGolden(WithoutCaptureTime(FinOpsOptimizationGoldenLiveTests.Serialize(anchor, map), now));
         }
         finally
         {
@@ -125,7 +125,7 @@ public sealed class FinOpsRecommendationsGoldenLiveTests
                 };
             }
 
-            AssertGolden(FinOpsOptimizationGoldenLiveTests.Serialize(anchor, map));
+            AssertGolden(WithoutCaptureTime(FinOpsOptimizationGoldenLiveTests.Serialize(anchor, map), now));
         }
         finally
         {
@@ -278,6 +278,10 @@ VALUES ($1, $2, $3, $4, $5,
 
     private static string GoldenSourcePath([CallerFilePath] string testFile = "") =>
         Path.Combine(Path.GetDirectoryName(testFile)!, "Fixtures", "FinOpsRecommendations", "golden.json");
+
+    /// <summary>The seed's configuration capture is three hours old, and the TDE advice names its time (#13662).</summary>
+    private static string WithoutCaptureTime(string actual, DateTime now) =>
+        actual.Replace(now.AddHours(-3).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), "capture-time", StringComparison.Ordinal);
 
     private static void AssertGolden(string actual)
     {
