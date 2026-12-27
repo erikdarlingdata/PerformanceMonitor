@@ -15,6 +15,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -464,8 +465,12 @@ internal static class WebDataStartNote
     {
         "get_pg_database_stats",
         "get_pg_io_stats",
+        "get_pg_wait_sampling",
         "get_pg_write_stats",
     };
+
+    /// <summary>#13455: the reads that add up the difference stored with each sample. The rows are sparse, so the collector's runs show a gap.</summary>
+    internal static readonly IReadOnlySet<string> FirstRunReads = new HashSet<string>(StringComparer.Ordinal) { "get_pg_top_queries", "get_pg_wait_stats" };
 
     /// <summary>#13455: the reads that take a window by its two ends (<c>window_start</c>, <c>window_end</c>) in place of <c>hours</c>.</summary>
     internal static readonly IReadOnlySet<string> RangeReads = new HashSet<string>(StringComparer.Ordinal) { "get_pg_top_queries" };
@@ -1028,10 +1033,10 @@ internal static class WebDataStartNote
            than RawWindowFloor's 90 minutes after the window's own, and the probe reports none at or after the window's
            end, so a window of an hour or less always comes back covered. Skip the registry read and the floor read that
            would say so (the capped list above does not use the probe and keeps its note at any length). Only the first sample
-           of a FirstSampleReads answer is looked up then. */
+           or run of a DatesLateStart answer is looked up then. */
         var withinSlack = TimeSpan.FromHours(hours) <= DurationTrendRouting.TruncationSlack;
-        var datesFirstSample = FirstSampleReads.Contains(tool) && !IsNothingFoundStatus(tool, payload);
-        if (withinSlack && !datesFirstSample)
+        var datesLateStart = DatesLateStart(tool, hours, payload);
+        if (withinSlack && !datesLateStart)
         {
             return result;
         }
@@ -1046,7 +1051,7 @@ internal static class WebDataStartNote
 
             var windowEnd = probe.WindowEnd;
             var windowStart = windowEnd.AddHours(-hours);
-            var lateSample = datesFirstSample ? await LateFirstSampleAsync(postgres, probe, windowStart, cancellationToken) : null;
+            var lateSample = datesLateStart ? await LateStartAsync(postgres, tool, probe, windowStart, cancellationToken) : null;
             DateTime? dataStart;
             var unnoted = result;
             if (CloudDataStart.Serves(tool))
@@ -1123,10 +1128,24 @@ internal static class WebDataStartNote
         }
     }
 
-    /// <summary>#13455: the first sample in the window of a <see cref="FirstSampleReads"/> answer when it comes late, else null. Up to a twentieth
-    /// of the window, a gap is too small to move an hourly rate.</summary>
-    private static async Task<DateTime?> LateFirstSampleAsync(NpgsqlDataSource postgres, Probe probe, DateTime windowStart, CancellationToken cancellationToken)
+    /* #13455: whether a late first sample or run would change what the answer's figures cover. Performance Insights rows come from another
+       table. A window no longer than the gap that a stored difference covers cannot start late. */
+    private static bool DatesLateStart(string tool, double hours, JsonObject payload) =>
+        !IsNothingFoundStatus(tool, payload)
+        && (FirstSampleReads.Contains(tool)
+            ? TextOf(payload, "source") != "performance_insights"
+            : FirstRunReads.Contains(tool) && TimeSpan.FromHours(hours).TotalSeconds > CollectorDeltaCalculator.DefaultMaxGapSeconds);
+
+    /// <summary>#13455: the first sample in the window (<see cref="FirstSampleReads"/>) or the first run (<see cref="FirstRunReads"/>) when it comes
+    /// late, else null. Up to a twentieth of the window, a gap before a first sample is too small to move an hourly rate.</summary>
+    private static async Task<DateTime?> LateStartAsync(NpgsqlDataSource postgres, string tool, Probe probe, DateTime windowStart, CancellationToken cancellationToken)
     {
+        if (FirstRunReads.Contains(tool))
+        {
+            return await DataWindowFloor.FirstRunAfterGapAsync(
+                postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+        }
+
         var twentieth = (probe.WindowEnd - windowStart) / 20;
         return await DataWindowFloor.FirstSampleAfterGapAsync(
             postgres, probe.Sources[0], probe.ServerId, windowStart, probe.WindowEnd,
@@ -1318,8 +1337,8 @@ internal static class WebDataStartNote
     /// </summary>
     internal const string RangeStartHeldField = "range_start_held";
 
-    /// <summary>#13455: the first sample in the window, as a UTC instant, when it comes late enough to matter
-    /// (<see cref="LateFirstSampleAsync"/>) and too early for a note. The compare page takes its hourly rates from it.</summary>
+    /// <summary>#13455: the first sample or run in the window, as a UTC instant, when it comes late enough to matter
+    /// (<see cref="LateStartAsync"/>) and too early for a note. The compare page takes its hourly rates from it.</summary>
     internal const string FirstSampleField = "first_sample_utc";
 
     /// <summary>Where the data starts, as a UTC instant: the coverage note's first field (<see cref="AddAsync"/>).</summary>

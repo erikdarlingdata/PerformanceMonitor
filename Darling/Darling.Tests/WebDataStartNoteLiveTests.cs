@@ -323,25 +323,53 @@ public sealed class WebDataStartNoteLiveTests
         const string name = "web-data-start-compare-part";
         var held = store.End.AddHours(-12 + missingHours);
         var firstRow = older ? store.End.AddDays(-3) : held;
-        foreach (var (table, set) in new[]
+        /* Aurora has measured waits. A stock server has sampled ones, whose count grows from sample to sample. */
+        var measured = missingHours == 3;
+        var firstDifference = "CASE WHEN collection_time = timestamp '" + held.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "' THEN 0 ELSE 3600 END";
+        var tables = new List<(string Table, string Set, string? Second)>
         {
-            ("pg_database_stats", "xact_commit = extract(epoch FROM collection_time)::bigint, xact_rollback = 0"),
-            ("pg_io_stats", "reads = extract(epoch FROM collection_time)::bigint"),
-            ("pg_write_stats", "buffers_clean = extract(epoch FROM collection_time)::bigint"),
-        })
+            ("pg_database_stats", "xact_commit = extract(epoch FROM collection_time)::bigint, xact_rollback = 0", null),
+            ("pg_io_stats", "reads = extract(epoch FROM collection_time)::bigint", null),
+            ("pg_write_stats", "buffers_clean = extract(epoch FROM collection_time)::bigint", null),
+        };
+        tables.AddRange(measured
+            ?
+            [
+                ("pg_statement_stats", "queryid = 1, calls = 1000000, delta_calls = " + firstDifference + ", delta_total_exec_time_ms = " + firstDifference, "\"queryid\": 2"),
+                ("pg_wait_stats", "wait_type = 'IO', wait_event = 'DataFileRead', delta_waits = " + firstDifference + ", delta_wait_time_us = 1000 * " + firstDifference, "\"wait_event\": \"WALWrite\""),
+            ]
+            : [("pg_wait_sampling", "event_type = 'IO', event = 'DataFileRead', profile_period_ms = 10, sample_count = extract(epoch FROM collection_time)::bigint", null)]);
+        foreach (var (table, set, second) in tables)
         {
-            await store.SeedTableAsync(table, id, name, firstRow, firstRow, ct);
+            await store.SeedTableAsync(table, id, name, firstRow, firstRow, ct, runsCollector: CollectorCatalog.All.First(c => c.TargetTable == table).Name);
             await using var update = store.DataSource.CreateCommand("UPDATE collect." + table + " SET " + set + " WHERE server_id = $1");
             update.Parameters.AddWithValue(id);
             await update.ExecuteNonQueryAsync(ct);
+            if (second is not null)
+            {
+                /* A second statement or wait that is in the later period only. */
+                await using var copy = store.DataSource.CreateCommand(
+                    "INSERT INTO collect." + table + " SELECT (jsonb_populate_record(r, '{" + second + "}')).* FROM collect." + table + " AS r WHERE server_id = $1 AND collection_time > $2");
+                copy.Parameters.AddWithValue(id);
+                copy.Parameters.AddWithValue(DateTime.SpecifyKind(store.End.AddHours(-6), DateTimeKind.Unspecified));
+                await copy.ExecuteNonQueryAsync(ct);
+            }
+
             if (older)
             {
                 await store.CutAsync(table, id, store.End.AddHours(-12), held.AddMinutes(-1), ct);
             }
         }
 
+        await using (var kind = store.DataSource.CreateCommand("UPDATE collect.servers SET engine_kind = $1 WHERE server_id = $2"))
+        {
+            kind.Parameters.AddWithValue(measured ? MonitoredEngineKind.AuroraPostgres : MonitoredEngineKind.Postgres);
+            kind.Parameters.AddWithValue(id);
+            await kind.ExecuteNonQueryAsync(ct);
+        }
+
         var replies = new Dictionary<string, (string Earlier, string Later)>();
-        foreach (var read in new[] { "get_pg_database_stats", "get_pg_io_stats", "get_pg_write_stats" })
+        foreach (var read in new[] { "get_pg_database_stats", "get_pg_io_stats", "get_pg_write_stats", "get_pg_top_queries", "get_pg_wait_stats", "get_pg_wait_sampling" })
         {
             replies[read] = (
                 (await store.AskWebAsync(read, name, 6, store.End.AddHours(-6), ct)).ToJsonString(),
@@ -350,14 +378,65 @@ public sealed class WebDataStartNoteLiveTests
 
         var text = PgCompareWebBehaviourTests.RunServed(replies, hours: 6);
 
-        foreach (var section in new[] { "activity", "io", "writes" })
+        foreach (var section in measured ? new[] { "activity", "io", "writes", "queries", "waits" } : ["activity", "io", "writes", "waits"])
         {
-            Assert.Contains("21,600", text[section], StringComparison.Ordinal);
-            Assert.Contains(((6 - missingHours) * 3600).ToString("N0", CultureInfo.InvariantCulture), text[section], StringComparison.Ordinal);
+            if (measured || section != "waits")
+            {
+                Assert.Contains("21,600", text[section], StringComparison.Ordinal);
+                Assert.Contains(((6 - missingHours) * 3600).ToString("N0", CultureInfo.InvariantCulture), text[section], StringComparison.Ordinal);
+            }
+
             Assert.Contains("about the same", text[section], StringComparison.Ordinal);
             Assert.DoesNotContain("+100%", text[section], StringComparison.Ordinal);
             Assert.Contains("only part of the earlier period: its data starts at", text[section], StringComparison.Ordinal);
         }
+
+        foreach (var (read, (earlier, _)) in replies.Where(r => r.Value.Earlier.Contains("window_start_utc", StringComparison.Ordinal)))
+        {
+            Assert.False(JsonNode.Parse(earlier)!.AsObject().ContainsKey("range_start_held"), read);
+        }
+
+        if (measured)
+        {
+            Assert.All(new[] { "queries", "waits" }, section => Assert.Contains("no full history before", text[section], StringComparison.Ordinal));
+            Assert.All(new[] { "queries", "waits" }, section => Assert.DoesNotMatch(@"\bnew\b", text[section]));
+        }
+    }
+
+    /// <summary>#13455: a read of stored differences, by the start of the collector's runs in a period of six hours. The first difference covers a gap
+    /// of up to an hour. Rows from before the first logged run say that only the log is short.</summary>
+    [Theory]
+    [InlineData(0.5, false, false)]
+    [InlineData(1.5, false, true)]
+    [InlineData(3, true, false)]
+    public async Task ALateFirstRun_IsNamed_OnlyWhenTheStoredDifferencesMissTheGap_AgainstDevPostgres(double lateHours, bool onlyTheLog, bool named)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496773;
+        const string name = "web-data-start-late-run";
+        var start = store.End.AddHours(-6);
+        await store.SeedTableAsync("pg_statement_stats", id, name, store.End.AddDays(-3), store.End.AddDays(-3), ct, runsCollector: "pg_statement_stats");
+        foreach (var sql in new[]
+        {
+            "UPDATE collect.pg_statement_stats SET queryid = 1, delta_calls = 1, delta_total_exec_time_ms = 5 WHERE server_id = $1 AND $2::timestamp < $3",
+            "DELETE FROM collect.collection_log WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3",
+            onlyTheLog ? "SELECT $1::int, $2::timestamp, $3::timestamp" : "DELETE FROM collect.pg_statement_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3",
+        })
+        {
+            await using var set = store.DataSource.CreateCommand(sql);
+            set.Parameters.AddWithValue(id);
+            set.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+            set.Parameters.AddWithValue(DateTime.SpecifyKind(start.AddHours(lateHours), DateTimeKind.Unspecified));
+            await set.ExecuteNonQueryAsync(ct);
+        }
+
+        var answer = (await store.AskWebAsync("get_pg_top_queries", name, 6, store.End, ct)).AsObject();
+
+        Assert.NotEmpty(answer["queries"]!.AsArray());
+        Assert.Equal(named, answer.ContainsKey("first_sample_utc"));
+        Assert.Equal(!named, answer["range_start_held"]?.GetValue<bool>() == true);
+        Assert.Null(answer["window_truncated"]);
     }
 
     /// <summary>#13455: a month asked of a server added three days ago, over each listed read that takes one: the note names that start.</summary>
@@ -1474,7 +1553,7 @@ VALUES ($1::bigint * 2000000, $1, $2, $3, $4, 12, $5, $6::bigint)");
                 /* The collector's runs, logged every 30 minutes from the first collection to the end, whether or not a run stored a row. */
                 await using var log = new NpgsqlCommand(@"
 INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT $1::bigint * 1000000 + row_number() OVER (), $1, $2, $5, t, 12, 'SUCCESS', 0
+SELECT COALESCE((SELECT max(log_id) FROM collect.collection_log WHERE server_id = $1), $1::bigint * 1000000) + row_number() OVER (), $1, $2, $5, t, 12, 'SUCCESS', 0
 FROM generate_series($3::timestamp, $4::timestamp, interval '30 minutes') AS t", connection);
                 log.Parameters.AddWithValue(serverId);
                 log.Parameters.AddWithValue(serverName);
