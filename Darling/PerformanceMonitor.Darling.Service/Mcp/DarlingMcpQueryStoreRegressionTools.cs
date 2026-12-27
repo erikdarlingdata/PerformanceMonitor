@@ -474,6 +474,11 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 return McpHelpers.Status("unavailable", aged.Message, DarlingMcpWindowNotice.Build(aged.Floor, baselineStart, "query_store_stats").AsHints());
             }
 
+            if (await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, serverId, baselineStart, end, notice.AsHints(), cancellationToken) is { } addedLater)
+            {
+                return addedLater;
+            }
+
             /* #12963: no later row is kept either, but the log shows that the window's runs stored some. Arms of the interval tables that both
                start at or after the window's end reached none of it, so their start is not the window's. */
             var reachedNothing = tableSpans is not null && tableSpans.CostStart >= end && tableSpans.FailureStart >= end;

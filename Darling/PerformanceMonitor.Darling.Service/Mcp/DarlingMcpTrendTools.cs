@@ -239,11 +239,11 @@ public sealed class DarlingMcpTrendTools
                 if (collected.Count == 0)
                 {
                     var emptyNotice = await TrendNoticeAsync(postgres, "perfmon_stats", resolved.ServerName, start, now, emptyAnswer: true, cancellationToken);
-                    return McpHelpers.Status(
+                    return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, start, now, McpHelpers.Status(
                         "unavailable",
                         $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} yet " +
                         "(the collector may not have run, or delta counters need a second collection cycle).",
-                        emptyNotice.AsHints());
+                        emptyNotice.AsHints()), cancellationToken);
                 }
 
                 /* Other counters exist but not this one: the name is almost certainly wrong. Hand back
@@ -1036,7 +1036,8 @@ public sealed class DarlingMcpTrendTools
                         postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken);
                     if (firstInterval != null)
                     {
-                        return EmptyStatus("unavailable", firstInterval, disclosure, databases);
+                        return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(
+                            postgres, resolved.ServerId, startUtc, now, EmptyStatus("unavailable", firstInterval, disclosure, databases), cancellationToken);
                     }
 
                     /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and no sample ever stored is a true
@@ -1049,11 +1050,11 @@ public sealed class DarlingMcpTrendTools
                             EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState), cancellationToken, startUtc);
                     }
 
-                    return EmptyStatus(
+                    return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, startUtc, now, EmptyStatus(
                         "unavailable",
                         NeverSampledMessage(resolved.DisplayName, "Query Store",
                             "Query Store may be OFF on this server's databases, that, not an absence of slow queries, is the usual cause. Check QUERY_STORE = ON per database, then that collection is running for this server."),
-                        disclosure, databases);
+                        disclosure, databases), cancellationToken);
                 }
 
                 /*
