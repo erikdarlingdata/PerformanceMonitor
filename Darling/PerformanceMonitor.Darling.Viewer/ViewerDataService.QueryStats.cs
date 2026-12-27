@@ -1653,6 +1653,13 @@ public sealed partial class ViewerDataService
     /// <summary>The bucket width of the slicer on the hourly route: an hour, the rollup's own grain.</summary>
     internal const int SlicerHourlyMinutes = 60;
 
+    /// <summary>An answer of the hourly route: its buckets are hours, however short the range is.</summary>
+    internal sealed class HourlySlicerBuckets(IEnumerable<TimeSliceBucket> buckets) : List<TimeSliceBucket>(buckets);
+
+    /// <summary>The bucket width in minutes that <paramref name="answer"/> was read with. A strip drawn at another width puts an hour's total on one minute.</summary>
+    internal static int SlicerWidthMinutes(List<TimeSliceBucket>? answer, DateTime startUtc, DateTime endUtc) =>
+        answer is HourlySlicerBuckets ? SlicerHourlyMinutes : SlicerBuckets.MinutesFor(startUtc, endUtc);
+
     /// <summary>
     /// The slicer's hourly-route statement (#8549): raw for the partial edges, rollup for whole hours, each row in exactly one part.
     /// Raw parts keep the rollup's <c>sample_interval_seconds IS DISTINCT FROM 0</c> rule. $4 databases, $5 bucket minutes.
@@ -1753,7 +1760,7 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.Start, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(whole.End, DateTimeKind.Unspecified) });
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        return await ReadSlicerBucketsAsync(reader, cancellationToken);
+        return new HourlySlicerBuckets(await ReadSlicerBucketsAsync(reader, cancellationToken));
     }
 
     /// <summary>

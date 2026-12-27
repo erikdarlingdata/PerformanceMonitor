@@ -86,7 +86,7 @@ public sealed class ViewerOlderAnswerTests
         private Task<T> HoldStrip<T>(DateTime start, Func<List<TimeSliceBucket>, T> answerOf)
         {
             var held = new TaskCompletionSource<T>();
-            StripReads.Add((() => held.SetResult(answerOf([.. Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = start.AddHours(hour), Value = 1 })])),
+            StripReads.Add((() => held.SetResult(answerOf(StripAnswer ?? [.. Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = start.AddHours(hour), Value = 1 })])),
                 () => held.SetException(new InvalidOperationException("strip"))));
             return held.Task;
         }
@@ -122,10 +122,13 @@ public sealed class ViewerOlderAnswerTests
             await UntilAsync(() => Reads.Count > before);
         }
 
-        internal async Task<Task> LoadAsync(DateTime start)
+        /// <summary>What the next strip read answers instead of a day of hourly buckets.</summary>
+        internal List<TimeSliceBucket>? StripAnswer;
+
+        internal async Task<Task> LoadAsync(DateTime start, DateTime? end = null)
         {
             var before = Reads.Count;
-            var load = (Task)typeof(ViewerServerTab).GetMethod(_load, Private)!.Invoke(_tab, [start, start.AddDays(1), null])!;
+            var load = (Task)typeof(ViewerServerTab).GetMethod(_load, Private)!.Invoke(_tab, [start, end ?? start.AddDays(1), null])!;
             await UntilAsync(() => Reads.Count > before);
             return load;
         }
@@ -203,6 +206,25 @@ public sealed class ViewerOlderAnswerTests
         held.Comparisons[0](held.NewItem());
         await SettleAsync();
         Assert.Same(newest, held.Compared);
+    });
+
+    /// <summary>Past raw's retention the rollup answers a range of one hour with one bucket of an hour: the strip draws that hour, not 60 minutes of which 59 are empty.</summary>
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    public void AnHourlyAnswerForAShortRange_IsDrawnByTheHour(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true)
+        {
+            StripAnswer = new ViewerDataService.HourlySlicerBuckets([new TimeSliceBucket { BucketTime = Day.AddHours(5), TotalElapsed = 1 }]),
+        };
+        var load = await held.LoadAsync(Day.AddHours(5), Day.AddHours(6));
+        held.StripReads[0].Answer();
+        held.Reads[0].Answer(held.NewRow());
+        await load;
+
+        /* The hour of the bucket and the hour that begins at the range's end. */
+        Assert.Equal(2, held.Strip.DrawnRuns.Sum(run => run.Count));
     });
 
     /// <summary>The strip's own read fails here, so the reloaded strip is empty and holds no picked range: the grid then reads the whole range.</summary>
