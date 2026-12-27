@@ -422,6 +422,68 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
         }
     }
 
+    /// <summary>#13736: the tool and the analysis card advise on the plan type that holds most of the single-use memory, and the first step for
+    /// ad hoc batches is not the setting when the server has it on.</summary>
+    [Theory]
+    [InlineData(100, 400, 0, "parameter types or lengths", "first step")]
+    [InlineData(400, 100, 0, "low-risk first step", "parameter types or lengths")]
+    [InlineData(400, 100, 1, "already on", "first step")]
+    [InlineData(200, 200, 0, "For prepared plans", "Most of the single-use memory")]
+    public async Task PlanCacheAdvice_FitsThePlanType_AndTheSetting(int adHocMb, int preparedMb, int settingOn, string says, string leavesOut)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live plan-cache/scheduler-tools test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var t = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced)
+VALUES ($1, $2, $3, $4, 'optimize for ad hoc workloads', $5, $5, TRUE, TRUE)",
+                CollectionIdGenerator.Next(), t.AddDays(-3), ServerId, ServerName, (long)settingOn);
+            foreach (var (objType, singleMb) in new[] { ("Adhoc", adHocMb), ("Prepared", preparedMb) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO plan_cache_stats (collection_id, collection_time, server_id, server_name, cacheobjtype, objtype, total_plans, total_size_mb, single_use_plans, single_use_size_mb, multi_use_plans, multi_use_size_mb, avg_use_count, avg_size_kb, oldest_plan_create_time)
+VALUES ($1,$2,$3,$4,'Compiled Plan',$5,100,500,80,$6,20,50,1.5,64,$2)",
+                    CollectionIdGenerator.Next(), t, ServerId, ServerName, objType, singleMb);
+            }
+
+            using var doc = System.Text.Json.JsonDocument.Parse(await DarlingMcpPlanCacheSchedulerTools.GetPlanCacheBloat(postgres, ServerName));
+            var recommendation = doc.RootElement.GetProperty("summary").GetProperty("bloat_recommendation").GetString()!;
+            Assert.Contains(says, recommendation, StringComparison.Ordinal);
+            Assert.DoesNotContain(leavesOut, recommendation, StringComparison.Ordinal);
+
+            var facts = (await new PerformanceMonitor.Darling.Analysis.PgFactCollector(postgres).CollectFactsAsync(new PerformanceMonitor.Analysis.AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = ServerName,
+                TimeRangeStart = t.AddHours(-4),
+                TimeRangeEnd = t.AddMinutes(2),
+                ServerUtcOffset = TimeSpan.Zero,
+            })).ToDictionary(f => f.Key);
+            var card = PerformanceMonitor.Analysis.FactAdvice.Compose("PLAN_CACHE_BLOAT", facts)!;
+            Assert.Contains(says, card.Remediation, StringComparison.Ordinal);
+            Assert.DoesNotContain(leavesOut, card.Remediation, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /// <summary>
     /// #5710: a collection written before the collector fix can be split across several cpu_scheduler_stats rows that
     /// share one collection_time and each cover some of the schedulers (every row still says scheduler_count = 4). The
@@ -589,7 +651,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct, bool keepServer = false)
     {
-        var sql = string.Join(" ", new[] { "plan_cache_stats", "cpu_scheduler_stats" }
+        var sql = string.Join(" ", new[] { "plan_cache_stats", "cpu_scheduler_stats", "server_config" }
             .Select(tbl => $"DELETE FROM {tbl} WHERE server_id = {ServerId};"));
         if (!keepServer) sql += $" DELETE FROM servers WHERE server_id = {ServerId};";
         using var cleanup = new NpgsqlCommand(sql, connection);

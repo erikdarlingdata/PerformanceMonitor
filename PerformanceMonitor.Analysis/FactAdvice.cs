@@ -236,6 +236,7 @@ public static class FactAdvice
             "PLAN_REGRESSION" => ComposePlanRegression(factsByKey),
             "TEMPDB_USAGE" => ComposeTempdbUsage(factsByKey),
             "TEMPDB_LOG_USAGE" => ComposeTempdbLogUsage(factsByKey),
+            "PLAN_CACHE_BLOAT" => ComposePlanCacheBloat(factsByKey),
             "MEMORY_PRESSURE_EVENTS" => ComposeMemoryPressureEvents(factsByKey),
             // I/O latency + general lock contention.
             "IO_READ_LATENCY_MS" => ComposeIoLatency(factsByKey, "IO_READ_LATENCY_MS"),
@@ -1228,6 +1229,40 @@ public static class FactAdvice
     private static string Rate(double v) => $"{v:N0}/sec";
     private static string Num(double v) => $"{v:N0}";
     private static string Micros(double v) => Duration(v / 1000.0);
+
+    /// <summary>PLAN_CACHE_BLOAT for the plan type that holds most of the single-use memory, and for the server's setting (#13736).</summary>
+    private static AdviceBlock ComposePlanCacheBloat(IReadOnlyDictionary<string, Fact> facts)
+    {
+        long Mb(string name) => (long)(FactMeta(facts, "PLAN_CACHE_BLOAT", name) ?? 0);
+        var adHocMb = Mb("ad_hoc_single_use_size_mb");
+        var preparedMb = Mb("prepared_single_use_size_mb");
+        return PlanCacheBloatBlock(new PlanCacheSingleUseSplit(
+            adHocMb, preparedMb, Mb("single_use_size_mb") - adHocMb - preparedMb,
+            FactMeta(facts, "PLAN_CACHE_BLOAT", "optimize_for_ad_hoc_workloads") is { } on ? on != 0 : null));
+    }
+
+    private static AdviceBlock PlanCacheBloatBlock(PlanCacheSingleUseSplit split)
+    {
+        const string adHocCause = "unparameterized ad-hoc SQL or dynamic SQL that embeds literal values, so every distinct value produces its own one-shot plan";
+        const string preparedCause = "a parameterized statement whose parameter types or lengths change from call to call, or whose text varies";
+        const string parameterize = " The durable fix for ad hoc batches is to parameterize the SQL in the application so one plan serves every parameter value.";
+        const string testForced = " Test forced parameterization on a workload copy first, because it can change plan selection for other queries.";
+        var cause = split.Dominant switch
+        {
+            PlanCacheSingleUseType.AdHoc => adHocCause,
+            PlanCacheSingleUseType.Prepared => preparedCause,
+            _ => adHocCause + "; or " + preparedCause
+        };
+        return new AdviceBlock(
+            Headline:
+                "Single-use plans are bloating the plan cache: a large share of cached plans have been used exactly once, wasting the memory that holds them",
+            Investigation:
+                "The finding carries the single-use plan count and size against the totals for the latest snapshot; a single-use ratio above 20% is flagged, above 50% is severe. Each single-use plan is a query that compiled, ran once, and will almost certainly never be reused: most often " + cause + ". That memory is stolen from the buffer pool and from plans that WOULD be reused. Open Memory → Plan Cache to see the single-use vs. multi-use composition and the trend; RESOURCE_SEMAPHORE_QUERY_COMPILE or high SQL Compilations/sec co-firing confirms the same churn is also costing CPU on constant recompilation.",
+            Remediation:
+                PlanCacheBloatRule.Advice(split) + "." + (split.Dominant == PlanCacheSingleUseType.Prepared
+                    ? " The durable fix is in the application: declare each parameter with one type and length, and keep the statement text the same."
+                    : parameterize + testForced));
+    }
 
     /// <summary>
     /// States max server memory and physical RAM for the memory-pressure blocks. Empty when the cap was not collected.
@@ -3448,13 +3483,7 @@ public static class FactAdvice
             Remediation:
                 "Same playbook as RESOURCE_SEMAPHORE: the offenders are over-granting because of bad cardinality estimates. Pull the heavy queries' plans and find where the estimate diverged from actuals; update statistics with FULLSCAN, add the right indexes, and the grants shrink. `OPTION (MAX_GRANT_PERCENT = X)` is a per-query stopgap that caps the worst offender without affecting others.");
 
-        t["PLAN_CACHE_BLOAT"] = new AdviceBlock(
-            Headline:
-                "Single-use plans are bloating the plan cache: a large share of cached plans have been used exactly once, wasting the memory that holds them",
-            Investigation:
-                "The finding carries the single-use plan count and size against the totals for the latest snapshot; a single-use ratio above 20% is flagged, above 50% is severe. Each single-use plan is a query that compiled, ran once, and will almost certainly never be reused: most often unparameterized ad-hoc SQL or dynamic SQL that embeds literal values, so every distinct value produces its own one-shot plan. That memory is stolen from the buffer pool and from plans that WOULD be reused. Open Memory → Plan Cache to see the single-use vs. multi-use composition and the trend; RESOURCE_SEMAPHORE_QUERY_COMPILE or high SQL Compilations/sec co-firing confirms the same churn is also costing CPU on constant recompilation.",
-            Remediation:
-                "The low-risk first step is `optimize for ad hoc workloads` at the server level: SQL then caches only a small stub for a plan's first execution and the full plan only if it is reused, which collapses single-use bloat without changing plan choice. The durable fix is to stop generating the churn: parameterize the offending ad-hoc/dynamic SQL in the application so one plan serves every parameter value. Where the app cannot be changed, `ALTER DATABASE ... SET PARAMETERIZATION FORCED` makes the optimizer parameterize more aggressively: test it on a workload copy first, because forced parameterization can change plan selection for other queries.");
+        t["PLAN_CACHE_BLOAT"] = PlanCacheBloatBlock(default);
 
         t["MEMORY_PRESSURE_EVENTS"] = new AdviceBlock(
             Headline:

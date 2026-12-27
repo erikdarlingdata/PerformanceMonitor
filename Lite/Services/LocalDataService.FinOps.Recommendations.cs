@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using Microsoft.Data.SqlClient;
+using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
@@ -129,6 +130,81 @@ SELECT @count;";
         && !edition.Contains("Developer", StringComparison.OrdinalIgnoreCase)
         && !edition.Contains("Evaluation", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>#13736: the edition advice for a server over a limit of Standard Edition. It is not urgent and names no saving.</summary>
+    internal static RecommendationRow OverStandardLimitRecommendation(StandardEditionFit fit, string agDowngradeCaveat) => new()
+    {
+        Category = "Licensing",
+        Severity = "Low",
+        Confidence = "High",
+        Finding = StandardEditionFit.OverLimitFinding,
+        Detail = fit.OverLimitDetail + agDowngradeCaveat
+    };
+
+    /// <summary>The live figures the limits of Standard Edition are compared with. A null or 0 was not read.</summary>
+    private readonly record struct EditionHardware(
+        int CpuCount, int? SocketCount, int? CoresPerSocket, string? VirtualMachineType, double? BufferPoolMb, double? MaxServerMemoryMb);
+
+    /// <summary>The buffer pool size and max server memory in MB, one row. The counter is the one the memory collector stores.</summary>
+    internal const string EditionMemorySql = @"
+SELECT
+    buffer_pool_mb =
+    (
+        SELECT MAX(CONVERT(float, pc.cntr_value)) / 1024.
+        FROM sys.dm_os_performance_counters AS pc
+        WHERE pc.counter_name = N'Database Cache Memory (KB)'
+    ),
+    max_server_memory_mb =
+    (
+        SELECT CONVERT(float, c.value_in_use)
+        FROM sys.configurations AS c
+        WHERE c.name = N'max server memory (MB)'
+    );";
+
+    /// <summary>Reads the cores and the memory apart, so a failed read costs only its own figure.</summary>
+    private static async Task<EditionHardware> ReadEditionHardwareAsync(SqlConnection connection, Action<string, Exception> onCheckFailed)
+    {
+        var hardware = default(EditionHardware);
+        try
+        {
+            using var command = new SqlCommand(LicensedCoresSql, connection) { CommandTimeout = 30 };
+            using var reader = await command.ExecuteReaderAsync();
+            if (await reader.ReadAsync())
+            {
+                hardware = hardware with
+                {
+                    CpuCount = Convert.ToInt32(reader.GetValue(0)),
+                    SocketCount = reader.IsDBNull(1) ? null : Convert.ToInt32(reader.GetValue(1)),
+                    CoresPerSocket = reader.IsDBNull(2) ? null : Convert.ToInt32(reader.GetValue(2)),
+                    VirtualMachineType = reader.IsDBNull(3) ? null : reader.GetString(3)
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            onCheckFailed("Enterprise features", ex);
+        }
+
+        try
+        {
+            using var command = new SqlCommand(EditionMemorySql, connection) { CommandTimeout = 30 };
+            using var reader = await command.ExecuteReaderAsync();
+            if (await reader.ReadAsync())
+            {
+                hardware = hardware with
+                {
+                    BufferPoolMb = reader.IsDBNull(0) ? null : reader.GetDouble(0),
+                    MaxServerMemoryMb = reader.IsDBNull(1) ? null : reader.GetDouble(1)
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            onCheckFailed("Enterprise features", ex);
+        }
+
+        return hardware;
+    }
+
     /// <summary>#13429: the edition advice before SQL Server 2019 when the TDE read failed. It names no saving, because TDE there needs Enterprise.</summary>
     internal static RecommendationRow TdeNotCheckedRecommendation(string agDowngradeCaveat) => new()
     {
@@ -222,6 +298,10 @@ SELECT @count;";
                       (advancedAgCount == 1 ? "" : "s") + " using advanced features. Standard Edition allows only Basic Availability Groups: two replicas, one database per group, and no readable secondary or backups on the secondary (see https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/basic-availability-groups-always-on-availability-groups#limitations)."
                     : "";
 
+                var hardware = agRole == "Secondary" ? default : await ReadEditionHardwareAsync(sqlConn, CheckFailed);
+                var fit = StandardEditionFit.For(majorVersion, hardware.CpuCount, hardware.SocketCount, hardware.CoresPerSocket,
+                    hardware.VirtualMachineType, hardware.BufferPoolMb, hardware.MaxServerMemoryMb);
+
                 if (agRole == "Secondary")
                 {
                     /* On an Availability Group secondary, a "downgrade to Standard
@@ -240,6 +320,11 @@ SELECT @count;";
                                  "A failover-only secondary may be covered by Software Assurance rather than separately licensed."
                     });
                 }
+                /* #13736: over a limit there is no saving to name, and TDE does not have to be read first. */
+                else if (fit.OverLimit is not null && majorVersion >= 15)
+                {
+                    recommendations.Add(OverStandardLimitRecommendation(fit, agDowngradeCaveat));
+                }
                 // SQL Server 2019 (major version 15) moved TDE to Standard Edition.
                 // On 2019+, dm_db_persisted_sku_features won't report TDE since it's
                 // no longer Enterprise-restricted — so we skip the TDE-specific check
@@ -256,7 +341,7 @@ SELECT @count;";
                         Confidence = advancedAgCount > 0 ? "Low" : "Medium",
                         Finding = "Enterprise Edition may not be required",
                         Detail = "Since SQL Server 2019, TDE, compression, partitioning, columnstore and most other former Enterprise-only features are in Standard Edition. " +
-                                 "Before downgrading, check whether any other Enterprise-only feature is in use, such as Always On availability groups with multiple secondaries." + agDowngradeCaveat,
+                                 "Before downgrading, check whether any other Enterprise-only feature is in use, such as Always On availability groups with multiple secondaries." + fit.Note + agDowngradeCaveat,
                         EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
                     });
                 }
@@ -308,7 +393,11 @@ END;", sqlConn);
                     /* #5558: a secondary copy's TDE is the primary's to report. */
                     var tdeDbNames = AgReplicaScope.WithoutSecondaries(tdeAllNames, secondary);
 
-                    if (!tdeRead)
+                    if (fit.OverLimit is not null && (!tdeRead || tdeAllNames.Count == 0))
+                    {
+                        recommendations.Add(OverStandardLimitRecommendation(fit, agDowngradeCaveat));
+                    }
+                    else if (!tdeRead)
                     {
                         recommendations.Add(TdeNotCheckedRecommendation(agDowngradeCaveat));
                     }
@@ -326,10 +415,10 @@ END;", sqlConn);
                             Confidence = advancedAgCount > 0 ? "Low" : "Medium",
                             Finding = advancedAgCount > 0
                                 ? "Enterprise Edition: review Availability Group requirements before downgrading"
-                                : "Enterprise Edition: no database uses TDE (only TDE was checked)",
-                            Detail = "No database uses Transparent Data Encryption (TDE), and nothing else was checked. Resource Governor, online index operations, or more cores or memory than Standard Edition can use " +
+                                : "Enterprise Edition: no database uses TDE (no other feature was checked)",
+                            Detail = "No database uses Transparent Data Encryption (TDE), and no other feature was checked. Resource Governor or online index operations " +
                                  "can also need Enterprise on this version, so check your workload against Standard Edition before downgrading to save on licensing." +
-                                     agDowngradeCaveat,
+                                     fit.Note + agDowngradeCaveat,
                             EstMonthlySavings = monthlyCost > 0 ? monthlyCost * 0.40m : null
                         });
                     }
@@ -347,19 +436,12 @@ END;", sqlConn);
                         });
 
                         // Check 10: License cost impact estimate (only when features ARE in use)
-                        using var cpuInfoCmd = new SqlCommand(LicensedCoresSql, sqlConn);
-                        cpuInfoCmd.CommandTimeout = 30;
-                        var licensed = default(LicensedCores);
-                        using (var cpuReader = await cpuInfoCmd.ExecuteReaderAsync())
+                        var licensed = LicensedCores.For(hardware.CpuCount, hardware.SocketCount, hardware.CoresPerSocket, hardware.VirtualMachineType);
+                        if (fit.OverLimit is not null)
                         {
-                            if (await cpuReader.ReadAsync())
-                                licensed = LicensedCores.For(
-                                    Convert.ToInt32(cpuReader.GetValue(0)),
-                                    cpuReader.IsDBNull(1) ? null : Convert.ToInt32(cpuReader.GetValue(1)),
-                                    cpuReader.IsDBNull(2) ? null : Convert.ToInt32(cpuReader.GetValue(2)),
-                                    cpuReader.IsDBNull(3) ? null : cpuReader.GetString(3));
+                            recommendations.Add(OverStandardLimitRecommendation(fit, agDowngradeCaveat));
                         }
-                        if (licensed.Count > 0)
+                        else if (licensed.Count > 0)
                         {
                             var monthlySavings = licensed.Count * 5000m / 12m;
                             recommendations.Add(new RecommendationRow

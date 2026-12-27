@@ -14,10 +14,12 @@ using Npgsql;
 
 namespace PerformanceMonitor.Darling.Storage;
 
-/// <summary>One (cacheobjtype, objtype) group at the latest plan-cache snapshot.</summary>
+/// <summary>One (cacheobjtype, objtype) group at the latest plan-cache snapshot. <c>OptimizeForAdHocOn</c> is the server's setting, the same on
+/// each row, null when it is not stored.</summary>
 public sealed record PlanCacheGroupRow(
     DateTime CollectionTime, string CacheObjType, string ObjType, int TotalPlans, int TotalSizeMb,
-    int SingleUsePlans, int SingleUseSizeMb, int MultiUsePlans, int MultiUseSizeMb, decimal AvgUseCount);
+    int SingleUsePlans, int SingleUseSizeMb, int MultiUsePlans, int MultiUseSizeMb, decimal AvgUseCount,
+    bool? OptimizeForAdHocOn = null);
 
 /// <summary>
 /// The plan-cache composition read shared by the web's <c>get_plan_cache_bloat</c> endpoint (the MCP tool) and the Viewer's Plan Cache by
@@ -48,7 +50,8 @@ public static class DarlingPlanCacheBloatReader
             single_use_size_mb,
             multi_use_plans,
             multi_use_size_mb,
-            avg_use_count
+            avg_use_count,
+            (SELECT c.value_in_use FROM server_config AS c WHERE c.server_id = $1 AND c.capture_time <= $3 AND c.configuration_name = 'optimize for ad hoc workloads' ORDER BY c.capture_time DESC LIMIT 1) AS optimize_for_ad_hoc
         FROM v_plan_cache_stats
         WHERE server_id = $1
         AND   collection_time = (SELECT mx FROM latest)
@@ -75,7 +78,8 @@ public static class DarlingPlanCacheBloatReader
                 reader.IsDBNull(6) ? 0 : reader.GetInt32(6),
                 reader.IsDBNull(7) ? 0 : reader.GetInt32(7),
                 reader.IsDBNull(8) ? 0 : reader.GetInt32(8),
-                reader.IsDBNull(9) ? 0m : reader.GetDecimal(9)));
+                reader.IsDBNull(9) ? 0m : reader.GetDecimal(9),
+                reader.IsDBNull(10) ? null : Convert.ToInt64(reader.GetValue(10), System.Globalization.CultureInfo.InvariantCulture) != 0));
         }
 
         return rows;

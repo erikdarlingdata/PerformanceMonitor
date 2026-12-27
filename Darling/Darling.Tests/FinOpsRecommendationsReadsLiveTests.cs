@@ -78,7 +78,7 @@ public sealed class FinOpsRecommendationsReadsLiveTests
         Assert.Null(await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdC, TimeoutSeconds, ct));
 
         var a = await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdA, TimeoutSeconds, ct);
-        Assert.Equal(new FinOpsEditionFacts("Enterprise Edition (64-bit)", 14, 16, "Standalone", false), a);
+        Assert.Equal(new FinOpsEditionFacts("Enterprise Edition (64-bit)", 14, 16, "Standalone", false, BufferPoolMb: 9000), a);
 
         /* Memory P95: 20 samples, value 13000 + 20 * (i % 5), so five values (13000..13080) four times each. The
            sorted position of the 95th percentile is 0.95 * 19 = 18.05, which lies between ranks 18 and 19, both
@@ -97,6 +97,70 @@ public sealed class FinOpsRecommendationsReadsLiveTests
         Assert.True(await DarlingFinOpsRecommendationsReader.HasQueryStatsCoverageAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdA, TimeoutSeconds, ct));
         Assert.False(await DarlingFinOpsRecommendationsReader.HasQueryStatsCoverageAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdB, TimeoutSeconds, ct));
         Assert.False(await DarlingFinOpsRecommendationsReader.HasQueryStatsCoverageAsync(dataSource, FinOpsRecommendationsGoldenLiveTests.ServerIdC, TimeoutSeconds, ct));
+    }
+
+    /// <summary>
+    /// #13736: the edition advice compares the buffer pool, or a lower max server memory, and the cores with Standard Edition of the server's
+    /// version. A forwarder of a distributed Availability Group is not called the primary replica, and a global primary is.
+    /// </summary>
+    [Theory]
+    [InlineData("16.0.4135.4", 200000, 2147483647L, 16, "SECONDARY", false, "200,000 MB")]
+    [InlineData("16.0.4135.4", 200000, 150000L, 16, "PRIMARY", false, "Max server memory is set to 150,000 MB")]
+    [InlineData("14.0.3456.2", 200000, 2147483647L, 16, null, false, "200,000 MB")]
+    [InlineData("16.0.4135.4", 9000, 2147483647L, 32, null, false, "32 virtual cores")]
+    [InlineData("17.0.1000.7", 200000, 2147483647L, 32, null, true, "within the limits of SQL Server 2025 Standard Edition")]
+    [InlineData("16.0.4135.4", 200000, 100000L, 16, null, true, "Max server memory is set to 100,000 MB")]
+    [InlineData("16.0.4135.4", null, 2147483647L, 16, "SECONDARY", true, "Memory was not compared")]
+    public async Task EditionAdvice_ComparesTheServerWithStandardEdition(
+        string version, int? bufferPoolMb, long maxMemoryMb, int cores, string? distributedRole, bool fits, string says)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live FinOps recommendation reads test.");
+
+        const int id = 13736;
+        const string name = "edition-13736";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var at = DarlingMcpTestData.Naive(DateTime.UtcNow).AddMinutes(-10);
+        await using (var c = await dataSource.OpenConnectionAsync(ct))
+        {
+            await PgMigrations.MigrateAsync(c, ct);
+            await DarlingMcpTestData.RegisterServerAsync(c, id, name, ct);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, engine_edition, cpu_count, socket_count, cores_per_socket, virtual_machine_type, physical_memory_mb, is_hadr_enabled, ag_replica_role) VALUES ($1,$2,$3,$4,'Enterprise Edition (64-bit)',$5,3,$6,2,$7,'HYPERVISOR',262144,$8,$9)",
+                CollectionIdGenerator.Next(), at, id, name, version, cores, cores / 2, distributedRole is not null, distributedRole is null ? "Standalone" : "Primary");
+            await DarlingMcpTestData.ExecAsync(c, ct, @"
+INSERT INTO database_config (config_id, capture_time, server_id, server_name, database_name, state_desc, is_encrypted)
+VALUES ($1, $2, $3, $4, 'Sales', 'ONLINE', FALSE)", CollectionIdGenerator.Next(), at, id, name);
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "INSERT INTO server_config (config_id, capture_time, server_id, server_name, configuration_name, value_configured, value_in_use, is_dynamic, is_advanced) VALUES ($1,$2,$3,$4,'max server memory (MB)',$5,$5,TRUE,TRUE)",
+                CollectionIdGenerator.Next(), at.AddDays(-3), id, name, maxMemoryMb);
+            if (bufferPoolMb is int pool)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, buffer_pool_mb) VALUES ($1,$2,$3,$4,$5)",
+                    CollectionIdGenerator.Next(), at, id, name, (decimal)pool);
+            }
+
+            if (distributedRole is not null)
+            {
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local, group_id) VALUES ($1,$2,$3,$4,'DAG1','AG1',$5,TRUE,'dag-guid')",
+                    CollectionIdGenerator.Next(), at, id, name, distributedRole);
+            }
+        }
+
+        var advice = Assert.Single(
+            await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, id, 1000m, TimeoutSeconds, cancellationToken: ct),
+            r => r.Category == "Licensing");
+
+        Assert.Equal(fits ? "High" : "Low", advice.Severity);
+        Assert.Equal(fits ? 400m : null, advice.EstMonthlySavings);
+        Assert.Contains(says, advice.Detail, StringComparison.Ordinal);
+        Assert.Equal(distributedRole == "PRIMARY", advice.Detail.Contains("This is the primary replica", StringComparison.Ordinal));
+        Assert.Equal(distributedRole is not null, advice.Detail.Contains("Basic Availability Groups", StringComparison.Ordinal));
     }
 
     /// <summary>#13588: the span runs from the first to the last sample with reads, the samples that the sample count counts.</summary>

@@ -11,6 +11,24 @@ using System.Globalization;
 
 namespace PerformanceMonitor.Common
 {
+    /// <summary>The plan type that holds most of the single-use memory. Unknown: no type was stored, or another type or a tie holds it.</summary>
+    public enum PlanCacheSingleUseType
+    {
+        Unknown,
+        AdHoc,
+        Prepared
+    }
+
+    /// <summary>The compiled single-use memory by plan type, and whether <c>optimize for ad hoc workloads</c> is on (null: not stored).</summary>
+    public readonly record struct PlanCacheSingleUseSplit(long AdHocMb, long PreparedMb, long OtherMb, bool? OptimizeForAdHocOn = null)
+    {
+        /// <summary>The largest part, <see cref="PlanCacheSingleUseType.Unknown"/> when neither ad hoc nor prepared is the largest.</summary>
+        public PlanCacheSingleUseType Dominant =>
+            AdHocMb > PreparedMb && AdHocMb > OtherMb ? PlanCacheSingleUseType.AdHoc :
+            PreparedMb > AdHocMb && PreparedMb > OtherMb ? PlanCacheSingleUseType.Prepared :
+            PlanCacheSingleUseType.Unknown;
+    }
+
     /// <summary>
     /// The plan-cache single-use bloat verdict (#7445), shared by the Darling MCP tool, web tile and Viewer badge and Lite's
     /// badge and MCP tool. Compiled plans only, and single-use totals under <see cref="SingleUseFloorMb"/> are not bloat.
@@ -18,6 +36,33 @@ namespace PerformanceMonitor.Common
     /// </summary>
     public static class PlanCacheBloatRule
     {
+        /// <summary>The server setting that caches a stub for an ad hoc batch, as <c>sys.configurations</c> names it.</summary>
+        public const string OptimizeForAdHocSetting = "optimize for ad hoc workloads";
+
+        /// <summary>The <c>objtype</c> values the advice depends on (#13736).</summary>
+        public const string AdHocObjType = "Adhoc";
+
+        /// <summary>The <c>objtype</c> of a statement that came with parameters.</summary>
+        public const string PreparedObjType = "Prepared";
+
+        /// <summary>What to do about single-use plans of the type that holds most of their memory (#13736). The setting stubs ad hoc batches
+        /// only, and neither it nor Forced Parameterization changes a statement that already has parameters.</summary>
+        public static string Advice(PlanCacheSingleUseSplit split) => split.Dominant switch
+        {
+            PlanCacheSingleUseType.AdHoc => AdHocAdvice(split.OptimizeForAdHocOn),
+            PlanCacheSingleUseType.Prepared => "Most of the single-use memory is in prepared plans, which optimize for ad hoc workloads and Forced Parameterization do not change. " + PreparedAdvice,
+            _ => "The plan types do not show ad hoc or prepared plans holding most of the single-use memory. For ad hoc batches: "
+                 + AdHocAdvice(split.OptimizeForAdHocOn) + ". For prepared plans that setting does not help: " + PreparedAdvice
+        };
+
+        private const string PreparedAdvice =
+            "Look for parameter types or lengths that change from call to call, and for statement text that varies, such as IN lists of different lengths";
+
+        private static string AdHocAdvice(bool? settingOn) => settingOn == true
+            ? "Optimize for ad hoc workloads is already on, so check for unparameterized queries and consider Forced Parameterization, which is a database-wide change"
+            : "Optimize for ad hoc workloads is the low-risk first step: the server then caches only a small stub for a plan's first execution. "
+              + "If single-use plans stay high after that, check for unparameterized queries and consider Forced Parameterization, which is a database-wide change";
+
         /// <summary>
         /// Compiled single-use plans smaller than this in total are not bloat, whatever the ratio. A judgment, not a measurement.
         /// <c>FactScorer</c> reads it for the PLAN_CACHE_BLOAT card, so the live badge and the scored recommendation share one floor.
@@ -49,11 +94,11 @@ namespace PerformanceMonitor.Common
         /// <summary>
         /// Banded level and the paired recommendation. <paramref name="totalPlans"/> and <paramref name="totalSizeMb"/> are the
         /// whole cache: they say whether the cache is too small to judge, and size the below-floor text. The other three are over
-        /// compiled plans only. The recommendation names the low-risk first step, <c>optimize for ad hoc workloads</c>, before the
-        /// database-wide Forced Parameterization.
+        /// compiled plans only. The recommendation is <see cref="Advice"/> for <paramref name="split"/>.
         /// </summary>
         public static (string Level, string Recommendation) Classify(
-            long totalPlans, long totalSizeMb, long compiledPlans, long compiledSingleUsePlans, long compiledSingleUseSizeMb)
+            long totalPlans, long totalSizeMb, long compiledPlans, long compiledSingleUsePlans, long compiledSingleUseSizeMb,
+            PlanCacheSingleUseSplit split = default)
         {
             if (compiledSingleUseSizeMb < SingleUseFloorMb)
             {
@@ -78,8 +123,7 @@ namespace PerformanceMonitor.Common
             var level = LevelFor(singleUsePercent);
 
             var recommendation = singleUsePercent > 20
-                ? "Optimize for ad hoc workloads is the low-risk first step: the server then caches only a small stub for a plan's first execution. "
-                  + "If single-use plans stay high after that, check for unparameterized queries and consider Forced Parameterization, which is a database-wide change"
+                ? Advice(split)
                 : "Plan cache composition is healthy";
 
             return (level, recommendation);
