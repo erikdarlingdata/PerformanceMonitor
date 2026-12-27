@@ -303,13 +303,7 @@ ORDER BY server_name";
                the run time is an operator setting, so a time that was just set shows on the next call. It is never an
                input to the band: HealthStatus is classified from the shipped cadence inside the aggregate.
                #13585: a collector with a run time and no run in the window comes beside the rows, so no count or sweep figure reads it. */
-            var (runTimes, noRunRows) = await DarlingCollectorRunTimeReader.ReadWithNoRunAsync(postgres, resolved.ServerId, rows, nowUtc, logger, cancellationToken);
-            /* #8361: a readable-secondary server's scheduler does not run query_store_hints. */
-            var queryStoreSecondary = rows.Count > 0 || noRunRows.Any(r => r.CollectorName == DarlingGatedCollectorRows.QueryStoreSecondaryCollector)
-                ? await DarlingGatedCollectorRows.QueryStoreSecondaryMessageAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
-                : null;
-            if (queryStoreSecondary is not null)
-                noRunRows = noRunRows.Where(r => r.CollectorName != DarlingGatedCollectorRows.QueryStoreSecondaryCollector).ToList();
+            var (runTimes, noRunRows) = await DarlingCollectorRunTimeReader.ReadAsync(postgres, resolved.ServerId, rows, nowUtc, logger, cancellationToken);
 
             static object NoRunCollectionHealthRow(CollectorNoRunRow r) => new
             {
@@ -384,6 +378,7 @@ ORDER BY server_name";
                capture decides by the databases it found to read (some found, the capture is left out; none found, it stands; no
                such run, the role decides); a failing or denied row keeps its own. Only the listing changes: the rows still feed
                the sweep arithmetic below. */
+            var queryStoreSecondary = await DarlingGatedCollectorRows.QueryStoreSecondaryMessageAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken);
             if (queryStoreSecondary is not null)
                 shownRows = DarlingGatedCollectorRows.RowsShownWhenQueryStoreSecondary(shownRows);
 

@@ -241,20 +241,14 @@ public sealed class DarlingCollectorRunTimeReaderTests
             () => throw new PostgresException("boom", "ERROR", "ERROR", "XX000"), warnings.Add));
     }
 
-    /* #13585: the service holds a last run its newest start could see, so a weekly slot still ahead is the next run. A run the start
-       could not see, a start that is not known and a slot that passed all wait for the next day's slot. */
+    /* #13609: a stored run counts until its own slot and the grace have passed. A missed slot waits for the next day's. */
     [Theory]
-    [InlineData(5, 20, 2)]
-    [InlineData(5, 1, 1)]
-    [InlineData(5, null, 1)]
-    [InlineData(9, 20, 1)]
-    public void AWeeklyCollectorsNextRun_CountsFromARunTheServicesStartCouldSee(int ranDaysAgo, int? startedDaysAgo, int nextInDays)
+    [InlineData(5, 2)]
+    [InlineData(9, 1)]
+    public void AWeeklyCollectorsNextRun_IsItsOwnSlot_AndTheNextDaysOnceThatSlotWasMissed(int ranDaysAgo, int nextInDays)
     {
         /* 03:00 on that day: past the slot and its spread. */
-        var reading = CollectorRunTimeReads.Compute(
-            ServerId, [Fleet(Daily, TwoAm, frequency: 7 * 1440)],
-            [new CollectorLastRunRow(Daily, Ago(ranDaysAgo * 24 + 9), 7 * 1440)], CollectorRunTime.LocalIsUtc, Now,
-            CollectorRunTimeReads.LastRunLookback, startedDaysAgo is int days ? Now.AddDays(-days) : null)[Daily];
+        var reading = Compute([Fleet(Daily, TwoAm, frequency: 7 * 1440)], Row(Daily, Ago(ranDaysAgo * 24 + 9)))[Daily];
 
         Assert.Equal(Now.Date.AddDays(nextInDays), reading.NextRunUtc!.Value.Date);
     }

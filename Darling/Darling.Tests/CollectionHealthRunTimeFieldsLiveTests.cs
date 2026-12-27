@@ -693,8 +693,8 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
                 await disable.ExecuteNonQueryAsync(ct);
             }
 
-            var (_, noRun) = await CollectorRunTimeReads.ReadWithNoRunAsync(
-                postgres, serverId, [], now, CollectorRunTimeReads.LastRunLookback, 30,
+            var (_, noRun) = await CollectorRunTimeReads.ReadAsync(
+                postgres, serverId, [], now, 30,
                 _ => Task.FromResult<Func<DateTime, DateTime>>(CollectorRunTime.LocalIsUtc), () => { }, ct);
             Assert.Empty(noRun);
 

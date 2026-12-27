@@ -622,7 +622,16 @@ VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
 INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message)
 VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
                 PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), lastRun, ServerId, ServerName, ServerConfig);
-            await ExecAsync(connection, RunTimeRows + $"({ServerId}, '{ServerConfig}', 120)", ct);
+            await ExecAsync(connection, RunTimeRows + $"({ServerId}, '{ServerConfig}', 120), ({ServerId}, 'query_store_hints', 120)", ct);
+
+            /* #8361: every Query Store database is a readable secondary, so the service never runs query_store_hints here. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, desired_state, readonly_reason,
+                                current_storage_size_mb, max_storage_size_mb, size_based_cleanup_mode, stale_query_threshold_days,
+                                max_plans_per_query, interval_length_minutes, query_capture_mode, wait_stats_capture_mode)
+VALUES ($1, $2, $3, $4, 'db1', 'READ_ONLY', 'READ_WRITE', 8, 100, 1000, 'AUTO', 30, 200, 60, 'AUTO', 'ON')",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(),
+                DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-3), DateTimeKind.Unspecified), ServerId, ServerName);
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
             var rows = await viewer.GetCollectionHealthAsync(ServerId, ct);
@@ -637,6 +646,83 @@ VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
             Assert.Equal("02:00", row.RunAt);
             Assert.NotNull(row.NextRunUtc);
             Assert.Empty(row.AvgDurationFormatted);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
+    /* #13609: a restart, and a run time that was just set, keep the slot of a weekly run of 3 days ago, and each read names it. */
+    [Fact]
+    public async Task AWeeklyRunOfThreeDaysAgo_KeepsItsSlotAfterARestartAndAfterARunTimeIsSet_AndEveryReadNamesTheServicesSlot()
+    {
+        const int ServerId = 7;
+        const string ServerName = "run-time-weekly-restart";
+        const string Weekly = "server_config";
+        const string WeeklyWithoutRunTime = "wait_stats";
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await ExecAsync(connection, "UPDATE servers SET engine_kind = 'sqlserver'", ct);
+            var now = DateTime.UtcNow;
+            var lastRun = now.AddDays(-3);
+            foreach (var collector in new[] { Weekly, WeeklyWithoutRunTime })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message)
+VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
+                    PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), DateTime.SpecifyKind(lastRun, DateTimeKind.Unspecified), ServerId, ServerName, collector);
+            }
+
+            await ExecAsync(connection, ScheduleRows + $"({ServerId}, '{Weekly}', 10080), ({ServerId}, '{WeeklyWithoutRunTime}', 10080)", ct);
+            await ExecAsync(connection, RunTimeRows + $"({ServerId}, '{Weekly}', 120)", ct);
+            ScheduleOverride[] overrides =
+            [
+                new(ServerId, Weekly, 10080, null, true, null, 120),
+                new(ServerId, WeeklyWithoutRunTime, 10080, null, true, null, null),
+            ];
+            var slot = PerformanceMonitor.Collectors.CollectorRunTime.NextDue(
+                now, lastRun, 120, 10080, ServerId, PerformanceMonitor.Collectors.CollectorRunTime.LocalIsUtc);
+            Assert.True(slot > now.AddDays(3));
+
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var worker = DarlingRunTimeSchedulingTests.MakeWorker(overrides);
+            worker.StoreForTests = postgres;
+
+            var watermarks = await DarlingWorker.ReadSeedWatermarksAsync(postgres, ServerId, overrides, logger: null, ct);
+            Assert.DoesNotContain(WeeklyWithoutRunTime, watermarks.Keys);
+            var restarted = DarlingRunTimeSchedulingTests.MakeServer(ServerId);
+            await worker.SeedCollectorAtConnectAsync(
+                restarted, null!, Weekly, ServerId, StoreConfigProvider.ResolveSchedule(Weekly, ServerId, overrides), watermarks, now, ct);
+            Assert.Equal(slot, restarted.NextDue[Weekly]);
+
+            /* The collector was on its plain cadence, and the reload brings the run time. */
+            var reloaded = DarlingRunTimeSchedulingTests.MakeServer(ServerId);
+            reloaded.NextDue[Weekly] = now.AddMinutes(30);
+            await worker.RecomputeNextDueAsync([reloaded], ct);
+            Assert.Equal(slot, reloaded.NextDue[Weekly]);
+
+            using var doc = System.Text.Json.JsonDocument.Parse(
+                await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct));
+            var toolRow = doc.RootElement.GetProperty("collectors").EnumerateArray().Single(r => r.GetProperty("collector").GetString() == Weekly);
+            Assert.Equal(slot, toolRow.GetProperty("next_run_utc").GetDateTime().ToUniversalTime());
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var rows = await viewer.GetCollectionHealthAsync(ServerId, ct);
+            await viewer.ApplyCollectorRunTimesAsync(ServerId, rows, ct);
+            Assert.Equal(slot, rows.Single(r => r.CollectorName == Weekly).NextRunUtc);
 
             bodySucceeded = true;
         }

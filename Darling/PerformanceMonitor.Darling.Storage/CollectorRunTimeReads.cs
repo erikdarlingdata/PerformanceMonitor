@@ -51,15 +51,12 @@ public sealed record CollectorNoRunRow(
 
 /// <summary>
 /// #4938, #12805: which collectors on one server have a run time and when each is next due, resolved as the service does
-/// (<see cref="CollectorScheduleResolver.ResolveSchedule"/>, <see cref="CollectorRunTime.NextDue"/>). The MCP tool, the web
+/// (<see cref="CollectorScheduleResolver.ResolveSchedule"/>, <see cref="CollectorRunTime.NextDueFromStoredRun"/>). The MCP tool, the web
 /// page and the viewer all read through here.
 /// <para>Nothing is memoized, so a just-set run time shows at once.</para>
 /// </summary>
 public static class CollectorRunTimeReads
 {
-    /// <summary>A last run older than this counts as never run, the floor the service's connect-time read applies.</summary>
-    public static readonly TimeSpan LastRunLookback = TimeSpan.FromDays(2);
-
     /// <summary>The fleet row and this server's row, the only two layers <see cref="CollectorScheduleResolver.ResolveSchedule"/>
     /// reads for one server. $1 server_id. The table is small (one row per override), so this is one cheap read.</summary>
     public const string ScheduleSql = """
@@ -106,9 +103,6 @@ public static class CollectorRunTimeReads
         FROM unnest($2::text[]) AS c(name)
         """;
 
-    /// <summary>#13585: the newest start of the service, when it last read the last runs its schedule goes by.</summary>
-    public const string ServiceStartSql = "SELECT max(process_started_at) FROM collect.service_starts";
-
     /// <summary>#13585: whether the server is collected, then the engine facts of <see cref="FleetEngineGatedCollectors.Sql"/>. $1 server_id.</summary>
     public const string NoRunServerSql = $"""
         SELECT s.is_enabled, s.sql_engine_edition, s.engine_kind, s.is_aws_rds, s.is_aws_rds_web_or_express, s.sql_major_version, s.postgres_major_version, s.is_in_recovery,
@@ -122,37 +116,16 @@ public static class CollectorRunTimeReads
         new Dictionary<string, CollectorRunTimeReading>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The run time and next due time of every collector in <paramref name="rows"/> that has a run time on this server.
+    /// The run time and next due time of every collector in <paramref name="rows"/> that has a run time on this server, and
+    /// (#13585) a row, by name, for each enabled collector with a run time that <paramref name="rows"/> does not hold. A disabled
+    /// server gets no such row, and a collector the server does not run is left out.
     /// The clock is read only when a run time exists. A store below V160 has no run-time table, so 42P01 answers none.
     /// <paramref name="onRunTimesDenied"/> is called when the role may not read that table (42501).
     /// </summary>
-    public static async Task<IReadOnlyDictionary<string, CollectorRunTimeReading>> ReadAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorLastRunRow> rows, DateTime nowUtc,
-        TimeSpan lastRunLookback, int commandTimeoutSeconds,
+    public static async Task<(IReadOnlyDictionary<string, CollectorRunTimeReading> Readings, IReadOnlyList<CollectorNoRunRow> NoRun)> ReadAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorLastRunRow> rows, DateTime nowUtc, int commandTimeoutSeconds,
         Func<CancellationToken, Task<Func<DateTime, DateTime>>> readLocalToUtc, Action onRunTimesDenied,
-        CancellationToken cancellationToken = default) =>
-        (await ReadWithNoRunAsync(
-            postgres, serverId, rows, nowUtc, lastRunLookback, commandTimeoutSeconds, readLocalToUtc, onRunTimesDenied,
-            listNoRun: false, cancellationToken)).Readings;
-
-    /// <summary>
-    /// #13585: <see cref="ReadAsync"/>, plus a row for each enabled collector with a run time that <paramref name="rows"/> does not
-    /// hold, by name. A disabled server lists none, and a collector the server's engine does not run is left out.
-    /// </summary>
-    public static Task<(IReadOnlyDictionary<string, CollectorRunTimeReading> Readings, IReadOnlyList<CollectorNoRunRow> NoRun)> ReadWithNoRunAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorLastRunRow> rows, DateTime nowUtc,
-        TimeSpan lastRunLookback, int commandTimeoutSeconds,
-        Func<CancellationToken, Task<Func<DateTime, DateTime>>> readLocalToUtc, Action onRunTimesDenied,
-        CancellationToken cancellationToken = default) =>
-        ReadWithNoRunAsync(
-            postgres, serverId, rows, nowUtc, lastRunLookback, commandTimeoutSeconds, readLocalToUtc, onRunTimesDenied,
-            listNoRun: true, cancellationToken);
-
-    private static async Task<(IReadOnlyDictionary<string, CollectorRunTimeReading> Readings, IReadOnlyList<CollectorNoRunRow> NoRun)> ReadWithNoRunAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorLastRunRow> rows, DateTime nowUtc,
-        TimeSpan lastRunLookback, int commandTimeoutSeconds,
-        Func<CancellationToken, Task<Func<DateTime, DateTime>>> readLocalToUtc, Action onRunTimesDenied,
-        bool listNoRun, CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         var overrides = new List<ScheduleOverride>();
         await using (var command = postgres.CreateCommand(ScheduleSql))
@@ -187,33 +160,28 @@ public static class CollectorRunTimeReads
                 StringComparer.OrdinalIgnoreCase);
 
         var listed = rows.Select(r => r.CollectorName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var missing = listNoRun ? timed.Keys.Where(n => !listed.Contains(n)).Order(StringComparer.Ordinal).ToList() : [];
+        var missing = timed.Keys.Where(n => !listed.Contains(n)).Order(StringComparer.Ordinal).ToList();
         var lastRuns = missing.Count == 0
             ? []
             : await ReadLastRunsAsync(
-                postgres, serverId, await WithoutGatedAsync(postgres, serverId, missing, commandTimeoutSeconds, cancellationToken),
+                postgres, serverId, await WithoutGatedAsync(postgres, serverId, missing, layered, commandTimeoutSeconds, cancellationToken),
                 commandTimeoutSeconds, cancellationToken);
 
         /* A run newer than the health rows is inside the window: the next read of those rows lists it. */
         var windowStart = nowUtc.AddDays(-CollectionHealthWindow.Days);
         lastRuns.RemoveAll(r => r.LastRun >= windowStart);
 
-        /* A daily collector's last run is inside the lookback or overdue, so only a longer interval needs the start. */
-        var asked = rows.Concat(lastRuns.Select(r => new CollectorLastRunRow(r.Name, r.LastRun, timed[r.Name]))).ToList();
-        var serviceStart = asked.Any(r => timed.TryGetValue(r.CollectorName, out var minutes) && TimeSpan.FromMinutes(minutes) > lastRunLookback)
-            ? await ReadServiceStartAsync(postgres, commandTimeoutSeconds, cancellationToken)
-            : null;
-
+        var asked = rows.Concat(lastRuns.Select(r => new CollectorLastRunRow(r.Name, r.LastRun, timed[r.Name])));
         var localToUtc = await readLocalToUtc(cancellationToken);
-        var readings = Compute(serverId, layered, asked, localToUtc, nowUtc, lastRunLookback, serviceStart);
+        var readings = Compute(serverId, layered, asked, localToUtc, nowUtc);
         return (readings, lastRuns
             .Select(r => new CollectorNoRunRow(r.Name, timed[r.Name], r.LastRun, r.LastSuccess, readings[r.Name]))
             .ToList());
     }
 
-    /// <summary>The names this server collects: none on a disabled server or one never connected to, else those its engine, addresses, extensions and Always On state do not shut out.</summary>
+    /// <summary>The names this server collects: none on a disabled server or one never connected to, else those its engine, addresses, extensions, Always On state and readable-secondary role do not shut out.</summary>
     private static async Task<List<string>> WithoutGatedAsync(
-        NpgsqlDataSource postgres, int serverId, List<string> names, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int serverId, List<string> names, IReadOnlyList<ScheduleOverride> overrides, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         int edition, major, postgresMajor;
         string? kind;
@@ -261,6 +229,17 @@ public static class CollectorRunTimeReads
             running.RemoveAll(CollectorHealthClassifier.IsAlwaysOnCollector);
         }
 
+        /* #8361: the service does not run query_store_hints where every Query Store database is a readable secondary. */
+        var hints = QueryStoreHintsCollector.Instance.Name;
+        if (running.Contains(hints)
+            && await DarlingQueryStoreReadableSecondary.MessageAsync(
+                postgres, serverId, string.Empty,
+                CollectorScheduleResolver.ResolveSchedule(QueryStoreHealthCollector.Instance.Name, serverId, overrides).Enabled,
+                commandTimeoutSeconds, cancellationToken) is not null)
+        {
+            running.Remove(hints);
+        }
+
         return running;
     }
 
@@ -284,21 +263,6 @@ public static class CollectorRunTimeReads
         }
 
         return lastRuns;
-    }
-
-    /// <summary>The newest service start, naive UTC. Null when none is recorded, the table is missing (42P01) or the role may not read it (42501).</summary>
-    private static async Task<DateTime?> ReadServiceStartAsync(NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await using var command = postgres.CreateCommand(ServiceStartSql);
-            command.CommandTimeout = commandTimeoutSeconds;
-            return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
-        }
-        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.InsufficientPrivilege)
-        {
-            return null;
-        }
     }
 
     /// <summary>The fleet's and this server's run-time rows, or every server's when <paramref name="serverId"/> is null.</summary>
@@ -354,12 +318,11 @@ public static class CollectorRunTimeReads
 
     /// <summary>
     /// Pure: the readings for the collectors that have a run time. <paramref name="localToUtc"/> is the server clock's conversion,
-    /// or <see cref="CollectorRunTime.LocalIsUtc"/> while no clock is known. <paramref name="serviceStartUtc"/> is the service's
-    /// newest start, or null when it is not known.
+    /// or <see cref="CollectorRunTime.LocalIsUtc"/> while no clock is known.
     /// </summary>
     public static IReadOnlyDictionary<string, CollectorRunTimeReading> Compute(
         int serverId, IReadOnlyList<ScheduleOverride> overrides, IEnumerable<CollectorLastRunRow> rows,
-        Func<DateTime, DateTime> localToUtc, DateTime nowUtc, TimeSpan lastRunLookback, DateTime? serviceStartUtc = null)
+        Func<DateTime, DateTime> localToUtc, DateTime nowUtc)
     {
         var result = new Dictionary<string, CollectorRunTimeReading>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in rows)
@@ -382,14 +345,9 @@ public static class CollectorRunTimeReads
             {
                 var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes);
 
-                /* The service applies the floor when it starts and then holds the run, so an interval that is still running
-                   counts from a run the newest start could see. Past the interval the slot was missed. The stamp is naive UTC. */
-                DateTime? last = row.LastRunTime is DateTime stamp
-                    && (stamp >= nowUtc - lastRunLookback
-                        || (serviceStartUtc is DateTime start && stamp >= start - lastRunLookback && nowUtc <= stamp.AddMinutes(interval)))
-                    ? DateTime.SpecifyKind(stamp, DateTimeKind.Utc)
-                    : null;
-                next = CollectorRunTime.NextDue(nowUtc, last, minute, interval, serverId, localToUtc);
+                /* The rule the service seeds its schedule with, so both name one slot. The stamp is naive UTC. */
+                DateTime? last = row.LastRunTime is DateTime stamp ? DateTime.SpecifyKind(stamp, DateTimeKind.Utc) : null;
+                next = CollectorRunTime.NextDueFromStoredRun(nowUtc, last, minute, interval, serverId, localToUtc);
                 note = SkippedDayNoteFor(row, interval, next.Value, nowUtc);
             }
 

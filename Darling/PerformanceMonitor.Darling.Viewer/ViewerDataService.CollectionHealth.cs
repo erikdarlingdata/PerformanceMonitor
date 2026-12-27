@@ -576,9 +576,9 @@ public sealed partial class ViewerDataService
         rows.RemoveAll(r => r.NoRunInWindow);
         try
         {
-            var (readings, noRun) = await CollectorRunTimeReads.ReadWithNoRunAsync(
+            var (readings, noRun) = await CollectorRunTimeReads.ReadAsync(
                 _dataSource, serverId, rows.Select(r => new CollectorLastRunRow(r.CollectorName, r.LastRunTime, r.FrequencyMinutes)).ToList(),
-                DateTime.UtcNow, CollectorRunTimeReads.LastRunLookback, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+                DateTime.UtcNow, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
                 async token => DarlingServerClocksReader.ClockFor(
                     await DarlingServerClocksReader.GetAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, token), serverId).ToUtc,
                 () => System.Diagnostics.Trace.TraceWarning("#12805 the viewer role cannot read config.config_collector_run_times (42501), so collector run times are not shown."),

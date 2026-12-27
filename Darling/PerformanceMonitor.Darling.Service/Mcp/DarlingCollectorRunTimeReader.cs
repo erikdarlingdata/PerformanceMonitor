@@ -18,9 +18,7 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 
 /// <summary>
 /// #4938: the service's side of <see cref="CollectorRunTimeReads"/>, for <c>get_collection_health</c>. It supplies the
-/// service's read deadline, its server clock, its log, and the worker's connect-time floor: a last run older than
-/// <see cref="DarlingWorker.WatermarkFloorLookback"/> counts as never run
-/// (<see cref="DarlingWorker.ReadCollectorWatermarksAsync"/>).
+/// service's read deadline, its server clock and its log.
 /// </summary>
 internal static class DarlingCollectorRunTimeReader
 {
@@ -30,20 +28,12 @@ internal static class DarlingCollectorRunTimeReader
 
     public const string AllRunTimeSql = CollectorRunTimeReads.AllRunTimeSql;
 
-    public static Task<IReadOnlyDictionary<string, CollectorRunTimeReading>> ReadAsync(
+    /// <summary><see cref="CollectorRunTimeReads.ReadAsync"/>.</summary>
+    public static Task<(IReadOnlyDictionary<string, CollectorRunTimeReading> Readings, IReadOnlyList<CollectorNoRunRow> NoRun)> ReadAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorHealth> rows, DateTime nowUtc,
         Microsoft.Extensions.Logging.ILogger? logger = null, CancellationToken cancellationToken = default) =>
         CollectorRunTimeReads.ReadAsync(
-            postgres, serverId, rows.Select(ToRow).ToList(), nowUtc, DarlingWorker.WatermarkFloorLookback, McpCommandDeadlines.ReadSeconds,
-            async token => (await DarlingServerClockReader.ReadAsync(postgres, serverId, token)).ToUtc,
-            () => WarnDenied(WarnTo(logger)), cancellationToken);
-
-    /// <summary>#13585: <see cref="ReadAsync"/>, plus the enabled collectors with a run time that <paramref name="rows"/> does not hold.</summary>
-    public static Task<(IReadOnlyDictionary<string, CollectorRunTimeReading> Readings, IReadOnlyList<CollectorNoRunRow> NoRun)> ReadWithNoRunAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<CollectorHealth> rows, DateTime nowUtc,
-        Microsoft.Extensions.Logging.ILogger? logger = null, CancellationToken cancellationToken = default) =>
-        CollectorRunTimeReads.ReadWithNoRunAsync(
-            postgres, serverId, rows.Select(ToRow).ToList(), nowUtc, DarlingWorker.WatermarkFloorLookback, McpCommandDeadlines.ReadSeconds,
+            postgres, serverId, rows.Select(ToRow).ToList(), nowUtc, McpCommandDeadlines.ReadSeconds,
             async token => (await DarlingServerClockReader.ReadAsync(postgres, serverId, token)).ToUtc,
             () => WarnDenied(WarnTo(logger)), cancellationToken);
 
@@ -80,7 +70,7 @@ internal static class DarlingCollectorRunTimeReader
     internal static IReadOnlyDictionary<string, CollectorRunTimeReading> Compute(
         int serverId, IReadOnlyList<ScheduleOverride> overrides, IEnumerable<CollectorHealth> rows,
         Func<DateTime, DateTime> localToUtc, DateTime nowUtc) =>
-        CollectorRunTimeReads.Compute(serverId, overrides, rows.Select(ToRow), localToUtc, nowUtc, DarlingWorker.WatermarkFloorLookback);
+        CollectorRunTimeReads.Compute(serverId, overrides, rows.Select(ToRow), localToUtc, nowUtc);
 
     internal static string? SkippedDayNoteFor(CollectorHealth row, int intervalMinutes, DateTime nextRunUtc, DateTime nowUtc) =>
         CollectorRunTimeReads.SkippedDayNoteFor(ToRow(row), intervalMinutes, nextRunUtc, nowUtc);
