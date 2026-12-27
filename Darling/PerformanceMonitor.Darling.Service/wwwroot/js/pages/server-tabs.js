@@ -61,7 +61,7 @@ import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs
 import { pgOnlyCyclesText } from "../pg-grid-text.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
 import { pgSecurityNotReadShort, PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
-import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, pgBufferScanSkippedText, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
+import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_SLRU_PANEL, pgBufferScanSkippedText, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
 import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_PATRONI_PANELS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
 import { pgBouncerSpecs, pgBouncerIntro } from "./server-tabs/pg-bouncer.js";
@@ -2146,17 +2146,21 @@ export const POSTGRES_TABS = [
         2, null, null, null, null, null, null, false, null, false, { noRowsFrom: pgBufferScanSkippedText }
       ),
       /* stat, not table: this read answers with ONE object describing the whole window, not a row set. */
-      stat(
-        "Checkpoints and WAL",
-        "get_pg_write_stats",
-        { server, hours: ctx.hours },
-        PG_WRITE_STATS,
-        "",
-        2,
-        "No checkpoint or WAL activity differenced yet. These are differenced across snapshots, so a single collection has nothing to difference against and the window fills on the second.",
-        /* #7428: says why a tile is blank, from the reply's own fields. */
-        { noteFrom: pgWriteStatsBlankNote, noteQuiet: true }
-      ),
+      ...fanout("get_pg_write_stats", { server, hours: ctx.hours }, [
+        {
+          title: "Checkpoints and WAL",
+          subtitle: "",
+          viz: "stat",
+          stats: PG_WRITE_STATS,
+          span: 2,
+          emptyText:
+            "No checkpoint or WAL activity differenced yet. These are differenced across snapshots, so a single collection has nothing to difference against and the window fills on the second.",
+          /* #7428: says why a tile is blank, from the reply's own fields. */
+          noteFrom: pgWriteStatsBlankNote,
+          noteQuiet: true,
+        },
+        PG_SLRU_PANEL,
+      ]),
       /* #2663 the I/O time series. Everything above this line describes one window; this follows one
          (backend_type, context) pair through it. The pair is the subject rather than the backend type alone
          because a hit ratio summed across contexts is meaningless - bulkread deliberately bypasses the

@@ -287,6 +287,24 @@ public sealed class PgLogSummaryLiveTests
     }
 
     /// <summary>Seeds a clean server, runs the body with the window's end, and cleans up.</summary>
+    /// <summary>#13390: the fingerprint comes from the text alone, so one statement in two databases is two rows.</summary>
+    [Fact]
+    public Task TempFilesOfOneStatementInTwoDatabases_AreOneRowEach() => WithServerAsync(async (connection, source, end, ct) =>
+    {
+        foreach (var (hash, database, bytes) in new (string, string?, long)[] { ("t1", "app", 100), ("t2", "app", 200), ("t3", "other", 5000), ("t4", null, 7) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity,
+                                             database_name, message, raw_line_hash, statement_fingerprint, bytes)
+                  VALUES ($1::bigint, $2::timestamp, $3::int, $4::text, $2::timestamp, 'temp_file', 'LOG', $5::text, 'temporary file', $6::text, 'fp-1', $7::bigint)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddMinutes(-10)), ServerId, ServerName, (object?)database ?? DBNull.Value, hash, bytes);
+        }
+
+        var temp = (await DarlingPgLogSummaryReader.GetSummaryAsync(source, ServerId, end.AddHours(-1), end, null, default, 10, ct)).TempFiles;
+        Assert.Equal(new (string?, long, long)[] { ("other", 1, 5000), ("app", 2, 300), (null, 1, 7) }, temp.Rows.Select(t => (t.Database, (long)t.Count, (long)t.Bytes)));
+        Assert.Equal(3, temp.Total);
+    });
+
     private static async Task WithServerAsync(Func<NpgsqlConnection, NpgsqlDataSource, DateTime, CancellationToken, Task> body)
     {
         var cs = ConnectionString;

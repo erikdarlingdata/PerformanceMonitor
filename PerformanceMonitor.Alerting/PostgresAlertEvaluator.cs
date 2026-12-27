@@ -652,6 +652,11 @@ public static class PostgresAlertEvaluator
                 body += string.Create(CultureInfo.InvariantCulture, $" {inUse:N0} of {size:N0} server connections are in use.");
             }
 
+            if (pool.SharesPort)
+            {
+                body += " These figures are of one of several PgBouncer processes on this port (so_reuseport).";
+            }
+
             if (pool.Paused == true)
             {
                 body += " The database is paused, so no query runs until RESUME.";

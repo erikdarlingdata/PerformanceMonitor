@@ -97,8 +97,8 @@ public sealed class DarlingMcpPgCpuUtilizationTools
                     return stock;
                 }
 
-                /* #4966: the empty answer carries the window floor under hints. Samples are windowed on collection_time, the
-                   probe's own column. */
+                /* #4966: the empty answer carries the window floor under hints. Samples are windowed on sample_time, and
+                   the probe reads collection_time, which is never earlier. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
                 postgres, "get_pg_cpu_utilization", resolved.ServerName, windowEnd.AddHours(-hours_back), windowEnd, emptyAnswer: true, logger, cancellationToken);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status(

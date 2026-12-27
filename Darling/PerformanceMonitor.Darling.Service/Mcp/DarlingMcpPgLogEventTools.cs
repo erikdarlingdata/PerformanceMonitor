@@ -451,7 +451,7 @@ public sealed class DarlingMcpPgLogEventTools
                     database_oid = x.DatabaseOid,
                     count = x.Count,
                 }),
-                /* One row per statement shape, by rank: the stored statement identity stays inside the store (#4004). */
+                /* One row per statement shape and database, by rank: the stored statement identity stays inside the store (#4004). */
                 temp_files = summary.TempFiles.Rows.Select((x, i) => new { statement = i + 1, database = x.Database ?? DarlingPgLogSummaryReader.NotRecorded, database_recorded = x.Database is not null, count = x.Count, bytes = x.Bytes, last = x.Last }),
                 checkpoints = new { count = summary.Checkpoints },
                 autovacuum = new { runs = summary.AutovacuumRuns.Runs, duration_ms = summary.AutovacuumRuns.DurationMs, pages_removed = summary.AutovacuumRuns.PagesRemoved },

@@ -185,6 +185,35 @@ VALUES ($1, $2, $3, $4, $2, $5)",
         });
     }
 
+    /// <summary>#13389: a run after an outage stores hours of samples under one collection time. Each counts in the window it was taken in.</summary>
+    [Fact]
+    public async Task PgCpuUtilization_SamplesOfALateRun_CountInTheWindowTheyWereTakenIn()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var collected = WeekStart.AddHours(24);
+            foreach (var (at, cpu) in new[] { (collected.AddHours(-23), 90.0), (collected.AddHours(-5), 80.0), (collected.AddMinutes(-10), 10.0) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent)
+VALUES ($1, $2, $3, $4, $5, $6)",
+                    CollectionIdGenerator.Next(), collected, ServerId, ServerName, at, cpu);
+            }
+
+            async Task<double> OnlyPeakAsync(DateTime start, DateTime end)
+            {
+                var raw = Assert.Single(await DarlingPgCpuUtilizationReader.GetHistoryAsync(postgres, ServerId, start, end, ct));
+                var point = Assert.Single(await DarlingPgCpuUtilizationReader.GetBucketedHistoryAsync(postgres, ServerId, start, end, 5, ct));
+                Assert.Equal(raw.CpuPercent, point.PeakCpuPercent);
+                return raw.CpuPercent;
+            }
+
+            Assert.Equal(10.0, await OnlyPeakAsync(collected.AddHours(-1), collected));
+            Assert.Equal(80.0, await OnlyPeakAsync(collected.AddHours(-6), collected.AddHours(-4)));
+            Assert.Equal(90.0, await OnlyPeakAsync(collected.AddHours(-24), collected.AddHours(-22)));
+        });
+    }
+
     /// <summary>The window of the #11218 tests: 168 hours ending 2026-04-12 06:00, so it opens at 06:00 on 2026-04-05.</summary>
     private const string WeekAsOf = "2026-04-12T06:00:00Z";
 

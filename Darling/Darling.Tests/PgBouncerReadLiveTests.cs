@@ -283,6 +283,24 @@ public sealed class DarlingMcpPgBouncerToolsLiveTests
         Assert.Equal(new[] { B }, Each(answer, "traffic", "address"));
         Assert.Equal(new[] { A }, answer.GetProperty("traffic_omitted").GetProperty("addresses").EnumerateArray().Select(e => e.GetString()));
         Assert.Contains("so_reuseport", answer.GetProperty("traffic_omitted").GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.Equal(new[] { A }, answer.GetProperty("one_process_only").GetProperty("addresses").EnumerateArray().Select(e => e.GetString()));
+    });
+
+    [Fact]
+    public Task AnAddressNoLongerSetIsNotListedAndSharesNoPort() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var last = DateTime.UtcNow.AddMinutes(-1);
+        await TotalAsync(c, last.AddMinutes(-10), A);
+        await TotalAsync(c, last.AddMinutes(-10), B);
+        await TotalAsync(c, last, A, "unreachable");
+        await DarlingMcpTestData.ExecAsync(
+            c, TestContext.Current.CancellationToken, "UPDATE collect.pg_pgbouncer_pools SET so_reuseport = TRUE WHERE pgbouncer_address = $1", B);
+
+        var consoles = await DarlingPgBouncerReader.GetConsolesAsync(
+            postgres, ServerId, last.AddHours(-1), last.AddMinutes(1), TestContext.Current.CancellationToken);
+
+        Assert.Equal((A, "unreachable"), Assert.Single(consoles.Select(r => (r.Address, r.Status))));
+        Assert.Null(DarlingPgBouncerReader.SharedPorts(consoles));
     });
 
     [Theory]
