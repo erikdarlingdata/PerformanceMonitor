@@ -205,7 +205,7 @@ public sealed class LiteEmptyAndCountTextTests
     [Fact]
     public void ARefusedServer_ReplacesTheRecommendationsReadOfTheServerBefore()
     {
-        var (superseded, caption) = StaTestThread.Run(() => WithTheme("Dark", _ =>
+        var (superseded, caption) = StaTestThread.Run(() => WithTheme("DarkTheme", _ =>
         {
             var tab = new FinOpsTab();
             tab.ServerSelector.ItemsSource = new[] { new PerformanceMonitorLite.Models.ServerConnection { DisplayName = "refused" } };
