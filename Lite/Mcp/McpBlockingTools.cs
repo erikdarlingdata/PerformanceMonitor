@@ -317,7 +317,7 @@ public sealed class McpBlockingTools
                         BlockedProcessThresholdOffNote.WithHint((await McpQueryTools.EventWindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
                             null, windowEnd.AddHours(-hours_back), windowEnd, "blocked_process_report", emptyAnswer: true)).AsHints(),
-                            await dataService.ReportsOffWithSnapshotCoverAsync(resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
+                            await dataService.ReportsOffWithSnapshotCoverAsync(resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd), windowEnd,
                             McpEngineCapability.IsCloudSqlOf(serverManager, resolved.ServerId))), windowEnd.AddHours(-hours_back), watchedBy: ["blocked_process_report", "dmv_blocking_snapshot"]),
                     quiet,
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowEnd.AddHours(-hours_back), windowEnd), database != null);
@@ -481,9 +481,12 @@ public sealed class McpBlockingTools
                     /* #10250: no run of the collector ever logged is `unavailable`, as get_deadlocks answers it. Darling's twin. */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report",
                     await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", quiet,
-                        (await McpQueryTools.EventWindowNoticeAsync(
+                        /* #13750: at a threshold of 0 no report exists, so the answer names the setting. Darling's twin. */
+                        BlockedProcessThresholdOffNote.WithHint((await McpQueryTools.EventWindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, includeAlsoCovered: false),
-                            null, windowEnd.AddHours(-hours_back), windowEnd, "blocked_process_report", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back), watchedBy: ["blocked_process_report"])),
+                            null, windowEnd.AddHours(-hours_back), windowEnd, "blocked_process_report", emptyAnswer: true)).AsHints(),
+                            await dataService.ReportsOffWithSnapshotCoverAsync(resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd), windowEnd,
+                            McpEngineCapability.IsCloudSqlOf(serverManager, resolved.ServerId))), windowEnd.AddHours(-hours_back), watchedBy: ["blocked_process_report"])),
                     quiet,
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowEnd.AddHours(-hours_back), windowEnd), database != null);
             }
@@ -649,7 +652,10 @@ public sealed class McpBlockingTools
                 return RingBufferLossAnswer.AttachToHints(await McpQueryTools.WithEmptyWindowNoticeAsync(WithNullSource(await EmptyTrend(
                     "blocking", resolved.DisplayName, hours_back, captures,
                     () => dataService.HasAnyBlockingCollectorRunAsync(resolved.ServerId),
-                    database, emptyLoss, emptyNotice)),
+                    database, emptyLoss, emptyNotice, anchorEnd,
+                    /* #13750: the snapshots answered alone, so an empty trend says nothing about reports. */
+                    await dataService.ReportsOffWithSnapshotCoverAsync(resolved.ServerId, emptyStart, anchorEnd),
+                    McpEngineCapability.IsCloudSqlOf(serverManager, resolved.ServerId))),
                     dataService, emptyNotice, resolved.ServerId, emptyStart, anchorEnd),
                     emptyLoss, database != null);
             }
@@ -853,10 +859,13 @@ public sealed class McpBlockingTools
         Func<Task<bool>> hasEverCapturedAsync,
         string? database = null,
         RingBufferLossNote.LossWindow? loss = null,
-        McpQueryTools.McpWindowNotice? window = null)
+        McpQueryTools.McpWindowNotice? window = null,
+        DateTime endUtc = default,
+        bool reportsOff = false,
+        bool isCloudSql = false)
     {
         var captureCount = captures.Sum(c => c.Runs);
-        var hints = new
+        var hints = BlockedProcessThresholdOffNote.WithHint(new
         {
             server = serverName,
             hours_back = hoursBack,
@@ -868,7 +877,7 @@ public sealed class McpBlockingTools
                 first_run_at = McpHelpers.FormatUtcInstant(c.FirstRunAt),
                 last_run_at = McpHelpers.FormatUtcInstant(c.LastRunAt),
             }),
-        };
+        }, reportsOff, endUtc, isCloudSql);
 
         /* #8146: runs that saw nothing say nothing about the events the ring buffer lost before they read it, so a lossy window
            keeps the run count but not the all-clear. The caller attaches hints.ring_buffer_loss. */

@@ -22,7 +22,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #9518: get_blocking on a server whose <c>blocked process threshold (s)</c> is 0. The blocked_process_report collector reads
 /// nothing there and says so with <c>blocked_process_threshold_off=1</c> on its SUCCESS run. An empty answer stays <c>empty</c>
-/// and adds <see cref="BlockedProcessThresholdOffNote.Hint"/> under <c>hints</c> when the newest report run in the window
+/// and adds the sentence of <see cref="BlockedProcessThresholdOffNote"/> under <c>hints</c> when the newest report run in the window
 /// carries that count and a dmv_blocking_snapshot run succeeded in the window. The collector half is in
 /// <c>BlockedProcessThresholdOffTests</c>.
 /// </summary>
@@ -104,6 +104,17 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0, $6 FROM collecti
             }
 
             Assert.Equal(12, hints.GetProperty("ring_buffer_loss").GetProperty("evicted_events").GetInt64());
+
+            /* #13750: the report XML and the trend of the same range carry the note too. */
+            var asOf = WebDataStartNote.FormatWindowEnd(end);
+            foreach (var reply in new[]
+            {
+                await DarlingMcpBlockingTools.GetBlockedProcessXml(ds, name, 24, as_of: asOf),
+                await DarlingMcpBlockingTools.GetBlockingTrend(ds, name, 24, as_of: asOf),
+            })
+            {
+                Assert.True(HasThresholdNote(JsonDocument.Parse(reply).RootElement), reply);
+            }
         });
 
     /// <summary>#13192: Google Cloud SQL lets nobody set the threshold or grant msdb rights, so neither answer asks for it.</summary>
@@ -156,5 +167,18 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0, $6 FROM collecti
             /* A window that ends before that run still reads the reports as off: the run at the window's end is in, a later one is not. */
             Assert.True(HasThresholdNote(await GetBlockingAsync(ds, name, end.AddMinutes(-80))));
             Assert.False(HasThresholdNote(await GetBlockingAsync(ds, name, end.AddMinutes(-10))));
+
+            /* #13750: that range is over and the threshold is set by now, so each answer tells the cause in the past and names no step. */
+            var ended = WebDataStartNote.FormatWindowEnd(end.AddMinutes(-80));
+            foreach (var reply in new[]
+            {
+                await DarlingMcpBlockingTools.GetBlocking(ds, name, 24, 15, as_of: ended),
+                await DarlingMcpBlockingTools.GetBlockedProcessXml(ds, name, 24, as_of: ended),
+                await DarlingMcpBlockingTools.GetBlockingTrend(ds, name, 24, as_of: ended),
+            })
+            {
+                Assert.Contains("were off in this range", reply, StringComparison.Ordinal);
+                Assert.DoesNotContain("sp_configure", reply, StringComparison.Ordinal);
+            }
         });
 }

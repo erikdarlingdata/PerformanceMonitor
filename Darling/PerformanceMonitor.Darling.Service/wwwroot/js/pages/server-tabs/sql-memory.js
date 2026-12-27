@@ -362,6 +362,7 @@ export function memoryPressurePanels(server, ctx) {
     renderInto(grid.body, () => [
       keptWindowStrip(res),
       windowFloorStrip(res.data, { viz: "table" }),
+      res.data.indicator_note ? captionStrip(res.data.indicator_note) : null,
       /* #7578: the read sends oldest first (the chart and the MCP tool keep that order), but the rows someone opens this grid for are
          the newest, so the grid shows them first. */
       VIZ.table(Array.isArray(res.data.events) ? { ...res.data, events: [...res.data.events].reverse() } : res.data, { rowsKey: "events", columns: pressureColumns(res.data.events), emptyText: empty }),

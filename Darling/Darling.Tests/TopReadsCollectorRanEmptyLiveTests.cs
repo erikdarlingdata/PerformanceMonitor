@@ -505,6 +505,37 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
         });
     }
 
+    /// <summary>#13750: a range older than the run history says so in all three top panels of the web page, and no answer calls the collector new.</summary>
+    [Fact]
+    public async Task ARangeOlderThanTheRunHistory_SaysSoInEachTopPanel()
+    {
+        await RunAsync(async (connection, postgres, now, ct) =>
+        {
+            foreach (var collector in new[] { "wait_stats", "query_stats", "procedure_stats", "query_store" })
+            {
+                await PlantRunsAsync(connection, ct, collector, now, 120, 0, 5);
+            }
+
+            /* A server with Query Store history outside the range, which is what makes that answer name its history. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collect.query_store_stats (collection_id, server_id, server_name, collection_time, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id, interval_start_time_utc)
+                  VALUES (1, $1, $2, $3, 'AppDb', 1, 1, 'Regular', $3, $3, 1, 100, 100, 1, $3)",
+                ServerId, ServerName, DarlingMcpTestData.Naive(now.AddHours(-1)));
+
+            /* The run log keeps 60 days, and the server is older than the range. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(now.AddDays(-100)));
+            var end = now.AddDays(-DarlingRetentionHorizons.CollectionLogRetentionDays - 10);
+            var (pages, replies) = await ComparePagesAsync(postgres, ServerName,
+                [("queries", "queries", "get_top_queries_by_cpu", end), ("procedures", "procedures", "get_top_procedures_by_cpu", end), ("querystore", "querystore", "get_query_store_top", end)], ct);
+            foreach (var (name, reply) in replies)
+            {
+                Assert.Equal("not_held", JsonDocument.Parse(reply).RootElement.GetProperty("hints").GetProperty("window_state").GetString());
+                Assert.DoesNotContain("not yet", reply, StringComparison.Ordinal);
+                Assert.StartsWith("The run history no longer covers this range", pages.GetProperty(name).GetProperty("panel").GetString(), StringComparison.Ordinal);
+            }
+        });
+    }
+
     /// <summary>
     /// #13305: each one hour window's reply from the web route, and the Compare page the harness draws for it: as the earlier window's reply under the case's name,
     /// and as this window's under the name with ", this window".

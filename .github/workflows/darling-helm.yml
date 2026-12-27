@@ -78,6 +78,15 @@ jobs:
           "${bin}/yq" --version
           "${bin}/kubeconform" -v
 
+      # A schema of one Kubernetes version never changes, so the schemas of an earlier run are good for this one.
+      - name: Restore the Kubernetes schemas
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/kube-schemas
+          key: kube-schemas-${{ env.KUBECONFORM_VERSION }}-${{ env.KUBE_VERSION_OLDEST }}-${{ env.KUBE_VERSION_NEWEST }}-${{ hashFiles('Darling/helm/**') }}
+          restore-keys: |
+            kube-schemas-${{ env.KUBECONFORM_VERSION }}-${{ env.KUBE_VERSION_OLDEST }}-${{ env.KUBE_VERSION_NEWEST }}-
+
       # The default values, then each ci/*.yaml values file. A chart with no ci directory yet is a chart with the defaults only.
       - name: Lint, render and validate the chart
         shell: bash
@@ -88,6 +97,23 @@ jobs:
           # Without a cache kubeconform downloads every schema again for each render, and one failed download fails the job.
           schemas="${RUNNER_TEMP}/kube-schemas"
           mkdir -p "${schemas}"
+          # kubeconform gives up on a download within seconds, so a short outage of the schema host needs a longer wait here.
+          # Only a failed download is tried again: an invalid manifest fails at once.
+          validate() {
+            local out="${RUNNER_TEMP}/kubeconform.out" try
+            for try in 1 2 3 4; do
+              if kubeconform -strict -summary -cache "${schemas}" -kubernetes-version "$1" "$2" > "${out}" 2>&1; then
+                cat "${out}"
+                return 0
+              fi
+              cat "${out}"
+              if [ "${try}" = 4 ] || ! grep -q 'failed downloading schema' "${out}"; then
+                return 1
+              fi
+              echo "A schema download failed (try ${try} of 4). Next try in $((try * 20)) seconds."
+              sleep $((try * 20))
+            done
+          }
           for values in "${values_files[@]}"; do
             args=()
             label="default values"
@@ -99,8 +125,8 @@ jobs:
             helm lint "${CHART_DIR}" "${args[@]}"
             for version in "${KUBE_VERSION_OLDEST}" "${KUBE_VERSION_NEWEST}"; do
               echo "kubeconform ${version}"
-              helm template t "${CHART_DIR}" "${args[@]}" \
-                | kubeconform -strict -summary -cache "${schemas}" -kubernetes-version "${version}" -
+              helm template t "${CHART_DIR}" "${args[@]}" > "${RUNNER_TEMP}/render.yaml"
+              validate "${version}" "${RUNNER_TEMP}/render.yaml"
             done
             echo "::endgroup::"
           done

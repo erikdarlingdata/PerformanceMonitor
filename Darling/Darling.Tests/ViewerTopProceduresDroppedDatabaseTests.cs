@@ -164,14 +164,14 @@ public sealed class ViewerTopProceduresDroppedDatabaseTests
     [Fact]
     public void LeftOutText_IsNullWhenNothingWasLeftOut()
     {
-        Assert.Null(DatabasesLeftOut.ProcedureBanner(null, 5, null, 24));
-        Assert.Null(DatabasesLeftOut.ProcedureBanner(Array.Empty<string>(), 0, null, 24));
+        Assert.Null(DatabasesLeftOut.ProcedureBanner(null, 5, null, 24, null));
+        Assert.Null(DatabasesLeftOut.ProcedureBanner(Array.Empty<string>(), 0, null, 24, null));
     }
 
     [Fact]
     public void LeftOutText_WithRows_NamesTheDatabasesAndSaysHowToReadThem()
     {
-        var text = DatabasesLeftOut.ProcedureBanner(Dropped, 3, null, 24)!;
+        var text = DatabasesLeftOut.ProcedureBanner(Dropped, 3, null, 24, null)!;
         Assert.Equal("2 databases were left out because the server no longer lists them. They were dropped or detached: zz_a, zz_b.", text);
         /* #7538: a window has no database_name argument, so the banner does not tell its reader to name one. */
         Assert.DoesNotContain("database_name", text, StringComparison.Ordinal);
@@ -181,7 +181,7 @@ public sealed class ViewerTopProceduresDroppedDatabaseTests
     public void LeftOutText_StatesTheCountOnce_OnAnEmptyPageAndOnAPageWithRows()
     {
         var facts = new CollectorRunFacts(10, 4, DateTime.UtcNow, null);
-        foreach (var text in new[] { DatabasesLeftOut.ProcedureBanner(Dropped, 0, facts, 24)!, DatabasesLeftOut.ProcedureBanner(Dropped, 3, null, 24)! })
+        foreach (var text in new[] { DatabasesLeftOut.ProcedureBanner(Dropped, 0, facts, 24, null)!, DatabasesLeftOut.ProcedureBanner(Dropped, 3, null, 24, null)! })
         {
             Assert.Single(System.Text.RegularExpressions.Regex.Matches(text, "left out"));
             Assert.DoesNotContain("database_name", text, StringComparison.Ordinal);
@@ -192,7 +192,7 @@ public sealed class ViewerTopProceduresDroppedDatabaseTests
     public void LeftOutText_OnAnEmptyPage_SaysNoProcedureRanInADatabaseTheServerStillHas_AndHidesTheMcpKey()
     {
         var facts = new CollectorRunFacts(10, 4, DateTime.UtcNow, null);
-        var text = DatabasesLeftOut.ProcedureBanner(Dropped, 0, facts, 24)!;
+        var text = DatabasesLeftOut.ProcedureBanner(Dropped, 0, facts, 24, null)!;
         Assert.Contains("No procedure ran in the last 24h in a database this server still has", text, StringComparison.Ordinal);
         Assert.EndsWith("2 databases were left out because the server no longer lists them. They were dropped or detached: zz_a, zz_b.", text, StringComparison.Ordinal);
         Assert.DoesNotContain("databases_left_out", text, StringComparison.Ordinal);

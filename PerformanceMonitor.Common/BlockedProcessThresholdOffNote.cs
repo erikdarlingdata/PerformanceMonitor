@@ -43,6 +43,15 @@ public static class BlockedProcessThresholdOffNote
         "Blocked process reports are off on this server because '" + SettingName + "' is 0, and Google Cloud SQL does not let it be changed. "
         + "Blocking is still answered from DMV snapshots.";
 
+    /// <summary><see cref="Hint"/> for a range that has ended (#13750): the setting can be another one by now, so it names no step.</summary>
+    public const string PastHint =
+        "Blocked process reports were off in this range because '" + SettingName + "' was 0. "
+        + "Blocking is still answered from DMV snapshots.";
+
+    /// <summary>The sentence for a range that ends at <paramref name="endUtc"/>.</summary>
+    public static string HintFor(DateTime endUtc, bool isCloudSql) =>
+        WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow) ? PastHint : isCloudSql ? CloudSqlHint : Hint;
+
     /// <summary>
     /// What the count means, for the collection health note of the two desktop apps (<c>CollectorHealthClassifier.CountMeaning</c>).
     /// The web page words it the same way in plain-text.js COUNT_MEANINGS.
@@ -83,11 +92,11 @@ public static class BlockedProcessThresholdOffNote
     }
 
     /// <summary>
-    /// The hints of an empty blocking answer with <see cref="Hint"/> added under <see cref="HintKey"/>, beside whatever the
+    /// The hints of an empty blocking answer with <see cref="HintFor"/> added under <see cref="HintKey"/>, beside whatever the
     /// answer already carries there. <paramref name="hints"/> may be null (a failed window probe). Returns it untouched when
     /// <paramref name="reportsOff"/> is false.
     /// </summary>
-    public static object? WithHint(object? hints, bool reportsOff, bool isCloudSql = false)
+    public static object? WithHint(object? hints, bool reportsOff, DateTime endUtc, bool isCloudSql = false)
     {
         if (!reportsOff)
         {
@@ -97,7 +106,7 @@ public static class BlockedProcessThresholdOffNote
         var node = hints is null
             ? new JsonObject()
             : JsonSerializer.SerializeToNode(hints, McpHelpers.JsonOptions)!.AsObject();
-        node[HintKey] = isCloudSql ? CloudSqlHint : Hint;
+        node[HintKey] = HintFor(endUtc, isCloudSql);
         return node;
     }
 }

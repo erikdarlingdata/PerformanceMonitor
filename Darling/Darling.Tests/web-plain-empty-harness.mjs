@@ -131,6 +131,20 @@ out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadl
   /* #13185: raw rows are gone and the hourly rollup cannot rank this way: the answer has no note. */
   const cannotRank = "raw procedure_stats holds nothing in this window; the hourly rollup, which covers this window, cannot rank by reads (the stitched rollups carry no per-procedure logical reads). Rank by cpu to read the rollup.";
   out.notHeldNoNote = strip("unavailable", cannotRank, panel, { window_truncated: true, window_state: "not_held" });
+  /* #13750: each window state of an `unavailable` answer, as the service words it, and a trend that carries the state beside its status. */
+  const state = (word, note) => strip("unavailable", quiet, panel, { window_truncated: true, window_state: word, truncation_note: note });
+  out.states = {
+    thresholdOff: state("every_run_failed", "The blocked process threshold is 0 on this server, so no blocked process report was raised and nothing was watched."),
+    failed: state("every_run_failed", "The deadlocks collector ran 5 times in this range and no run succeeded (last: ERROR at 2026-01-05 00:00:00 UTC), so nothing was watched."),
+    partlyRead: state("partly_read", "A part of the events was not read at 2026-01-05 00:00:00 UTC, so some can be missing."),
+    partlyWatched: state("partly_watched", "Only 10:00 to 11:00 was watched, and nothing was found in it."),
+    unknown: state("unknown", "Whether this range was watched could not be read."),
+    unheardOf: state("a_new_state", "A note nobody reads."),
+    trendNotHeld: describe(panelEmptyStrip(panel, { kind: "empty", status: "unavailable", message: quiet, hints: null,
+      data: { status: "unavailable", window_state: "not_held", truncation_note: purged } })),
+    notWatched: state("not_watched", null),
+  };
+  out.purgedDays = strip("unavailable", "The rows of these days have been purged. " + quiet, panel);
   out.longPrecondition = strip("precondition", never, panel);
   out.longNotCollected = strip("not_collected", quiet, panel);
   out.longLossy = strip("empty", lossy, panel, { ring_buffer_loss: { events_lost: 3 } });
