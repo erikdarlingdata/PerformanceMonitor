@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
@@ -75,6 +76,48 @@ public sealed class MuteRuleRecurrenceToolTests
         var answer = Parse(await Create(store, days: day is null ? null : [day], start: start, end: end, zone: zone));
         Assert.Equal("invalid", answer["status"]!.GetValue<string>());
         Assert.Equal(0, store.Count);
+    }
+
+    [Theory]
+    [InlineData("2026-11-03T12:00:00Z", null, "2026-11-02T12:00:00Z", false)]                    // Monday, ends Tuesday
+    [InlineData("2026-11-07T22:00:00Z", null, "2026-11-02T12:00:00Z", false)]                    // ends as the window opens
+    [InlineData("2026-11-07T22:01:00Z", null, "2026-11-02T12:00:00Z", true)]
+    [InlineData("2026-11-08T01:00:00Z", null, "2026-11-08T00:00:00Z", true)]                     // Saturday's window is open now
+    [InlineData("2026-11-12T00:00:00Z", "2026-11-08T03:00:00Z", "2026-11-07T23:00:00Z", false)]  // open now, closed at the start
+    [InlineData("2026-11-08T01:00:00Z", "2026-11-08T00:00:00Z", "2026-11-02T12:00:00Z", true)]   // open at the start
+    public async Task Create_RefusesAnExpiryBeforeAnyWindowOpens(string expires, string? starts, string now, bool created)
+    {
+        var store = new FakeMuteRuleStore();
+        var answer = Parse(await DarlingMcpAlertTools.CreateMuteRuleOver(store, "srv", "High CPU", null, null, null, null, "weekend work", expires,
+            starts_at: starts, nowUtc: DateTime.Parse(now, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal),
+            recur_days: ["Sat"], recur_start: "22:00", recur_end: "02:00", recur_time_zone: "UTC"));
+        Assert.Equal(created ? "created" : "invalid", answer["status"]!.GetValue<string>());
+        Assert.Equal(created ? 1 : 0, store.Count);
+    }
+
+    [Fact]
+    public async Task Update_RefusesAnExpiryBeforeTheNextWindow_ButNotAnotherEditOrAnEndInThePast()
+    {
+        var now = DateTime.UtcNow;
+        static string Iso(DateTime t) => t.ToString("o", CultureInfo.InvariantCulture);
+        var store = new FakeMuteRuleStore();
+        var stored = new MuteRule
+        {
+            MetricName = "High CPU",
+            ExpiresAtUtc = now.AddHours(3),
+            RecurStartTime = TimeOnly.FromDateTime(now.AddHours(6)),
+            RecurEndTime = TimeOnly.FromDateTime(now.AddHours(7)),
+            RecurTimeZone = "UTC",
+        };
+        await store.InsertAsync(stored);
+        async Task<string> Update(string changes) =>
+            Parse(await DarlingMcpAlertTools.UpdateMuteRuleCore(store, stored.Id, changes))["status"]!.GetValue<string>();
+
+        Assert.Equal("updated", await Update("""{"reason":"reworded"}"""));
+        Assert.Equal("invalid", await Update($$"""{"expires_at_utc":"{{Iso(now.AddHours(4))}}"}"""));
+        Assert.Equal(stored.ExpiresAtUtc, store.Row(stored.Id)!.ExpiresAtUtc);
+        Assert.Equal("updated", await Update($$"""{"expires_at_utc":"{{Iso(now.AddHours(12))}}"}"""));
+        Assert.Equal("updated", await Update($$"""{"expires_at_utc":"{{Iso(now.AddHours(-1))}}"}"""));
     }
 
     [Fact]
