@@ -293,7 +293,7 @@ public sealed class PgQueryTagRollupLiveTests
             var billing = await TagAsync(c, "billing");
             var store = new QueryTagRuleStore(c.Source);
             var viewer = new ManageQueryTagsModel(c.Source, 30, readOnly: false);
-            var form = new QueryTagRuleForm(QueryTagRuleField.Application, "billing-*", billing);
+            var form = new QueryTagRuleForm(QueryTagRuleField.Application, "billing-*", billing, 100, true, null);
             await SampleAsync(c, DateTime.UtcNow.AddMinutes(-30), "billing-api", "active");
 
             async Task<JsonElement> TestAsync(string field, string pattern)
