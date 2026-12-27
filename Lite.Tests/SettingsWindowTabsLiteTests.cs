@@ -580,9 +580,11 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         WithLiveSmtp(window =>
         {
             TypeOtherSmtpValues(window);
+            window.SmtpPasswordBox.Password = "typed-value";
             var held = new System.Threading.Tasks.TaskCompletionSource<string?>();
             var test = window.SendTestEmailFromBoxesAsync(_ => held.Task);
             Assert.False(test.IsCompleted);
+            window.SmtpPasswordBox.Password = "";
 
             var root = new JsonObject();
             window.ApplySmtpSettings(root, new SettingsValidationErrors());
@@ -619,6 +621,40 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
             Assert.Equal(TypedSmtp, tested);
             Assert.True(typedPasswordUsed, "the test email did not use the password in the box");
             Assert.False(window.TestEmailButton.IsEnabled, "email was switched off during the send");
+        });
+    }
+
+    /// <summary>The test email asks for a password when the mail server or login changed.</summary>
+    [Theory]
+    [InlineData("live.example.invalid", "2525", "ops", null, "saved-value")]
+    [InlineData("LIVE.example.invalid", "2525", "ops", "", "saved-value")]
+    [InlineData("other.example.invalid", "2525", "ops", null, null)]
+    [InlineData("other.example.invalid", "2525", "ops", "", null)]
+    [InlineData("live.example.invalid", "2626", "ops", null, null)]
+    [InlineData("live.example.invalid", "2525", "other", null, null)]
+    [InlineData("other.example.invalid", "2525", "ops", "typed-value", "typed-value")]
+    [InlineData("other.example.invalid", "2525", "", null, "")]
+    [InMemoryCredentials]
+    public void ATestEmail_UsesTheSavedPassword_OnlyWithTheSavedServerAndLogin(string server, string port, string login, string? typed, string? sentWith)
+    {
+        WithLiveSmtp(window =>
+        {
+            Assert.Null(App.SaveSmtpPassword("saved-value"));
+            App.SmtpUsername = "ops";
+            window.SmtpPasswordBox.Password = typed ?? "saved-value";
+            window.SmtpServerBox.Text = server;
+            window.SmtpPortBox.Text = port;
+            window.SmtpUsernameBox.Text = login;
+
+            var sends = new List<string?>();
+            _ = window.SendTestEmailFromBoxesAsync(settings =>
+            {
+                sends.Add(settings.GetSmtpPassword() ?? "");
+                return System.Threading.Tasks.Task.FromResult<string?>(null);
+            });
+
+            Assert.Equal(sentWith is null ? [] : new string?[] { sentWith }, sends);
+            Assert.Equal(sentWith is null, window.SmtpStatusText.Text.Length > 0);
         });
     }
 

@@ -1771,13 +1771,30 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>Sends a test with a copy of the values in the boxes. The <see cref="App"/> values stay as they are: alerts send with them
-    /// during the test, and Save stays available (#13607). Sent is false when the port was refused, and the status line says so.</summary>
+    /// during the test, and Save stays available (#13607). Sent is false when the port was refused or a changed
+    /// server or login needs its password, and the status line says so.</summary>
     internal async Task<(bool Sent, string? Error)> SendTestEmailFromBoxesAsync(Func<IAlertSettings, Task<string?>> send)
     {
         if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is { } portRefusal)
         {
             SmtpStatusText.Text = "The test email was not sent. " + portRefusal;
             return (false, null);
+        }
+
+        var server = SmtpServerBox.Text?.Trim() ?? "";
+        var login = SmtpUsernameBox.Text?.Trim() ?? "";
+        var password = SmtpPasswordBox.Password;
+        var stored = App.GetSmtpPassword() ?? "";
+        if (password.Length == 0 || password == stored)
+        {
+            if (login.Length > 0
+                && !(string.Equals(server, App.SmtpServer?.Trim(), StringComparison.OrdinalIgnoreCase) && port == App.SmtpPort && login == App.SmtpUsername?.Trim()))
+            {
+                SmtpStatusText.Text = "Not sent. The mail server or login changed: type its password first.";
+                return (false, null);
+            }
+
+            password = login.Length > 0 ? stored : "";
         }
 
         SmtpStatusText.Text = "";
@@ -1787,11 +1804,11 @@ public partial class SettingsWindow : Window
         try
         {
             return (true, await send(new TestEmailSettings(
-                SmtpServerBox.Text?.Trim() ?? "",
+                server,
                 port,
                 SmtpSslCheckBox.IsChecked == true,
-                SmtpUsernameBox.Text?.Trim() ?? "",
-                string.IsNullOrEmpty(SmtpPasswordBox.Password) ? App.GetSmtpPassword() : SmtpPasswordBox.Password,
+                login,
+                password,
                 SmtpFromBox.Text?.Trim() ?? "",
                 SmtpRecipientsBox.Text?.Trim() ?? "")));
         }
