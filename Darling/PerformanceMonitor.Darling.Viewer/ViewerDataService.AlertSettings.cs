@@ -315,7 +315,7 @@ ON CONFLICT (id) DO UPDATE SET
         var withReportFailure = await StoreHasReportFailureSettingsAsync(cancellationToken);
         await using var command = _dataSource.CreateCommand(withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        BindAlertSettings(command, row, withMaxMinutes, withReportFailure);
+        BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure);
         await ExecuteWriteAsync(command, cancellationToken);
     }
 
@@ -329,10 +329,10 @@ ON CONFLICT (id) DO UPDATE SET
             opened, edited, s_noGroups,
             withReportFailure ? AlertSettingsSelectSqlV363 : withMaxMinutes ? AlertSettingsSelectSqlV352 : AlertSettingsSelectSql, ReadAlertSettingsRow,
             withReportFailure ? AlertSettingsUpsertSqlV363 : withMaxMinutes ? AlertSettingsUpsertSqlV352 : AlertSettingsUpsertSql,
-            (command, row) => BindAlertSettings(command, row, withMaxMinutes, withReportFailure), check: null, cancellationToken);
+            (command, row) => BindAlertSettingsUpsert(command, row, withMaxMinutes, withReportFailure), check: null, cancellationToken);
     }
 
-    private static void BindAlertSettings(NpgsqlCommand command, AlertSettingsRow row, bool withMaxMinutes, bool withReportFailure)
+    private static void BindAlertSettingsUpsert(NpgsqlCommand command, AlertSettingsRow row, bool withMaxMinutes, bool withReportFailure)
     {
         BindAlertSettings(command, row);
         if (withMaxMinutes)
