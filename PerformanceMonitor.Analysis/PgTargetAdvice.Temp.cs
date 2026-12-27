@@ -71,10 +71,11 @@ public static partial class PgTargetAdvice
         var bar = hasTotal
             ? $"{PercentText.Of(PgTargetScorer.LocalStorageLowFreeShare)} of the {KnobBytes(total)} of local storage"
             : $"the {KnobBytes(PgTargetScorer.LocalStorageLowFreeBytes)} floor used when the total is not known";
+        var member = string.IsNullOrEmpty(fact.ObjectName) ? string.Empty : $" on {fact.ObjectName}";
 
         return new AdviceBlock(
-            Headline: $"Aurora local storage is low: {free} free",
-            Investigation: Where + $"The newest FreeLocalStorage reading is {free}, under {bar}. Both bars are chosen, not measured " +
+            Headline: $"Aurora local storage is low{member}: {free} free",
+            Investigation: Where + $"The newest FreeLocalStorage reading{member} is {free}, under {bar}. Both bars are chosen, not measured " +
                 "(threshold_lineage = 0).",
             Remediation: Fix);
     }

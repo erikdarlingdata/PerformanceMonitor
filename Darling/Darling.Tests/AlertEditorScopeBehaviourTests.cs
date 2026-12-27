@@ -111,6 +111,14 @@ public sealed class AlertEditorScopeBehaviourTests
     }
 
     [Fact]
+    public void AStoredScopeAndOperator_AreReadAsWhatTheyMean_AndNothingUnknownIsReplaced()
+    {
+        // #13492: a display name one server has becomes its stored name. A shared or unknown name, and an unknown operator, stay.
+        Assert.Equal(new[] { "host-a", "host-d", "Twin", "gone" }, Strings(Run().GetProperty("storedNames")));
+        Assert.Equal(new[] { "lt", "le", "gt", "ge", "near" }, Strings(Run().GetProperty("operators")));
+    }
+
+    [Fact]
     public void ANewRule_StartsWithTheViewersValues_AndAStoredRuleKeepsItsOwn()
     {
         var shape = Run();

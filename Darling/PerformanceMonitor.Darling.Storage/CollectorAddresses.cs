@@ -52,9 +52,31 @@ public sealed record CollectorAddresses(
     /// <summary>The collectors that read the log files of an Azure flexible server, which needs its resource id (#13238).</summary>
     private static readonly string[] s_azureLogCollectors = ["pg_deadlocks", "pg_log_events", "pg_plan_capture"];
 
+    /// <summary>The PostgreSQL collectors that run at Google only with a resource name, by their own gate (#13422).</summary>
+    private static readonly string[] s_googleNamed =
+        [.. NeedResource(MonitoredEngineKind.CloudSqlPostgres, t => t.GoogleResourceName).Union(NeedResource(MonitoredEngineKind.AlloyDbPostgres, t => t.GoogleResourceName))];
+
+    /// <summary>The PostgreSQL collectors that run at Azure only with a resource id, by their own gate (#13422).</summary>
+    private static readonly string[] s_azureNamed = [.. NeedResource(MonitoredEngineKind.AzurePostgres, t => t.AzureResourceId)];
+
+    private static IEnumerable<string> NeedResource(string engineKind, Func<CollectorTargetInfo, string?> resource)
+    {
+        var targets = CollectorEngineCapability.TargetsWithEngineKind(engineKind).ToList();
+        return CollectorCatalog.All
+            .Where(d => d.TargetEngine == CollectorTargetEngine.PostgreSql)
+            .Where(d => targets.Where(t => CollectorCatalog.AppliesTo(d, t)).ToList() is { Count: > 0 } runs && runs.All(t => !string.IsNullOrEmpty(resource(t))))
+            .Select(d => d.Name);
+    }
+
+    /// <summary>The collectors that lack this PostgreSQL server's cloud resource.</summary>
+    private static string[] WithoutResource(string? engineKind, CollectorAddresses addresses) =>
+        MonitoredEngineKind.IsGooglePostgres(engineKind) && string.IsNullOrWhiteSpace(addresses.GoogleResourceName) ? s_googleNamed
+            : MonitoredEngineKind.IsAzurePostgres(engineKind) && string.IsNullOrWhiteSpace(addresses.AzureResourceId) ? s_azureNamed : [];
+
     /// <summary>True for a collector that runs only on a server with an address for it.</summary>
     public static bool IsNeededBy(string collectorName) =>
         s_cloud.Contains(collectorName, StringComparer.Ordinal) || s_azureLogCollectors.Contains(collectorName, StringComparer.Ordinal)
+        || s_googleNamed.Contains(collectorName, StringComparer.Ordinal) || s_azureNamed.Contains(collectorName, StringComparer.Ordinal)
         || s_needs.Any(n => n.Collectors.Contains(collectorName, StringComparer.Ordinal));
 
     /// <summary>The addresses in <see cref="Columns"/>, the first at <paramref name="ordinal"/>.</summary>
@@ -88,7 +110,8 @@ public sealed record CollectorAddresses(
         addresses is null ? []
             : !MonitoredEngineKind.IsPostgres(engineKind) ? RunsCloud(addresses) ? [] : s_cloud
             : s_needs.Where(n => string.IsNullOrWhiteSpace(n.Value(addresses))).SelectMany(n => n.Collectors)
-                .Concat(MonitoredEngineKind.IsAzurePostgres(engineKind) && !AzureLogText.HasLogFiles(addresses.AzureResourceId) ? s_azureLogCollectors : []);
+                .Concat(MonitoredEngineKind.IsAzurePostgres(engineKind) && !AzureLogText.HasLogFiles(addresses.AzureResourceId) ? s_azureLogCollectors : [])
+                .Union(WithoutResource(engineKind, addresses));
 
     /// <summary>The sentence for a collector that <see cref="Missing"/> names, or null for any other.</summary>
     public static string? MissingMessage(string serverName, string? engineKind, string collectorName, CollectorAddresses? addresses) =>
@@ -99,6 +122,8 @@ public sealed record CollectorAddresses(
                 ? AzureResourceSettings.IsHorizonDbId(addresses!.AzureResourceId) || AzureResourceSettings.IsHorizonDbHost(addresses.Host)
                     ? CollectorEngineCapability.HorizonDbServerLogGapMessage(serverName, collectorName)
                     : $"No azure_resource_id is set for {serverName}, so its server log files are not read."
+            : WithoutResource(engineKind, addresses!).Contains(collectorName, StringComparer.Ordinal)
+                ? $"No {(MonitoredEngineKind.IsAzurePostgres(engineKind) ? "Azure resource id" : "Google resource name")} is set for {serverName}."
             : $"No {s_needs.First(n => n.Collectors.Contains(collectorName, StringComparer.Ordinal)).Label} address is set for {serverName}.";
 
     /// <summary>Whether a SQL Server has what the reader of its cloud needs. The host decides before the flags, which are those of the last connect.</summary>
