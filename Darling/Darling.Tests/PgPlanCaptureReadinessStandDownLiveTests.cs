@@ -231,6 +231,31 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
         });
     }
 
+    /// <summary>#13662: every run of the range failed and no readiness reading is stored. The failed runs lead, and the answer takes no reason, so the web page points at the collectors.</summary>
+    [Fact]
+    public async Task APastRangeInWhichEveryRunFailed_SaysThatFirst()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live plan-capture stand-down test.");
+
+        await WithStoreAsync(cs!, [new(30, true)], async (postgres, connection, ct) =>
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await SeedWatchedRangeAsync(connection, now, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE collection_log SET status = 'ERROR', error_message = 'the log could not be read' WHERE server_id = $1 AND collector_name = $2", ServerId, Collector);
+
+            var asOf = now.AddHours(-6).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            var answer = await DarlingMcpPgPlanTools.GetPgPlans(postgres, ServerName, 1, 10, as_of: asOf, cancellationToken: ct);
+            var root = JsonDocument.Parse(answer).RootElement;
+
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            Assert.Equal("every_run_failed", root.GetProperty("hints").GetProperty("window_state").GetString());
+            Assert.False(root.GetProperty("hints").TryGetProperty("reason", out _), answer);
+            Assert.False(root.GetProperty("message").GetString()!.StartsWith("It is not known", StringComparison.Ordinal), answer);
+        });
+    }
+
     /// <summary>
     /// #13641: the server was added after the range, so the web page's sentence about that wins over "not known".
     /// </summary>
