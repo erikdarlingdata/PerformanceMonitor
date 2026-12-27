@@ -89,6 +89,11 @@ public static class PlanRiskEngine
     public static string OtherDatabasesSentence(int others) => string.Create(Inv,
         $"Its CPU is summed across this database and {others} other {(others == 1 ? "database" : "databases")}.");
 
+    /// <summary>The sentence a listed query whose hash spilled in <paramref name="others"/> other databases carries (#13485). Its own
+    /// spill figures leave those spills out, because its plan is not theirs.</summary>
+    public static string SpilledElsewhereSentence(int others) => string.Create(Inv,
+        $"It also spilled in {others} other {(others == 1 ? "database" : "databases")}, not counted here.");
+
     /// <summary>The sentence a listed query carries just before <see cref="NotAForecastClause"/> when its CPU is summed across more than
     /// its picked database, or null when it is not (#11150). A null picked name means the rows with no database name hold the most CPU, so
     /// the sentence names the rows. A picked name with <paramref name="unnamedCpu"/> says its CPU also includes those rows.</summary>
@@ -178,6 +183,14 @@ public static class PlanRiskEngine
             {
                 /* The store's line names the snapshot its kb was read from. A plan's own line has no snapshot. */
                 var entry = judged.LineSource == LineSourceSemaphore ? judged with { LineSnapshotUtc = request.StoreLineSnapshotUtc } : judged;
+                if (c.SpilledInOtherDatabases > 0)
+                {
+                    entry = entry with
+                    {
+                        Sentence = entry.Sentence[..^NotAForecastClause.Length] + SpilledElsewhereSentence(c.SpilledInOtherDatabases) + " " + NotAForecastClause,
+                    };
+                }
+
                 /* #11115: a hash run in more than one named database says its CPU is summed across the others, before the closing
                    clause, so every listed sentence still ends with NotAForecastClause. Every entry Judge builds ends with that clause. */
                 flagged.Add(CpuSummedSentence(c.DatabaseName, c.OtherDatabases, c.UnnamedCpu) is { } summed
@@ -250,6 +263,11 @@ public static class PlanRiskEngine
             string noneSpills = candidates.Count == 1
                 ? ", and the 1 query with the most CPU has no spill in reach"
                 : string.Create(Inv, $", and none of the {candidates.Count} queries with the most CPU spills in reach");
+            if (candidates.Any(c => c.SpilledInOtherDatabases > 0))
+            {
+                noneSpills += " in the database with the most of its CPU";
+            }
+
             sentence = nonePasses + (request.SpillsRead ? noneSpills : "") + ". Not a forecast of the plans SQL Server picks.";
             if (fixedGrants > 0)
             {
@@ -281,6 +299,14 @@ public static class PlanRiskEngine
         if (candidates.Count > 0 && !request.SpillsRead)
         {
             sentence += " " + SpillsNotReadSentence(request);
+        }
+
+        /* #13485: a query with no signal in its own database is not listed, so the section names the ones that spill elsewhere. */
+        var listed = flagged.Select(e => e.QueryHash).ToHashSet(StringComparer.Ordinal);
+        var elsewhere = candidates.Where(c => c.SpilledInOtherDatabases > 0 && !listed.Contains(c.QueryHash)).Select(c => c.QueryHash).ToList();
+        if (elsewhere.Count > 0)
+        {
+            sentence += $" {Queries(elsewhere.Count)} spilled only in a database other than the one with the most of the query's CPU, not judged here: {string.Join(", ", elsewhere)}.";
         }
 
         return new PlanRiskResult(state, sentence, candidates.Count, parsed, missing, tooLarge, shown, leftOff, LeftOut, assumptions,

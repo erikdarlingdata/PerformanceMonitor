@@ -181,6 +181,7 @@ if (scenario === "blocking" || scenario === "blockingNarrow") {
   out.wholeNote = strip({ history_error: null, promotions_truncated: false });
   out.note = replication.pgPatroniNote({ paused: true, stale: false, last_error: "address 1: HTTP 503." });
   out.quiet = replication.pgPatroniNote({ paused: false, stale: false, last_error: null });
+  out.timed = replication.pgPatroniNote({ stale: false, collected_at: "2026-01-02T03:04:05Z" }).includes(modules.util.localTime("2026-01-02T03:04:05Z"));
 } else if (scenario === "tiles") {
   const { panels, shared, vacuum, replication } = modules;
   const severity = (stats, data) => tiles(panels.VIZ.stat(data, { stats }))["Severity"];

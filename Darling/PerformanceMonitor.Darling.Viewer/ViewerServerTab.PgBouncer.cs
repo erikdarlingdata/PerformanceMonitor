@@ -23,7 +23,7 @@ public partial class ViewerServerTab
 
     private PgSection[] PgBouncerSections(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
-        var section = Section("PgBouncer", PgBouncerNote, () => LoadPgBouncerAsync(startUtc, endUtc, timer),
+        var section = TrendSection("PgBouncer", PgBouncerNote, PgBouncerChartHost, 1, () => LoadPgBouncerAsync(startUtc, endUtc, timer),
             PgBouncerPoolsGrid, PgBouncerTrafficGrid, PgBouncerClientsGrid, PgBouncerConsoleGrid);
         return
         [
