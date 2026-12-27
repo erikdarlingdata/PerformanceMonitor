@@ -174,8 +174,8 @@ FROM range(0, 200) AS m");
         await SeedAsync(quiet, day, day.AddMinutes(1435));
         await SeedAsync("deadlocks", day, day.AddMinutes(1435));
         await ExecAsync($@"
-INSERT INTO {table} ({idColumn}, collection_time, event_time, server_id, server_name, database_name, wait_time_ms, blocked_spid, blocking_spid)
-SELECT 1 + m.range, t, t, {_serverId}, '{ServerName}', 'db', 1000, 100 + m.range, 51
+INSERT INTO {table} ({idColumn}, collection_time, event_time, server_id, server_name, database_name, monitor_loop, wait_time_ms, blocked_spid, blocking_spid)
+SELECT 1 + m.range, t, t, {_serverId}, '{ServerName}', 'db', 1, 1000, 100 + m.range, 51
 FROM (SELECT range, TIMESTAMP '{day:yyyy-MM-dd} 09:10:00' + to_minutes(range) AS t FROM range(0, 60)) AS m");
 
         var row = (await new LocalDataService(_duckDb).GetDailySummaryAsync(_serverId, day))!;
