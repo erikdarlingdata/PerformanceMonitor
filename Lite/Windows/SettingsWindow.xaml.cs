@@ -76,6 +76,7 @@ public partial class SettingsWindow : Window
         LoadTimeDisplayMode();
         LoadCheckForUpdates();
         LoadAlertSettings();
+        SmtpPasswordBox.PasswordChanged += (_, _) => _smtpPasswordTyped = SmtpPasswordBox.Password.Length > 0;
         LoadSmtpSettings();
         LoadWebhookSettings();
         SelectTabByName(App.SettingsWindowTab);
@@ -1587,6 +1588,19 @@ public partial class SettingsWindow : Window
         UpdateAlertPreviewText();
     }
 
+    /* False while the box holds what the window filled in, or nothing. */
+    private bool _smtpPasswordTyped;
+
+    /// <summary>True when the server, port, SSL flag or login in the boxes differs from the live one and only the saved password is there to use.
+    /// A login needs its password typed again then, as in the Viewer.</summary>
+    private bool SmtpPasswordMustBeTyped(int port)
+    {
+        var login = SmtpUsernameBox.Text?.Trim() ?? "";
+        return login.Length > 0 && !_smtpPasswordTyped && !string.IsNullOrEmpty(App.GetSmtpPassword())
+            && !(string.Equals(SmtpServerBox.Text?.Trim() ?? "", App.SmtpServer?.Trim(), StringComparison.OrdinalIgnoreCase)
+                && port == App.SmtpPort && (SmtpSslCheckBox.IsChecked == true) == App.SmtpUseSsl && login == App.SmtpUsername?.Trim());
+    }
+
     private void LoadSmtpSettings()
     {
         SmtpEnabledCheckBox.IsChecked = App.SmtpEnabled;
@@ -1604,6 +1618,7 @@ public partial class SettingsWindow : Window
             SmtpPasswordBox.Password = password;
         }
 
+        _smtpPasswordTyped = false;
         UpdateSmtpControlStates();
     }
 
@@ -1618,17 +1633,28 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>Applies the SMTP controls to <see cref="App"/> and <paramref name="root"/>. While email is on, a refused port or
-    /// recipient list is added to <paramref name="validationErrors"/> and keeps its stored value.</summary>
+    /// recipient list is added to <paramref name="validationErrors"/> and keeps its stored value. So do the server, port, SSL flag and login
+    /// when their password has to be typed again.</summary>
     internal void ApplySmtpSettings(JsonNode root, SettingsValidationErrors validationErrors)
     {
         App.SmtpEnabled = SmtpEnabledCheckBox.IsChecked == true;
-        App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
-        if (EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port) is not { } portRefusal)
-            App.SmtpPort = port;
-        else if (App.SmtpEnabled)
+        var portRefusal = EmailSendCore.PortRefusal(SmtpPortBox.Text, out var port);
+        if (portRefusal is not null && App.SmtpEnabled)
             validationErrors.Add(portRefusal, SmtpPortBox);
-        App.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
-        App.SmtpUsername = SmtpUsernameBox.Text?.Trim() ?? "";
+        if (SmtpPasswordMustBeTyped(portRefusal is null ? port : App.SmtpPort))
+        {
+            validationErrors.Add("The mail server, port, SSL setting or login changed: type the SMTP password again.", SmtpPasswordBox);
+        }
+        else
+        {
+            App.SmtpServer = SmtpServerBox.Text?.Trim() ?? "";
+            if (portRefusal is null)
+                App.SmtpPort = port;
+            App.SmtpUseSsl = SmtpSslCheckBox.IsChecked == true;
+            App.SmtpUsername = SmtpUsernameBox.Text?.Trim() ?? "";
+            _smtpPasswordTyped = false;
+        }
+
         App.SmtpFromAddress = SmtpFromBox.Text?.Trim() ?? "";
 
         /* #7184: one recipient the send cannot parse (an Outlook-style "a@x.com;b@x.com") fails every alert email, valid
@@ -1784,17 +1810,15 @@ public partial class SettingsWindow : Window
         var server = SmtpServerBox.Text?.Trim() ?? "";
         var login = SmtpUsernameBox.Text?.Trim() ?? "";
         var password = SmtpPasswordBox.Password;
-        var stored = App.GetSmtpPassword() ?? "";
-        if (password.Length == 0 || password == stored)
+        if (SmtpPasswordMustBeTyped(port))
         {
-            if (login.Length > 0
-                && !(string.Equals(server, App.SmtpServer?.Trim(), StringComparison.OrdinalIgnoreCase) && port == App.SmtpPort && login == App.SmtpUsername?.Trim()))
-            {
-                SmtpStatusText.Text = "Not sent. The mail server or login changed: type its password first.";
-                return (false, null);
-            }
+            SmtpStatusText.Text = "Not sent. The mail server, port, SSL setting or login changed: type the SMTP password again.";
+            return (false, null);
+        }
 
-            password = login.Length > 0 ? stored : "";
+        if (!_smtpPasswordTyped)
+        {
+            password = login.Length > 0 ? App.GetSmtpPassword() ?? "" : "";
         }
 
         SmtpStatusText.Text = "";

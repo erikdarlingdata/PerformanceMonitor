@@ -626,25 +626,35 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         });
     }
 
-    /// <summary>The test email asks for a password when the mail server or login changed.</summary>
+    /// <summary>A test email and a Save ask for the password when the mail server, port, SSL setting or login changed.
+    /// <paramref name="typed"/> null leaves the box as the window filled it.</summary>
     [Theory]
-    [InlineData("live.example.invalid", "2525", "ops", null, "saved-value")]
-    [InlineData("LIVE.example.invalid", "2525", "ops", "", "saved-value")]
-    [InlineData("other.example.invalid", "2525", "ops", null, null)]
-    [InlineData("other.example.invalid", "2525", "ops", "", null)]
-    [InlineData("live.example.invalid", "2626", "ops", null, null)]
-    [InlineData("live.example.invalid", "2525", "other", null, null)]
-    [InlineData("other.example.invalid", "2525", "ops", "typed-value", "typed-value")]
-    [InlineData("other.example.invalid", "2525", "", null, "")]
-    public void ATestEmail_UsesTheSavedPassword_OnlyWithTheSavedServerAndLogin(string server, string port, string login, string? typed, string? sentWith)
+    [InlineData("live.example.invalid", "2525", true, "ops", null, "saved-value")]
+    [InlineData("LIVE.example.invalid", "2525", true, "ops", "", "saved-value")]
+    [InlineData("other.example.invalid", "2525", true, "ops", null, null)]
+    [InlineData("other.example.invalid", "2525", true, "ops", "", null)]
+    [InlineData("live.example.invalid", "2626", true, "ops", null, null)]
+    [InlineData("live.example.invalid", "2525", false, "ops", null, null)]
+    [InlineData("live.example.invalid", "2525", true, "other", null, null)]
+    [InlineData("other.example.invalid", "2525", true, "ops", "typed-value", "typed-value")]
+    [InlineData("other.example.invalid", "2525", true, "ops", "saved-value", "saved-value")]
+    [InlineData("other.example.invalid", "2525", true, "", null, "")]
+    public void TheSavedPassword_IsUsedOnlyWithTheSavedServerAndLogin(string server, string port, bool ssl, string login, string? typed, string? sentWith)
     {
-        WithLiveSmtp(window =>
+        WithLiveSmtp(_ =>
         {
             Assert.Null(App.SaveSmtpPassword("saved-value"));
             App.SmtpUsername = "ops";
-            window.SmtpPasswordBox.Password = typed ?? "saved-value";
+            var window = NewWindow();
+            if (typed is not null)
+            {
+                window.SmtpPasswordBox.Clear();
+                window.SmtpPasswordBox.Password = typed;
+            }
+
             window.SmtpServerBox.Text = server;
             window.SmtpPortBox.Text = port;
+            window.SmtpSslCheckBox.IsChecked = ssl;
             window.SmtpUsernameBox.Text = login;
 
             var sends = new List<string?>();
@@ -656,6 +666,23 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
 
             Assert.Equal(sentWith is null ? [] : new string?[] { sentWith }, sends);
             Assert.Equal(sentWith is null, window.SmtpStatusText.Text.Length > 0);
+
+            var root = new JsonObject();
+            var errors = new SettingsValidationErrors();
+            window.ApplySmtpSettings(root, errors);
+            var live = new AppAlertSettings();
+            if (sentWith is null)
+            {
+                Assert.Same(window.SmtpPasswordBox, Assert.Single(errors.Sources));
+                Assert.Equal(("live.example.invalid", 2525, true, "ops"), (live.SmtpServer, live.SmtpPort, live.SmtpUseSsl, live.SmtpUsername));
+            }
+            else
+            {
+                Assert.Empty(errors.Messages);
+                Assert.Equal((server, int.Parse(port, System.Globalization.CultureInfo.InvariantCulture), ssl, login), (live.SmtpServer, live.SmtpPort, live.SmtpUseSsl, live.SmtpUsername));
+            }
+
+            Assert.Equal(live.SmtpServer, root["smtp_server"]!.GetValue<string>());
         });
     }
 
