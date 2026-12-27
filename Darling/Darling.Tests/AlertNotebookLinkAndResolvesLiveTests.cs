@@ -158,7 +158,7 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $
         var at = HoursAgo(3);
         await RegisterAsync(store, Mine, "pg-one", "pg-one", enabled: true, ct);
         await DarlingMcpTestData.ExecAsync(store.Connection, ct,
-            "UPDATE servers SET engine_kind = 'postgresql' WHERE server_id = $1", Mine);
+            "UPDATE servers SET engine_kind = 'postgres' WHERE server_id = $1", Mine);
         await DarlingMcpTestData.ExecAsync(store.Connection, ct,
             "INSERT INTO config_monitored_servers (server_id, name, host, patroni_urls) VALUES ($1, 'pg-one', 'pg.example.test', 'https://pg1:8008')", Mine);
         await FireAsync(store, at, Mine, "pg-one", metric, ct);

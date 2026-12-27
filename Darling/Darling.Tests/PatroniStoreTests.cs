@@ -230,10 +230,10 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
                 (object?)member ?? DBNull.Value, member is null ? DBNull.Value : "replica");
         }
 
-        /* Timeline 1 has no event time and is stored in time, 2 happened in time, 3 happened after, 4 has no event time and is stored after. */
+        /* Timeline 2 has no event time and is stored in time, 3 happened in time, 4 happened after, 5 has no event time and is stored after. */
         foreach (var (timeline, stored, happened) in new (long, DateTime, DateTime?)[]
         {
-            (1, past, null), (2, past.AddMinutes(10), past), (3, past, past.AddMinutes(10)), (4, past.AddMinutes(10), null),
+            (2, past, null), (3, past.AddMinutes(10), past), (4, past, past.AddMinutes(10)), (5, past.AddMinutes(10), null),
         })
         {
             await DarlingMcpTestData.ExecAsync(
@@ -256,7 +256,7 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         var old = await AtAsync(past.AddMinutes(1));
         Assert.Equal("pg9", Assert.Single(old.GetProperty("members").EnumerateArray()).GetProperty("name").GetString());
         Assert.Equal(JsonValueKind.Null, old.GetProperty("leader").ValueKind);
-        Assert.Equal([2L, 1L], old.GetProperty("promotions").EnumerateArray().Select(p => p.GetProperty("timeline").GetInt64()));
+        Assert.Equal([3L, 2L, 1L], old.GetProperty("promotions").EnumerateArray().Select(p => p.GetProperty("timeline").GetInt64()));
         Assert.False(old.GetProperty("stale").GetBoolean());
         Assert.False(old.TryGetProperty("last_error", out var error) && error.ValueKind != JsonValueKind.Null);
 
