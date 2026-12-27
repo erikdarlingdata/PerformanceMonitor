@@ -92,11 +92,24 @@ graded AS (
     JOIN earliest AS e ON e.database_name = l.database_name
     WHERE l.samples >= $4
 ),
+/* The grade of a database over the line, on GrowthGrade's ramps: the weaker of the bytes and the fraction position. 0 under the line. */
+placed AS (
+    SELECT
+        g.*,
+        CASE WHEN g.growth_bytes >= $5 AND g.growth_bytes::double precision >= g.first_bytes * $6
+             THEN 1 + LEAST(
+                 1,
+                 (g.growth_bytes - $5) / ($8 - $5),
+                 CASE WHEN g.first_bytes > 0 THEN (g.growth_bytes::double precision / g.first_bytes - $6) / ($9 - $6) ELSE 1 END)
+             ELSE 0 END AS grade_position
+    FROM graded AS g
+),
 ranked AS (
-    SELECT *
-    FROM graded
-    ORDER BY growth_bytes DESC NULLS LAST, latest_bytes DESC, database_name
-    LIMIT $7
+    SELECT
+        p.*,
+        ROW_NUMBER() OVER (ORDER BY p.grade_position DESC, p.growth_bytes DESC NULLS LAST, p.latest_bytes DESC, p.database_name) AS subject_rank,
+        ROW_NUMBER() OVER (ORDER BY p.growth_bytes DESC NULLS LAST, p.latest_bytes DESC, p.database_name) AS growth_rank
+    FROM placed AS p
 )
 SELECT
     s.samples_in_lookback,
@@ -118,8 +131,8 @@ SELECT
     g.growth_bytes
 FROM summary AS s
 CROSS JOIN total_trend AS t
-LEFT JOIN ranked AS g ON TRUE
-ORDER BY g.growth_bytes DESC NULLS LAST, g.latest_bytes DESC, g.database_name";
+LEFT JOIN ranked AS g ON g.subject_rank <= $7 OR g.growth_rank = 1
+ORDER BY g.subject_rank";
 
     /// <summary>
     /// <c>PG_DATABASE_GROWTH</c>: the fastest-growing database across the lookback, with the top three and the instance total's trend.
@@ -141,6 +154,8 @@ ORDER BY g.growth_bytes DESC NULLS LAST, g.latest_bytes DESC, g.database_name";
             cmd.Parameters.AddWithValue(PgTargetScorer.GrowthConcerningBytes);
             cmd.Parameters.AddWithValue(PgTargetScorer.GrowthConcerningFraction);
             cmd.Parameters.AddWithValue(PgTargetScorer.GrowthTopDatabases);
+            cmd.Parameters.AddWithValue((double)PgTargetScorer.GrowthCriticalBytes);
+            cmd.Parameters.AddWithValue(PgTargetScorer.GrowthCriticalFraction);
 
             Fact? fact = null;
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);
@@ -211,7 +226,7 @@ ORDER BY g.growth_bytes DESC NULLS LAST, g.latest_bytes DESC, g.database_name";
                         break;
                     }
 
-                    /* The first row is the worst database (the read's ORDER BY): it is the fact's subject. */
+                    /* The first row is the database with the best grade, or the largest gainer when none crossed the line: it is the fact's subject. */
                     var databaseName = reader.GetString(10);
                     var firstAt = reader.GetDateTime(11);
                     var first = ToInt64(reader.GetValue(12));

@@ -149,6 +149,25 @@ public sealed class PgAnalysisFalseCardsLiveTests
         Assert.Equal(!measuredZero, headline.Contains(readAt, StringComparison.Ordinal));
     }
 
+    /// <summary>#13478: the subject is the database that crossed the line, not the one that gained most, also when it is the smallest of five.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task ADatabaseThatCrossedTheLine_IsTheGrowthSubject_NotTheLargestGainer(int largeDatabases)
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        for (var n = 0; n < largeDatabases; n++)
+            await store.DatabaseSizesAsync($"large{n}", 2000 * Gib, (2100 + n) * Gib);
+        await store.DatabaseSizesAsync("small", 10 * Gib, 15 * Gib);
+
+        var fact = Assert.Single(await store.FactsAsync(), f => f.Key == PgTargetFactKeys.DatabaseGrowth);
+
+        Assert.True(fact.BaseSeverity > 0);
+        Assert.Equal("small", fact.ObjectName);
+        Assert.Equal(5 * Gib, fact.Metadata[PgTargetScorer.GrowthBytesKey]);
+        Assert.Contains($"large{largeDatabases - 1}", PgTargetScorer.GrowthNamedDatabases(fact));
+    }
+
     private static async Task<Store> StoreAsync(string engineKind, int major)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -212,6 +231,15 @@ VALUES ($1, $2, $3, $4, 101, 100, 'appdb', 'app', 'web', 'active', 'Lock', 'tran
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
 VALUES ($1, $2, $3, 'pg_log_events', $4, 120, 'SUCCESS', NULL, 0, 90, 30)",
             CollectionIdGenerator.Next(), ServerId, ServerName, s_end.AddMinutes(-minutesAgo));
+
+        public async Task DatabaseSizesAsync(string database, long first, long latest)
+        {
+            foreach (var (hoursAgo, bytes) in new[] { (240, first), (120, (first + latest) / 2), (1, latest) })
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_database_size_stats (collection_id, collection_time, server_id, server_name, database_name, size_bytes, total_bytes)
+VALUES ($1, $2, $3, $4, $5, $6, NULL)",
+                    CollectionIdGenerator.Next(), s_end.AddHours(-hoursAgo), ServerId, ServerName, database, bytes);
+        }
 
         public async ValueTask DisposeAsync()
         {

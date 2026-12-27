@@ -94,9 +94,11 @@ public static partial class PgTargetAdvice
         var doublingText = doubling is { } dd && dd > 0 ? $"; at that slope it doubles in ~{FmtDays(dd)}" : string.Empty;
         var measured = MeasuredSpan(spanHours, lookback);
         var totalMeasured = MeasuredSpan(m.GetValueOrDefault(PgTargetScorer.GrowthTotalSpanHoursKey), lookback);
+        var leader = NamedObjects(m, PgTargetScorer.GrowthNamedBytesPrefix).Append((Name: db, Value: growth)).First();
+        var instanceCrossed = subject == PgTargetScorer.GrowthSubjectInstance && totalAvailable;
         var headline = graded
-            ? subject == PgTargetScorer.GrowthSubjectInstance && totalAvailable
-                ? $"The instance grew {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesKey))}{TotalPctText(m)} in {totalMeasured}: {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesPerDayKey))}/day, led by {db} at {FmtBytes(growth)}"
+            ? instanceCrossed
+                ? $"The instance grew {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesKey))}{TotalPctText(m)} in {totalMeasured}: {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesPerDayKey))}/day, led by {leader.Name} at {FmtBytes(leader.Value)}"
                 : $"{db} grew {FmtBytes(growth)}{pctText} in {measured}: {FmtBytes(perDay)}/day{doublingText}"
             : $"{db} is the fastest-growing database at {FmtBytes(growth)}{pctText} over {measured}, under the line";
 
@@ -159,7 +161,7 @@ public static partial class PgTargetAdvice
             rem.Append($"get_pg_table_bloat for {db} shows whether the bytes are live rows or dead ones; growth that is bloat has autovacuum's remedies, and a storage decision made on it buys disk for nothing. ");
         rem.Append($"For growth that is data: retention or archival of the oldest rows in the largest tables (get_pg_table_bloat ranks {db}'s tables by measured heap size) is the lever that shrinks the slope, counter-objective: the rows leave the live database, and a DELETE of that size is its own vacuum and WAL event, so the archive is a batch job, not a statement. ");
         rem.Append("Partitioning the largest time-keyed tables by range lets old partitions be detached or dropped in O(1) instead of deleted row by row, counter-objective: a migration of the table under load and a plan change for every query that reads it. ");
-        rem.Append($"get_pg_capacity_forecast says when the volume fills, on a server whose free space is collected. Where it has none, bring the volume's headroom to the {FmtBytes(perDay)}/day figure yourself. ");
+        rem.Append($"get_pg_capacity_forecast says when the volume fills, on a server whose free space is collected. Where it has none, bring the volume's headroom to the {(instanceCrossed ? $"instance total's {FmtBytes(m.GetValueOrDefault(PgTargetScorer.GrowthTotalBytesPerDayKey))}" : FmtBytes(perDay))}/day figure yourself. ");
         rem.Append("Whatever the decision, watch the same fact over the next lookback: a slope that flattens after an archive was data; one that does not is a workload that grew.");
 
         return new AdviceBlock(headline, inv.ToString().TrimEnd(), rem.ToString().TrimEnd());
