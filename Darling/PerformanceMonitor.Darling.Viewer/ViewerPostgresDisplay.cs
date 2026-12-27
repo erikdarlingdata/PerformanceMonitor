@@ -1999,7 +1999,8 @@ internal static class PgDisplay
             Row(group, metric, value?.ToString("N1", CultureInfo.CurrentCulture), value, note);
 
         static WriteStatRow MetricBytes(string group, string metric, decimal? value, string note) =>
-            Row(group, metric, value?.ToString("N0", CultureInfo.CurrentCulture), (double?)value, note);
+            Row(group, metric, value is { } v ? Bytes((long)v) : null, (double?)value,
+                value is { } raw ? string.Create(CultureInfo.CurrentCulture, $"{note} {raw:N0} bytes.") : note);
 
         static WriteStatRow Row(string group, string metric, string? formatted, double? sortValue, string note) => new()
         {
@@ -2088,6 +2089,7 @@ internal static class PgDisplay
         public string? LockType { get; init; }
         public string? Mode { get; init; }
         public bool Granted { get; init; }
+        public string GrantedText => Granted ? "Yes" : "No";
         public long? RelationOid { get; init; }
         public string? RelationName { get; init; }
         public long Captures { get; init; }
@@ -4007,8 +4009,10 @@ internal static class PgDisplay
     {
         /// <summary>#7410: the plain label for the step ("Auto_explain loaded at server start"), not the raw facet name.</summary>
         public string Facet { get; init; } = "";
-        /// <summary>The facet's raw name (<c>library_loaded</c>), shown as the Facet cell's tooltip.</summary>
+        /// <summary>The facet's raw name (<c>library_loaded</c>), shown in the Facet cell's tooltip.</summary>
         public string FacetName { get; init; } = "";
+        /// <summary>The Facet cell's tooltip: the whole label, which the cell can cut, then the raw name.</summary>
+        public string FacetTip => $"{Facet} ({FacetName})";
         /* Words, not a checkbox or a bare bool: "False" beside a remedy sentence reads as a failure rather than as a
            step not yet taken. */
         public string Satisfied { get; init; } = "";

@@ -33,7 +33,7 @@ public partial class ViewerServerTab
     private sealed record PgTrendLine(string Label, double[] Times, double[] Values);
 
     /// <summary>One chart of a trend: its key, card title (<c>YLabel</c>), hover unit (also the Y axis title), and the lines it draws.</summary>
-    private sealed record PgTrendPanel(string Key, string YLabel, string Unit, IReadOnlyList<PgTrendLine> Lines, Func<double, string>? Tick = null);
+    private sealed record PgTrendPanel(string Key, string YLabel, string Unit, IReadOnlyList<PgTrendLine> Lines, Func<double, string>? ByteTick = null);
 
     private (WpfPlot Chart, ChartHoverHelper Hover) PgTrendChart(Panel host, string key, string unit, string title)
     {
@@ -104,10 +104,11 @@ public partial class ViewerServerTab
 
             chart.Plot.Axes.SetLimitsX(ChartXStart(chart.Plot, startUtc, endUtc), endUtc.ToOADate());
             ReapplyAxisColors(chart);
-            chart.Plot.YLabel(panel.Unit);
-            if (panel.Tick is { } tick)
+            /* A byte panel's ticks carry the unit, so the axis has no title. */
+            chart.Plot.YLabel(panel.ByteTick is null ? panel.Unit : string.Empty);
+            if (panel.ByteTick is { } tick)
             {
-                chart.Plot.Axes.Left.TickGenerator = new ScottPlot.TickGenerators.NumericAutomatic { LabelFormatter = tick };
+                chart.Plot.Axes.Left.TickGenerator = new ByteTickGenerator(tick);
             }
             SetChartYLimitsWithLegendPadding(chart, 0, max > 0 ? max : 1);
             ShowChartLegend(chart);
