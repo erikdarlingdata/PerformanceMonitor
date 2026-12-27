@@ -205,8 +205,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         Assert.Equal(10, rows.Count);
         Assert.All(rows, r =>
         {
-            Assert.Equal(new decimal?[] { 5m, 5m, 5m, 5m, 5m }, new[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.MemoryShare, r.ExecutionsShare });
-            Assert.Null(r.WritesShare);
+            Assert.Equal(new decimal?[] { 5m, 5m, 5m, 5m, 5m }, new decimal?[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.MemoryShare, r.ExecutionsShare });
+            Assert.Null((decimal?)r.WritesShare);
         });
     }
 
