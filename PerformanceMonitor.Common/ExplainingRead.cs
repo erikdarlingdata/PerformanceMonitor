@@ -35,6 +35,7 @@ public static class ExplainingRead
         {
             cancellationToken.ThrowIfCancellationRequested();
             onFailure(ex);
+            if (ex is not null) throw;
             return notKnown;
         }
     }
