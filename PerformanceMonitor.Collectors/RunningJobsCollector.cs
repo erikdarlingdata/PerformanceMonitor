@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.Common;
 using System.Globalization;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -42,6 +43,22 @@ public sealed class RunningJobsCollector : CollectorDefinitionBase<RunningJobsCo
 
     private const string QueryText = @"
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+/* #13489: the server's zone name where the engine can say it (2022, Managed Instance), else NULL. */
+DECLARE @time_zone_id nvarchar(128) = NULL;
+
+IF CONVERT(integer, SERVERPROPERTY(N'ProductMajorVersion')) >= 16
+OR CONVERT(integer, SERVERPROPERTY(N'EngineEdition')) = 8
+BEGIN
+    BEGIN TRY
+        EXEC sys.sp_executesql
+            N'SELECT /* PerformanceMonitorLite */ @tz = CURRENT_TIMEZONE_ID();',
+            N'@tz nvarchar(128) OUTPUT', @tz = @time_zone_id OUTPUT;
+    END TRY
+    BEGIN CATCH
+        SET @time_zone_id = NULL;
+    END CATCH;
+END;
 
 WITH
     running_jobs AS
@@ -126,6 +143,13 @@ SELECT /* PerformanceMonitorLite */
             WHEN jhs.avg_duration_seconds > 0
             THEN CONVERT(decimal(10,1), rj.current_duration_seconds * 100.0 / jhs.avg_duration_seconds)
             ELSE NULL
+        END,
+    utc_offset_now =
+        DATEDIFF(MINUTE, GETUTCDATE(), GETDATE()),
+    utc_offset_at_start =
+        CASE
+            WHEN @time_zone_id IS NOT NULL
+            THEN DATEPART(TZOFFSET, CONVERT(datetime2(0), rj.start_time) AT TIME ZONE @time_zone_id)
         END
 FROM running_jobs AS rj
 LEFT JOIN job_history_stats AS jhs
@@ -149,6 +173,11 @@ OPTION(RECOMPILE);";
     public override bool AppliesTo(CollectorTargetInfo target) =>
         !target.IsAzureSqlDb && !target.IsAwsRds;
 
+    /// <summary>#13489: the UTC offset each running job started under, kept from the first run that saw it.</summary>
+    internal const string StartOffsetsStateKey = "running_jobs.start_offsets";
+
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { StartOffsetsStateKey };
+
     public override CollectorQuery BuildQuery(CollectorContext context) => new(QueryText);
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
@@ -168,10 +197,12 @@ OPTION(RECOMPILE);";
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
         var rows = new List<Row>();
+        var known = ParseStartOffsets(context.State.GetValueOrDefault(StartOffsetsStateKey));
+        var seen = new StringBuilder();
 
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new Row(
+            var row = new Row(
                 reader.GetString(0),
                 reader.GetString(1),
                 Convert.ToBoolean(reader.GetValue(2), CultureInfo.InvariantCulture),
@@ -181,10 +212,60 @@ OPTION(RECOMPILE);";
                 Convert.ToInt64(reader.GetValue(6), CultureInfo.InvariantCulture),
                 Convert.ToInt64(reader.GetValue(7), CultureInfo.InvariantCulture),
                 Convert.ToBoolean(reader.GetValue(8), CultureInfo.InvariantCulture),
-                reader.IsDBNull(9) ? null : Convert.ToDecimal(reader.GetValue(9), CultureInfo.InvariantCulture)));
+                reader.IsDBNull(9) ? null : Convert.ToDecimal(reader.GetValue(9), CultureInfo.InvariantCulture));
+
+            /* #13489: start_time is the server's local clock, so the seconds since it are off by the change in the UTC offset.
+               The offset at the start comes from the server's zone, else from the first run that saw this job, else from now. */
+            var offsetNow = Convert.ToInt32(reader.GetValue(10), CultureInfo.InvariantCulture);
+            var key = row.JobId + "@" + row.StartTime.Ticks.ToString(CultureInfo.InvariantCulture);
+            var offsetAtStart = !reader.IsDBNull(11) ? Convert.ToInt32(reader.GetValue(11), CultureInfo.InvariantCulture)
+                : known.TryGetValue(key, out var first) ? first
+                : offsetNow;
+            seen.Append(key).Append('=').Append(offsetAtStart.ToString(CultureInfo.InvariantCulture)).Append(';');
+            rows.Add(Corrected(row, (offsetAtStart - offsetNow) * 60L));
+        }
+
+        var state = seen.ToString();
+        if (state != context.State.GetValueOrDefault(StartOffsetsStateKey, ""))
+        {
+            context.PendingState[StartOffsetsStateKey] = state;
         }
 
         return rows;
+    }
+
+    /// <summary>The row with its duration moved by <paramref name="seconds"/>, and the two figures that follow from it.</summary>
+    private static Row Corrected(Row row, long seconds)
+    {
+        if (seconds == 0)
+        {
+            return row;
+        }
+
+        var duration = Math.Max(0, row.CurrentDurationSeconds + seconds);
+        return row with
+        {
+            CurrentDurationSeconds = duration,
+            IsRunningLong = row.P95DurationSeconds > 0 && duration > row.P95DurationSeconds,
+            PercentOfAverage = row.AvgDurationSeconds > 0
+                ? Math.Round(duration * 100m / row.AvgDurationSeconds, 1, MidpointRounding.AwayFromZero)
+                : null,
+        };
+    }
+
+    private static Dictionary<string, int> ParseStartOffsets(string? text)
+    {
+        var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var entry in (text ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var at = entry.LastIndexOf('=');
+            if (at > 0 && int.TryParse(entry.AsSpan(at + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes))
+            {
+                offsets[entry[..at]] = minutes;
+            }
+        }
+
+        return offsets;
     }
 
     public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)

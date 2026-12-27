@@ -75,8 +75,8 @@ public sealed class RunningJobsCollectorDefinitionTests
     {
         var start = new DateTime(2026, 7, 2, 1, 0, 0, DateTimeKind.Utc);
         using var reader = new FakeCollectorDataReader(
-            new object[] { "Nightly ETL", "9F0C", true, start, 4200L, 3600L, 4000L, 30L, true, 116.7m },
-            new object[] { "New Job", "AB12", true, start, 60L, 0L, 0L, 0L, false, DBNull.Value });
+            new object[] { "Nightly ETL", "9F0C", true, start, 4200L, 3600L, 4000L, 30L, true, 116.7m, 0, DBNull.Value },
+            new object[] { "New Job", "AB12", true, start, 60L, 0L, 0L, 0L, false, DBNull.Value, 0, DBNull.Value });
 
         var rows = await RunningJobsCollector.Instance.ReadAsync(reader, CollectorTestContext.Make(s_deltas), CancellationToken.None);
 
@@ -86,5 +86,36 @@ public sealed class RunningJobsCollectorDefinitionTests
         var writer = new RecordingCollectorRowWriter();
         RunningJobsCollector.Instance.WritePayload(rows[0], writer, CollectorTestContext.Make(s_deltas));
         Assert.Equal(new object?[] { "Nightly ETL", "9F0C", true, start, 4200L, 3600L, 4000L, 30L, true, 116.7m }, writer.Values);
+    }
+
+    /// <summary>#13489: one job read before and after a clock change, each time with the seconds between the two local clocks.
+    /// The job really ran one hour, its average. The zone's offset at the start is used where the engine gives it, else the one
+    /// the first run saw.</summary>
+    [Theory]
+    [InlineData(-300, -240, 7200L, false)]
+    [InlineData(-240, -300, 0L, false)]
+    [InlineData(-300, -240, 7200L, true)]
+    [InlineData(-240, -300, 0L, true)]
+    public async Task ARunningJobsDuration_IsTheRealTimePassed_AcrossAClockChange(int offsetBefore, int offsetAfter, long localSeconds, bool zoneKnown)
+    {
+        var start = new DateTime(2026, 3, 8, 1, 30, 0);
+        object atStart = zoneKnown ? offsetBefore : DBNull.Value;
+
+        object[] Read(long seconds, int offsetNow) =>
+            new object[] { "Nightly ETL", "9F0C", true, start, seconds, 3600L, 3600L, 30L, seconds > 3600, 0m, offsetNow, atStart };
+
+        var before = CollectorTestContext.Make(s_deltas);
+        using (var reader = new FakeCollectorDataReader(Read(600L, offsetBefore)))
+        {
+            await RunningJobsCollector.Instance.ReadAsync(reader, before, CancellationToken.None);
+        }
+
+        var after = CollectorTestContext.Make(s_deltas, state: zoneKnown ? null : before.PendingState);
+        using var second = new FakeCollectorDataReader(Read(localSeconds, offsetAfter));
+        var row = Assert.Single(await RunningJobsCollector.Instance.ReadAsync(second, after, CancellationToken.None));
+
+        Assert.Equal(3600L, row.CurrentDurationSeconds);
+        Assert.False(row.IsRunningLong);
+        Assert.Equal(100.0m, row.PercentOfAverage);
     }
 }

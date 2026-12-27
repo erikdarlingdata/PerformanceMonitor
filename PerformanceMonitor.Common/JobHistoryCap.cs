@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace PerformanceMonitor.Common;
 
@@ -48,6 +50,33 @@ public static class JobHistoryCap
         var count = global::PerformanceMonitor.Common.CountText.Plural(shownCount, noun);
         return label.Length > 0 ? $"{count} ({label})" : count;
     }
+
+    /// <summary>
+    /// #13514: from which time on a cut All Servers page holds every run, or null when the page is not cut or holds one server
+    /// (the oldest row then says it). A server with less than its share of rows lost none; the others lost only runs older than
+    /// their own oldest row. A share rounded up can cost a server some of it, hence the slack.
+    /// </summary>
+    public static DateTime? SharedCompleteFrom(IEnumerable<(int ServerId, DateTime? TimeUtc)> rows, int cap)
+    {
+        var servers = rows.GroupBy(r => r.ServerId).Select(g => (Count: g.Count(), Oldest: g.Min(r => r.TimeUtc))).ToList();
+        if (servers.Count < 2 || servers.Sum(s => s.Count) < cap)
+        {
+            return null;
+        }
+
+        var share = PerServerShare(cap, servers.Count);
+        var floor = share - Math.Max(0, (share * servers.Count) - cap);
+        return servers.Where(s => s.Count >= floor).Max(s => s.Oldest);
+    }
+
+    /// <summary>The count text of a cut All Servers page (#13514), which is not the newest rows of the fleet.</summary>
+    public static string SharedCountText(int shownCount, int cap) => shownCount <= 0
+        ? ""
+        : $"{global::PerformanceMonitor.Common.CountText.Plural(shownCount, "run")} (page of {cap:N0}, shared between servers)";
+
+    /// <summary>The note over a cut All Servers page (#13514). <paramref name="from"/> is the worded time.</summary>
+    public static string SharedCutNote(string from) =>
+        $"Complete from {from}. Each server has a share of the page, so older runs of some servers are listed too.";
 
     /// <summary>
     /// #8133: the share of the All Servers read's cap each server gets, so one server that runs a job every minute cannot fill
