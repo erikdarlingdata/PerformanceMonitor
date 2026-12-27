@@ -22,8 +22,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 internal static class PgTimelineModel
 {
     /// <summary>One read's answer. <paramref name="Status"/> is the sentence that stands in for it (null when the read has rows, or has
-    /// nothing to say beyond the row's own quiet line). <paramref name="Truncated"/> means older rows were cut by the read's cap.</summary>
-    internal sealed record Read<T>(IReadOnlyList<T> Rows, string? Status = null, bool Truncated = false);
+    /// nothing to say beyond the row's own quiet line). <paramref name="Truncated"/> means older rows were cut by the read's cap.
+    /// <paramref name="SamplerChangedAtUtc"/> is where the wait sampler changed inside the window, which is where the wait load starts.</summary>
+    internal sealed record Read<T>(IReadOnlyList<T> Rows, string? Status = null, bool Truncated = false, DateTime? SamplerChangedAtUtc = null);
 
     internal sealed record Reads(
         Read<DarlingPgTrendReader.PgWaitLoadBucket> Waits,
@@ -44,7 +45,8 @@ internal static class PgTimelineModel
     internal sealed record Series(string Label, string Color, IReadOnlyList<Point> Points);
 
     /// <summary><paramref name="Note"/> replaces the chart when no series has a point.</summary>
-    internal sealed record Strip(string Key, string Title, string Unit, IReadOnlyList<Series> Series, double? Max, bool Bytes, string? Note);
+    internal sealed record Strip(string Key, string Title, string Unit, IReadOnlyList<Series> Series, double? Max, bool Bytes, string? Note,
+        DateTime? SamplerChangedAtUtc = null);
 
     internal sealed record Mark(DateTime TimeUtc, string Text);
 
@@ -87,7 +89,8 @@ internal static class PgTimelineModel
         var checkpoints = reads.Checkpoints.Rows;
         var strips = new List<Strip>
         {
-            MakeStrip("waits", "Sampled wait load by class", "ms/sec", reads.Waits.Status, "wait load", waits),
+            MakeStrip("waits", "Sampled wait load by class", "ms/sec", reads.Waits.Status, "wait load", waits)
+                with { SamplerChangedAtUtc = reads.Waits.SamplerChangedAtUtc },
             MakeStrip("cpu", "CPU", "%", reads.Cpu.Status, "instance CPU",
                 [new("CPU", "#2eaef1", Timed(reads.Cpu.Rows, r => r.SampleTimeUtc, r => r.CpuPercent))], max: 100),
             MakeStrip("tps", "Transactions per second", "tx/sec", reads.Server.Status, "server transactions",

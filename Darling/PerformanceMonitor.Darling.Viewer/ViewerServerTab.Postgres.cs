@@ -1507,10 +1507,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL wait sampling grid build", () => PgWaitSamplingGrid.ItemsSource = PgDisplay.WaitSamplingRows(rows));
 
         var reset = rows.Any(r => r.CounterReset);
-        /* #13412: the two instruments count differently, so the grid starts at the last switch. */
-        var switched = instrument?.ChangedAtUtc is { } changedAt
-            ? $"The sampler changed at {BannerTime(changedAt)}, so the figures start there. "
-            : string.Empty;
+        var switched = SamplerSwitchText(instrument);
 
         var waitSamplingEmptyShort = switched + "No wait samples were taken for this server in this window.";
         var waitSamplingEmptyFull = switched + (serviceTier

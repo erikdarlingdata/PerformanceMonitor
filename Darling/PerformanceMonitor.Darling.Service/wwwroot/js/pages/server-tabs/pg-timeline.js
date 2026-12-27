@@ -87,7 +87,7 @@ export function drawTimeline(model, domain, width, onBrush) {
     const py0 = top + HEADER_H;
     const g = svg("g", { class: "strip", "data-strip": s.key });
     const title = svg("text", { class: "strip-title", x: plotL, y: top + 12 });
-    title.textContent = s.title + " (" + s.unit + ")";
+    title.textContent = s.title + " (" + s.unit + ")" + (s.capNote ? " (" + s.capNote + ")" : "");
     g.appendChild(title);
     g.appendChild(svg("line", { class: "grid-line", x1: plotL, x2: plotR, y1: py0 + PLOT_H, y2: py0 + PLOT_H }));
     const shown = s.series.map((ser) => ({ ...ser, shown: clipToSpan(ser.points, domain.from, domain.to) }));
