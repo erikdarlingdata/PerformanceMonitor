@@ -294,13 +294,21 @@ ORDER BY " + WindowTiles.LocalHourSql;
 
     /// <summary>The window's six largest (type, event) wait contributors by measured time, CPU and the idle Extension wait excluded, named in
     /// the anomaly's <c>contrib_Type:event</c> metadata keys (the value is milliseconds) for the advice to lead with.</summary>
-    public const string WaitContribWindowSql = @"
+    public const string WaitContribWindowSql = WaitContribRowsSql + WaitContribTotalsSql;
+
+    /// <summary>#13468: <see cref="WaitContribWindowSql"/> for one local hour of the window ($7), on the tile read's clock ($4..$6).</summary>
+    public const string WaitContribTileSql = WaitContribRowsSql + @"
+AND   " + WindowTiles.LocalHourSql + @" = $7" + WaitContribTotalsSql;
+
+    private const string WaitContribRowsSql = @"
 SELECT wait_type, wait_event, CAST(SUM(GREATEST(delta_wait_time_us, 0)) / 1000 AS bigint) AS total_ms
 FROM pg_wait_stats
 WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3
 AND   wait_type IS NOT NULL
 AND   lower(wait_type) IS DISTINCT FROM 'cpu' AND " + PgIdleWaits.EngineNotIdleSql + @"
-AND   delta_wait_time_us > 0
+AND   delta_wait_time_us > 0";
+
+    private const string WaitContribTotalsSql = @"
 GROUP BY wait_type, wait_event
 ORDER BY total_ms DESC
 LIMIT 6";
@@ -912,7 +920,9 @@ LIMIT 6";
                 WindowTiles.AddTileMetadata(metadata, tv!.Value, tiles, map!.WindowClock);
 
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisAnomaly, context.CancellationToken);
-            using (var contribCmd = WindowCommand(WaitContribWindowSql, connection, context))
+            using (var contribCmd = isTiled
+                ? TileWindowCommand(WaitContribTileSql, connection, context, map!, tv!.Value.Tile)
+                : WindowCommand(WaitContribWindowSql, connection, context))
             {
                 using var contribReader = await contribCmd.ExecuteReaderAsync(context.CancellationToken);
                 while (await contribReader.ReadAsync(context.CancellationToken))
@@ -984,6 +994,15 @@ LIMIT 6";
         cmd.Parameters.AddWithValue(AsNaive(map.WindowClock.TransitionAtUtc));
         cmd.Parameters.AddWithValue(map.WindowClock.OffsetBeforeMinutes);
         cmd.Parameters.AddWithValue(map.WindowClock.OffsetAfterMinutes);
+    }
+
+    /// <summary>A read of one tile's local hour: the window, the tile clock, then the hour as <c>$7</c> (#13468).</summary>
+    private static NpgsqlCommand TileWindowCommand(string sql, NpgsqlConnection connection, AnalysisContext context, BaselineBucketMap map, WindowTile tile)
+    {
+        var cmd = WindowCommand(sql, connection, context);
+        BindTileClock(cmd, map);
+        cmd.Parameters.AddWithValue(AsNaive(tile.LocalHour));
+        return cmd;
     }
 
     /// <summary>

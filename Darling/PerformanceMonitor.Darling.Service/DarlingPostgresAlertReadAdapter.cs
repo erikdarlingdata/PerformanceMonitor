@@ -1101,7 +1101,8 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
 
     /// <summary>
     /// #12875: the newest snapshot of server <c>$1</c> within the floor <c>$2</c>, and the members of the same scope seen since then and
-    /// absent from it. The two arrays hold each lower enabled server id whose newest snapshot is of the same cluster, and that snapshot's time.
+    /// absent from it. The two arrays hold each other enabled server id whose newest snapshot is of the same cluster, and that snapshot's time:
+    /// the lower ids, and every id when this server's own snapshot is older than <c>$3</c>.
     /// A standby cluster can share the scope and the system identifier, so the two snapshots must also share a member name.
     /// </summary>
     internal const string PatroniSql = """
@@ -1130,7 +1131,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         other AS (
             SELECT s.server_id, o.collection_time
             FROM head AS h
-            JOIN servers AS s ON s.server_id < $1 AND s.is_enabled
+            JOIN servers AS s ON s.server_id <> $1 AND s.is_enabled AND (s.server_id < $1 OR h.collection_time < $3)
             JOIN LATERAL (
                 SELECT p.collection_time, p.scope, p.system_identifier
                 FROM pg_patroni_cluster AS p
@@ -1167,17 +1168,19 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
         LIMIT 500
         """;
 
-    /// <summary>#12875: a lower server id raises a cluster's alerts while its newest snapshot is within this many of its own collection intervals.</summary>
+    /// <summary>#12875: the lowest server id whose newest snapshot is within this many of its own collection intervals raises a cluster's alerts.</summary>
     internal const int PatroniOwnerFreshIntervals = 3;
 
     /// <summary>#12875: the Patroni snapshot the two cluster alerts judge, in one round trip.</summary>
     public async Task<PostgresPatroniRead> GetPatroniAsync(int serverId, Func<int, int> collectorMinutesOf, CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
+        TimeSpan FreshFor(int id) => TimeSpan.FromMinutes(PatroniOwnerFreshIntervals * Math.Max(1, collectorMinutesOf(id)));
         await using var command = _postgres.CreateCommand(PatroniSql);
         command.CommandTimeout = DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds;
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(now - TimeSpan.FromHours(24), DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(now - FreshFor(serverId), DateTimeKind.Unspecified));
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         DateTime? newest = null;
@@ -1193,7 +1196,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
             var otherIds = reader.GetFieldValue<int[]>(3);
             var otherTimes = reader.GetFieldValue<DateTime[]>(4);
             taken = otherIds.Where((id, i) =>
-                now - DateTime.SpecifyKind(otherTimes[i], DateTimeKind.Utc) <= TimeSpan.FromMinutes(PatroniOwnerFreshIntervals * Math.Max(1, collectorMinutesOf(id)))).Any();
+                now - DateTime.SpecifyKind(otherTimes[i], DateTimeKind.Utc) <= FreshFor(id)).Any();
             if (!reader.IsDBNull(5))
             {
                 members.Add(new PostgresPatroniMember(

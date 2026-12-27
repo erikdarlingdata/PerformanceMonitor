@@ -816,6 +816,14 @@ public static class PgTargetConnectionNames
     public const string ApplicationHolderIdle = "holder_app_idle:";
     public const string HoldersTotal = "holders_total";
     public const string HoldersLongIdle = "holders_long_idle";
+    /// <summary>Connections of the capture in groups past the collector's cap, stored without a name (#13474).</summary>
+    public const string HoldersUnnamed = "holders_unnamed";
     public const string NewByApplication = "new_app:";
     public const string NewByClient = "new_client:";
+    /// <summary>New connections of the capture in groups past the collector's cap, stored without a name (#13474).</summary>
+    public const string NewUnnamed = "new_unnamed";
+
+    /// <summary>True when the largest name stays the largest even if every unnamed connection belongs to one other name.</summary>
+    public static bool LargestIsCertain(IReadOnlyList<double> namedDescending, double unnamed) =>
+        namedDescending.Count > 0 && namedDescending[0] - (namedDescending.Count > 1 ? namedDescending[1] : 0) >= unnamed;
 }

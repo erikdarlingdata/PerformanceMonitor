@@ -2529,8 +2529,8 @@ public static class FactAdvice
         if (!facts.TryGetValue("ANOMALY_WAIT_PROFILE", out var f))
             return fallback;
 
-        // Top contributors: metadata keys "contrib_<TYPE>" → value = the type's total wait ms; name
-        // them in descending order.
+        // Top contributors: metadata keys "contrib_<TYPE>" → value = the type's total wait ms over the span the fact was
+        // scored on (one hour when it carries tile_local_hour, else the window), named in descending order.
         // A contributor the firing young-baseline bar left out (bar_excluded_<TYPE>) is ranked after the ones that counted
         // and labelled; with no marker the order and text are unchanged.
         var contributors = f.Metadata
@@ -2549,9 +2549,12 @@ public static class FactAdvice
         var current = f.Metadata.GetValueOrDefault("current_ms_per_sec");
         var mean = f.Metadata.GetValueOrDefault("baseline_mean");
         var ratio = f.Metadata.GetValueOrDefault("ratio");
-        /* #3741: the window mean beside the peak. Nullable: absent on a fact from before the pair. */
+        /* #3741: the scored span's mean beside the peak. Nullable: absent on a fact from before the pair. */
         double? windowMean = f.Metadata.TryGetValue("avg_ms_per_sec", out var avg) ? avg : null;
         var meanModifiedZ = f.Metadata.GetValueOrDefault("mean_modified_z");
+        double? firedHour = f.Metadata.TryGetValue("tile_local_hour", out var tileHour) ? tileHour : null;
+        var span = firedHour is null ? "window" : "hour";
+        var when = firedHour is null ? "this window" : $"in the hour from {firedHour.Value:00}:00 (server time)";
 
         string inv;
         string headline;
@@ -2576,23 +2579,23 @@ public static class FactAdvice
             /* A mean that prints the same as the peak is one collection, so there is no window-versus-sample contrast to state. */
             var hotClause = windowMean is not null && $"{windowMean.Value:0.#}" == $"{current:0.#}"
                 ? ""
-                : " (the average was high across the window, so this is not one hot collection)";
+                : $" (the average was high across the {span}, so this is not one hot collection)";
             var meanClause = windowMean is null
                 ? ""
                 : meanModifiedZ > 0
-                    ? $"; the window's mean of {windowMean.Value:0.#} ms/sec sat {SigmaText(meanModifiedZ)} above its normal level{hotClause}"
+                    ? $"; the {span}'s mean of {windowMean.Value:0.#} ms/sec sat {SigmaText(meanModifiedZ)} above its normal level{hotClause}"
                     : mean > 0
-                        ? $"; the window's mean of {windowMean.Value:0.#} ms/sec was roughly {RatioText(windowMean.Value / mean)}× that baseline{hotClause}"
+                        ? $"; the {span}'s mean of {windowMean.Value:0.#} ms/sec was roughly {RatioText(windowMean.Value / mean)}× that baseline{hotClause}"
                         : "";
             inv =
-                $"The all-types wait rate peaked at about {current:0.#} ms/sec this window, roughly {RatioText(ratio)}× the " +
+                $"The all-types wait rate peaked at about {current:0.#} ms/sec {when}, roughly {RatioText(ratio)}× the " +
                 $"{mean:0.#} ms/sec normal for this hour-of-week, led by {topList}{meanClause}. This is a shift in the overall wait " +
                 "profile, not necessarily a sustained problem: check whether it coincides with a workload change, a deploy, " +
                 "or a one-off event before treating it as chronic.";
         }
 
         var rem =
-            "Open the Wait Stats tab and zoom to this window to see which of the named types drove the shift, then chase " +
+            $"Open the Wait Stats tab and zoom to this {span} to see which of the named types drove the shift, then chase " +
             "the dominant one with its normal playbook. If the elevated profile persists across windows, the threshold-based " +
             "finding for the leading wait type will fire and the standard advice applies.";
 
