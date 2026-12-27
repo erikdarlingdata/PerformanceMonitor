@@ -15,6 +15,8 @@ const ctxSource = fs.readFileSync(path.join(path.dirname(pagePath), "..", "mute-
 let expiredCalls = 0;
 let nextResponse = { status: 200, text: "" };
 const windowStub = { history: { replaceState() {} }, location: { hash: "" } };
+/* The first node under `node`, itself included, that `test` accepts. */
+const find = (node, test) => (test(node) ? node : (node.children || []).reduce((hit, n) => hit || find(n, test), null));
 const context = vm.createContext({
   console, URLSearchParams, window: windowStub,
   fetch: async () => ({ status: nextResponse.status, text: async () => nextResponse.text }),
@@ -24,7 +26,8 @@ const context = vm.createContext({
   storeHeaders: (h) => h, /* util.js: adds X-Darling-Store behind a front door (#6840); a store is not behind one */
   el: (tag, attrs = {}, children = []) => ({
     tag, attrs: { ...attrs }, setAttribute(k, v) { this.attrs[k] = v; }, value: attrs.value, textContent: attrs.text || "", children: children.filter(Boolean),
-    appendChild(c) { this.children.push(c); }, addEventListener() {},
+    appendChild(c) { this.children.push(c); }, on: {}, addEventListener(type, handler) { this.on[type] = handler; },
+    querySelector(t) { return find(this, (n) => n.tag === t); },
   }),
 });
 vm.runInContext(metricNames + "\n" + source + "\nglobalThis.__p = { openShipped: (f) => { openForm(f); return form.values; }, TEXT_FIELDS, actionOf, scheduleOf, scheduleCell, valuesOf, formToCreateBody, buildPatch, isEmptyCreate, interpretWrite, EMPTY_CREATE_WARNING, send, closeForm, parsePrefill, openForm: (f) => { form = { errors: {}, ...f }; }, setLast: (v) => { lastPrefillQuery = v; }, getLast: () => lastPrefillQuery, fieldRow, submit };", context);
@@ -109,6 +112,49 @@ const scenarios = {
       edited: p.openShipped({ mode: "edit", id: "r1", original, values: p.valuesOf(original) }).expires_at_utc,
       cleared: j(p.formToCreateBody(cleared)),
     };
+  },
+  /* #13395: the expiry box after each thing a person does on the drawn form. `end` is what the box shows, `sent` what a save sends. */
+  scheduleEnd: () => {
+    const open = (f) => {
+      p.openShipped(f);
+      const tree = vm.runInContext("formNode()", context);
+      const box = (key) => find(tree, (n) => n.attrs && n.attrs["data-field"] === key);
+      const end = () => box("expires_at_utc").value;
+      const step = () => ({ end: end(), sent: j(p.formToCreateBody(vm.runInContext("form.values", context))).expires_at_utc ?? null });
+      return {
+        step,
+        type: (key, value) => { box(key).value = value; box(key).on.input(); return step(); },
+        tick: (on) => { const day = find(tree, (n) => n.attrs && n.attrs["data-day"] === "Sat"); day.checked = on; day.on.change(); return step(); },
+      };
+    };
+    const fresh = open({ mode: "create", values: {} });
+    const untouched = {
+      start: fresh.step(), time: fresh.type("recur_start", "22:00"), timeCleared: fresh.type("recur_start", ""),
+      day: fresh.tick(true), dayCleared: fresh.tick(false),
+    };
+    const typed = open({ mode: "create", values: {} });
+    typed.type("expires_at_utc", "2099-01-01T06:00");
+    const blanked = open({ mode: "create", values: {} });
+    blanked.type("expires_at_utc", "");
+    const edited = open({ mode: "edit", id: "r1", original: expiring, values: p.valuesOf(expiring) });
+    return {
+      untouched,
+      typed: [typed.type("recur_start", "22:00").end, typed.type("recur_start", "").end],
+      blanked: [blanked.type("recur_start", "22:00").end, blanked.type("recur_start", "").end],
+      edited: [edited.step().end, edited.type("recur_start", "22:00").end, edited.type("recur_start", "").end],
+    };
+  },
+  /* #13395: which box holds the refusal when the server answers a save with MUTE_REFUSAL. */
+  refusalBox: async () => {
+    nextResponse = { status: 400, text: process.env.MUTE_REFUSAL };
+    p.openShipped({ mode: "create", values: { metric_name: "High CPU" } });
+    vm.runInContext("formNode()", context);
+    await p.submit();
+    const tree = vm.runInContext("formNode()", context);
+    const holds = (n) => !!find(n, (x) => x.attrs && x.attrs.role === "alert");
+    const fields = [];
+    find(tree, (n) => { if (n.tag === "label" && holds(n)) fields.push(n.children[1].attrs["data-field"]); return false; });
+    return { fields };
   },
   metricChoices: () => {
     p.openForm({ mode: "create", values: {} });

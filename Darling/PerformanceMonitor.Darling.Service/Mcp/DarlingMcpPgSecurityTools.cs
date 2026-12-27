@@ -37,6 +37,7 @@ public sealed class DarlingMcpPgSecurityTools
         "Server checks appear once, database checks once per database. item_count counts everything found. items holds at most 50, worst first. " +
         "what_it_means explains the check, and how_to_fix (warning and review only) is text to read, never run by this product. " +
         "old true means the row is not current: more than a day old, or a newer run did not read its database. databases_not_read names the databases that the newest run did not read. " +
+        "last_run_failed true means the latest run gave no complete result: the checks are from results_at, and not_read_note has the error. " +
         "Status words: unavailable (the collector has stored nothing: hints.reason is no_run or last_run_failed), precondition (the collector's latest run was refused), not_collected (the engine has no such data).")]
     public static async Task<string> GetPgSecurityChecks(
         NpgsqlDataSource postgres,
@@ -71,11 +72,18 @@ public sealed class DarlingMcpPgSecurityTools
             }
 
             var notRead = await DarlingPgSecurityChecksReader.GetNotReadDatabasesAsync(postgres, resolved.ServerId, cancellationToken);
+            var (lastStatus, lastError, lastAt) = await DarlingPgSecurityChecksReader.GetLastRunAsync(postgres, resolved.ServerId, cancellationToken);
+            var resultsAt = rows.Max(r => r.CapturedAt);
+            var lastRunFailed = PgSecurityCheckText.LastRunFailedNote(lastStatus, lastError, lastAt, resultsAt);
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
+                results_at = DateTime.SpecifyKind(resultsAt, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture),
+                last_run_failed = lastRunFailed is not null,
                 databases_not_read = notRead,
-                not_read_note = notRead.Count == 0 ? null : PgSecurityCheckText.NotReadFull(notRead),
+                /* The page draws this note above the table, so a failed last run is said here too. */
+                not_read_note = lastRunFailed is null && notRead.Count == 0 ? null
+                    : string.Join(' ', new[] { lastRunFailed?.Full, PgSecurityCheckText.NotReadFull(notRead) }.Where(t => !string.IsNullOrEmpty(t))),
                 checks = rows.Select(r => new
                 {
                     check_name = r.CheckName,

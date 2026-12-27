@@ -37,7 +37,7 @@ public sealed class RdsCpuIngestor
     private static readonly TimeSpan LookbackWindow = TimeSpan.FromMinutes(15);
 
     /// <summary>The furthest back a run reads from an old watermark, whatever the schedule or however long the service was stopped.</summary>
-    internal static readonly TimeSpan MaxReadWindow = TimeSpan.FromHours(24);
+    internal static readonly TimeSpan MaxReadWindow = PerformanceMonitor.Darling.Storage.DarlingPgCpuUtilizationReader.LongestCatchup;
 
     /// <summary>The run's note when the watermark is older than <see cref="MaxReadWindow"/>.</summary>
     internal const string ReadGapNote =

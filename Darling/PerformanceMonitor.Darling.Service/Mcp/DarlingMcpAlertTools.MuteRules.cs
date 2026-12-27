@@ -198,6 +198,11 @@ public sealed partial class DarlingMcpAlertTools
                 return Outcome("invalid", coreRecurrenceProblem + " Nothing was written.");
             }
 
+            if (NoWindowRefusal(rule, rule.CreatedAtUtc, "expires_at_utc") is { } coreNoWindow)
+            {
+                return Outcome("invalid", coreNoWindow);
+            }
+
             /* #7040: the store's own zone check, on top of the host's: a zone its tzdata lacks reads as outside the window, so it is refused here. */
             if (await store.RecurrenceRefusalAsync(rule) is { } coreZoneProblem)
             {
@@ -583,6 +588,11 @@ public sealed partial class DarlingMcpAlertTools
                 return Outcome("invalid", mergedRecurrenceProblem + " Nothing was written.");
             }
 
+            if (NoWindowRefusal(merged, DateTime.UtcNow, "expires_at_utc", existing) is { } mergedNoWindow)
+            {
+                return Outcome("invalid", mergedNoWindow);
+            }
+
             /* #7040: the store's own zone check, on top of the host's: a zone its tzdata lacks reads as outside the window, so it is refused here. */
             if (await store.RecurrenceRefusalAsync(merged) is { } mergedZoneProblem)
             {
@@ -744,6 +754,12 @@ public sealed partial class DarlingMcpAlertTools
     internal static string? WindowRefusal(DateTime? startsAtUtc, DateTime? expiresAtUtc) =>
         startsAtUtc.HasValue && expiresAtUtc.HasValue && expiresAtUtc.Value <= startsAtUtc.Value
             ? $"The end ({expiresAtUtc.Value.ToString("o", CultureInfo.InvariantCulture)}) must be after the start ({startsAtUtc.Value.ToString("o", CultureInfo.InvariantCulture)}). Nothing was written."
+            : null;
+
+    /// <summary>The refusal for a repeating rule that expires before a window opens (#13395), or null. An update passes the stored rule.</summary>
+    internal static string? NoWindowRefusal(MuteRule rule, DateTime nowUtc, string field, MuteRule? stored = null) =>
+        rule.ExpiresBeforeAnyWindow(nowUtc, stored)
+            ? $"'{field}' comes before the next repeat window opens, so the rule would never apply. Set a later time, or none for a rule that does not expire. Nothing was written."
             : null;
 
     /// <summary>Whether two rules agree on every field update_mute_rule can move — the 'unchanged'

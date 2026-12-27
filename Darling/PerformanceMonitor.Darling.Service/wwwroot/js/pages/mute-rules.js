@@ -417,8 +417,19 @@ function openForm(f) {
   /* A new rule's schedule zone starts as the browser's; it rides along only when times are filled in (see scheduleOf). */
   if (form.values[RECUR_ZONE] == null) form.values[RECUR_ZONE] = browserZoneOrBlank();
   /* #12805: a new rule, from a link too, starts with an end so a forgotten mute does not last forever. A cleared box means never. */
-  if (form.mode === "create" && form.values[EXPIRY] == null) form.values[EXPIRY] = isoToLocalInput(new Date(Date.now() + NEW_RULE_LASTS_MS).toISOString());
+  if (form.mode === "create" && form.values[EXPIRY] == null) {
+    form.defaultEnd = form.values[EXPIRY] = isoToLocalInput(new Date(Date.now() + NEW_RULE_LASTS_MS).toISOString());
+  }
   drawForm();
+}
+
+/** #13395: a repeating rule has no default end, since it could pass before the first window opens. An end the person set stays. */
+function followSchedule() {
+  if (!form.defaultEnd) return;
+  const { input } = form.boxes[EXPIRY];
+  /* A half-typed box reads as "" and sends no input event, so writing to it would blank what was typed. */
+  if (input.validity && input.validity.badInput) return;
+  form.values[EXPIRY] = input.value = scheduleOf(form.values) ? "" : form.defaultEnd;
 }
 
 function drawForm() {
@@ -519,6 +530,7 @@ function scheduleNode() {
       const now = form.values[RECUR_DAYS].filter((x) => x !== d);
       if (box.checked) now.push(d);
       form.values[RECUR_DAYS] = DAY_NAMES.filter((x) => now.includes(x));
+      followSchedule();
       form.confirmEmpty = false;
     });
     return el("label", { class: "mute-day" }, [box, el("span", { text: " " + d })]);
@@ -549,6 +561,8 @@ function fieldRow(key, label, type) {
   const input = el("input", { type, class: "mute-input", value: form.values[key] || "", "aria-label": label, "data-field": key });
   input.addEventListener("input", () => {
     form.values[key] = input.value;
+    if (key === EXPIRY) form.defaultEnd = null;
+    else if (SCHEDULE_KEYS.includes(key)) followSchedule();
     form.confirmEmpty = false;
   });
   const row = el("label", { class: "mute-field" }, [
