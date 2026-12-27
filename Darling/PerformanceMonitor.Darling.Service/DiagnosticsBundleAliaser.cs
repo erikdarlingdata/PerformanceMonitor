@@ -386,6 +386,48 @@ internal sealed class BundleAliaser
         }
     }
 
+    /* An ARN in AWS's own words: the caller's identity and the resource of a refused call. A role name may hold a comma, so only
+       a comma before the next ARN ends one. */
+    private static readonly Regex s_arn = new(
+        @"arn:aws(?:-[a-z]+)*:[a-z0-9-]+:[a-z0-9-]*:(?<account>[0-9]{12})?:(?<resource>(?:(?!,arn:)[^\s""'<>;()\[\]])+)",
+        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+
+    /// <summary>AWS's own path words in an ARN's resource (<c>log-group:/aws/rds/instance/name/postgresql</c>), which name no one.</summary>
+    private static readonly HashSet<string> s_arnWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "aws", "rds", "cluster", "postgresql", "error", "log-stream", "service-role", "aws-service-role",
+    };
+
+    /// <summary>Adds the account id of every ARN in <paramref name="text"/> and each part of its resource after the type
+    /// (<c>assumed-role/name/session</c>, <c>db:name</c>), so each is replaced on its own too.</summary>
+    internal void RegisterArns(string text)
+    {
+        if (text.IndexOf("arn:aws", StringComparison.Ordinal) < 0)
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (Match m in s_arn.Matches(text))
+            {
+                AddName(AliasKind.Role, m.Groups["account"].Value);
+                foreach (var part in m.Groups["resource"].Value.Split(':', '/').Skip(1))
+                {
+                    var name = part.TrimEnd('.', ',');
+                    if (name.Any(char.IsAsciiLetterOrDigit) && !s_vocabulary.Contains(name) && !s_arnWords.Contains(name))
+                    {
+                        AddName(AliasKind.Role, name);
+                    }
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            /* A pathological text adds no names here; the verifier still scans for every name already known. */
+        }
+    }
+
     /// <summary>Adds each comma-separated name in <paramref name="list"/> (a connection string's <c>Host</c> may hold several).</summary>
     internal void AddNameList(AliasKind kind, string? list)
     {
@@ -410,6 +452,7 @@ internal sealed class BundleAliaser
         {
             case JsonValue plain when plain.TryGetValue<string>(out var plainText):
                 RegisterQuotedAccounts(plainText);
+                RegisterArns(plainText);
                 break;
             case JsonObject obj:
                 foreach (var (key, value) in obj)
@@ -454,6 +497,7 @@ internal sealed class BundleAliaser
 
         redacted = SecretTextGuard.RedactText(redacted);
         RegisterQuotedAccounts(redacted);
+        RegisterArns(redacted);
         try
         {
             return Scanner().Replace(redacted, Evaluate);
