@@ -156,7 +156,7 @@ public partial class TimeRangeSlicerControl : UserControl
         /* The host loads its grid for the whole window before it loads the slicer, so a carried selection goes to the grid the
            way the handles send one: the grid then reads the range the highlight shows. */
         if (carried is not null && IsNarrowed)
-            FireRangeChanged();
+            FireRangeChanged(carried: true);
     }
 
     /// <summary>
@@ -270,7 +270,7 @@ public partial class TimeRangeSlicerControl : UserControl
     private (DateTime StartUtc, DateTime EndUtc) Selected => StripSelection.Snap(_rangeStart, _rangeEnd, DataStartUtc, DataEndUtc, _bucketMinutes);
 
     /// <summary>#13019: raises the selection again, for a grid that a failed load left on another range.</summary>
-    internal void RaiseSelection() => FireRangeChanged();
+    internal void RaiseSelection() => FireRangeChanged(carried: true);
 
     public DateTime? SelectionStartUtc => _data.Count > 0 ? Selected.StartUtc : null;
     public DateTime? SelectionEndUtc => _data.Count > 0 ? Selected.EndUtc : null;
@@ -686,14 +686,14 @@ public partial class TimeRangeSlicerControl : UserControl
         return true;
     }
 
-    private void FireRangeChanged()
+    private void FireRangeChanged(bool carried = false)
     {
         if (_data.Count == 0) return;
         /* Whole buckets inside the loaded window: the grid's own load reads exactly that window, so the range sent never reaches past
            its ends and the "All" chip reads the rows the load reads. */
         var (startUtc, endUtc) = Selected;
         var windowStart = DateTime.SpecifyKind(DataStartUtc, DateTimeKind.Utc);
-        RangeChanged?.Invoke(this, new SlicerRangeEventArgs(startUtc, endUtc, SlicerRangeEventArgs.ReadStartFor(startUtc, windowStart)));
+        RangeChanged?.Invoke(this, new SlicerRangeEventArgs(startUtc, endUtc, SlicerRangeEventArgs.ReadStartFor(startUtc, windowStart), carried));
     }
 }
 
@@ -709,8 +709,12 @@ public class SlicerRangeEventArgs : EventArgs
     /// </summary>
     public DateTime ReadStartUtc { get; }
 
-    public SlicerRangeEventArgs(DateTime startUtc, DateTime endUtc, DateTime? readStartUtc = null)
+    /// <summary>True when the strip raised its own selection again, false for a range the user picked.</summary>
+    public bool Carried { get; }
+
+    public SlicerRangeEventArgs(DateTime startUtc, DateTime endUtc, DateTime? readStartUtc = null, bool carried = false)
     {
+        Carried = carried;
         StartUtc = startUtc;
         EndUtc = endUtc;
         ReadStartUtc = readStartUtc ?? startUtc;

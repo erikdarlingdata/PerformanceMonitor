@@ -480,18 +480,23 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null || _credentialResolver == null) return;
 
-        var gen = 0;
+        /* #13502: claimed before the credentials are resolved. A refused server is still the newest choice, so the rows of the
+           server before it must not arrive under it. */
+        var gen = _loads.Claim(nameof(LoadRecommendationsAsync));
         try
         {
             var selectedServer = ServerSelector.SelectedItem as Models.ServerConnection;
             var connectionString = selectedServer == null ? null : _credentialResolver.GetConnectionString(selectedServer);
-            if (string.IsNullOrEmpty(connectionString)) return;
+            if (string.IsNullOrEmpty(connectionString))
+            {
+                /* The load this one replaced no longer writes the caption. */
+                if (RecommendationsCountIndicator.Text == RecommendationsLoadingText)
+                {
+                    RecommendationsCountIndicator.Text = RecommendationsFailedText;
+                }
 
-            /* Claimed here and not at the top of the method: the return above paints nothing, so a claim
-               above it would supersede an in-flight load and then leave without replacing its paint —
-               switching from a credentialed server to one with no resolvable credentials would strand the
-               grid on the first server's answer. Caught in review on this change. */
-            gen = _loads.Claim(nameof(LoadRecommendationsAsync));
+                return;
+            }
 
             /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
             RecommendationsCountIndicator.Text = RecommendationsLoadingText;
@@ -533,8 +538,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load recommendations: {ex.Message}", ex);
-            /* A load that never claimed painted nothing, and a superseded load's failure must not overwrite the newest load's caption. */
-            if (gen == 0) return;
+            /* A superseded load's failure must not overwrite the newest load's caption. */
             if (_loads.Superseded(nameof(LoadRecommendationsAsync), gen)) return;
             /* Whatever ended the load, the caption must not keep saying it is loading: the grid under it already shows the last rows it was given. */
             if (RecommendationsCountIndicator.Text == RecommendationsLoadingText)
