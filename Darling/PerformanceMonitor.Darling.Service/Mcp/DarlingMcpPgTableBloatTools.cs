@@ -536,6 +536,12 @@ public sealed class DarlingMcpPgTableBloatTools
                 postgres, serverId, serverName, end, DarlingMcpWindowNotice.FinishEmpty(answer, notice), cancellationToken, start);
         }
 
+        if (probe.SnapshotsInWindow == 0
+            && await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, serverId, start, end, hints, cancellationToken) is { } addedLater)
+        {
+            return addedLater;
+        }
+
         return await DarlingServerOfflineNote.UnavailableAsync(
             postgres, serverId, serverName,
             probe.RowsEver > 0

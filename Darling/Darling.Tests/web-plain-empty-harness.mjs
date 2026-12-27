@@ -72,6 +72,14 @@ out.panelOwnLine = describe(panelEmptyStrip({ extensionMissingLine: "pg_stat_kca
 out.sourceUnreadable = describe(panelEmptyStrip({}, {
   kind: "empty", status: "precondition", message: longMessage, hints: { reason: "source_unreadable", collector: "pg_column_stats" },
 }));
+/* #13734: two setup states that are no missing extension, live and past. */
+for (const reason of ["performance_insights_off", "auto_explain_not_loaded"]) {
+  const shown = (past_range) => describe(panelEmptyStrip({ extensionMissingLine: "An extension is not installed." }, {
+    kind: "empty", status: "precondition", message: longMessage, hints: { reason, extensions: [], past_range },
+  }));
+  out[reason] = shown(false);
+  out[reason + "_past"] = shown(true);
+}
 /* #13447: a range that is over tells its cause in the past. */
 out.pastSourceUnreadable = describe(panelEmptyStrip({}, {
   kind: "empty", status: "precondition", message: longMessage, hints: { reason: "source_unreadable", collector: "pg_column_stats", past_range: true },
