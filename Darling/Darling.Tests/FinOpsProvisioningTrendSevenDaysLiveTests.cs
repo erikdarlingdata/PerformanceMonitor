@@ -240,6 +240,45 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         Assert.Contains(time, FinOpsUtilizationFigures.Explanation(dto!, CultureInfo.InvariantCulture), StringComparison.Ordinal);
     });
 
+    /// <summary>#13616: the inventory takes the role from the newest availability group snapshot since the properties row, so a failover shows at once.
+    /// A second group this server is a secondary of, a RESOLVING row and a snapshot from before the properties row change nothing.</summary>
+    [Theory]
+    [InlineData("Secondary", "SECONDARY", "PRIMARY", "Primary", ProvisioningVerdict.RightSized)]
+    [InlineData("Primary", "PRIMARY", "SECONDARY", "Secondary", ProvisioningVerdict.NotJudgedSecondary)]
+    [InlineData("Secondary", null, null, "Secondary", ProvisioningVerdict.NotJudgedSecondary)]
+    [InlineData("Primary", "SECONDARY", null, "Primary", ProvisioningVerdict.RightSized)]
+    public Task TheInventoryRole_IsTheNewestSnapshotSinceThePropertiesRow(string storedRole, string? before, string? after, string role, string verdict) => WithStoreAsync(async (dataSource, today, ct) =>
+    {
+        var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        {
+            for (var i = 1; i <= 12; i++)
+                await SeedCpuAsync(connection, nowUtc.AddMinutes(-i), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, engine_edition, cpu_count, ag_replica_role) VALUES ($1, $2, $3, $4, 'Enterprise Edition', 3, 8, $5)",
+                CollectionIdGenerator.Next(), nowUtc.AddHours(-6), ServerId, ServerName, storedRole);
+            foreach (var (hoursBack, group, local) in new[] { (7, "ag", before), (4, "ag", after), (4, "ag2", after is null ? null : "SECONDARY"), (1, "ag", after is null ? null : "RESOLVING") })
+            {
+                if (local is null) continue;
+                foreach (var isLocal in new[] { true, false })
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                        CollectionIdGenerator.Next(), nowUtc.AddHours(-hoursBack), ServerId, ServerName, group, isLocal ? "one" : "two",
+                        isLocal ? local : local == "PRIMARY" ? "SECONDARY" : "PRIMARY", isLocal);
+                }
+            }
+        }
+
+        var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
+        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
+        var metrics = await DarlingFinOpsInventoryReader.GetServerMetricsAsync(dataSource, rollups, coverage, 30, cancellationToken: ct);
+        var row = (await DarlingFinOpsInventoryReader.GetServerInventoryAsync(dataSource, 30, cancellationToken: ct)).Single(r => r.ServerId == ServerId);
+        var facts = await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(dataSource, ServerId, 30, ct);
+
+        Assert.Equal((role, verdict, role), (row.AgReplicaRole, metrics[ServerId].ProvisioningStatus, facts!.AgReplicaRole));
+    });
+
     private static DateTime[] SevenDays(DateTime today) => Enumerable.Range(0, 7).Select(i => today.AddDays(i - 6)).ToArray();
 
     private static async Task WithStoreAsync(Func<NpgsqlDataSource, DateTime, CancellationToken, Task> body)

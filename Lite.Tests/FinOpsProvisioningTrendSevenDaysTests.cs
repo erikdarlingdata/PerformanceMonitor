@@ -192,6 +192,44 @@ VALUES ($1, $2, $3, 'trend-seven-days', 2000, 1000, 1000, 200, 512, 50)", nowUtc
         Assert.Equal(("RIGHT_SIZED", "Health: -", 1000), (row!.ProvisioningStatus, row.HealthScoreText, row.TotalMemoryMb));
     }
 
+    /// <summary>#13616: the inventory takes the role from the newest availability group snapshot since the properties row, so a failover shows at once.
+    /// A second group this server is a secondary of, a RESOLVING row and a snapshot from before the properties row change nothing.</summary>
+    [Theory]
+    [InlineData("Secondary", "SECONDARY", "PRIMARY", "RIGHT_SIZED")]
+    [InlineData("Primary", "PRIMARY", "SECONDARY", "NOT_JUDGED_SECONDARY")]
+    [InlineData("Secondary", null, null, "NOT_JUDGED_SECONDARY")]
+    [InlineData("Primary", "SECONDARY", null, "RIGHT_SIZED")]
+    public async Task TheInventoryVerdict_TakesTheRoleOfTheNewestSnapshotSinceThePropertiesRow(string storedRole, string? before, string? after, string verdict)
+    {
+        using var duckDb = new DuckDbInitializer(Path.Combine(_dir, "inventory-role.duckdb"));
+        await duckDb.InitializeFromTemplateAsync();
+        var nowUtc = DateTime.UtcNow;
+        for (var i = 1; i <= 12; i++)
+            await SeedCpuAsync(duckDb, nowUtc.AddMinutes(-i));
+        await ExecAsync(duckDb, @"
+INSERT INTO memory_stats
+    (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, total_server_memory_mb, target_server_memory_mb, buffer_pool_mb, max_workers_count, current_workers_count)
+VALUES ($1, $2, $3, 'trend-seven-days', 8192, 3000, 4000, 2000, 512, 50)", nowUtc.AddMinutes(-5));
+        await ExecAsync(duckDb, $@"
+INSERT INTO server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role)
+VALUES ($1, $2, $3, 'trend-seven-days', 'Enterprise Edition', '16.0.4150.1', 'RTM', 3, 8, 1, 16384, '{storedRole}')", nowUtc.AddHours(-6));
+        foreach (var (hoursBack, group, local) in new[] { (7, "ag", before), (4, "ag", after), (4, "ag2", after is null ? null : "SECONDARY"), (1, "ag", after is null ? null : "RESOLVING") })
+        {
+            if (local is null) continue;
+            foreach (var (replica, replicaRole, isLocal) in new[] { ("one", local, "true"), ("two", local == "PRIMARY" ? "SECONDARY" : "PRIMARY", "false") })
+            {
+                await ExecAsync(duckDb, $@"
+INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local)
+VALUES ($1, $2, $3, 'trend-seven-days', '{group}', '{replica}', '{replicaRole}', {isLocal})", nowUtc.AddHours(-hoursBack));
+            }
+        }
+
+        var metrics = await new LocalDataService(duckDb).GetServerMetricsAsync();
+
+        Assert.Equal(verdict, metrics[ServerId].ProvisioningStatus);
+    }
+
     /// <summary>A fixed-offset zone whose wall clock reads about noon at <paramref name="nowUtc"/>.</summary>
     private static TimeZoneInfo NoonZone(DateTime nowUtc)
     {
