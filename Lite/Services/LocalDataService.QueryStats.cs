@@ -472,7 +472,8 @@ SELECT
         int serverId,
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
-        IReadOnlyList<string>? databaseNames = null)
+        IReadOnlyList<string>? databaseNames = null,
+        QueryTagReadScope? tags = null)
     {
         using var _q = TimeQuery("GetQueryStatsComparisonAsync", "v_query_stats comparison");
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
@@ -483,6 +484,8 @@ SELECT
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         var dbClause = BuildDbInClause(databaseNames, "database_name", 6, out var dbValues);
+        /* #13522: the tag cuts both windows before their first 100 are picked. */
+        dbClause += QueryTagReadScope.HashToken("query_hash");
 
         command.CommandText = @"
 WITH top_current AS (
@@ -558,6 +561,7 @@ FULL OUTER JOIN baseline_period b
   ON  c.database_name IS NOT DISTINCT FROM b.database_name
   AND c.query_hash IS NOT DISTINCT FROM b.query_hash;";
 
+        if (tags is not null) command.CommandText = tags.Apply(command.CommandText, 6 + dbValues.Count);
         command.CommandText = SwapArchiveView(command.CommandText, "query_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = currentStart });
@@ -566,6 +570,8 @@ FULL OUTER JOIN baseline_period b
         command.Parameters.Add(new DuckDBParameter { Value = baselineEnd });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        foreach (var id in tags?.ParameterValues ?? [])
+            command.Parameters.Add(new DuckDBParameter { Value = id });
 
         var items = new List<QueryStatsComparisonItem>();
         using var reader = await command.ExecuteReaderAsync();
@@ -1427,7 +1433,8 @@ LEFT JOIN texts t ON t.sql_handle = j.text_handle;";
         int serverId,
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
-        IReadOnlyList<string>? databaseNames = null)
+        IReadOnlyList<string>? databaseNames = null,
+        QueryTagReadScope? tags = null)
     {
         using var _q = TimeQuery("GetProcedureStatsComparisonAsync", "v_procedure_stats comparison");
         /* #7256: the statement reads procedure_stats and query_stats (the text lookup), and each is read as its hot table alone when its own
@@ -1441,7 +1448,8 @@ LEFT JOIN texts t ON t.sql_handle = j.text_handle;";
         using var command = connection.CreateCommand();
         var dbClause = BuildDbInClause(databaseNames, "database_name", 6, out var dbValues);
 
-        command.CommandText = ProcedureStatsComparisonSql(dbClause);
+        command.CommandText = ProcedureStatsComparisonSql(dbClause + QueryTagReadScope.ObjectToken("database_name", "schema_name", "object_name"));
+        if (tags is not null) command.CommandText = tags.Apply(command.CommandText, 6 + dbValues.Count);
 
         command.CommandText = SwapViews(command.CommandText, tables, relationFor);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -1451,6 +1459,8 @@ LEFT JOIN texts t ON t.sql_handle = j.text_handle;";
         command.Parameters.Add(new DuckDBParameter { Value = baselineEnd });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        foreach (var id in tags?.ParameterValues ?? [])
+            command.Parameters.Add(new DuckDBParameter { Value = id });
 
         var items = new List<ProcedureStatsComparisonItem>();
         using var reader = await command.ExecuteReaderAsync();

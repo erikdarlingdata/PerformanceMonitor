@@ -318,7 +318,7 @@ public partial class ViewerServerTab
     /// #11493: starts the Top Queries comparison read, or returns null when Compare is None (no read starts). A load starts it beside the
     /// grid and slicer reads, since nothing in it uses their answers, and applies it with <see cref="ApplyQueryStatsComparisonAsync"/>.
     /// </summary>
-    private ComparisonRead<QueryStatsComparisonItem>? StartQueryStatsComparison(DateTime currentStart, DateTime currentEnd, ViewerLoadTimer? timer = null)
+    private ComparisonRead<QueryStatsComparisonItem>? StartQueryStatsComparison(DateTime currentStart, DateTime currentEnd, QueryTagFilter? tags, ViewerLoadTimer? timer = null)
     {
         if (GetComparisonRange(currentStart, currentEnd) is not { } baseline)
         {
@@ -331,7 +331,7 @@ public partial class ViewerServerTab
         return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
             ?? _dataService.GetQueryStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
-                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly))))
+                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly, tags: tags))))
         {
             BaselineDataStart = () => dataStart,
             CurrentReadsRaw = () => !fromRollup,
@@ -410,7 +410,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Top Procedures grid.</summary>
-    private ComparisonRead<ProcedureStatsComparisonItem>? StartProcStatsComparison(DateTime currentStart, DateTime currentEnd, ViewerLoadTimer? timer = null)
+    private ComparisonRead<ProcedureStatsComparisonItem>? StartProcStatsComparison(DateTime currentStart, DateTime currentEnd, QueryTagFilter? tags, ViewerLoadTimer? timer = null)
     {
         if (GetComparisonRange(currentStart, currentEnd) is not { } baseline)
         {
@@ -423,7 +423,7 @@ public partial class ViewerServerTab
         return new ComparisonRead<ProcedureStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.ProcStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
             ?? _dataService.GetProcedureStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
-                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly))))
+                sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly, tags: tags))))
         {
             BaselineDataStart = () => dataStart,
             CurrentReadsRaw = () => !fromRollup,
@@ -462,7 +462,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Query Store grid.</summary>
-    private ComparisonRead<QueryStatsComparisonItem>? StartQueryStoreComparison(DateTime currentStart, DateTime currentEnd, ViewerLoadTimer? timer = null)
+    private ComparisonRead<QueryStatsComparisonItem>? StartQueryStoreComparison(DateTime currentStart, DateTime currentEnd, QueryTagFilter? tags, ViewerLoadTimer? timer = null)
     {
         if (GetComparisonRange(currentStart, currentEnd) is not { } baseline)
         {
@@ -487,7 +487,7 @@ public partial class ViewerServerTab
             }
 
             return await _dataService.GetFinishedQueryStoreComparisonAsync(
-                _server.ServerId, window, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, at => rawStart = at, default, read => dataStart = read);
+                _server.ServerId, window, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, at => rawStart = at, default, read => dataStart = read, tags);
         }
 
         return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, Timed(timer, "comparison read",

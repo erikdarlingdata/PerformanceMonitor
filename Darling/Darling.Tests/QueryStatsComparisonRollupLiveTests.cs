@@ -133,6 +133,30 @@ public sealed class QueryStatsComparisonRollupLiveTests
             }
         });
 
+    /// <summary>#13522: a query tag cuts both windows before their first 100 are picked, in the whole hours of the rollup and in the raw edges.</summary>
+    [Fact]
+    public Task Comparison_WithAQueryTag_PicksItsFirst100AmongTheTagsOwnRows() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await SeedAsync(connection, ct);
+            await RefreshAsync(connection, ct);
+            await QueryTagReadsTierLiveTests.TagAsync(connection, ServerId, "hash", "CompareTag", ["0xBULK000", "0xH0"], ct);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            Assert.True((await viewer.PlanQueryStatsComparisonWindowAsync(Current.Start, Current.End, ct)).UsesRollup);
+            async Task<List<Row>> ReadAsync(string? tag) => Rows(await viewer.GetQueryStatsComparisonAsync(ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End,
+                tags: await viewer.ResolveQueryTagFilterAsync(tag, ct), cancellationToken: ct));
+
+            var all = await ReadAsync(null);
+            Assert.DoesNotContain(all, r => r.Hash == "0xBULK000");
+            var tagged = await ReadAsync("CompareTag");
+            Assert.Equal(["0xBULK000", "0xH0"], tagged.Select(r => r.Hash).Order(StringComparer.Ordinal));
+            Assert.Equal(all.Where(r => r.Hash == "0xH0"), tagged.Where(r => r.Hash == "0xH0"));
+            Assert.All(tagged, r => Assert.True(r.Exec > 0 && r.BaselineExec > 0));
+            var untagged = await ReadAsync(ViewerDataService.UntaggedChoice);
+            Assert.True(untagged.Count >= 100 && !untagged.Any(r => r.Hash is "0xBULK000" or "0xH0"), $"untagged answered {untagged.Count} rows");
+        });
+
     [Fact]
     public Task Comparison_WhenTheBaselinesRawRowsAreGone_StillAnswersItFromTheRollup() =>
         WithStoreAsync(async (scratch, connection, ct) =>

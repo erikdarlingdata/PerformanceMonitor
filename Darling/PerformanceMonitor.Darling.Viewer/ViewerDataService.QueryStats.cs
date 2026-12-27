@@ -1127,7 +1127,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// Top-Queries comparison over current and baseline windows, so NEW and GONE queries surface. Joins use <c>COALESCE</c> plus an
     /// <c>IS NULL</c> pair (#5420) because <c>IS NOT DISTINCT FROM</c> is not hash-joinable, and the pair keeps NULL and empty keys
-    /// apart. $1 server_id, $2/$3 current, $4/$5 baseline (naive UTC).
+    /// apart. $1 server_id, $2/$3 current, $4/$5 baseline (naive UTC). #13522: a query tag cuts both windows before their first 100.
     /// </summary>
     public const string QueryStatsComparisonSql = """
         WITH top_current AS (
@@ -1136,6 +1136,7 @@ public sealed partial class ViewerDataService
             WHERE server_id = $1
             AND   collection_time > $2 AND collection_time <= $3
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
+            /*TAG:hash:query_hash*/
             AND   delta_execution_count > 0
             GROUP BY query_hash, database_name
             ORDER BY SUM(delta_execution_count) DESC
@@ -1147,6 +1148,7 @@ public sealed partial class ViewerDataService
             WHERE server_id = $1
             AND   collection_time > $4 AND collection_time <= $5
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
+            /*TAG:hash:query_hash*/
             AND   delta_execution_count > 0
             GROUP BY query_hash, database_name
             ORDER BY SUM(delta_execution_count) DESC
@@ -1412,6 +1414,7 @@ public sealed partial class ViewerDataService
     private static string ComparisonWindowAggregateSql(string table, string[] keys, ComparisonWindow window, int startParam, int endParam, ref int next)
     {
         var keyList = string.Join(", ", keys);
+        var tagToken = table == "procedure_stats" ? "/*TAG:object:database_name,schema_name,object_name*/" : "/*TAG:hash:query_hash*/";
         var rawColumns = $"{keyList}, delta_execution_count AS execs, delta_worker_time AS cpu, delta_elapsed_time AS elapsed, delta_logical_reads AS reads";
         string parts;
         if (window.Whole is null)
@@ -1422,6 +1425,7 @@ public sealed partial class ViewerDataService
                 WHERE server_id = $1
                 AND   collection_time > ${startParam} AND collection_time <= ${endParam}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
+                {tagToken}
                 AND   delta_execution_count > 0
                 """;
         }
@@ -1435,6 +1439,7 @@ public sealed partial class ViewerDataService
                 WHERE server_id = $1
                 AND   {range}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
+                {tagToken}
                 AND   delta_execution_count > 0
                 """;
             var hours = $"""
@@ -1443,6 +1448,7 @@ public sealed partial class ViewerDataService
                 WHERE server_id = $1
                 AND   bucket >= ${wholeStart} AND bucket < ${wholeEnd}
                 AND   ($6::text[] IS NULL OR database_name = ANY($6))
+                {tagToken}
                 """;
             parts = string.Join("\nUNION ALL\n", new[]
             {
@@ -1485,6 +1491,7 @@ public sealed partial class ViewerDataService
         Action<string>? sourceNote = null,
         Action<Task<DateTime?>>? baselineDataStart = null,
         Action<bool>? currentReadsRollup = null,
+        QueryTagFilter? tags = null,
         CancellationToken cancellationToken = default)
     {
         var current = await PlanQueryStatsComparisonWindowAsync(currentStart, currentEnd, cancellationToken);
@@ -1498,7 +1505,7 @@ public sealed partial class ViewerDataService
         /* The text lookup matches on the stored key, so a NULL stays NULL here and is never read as an empty name. */
         var databaseKeys = new List<string?>();
         var hashKeys = new List<string?>();
-        await using (var command = _dataSource.CreateCommand(routed ? BuildQueryStatsComparisonSql(current, baseline) : QueryStatsComparisonSql))
+        await using (var command = _dataSource.CreateCommand(QueryTagReadJoin.Apply(routed ? BuildQueryStatsComparisonSql(current, baseline) : QueryStatsComparisonSql, serverId, tags)))
         {
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);

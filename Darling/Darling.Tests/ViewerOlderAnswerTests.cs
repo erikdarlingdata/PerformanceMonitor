@@ -400,7 +400,7 @@ public sealed class ViewerOlderAnswerTests
         object? Call(string method, params object?[] arguments) => typeof(ViewerServerTab).GetMethod(method, Private)!.Invoke(tab, arguments);
         async Task PickAsync(int day)
         {
-            var apply = (Task)Call($"Apply{grid}ComparisonAsync", Call($"Start{grid}Comparison", Day.AddDays(day), Day.AddDays(day + 1), null), picks.BeginPick())!;
+            var apply = (Task)Call($"Apply{grid}ComparisonAsync", Call($"Start{grid}Comparison", Day.AddDays(day), Day.AddDays(day + 1), null, null), picks.BeginPick())!;
             await UntilAsync(() => starts.Count == day + 1);
             await SettleAsync();
             Assert.True(apply.IsCompletedSuccessfully, "the comparison waits for the start of the stored rows");

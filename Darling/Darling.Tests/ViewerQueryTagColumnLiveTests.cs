@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -201,5 +202,46 @@ public sealed class ViewerQueryTagColumnLiveTests
             + $"Hashes the read returned: [{string.Join(", ", longs.Select(r => r.QueryHash))}].");
         Assert.Equal("ViewerTagBatch", batchLongRow.QueryTag);
         Assert.Equal([Hog], (await viewer.GetRecentLongQueryCompletionsAsync(ServerId, start, end, null, untagged, cancellationToken: ct)).Select(r => r.QueryHash));
+    });
+
+    /// <summary>#13522: Compare reads the picked tag's own first 100 of each grid. 101 busier queries and procedures without a tag keep it out of the unfiltered 100.</summary>
+    [Fact]
+    public Task Compare_FiltersByTheTagBeforeItsCut_InTheThreeGrids() => RunAsync(async (viewer, start, end, ct) =>
+    {
+        await using (var connection = new NpgsqlConnection(ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            var at = DarlingMcpTestData.Naive(LiveClock.Now().AddMinutes(-10));
+            foreach (var (table, columns, values) in new[]
+            {
+                ("query_stats", "query_hash, delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads", "'0xBUSY' || i, 1000 + i, 10, 10, 10"),
+                ("procedure_stats", "schema_name, object_name, object_type, delta_execution_count, delta_worker_time, delta_elapsed_time", "'dbo', 'usp_busy' || i, 'SQL_STORED_PROCEDURE', 1000 + i, 10, 10"),
+                ("query_store_stats", "query_id, plan_id, execution_type_desc, query_hash, execution_count, avg_duration_us, avg_cpu_time_us, avg_logical_io_reads, last_execution_time",
+                    "200000 + i, 200000 + i, 'Regular', '0xBUSY' || i, 1000 + i, 10, 10, 10, $2"),
+            })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    $"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {columns}) SELECT $1 + i, $2, $3, $4, $5, {values} FROM generate_series(1, 101) AS i",
+                    CollectionIdGenerator.Next() * 1000, at, ServerId, ServerName, Db);
+            }
+        }
+
+        var (from, to) = (start.AddDays(-1), end.AddDays(-1));
+        async Task CheckAsync(string grid, string tag, string tagged, Func<QueryTagFilter, Task<List<string>>> read)
+        {
+            var all = await read(await viewer.ResolveQueryTagFilterAsync(null, ct));
+            Assert.True(all.Count == 100 && !all.Contains(tagged), grid + " unfiltered: " + string.Join(", ", all));
+            var one = await read(await viewer.ResolveQueryTagFilterAsync(tag, ct));
+            Assert.True(one is [var only] && only == tagged, grid + " with the tag: " + string.Join(", ", one));
+            var none = await read(await viewer.ResolveQueryTagFilterAsync(ViewerDataService.UntaggedChoice, ct));
+            Assert.True(none.Count == 100 && !none.Contains(tagged), grid + " untagged: " + string.Join(", ", none));
+        }
+
+        await CheckAsync("Top Queries", "ViewerTagBatch", Bat, async tags =>
+            (await viewer.GetQueryStatsComparisonAsync(ServerId, start, end, from, to, tags: tags, cancellationToken: ct)).Select(r => r.QueryHash).ToList());
+        await CheckAsync("Top Procedures", "ViewerTagOrders", "usp_VTagOrders", async tags =>
+            (await viewer.GetProcedureStatsComparisonAsync(ServerId, start, end, from, to, tags: tags, cancellationToken: ct)).Select(r => r.ObjectName).ToList());
+        await CheckAsync("Query Store", "ViewerTagBatch", Bat, async tags =>
+            (await viewer.GetQueryStoreComparisonAsync(ServerId, start, end, from, to, null, null, ct, tags: tags)).Select(r => r.QueryHash).ToList());
     });
 }

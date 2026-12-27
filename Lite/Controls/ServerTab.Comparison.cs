@@ -251,9 +251,10 @@ public partial class ServerTab : UserControl
 
         SetQueryStatsComparisonMode(true, baselineRange);
 
-        var read = Task.Run(() => _dataService.GetQueryStatsComparisonAsync(
+        var (databases, tagChoice) = (SelectedDatabaseFilter, _queryTagChoice);
+        var read = Task.Run(async () => await _dataService.GetQueryStatsComparisonAsync(
             _serverId, currentStart, currentEnd,
-            baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
+            baselineRange.Value.From, baselineRange.Value.To, databases, await QueryTagGrid.ScopeAsync(_dataService, _serverId, tagChoice)));
         var dataStart = StartBaselineDataStart(QueryWindowRelation.QueryStats, baselineRange.Value);
         var items = await read;
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
@@ -313,9 +314,10 @@ public partial class ServerTab : UserControl
 
         SetProcStatsComparisonMode(true, baselineRange);
 
-        var read = Task.Run(() => _dataService.GetProcedureStatsComparisonAsync(
+        var (databases, tagChoice) = (SelectedDatabaseFilter, _queryTagChoice);
+        var read = Task.Run(async () => await _dataService.GetProcedureStatsComparisonAsync(
             _serverId, currentStart, currentEnd,
-            baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
+            baselineRange.Value.From, baselineRange.Value.To, databases, await QueryTagGrid.ScopeAsync(_dataService, _serverId, tagChoice)));
         var dataStart = StartBaselineDataStart(QueryWindowRelation.ProcedureStats, baselineRange.Value);
         var items = await read;
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
@@ -391,8 +393,9 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        var read = Task.Run(() => _dataService.GetFinishedQueryStoreComparisonAsync(
-            _serverId, finished, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases));
+        var tagChoice = _queryTagChoice;
+        var read = Task.Run(async () => await _dataService.GetFinishedQueryStoreComparisonAsync(
+            _serverId, finished, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, await QueryTagGrid.ScopeAsync(_dataService, _serverId, tagChoice)));
         var dataStart = StartQueryStoreCountedFrom(finished, baselineRange.Value, databases);
         var items = await read;
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;

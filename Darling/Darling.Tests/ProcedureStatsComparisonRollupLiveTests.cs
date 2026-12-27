@@ -132,6 +132,30 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
             }
         });
 
+    /// <summary>#13522: a query tag cuts both windows before their first 100 are picked, in the whole hours of the rollup and in the raw edges.</summary>
+    [Fact]
+    public Task Comparison_WithAQueryTag_PicksItsFirst100AmongTheTagsOwnRows() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await SeedAsync(connection, ct);
+            await RefreshAsync(connection, Hour.AddHours(-32), ct);
+            await QueryTagReadsTierLiveTests.TagAsync(connection, ServerId, "object", "CompareTag", ["DbB.dbo.usp_bulk000", "DbA.dbo.usp_0"], ct);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            Assert.True((await viewer.PlanProcedureStatsComparisonWindowAsync(Current.Start, Current.End, ct)).UsesRollup);
+            async Task<List<Row>> ReadAsync(string? tag) => Rows(await viewer.GetProcedureStatsComparisonAsync(ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End,
+                tags: await viewer.ResolveQueryTagFilterAsync(tag, ct), cancellationToken: ct));
+
+            var all = await ReadAsync(null);
+            Assert.DoesNotContain(all, r => r.Object == "usp_bulk000");
+            var tagged = await ReadAsync("CompareTag");
+            Assert.Equal(["usp_0", "usp_bulk000"], tagged.Select(r => r.Object).Order(StringComparer.Ordinal));
+            Assert.Equal(all.Where(r => r.Object == "usp_0"), tagged.Where(r => r.Object == "usp_0"));
+            Assert.All(tagged, r => Assert.True(r.Exec > 0 && r.BaselineExec > 0));
+            var untagged = await ReadAsync(ViewerDataService.UntaggedChoice);
+            Assert.True(untagged.Count >= 100 && !untagged.Any(r => r.Object is "usp_bulk000" or "usp_0"), $"untagged answered {untagged.Count} rows");
+        });
+
     [Fact]
     public Task Comparison_WhenTheBaselinesRawRowsAreGone_StillAnswersItFromTheRollup() =>
         WithStoreAsync(async (scratch, connection, ct) =>

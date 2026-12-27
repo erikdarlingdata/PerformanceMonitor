@@ -690,6 +690,7 @@ public sealed partial class ViewerDataService
             WHERE server_id = $1
             AND   collection_time > $2 AND collection_time <= $3
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
+            /*TAG:object:database_name,schema_name,object_name*/
             AND   delta_execution_count > 0
             GROUP BY database_name, schema_name, object_name
             ORDER BY SUM(delta_execution_count) DESC
@@ -701,6 +702,7 @@ public sealed partial class ViewerDataService
             WHERE server_id = $1
             AND   collection_time > $4 AND collection_time <= $5
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
+            /*TAG:object:database_name,schema_name,object_name*/
             AND   delta_execution_count > 0
             GROUP BY database_name, schema_name, object_name
             ORDER BY SUM(delta_execution_count) DESC
@@ -918,6 +920,7 @@ public sealed partial class ViewerDataService
         Action<string>? sourceNote = null,
         Action<Task<DateTime?>>? baselineDataStart = null,
         Action<bool>? currentReadsRollup = null,
+        QueryTagFilter? tags = null,
         CancellationToken cancellationToken = default)
     {
         var current = await PlanProcedureStatsComparisonWindowAsync(currentStart, currentEnd, cancellationToken);
@@ -932,7 +935,7 @@ public sealed partial class ViewerDataService
         var databaseKeys = new List<string?>();
         var schemaKeys = new List<string?>();
         var objectKeys = new List<string?>();
-        await using (var command = _dataSource.CreateCommand(routed ? BuildProcedureStatsComparisonSql(current, baseline) : ProcedureStatsComparisonSql))
+        await using (var command = _dataSource.CreateCommand(QueryTagReadJoin.Apply(routed ? BuildProcedureStatsComparisonSql(current, baseline) : ProcedureStatsComparisonSql, serverId, tags)))
         {
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);

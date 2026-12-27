@@ -656,7 +656,8 @@ ORDER BY p.page_ord";
         DateTime currentStart, DateTime currentEnd,
         DateTime baselineStart, DateTime baselineEnd,
         IReadOnlyList<string>? databaseNames = null,
-        IReadOnlyList<string>? excludedDatabases = null)
+        IReadOnlyList<string>? excludedDatabases = null,
+        QueryTagReadScope? tags = null)
     {
         using var _q = TimeQuery("GetQueryStoreComparisonAsync", "v_query_store_stats comparison");
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
@@ -671,6 +672,8 @@ ORDER BY p.page_ord";
         var dbClause = BuildDbInClause(databaseNames, "database_name", 7, out var dbValues);
         dbClause += BuildDbExcludeClause(excludedDatabases, "database_name", 7 + dbValues.Count, out var excludedValues);
         dbValues.AddRange(excludedValues);
+        /* #13522: the tag cuts both windows before their first 100 are picked. */
+        dbClause += QueryTagReadScope.HashToken("query_hash");
 
         command.CommandText = @"
 WITH deduped_current AS (
@@ -857,6 +860,7 @@ SELECT 2, database_name, query_hash,
        collection_id, collection_time, query_id
 FROM baseline_winner;";
 
+        if (tags is not null) command.CommandText = tags.Apply(command.CommandText, 7 + dbValues.Count);
         command.CommandText = SwapArchiveView(command.CommandText, "query_store_stats", relation);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = currentStart });
@@ -866,6 +870,8 @@ FROM baseline_winner;";
         command.Parameters.Add(new DuckDBParameter { Value = (long)Math.Ceiling((firstStart - collectionFloor).TotalSeconds) });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        foreach (var id in tags?.ParameterValues ?? [])
+            command.Parameters.Add(new DuckDBParameter { Value = id });
 
         var items = new List<QueryStatsComparisonItem>();
         var currentKeys = new Dictionary<(string?, string?), List<(long, DateTime)>>();
