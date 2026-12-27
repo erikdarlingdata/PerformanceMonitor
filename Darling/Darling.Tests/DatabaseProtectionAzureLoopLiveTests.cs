@@ -44,7 +44,8 @@ public sealed class DatabaseProtectionAzureLoopLiveTests
         var bodySucceeded = false;
         try
         {
-            var provider = new FakeAzureTargetProvider(_ => true, Rows);
+            var opens = new HashSet<string>(StringComparer.Ordinal) { "alpha", "beta", "master" };
+            var provider = new FakeAzureTargetProvider(opens.Contains, Rows);
             var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator())
             {
                 TargetProviderOverrideForTests = _ => provider,
@@ -80,6 +81,12 @@ public sealed class DatabaseProtectionAzureLoopLiveTests
             /* A platform-managed row is never overdue, so a user database with no backup and no CHECKDB raises no alert. */
             Assert.All(stored, r => Assert.Equal(DatabaseProtectionCollector.PlatformManaged, r.Platform));
             Assert.All(stored, r => Assert.Equal(DatabaseProtectionCollector.ErrorLogNotApplicable, r.ErrorLog));
+
+            /* The record of what the last query snapshot read is not this collector's: a pass that missed a database must not write to it. */
+            opens.Remove("beta");
+            await runner.RunAsync(DatabaseProtectionCollector.Instance, server, ct);
+            Assert.Null(SnapshotPassReach.Shared.WhenNewestIsPartial(LiveServerId));
+            Assert.Empty(SnapshotPassReach.Shared.PartialPasses(LiveServerId));
 
             bodySucceeded = true;
         }
