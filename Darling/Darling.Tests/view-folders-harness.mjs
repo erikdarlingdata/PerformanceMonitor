@@ -38,6 +38,7 @@ class FakeNode {
     return old;
   }
   setAttribute(name, value) { this.attrs[name] = String(value); }
+  getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; }
   focus() { globalThis.document.activeElement = this; }
   addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); }
   set textContent(value) { this.children = []; this.text = String(value); }
