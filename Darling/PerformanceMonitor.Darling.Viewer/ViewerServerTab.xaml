@@ -711,7 +711,7 @@
                     </Grid>
                 </Border>
 
-                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><!-- #8220: scrolls when the chart cannot keep its minimum height (20 wait types make a two-row legend) -->
+                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><!-- #8220: scrolls when the chart cannot keep its minimum height (many wait types make a tall legend) -->
                 <Grid Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}" MinHeight="300">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
