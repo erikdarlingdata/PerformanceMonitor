@@ -438,7 +438,7 @@ public partial class SettingsWindow : Window
             SaveCheckForUpdates(root);
             alertsValid = SaveAlertSettings(root);
             var smtpValid = SaveSmtpSettings(root);
-            /* A refused recipient list is reported by its own dialog; folding it into webhooksValid makes the outcome
+            /* A refused port or recipient list is reported by its own dialog; folding it into webhooksValid makes the outcome
                "written with objections" so no second success box contradicts it. */
             webhooksValid = SaveWebhookSettings(root) && smtpValid;
         }
