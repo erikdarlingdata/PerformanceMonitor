@@ -290,6 +290,55 @@ public sealed class WaitPileupAlertAdapterLiveTests
         }
     }
 
+    /// <summary>#13698: the newest run and one before it did not read the busy database of an Azure SQL Database server. The read hands the
+    /// evaluator that record and the older capture it needs.</summary>
+    [Fact]
+    public async Task ARunThatDidNotReadTheBusyDatabase_KeepsItsPileup()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var adapter = new DarlingAlertReadAdapter(dataSource);
+        var serverId = ServerIdHelper.GetDeterministicHashCode("darling-wait-pileup-partial-13698");
+
+        var bodySucceeded = false;
+        try
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            for (var i = 5; i >= 0; i--)
+            {
+                /* Finer than the store keeps, as a collector's clock is. */
+                var run = now.AddSeconds(-70).AddMinutes(-i).AddTicks(7);
+                var missed = i is 0 or 2;
+                for (var s = 0; s < 12 && !missed; s++)
+                {
+                    await SnapshotAsync(connection, ct, serverId, run, 100 + s, Clr, "BillingService", 60_000);
+                }
+
+                SnapshotPassReach.Shared.PassEnded(serverId, ["Billing", "Crm"], missed ? ["Crm"] : ["Billing", "Crm"], run, storedRows: !missed);
+                await LogAsync(connection, ct, serverId, "query_snapshots", run.AddSeconds(40), "SUCCESS", durationMs: 40_000);
+            }
+
+            /* The window judges three runs, and two of them did not read Billing. */
+            var window = await adapter.GetWaitPileupWindowAsync(
+                serverId.ToString(System.Globalization.CultureInfo.InvariantCulture), WaitPileupEvaluator.ReadLookbackMinutes, now, 3, ct);
+            var finding = Assert.Single(WaitPileupEvaluator.Evaluate(WaitPileupEvaluator.Read(window, now, 3, null), 10, 20));
+            Assert.Equal(12, finding.FewestRequests);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     private static Task LogAsync(NpgsqlConnection connection, CancellationToken ct, int serverId, string collector, DateTime at, string status, int durationMs = 12) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)

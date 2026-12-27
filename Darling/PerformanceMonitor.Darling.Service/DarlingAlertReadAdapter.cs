@@ -2424,7 +2424,8 @@ ORDER BY ranked.wait_type, ranked.wait_rank
         }
 
         /* Only the collections the rule can match: from the oldest judged run less the match tolerance. No evaluation, no counts read. */
-        var countsFloor = WaitPileupEvaluator.CountsFloor(runs, evaluatedAt, windowMinutes);
+        var partialPasses = SnapshotPassReach.Shared.PartialPasses(serverId);
+        var countsFloor = WaitPileupEvaluator.CountsFloor(runs, evaluatedAt, windowMinutes, partialPasses);
         if (countsFloor is null)
         {
             return runs.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, Array.Empty<WaitPileupCount>());
@@ -2446,7 +2447,7 @@ ORDER BY ranked.wait_type, ranked.wait_rank
             }
         }
 
-        return runs.Count == 0 && counts.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, counts);
+        return runs.Count == 0 && counts.Count == 0 ? WaitPileupWindow.Empty : new WaitPileupWindow(runs, counts, partialPasses);
     }
 
     public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(

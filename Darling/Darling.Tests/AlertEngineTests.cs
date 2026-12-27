@@ -366,6 +366,8 @@ public sealed class AlertEngineTests
         /// <summary>#10153: the Wait Pile-up window and card rows the fake store holds; the engine's reads leave what they asked for here.</summary>
         public WaitPileupWindow WaitPileup { get; set; } = WaitPileupWindow.Empty;
         public List<WaitPileupRequest> WaitPileupRequests { get; set; } = new();
+        /// <summary>#13698: the card rows of one collection, in place of the same rows for every one.</summary>
+        public Dictionary<DateTime, List<WaitPileupRequest>>? WaitPileupRequestsByCollection { get; set; }
         public int WaitPileupReads { get; private set; }
         public int? LastWaitPileupLookbackMinutes { get; private set; }
         public DateTime? LastWaitPileupNow { get; private set; }
@@ -402,7 +404,8 @@ public sealed class AlertEngineTests
             }
 
             return Task.FromResult<IReadOnlyList<WaitPileupRequest>>(
-                WaitPileupRequests.Where(r => waitTypes.Contains(r.WaitType)).Take(maxRows).ToList());
+                (WaitPileupRequestsByCollection is { } byCollection ? byCollection.GetValueOrDefault(collectionTimeUtc) ?? [] : WaitPileupRequests)
+                .Where(r => waitTypes.Contains(r.WaitType)).Take(maxRows).ToList());
         }
 
         public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(string serverKey, CancellationToken cancellationToken = default)

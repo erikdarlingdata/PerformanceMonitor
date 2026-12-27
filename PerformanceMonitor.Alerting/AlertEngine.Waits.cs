@@ -383,24 +383,40 @@ public sealed partial class AlertEngine
     }
 
     /// <summary>
-    /// The Wait Pile-up card's requests (#10153): those on the firing wait types in the collection matched to the newest judged
-    /// run (<see cref="WaitPileupReading.NewestCollectionTime"/>). Annotation only: a failed read is logged, counted on the
-    /// #3013 surface and returns null.
+    /// The Wait Pile-up card's requests (#10153): those of the newest judged run's collection, and those of a database that run did
+    /// not read in its own last capture (#13698). Annotation only: a failed read is logged, counted on the #3013 surface and ends the
+    /// list with what is read, null when nothing is.
     /// </summary>
     private async Task<IReadOnlyList<WaitPileupRequest>?> ReadWaitPileupRequestsAsync(
         string key, string serverName, WaitPileupReading reading, IReadOnlyList<WaitPileupEvaluator.Finding> findings, CancellationToken ct)
     {
-        /* A finding needs requests in every judged run, the newest included, so the newest run always has its collection here. */
+        /* A finding needs requests in every judged run, the newest included, so the newest run has its collection here, its own or its record. */
         if (reading.NewestCollectionTime is not { } collectionTime)
         {
             return null;
         }
 
+        IReadOnlyList<WaitPileupRequest>? requests = null;
         var requestClock = Stopwatch.StartNew();
         try
         {
-            return await _readAdapter.GetWaitPileupRequestsAsync(
-                key, collectionTime, findings.Select(f => f.WaitType).ToList(), _settings.ExcludedDatabases, WaitPileupEvaluator.DetailMaxRows, ct);
+            var waitTypes = findings.Select(f => f.WaitType).ToList();
+            requests = await _readAdapter.GetWaitPileupRequestsAsync(
+                key, collectionTime, waitTypes, _settings.ExcludedDatabases, WaitPileupEvaluator.DetailMaxRows, ct);
+            requestClock.Restart();
+
+            foreach (var capture in reading.LastCaptures
+                .Where(c => c.WaitTypes.Any(w => waitTypes.Contains(w, StringComparer.OrdinalIgnoreCase)))
+                .GroupBy(c => c.CollectionTime))
+            {
+                var databases = capture.Select(c => c.DatabaseName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var earlier = await _readAdapter.GetWaitPileupRequestsAsync(
+                    key, capture.Key, waitTypes, _settings.ExcludedDatabases, WaitPileupEvaluator.DetailMaxRows, ct);
+                requestClock.Restart();
+                requests = [.. requests, .. earlier.Where(r => r.DatabaseName is not null && databases.Contains(r.DatabaseName))];
+            }
+
+            return requests;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -408,10 +424,10 @@ public sealed partial class AlertEngine
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning("Could not read the requests for the Wait Pile-up card on {Server} after {ElapsedMs} ms - the alert fires without them: {Message}",
+            _logger?.LogWarning("Could not read all requests for the Wait Pile-up card on {Server} after {ElapsedMs} ms - the alert fires without them: {Message}",
                 serverName, requestClock.ElapsedMilliseconds, ex.Message);
             _readFailures?.RecordReadFailure(key, "wait pile-up requests", requestClock.ElapsedMilliseconds);
-            return null;
+            return requests;
         }
     }
 
