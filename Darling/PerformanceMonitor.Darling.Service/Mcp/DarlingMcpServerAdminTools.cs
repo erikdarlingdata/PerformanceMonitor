@@ -709,7 +709,7 @@ public sealed partial class DarlingMcpServerAdminTools
         }, McpHelpers.JsonOptions);
 
     /// <summary>The password placeholder the undo's add_servers entry carries: the stored password cannot be read back.</summary>
-    internal const string PasswordPlaceholder = "<password>";
+    internal const string PasswordPlaceholder = McpDataDetailMasker.PasswordPlaceholder;
 
     internal const string RemoveUndoNote =
         "The undo re-adds the definition, but its password is a placeholder (the stored one cannot be read back) and the add probes the connection first, so replace the placeholder before running it. " +

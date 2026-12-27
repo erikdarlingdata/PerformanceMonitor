@@ -223,7 +223,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         {
             if (column is DataGridBoundColumn { Binding: Binding binding } && !string.IsNullOrEmpty(binding.Path?.Path))
                 known.Add(binding.Path.Path);
-            if (column.Header is StackPanel panel && panel.Children.OfType<Button>().FirstOrDefault()?.Tag is string tag)
+            if (column.Header is Panel panel && panel.Children.OfType<Button>().FirstOrDefault()?.Tag is string tag)
                 known.Add(tag);
         }
         return known;
@@ -426,7 +426,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
     {
         foreach (var column in _dataGrid.Columns)
         {
-            if (column.Header is StackPanel headerPanel)
+            if (column.Header is Panel headerPanel)
             {
                 var filterButton = headerPanel.Children.OfType<Button>().FirstOrDefault();
                 if (filterButton != null && filterButton.Tag is string columnName)

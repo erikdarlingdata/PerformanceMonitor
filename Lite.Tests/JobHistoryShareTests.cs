@@ -39,6 +39,17 @@ public sealed class JobHistoryShareTests
         return rows;
     }
 
+    /// <summary>#13514: the Agent roll-up counts monitored servers only, not a removed server's last stored status.</summary>
+    [Fact]
+    public void TheAgentRollUp_LeavesOutAServerThatIsNotMonitored()
+    {
+        var statuses = new List<AgentStatusRow> { new() { ServerId = Busy }, new() { ServerId = Quiet } };
+
+        var counted = PerformanceMonitorLite.Controls.JobHistoryTab.MonitoredOnly(statuses, new Dictionary<int, string> { [Busy] = "busy" });
+
+        Assert.Equal(Busy, Assert.Single(counted).ServerId);
+    }
+
     private static List<JobHistoryRow> Shared(int cap) =>
         LocalDataService.ApplyJobHistoryShare(LocalDataService.ApplyJobHistoryWindow(Fleet(), Start, int.MaxValue), cap);
 
