@@ -71,8 +71,8 @@ public sealed class DurationTrendWeekRouteLiveTests
                 var tampered = await ReadTrendAsync(postgres, end, database, ct);
                 Assert.NotEqual(fromSummary.Trend, tampered.Trend);
 
-                /* A server floor inside the window: the summary does not cover it, so the rollup answers and the tampered summary is not read. */
-                await SetFloorAsync(connection, ct, lastHour.AddDays(-1));
+                /* A server floor at the rollup's end: the summary covers neither the rollup's hours nor the raw part after them, so the tampered summary is not read. */
+                await SetFloorAsync(connection, ct, lastHour);
                 var fromRollup = await ReadTrendAsync(postgres, end, database, ct);
                 await SetFloorAsync(connection, ct, start);
                 await ExecAsync(connection, ct, $"UPDATE collect.query_stats_collection SET sum_elapsed = sum_elapsed / 100 WHERE server_id = {ServerId}");
@@ -188,8 +188,8 @@ public sealed class DurationTrendWeekRouteLiveTests
                 var tampered = await ReadViewerTrendAsync(scratch.ConnectionString, end, database, now, ct);
                 Assert.NotEqual(Project(fromSummary), Project(tampered));
 
-                /* A server floor inside the window: the summary does not cover it, so the rollup answers and the tampered summary is not read. */
-                await SetFloorAsync(connection, ct, lastHour.AddDays(-1));
+                /* A server floor at the rollup's end: the summary covers neither the rollup's hours nor the raw part after them, so the tampered summary is not read. */
+                await SetFloorAsync(connection, ct, lastHour);
                 var fromRollup = await ReadViewerTrendAsync(scratch.ConnectionString, end, database, now, ct);
                 await SetFloorAsync(connection, ct, start);
                 await ExecAsync(connection, ct, $"UPDATE collect.query_stats_collection SET sum_elapsed = sum_elapsed / 100 WHERE server_id = {ServerId}");

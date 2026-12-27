@@ -344,7 +344,7 @@ public sealed class InvestigationDispatchCore
     /// <summary>
     /// One pass of the expiry sweep (#5632): <see cref="IInvestigationRequestStore.SweepAsync"/> expires lapsed leases and old
     /// requests, and a pass that changed anything is logged. The caller's loop owns the interval, pause and failure handling, so this
-    /// throws what the store throws.
+    /// throws what the store throws. A step that failed on its own is logged here (#13433).
     /// </summary>
     public static async Task<InvestigationSweepResult> SweepOnceAsync(
         IInvestigationRequestStore store, ILogger logger, CancellationToken cancellationToken)
@@ -352,6 +352,11 @@ public sealed class InvestigationDispatchCore
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(logger);
         var swept = await store.SweepAsync(cancellationToken);
+        foreach (var failure in swept.Failures)
+        {
+            logger.LogWarning(failure.Error, "Investigation sweep: {Step} failed; it is tried again next pass", failure.Step);
+        }
+
         if (swept.LeasesLapsed > 0 || swept.Expired > 0 || swept.Resolved > 0 || swept.FollowUps > 0 || swept.ChangeWindowsClosed > 0)
         {
             logger.LogInformation(

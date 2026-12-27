@@ -1976,19 +1976,7 @@ public sealed partial class DarlingWorker
     /// <see cref="TryReadServerClockAsync"/> runs it up to twice with the bounds <see cref="PgTargetFactCollector.ConfigSnapshotLowerBounds"/>
     /// gives: the newest day first so TimescaleDB plans that day's chunks, then every retained snapshot only when that day held none.
     /// A target with no snapshot reads as UTC.</summary>
-    internal const string ReadPgServerClockSql = """
-        SELECT c.setting
-        FROM pg_server_config AS c
-        WHERE c.server_id = $1
-        AND   c.collection_time >= $2
-        AND   c.name = 'TimeZone'
-        AND   c.database_name IS NULL
-        AND   c.role_name IS NULL
-        AND   c.setting IS NOT NULL
-        AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
-        ORDER BY c.collection_time DESC
-        LIMIT 1
-        """;
+    internal const string ReadPgServerClockSql = DarlingServerClocksReader.PgServerClockSql;
 
     /// <summary>
     /// #4938: whether a collector's run puts a row carrying its server's clock in the store: <c>server_properties</c> for SQL Server,

@@ -34,7 +34,7 @@ internal static class DarlingCollectorRunTimeReader
         Microsoft.Extensions.Logging.ILogger? logger = null, CancellationToken cancellationToken = default) =>
         CollectorRunTimeReads.ReadAsync(
             postgres, serverId, rows.Select(ToRow).ToList(), nowUtc, McpCommandDeadlines.ReadSeconds,
-            async token => (await DarlingServerClockReader.ReadAsync(postgres, serverId, token)).ToUtc,
+            async token => (await DarlingServerClocksReader.GetRunTimeClockAsync(postgres, serverId, McpCommandDeadlines.ReadSeconds, token) ?? PerformanceMonitor.Analysis.Baselines.ServerClock.Utc).ToUtc,
             () => WarnDenied(WarnTo(logger)), cancellationToken);
 
     /// <summary><see cref="CollectorRunTimeReads.ReadRunTimesAsync(NpgsqlDataSource,int?,int,Action,CancellationToken)"/>.</summary>
