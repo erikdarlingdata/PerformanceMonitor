@@ -160,21 +160,12 @@ public partial class ServerTab : UserControl
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
-            // For narrow time ranges (drill-downs), pad the query by ±1 hour
-            // so hourly slicer buckets overlap the display range
-            DateTime? queryFrom = fromDate, queryTo = toDate;
-            if (fromDate.HasValue && toDate.HasValue && (toDate.Value - fromDate.Value).TotalHours < 2)
-            {
-                queryFrom = fromDate.Value.AddHours(-1);
-                queryTo = toDate.Value.AddHours(1);
-            }
-
             var includeMonitorStrip = ActiveQueriesIncludeMonitor;
-            var data = await StripReadAsync("ActiveQueriesSlicer", fromDate, () => Task.Run(() => _dataService.GetActiveQuerySlicerDataAsync(_serverId, hoursBack, queryFrom, queryTo, SelectedDatabaseFilter, includeMonitorStrip)));
+            var data = await StripReadAsync("ActiveQueriesSlicer", fromDate, () => Task.Run(() => _dataService.GetActiveQuerySlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, includeMonitorStrip)));
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _activeQueriesSlicerData = data;
             _activeQueriesSlicerMetric = "Sessions";
-            var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, queryFrom, queryTo, DateTime.UtcNow);
+            var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
             {
                 const string ownText = "No active query samples in this window.";

@@ -46,6 +46,9 @@ public sealed class ViewerTopQueriesSlicerWindowTests
             button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
             Assert.NotNull(sent);
+            /* #13506: the caption and the highlight name the range the grid is sent. */
+            Assert.Equal((sent!.StartUtc, sent.EndUtc), (slicer.SelectionStartUtc, slicer.SelectionEndUtc));
+            Assert.EndsWith(chip == "All" ? "" : "(1h 37m)", ((TextBlock)slicer.FindName("RangeLabel")).Text, StringComparison.Ordinal);
             return sent!;
         });
 

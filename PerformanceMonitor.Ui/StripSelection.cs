@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Globalization;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
@@ -41,4 +43,54 @@ public static class StripSelection
     /// <summary>The end after its handle moved by <paramref name="delta"/> from a selection of [start, end].</summary>
     public static double DragEnd(double start, double end, double delta) =>
         Math.Clamp(end + delta, Math.Min(1, start + Math.Min(MinRange, end - start)), 1);
+
+    /// <summary>
+    /// The whole buckets that hold a selection, cut to the window: the one range that the caption, the highlight and the grid show.
+    /// </summary>
+    public static (DateTime StartUtc, DateTime EndUtc) Snap(double start, double end, DateTime windowStartUtc, DateTime windowEndUtc, int bucketMinutes)
+    {
+        var windowStart = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Utc);
+        var windowEnd = DateTime.SpecifyKind(windowEndUtc, DateTimeKind.Utc);
+        if (windowEnd <= windowStart) return (windowStart, windowEnd);
+
+        var span = windowEnd.Ticks - windowStart.Ticks;
+        /* A bucket edge that went through a position can come back a tick off, so a time this near an edge is that edge. */
+        var near = TimeSpan.FromMilliseconds(1);
+        var first = SlicerBuckets.Floor(windowStart.AddTicks((long)(span * start)) + near, bucketMinutes);
+        var last = SlicerBuckets.Ceiling(windowStart.AddTicks((long)(span * end)) - near, bucketMinutes);
+
+        var newestBucket = SlicerBuckets.Floor(windowEnd.AddTicks(-1), bucketMinutes);
+        if (first > newestBucket) first = newestBucket;
+        if (last <= first) last = first.AddMinutes(bucketMinutes);
+        return (first < windowStart ? windowStart : first, last > windowEnd ? windowEnd : last);
+    }
+
+    /// <summary>A snapped selection moved by the nearest whole number of buckets. It keeps its number of buckets and stays in the window.</summary>
+    public static (DateTime StartUtc, DateTime EndUtc) Move(
+        DateTime startUtc, DateTime endUtc, TimeSpan by, DateTime windowStartUtc, DateTime windowEndUtc, int bucketMinutes)
+    {
+        var width = TimeSpan.FromMinutes(bucketMinutes);
+        var first = SlicerBuckets.Floor(startUtc, bucketMinutes);
+        var last = SlicerBuckets.Ceiling(endUtc, bucketMinutes);
+        var back = (first - SlicerBuckets.Floor(windowStartUtc, bucketMinutes)).Ticks / width.Ticks;
+        var ahead = (SlicerBuckets.Ceiling(windowEndUtc, bucketMinutes) - last).Ticks / width.Ticks;
+        var shift = width * Math.Clamp((long)Math.Round(by / width), -Math.Max(0, back), Math.Max(0, ahead));
+        first += shift;
+        last += shift;
+        return (first < windowStartUtc ? windowStartUtc : first, last > windowEndUtc ? windowEndUtc : last);
+    }
+
+    /// <summary>The end of the strip over a picked range: a range that reaches past <paramref name="nowUtc"/> ends there, so no selection asks for the future.</summary>
+    public static DateTime WindowEnd(DateTime startUtc, DateTime endUtc, DateTime nowUtc) =>
+        endUtc > nowUtc && nowUtc > startUtc ? DateTime.SpecifyKind(nowUtc, endUtc.Kind) : endUtc;
+
+    /// <summary>The length of a selection for the caption: "37m", "1h", "1h 37m".</summary>
+    public static string SpanText(TimeSpan span)
+    {
+        var minutes = Math.Max(1, (long)Math.Round(span.TotalMinutes));
+        var (hours, rest) = (minutes / 60, minutes % 60);
+        return hours == 0 ? string.Create(CultureInfo.InvariantCulture, $"{rest}m")
+            : rest == 0 ? string.Create(CultureInfo.InvariantCulture, $"{hours}h")
+            : string.Create(CultureInfo.InvariantCulture, $"{hours}h {rest}m");
+    }
 }

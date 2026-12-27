@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -53,5 +54,63 @@ public sealed class StripSelectionTests
         Assert.Equal(StripGrip.Middle, StripSelection.GripAt((left + right) / 2, left, right, 20));
         Assert.Equal(StripGrip.End, StripSelection.GripAt(right, left, right, 20));
         Assert.Equal(StripGrip.None, StripSelection.GripAt(right + 21, left, right, 20));
+    }
+
+    private static readonly DateTime DayStart = new(2026, 10, 22, 10, 37, 20, DateTimeKind.Utc);
+    private static readonly DateTime DayEnd = DayStart.AddDays(1);
+
+    private static double At(DateTime at) => (double)(at - DayStart).Ticks / (DayEnd - DayStart).Ticks;
+
+    /// <summary>The last hour of a day that ends at 10:37 holds the 09:00 bucket, so that is where the range starts. A reload of it changes nothing.</summary>
+    [Fact]
+    public void ASelection_IsTheWholeBucketsThatHoldIt_AndSnapsToItself()
+    {
+        var nine = new DateTime(2026, 10, 23, 9, 0, 0, DateTimeKind.Utc);
+        Assert.Equal((nine, DayEnd), StripSelection.Snap(At(DayEnd.AddHours(-1)), 1, DayStart, DayEnd, 60));
+        Assert.Equal((DayStart, DayEnd), StripSelection.Snap(0, 1, DayStart, DayEnd, 60));
+
+        for (var hour = nine.AddHours(-20); hour < nine; hour = hour.AddHours(1))
+        {
+            Assert.Equal((hour, hour.AddHours(1)), StripSelection.Snap(At(hour), At(hour.AddHours(1)), DayStart, DayEnd, 60));
+            Assert.Equal((hour, hour.AddHours(1)), StripSelection.Snap(At(hour.AddMinutes(20)), At(hour.AddMinutes(21)), DayStart, DayEnd, 60));
+        }
+    }
+
+    /// <summary>A selection of one bucket stays one bucket wherever it is moved, and stops at both ends of the strip.</summary>
+    [Fact]
+    public void AMove_KeepsTheNumberOfBuckets_AndStaysInTheStrip()
+    {
+        var noon = new DateTime(2026, 10, 22, 12, 0, 0, DateTimeKind.Utc);
+        (DateTime, DateTime) Moved(double hours) => StripSelection.Move(noon, noon.AddHours(1), TimeSpan.FromHours(hours), DayStart, DayEnd, 60);
+
+        Assert.Equal((noon, noon.AddHours(1)), Moved(0.4));
+        Assert.Equal((noon.AddHours(3), noon.AddHours(4)), Moved(2.7));
+        Assert.Equal((DayStart, noon.AddHours(-1)), Moved(-30));
+        Assert.Equal((noon.AddHours(22), DayEnd), Moved(30));
+    }
+
+    /// <summary>A jump to 30 minutes around a point ten minutes ago reaches past now, and the strip ends at now. A past range keeps its end.</summary>
+    [Fact]
+    public void TheStrip_EndsAtNow_WhenThePickedRangeReachesPastIt()
+    {
+        var now = DayStart.AddHours(5);
+        Assert.Equal(now, StripSelection.WindowEnd(now.AddMinutes(-40), now.AddMinutes(20), now));
+        Assert.Equal(now.AddMinutes(-5), StripSelection.WindowEnd(now.AddMinutes(-40), now.AddMinutes(-5), now));
+    }
+
+    /// <summary>
+    /// Two hours of minutes, with nothing from minute 36 to minute 84: the line stops at the last minute before and starts at the first one after.
+    /// The same buckets an hour apart, on a strip of hours, break in the same place.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(60)]
+    public void AGapInCollection_IsJudgedByTheStripsOwnBuckets(int bucketMinutes)
+    {
+        var start = new DateTime(2026, 10, 22, 0, 0, 0, DateTimeKind.Utc);
+        var filled = Enumerable.Range(0, 120).Select(i => start.AddMinutes(i * bucketMinutes)).ToList();
+        var real = filled.Where((_, i) => i is < 36 or >= 84).ToList();
+
+        Assert.Equal(new[] { (0, 36), (84, 36) }, StripGaps.RunsOverFilledBuckets(filled, real, bucketMinutes));
     }
 }

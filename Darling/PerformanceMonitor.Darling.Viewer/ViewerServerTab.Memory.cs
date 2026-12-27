@@ -463,12 +463,12 @@ public partial class ViewerServerTab
 
         if (pressureRows.Count > 0)
         {
-            /* #8109: binned on the display zone's hour, where the ticks are; each hour's two stacks sit inside that hour, either side of its midpoint. */
+            /* #8109: binned on the display zone's hour, where the ticks are; each hour's two stacks sit inside the part of that hour the axis shows (#13512). */
             var hours = MemoryPressureBars.Place(
                 pressureRows.Select(d => (d.SampleTime, d.MemoryIndicatorsProcess, d.MemoryIndicatorsSystem)),
-                ViewerTimeHelper.CurrentDisplayZone());
-
-            double barSize = MemoryPressureBars.BarSize;
+                ViewerTimeHelper.CurrentDisplayZone(),
+                DateTime.FromOADate(ChartXStart(xMin, xMax)),
+                endUtc);
 
             var sqlMediumColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureMedium"));
             var sqlSevereColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureSevere"));
@@ -488,6 +488,7 @@ public partial class ViewerServerTab
                 int osSevere = h.OsSevere;
                 double sqlX = h.SqlStackPosition;
                 double osX = h.OsStackPosition;
+                double barSize = h.BarSize;
 
                 if (sqlMedium > 0)
                     sqlMediumBars.Add(new ScottPlot.Bar { Position = sqlX, ValueBase = 0, Value = sqlMedium, Size = barSize, FillColor = sqlMediumColor, LineWidth = 0 });
