@@ -5,6 +5,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Analysis;
@@ -16,10 +19,37 @@ namespace PerformanceMonitorLite.Analysis;
 public class SqlPlanFetcher : IPlanFetcher, IQueryStorePlanSource
 {
     private readonly ServerManager _serverManager;
+    private readonly DuckDbInitializer? _store;
 
-    public SqlPlanFetcher(ServerManager serverManager)
+    /// <param name="serverManager">The registered servers and their last connection check.</param>
+    /// <param name="store">Holds the engine edition to use when the last connection check did not read one (#13652).</param>
+    public SqlPlanFetcher(ServerManager serverManager, DuckDbInitializer? store = null)
     {
         _serverManager = serverManager;
+        _store = store;
+    }
+
+    /// <summary>
+    /// The connection string a live plan of <paramref name="databaseName"/> is read on
+    /// (<see cref="CredentialResolver.GetLivePlanConnectionString"/>), or null when no registered server has the id.
+    /// </summary>
+    internal async Task<string?> LivePlanConnectionStringAsync(int serverId, string? databaseName, CancellationToken cancellationToken)
+    {
+        // serverId is the deterministic FNV hash of the storage name (host[:db][:RO]) produced by
+        // RemoteCollectorService.GetServerId. Match with the same function — string.GetHashCode()
+        // is randomized per process and also ignores the db/RO suffixes, so it would never match.
+        var server = _serverManager.GetAllServers()
+            .FirstOrDefault(s =>
+                RemoteCollectorService.GetDeterministicHashCode(
+                    RemoteCollectorService.GetServerNameForStorage(s)) == serverId);
+        if (server == null) return null;
+
+        var edition = _serverManager.GetConnectionStatus(server.Id).SqlEngineEdition;
+        /* On a pool thread: the store read can wait for a lock, and the caller's time limit must still end the fetch. */
+        if (edition == CollectorEngineCapability.UnknownEngineEdition && _store is { } store && !string.IsNullOrWhiteSpace(databaseName))
+            edition = await Task.Run(() => McpEngineCapability.EngineEditionAsync(new LocalDataService(store), serverId), cancellationToken);
+
+        return _serverManager.CredentialResolver.GetLivePlanConnectionString(server, edition, databaseName);
     }
 
     /// <summary>
@@ -29,14 +59,10 @@ public class SqlPlanFetcher : IPlanFetcher, IQueryStorePlanSource
     public async Task<string?> FetchQueryStorePlanXmlAsync(
         int serverId, string databaseName, long planId, CancellationToken cancellationToken)
     {
-        var server = _serverManager.GetAllServers()
-            .FirstOrDefault(s =>
-                RemoteCollectorService.GetDeterministicHashCode(
-                    RemoteCollectorService.GetServerNameForStorage(s)) == serverId);
-        if (server == null) return null;
+        var connectionString = await LivePlanConnectionStringAsync(serverId, databaseName, cancellationToken);
+        if (connectionString == null) return null;
 
-        var builder = new SqlConnectionStringBuilder(_serverManager.CredentialResolver.GetLivePlanConnectionString(
-            server, _serverManager.GetConnectionStatus(server.Id).SqlEngineEdition, databaseName))
+        var builder = new SqlConnectionStringBuilder(connectionString)
         {
             ConnectTimeout = 5
         };
@@ -87,29 +113,29 @@ FROM sys.dm_exec_text_query_plan(CONVERT(varbinary(64), @plan_handle, 1), @state
     }
 
     public Task<string?> FetchPlanXmlAsync(int serverId, string planHandle, CancellationToken cancellationToken) =>
-        FetchAsync(serverId, planHandle, null, cancellationToken);
+        FetchAsync(serverId, null, planHandle, null, cancellationToken);
 
     public Task<string?> FetchStatementPlanXmlAsync(
         int serverId, string planHandle, int statementStartOffset, int statementEndOffset, CancellationToken cancellationToken) =>
-        FetchAsync(serverId, planHandle, (statementStartOffset, statementEndOffset), cancellationToken);
+        FetchAsync(serverId, null, planHandle, (statementStartOffset, statementEndOffset), cancellationToken);
+
+    public Task<string?> FetchPlanXmlAsync(int serverId, string? databaseName, string planHandle, CancellationToken cancellationToken) =>
+        FetchAsync(serverId, databaseName, planHandle, null, cancellationToken);
+
+    public Task<string?> FetchStatementPlanXmlAsync(
+        int serverId, string? databaseName, string planHandle, int statementStartOffset, int statementEndOffset, CancellationToken cancellationToken) =>
+        FetchAsync(serverId, databaseName, planHandle, (statementStartOffset, statementEndOffset), cancellationToken);
 
     private async Task<string?> FetchAsync(
-        int serverId, string planHandle, (int Start, int End)? statement, CancellationToken cancellationToken)
+        int serverId, string? databaseName, string planHandle, (int Start, int End)? statement, CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(planHandle)) return null;
 
-        // serverId is the deterministic FNV hash of the storage name (host[:db][:RO]) produced by
-        // RemoteCollectorService.GetServerId. Match with the same function — string.GetHashCode()
-        // is randomized per process and also ignores the db/RO suffixes, so it would never match.
-        var server = _serverManager.GetAllServers()
-            .FirstOrDefault(s =>
-                RemoteCollectorService.GetDeterministicHashCode(
-                    RemoteCollectorService.GetServerNameForStorage(s)) == serverId);
-        if (server == null) return null;
-
         try
         {
-            var connectionString = _serverManager.CredentialResolver.GetConnectionString(server);
+            var connectionString = await LivePlanConnectionStringAsync(serverId, databaseName, cancellationToken);
+            if (connectionString == null) return null;
+
             var builder = new SqlConnectionStringBuilder(connectionString)
             {
                 ConnectTimeout = 10,

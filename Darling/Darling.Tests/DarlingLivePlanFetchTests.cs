@@ -7,6 +7,8 @@
  */
 
 using System;
+using System.Threading.Tasks;
+using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Viewer;
@@ -124,6 +126,26 @@ public sealed class PgPlanFetcherSqlTests
         Assert.Contains("qs.statement_start_offset = @stmt_start", sql, StringComparison.Ordinal);
         Assert.Contains("qs.statement_end_offset = @stmt_end", sql, StringComparison.Ordinal);
         AssertReadOnly(sql);
+    }
+
+    /// <summary>#13652: an Azure SQL Database shows a plan only to a connection in its own database and refuses a call into another one.</summary>
+    [Theory]
+    [InlineData(true, "AppDb", "AppDb")]
+    [InlineData(true, null, "master")]
+    [InlineData(true, " ", "master")]
+    [InlineData(false, "AppDb", "master")]
+    [InlineData(null, "AppDb", "master")]
+    public async Task ALivePlan_IsReadInItsDatabase_OnAzureSqlDatabaseOnly(bool? isAzureSqlDatabase, string? database, string expected)
+    {
+        var fetcher = new PgPlanFetcher(
+            _ => "Data Source=example;Initial Catalog=master;Integrated Security=True",
+            isAzureSqlDatabase: (_, _) => isAzureSqlDatabase is { } known ? Task.FromResult(known) : throw new InvalidOperationException("store unavailable"));
+
+        var connection = await fetcher.LivePlanConnectionStringAsync(1, database, TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, new SqlConnectionStringBuilder(connection).InitialCatalog);
+        Assert.DoesNotContain("master", PgPlanFetcher.PlanBySqlHandleStatement(null), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("[AppDb].sys.sp_executesql", PgPlanFetcher.PlanBySqlHandleStatement("[AppDb]"), StringComparison.Ordinal);
     }
 
     [Fact]

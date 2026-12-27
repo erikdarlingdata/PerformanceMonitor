@@ -1666,13 +1666,30 @@ public class DeadlockProcessDetail : DeadlockProcessInfo
     public string WaitTimeFormatted => WaitTime > 0 ? $"{WaitTime:N0} ms" : "";
     public string LastTranStartedLocal => ServerTimeHelper.FormatServerClock(LastTranStarted);
 
+    /* The database the collector stored for the whole deadlock, not this process's own. */
+    private string? _storedDatabaseName;
+
+    /// <summary>
+    /// The database a process's plan is read in: <paramref name="graphDatabase"/>, else on an Azure SQL Database the one the collector stored,
+    /// because a deadlock there stays inside one database (#13652). Elsewhere the plan cache is server-wide and the graph's answer stands.
+    /// </summary>
+    internal string PlanDatabaseName(string? graphDatabase, int engineEdition)
+        => (string.IsNullOrWhiteSpace(graphDatabase) && engineEdition == PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition
+            ? _storedDatabaseName
+            : graphDatabase) ?? "";
+
     /// <summary>
     /// Parses a list of <see cref="DeadlockRow"/> into per-process detail rows via the shared
     /// <see cref="DeadlockGraphProcessParser"/>. Lite never captures a victim plan, so the plan input is null.
     /// </summary>
     public static List<DeadlockProcessDetail> ParseFromRows(List<DeadlockRow> rows)
-        => DeadlockGraphProcessParser.Parse<DeadlockProcessDetail>(
-            rows.Select(r => new DeadlockGraphInput(r.DeadlockGraphXml, r.DeadlockTime, r.VictimSqlText, null))).ToList();
+        => rows.SelectMany(r =>
+        {
+            var processes = DeadlockGraphProcessParser.Parse<DeadlockProcessDetail>(
+                new[] { new DeadlockGraphInput(r.DeadlockGraphXml, r.DeadlockTime, r.VictimSqlText, null) });
+            processes.ForEach(p => p._storedDatabaseName = r.DatabaseName);
+            return processes;
+        }).ToList();
 }
 
 /// <summary>

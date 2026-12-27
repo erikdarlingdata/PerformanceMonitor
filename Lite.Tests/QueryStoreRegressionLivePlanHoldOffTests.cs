@@ -223,6 +223,25 @@ public sealed class QueryStoreRegressionLivePlanHoldOffTests : IClassFixture<Sha
         Assert.DoesNotContain(SlowDb, result.Slow ?? new HashSet<string>());
     }
 
+    /// <summary>#13652: a connection per database opens inside the read. A login the budget cut says nothing about the database (#12925).</summary>
+    [Fact]
+    public async Task ADatabaseWhoseConnectionTookTheBudget_IsNotCalledSlow()
+    {
+        var planIds = new Dictionary<string, IReadOnlyList<long>> { [SlowDb] = new long[] { 2 } };
+        var budget = TimeSpan.FromMilliseconds(200);
+        using var deadline = new CancellationTokenSource();
+
+        var result = await LocalDataService.ReadQueryStorePlansAsync(planIds, budget, async (database, ids, seconds, token) =>
+        {
+            await Task.Delay(budget, CancellationToken.None);
+            deadline.Cancel();
+            throw new LocalDataService.CutPlanOpenException(token);
+        }, deadline.Token);
+
+        Assert.True(result.Problems.ContainsKey(SlowDb));
+        Assert.DoesNotContain(SlowDb, result.Slow ?? new HashSet<string>());
+    }
+
     private async Task<IReadOnlyDictionary<long, string>?> ReadPlansAsync(
         string database, IReadOnlyList<long> planIds, int secondsLeft, CancellationToken token)
     {

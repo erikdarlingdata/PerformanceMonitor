@@ -51,7 +51,7 @@ public partial class ServerTab : UserControl
             var control = new DeadlockGraphControl();
             // #6205: the Properties panel's "View Cached Plan" runs the same lookup as the grid's context item.
             control.ViewCachedPlanRequested += node => _ = ViewDeadlockProcessPlanAsync(
-                row.DeadlockGraphXml, node.Id, node.IsVictim, node.Spid, node.DatabaseName, node.SqlText);
+                row.DeadlockGraphXml, node.Id, node.IsVictim, node.Spid, row.PlanDatabaseName(node.DatabaseName, _engineEdition), node.SqlText);
             control.LoadModel(model);
             GraphViewerWindow.ShowGraph(
                 Window.GetWindow(this),

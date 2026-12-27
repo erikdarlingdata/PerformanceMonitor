@@ -1333,6 +1333,36 @@ OPTION(RECOMPILE);',
         }
     }
 
+    /// <summary>
+    /// <see cref="FetchQueryStorePlansAsync"/> with a connection of its own for each database (#13652), for an Azure SQL Database server, where
+    /// a connection reads one database only. At most <see cref="LivePlanFetchConnections"/> databases are open at once, all inside the one
+    /// <paramref name="budget"/>. A database that cannot be opened is named in Problems and the others are still read.
+    /// </summary>
+    internal static Task<PerformanceMonitorLite.Mcp.LiveQueryStorePlans> FetchQueryStorePlansPerDatabaseAsync(
+        Func<string, string> connectionStringFor, IReadOnlyDictionary<string, IReadOnlyList<long>> planIdsByDatabase, TimeSpan budget,
+        CancellationToken cancellationToken) =>
+        ReadQueryStorePlansAsync(
+            planIdsByDatabase, budget,
+            async (databaseName, planIds, seconds, token) =>
+            {
+                using var connection = new SqlConnection(connectionStringFor(databaseName));
+                try
+                {
+                    await connection.OpenAsync(token);
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or SqlException && token.IsCancellationRequested)
+                {
+                    throw new CutPlanOpenException(token);
+                }
+
+                return await ReadDatabasePlansAsync(connection, databaseName, planIds, seconds, token);
+            },
+            cancellationToken, LivePlanFetchConnections);
+
+    /// <summary>The budget ran out while a database's connection was still opening (#13652). A slow login says nothing about the
+    /// database's Query Store (#12925), so it does not count as slow.</summary>
+    internal sealed class CutPlanOpenException(CancellationToken cancellationToken) : OperationCanceledException(cancellationToken);
+
     /// <summary>#11245: the most connections one live plan fetch opens, one database in flight on each.</summary>
     internal const int LivePlanFetchConnections = 4;
 
@@ -1438,7 +1468,7 @@ OPTION(RECOMPILE);',
                         /* #12908: a database is slow only when its own read had half the budget or more. One that started late was cut
                            by the time the others took. */
                         var readUntil = started.Elapsed < budget ? started.Elapsed : budget;
-                        if (readUntil - readStarted >= budget / 2)
+                        if (ex is not CutPlanOpenException && readUntil - readStarted >= budget / 2)
                             slow.Add(databaseName);
 
                         if (ex is CutPlanReadException cut)

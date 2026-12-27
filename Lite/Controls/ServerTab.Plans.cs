@@ -772,7 +772,8 @@ public partial class ServerTab : UserControl
         if (grid?.CurrentItem is not DeadlockProcessDetail row) return;
 
         await ViewDeadlockProcessPlanAsync(
-            row.DeadlockGraphXml, row.ProcessId, row.IsVictim, row.Spid, row.DatabaseName, row.SqlText);
+            row.DeadlockGraphXml, row.ProcessId, row.IsVictim, row.Spid,
+            row.PlanDatabaseName(row.DatabaseName, _engineEdition), row.SqlText);
     }
 
     /* The deadlock-process plan lookup behind both the grid's context item and the graph viewer's Properties
