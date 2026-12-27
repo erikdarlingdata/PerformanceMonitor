@@ -449,7 +449,7 @@ CROSS JOIN LATERAL (
 
     /// <summary>
     /// The newest run of each pair before the start, by one keyed index seek per pair, no further back than
-    /// <see cref="DarlingWorker.WatermarkFloorLookback"/>: the floor the worker seeds a collector due within a day with. A pair with no run in that span has no entry.
+    /// the worker's own seed read (<see cref="DarlingWorker.ReadSeedWatermarksAsync"/>). A pair with no run in that span has no entry.
     /// </summary>
     internal const string LastRunBeforeStartSql = @"
 SELECT p.server_id, p.collector_name, l.collection_time
@@ -474,12 +474,15 @@ CROSS JOIN LATERAL (
             return rows;
         }
 
+        /* An interval over a day looks back that interval and a day, as the worker does. A fixed time is judged without a last run. */
+        var lookback = pairs.Where(p => !p.RunsAtFixedTime).Select(p => CollectorRunTime.LastRunFloor(p.IntervalMinutes))
+            .Append(DarlingWorker.WatermarkFloorLookback).Max();
         await using var command = postgres.CreateCommand(LastRunBeforeStartSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = pairs.Select(p => p.ServerId).ToArray() });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = pairs.Select(p => p.Collector).ToArray() });
         DarlingMcpReadParameters.AddTimestamp(command, startUtc);
-        DarlingMcpReadParameters.AddTimestamp(command, startUtc - DarlingWorker.WatermarkFloorLookback);
+        DarlingMcpReadParameters.AddTimestamp(command, startUtc - lookback);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

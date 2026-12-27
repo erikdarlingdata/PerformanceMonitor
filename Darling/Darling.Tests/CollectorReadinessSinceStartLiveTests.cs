@@ -125,7 +125,7 @@ public sealed class CollectorReadinessSinceStartLiveTests
     }
 
     [Fact]
-    public async Task LastRunOlderThanTheWorkersTwoDayFloor_ReadsAsNeverRun_ForAnIntervalOverTwoDays()
+    public async Task LastRunOfThreeDaysAgo_IsWaitedOutByAFiveDayInterval_AsTheWorkerDoes()
     {
         var baseConnectionString = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live get_collector_readiness test.");
@@ -143,10 +143,11 @@ public sealed class CollectorReadinessSinceStartLiveTests
             var start = now.AddMinutes(-10);
             await RegisterServerAsync(connection, 9417011, "readiness-floor", ct);
 
-            /* Both collectors run every five days. One last ran three days before the start, past the worker's two-day floor, so the worker
-               seeds it as never run and it is due from the start. The other ran one day before, inside the floor, so it waits out its interval. */
-            await SetIntervalAsync(connection, 9417011, "wait_stats", 7200, ct);
+            /* Two collectors run every five days and last ran one and three days before the start, so both wait out their interval.
+               wait_stats keeps its one-minute interval and is due from the start. */
+            await SetIntervalAsync(connection, 9417011, "object_inventory", 7200, ct);
             await SetIntervalAsync(connection, 9417011, "memory_stats", 7200, ct);
+            await InsertAsync(connection, 9417011, "readiness-floor", "object_inventory", start.AddDays(-3), "SUCCESS", null, ct);
             await InsertAsync(connection, 9417011, "readiness-floor", "wait_stats", start.AddDays(-3), "SUCCESS", null, ct);
             await InsertAsync(connection, 9417011, "readiness-floor", "memory_stats", start.AddDays(-1), "SUCCESS", null, ct);
 
@@ -154,7 +155,7 @@ public sealed class CollectorReadinessSinceStartLiveTests
             var waiting = doc.RootElement.GetProperty("waiting").EnumerateArray().ToList();
             var old = waiting.Single(w => w.GetProperty("collector").GetString() == "wait_stats");
             Assert.Equal(DateTime.SpecifyKind(start, DateTimeKind.Utc).ToString("o"), old.GetProperty("waiting_since").GetString());
-            Assert.DoesNotContain(waiting, w => w.GetProperty("collector").GetString() == "memory_stats");
+            Assert.DoesNotContain(waiting, w => w.GetProperty("collector").GetString() is "memory_stats" or "object_inventory");
 
             bodySucceeded = true;
         }
