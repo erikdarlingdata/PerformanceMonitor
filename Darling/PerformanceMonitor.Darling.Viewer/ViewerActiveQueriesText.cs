@@ -23,7 +23,7 @@ public static class ViewerActiveQueriesText
     /// without one. <paramref name="stop"/> is how far the run behind it came when it stopped early.
     /// </summary>
     internal static string LatestSnapshotLabel(string? captureTime, bool onlyMonitorCaptures, (int Reached, int Total)? stop) =>
-        captureTime is not null ? $"Latest snapshot: {captureTime}{(stop is { } at ? ". " + IncompleteCapture(at) : "")}"
+        captureTime is not null ? $"Latest snapshot: {captureTime}{(stop is { } at ? $" (not complete: its run reached {Databases(at)})" : "")}"
         : onlyMonitorCaptures ? "Only snapshots of the monitor's own statements are stored"
         : "No snapshots stored";
 
@@ -40,9 +40,9 @@ public static class ViewerActiveQueriesText
 
         var leftOut = includeMonitor ? "WAITFOR statements are left out." : "WAITFOR statements and the monitor's own are left out.";
         return $"This snapshot has no running query{(databasesPicked ? " for the picked databases" : " to show")}. {leftOut}"
-            + (stop is { } at ? " " + IncompleteCapture(at) : "");
+            + (stop is { } at ? $" This snapshot is not complete: its run reached {Databases(at)} before its time was up." : "");
     }
 
-    private static string IncompleteCapture((int Reached, int Total) stop) =>
-        string.Create(CultureInfo.InvariantCulture, $"This snapshot is not complete: its run reached {stop.Reached:N0} of {stop.Total:N0} databases before its time was up.");
+    private static string Databases((int Reached, int Total) stop) =>
+        string.Create(CultureInfo.InvariantCulture, $"{stop.Reached:N0} of {stop.Total:N0} databases");
 }
