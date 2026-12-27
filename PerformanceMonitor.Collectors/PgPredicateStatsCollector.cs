@@ -32,7 +32,7 @@ public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<
 
     /// <param name="SampleCount">A sample of the occurrences. Read <paramref name="SampleRate"/> before dividing.</param>
     /// <param name="RowsFiltered">Rows discarded. High against <paramref name="RowsEvaluated"/> with no index suggests one.</param>
-    /// <param name="WorstEstimateErrorRatio">The planner's worst row-estimate miss.</param>
+    /// <param name="WorstEstimateErrorRatio">The planner's worst row-estimate miss. Null when the extension gives none.</param>
     /// <param name="SampleRate">Fraction of executions recorded, by default <c>1/max_connections</c>.</param>
     public readonly record struct Row(
         string? DatabaseName,
@@ -44,7 +44,7 @@ public sealed class PgPredicateStatsCollector : PostgresCollectorDefinitionBase<
         long SampleCount,
         long RowsEvaluated,
         long RowsFiltered,
-        double WorstEstimateErrorRatio,
+        double? WorstEstimateErrorRatio,
         double SampleRate);
 
     /* public.pg_qualstats(), not pg_catalog - an extension function lives in the schema the extension was
@@ -152,7 +152,7 @@ LIMIT 500";
                 SampleCount: reader.IsDBNull(6) ? 0 : reader.GetInt64(6),
                 RowsEvaluated: reader.IsDBNull(7) ? 0 : reader.GetInt64(7),
                 RowsFiltered: reader.IsDBNull(8) ? 0 : reader.GetInt64(8),
-                WorstEstimateErrorRatio: reader.IsDBNull(9) ? 0 : reader.GetDouble(9),
+                WorstEstimateErrorRatio: reader.IsDBNull(9) ? null : reader.GetDouble(9),
                 /* Defaulted to 1.0, not 0: a zero rate would make any reader scaling by it divide by zero
                    or multiply the workload to nothing. 1.0 says "assume complete", which is the safe
                    direction to be wrong in - it under-claims rather than inventing volume. */

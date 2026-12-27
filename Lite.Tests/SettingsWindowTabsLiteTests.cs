@@ -220,7 +220,7 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
                 window.ApplyAlertSettings(new JsonObject(), clean);
                 Assert.Empty(clean.Messages);
 
-                logins.Text = prefixes.Text = string.Join(",", Enumerable.Range(0, 257).Select(i => "n" + i));
+                logins.Text = prefixes.Text = string.Join("\n", Enumerable.Range(0, 257).Select(i => "n" + i));
                 var errors = new SettingsValidationErrors();
                 window.ApplyAlertSettings(new JsonObject(), errors);
                 Assert.Equal(2, errors.Count);
@@ -238,6 +238,82 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
             }
         });
     }
+
+    /// <summary>The four exclusion lists, set to <paramref name="prefix"/> plus a name for each. The volume is a drive of its own letter.</summary>
+    private static void SetLists(string prefix, string volume)
+    {
+        App.AlertLongRunningQueryExcludedProgramNamePrefixes = new List<string> { prefix + "_program" };
+        App.AlertLongRunningQueryExcludedLogins = new List<string> { prefix + "_login" };
+        App.AlertExcludedDatabases = new List<string> { prefix + "_database" };
+        App.AlertExcludedVolumes = new List<string> { volume };
+    }
+
+    private void WithAppStaticsRestored(Action<SettingsWindow> body) => StaTestThread.Run(() =>
+    {
+        var before = typeof(App)
+            .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+            .Where(p => p.GetSetMethod() is not null)
+            .ToDictionary(p => p, p => p.GetValue(null));
+        try
+        {
+            SetLists("opened", "O:\\");
+            body(NewWindow());
+        }
+        finally
+        {
+            foreach (var (setting, value) in before)
+            {
+                setting.SetValue(null, value);
+            }
+        }
+    });
+
+    private static void Apply(SettingsWindow window)
+    {
+        var errors = new SettingsValidationErrors();
+        window.ApplyAlertSettings(new JsonObject(), errors);
+        Assert.Empty(errors.Messages);
+    }
+
+    [Fact]
+    public void AListChangedWhileTheWindowIsOpen_StaysWhenItsBoxWasNotEdited() => WithAppStaticsRestored(window =>
+    {
+        SetLists("tool", "T:\\");
+
+        Apply(window);
+
+        Assert.Equal(new[] { "tool_program" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+        Assert.Equal(new[] { "tool_login" }, App.AlertLongRunningQueryExcludedLogins);
+        Assert.Equal(new[] { "tool_database" }, App.AlertExcludedDatabases);
+        Assert.Equal(new[] { "T:\\" }, App.AlertExcludedVolumes);
+    });
+
+    [Fact]
+    public void AnEditedListBox_WinsOverAChangeMadeMeanwhile_AndTheOtherListsKeepTheirs() => WithAppStaticsRestored(window =>
+    {
+        SetLists("tool", "T:\\");
+        ((TextBox)window.FindName("AlertExcludedDatabasesBox")).Text = "edited_database";
+
+        Apply(window);
+
+        Assert.Equal(new[] { "edited_database" }, App.AlertExcludedDatabases);
+        Assert.Equal(new[] { "tool_login" }, App.AlertLongRunningQueryExcludedLogins);
+    });
+
+    [Fact]
+    public void AnAppliedListEdit_IsNotAppliedAgainOverALaterChange() => WithAppStaticsRestored(window =>
+    {
+        ((TextBox)window.FindName("AlertLrqExcludedLoginsBox")).Text = "edited_login";
+        ((TextBox)window.FindName("AlertExcludedVolumesBox")).Text = "E:\\";
+        Apply(window);
+        Assert.Equal(new[] { "edited_login" }, App.AlertLongRunningQueryExcludedLogins);
+
+        SetLists("tool", "T:\\");
+        Apply(window);
+
+        Assert.Equal(new[] { "tool_login" }, App.AlertLongRunningQueryExcludedLogins);
+        Assert.Equal(new[] { "T:\\" }, App.AlertExcludedVolumes);
+    });
 
     [Fact]
     public void ARefusedNumberBox_IsNamed_AndKeepsTheStoredValue()
@@ -665,6 +741,41 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
             var window = NewWindow(remembered: "NoSuchTab");
             /* Nothing selected yet (the tab strip takes its first tab when it shows) or the first tab: never another. */
             Assert.True(window.SettingsTabs.SelectedIndex <= 0, $"opened on tab {window.SettingsTabs.SelectedIndex}");
+        });
+    }
+
+    [Fact]
+    public void AnExclusionWithAComma_SurvivesASave()
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                var window = NewWindow();
+                var logins = (TextBox)window.FindName("AlertLrqExcludedLoginsBox");
+                var prefixes = (TextBox)window.FindName("AlertLrqExcludedProgramNamePrefixesBox");
+                logins.Text = "svc, etl";
+                prefixes.Text = "ETL, Nightly\r\nLoader";
+                window.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
+                Assert.Equal(new[] { "svc, etl" }, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(new[] { "ETL, Nightly", "Loader" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+
+                var reopened = NewWindow();
+                reopened.ApplyAlertSettings(new JsonObject(), new SettingsValidationErrors());
+                Assert.Equal(new[] { "svc, etl" }, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(new[] { "ETL, Nightly", "Loader" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
         });
     }
 }

@@ -30,9 +30,6 @@ public partial class ViewerServerTab
         await LoadCalendarMonthAsync(DailyCalendar.DisplayMonth, timer);
     }
 
-    /// <summary>The newest load of each surface that has no time strip draws, also when it fails (#13502).</summary>
-    private readonly PerformanceMonitor.Ui.ScopedLoadGenerations _loads = new();
-
     /// <summary>
     /// Loads a month's daily summaries into the Performance Calendar. Days with no collection are absent, and the
     /// calendar renders them No-Data grey.

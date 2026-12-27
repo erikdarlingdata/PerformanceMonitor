@@ -33,6 +33,10 @@ public partial class JobHistoryTab : UserControl
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
     private DateTime? _lastRefreshed;
+
+    /// <summary>The server (null is All Servers) whose job runs are on screen (#13501).</summary>
+    internal PerformanceMonitor.Ui.ShownServer Shown { get; } = new();
+    private bool _refreshFailed;
     private readonly DispatcherTimer _staleDataTimer;
 
     /// <summary>The rows the last read returned, before the per-column filter popups (#4966); Status and Category are in the read itself (#5703). The cap label
@@ -210,11 +214,12 @@ public partial class JobHistoryTab : UserControl
         NoJobsMessage.Visibility = Visibility.Collapsed;
         LoadingMessage.Visibility = Visibility.Visible;
 
+        int? serverId = GetSelectedServerId();
+        var bound = false;
         try
         {
             var (windowStartUtc, windowEndUtc, windowIsLive) = ViewerTimeRangeWindow.Window(
                 TimeRangePickerControl.Value, DateTime.UtcNow, PickerZone());
-            int? serverId = GetSelectedServerId();
             /* #4966: the window's start is worked out once, and the read and the data-start probe both take it. The probe starts
                beside the read; its answer is awaited only after the rows are on screen, so a probe that fails costs the note and
                never the grid. */
@@ -270,6 +275,10 @@ public partial class JobHistoryTab : UserControl
             {
                 return;
             }
+
+            bound = true;
+            Shown.Read(serverId);
+            _refreshFailed = false;
 
             /* The rows are bound, so the loading note comes down now, ahead of the agent-status read and the data-start note: each can
                take a while, and neither may keep "Loading job history…" over rows a reader can already see. Like every other paint in
@@ -342,6 +351,10 @@ public partial class JobHistoryTab : UserControl
             StatusChanged?.Invoke(ViewerRefreshFailure.Report("Job History", timer, ex, hasRange: true));
 
             LoadingMessage.Visibility = Visibility.Collapsed;
+            if (!bound)
+            {
+                ShowFailedRead(serverId);
+            }
         }
         finally
         {
@@ -358,6 +371,31 @@ public partial class JobHistoryTab : UserControl
                 timer.FinishAndLog("Job History", SlowLoadSink);
             }
         }
+    }
+
+    /// <summary>
+    /// Another server's runs, count, Agent status and note are emptied. This server's own stay, with a note beside the refresh time.
+    /// </summary>
+    private void ShowFailedRead(int? serverId)
+    {
+        if (!Shown.MustEmpty(serverId))
+        {
+            _refreshFailed = true;
+            UpdateStaleDataIndicator();
+            return;
+        }
+
+        BindRows([]);
+        _lastReadRowCount = 0;
+        JobCountIndicator.Text = "";
+        AgentStatusIndicator.Text = "";
+        JobHistoryTruncationBanner.Text = "";
+        JobHistoryTruncationBanner.Visibility = Visibility.Collapsed;
+        _refreshFailed = false;
+        _lastRefreshed = null;
+        LastRefreshedIndicator.Text = "";
+        EmptyState.SetMessage(NoJobsMessage, PerformanceMonitor.Ui.ShownServer.EmptiedText);
+        NoJobsMessage.Visibility = Visibility.Visible;
     }
 
     /// <summary>
@@ -757,7 +795,7 @@ public partial class JobHistoryTab : UserControl
         _filterPopup.IsOpen = true;
     }
 
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
     {
         if (_filterPopup != null)
         {
@@ -765,6 +803,12 @@ public partial class JobHistoryTab : UserControl
         }
 
         _filterManager?.SetFilter(e.FilterState);
+
+        /* A grid that a failed read emptied has no count, and its message says that the read failed. */
+        if (_lastRefreshed is null)
+        {
+            return;
+        }
 
         /* The count follows the column filter, and keeps the cap label whenever the read hit the cap (#4966): this used
            to rewrite it as a bare "N run(s)", which took the label off a count whose read was still cut. */
@@ -797,6 +841,11 @@ public partial class JobHistoryTab : UserControl
                 : elapsed.TotalMinutes < 1
                     ? $"Refreshed {(int)elapsed.TotalSeconds}s ago"
                     : $"Refreshed {(int)elapsed.TotalMinutes}m ago";
+        }
+
+        if (_refreshFailed)
+        {
+            LastRefreshedIndicator.Text = PerformanceMonitor.Ui.ShownServer.WithKeptNote(LastRefreshedIndicator.Text);
         }
     }
 

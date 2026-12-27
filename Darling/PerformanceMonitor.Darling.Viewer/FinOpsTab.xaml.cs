@@ -304,6 +304,7 @@ public partial class FinOpsTab : UserControl
     /// slow FinOps open names the read or panel that was slow.</summary>
     internal async Task LoadActiveSubTabGuardedAsync(ViewerLoadTimer timer, bool logSlowLoad)
     {
+        var boundBefore = _bindCount;
         try
         {
             await LoadFinOpsAsync(timer);
@@ -313,6 +314,7 @@ public partial class FinOpsTab : UserControl
         }
         catch (Exception ex)
         {
+            ShowFailedRead(boundBefore);
             var failed = timer.FailedRead(ex);
             StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: FinOps", failed?.Phase, failed?.Ms ?? timer.ElapsedMs, ex));
         }

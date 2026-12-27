@@ -53,7 +53,7 @@ internal static class ServerResolver
     }
 
     /// <summary>
-    /// The name an answer shows for a server (#6179): its display name when exactly one enabled server carries it, otherwise its
+    /// The name an answer shows for a server (#6179): its display name when a read with that name reaches this same server (<see cref="MatchCandidates"/> decides), otherwise its
     /// storage name (<c>host:database</c> for Azure SQL Database). The storage name is the one value that picks one registration when
     /// passed back as <c>server_name</c>. Mirrors Darling's <c>DarlingServerResolver.AnswerNameOf</c>.
     /// </summary>
@@ -65,8 +65,8 @@ internal static class ServerResolver
             return storageName;
         }
 
-        var holders = servers.Count(x => string.Equals(x.DisplayName?.Trim(), display.Trim(), StringComparison.OrdinalIgnoreCase));
-        return holders == 1 ? display : storageName;
+        var match = MatchCandidates(servers, display, storageNameIgnoresCase: true);
+        return match.Candidates.Count == 1 && match.Candidates[0].ServerName == storageName ? display : storageName;
     }
 
     /// <summary>

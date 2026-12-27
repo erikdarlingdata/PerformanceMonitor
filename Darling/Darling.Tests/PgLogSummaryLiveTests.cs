@@ -18,6 +18,7 @@ using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Service.Targets;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
@@ -88,6 +89,7 @@ public sealed class PgLogSummaryLiveTests
             Assert.Equal(2, all.FailedSignIns.Total);
             Assert.Equal(2, all.FailedSignIns.Rows.Sum(x => x.Count));
             Assert.Equal(1, all.Users.Rows.Single(u => u.Name is null).Count);
+            Assert.Equal(all.Families.Max(f => f.Last), PgLogSummaryRows.Build(all).Where(r => r.Group == "User").Max(r => r.Last));
             Assert.Equal(1, all.Applications.Rows.Single(u => u.Name is null).Count);
 
             var json = await DarlingMcpPgLogEventTools.GetPgLogSummary(source, ServerName, 1, end.ToString("o"), top: 1, cancellationToken: ct);

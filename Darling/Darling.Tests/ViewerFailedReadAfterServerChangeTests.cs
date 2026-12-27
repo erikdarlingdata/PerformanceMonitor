@@ -1,0 +1,186 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#13501: a failed read never leaves another server's figures under the picked server's name.</summary>
+[Collection("application-theme")]
+public sealed class ViewerFailedReadAfterServerChangeTests
+{
+    private static readonly DarlingServer First = new(9401, "first", "first", true, null);
+    private static readonly DarlingServer Second = new(9402, "second", "second", true, null);
+
+    private static ViewerDataService FailingStore() =>
+        new(FastFailingStore.Endpoint + ";Username=nobody;Database=nothing;Timeout=3;Pooling=false");
+
+    [Theory]
+    [InlineData(typeof(DatabaseProtectionTab), "LoadAsync", "DatabasesDataGrid", typeof(ViewerDatabaseProtectionRow))]
+    [InlineData(typeof(AgentAlertsTab), "LoadAlertsAsync", "AlertsDataGrid", typeof(ViewerAgentAlertRow))]
+    [InlineData(typeof(IdentityCapacityTab), "LoadCapacityAsync", "ColumnsDataGrid", typeof(ViewerIdentityColumnRow))]
+    public void AFailedRead_EmptiesAnotherServersRows_AndKeepsTheSameServers(Type tabType, string load, string gridName, Type rowType)
+    {
+        StaTestThread.Run(async () =>
+        {
+            foreach (var picked in new[] { First, Second })
+            {
+                var tab = (UserControl)Activator.CreateInstance(tabType)!;
+                tabType.GetMethod("Initialize")!.Invoke(tab, [FailingStore()]);
+                var shown = (ShownServer)tabType.GetProperty("Shown", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tab)!;
+                var grid = (DataGrid)tab.FindName(gridName);
+                var refreshed = (TextBlock)tab.FindName("LastRefreshedIndicator");
+                grid.ItemsSource = OneRow(rowType);
+                refreshed.Text = "Last refreshed 10:00";
+                shown.Read(First.ServerId);
+
+                var picker = (ComboBox)tab.FindName("ServerComboBox");
+                picker.ItemsSource = new[] { First, Second };
+                picker.SelectedItem = picked;
+                var method = tabType.GetMethod(load, BindingFlags.Instance | BindingFlags.NonPublic)!;
+                await (Task)method.Invoke(tab, method.GetParameters().Select(_ => (object?)null).ToArray())!;
+
+                var same = picked == First;
+                Assert.Equal(same ? 1 : 0, grid.Items.Count);
+                Assert.Equal(same, refreshed.Text.Contains("10:00", StringComparison.Ordinal));
+                Assert.Equal(same, refreshed.Text.Contains("failed", StringComparison.Ordinal));
+                Assert.Equal(!same, ((TextBlock)tab.FindName("StatusLine")).Text.Contains("failed", StringComparison.Ordinal));
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(1, "FinOpsDatabaseResourcesDataGrid", "FinOpsNoDatabaseResourcesMessage", "_finopsDbResourcesFilterMgr")]
+    [InlineData(4, "FinOpsDatabaseSizesDataGrid", "FinOpsNoDbSizesMessage", "_finopsDbSizesFilterMgr")]
+    [InlineData(6, "FinOpsTempdbPressureDataGrid", "FinOpsTempdbPressureNoDataMessage", "_finopsTempdbFilterMgr")]
+    [InlineData(7, "FinOpsHighImpactDataGrid", "FinOpsHighImpactNoDataMessage", "_finopsHighImpactFilterMgr")]
+    [InlineData(11, "FinOpsRecommendationsDataGrid", "FinOpsRecommendationsNoDataMessage", "_finopsRecommendationsFilterMgr")]
+    public void AFailedFinOpsRead_EmptiesAnotherServersRows_AndKeepsTheSameServers(int subTab, string gridName, string messageName, string managerName)
+    {
+        StaTestThread.Run(async () =>
+        {
+            LoadTheme();
+            DarlingServer[] servers = [First, Second];
+            foreach (var picked in new[] { First, Second })
+            {
+                var tab = new FinOpsTab();
+                tab.Initialize(FailingStore(), null);
+                tab.SetServers(servers, First.ServerId, keepSelection: false);
+                ((TabControl)tab.FindName("FinOpsSubTabControl")).SelectedIndex = subTab;
+                var grid = (DataGrid)tab.FindName(gridName);
+                var message = (TextBlock)tab.FindName(messageName);
+                message.Visibility = Visibility.Collapsed;
+                var own = message.Text;
+
+                var manager = typeof(FinOpsTab).GetField(managerName, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tab)!;
+                manager.GetType().GetMethod("UpdateData")!.Invoke(manager, [OneRow(manager.GetType().GetGenericArguments()[0])]);
+                tab.MarkShown(grid, First);
+
+                tab.SetServers(servers, picked.ServerId, keepSelection: false);
+                await tab.RefreshActiveSubTabAsync();
+
+                var same = picked == First;
+                Assert.Equal(same ? 1 : 0, grid.Items.Count);
+                Assert.Equal(!same, message.Visibility == Visibility.Visible && message.Text.Contains("failed", StringComparison.Ordinal));
+
+                /* The next good read has its own empty sentence back. */
+                tab.MarkShown(grid, picked);
+                Assert.Equal(own, message.Text);
+            }
+        });
+    }
+
+    /// <summary>The three storage levels share one count: only the level on screen writes it.</summary>
+    [Theory]
+    [InlineData(0, "FinOpsStorageGrowthDataGrid", "12 databases")]
+    [InlineData(1, "FinOpsObjectGrowthDetailGrid", "5 objects")]
+    public void AFailedStorageRefresh_KeepsTheCountOfTheLevelOnScreen(int level, string gridName, string shownCount)
+    {
+        StaTestThread.Run(async () =>
+        {
+            LoadTheme();
+            const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            DarlingServer[] servers = [First, Second];
+            foreach (var picked in servers)
+            {
+                var tab = new FinOpsTab();
+                tab.Initialize(FailingStore(), null);
+                tab.SetServers(servers, First.ServerId, keepSelection: false);
+                ((TabControl)tab.FindName("FinOpsSubTabControl")).SelectedIndex = 2;
+                tab.SetServers(servers, picked.ServerId, keepSelection: false);
+
+                var levelField = typeof(FinOpsTab).GetField("_finopsStorageLevel", hidden)!;
+                levelField.SetValue(tab, Enum.ToObject(levelField.FieldType, level));
+                typeof(FinOpsTab).GetField("_finopsObjDrillDb", hidden)!.SetValue(tab, "drilldb");
+                var count = (TextBlock)tab.FindName("FinOpsStorageGrowthCountIndicator");
+                count.Text = shownCount;
+                tab.MarkShown((DataGrid)tab.FindName(gridName), First);
+
+                await tab.RefreshActiveSubTabAsync();
+
+                var same = picked == First;
+                Assert.Equal(same, count.Text.Contains(shownCount, StringComparison.Ordinal));
+                Assert.Equal(same, count.Text.Contains("failed", StringComparison.Ordinal));
+            }
+        });
+    }
+
+    /// <summary>The object rows of the server before are emptied behind the Databases level, and the count of that level stays.</summary>
+    [Fact]
+    public void AFailedStorageRefresh_EmptiesAHiddenLevelOfAnotherServer_AndKeepsTheCount()
+    {
+        StaTestThread.Run(async () =>
+        {
+            LoadTheme();
+            var tab = new FinOpsTab();
+            tab.Initialize(FailingStore(), null);
+            tab.SetServers([First, Second], Second.ServerId, keepSelection: false);
+            ((TabControl)tab.FindName("FinOpsSubTabControl")).SelectedIndex = 2;
+            var objects = (DataGrid)tab.FindName("FinOpsObjectGrowthDetailGrid");
+            objects.ItemsSource = OneRow(typeof(ObjectSizeGrowthRow));
+            tab.MarkShown(objects, First);
+            var count = (TextBlock)tab.FindName("FinOpsStorageGrowthCountIndicator");
+            count.Text = "12 databases";
+            tab.MarkShown((DataGrid)tab.FindName("FinOpsStorageGrowthDataGrid"), Second);
+
+            await tab.RefreshActiveSubTabAsync();
+
+            Assert.Empty(objects.Items);
+            Assert.Contains("12 databases", count.Text, StringComparison.Ordinal);
+        });
+    }
+
+    private static void LoadTheme()
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        if (!app.Resources.Contains("NumericCell"))
+        {
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary
+            {
+                Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml"),
+            });
+        }
+    }
+
+    private static IList OneRow(Type rowType)
+    {
+        var rows = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(rowType))!;
+        rows.Add(System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(rowType));
+        return rows;
+    }
+}
