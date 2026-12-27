@@ -110,8 +110,8 @@ public sealed class ManageQueryTagsModel(LocalDataService data)
         RunAsync(() => _data.AddQueryTagAssignmentAsync(
             new QueryTagAssignmentInput(tagId, QueryTagKeyKind.Object, serverId, DatabaseName: database, SchemaName: schema, ObjectName: name)));
 
-    public Task<QueryTagWriteOutcome> RemoveAssignmentAsync(int assignmentId) =>
-        RunAsync(() => _data.DeleteQueryTagAssignmentAsync(assignmentId));
+    public Task<QueryTagWriteOutcome> RemoveAssignmentAsync(QueryTagAssignmentRow shown) =>
+        RunAsync(() => _data.DeleteShownQueryTagAssignmentAsync(shown));
 
     private static QueryTagRuleInput ToInput(QueryTagRuleForm f) =>
         new(f.Field, f.Pattern, f.Field == QueryTagRuleField.TextTag ? null : f.TagId, f.Priority, f.Enabled, f.ServerId);

@@ -482,7 +482,20 @@ RETURNING " + AssignmentColumns;
     }
 
     /// <summary>Removes the hand tag from a key in exactly one server scope. Returns the removed row, or null when the key had none.</summary>
-    public async Task<QueryTagAssignmentRow?> UnassignAsync(QueryTagKey key, CancellationToken ct = default)
+    public async Task<QueryTagAssignmentRow?> UnassignAsync(QueryTagKey key, CancellationToken ct = default) =>
+        (await UnassignAsync(key, null, ct)).Removed;
+
+    /// <summary>Removes the assignment a list showed. <c>Changed</c> is true, and nothing is deleted, when its key now holds
+    /// another assignment or another tag. Both are empty when the key has no hand tag.</summary>
+    public Task<(QueryTagAssignmentRow? Removed, bool Changed)> UnassignShownAsync(QueryTagAssignmentRow shown, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(shown);
+        return UnassignAsync(
+            new QueryTagKey(shown.Kind, shown.ServerId, shown.QueryHash, shown.DatabaseName, shown.SchemaName, shown.ObjectName), shown, ct);
+    }
+
+    private async Task<(QueryTagAssignmentRow? Removed, bool Changed)> UnassignAsync(
+        QueryTagKey key, QueryTagAssignmentRow? expected, CancellationToken ct)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
@@ -497,7 +510,12 @@ RETURNING " + AssignmentColumns;
 
         if (existing is null)
         {
-            return null;
+            return (null, false);
+        }
+
+        if (expected is not null && (existing.Id != expected.Id || existing.TagId != expected.TagId))
+        {
+            return (null, true);
         }
 
         await using (var delete = Command(DeleteAssignmentSql, connection, transaction))
@@ -507,7 +525,7 @@ RETURNING " + AssignmentColumns;
         }
 
         await transaction.CommitAsync(ct);
-        return existing;
+        return (existing, false);
     }
 
     private static void AddKeyParameters(NpgsqlCommand command, QueryTagKey key)
