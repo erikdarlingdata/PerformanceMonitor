@@ -104,7 +104,7 @@
 
             <!-- Encryption -->
             <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                <TextBlock Text="Encryption:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="80"/>
+                <TextBlock Text="Encryption:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Margin="0,0,10,0"/>
                 <ComboBox x:Name="EncryptModeComboBox" Width="150" SelectedIndex="1">
                     <ComboBoxItem Content="Optional"/>
                     <ComboBoxItem Content="Mandatory"/>
