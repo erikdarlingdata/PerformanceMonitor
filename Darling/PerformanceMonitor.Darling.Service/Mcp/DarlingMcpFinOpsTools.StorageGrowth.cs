@@ -348,6 +348,6 @@ public sealed partial class DarlingMcpFinOpsTools
         var secondary = await DarlingReadableSecondaryDatabases.ReadAsync(postgres, resolved.ServerId, indexes.Select(i => ((string?)i.DatabaseName, i.CollectionTime)), timeout, ct);
         return McpHelpers.WithReadableSecondaryNote(
             BuildStorageGrowthIndexesPayload(resolved.DisplayName, hoursBack, database, indexes, indexGate),
-            ReadableSecondaryIndexUsage.NoteFor(secondary, indexes.Select(i => i.DatabaseName)));
+            secondary.NoteFor(indexes.Select(i => i.DatabaseName)));
     }
 }

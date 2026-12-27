@@ -63,6 +63,30 @@ public sealed record SecondaryCopies(IReadOnlySet<string> Now, IReadOnlySet<stri
 {
     public static SecondaryCopies None { get; } = new(new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal));
 
+    /// <summary>Sorts the databases asked about. A last secondary moment without a database is every database's.</summary>
+    /// <param name="asked">Each database, the time its counters were read, and whether <see cref="ReadableSecondaryIndexUsage.IsSecondaryCopy"/> holds.</param>
+    /// <param name="lastSecondary">The last secondary moments, more than one per database allowed.</param>
+    public static SecondaryCopies Of(
+        IEnumerable<(string Database, DateTime TakenUtc, bool IsSecondary)> asked, IReadOnlyList<(string? Database, DateTime LastUtc)> lastSecondary)
+    {
+        var now = new HashSet<string>(StringComparer.Ordinal);
+        var recent = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (database, takenUtc, isSecondary) in asked)
+        {
+            if (isSecondary)
+            {
+                now.Add(database);
+            }
+            else if (lastSecondary.Any(l => (l.Database is null || l.Database == database) && ReadableSecondaryIndexUsage.IsRecent(l.LastUtc, takenUtc)))
+            {
+                recent.Add(database);
+            }
+        }
+
+        recent.ExceptWith(now);
+        return new SecondaryCopies(now, recent);
+    }
+
     /// <summary>The sentence for one database, or null.</summary>
     public string? NoteOf(string? database) => NoteFor([database]);
 

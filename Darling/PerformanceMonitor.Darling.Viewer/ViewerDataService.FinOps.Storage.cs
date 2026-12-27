@@ -278,13 +278,12 @@ LIMIT $3";
         return rows.Select(IndexUsageRow.From).ToList();
     }
 
-    /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here (#13735).</summary>
+    /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here and was not recently (#13735, #13760).</summary>
     public async Task<(List<IndexUsageRow> Rows, string? SecondaryNote)> GetObjectIndexDetailWithNoteAsync(int serverId, string databaseName, string schemaName, string tableName, CancellationToken cancellationToken = default)
     {
         var rows = await GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName, cancellationToken);
-        var names = rows.Select(r => r.DatabaseName).ToList();
         var secondary = await DarlingReadableSecondaryDatabases.ReadAsync(
             _dataSource, serverId, rows.Select(r => ((string?)r.DatabaseName, r.CollectionTimeUtc)), ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-        return (rows, PerformanceMonitor.Common.ReadableSecondaryIndexUsage.NoteFor(secondary, names));
+        return (rows, secondary.NoteFor(rows.Select(r => r.DatabaseName)));
     }
 }
