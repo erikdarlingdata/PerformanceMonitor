@@ -578,6 +578,10 @@ FROM
     internal Task<Dictionary<int, ServerClock>> GetServerClocksAsync(int? serverId, CancellationToken cancellationToken) =>
         DarlingServerClocksReader.GetAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
+    /// <summary>The clock one server's collector run times follow, SQL Server or PostgreSQL, null when none is stored (#13448).</summary>
+    internal Task<ServerClock?> GetRunTimeClockAsync(int serverId, CancellationToken cancellationToken) =>
+        DarlingServerClocksReader.GetRunTimeClockAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+
     /// <summary>
     /// One server's clock for text that belongs to it (#7343): its collected clock, else the viewer machine's offset, the rule
     /// every list row uses (<see cref="ViewerTimeHelper.ClockForServerOrMachine"/>).

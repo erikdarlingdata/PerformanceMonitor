@@ -163,6 +163,8 @@ internal static class PgDisplay
         public string IsWinnerText { get; init; } = "";
         public string XminAge { get; init; } = "";
         public string PeakXminAge { get; init; } = "";
+        /// <summary>Who set <see cref="PeakXminAge"/>, which can be another holder than <see cref="Holder"/> (#13453).</summary>
+        public string PeakHolder { get; init; } = "";
         public string WinnerShare { get; init; } = "";
         public string MeasuredAt { get; init; } = "";
         /// <summary>The UTC instant <see cref="MeasuredAt"/> is formatted from. The column sorts by it, not by that text.</summary>
@@ -187,6 +189,7 @@ internal static class PgDisplay
         IsWinnerText = row.IsWinner ? "yes" : "",
         XminAge = Count(row.XminAge),
         PeakXminAge = Count(row.PeakXminAge),
+        PeakHolder = row.PeakHolder ?? "",
         /* The share, not the raw count. A slot that won 58 of 60 captures is a standing problem someone
            needs to own; a session that won twice is a query that ran long and finished. Reporting only the
            current holder makes those two look the same. Over EVERY capture in the window, the denominator

@@ -185,4 +185,34 @@ public sealed class DarlingMcpPgXminAgeFloorLiveTests
             }
         });
     }
+
+    /// <summary>#13453: a long holder ended and another one at age 1 took its source. The old holder's peak does not grade the new one.</summary>
+    [Theory]
+    [InlineData("session", "4242", "5151")]
+    [InlineData("replication_slot", "slot_old", "slot_new")]
+    public async Task APeakOfAnEarlierHolder_IsNamed_AndGivesTheCurrentHolderNoRemedy_AgainstDevPostgres(string source, string earlier, string current)
+    {
+        var name = "xmin-floor-earlier-" + source;
+        var peak = DarlingPgSessionStatesReader.MinSustainedHolderHorizonAge + 500;
+        await RunAsync(name, async (c, ds, end) =>
+        {
+            await SeedHolder(c, name, end.AddMinutes(-20), source, peak, earlier, ActiveDetail, true);
+            await SeedHolder(c, name, end.AddMinutes(-10), source, 1, current, ActiveDetail, true);
+
+            var root = WindowFloorLiveHarness.Parse(await Call(ds, name, end));
+
+            var holder = Assert.Single(root.GetProperty("holders").EnumerateArray());
+            Assert.Equal(current, holder.GetProperty("holder").GetString());
+            Assert.Equal(1, holder.GetProperty("holder_peak_xmin_age").GetInt64());
+            Assert.Equal(peak, holder.GetProperty("peak_xmin_age").GetInt64());
+            Assert.Equal(earlier, holder.GetProperty("peak_holder").GetString());
+            var action = root.GetProperty("recommended_action").GetString()!;
+            Assert.DoesNotContain(DarlingMcpPgXminTools.RemedyFor(source), action, StringComparison.Ordinal);
+            Assert.Contains(earlier, action, StringComparison.Ordinal);
+
+            var start = end.AddHours(-4);
+            var row = Assert.Single(await DarlingPgXminReader.GetPgXminHorizonAsync(ds, ServerIdHelper.GetDeterministicHashCode(name), start, end));
+            Assert.Equal(earlier, PerformanceMonitor.Darling.Viewer.PgDisplay.Xmin(row, 2).PeakHolder);
+        });
+    }
 }
