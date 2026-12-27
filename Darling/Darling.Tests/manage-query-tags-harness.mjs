@@ -230,7 +230,11 @@ try {
       const withoutTag = { calls: calls.length, text: paint() };
       await pickTag();
       await clickText(main, "Test");
-      return { calls, withoutTag, text: paint() };
+      const text = paint();
+      await pickServer("tag_id", "");
+      await pickServer("field", "text_tag");
+      await clickText(main, "Test");
+      return { calls, withoutTag, text };
     },
     /* The form changes while a rule test runs, and again beside a drawn result. */
     ruleTestChanged: async () => {

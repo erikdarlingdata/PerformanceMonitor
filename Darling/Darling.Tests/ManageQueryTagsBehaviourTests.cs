@@ -180,6 +180,7 @@ public sealed class ManageQueryTagsBehaviourTests
         var withoutTag = test.GetProperty("withoutTag");
         Assert.Equal(0, withoutTag.GetProperty("calls").GetInt32());
         Assert.Contains("Pick the tag", withoutTag.GetProperty("text").GetString());
+        Assert.StartsWith("/api/query-tag-rules/test?field=text_tag", test.GetProperty("calls")[1].GetProperty("url").GetString());
         Assert.StartsWith("/api/query-tag-rules/test?field=application&pattern=rep", test.GetProperty("calls")[0].GetProperty("url").GetString());
         var text = test.GetProperty("text").GetString();
         Assert.Contains("12 keys examined, 5 matched: 3 would be tagged, 1 held by a hand assignment, 1 held by a higher rule.", text);

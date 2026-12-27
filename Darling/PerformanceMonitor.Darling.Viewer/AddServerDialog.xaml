@@ -61,7 +61,7 @@
                          Checked="EngineMode_Changed">
                 <RadioButton.ToolTip>
                     <TextBlock MaxWidth="420" TextWrapping="Wrap"
-                               Text="Connects with a username and password. A blank Database box connects to the maintenance database, postgres. Encryption sets sslmode: Optional is prefer. Mandatory and Strict are verify-full, or require when 'Trust server certificate' is checked. That box encrypts the connection but does not check that the server is the right one. To keep the check on Amazon RDS, Aurora or Google Cloud, add the provider's certificate authority to the trust store of the computer that runs the Darling service."/>
+                               Text="Connects with a username and password. A blank Database box connects to the maintenance database, postgres. Encryption sets sslmode: Optional is prefer. Mandatory and Strict are verify-full, or require when 'Trust server certificate' is checked. That box encrypts the connection but does not check that the server is the right one. To keep the check on Amazon RDS or Aurora, add the provider's certificate authority to the trust store of the computer that runs the Darling service. Google Cloud needs that too, and a connection by the name in the certificate."/>
                 </RadioButton.ToolTip>
             </RadioButton>
         </StackPanel>

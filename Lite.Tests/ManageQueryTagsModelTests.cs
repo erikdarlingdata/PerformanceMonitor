@@ -94,7 +94,11 @@ public sealed class ManageQueryTagsModelTests : IClassFixture<SharedDuckDbFixtur
 
         var blank = await _model.AddRuleAsync(new QueryTagRuleForm(QueryTagRuleField.Login, "  ", tag));
         var tooLong = await _model.AddRuleAsync(new QueryTagRuleForm(QueryTagRuleField.Login, new string('x', QueryTagLimits.MaxPatternLength + 1), tag));
+        var noTag = await _model.AddRuleAsync(new QueryTagRuleForm(QueryTagRuleField.Login, "app*", null));
+        var tested = await _model.TestRuleAsync(new QueryTagRuleForm(QueryTagRuleField.Login, "app*", null));
 
+        Assert.DoesNotContain(nameof(QueryTagRuleError.TagMissing), noTag.Message);
+        Assert.DoesNotContain(nameof(QueryTagRuleError.TagMissing), ManageQueryTagsModel.DescribeTest(tested));
         Assert.False(blank.Ok);
         Assert.Equal(QueryTagStoreCodes.BadRule, blank.Code);
         Assert.Equal(QueryTagStoreCodes.BadRule, tooLong.Code);

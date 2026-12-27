@@ -78,7 +78,7 @@ public static class TagTreeRules
     public const string UnknownParent = "unknown_parent";
 
     /// <summary>The colour refusal text.</summary>
-    public const string BadColourMessage = "colour must be #RRGGBB, e.g. #416FA6, or null to clear it.";
+    public const string BadColourMessage = "Use #RRGGBB, e.g. #416FA6, or null for no color.";
 
     /// <summary>The create-depth refusal text.</summary>
     public const string DepthLimitMessage = "Tags can nest at most four levels deep.";
