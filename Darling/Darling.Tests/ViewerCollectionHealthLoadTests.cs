@@ -23,7 +23,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// The Collection Health tab's load, past its reads (#4966): which part of the tab a failing read can take down, and which parts
-/// wait for the "Showing since" probe. Each fact drives the tab's own steps (<c>ViewerServerTab.ReadOrEmptyAsync</c>, the join the
+/// wait for the "Showing since" probe. Each fact drives the tab's own steps (<c>ViewerServerTab.ReadOrNullAsync</c>, the join the
 /// load runs, and <c>ViewerServerTab.ShowCollectionHealthAsync</c>) on a thread with a dispatcher, as the tab runs them, with real
 /// controls for the note and a probe the test holds open. A regression that makes the note wait for the probe fails these on
 /// <c>IsCompleted</c> and never hangs them.
@@ -61,7 +61,7 @@ public sealed class ViewerCollectionHealthLoadTests : IDisposable
 
     /// <summary>The tab's step over the given results and probe, with the drawing recorded in <paramref name="drawn"/>.</summary>
     private static Task Step(
-        Drawn drawn, List<CollectionLogRow> log, List<CollectorDurationBucket> trend, Task<DateTime?> probe, Action<string, string>? warn = null) =>
+        Drawn drawn, List<CollectionLogRow> log, List<CollectorDurationBucket>? trend, Task<DateTime?> probe, Action<string, string>? warn = null) =>
         ViewerServerTab.ShowCollectionHealthAsync(
             [new CollectorHealthRow { CollectorName = "wait_stats" }], log, trend, [new CollectionCaveatRow { Family = "x", Reason = "y" }],
             probe, RangeStart, drawn.Banner,
@@ -81,16 +81,16 @@ public sealed class ViewerCollectionHealthLoadTests : IDisposable
             await body();
         });
 
-    /* The chart's read fails (here a real read against a store nothing listens on): the wrapper answers an empty list and logs it, the
-       join the load runs does not throw, and the grids, the caveats and the note all draw, with the chart drawn empty. The coverage
+    /* The chart's read fails (here a real read against a store nothing listens on): the wrapper answers null and logs it, the
+       join the load runs does not throw, and the grids, the caveats and the note all draw, with the chart told that its read failed (#13606). The coverage
        starts two days into the range and the runs begin after it, so the note names the coverage. */
     [Fact]
-    public async Task AChartReadThatFails_BlanksOnlyTheChart_TheGridsTheNoteAndTheCaveatsStillDraw()
+    public async Task AChartReadThatFails_CostsOnlyTheChart_TheGridsTheNoteAndTheCaveatsStillDraw()
     {
         await using var viewer = new ViewerDataService(UnreachableStore);
         var warned = new List<string>();
 
-        var trendTask = ViewerServerTab.ReadOrEmptyAsync(
+        var trendTask = ViewerServerTab.ReadOrNullAsync(
             () => viewer.GetCollectorDurationTrendAsync(1, RangeStart, RangeStart.AddDays(7)), "Test chart", (_, message) => warned.Add(message));
         var logTask = Task.FromResult(Runs(3, RangeStart.AddDays(3)));
         await Task.WhenAll(logTask, trendTask);
@@ -104,8 +104,7 @@ public sealed class ViewerCollectionHealthLoadTests : IDisposable
         });
 
         Assert.Equal(AllFour, drawn.Order);
-        Assert.NotNull(drawn.Chart);
-        Assert.Empty(drawn.Chart!);
+        Assert.Null(drawn.Chart);
         Assert.Single(warned);
         Assert.Contains("Test chart", warned[0], StringComparison.Ordinal);
         Assert.Equal(DataStartBannerReadout.Since(RangeStart.AddDays(2)), drawn.Note);
@@ -116,7 +115,7 @@ public sealed class ViewerCollectionHealthLoadTests : IDisposable
     public async Task ACancelledChartRead_StillThrows()
     {
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            ViewerServerTab.ReadOrEmptyAsync<CollectorDurationBucket>(() => throw new OperationCanceledException(), "Test chart"));
+            ViewerServerTab.ReadOrNullAsync<CollectorDurationBucket>(() => throw new OperationCanceledException(), "Test chart"));
     }
 
     /* A page under the cap needs the probe for its note, so the note waits; the chart and the caveats do not wait with it. */

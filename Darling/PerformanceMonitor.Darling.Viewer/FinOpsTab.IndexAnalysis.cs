@@ -47,8 +47,10 @@ public partial class FinOpsTab
     /// <summary>#8549: the read is booked on the load's clock by name, and the projection of its rows and the grid and banner binds as a client step.</summary>
     private async Task LoadFinOpsIndexAnalysisAsync(ViewerLoadTimer? timer)
     {
-        var read = await ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(_server.ServerId));
+        var server = _server;
+        var read = await ViewerServerTab.Timed(timer, "index analysis read", _dataService.GetIndexAnalysisWithSnapshotTimesAsync(server.ServerId));
         ViewerServerTab.ClientStep(timer, "index analysis bind", () => BindIndexAnalysis(read));
+        MarkShown(FinOpsIndexAnalysisDetailGrid, server);
     }
 
     private const string AllDatabasesChoice = "All Databases";
@@ -57,6 +59,21 @@ public partial class FinOpsTab
     private List<IndexCleanupRecommendationRow> _indexAnalysisRecs = new();
     private List<IndexCleanupRollupRow> _indexAnalysisRollups = new();
     private bool _fillingIndexDatabases;
+
+    private void EmptyIndexAnalysis()
+    {
+        _indexAnalysisRecs = new();
+        _indexAnalysisRollups = new();
+        FillIndexDatabaseBox();
+        PerformanceMonitor.Ui.EmptyState.SetText(FinOpsIndexAnalysisDetailGrid, "");
+        _finopsIndexAnalysisRollupFilterMgr!.UpdateData(new List<IndexCleanupRollupRow>());
+        _finopsIndexAnalysisFilterMgr!.UpdateData(new List<IndexCleanupRecommendationRow>());
+        IndexAnalysisGridsHoldRows(false);
+        FinOpsIndexAnalysisBannerPanel.Children.Clear();
+        FinOpsIndexAnalysisBannerScroller.Visibility = Visibility.Collapsed;
+        FinOpsIndexAnalysisNoDataMessage.Visibility = Visibility.Visible;
+        FinOpsIndexAnalysisCountIndicator.Text = "";
+    }
 
     internal void BindIndexAnalysis(PerformanceMonitor.Darling.Storage.FinOps.IndexAnalysisWithSnapshotTimes read)
     {
@@ -69,17 +86,7 @@ public partial class FinOpsTab
 
         if (nothingCollected)
         {
-            _indexAnalysisRecs = new();
-            _indexAnalysisRollups = new();
-            FillIndexDatabaseBox();
-            PerformanceMonitor.Ui.EmptyState.SetText(FinOpsIndexAnalysisDetailGrid, "");
-            _finopsIndexAnalysisRollupFilterMgr!.UpdateData(new List<IndexCleanupRollupRow>());
-            _finopsIndexAnalysisFilterMgr!.UpdateData(new List<IndexCleanupRecommendationRow>());
-            IndexAnalysisGridsHoldRows(false);
-            FinOpsIndexAnalysisBannerPanel.Children.Clear();
-            FinOpsIndexAnalysisBannerScroller.Visibility = Visibility.Collapsed;
-            FinOpsIndexAnalysisNoDataMessage.Visibility = Visibility.Visible;
-            FinOpsIndexAnalysisCountIndicator.Text = "";
+            EmptyIndexAnalysis();
             return;
         }
 

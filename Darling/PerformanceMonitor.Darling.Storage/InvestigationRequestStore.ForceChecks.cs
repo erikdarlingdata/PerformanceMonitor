@@ -448,7 +448,7 @@ RETURNING route_id, server_id, server_name";
             /* The collector has not captured the force yet (a check can open before the forced-plans pass): the plans' own numbers, so the check
                still shows what ran. The forced plan comes first, so the cut never drops it. */
             foreach (var planId in since.OrderByDescending(p => p.Key == force.PlanId)
-                         .ThenByDescending(p => (p.Value.After?.Executions ?? 0) + (p.Value.Mixed?.Executions ?? 0)).ThenBy(p => p.Key)
+                         .ThenByDescending(p => p.Value.Load).ThenBy(p => p.Key)
                          .Select(p => p.Key).Take(ForceCheckPlansShown))
             {
                 var numbers = SinceNumbers(planId);

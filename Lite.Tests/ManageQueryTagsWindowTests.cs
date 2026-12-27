@@ -141,6 +141,91 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
         }
     }
 
+    /// <summary>#13606: tag A is picked and then tag B, and the read for A ends last or the read for B fails.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AssignmentsOfTheTagPickedBefore_AreNotShownUnderTheNewOne(bool newerFails)
+    {
+        var tag = await _data.CreateQueryTagAsync("Reports", null);
+        await _data.AddQueryTagRuleAsync(new QueryTagRuleInput(QueryTagRuleField.Login, "all*", tag));
+
+        WithWindow(async window =>
+        {
+            var reads = new System.Collections.Generic.List<TaskCompletionSource<System.Collections.Generic.List<QueryTagAssignmentRow>>>();
+            window.ReadAssignments = _ =>
+            {
+                reads.Add(new());
+                return reads[^1].Task;
+            };
+            var ofTheFirst = new QueryTagAssignmentRow(1, 1, "hash", null, "0x01", null, null, null, null, DateTime.UnixEpoch, "test");
+            void Pick(int id) => Private(window, "TagTree_SelectedItemChanged", window,
+                new RoutedPropertyChangedEventArgs<object>(null!, new QueryTagNodeView(new QueryTagTreeItem(new QueryTagRow(id, $"Tag {id}", null, 0, null, DateTime.UnixEpoch), 0, []))));
+
+            Pick(1);
+            Pick(2);
+            if (newerFails)
+            {
+                reads[0].SetResult([ofTheFirst]);
+                reads[1].SetException(new InvalidOperationException("the newer read"));
+                Assert.True(await PumpUntilAsync(() => window.StatusText.Text.Contains("the newer read", StringComparison.Ordinal)), "the failure was not said");
+            }
+            else
+            {
+                reads[1].SetResult([]);
+                reads[0].SetResult([ofTheFirst]);
+                await Task.Delay(1, TestContext.Current.CancellationToken);
+            }
+
+            Assert.Empty(window.AssignGrid.Items);
+        });
+    }
+
+    /// <summary>#13606: the tag window shows the state after the last change, and reads again when a server is ticked beside a reload.</summary>
+    [Fact]
+    public async Task AnOlderServerTagReload_DoesNotReplaceTheNewerOne()
+    {
+        var id = await _data.CreateServerTagAsync("One", null);
+        StaTestThread.Run(() => DialogWalkTestHost.WithTheme(async () =>
+        {
+            var one = new ServerTag(id, "One", null, 0, null);
+            var reads = new System.Collections.Generic.List<TaskCompletionSource<(System.Collections.Generic.List<ServerTag> Tags, System.Collections.Generic.List<ServerTagAssignment> Assignments)>>();
+            var window = new ManageTagsWindow(_data, [])
+            {
+                ReadTags = () =>
+                {
+                    reads.Add(new());
+                    return reads[^1].Task;
+                },
+            };
+            try
+            {
+                var older = (Task)Private(window, "ReloadTagsAsync")!;
+                var newer = (Task)Private(window, "ReloadTagsAsync")!;
+                reads[1].SetResult(([one, new ServerTag(id + 1, "Two", null, 1, null)], []));
+                await newer;
+                reads[0].SetResult(([one], []));
+                await older;
+                Assert.Equal(["One", "Two"], window.TagTree.ItemsSource.Cast<TagNode>().Select(n => n.Tag.Name));
+
+                typeof(ManageTagsWindow).GetField("_selectedNode", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                    .SetValue(window, window.TagTree.ItemsSource.Cast<TagNode>().First());
+                _ = Private(window, "ReloadTagsAsync");
+                var tick = (Task)Private(window, "ApplyAssignmentAsync", 41, true)!;
+                Assert.True(await PumpUntilAsync(() => reads.Count == 4), "the tick did not read the tags again");
+                reads[3].SetResult(([one], [new ServerTagAssignment(41, id)]));
+                await tick;
+            }
+            finally
+            {
+                window.Close();
+            }
+        }));
+    }
+
+    private static object? Private(object window, string method, params object[] args) =>
+        window.GetType().GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(window, args);
+
     private void WithWindow(Func<ManageQueryTagsWindow, Task> body) =>
         StaTestThread.Run(() => DialogWalkTestHost.WithTheme(async () =>
         {

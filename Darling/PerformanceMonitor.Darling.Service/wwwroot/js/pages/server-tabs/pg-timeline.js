@@ -89,6 +89,12 @@ export function drawTimeline(model, domain, width, onBrush) {
     const title = svg("text", { class: "strip-title", x: plotL, y: top + 12 });
     title.textContent = s.title + " (" + s.unit + ")";
     g.appendChild(title);
+    if (s.capNote) {
+      /* Under the title, clear of the line names on its right. */
+      const note = svg("text", { class: "strip-baseline-note", x: plotL, y: top + 23 });
+      note.textContent = s.capNote;
+      g.appendChild(note);
+    }
     g.appendChild(svg("line", { class: "grid-line", x1: plotL, x2: plotR, y1: py0 + PLOT_H, y2: py0 + PLOT_H }));
     const shown = s.series.map((ser) => ({ ...ser, shown: clipToSpan(ser.points, domain.from, domain.to) }));
     const all = shown.flatMap((c) => c.shown.filter((p) => p.t >= domain.from && p.t <= domain.to).map((p) => p.v));

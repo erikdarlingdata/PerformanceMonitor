@@ -104,7 +104,7 @@ public sealed class DarlingMcpIdentityCapacityTools
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "identity_capacity", cancellationToken)
                     /* A refused or denied run says so in the monitored server's own words, as the Viewer's tab does. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "identity_capacity", cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "identity_capacity", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (unmet is not null) return unmet;
 
                 /* #10202: every database waiting on a scan was skipped because the monitoring login lacks VIEW DEFINITION there. Waiting does not

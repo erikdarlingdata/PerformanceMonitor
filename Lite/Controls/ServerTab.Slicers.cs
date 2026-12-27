@@ -77,7 +77,7 @@ public partial class ServerTab : UserControl
         StripReadsOverride is { } answer ? (T)await answer(what, fromUtc) : await read();
 
     /// <summary>
-    /// The successful runs of a strip's collector, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
+    /// The runs in which a strip's collector looked, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
     /// of hours, and when the read fails: the strip then shows no gap.
     /// </summary>
     private async System.Threading.Tasks.Task<List<DateTime>?> StripRunsAsync(string collectorName, int hoursBack, DateTime? fromDate, DateTime? toDate, int buckets)
@@ -86,8 +86,7 @@ public partial class ServerTab : UserControl
         if (buckets == 0 || StripReadsOverride is not null || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
         try
         {
-            var runs = await Task.Run(() => _dataService.GetCollectionLogByCollectorAsync(_serverId, collectorName, startUtc, endUtc));
-            return runs.Where(r => r.Status == "SUCCESS").Select(r => r.CollectionTime).ToList();
+            return await Task.Run(() => _dataService.GetGoodRunTimesAsync(_serverId, collectorName, startUtc, endUtc));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -214,7 +213,7 @@ public partial class ServerTab : UserControl
 
     private async void OnActiveQueriesSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _activeQueriesReads.BeginPick();
+        var mine = _activeQueriesReads.BeginPick(e.Carried);
         var includeMonitor = ActiveQueriesIncludeMonitor;
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
@@ -223,7 +222,8 @@ public partial class ServerTab : UserControl
             if (!mine.IsNewest) return;
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
             TabFirstLoad.RowsHanded();
-            LiveSnapshotIndicator.Text = "";
+            LiveLine.StoredRows(mine, carried: e.Carried);
+            LiveSnapshotIndicator.Text = LiveLine.Text;
             /* The banner takes e.StartUtc/e.EndUtc, the selection's own UTC bounds (same as the three Queries grids). */
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc, overRows: snapshots.Count > 0, mine: mine);
             if (!mine.IsNewest) return;

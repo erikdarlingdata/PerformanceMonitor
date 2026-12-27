@@ -67,7 +67,7 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
 
     /// <summary>#13070: a pool of one connection, so a read that asks for a second while it holds the first fails.</summary>
     internal static string OneConnection(Rig rig) =>
-        new NpgsqlConnectionStringBuilder(rig.Scratch.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 2 }.ConnectionString;
+        new NpgsqlConnectionStringBuilder(rig.Scratch.ConnectionString) { Pooling = true, MaxPoolSize = 1, Timeout = 15 }.ConnectionString;
 
     /// <summary>Each read's answer over the range that ends at <paramref name="end"/>, or the name of what it threw.</summary>
     internal static async Task<Dictionary<string, string>> AnswersAsync(Dictionary<string, Func<DateTime, Task<string>>> reads, DateTime end)

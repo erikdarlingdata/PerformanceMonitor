@@ -186,7 +186,8 @@ public sealed class PgTimelineView : UserControl
             var keys = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, RightGutter, 0) };
             DockPanel.SetDock(keys, Dock.Right);
             header.Children.Add(keys);
-            header.Children.Add(Title($"{strip.Title} ({strip.Unit}{(strip.Bytes ? ", bytes" : "")})"));
+            header.Children.Add(Title($"{strip.Title} ({strip.Unit}{(strip.Bytes ? ", bytes" : "")})"
+                + (strip.SamplerChangedAtUtc is { } changedAt ? $" (from {ViewerTimeHelper.FormatForDisplay(changedAt, "MM-dd HH:mm")}, when the sampler changed)" : "")));
             _panel.Children.Add(header);
 
             if (strip.Note is not null)

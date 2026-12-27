@@ -174,6 +174,105 @@ public sealed class PgAnalysisFalseCardsLiveTests
             Assert.Equal(walKeepMb == "4096" ? 4 * Gib : 0, fact.Metadata.GetValueOrDefault("wal_keep_bytes"));
     }
 
+    /// <summary>#13477: no lock_wait line is a measured zero only when the log was read deadlock_timeout or more after the last sampled blocking.</summary>
+    [Theory]
+    [InlineData(120, false, 1_000)]
+    [InlineData(5, true, 1_000)]
+    [InlineData(25, false, 600_000)]
+    [InlineData(15, true, 600_000)]
+    public async Task NoLockWaitLine_IsAMeasuredZero_OnlyAfterALogReadPastTheBlocking(int logReadMinutesAgo, bool measuredZero, int deadlockTimeoutMs)
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        await store.ObservedAsync();
+        await store.SettingAsync("log_lock_waits", "on", null);
+        await store.SettingAsync("deadlock_timeout", deadlockTimeoutMs.ToString(System.Globalization.CultureInfo.InvariantCulture), "ms");
+        await store.BlockingAsync(minutesAgo: 60);
+        await store.BlockingAsync(minutesAgo: 30);
+        await store.LogReadAsync(logReadMinutesAgo);
+
+        var fact = Assert.Single(await store.FactsAsync(), f => f.Key == PgTargetFactKeys.LockWaitEvents);
+
+        Assert.Equal(measuredZero ? 1 : 0, fact.Metadata.GetValueOrDefault("no_events"));
+        Assert.Equal(measuredZero ? 0 : 1, fact.Metadata.GetValueOrDefault("unavailable"));
+        var readAt = s_end.AddMinutes(-logReadMinutesAgo).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var headline = PgTargetAdvice.Compose(fact.Key, new Dictionary<string, Fact> { [fact.Key] = fact })!.Headline;
+        Assert.Equal(!measuredZero, headline.Contains(readAt, StringComparison.Ordinal));
+    }
+
+    /// <summary>#13478: the subject is the database that crossed the line, not the one that gained most, also when it is the smallest of five.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task ADatabaseThatCrossedTheLine_IsTheGrowthSubject_NotTheLargestGainer(int largeDatabases)
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        for (var n = 0; n < largeDatabases; n++)
+            await store.DatabaseSizesAsync($"large{n}", 2000 * Gib, (2100 + n) * Gib);
+        await store.DatabaseSizesAsync("small", 10 * Gib, 15 * Gib);
+
+        var fact = Assert.Single(await store.FactsAsync(), f => f.Key == PgTargetFactKeys.DatabaseGrowth);
+
+        Assert.True(fact.BaseSeverity > 0);
+        Assert.Equal("small", fact.ObjectName);
+        Assert.Equal(5 * Gib, fact.Metadata[PgTargetScorer.GrowthBytesKey]);
+        Assert.Contains($"large{largeDatabases - 1}", PgTargetScorer.GrowthNamedDatabases(fact));
+    }
+
+    /// <summary>#13478: a smaller database over the line does not push a larger gainer out of the names.</summary>
+    [Fact]
+    public async Task TheLargestGainers_AreAllNamedBesideTheGrowthSubject()
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        for (var n = 0; n < 3; n++)
+            await store.DatabaseSizesAsync($"large{n}", 2000 * Gib, (2100 + n) * Gib);
+        await store.DatabaseSizesAsync("small_a", 10 * Gib, 16 * Gib);
+        await store.DatabaseSizesAsync("small_b", 10 * Gib, 15 * Gib);
+
+        var fact = Assert.Single(await store.FactsAsync(), f => f.Key == PgTargetFactKeys.DatabaseGrowth);
+
+        Assert.Equal("small_a", fact.ObjectName);
+        Assert.Equal(["large0", "large1", "large2", "small_a"], PgTargetScorer.GrowthNamedDatabases(fact).Order(StringComparer.Ordinal).ToList());
+    }
+
+    /// <summary>#13479: a running worker whose errors stopped has recovered, and a failing one is named with its own figures.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASubscriptionThatRecovered_IsNotStalled_AndLendsNoFiguresToTheOneThatIs(bool anotherFails)
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        await store.SubscriptionAsync("a_recovered", 0, 7, 7, 7, 7);
+        if (anotherFails)
+            await store.SubscriptionAsync("b_failing", 0, 0, 0, 1, 2);
+
+        var fact = (await store.FactsAsync()).SingleOrDefault(f => f.Key == PgTargetFactKeys.SubscriptionStalled);
+
+        Assert.Equal(anotherFails ? "b_failing" : null, fact?.ObjectName);
+        if (fact is not null)
+        {
+            Assert.Equal(1, fact.Value);
+            Assert.Equal(2, fact.Metadata[PgTargetAdvice.SubscriptionApplyErrorsKey]);
+        }
+    }
+
+    /// <summary>#13479: an attempt that copies a large table runs for longer than 3 captures before it fails again, so a quiet stretch as long as
+    /// the last one, or a copy that runs after a failed one, is no recovery. A stretch far longer than the last one is.</summary>
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    public async Task ASubscriptionThatFailsSlowly_StaysStalled(bool copyRuns, bool longQuiet, bool stalled)
+    {
+        await using var store = await StoreAsync("postgres", 16);
+        long[] counts = [0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2];
+        if (longQuiet)
+            counts = [.. counts, .. Enumerable.Repeat(2L, 10)];
+        await store.SubscriptionAsync("orders", counts);
+        await store.CopyErrorsAsync("orders", copyRuns ? 1 : 0);
+
+        Assert.Equal(stalled, (await store.FactsAsync()).Any(f => f.Key == PgTargetFactKeys.SubscriptionStalled));
+    }
+
     private static async Task<Store> StoreAsync(string engineKind, int major)
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
@@ -222,6 +321,54 @@ VALUES ($1, $2, $3, $4, $12, 'public', $8, 10000, $5, $9, $13, 500, $6, 1000, $1
 INSERT INTO pg_disk_usage (collection_id, collection_time, server_id, server_name, archive_mode, wal_dir_bytes, wal_dir_files, wal_readable)
 VALUES ($1, $2, $3, $4, 'off', $5, 100, true)",
             CollectionIdGenerator.Next(), s_end.AddHours(-hoursAgo), ServerId, ServerName, bytes);
+
+        /// <summary>The samples the pass measures its observed time by: without them the blocking facts are not read.</summary>
+        public async Task ObservedAsync()
+        {
+            foreach (var minutesAgo in new[] { 20, 15, 10 })
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks, stats_reset) VALUES ($1, $2, $3, $4, 'appdb', 200, 0, 100, 9000, 0, 0, 0, NULL)",
+                    CollectionIdGenerator.Next(), s_end.AddMinutes(-minutesAgo), ServerId, ServerName);
+        }
+
+        public Task BlockingAsync(int minutesAgo) => DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_blocking_edges
+    (collection_id, collection_time, server_id, server_name, blocked_pid, blocking_pid, database_name,
+     blocked_username, blocked_application_name, blocked_state, blocked_wait_event_type, blocked_wait_event, blocked_query,
+     blocked_xact_duration_ms, blocked_query_duration_ms,
+     blocking_username, blocking_application_name, blocking_state, blocking_query, blocking_xact_duration_ms, blocking_query_duration_ms,
+     blocked_pid_count, blocking_is_idle_in_transaction, query_text_may_be_truncated, blocked_wait_ms)
+VALUES ($1, $2, $3, $4, 101, 100, 'appdb', 'app', 'web', 'active', 'Lock', 'transactionid', 'SELECT 1', 45000, 45000,
+        'app', 'worker', 'active', 'SELECT 2', 60000, 60000, 1, false, false, 45000)",
+            CollectionIdGenerator.Next(), s_end.AddMinutes(-minutesAgo), ServerId, ServerName);
+
+        public Task LogReadAsync(int minutesAgo) => DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
+VALUES ($1, $2, $3, 'pg_log_events', $4, 120, 'SUCCESS', NULL, 0, 90, 30)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, s_end.AddMinutes(-minutesAgo));
+
+        public async Task DatabaseSizesAsync(string database, long first, long latest)
+        {
+            foreach (var (hoursAgo, bytes) in new[] { (240, first), (120, (first + latest) / 2), (1, latest) })
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_database_size_stats (collection_id, collection_time, server_id, server_name, database_name, size_bytes, total_bytes)
+VALUES ($1, $2, $3, $4, $5, $6, NULL)",
+                    CollectionIdGenerator.Next(), s_end.AddHours(-hoursAgo), ServerId, ServerName, database, bytes);
+        }
+
+        /// <summary>One capture every five minutes, the last one at the window's end, each with a running worker and the given apply error count.</summary>
+        public async Task SubscriptionAsync(string name, params long[] applyErrorCounts)
+        {
+            for (var i = 0; i < applyErrorCounts.Length; i++)
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO pg_subscription_stats (collection_id, collection_time, server_id, server_name, subscription_name, database_name, enabled, apply_pid, sync_worker_count, apply_error_count, sync_error_count)
+VALUES ($1, $2, $3, $4, $5, 'appdb', true, 4242, 0, $6, 0)",
+                    CollectionIdGenerator.Next(), s_end.AddMinutes(-5 * (applyErrorCounts.Length - i)), ServerId, ServerName, name, applyErrorCounts[i]);
+        }
+
+        public Task CopyErrorsAsync(string name, int copyWorkers) => DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE pg_subscription_stats SET sync_error_count = apply_error_count, apply_error_count = 0, sync_worker_count = $3 WHERE server_id = $1 AND subscription_name = $2",
+            ServerId, name, copyWorkers);
 
         public async ValueTask DisposeAsync()
         {

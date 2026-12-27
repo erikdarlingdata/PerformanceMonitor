@@ -161,7 +161,7 @@ namespace PerformanceMonitor.Common
             }
             else if (ratio < LowRatioThreshold)
             {
-                note = $"the returned rows explain {pct}% of the SQL process's measured CPU-seconds in this window. The remainder is plans evicted between snapshots, statements outside the top-N or filters, zero-cost rows, and non-query CPU. A low ratio means the visible ranking is not the whole story.";
+                note = $"the returned rows explain {pct}% of the SQL process's measured CPU-seconds in this window. The remainder is plans evicted between snapshots, statements outside the top-N, the filters or the size limit, zero-cost rows, and non-query CPU. A low ratio means the visible ranking is not the whole story.";
             }
 
             return new Result(ranked, Math.Round(sqlCpuSeconds, 1), Math.Round(ratio, 3), note);

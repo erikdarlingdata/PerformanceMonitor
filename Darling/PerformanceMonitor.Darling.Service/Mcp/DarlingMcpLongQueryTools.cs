@@ -115,7 +115,7 @@ public sealed class DarlingMcpLongQueryTools
                        is missing. The precondition answer names that state instead of quietly blaming a knob
                        that is already switched on. */
                     ?? McpHelpers.WithDatabase(
-                        await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "long_query_completions", cancellationToken),
+                        await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "long_query_completions", (windowStart, windowEnd), cancellationToken),
                         databaseFilter.Describe());
                 if (unmet != null)
                 {
@@ -241,7 +241,7 @@ public sealed class DarlingMcpLongQueryTools
                     budget_truncated = kept < page.Count,
                     budget_note = kept < page.Count
                         ? McpResponseBudget.PageCutNote(page.Count, kept, "slowest first", "completions",
-                            "Narrow the page with database_name, tag or a smaller hours_back to read the completions left out.")
+                            McpResponseBudget.RestRemedy(kept, page.Count, McpResponseBudget.ShorterWindows, new McpResponseBudget.ReadOnFilter("database_name", i => page[i].DatabaseName)))
                         : null,
                     oldest_returned_event_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Min(r => r.EventTime)),
                     newest_returned_event_time = McpHelpers.FormatEffectiveStart(page.Take(kept).Max(r => r.EventTime)),

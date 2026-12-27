@@ -634,14 +634,34 @@ public partial class ServerTab : UserControl
 
     private static readonly TimeSpan LiveSnapshotLimit = TimeSpan.FromSeconds(30);
 
+    private LiveSnapshotLine? _liveSnapshotLine;
+
+    /// <summary>#13614: the line beside the Live Snapshot button.</summary>
+    private LiveSnapshotLine LiveLine => _liveSnapshotLine ??= new LiveSnapshotLine(_activeQueriesReads);
+
     private async void LiveSnapshot_Click(object sender, RoutedEventArgs e)
     {
         LiveSnapshotButton.IsEnabled = false;
-        LiveSnapshotIndicator.Text = "Querying...";
+        LiveLine.Start(RangePicker.Value);
+        LiveSnapshotIndicator.Text = LiveLine.Text;
 
         try
         {
-            var (results, notRead) = await ReadLiveSnapshotAsync();
+            string? notRead = null;
+            var live = await StripReadAsync("LiveSnapshot", null, async () =>
+            {
+                (var rows, notRead) = await ReadLiveSnapshotAsync();
+                return rows;
+            });
+            /* #13614: a time range picked after the click is the newer choice, so the live rows do not draw over it. */
+            if (!LiveLine.IsStillWanted(RangePicker.Value))
+            {
+                LiveLine.EndWithoutRows(LiveSnapshotLine.RangeChanged);
+                return;
+            }
+
+            /* The snapshot holds every session, so the databases and the monitor switch are the ones chosen now, not those at the click. */
+            var results = LiveSnapshotRowsFor(live, ActiveQueriesIncludeMonitor, SelectedDatabaseFilter);
 
             /* #13019: the live rows own the grid, so an older read that ends later draws nothing over them. */
             _activeQueriesReads.DrawWithoutStrip();
@@ -655,33 +675,32 @@ public partial class ServerTab : UserControl
             SetWindowTruncatedBanner(ActiveQueriesWindowTruncatedBanner, truncated: false, DateTime.UtcNow, GetPickerZone());
             /* #4766: the refresh instant is UTC now, worded in the tab's own display zone; the machine clock is
                neither the server's nor the mode's. */
-            LiveSnapshotIndicator.Text = $"LIVE at {DisplayZone.Format(DateTime.UtcNow, GetPickerZone(), "HH:mm:ss")} ({results.Count} queries)" + (notRead is null ? "" : ". " + notRead);
+            LiveLine.LiveRows($"LIVE at {DisplayZone.Format(DateTime.UtcNow, GetPickerZone(), "HH:mm:ss")} ({results.Count} queries)" + (notRead is null ? "" : ". " + notRead));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            LiveSnapshotIndicator.Text = $"Error: {DuckDbMemoryLimitSetting.Describe(ex)}";
+            LiveLine.EndWithoutRows($"Error: {DuckDbMemoryLimitSetting.Describe(ex)}");
             AppLogger.Error("ServerTab", $"Live snapshot failed: {ex.Message}", ex);
         }
         finally
         {
+            LiveSnapshotIndicator.Text = LiveLine.Text;
             LiveSnapshotButton.IsEnabled = true;
         }
     }
 
     /// <summary>
-    /// The live snapshot's rows, and what to say about databases that were not read. On Azure SQL Database each database is asked,
+    /// Every session the server runs now, and what to say about databases that were not read. On Azure SQL Database each database is asked,
     /// since the statement sees only the connected one (#13661). Everywhere else one statement sees the whole server.
     /// </summary>
     private async Task<(List<QuerySnapshotRow> Rows, string? NotRead)> ReadLiveSnapshotAsync()
     {
         var takenAt = DateTime.UtcNow;
-        var includeMonitor = ActiveQueriesIncludeMonitor;
-        var databases = SelectedDatabaseFilter;
         if (_isAzureSqlDatabase && CollectorService?.Invoke() is { } collector)
         {
             var answer = await Task.Run(() => collector.ReadLiveSnapshotPerDatabaseAsync(
                 _server, LiveSnapshotLimit,
-                (perDatabase, name) => ReadLiveSnapshotRowsAsync(perDatabase, takenAt, includeMonitor, databases, name),
+                (perDatabase, name) => ReadLiveSnapshotRowsAsync(perDatabase, takenAt, name),
                 System.Threading.CancellationToken.None));
             var rows = answer.Rows.OrderByDescending(r => r.CpuTimeMs).ToList();
             AzureLiveRead.LimitPlans(
@@ -712,16 +731,14 @@ public partial class ServerTab : UserControl
         command.CommandTimeout = 30;
 
         using var reader = await command.ExecuteReaderAsync();
-        return (await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow, includeMonitor, databases), null);
+        return (await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow), null);
     }
 
     /// <summary>
     /// The whole live snapshot read, on a thread-pool thread (#5554). The statement text and both plans are judged here (#4348)
     /// in one session with one shared budget, and the judge can spend that whole budget, so the loop never runs on the dispatcher.
-    /// <paramref name="includeMonitor"/> false (#7573) leaves out the monitor's own sessions, and <paramref name="databaseNames"/>
-    /// keeps the picked databases only, as the stored read does (#13507).
     /// </summary>
-    internal static Task<List<QuerySnapshotRow>> ReadLiveSnapshotRowsAsync(DbDataReader reader, DateTime snapshotTime, bool includeMonitor = false, IReadOnlyList<string>? databaseNames = null, string? connectedDatabase = null)
+    internal static Task<List<QuerySnapshotRow>> ReadLiveSnapshotRowsAsync(DbDataReader reader, DateTime snapshotTime, string? connectedDatabase = null)
         => Task.Run(async () =>
         {
             var results = new List<QuerySnapshotRow>();
@@ -731,23 +748,19 @@ public partial class ServerTab : UserControl
                 var row = ReadLiveSnapshotRow(reader, snapshotTime, scrub);
                 /* #13661: the connected database is the name on Azure SQL Database, as in the collector's read. */
                 row.DatabaseName = connectedDatabase ?? row.DatabaseName;
-                /* #7573: the collector's query no longer drops the monitor's other sessions, so the live bar follows the Active Queries
-                   page's Monitor statements switch (left out by default, by the same program-name prefix rule). */
-                if (!includeMonitor && PerformanceMonitor.Common.MonitorApplicationNames.MatchesSqlProgramNamePattern(row.ProgramName))
-                {
-                    continue;
-                }
-
-                if (databaseNames is { Count: > 0 } && !databaseNames.Contains(row.DatabaseName))
-                {
-                    continue;
-                }
-
                 results.Add(row);
             }
 
             return results;
         });
+
+    /// <summary>
+    /// The live rows to show. <paramref name="includeMonitor"/> false (#7573) leaves out the monitor's own sessions, by the program-name
+    /// prefix rule of the stored read, and <paramref name="databaseNames"/> keeps the picked databases only, as that read does (#13507).
+    /// </summary>
+    internal static List<QuerySnapshotRow> LiveSnapshotRowsFor(List<QuerySnapshotRow> rows, bool includeMonitor, IReadOnlyList<string>? databaseNames) =>
+        rows.Where(row => (includeMonitor || !PerformanceMonitor.Common.MonitorApplicationNames.MatchesSqlProgramNamePattern(row.ProgramName))
+            && (databaseNames is not { Count: > 0 } || databaseNames.Contains(row.DatabaseName))).ToList();
 
     /// <summary>
     /// One row of the live snapshot query, read into the grid's row. It trims the wait type as the collector does

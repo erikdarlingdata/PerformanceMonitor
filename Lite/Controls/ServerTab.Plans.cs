@@ -55,7 +55,7 @@ public partial class ServerTab : UserControl
             // Fall back to live server
             if (string.IsNullOrEmpty(plan))
             {
-                var connStr = _credentialResolver.GetConnectionString(_server);
+                var connStr = LivePlanConnectionString(row.DatabaseName);
                 plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, row.QueryHash));
                 source = "live server";
             }
@@ -109,7 +109,7 @@ public partial class ServerTab : UserControl
             // Fall back to live server
             if (string.IsNullOrEmpty(plan))
             {
-                var connStr = _credentialResolver.GetConnectionString(_server);
+                var connStr = LivePlanConnectionString(row.DatabaseName);
                 plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(connStr, row.DatabaseName, row.SchemaName, row.ObjectName));
                 source = "live server";
             }
@@ -235,7 +235,7 @@ public partial class ServerTab : UserControl
 
     private async Task<string?> FetchQueryStorePlanFromServerAsync(QueryStoreRow row)
     {
-        var connStr = _credentialResolver.GetConnectionString(_server);
+        var connStr = LivePlanConnectionString(row.DatabaseName);
         return await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(connStr, row.DatabaseName, row.PlanId));
     }
 
@@ -404,20 +404,14 @@ public partial class ServerTab : UserControl
                 label = $"Est Plan - {stats.QueryHash}";
                 // Fetch on demand if not already loaded
                 if (string.IsNullOrEmpty(planXml))
-                    planXml = await FetchPlanByHash(stats.QueryHash);
-                break;
-            case QueryStatsHistoryRow hist:
-                label = "Est Plan - History";
-                // History rows no longer carry per-row plan XML — fetch on demand by hash
-                if (!string.IsNullOrEmpty(hist.QueryHash))
-                    planXml = await FetchPlanByHash(hist.QueryHash);
+                    planXml = await FetchPlanByHash(stats.QueryHash, stats.DatabaseName);
                 break;
             case ProcedureStatsRow proc:
                 label = $"Est Plan - {proc.FullName}";
                 queryText = proc.FullName;
                 try
                 {
-                    var connStr = _credentialResolver.GetConnectionString(_server);
+                    var connStr = LivePlanConnectionString(proc.DatabaseName);
                     planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(
                         connStr, proc.DatabaseName, proc.SchemaName, proc.ObjectName));
                 }
@@ -430,7 +424,7 @@ public partial class ServerTab : UserControl
                 {
                     try
                     {
-                        var connStr = _credentialResolver.GetConnectionString(_server);
+                        var connStr = LivePlanConnectionString(qs.DatabaseName);
                         planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(connStr, qs.DatabaseName, qs.PlanId));
                     }
                     catch { }
@@ -440,14 +434,14 @@ public partial class ServerTab : UserControl
                 queryText = comp.QueryText;
                 label = $"Est Plan - {comp.QueryHash}";
                 if (!string.IsNullOrEmpty(comp.QueryHash))
-                    planXml = await FetchPlanByHash(comp.QueryHash);
+                    planXml = await FetchPlanByHash(comp.QueryHash, comp.DatabaseName);
                 break;
             case ProcedureStatsComparisonItem procComp:
                 label = $"Est Plan - {procComp.FullName}";
                 queryText = procComp.FullName;
                 try
                 {
-                    var procConnStr = _credentialResolver.GetConnectionString(_server);
+                    var procConnStr = LivePlanConnectionString(procComp.DatabaseName);
                     planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchProcedurePlanOnDemandAsync(procConnStr, procComp.DatabaseName, procComp.SchemaName, procComp.ObjectName));
                 }
                 catch { }
@@ -505,7 +499,7 @@ public partial class ServerTab : UserControl
                         label = $"Actual Plan - {stats.QueryHash}";
                         if (QueryModificationDetector.IsUsableQueryHash(stats.QueryHash))
                         {
-                            try { planXml = await FetchPlanByHash(stats.QueryHash); }
+                            try { planXml = await FetchPlanByHash(stats.QueryHash, stats.DatabaseName); }
                             catch { }
                         }
                         break;
@@ -517,7 +511,7 @@ public partial class ServerTab : UserControl
                         {
                             try
                             {
-                                var connStr = _credentialResolver.GetConnectionString(_server);
+                                var connStr = LivePlanConnectionString(qs.DatabaseName);
                                 planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(connStr, qs.DatabaseName, qs.PlanId));
                             }
                             catch { }
@@ -529,7 +523,7 @@ public partial class ServerTab : UserControl
                         label = $"Actual Plan - {comp.QueryHash}";
                         if (QueryModificationDetector.IsUsableQueryHash(comp.QueryHash))
                         {
-                            try { planXml = await FetchPlanByHash(comp.QueryHash); }
+                            try { planXml = await FetchPlanByHash(comp.QueryHash, comp.DatabaseName); }
                             catch { }
                         }
                         break;
@@ -636,7 +630,11 @@ public partial class ServerTab : UserControl
         }
     }
 
-    private async Task<string?> FetchPlanByHash(string queryHash)
+    /// <summary>The connection string this tab reads a live plan of a row of <paramref name="databaseName"/> on (#13640).</summary>
+    internal string LivePlanConnectionString(string? databaseName)
+        => _credentialResolver.GetLivePlanConnectionString(_server, _engineEdition, databaseName);
+
+    private async Task<string?> FetchPlanByHash(string queryHash, string? databaseName)
     {
         if (string.IsNullOrEmpty(queryHash)) return null;
 
@@ -651,7 +649,7 @@ public partial class ServerTab : UserControl
         // Fall back to live server
         try
         {
-            var connStr = _credentialResolver.GetConnectionString(_server);
+            var connStr = LivePlanConnectionString(databaseName);
             return await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, queryHash));
         }
         catch { return null; }
@@ -693,7 +691,7 @@ public partial class ServerTab : UserControl
         string? planXml = null;
         try
         {
-            var connStr = _credentialResolver.GetConnectionString(_server);
+            var connStr = LivePlanConnectionString(row.DatabaseName);
             foreach (var f in frames)
             {
                 planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchPlanBySqlHandleAsync(
@@ -768,7 +766,8 @@ public partial class ServerTab : UserControl
         if (grid?.CurrentItem is not DeadlockProcessDetail row) return;
 
         await ViewDeadlockProcessPlanAsync(
-            row.DeadlockGraphXml, row.ProcessId, row.IsVictim, row.Spid, row.DatabaseName, row.SqlText);
+            row.DeadlockGraphXml, row.ProcessId, row.IsVictim, row.Spid,
+            row.PlanDatabaseName(row.DatabaseName, _engineEdition), row.SqlText);
     }
 
     /* The deadlock-process plan lookup behind both the grid's context item and the graph viewer's Properties
@@ -792,7 +791,7 @@ public partial class ServerTab : UserControl
         string? planXml = null;
         try
         {
-            var connStr = _credentialResolver.GetConnectionString(_server);
+            var connStr = LivePlanConnectionString(databaseName);
             foreach (var f in frames)
             {
                 planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchPlanBySqlHandleAsync(

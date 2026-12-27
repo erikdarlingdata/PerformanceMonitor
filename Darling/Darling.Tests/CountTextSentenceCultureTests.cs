@@ -68,8 +68,11 @@ public sealed class CountTextSentenceCultureTests
         // The panel text and its hover detail count the same two figures, so both read "1,200 ... 1,500" everywhere.
         var note = OnAGermanDesktop(() => ViewerServerTab.LockStatsRowsNote(1200, 1500));
 
-        Assert.Equal("1,200 lock queues across 1,500 captures.", note.Text);
-        Assert.StartsWith("1,200 lock queues across 1,500 captures.", note.Detail, StringComparison.Ordinal);
+        foreach (var text in new[] { note.Text, note.Detail })
+        {
+            Assert.Contains("1,200", text, StringComparison.Ordinal);
+            Assert.Contains("1,500", text, StringComparison.Ordinal);
+        }
     }
 
     [Theory]

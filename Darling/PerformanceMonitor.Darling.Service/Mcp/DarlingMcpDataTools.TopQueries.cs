@@ -62,9 +62,11 @@ public sealed partial class DarlingMcpDataTools
     /// The way on from a get_top_queries_by_cpu page cut for the budget (#8568). The page is heaviest first, so a smaller top returns the
     /// heaviest again: a filter lists the lighter queries left out, and so do the previews when the page carries the longer text.
     /// </summary>
-    internal static string TopQueriesCutRemedy(bool fullText) => fullText
-        ? "Omit full_text to fit more queries as 400-character previews, or narrow the page with database_name or tag to read the ones left out."
-        : "Narrow the page with database_name or tag to read the queries left out.";
+    internal static string TopQueriesCutRemedy(bool fullText, int kept, IReadOnlyList<string?> databases)
+    {
+        var rest = McpResponseBudget.RestRemedy(kept, databases.Count, null, new McpResponseBudget.ReadOnFilter("database_name", i => databases[i]));
+        return fullText ? "Omit full_text to fit more queries as 400-character previews. " + rest : rest;
+    }
 
     /// <summary>
     /// #5226: the body of <see cref="GetTopQueriesByCpu"/> with the page's <paramref name="order_by"/> (cpu, duration, reads or
@@ -86,7 +88,7 @@ public sealed partial class DarlingMcpDataTools
     internal static async Task<string> GetTopQueriesRanked(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, bool parallel_only, int min_dop,
         string group_by, string? as_of, string detail, string? order_by, CancellationToken cancellationToken, string? tag = null, ILogger? logger = null,
-        int queryTextLength = TopQueryTextFullLength, int? responseByteBudget = null, bool byQuery = false, TopKeyFilter? keys = null, bool withWindowEnd = false)
+        int queryTextLength = TopQueryTextFullLength, int? responseByteBudget = null, bool byQuery = false, TopKeyFilter? keys = null, bool withWindowEnd = false, bool roundAverages = true)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -275,7 +277,7 @@ public sealed partial class DarlingMcpDataTools
                     ?? await UnwatchedMissAsync(
                         postgres, resolved.ServerId, resolved.ServerName, "query_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
-                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken),
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", (requestedStart, windowEnd), cancellationToken),
                         rolledUp: hourly,
                         $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
                         $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)
@@ -292,7 +294,7 @@ public sealed partial class DarlingMcpDataTools
                     return await UnwatchedMissAsync(
                         postgres, resolved.ServerId, resolved.ServerName, "query_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
-                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken),
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", (requestedStart, windowEnd), cancellationToken),
                         rolledUp: hourly,
                         $"No query-stats group on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} has a cached plan with lifetime max_dop >= {minMaxDop}",
                         "The filter was applied in SQL: drop parallel_only / min_dop to see the unfiltered ranking.", cancellationToken, filterApplied)
@@ -340,7 +342,7 @@ public sealed partial class DarlingMcpDataTools
                    After not_collected, which names an engine that never runs the collector. */
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", (requestedStart, windowEnd), cancellationToken)
                     ?? await FromRunsAsync();
             }
 
@@ -370,7 +372,7 @@ public sealed partial class DarlingMcpDataTools
                 if (await PurgedRawAnswerAsync(
                     postgres, resolved, "query_stats", "query_stats", requestedStart, now, ranFacts, "query stats", "no query can be ranked",
                     async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
-                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken),
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", (requestedStart, windowEnd), cancellationToken),
                     cancellationToken) is { } purged)
                 {
                     return purged;
@@ -388,9 +390,10 @@ public sealed partial class DarlingMcpDataTools
                the caller-visible ranking (post top-N, post filters), denominator is measured, and the
                ratio is omitted rather than invented when a denominator piece is missing. The two reads
                are independent, so they run concurrently (review catch). */
-            var cpuAttribution = keys is null
-                ? await CpuAttributionAsync(postgres, resolved.ServerId, rows.Sum(r => r.TotalCpuUs), hourly, requestedStart, now, floor, routed.HourlyCeiling, cancellationToken)
+            var attributionOf = keys is null
+                ? await CpuAttributionAsync(postgres, resolved.ServerId, hourly, requestedStart, now, floor, routed.HourlyCeiling, cancellationToken)
                 : null;
+            var cpuAttribution = attributionOf?.Invoke(rows.Sum(r => r.TotalCpuUs));
 
             var result = rows.Select(r => (object)WithDetail(new
             {
@@ -402,8 +405,8 @@ public sealed partial class DarlingMcpDataTools
                 execution_count = r.TotalExecutions,
                 total_cpu_ms = r.TotalCpuUs / 1000.0,
                 total_elapsed_ms = r.TotalElapsedUs / 1000.0,
-                avg_cpu_ms = AverageMs(r.TotalCpuUs, r.TotalExecutions),
-                avg_elapsed_ms = AverageMs(r.TotalElapsedUs, r.TotalExecutions),
+                avg_cpu_ms = AverageMs(r.TotalCpuUs, r.TotalExecutions, roundAverages),
+                avg_elapsed_ms = AverageMs(r.TotalElapsedUs, r.TotalExecutions, roundAverages),
                 min_cpu_ms = hourly ? (double?)null : r.MinCpuUs / 1000.0,
                 max_cpu_ms = hourly ? (double?)null : r.MaxCpuUs / 1000.0,
                 min_elapsed_ms = hourly ? (double?)null : r.MinElapsedUs / 1000.0,
@@ -513,8 +516,16 @@ public sealed partial class DarlingMcpDataTools
             queriesPayload["truncated"] = moreThanTop;
             return responseByteBudget is int budget
                 ? McpResponseBudget.CapArray(
-                    queriesPayload, "queries", "heaviest first", "queries", _ => TopQueriesCutRemedy(queryTextLength > QueryTextPreviewLength), budget,
-                    "budget_truncated", "budget_note", (kept, count) => kept["truncated"] = moreThanTop || count < rows.Count)
+                    queriesPayload, "queries", "heaviest first", "queries", kept => TopQueriesCutRemedy(queryTextLength > QueryTextPreviewLength, kept, rows.Select(r => (string?)r.DatabaseName).ToList()), budget,
+                    "budget_truncated", "budget_note", (kept, count) =>
+                    {
+                        kept["truncated"] = moreThanTop || count < rows.Count;
+                        /* #13490: the CPU share is that of the rows the cut leaves. */
+                        if (attributionOf is not null)
+                        {
+                            kept["cpu_attribution"] = JsonSerializer.SerializeToNode(attributionOf(rows.Take(count).Sum(r => r.TotalCpuUs)), McpHelpers.JsonOptions);
+                        }
+                    })
                 : queriesPayload.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -644,7 +655,7 @@ public sealed partial class DarlingMcpDataTools
     internal static async Task<string> GetTopProceduresRanked(
         NpgsqlDataSource postgres, string? server_name, int hours_back, int top, DatabaseFilter databases, string? as_of, string detail,
         string? order_by, CancellationToken cancellationToken, ILogger? logger = null, string? tag = null,
-        int offset = 0, int? responseByteBudget = null, TopKeyFilter? keys = null, bool withWindowEnd = false)
+        int offset = 0, int? responseByteBudget = null, TopKeyFilter? keys = null, bool withWindowEnd = false, bool roundAverages = true)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -721,7 +732,7 @@ public sealed partial class DarlingMcpDataTools
                 if (await PurgedRawAnswerAsync(
                     postgres, resolved, "procedure_stats", "procedure_stats", requestedStart, now, ranFacts, "procedure stats", "no procedure can be ranked",
                     async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
-                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken),
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", (requestedStart, windowEnd), cancellationToken),
                     cancellationToken) is { } purged)
                 {
                     return purged;
@@ -752,7 +763,7 @@ public sealed partial class DarlingMcpDataTools
                     ?? await UnwatchedMissAsync(
                         postgres, resolved.ServerId, resolved.ServerName, "procedure_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
-                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken),
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", (requestedStart, windowEnd), cancellationToken),
                         rolledUp: routed.Tier == RetentionTier.Hourly,
                         $"No procedure on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
                         $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken)
@@ -769,7 +780,7 @@ public sealed partial class DarlingMcpDataTools
                 /* #12948: raw rows that are held but do not match the request are not a purged range. */
                 var emptyPage = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", (requestedStart, windowEnd), cancellationToken)
                     ?? (routed.RawForced && (await JudgeServedAsync()).State is not ("all_clear" or "partly_watched")
                         /* #5226: a reads ranking that read raw (the io rollup, procedure_stats_io_hourly, did not reach back further
                            than raw), so an empty page here means raw holds nothing in the window while the stitched hourly rollups
@@ -836,11 +847,12 @@ public sealed partial class DarlingMcpDataTools
 
             /* #2320: same attributed-CPU disclosure as the queries tool — one shared computation,
                same concurrent independent reads. */
-            var cpuAttribution = keys is null
-                ? await CpuAttributionAsync(postgres, resolved.ServerId, rows.Sum(r => r.TotalCpuUs), hourly, requestedStart, now, floor, routed.HourlyCeiling, cancellationToken)
+            var attributionOf = keys is null
+                ? await CpuAttributionAsync(postgres, resolved.ServerId, hourly, requestedStart, now, floor, routed.HourlyCeiling, cancellationToken)
                 : null;
+            var cpuAttribution = attributionOf?.Invoke(rows.Sum(r => r.TotalCpuUs));
 
-            var result = keys is not null ? rows.Select(KeyedProcedure) : rows.Select(r => (object)WithProcedureDetail(new
+            var result = keys is not null ? rows.Select(r => KeyedProcedure(r, roundAverages)) : rows.Select(r => (object)WithProcedureDetail(new
             {
                 database_name = r.DatabaseName,
                 full_name = FullName(r),
@@ -853,8 +865,8 @@ public sealed partial class DarlingMcpDataTools
                 execution_count = r.TotalExecutions,
                 total_cpu_ms = r.TotalCpuUs / 1000.0,
                 total_elapsed_ms = r.TotalElapsedUs / 1000.0,
-                avg_cpu_ms = AverageMs(r.TotalCpuUs, r.TotalExecutions),
-                avg_elapsed_ms = AverageMs(r.TotalElapsedUs, r.TotalExecutions),
+                avg_cpu_ms = AverageMs(r.TotalCpuUs, r.TotalExecutions, roundAverages),
+                avg_elapsed_ms = AverageMs(r.TotalElapsedUs, r.TotalExecutions, roundAverages),
                 min_cpu_ms = hourly ? (double?)null : r.MinCpuUs / 1000.0,
                 max_cpu_ms = hourly ? (double?)null : r.MaxCpuUs / 1000.0,
                 min_elapsed_ms = hourly ? (double?)null : r.MinElapsedUs / 1000.0,
@@ -929,7 +941,14 @@ public sealed partial class DarlingMcpDataTools
             var reply = proceduresPayload.ToJsonString(McpHelpers.JsonOptions);
             /* #12909: the MCP page is held to the response budget. The web page passes none and keeps every row. */
             return responseByteBudget is int budget
-                ? McpResponseBudget.CapProceduresReply(reply, offset, now, moreThanTop, budget)
+                /* #13490: the CPU share is that of the rows the cut leaves. */
+                ? McpResponseBudget.CapProceduresReply(reply, offset, now, moreThanTop, budget, (kept, count) =>
+                {
+                    if (attributionOf is not null)
+                    {
+                        kept["cpu_attribution"] = JsonSerializer.SerializeToNode(attributionOf(rows.Take(count).Sum(r => r.TotalCpuUs)), McpHelpers.JsonOptions);
+                    }
+                })
                 : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -938,26 +957,28 @@ public sealed partial class DarlingMcpDataTools
         }
     }
 
-    /// <summary>#8572: an average in milliseconds at two places, as get_query_trend writes it.</summary>
-    private static double AverageMs(long totalUs, long executions) => executions > 0 ? Math.Round(totalUs / 1000.0 / executions, 2) : 0;
+    /// <summary>#8572: an average in milliseconds, at two places for MCP. The web page takes the full value, so it can work out a change (#13457).</summary>
+    private static double AverageMs(long totalUs, long executions, bool round) =>
+        executions <= 0 ? 0 : round ? Math.Round(totalUs / 1000.0 / executions, 2) : totalUs / 1000.0 / executions;
 
     private static string FullName(DarlingDataReader.TopProcedureRow r) => string.IsNullOrEmpty(r.SchemaName) ? r.ObjectName : $"{r.SchemaName}.{r.ObjectName}";
 
     /// <summary>#13236: a row of an answer to keys: only the figures that read takes, so nothing it did not read shows as 0.</summary>
-    private static object KeyedProcedure(DarlingDataReader.TopProcedureRow r) => new
+    private static object KeyedProcedure(DarlingDataReader.TopProcedureRow r, bool roundAverages) => new
     {
         database_name = r.DatabaseName,
         full_name = FullName(r),
         execution_count = r.TotalExecutions,
         total_cpu_ms = r.TotalCpuUs / 1000.0,
         total_elapsed_ms = r.TotalElapsedUs / 1000.0,
-        avg_cpu_ms = AverageMs(r.TotalCpuUs, r.TotalExecutions),
-        avg_elapsed_ms = AverageMs(r.TotalElapsedUs, r.TotalExecutions)
+        avg_cpu_ms = AverageMs(r.TotalCpuUs, r.TotalExecutions, roundAverages),
+        avg_elapsed_ms = AverageMs(r.TotalElapsedUs, r.TotalExecutions, roundAverages)
     };
 
-    /// <summary>The <c>cpu_attribution</c> of a reply. A reply to keys has none: it is no ranking of the window (#13236).</summary>
-    private static async Task<object?> CpuAttributionAsync(
-        NpgsqlDataSource postgres, int serverId, long rankedCpuUs, bool hourly, DateTime requestedStart, DateTime now, DateTime? floor, DateTime? ceiling,
+    /// <summary>The <c>cpu_attribution</c> of a reply, for the ranked CPU of the rows it holds. A reply to keys has none: it is no
+    /// ranking of the window (#13236).</summary>
+    private static async Task<Func<long, object>> CpuAttributionAsync(
+        NpgsqlDataSource postgres, int serverId, bool hourly, DateTime requestedStart, DateTime now, DateTime? floor, DateTime? ceiling,
         CancellationToken cancellationToken)
     {
         var (attrStart, attrEnd, spanNote) = HourlyAttributionSpan(hourly, requestedStart, now, floor, ceiling);
@@ -969,17 +990,20 @@ public sealed partial class DarlingMcpDataTools
         /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
            which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
            an elastic pool (see CpuAttribution). */
-        var attribution = CpuAttribution.Compute(
-            rankedCpuUs / 1_000_000.0,
-            attrStart, attrEnd,
-            cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
-            properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
-        return new
+        return rankedCpuUs =>
         {
-            ranked_cpu_seconds = attribution.RankedCpuSeconds,
-            sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
-            attributed_cpu_ratio = attribution.AttributedCpuRatio,
-            note = spanNote is null ? attribution.Note : (attribution.Note is null ? spanNote : attribution.Note + " " + spanNote)
+            var attribution = CpuAttribution.Compute(
+                rankedCpuUs / 1_000_000.0,
+                attrStart, attrEnd,
+                cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
+                properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+            return new
+            {
+                ranked_cpu_seconds = attribution.RankedCpuSeconds,
+                sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
+                attributed_cpu_ratio = attribution.AttributedCpuRatio,
+                note = spanNote is null ? attribution.Note : (attribution.Note is null ? spanNote : attribution.Note + " " + spanNote)
+            };
         };
     }
 
@@ -989,14 +1013,17 @@ public sealed partial class DarlingMcpDataTools
     /// <summary>The window's end to the last digit, in a form <c>as_of</c> takes back unchanged.</summary>
     private static string WindowEndText(DateTime endUtc) => endUtc.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture);
 
-    /// <summary>The span the cpu_attribution ratio divides by. Raw reads keep the requested window; an hourly read
+    /// <summary>The span the cpu_attribution ratio divides by. A raw read starts where its data does (#13457); an hourly read
     /// divides by the span it served (first bucket to the materialization ceiling, on hour edges), and says so.</summary>
     internal static (DateTime Start, DateTime End, string? Note) HourlyAttributionSpan(
         bool hourly, DateTime requestedStart, DateTime requestedEnd, DateTime? firstBucket, DateTime? ceiling)
     {
         if (!hourly)
         {
-            return (requestedStart, requestedEnd, null);
+            /* The list's own start, also inside the slack that calls the window truncated; the note is for a truncated window. */
+            var held = RawWindowFloor.EffectiveStart(firstBucket, requestedStart);
+            return (held, requestedEnd, !RawWindowFloor.IsTruncated(firstBucket, requestedStart) ? null : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"The raw data starts at {McpHelpers.FormatEffectiveStart(held)}: ranked CPU and the measured denominator both cover the time from there."));
         }
 
         var (start, end) = HourlyWindowEdges.ServedSpan(requestedStart, firstBucket, requestedEnd, ceiling);

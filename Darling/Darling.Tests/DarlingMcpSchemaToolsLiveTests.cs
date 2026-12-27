@@ -377,6 +377,46 @@ public sealed class DarlingMcpSchemaToolsLiveTests
         });
     }
 
+    /// <summary>#13456: the indexes alone fill an answer, and paging still reads every column, with the indexes left out counted.</summary>
+    [Fact]
+    public async Task GetObjectDefinition_IndexesFillTheAnswer_EveryColumnIsStillPagedTo()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            var names = Enumerable.Range(1, 60).Select(i => "Column_" + i.ToString("D2", System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+            var indexes = Enumerable.Range(1, 150)
+                .Select(i => new SchemaIndex(i, "IX_" + i.ToString("D3", System.Globalization.CultureInfo.InvariantCulture), "NONCLUSTERED", false, false, false, names.Take(4).ToArray(), Array.Empty<string>(), null, "NONE", false))
+                .ToList();
+            await Baseline(s, ct, Table(10, "Indexed", names, indexes: indexes));
+
+            var seen = new List<string>();
+            int? offset = 0;
+            while (offset is int from)
+            {
+                var json = await Definition(s, ct, "dbo.Indexed", offset: from);
+                Assert.True(Encoding.UTF8.GetByteCount(json) <= McpResponseBudget.DefaultBytes, "a page is under the response budget");
+                var page = await Parse(Task.FromResult(json));
+                Assert.NotEqual(0, page.GetProperty("columns_returned").GetInt32());
+                seen.AddRange(Names(page.GetProperty("columns"), "name"));
+                Assert.True(page.GetProperty("truncated").GetBoolean());
+                Assert.Equal(150, page.GetProperty("index_count").GetInt32());
+                Assert.Equal(150, page.GetProperty("indexes").GetArrayLength() + page.GetProperty("indexes_left_out").GetInt32());
+                Assert.Equal(1, page.GetProperty("constraints_left_out").GetInt32());
+                offset = page.GetProperty("next_column_offset") is { ValueKind: JsonValueKind.Number } next ? next.GetInt32() : null;
+            }
+
+            Assert.Equal(names, seen.ToArray());
+
+            /* The note names the call that lists every index and constraint. */
+            var last = await Parse(Definition(s, ct, "dbo.Indexed", offset: 40));
+            var named = System.Text.RegularExpressions.Regex.Matches(last.GetProperty("budget_note").GetString()!, @"column_offset (\d+)");
+            var without = await Parse(Definition(s, ct, "dbo.Indexed", offset: int.Parse(named[^1].Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)));
+            Assert.Equal(indexes.Select(i => i.Name).ToArray(), Names(without.GetProperty("indexes"), "name").ToArray());
+            Assert.Equal(1, without.GetProperty("constraints").GetArrayLength());
+            Assert.False(without.GetProperty("truncated").GetBoolean());
+        });
+    }
+
     [Fact]
     public async Task GetObjectDefinition_FromSecondary_ResolvesToAgHistory()
     {
@@ -482,6 +522,35 @@ public sealed class DarlingMcpSchemaToolsLiveTests
 
             using var ambiguous = JsonDocument.Parse(await Definition(s, ct, "dbo.ORDERS"));
             Assert.Contains("more than one object", ambiguous.RootElement.ToString(), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13608: two databases that differ by case alone. The exact name wins, also when only the group's rows hold it, and a name that
+    /// matches neither exactly still finds the tracked one.</summary>
+    [Fact]
+    public async Task GetObjectDefinition_DatabasesDifferingOnlyByCase_PrefersTheExactName()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            await SchemaCaptureStateStore.SaveAsync(s.Connection, new SchemaCaptureStateRow { ServerId = s_serverId, DatabaseName = "SALESDB", HistoryServerId = s_serverId, LastSeenInScopeAt = s_t0 }, ct);
+
+            var group = Guid.NewGuid();
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct,
+                "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, group_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), s_serverId, ServerName, "SalesAg", "salesdb", group.ToString("D"));
+            await Baseline(s, ct, Table(10, "Orders", new[] { "Id" }));
+
+            async Task<(string? Database, Guid? Group)> ResolveAsync(string name)
+            {
+                var found = await SchemaHistoryKeyResolver.ResolveAsync(s.Connection, s_serverId, name, DateTime.UtcNow, ct);
+                return (found.Database, found.Keys[0].AgGroupId);
+            }
+
+            Assert.Equal((Db, null), await ResolveAsync(Db));
+            Assert.Equal(("SALESDB", null), await ResolveAsync("SALESDB"));
+            Assert.Equal(("salesdb", group), await ResolveAsync("salesdb"));
+            Assert.Null((await ResolveAsync("SalesDB")).Group);
         });
     }
 

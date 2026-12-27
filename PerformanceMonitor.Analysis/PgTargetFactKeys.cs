@@ -198,9 +198,9 @@ public static class PgTargetFactKeys
     /// Value = the worst statement's JIT share (a fraction), <c>ObjectName</c> = its queryid, <c>Metadata["statements"]</c> = how many met the bars.
     /// Never emitted from a window with no JIT figure.</summary>
     public const string JitShare = "PG_JIT_SHARE";
-    /// <summary>#12101: a logical replication subscription is enabled with no apply worker running, or its apply or table-sync errors rose in the last day.
+    /// <summary>#12101: a logical replication subscription is enabled with no apply worker running, or its apply or table-sync errors rose in the last day and continue.
     /// A measured finding with no CONFIG_PG_ prefix, scoring <see cref="PgTargetScorer.SubscriptionStalledSeverity"/>, so it roots a card.
-    /// Value = subscriptions that met a trigger, <c>ObjectName</c> = the first, <c>DatabaseName</c> its database, <c>Metadata</c> = how many have no worker and the errors that rose.
+    /// Value = subscriptions that met a trigger, <c>ObjectName</c> = the first, <c>DatabaseName</c> its database, <c>Metadata</c> = whether that one has no worker and its own errors.
     /// A disabled subscription with no new errors never fires.</summary>
     public const string SubscriptionStalled = "PG_SUBSCRIPTION_STALLED";
     /// <summary>#12131: an index is invalid (<c>pg_index.indisvalid</c> false), what a failed <c>CREATE INDEX CONCURRENTLY</c> leaves behind.

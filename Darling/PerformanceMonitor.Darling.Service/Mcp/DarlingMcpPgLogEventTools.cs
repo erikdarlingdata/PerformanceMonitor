@@ -126,7 +126,7 @@ public sealed class DarlingMcpPgLogEventTools
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (answer is null)
                 {
                     /* #4966: not_collected and the precondition stay bare. */
@@ -284,9 +284,11 @@ public sealed class DarlingMcpPgLogEventTools
                 {
                     payload["budget_truncated"] = true;
                     /* as_of is inclusive, so a page of one instant would only return itself again. */
-                    var readOn = shown[^1].OccurredAtUtc < rows[0].OccurredAtUtc
-                        ? "Pass as_of at oldest_returned_at to read on from there, or lower limit, narrow hours_back, or filter by family or min_severity."
-                        : "Every event here has the same time, so as_of cannot read past them. Filter by family or min_severity to see the others.";
+                    var readOn = McpResponseBudget.ReadOnRemedy(rows.Select(r => (DateTime?)r.OccurredAtUtc).ToList(), kept, "oldest_returned_at", "events",
+                        null,
+                        new("family", i => rows[i].Family),
+                        /* min_severity keeps the rows at or above it, so it drops only the milder rows shown. */
+                        new("min_severity", i => rows[i].Severity, (left, shown) => PgLogEntry.RankOf(rows[shown].Severity) < PgLogEntry.RankOf(rows[left].Severity)));
                     var budgetNote = rowCut
                         ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest first", "events",
                             readOn)
@@ -394,7 +396,7 @@ public sealed class DarlingMcpPgLogEventTools
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
                     ?? await EmptyAnswerAsync(
                         postgres, resolved.ServerName, resolved.DisplayName, windowStart, windowEnd, hours_back, familyFilter, 0, "LOG", filters, from, logger, cancellationToken), cancellationToken, windowStart);
             }

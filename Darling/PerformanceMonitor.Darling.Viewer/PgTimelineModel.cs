@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 using PerformanceMonitor.Darling.Storage;
 
@@ -21,8 +22,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 internal static class PgTimelineModel
 {
     /// <summary>One read's answer. <paramref name="Status"/> is the sentence that stands in for it (null when the read has rows, or has
-    /// nothing to say beyond the row's own quiet line). <paramref name="Truncated"/> means rows were cut by the read's cap.</summary>
-    internal sealed record Read<T>(IReadOnlyList<T> Rows, string? Status = null, bool Truncated = false);
+    /// nothing to say beyond the row's own quiet line). <paramref name="Truncated"/> means rows were cut by the read's cap.
+    /// <paramref name="SamplerChangedAtUtc"/> is where the wait sampler changed inside the window, which is where the wait load starts.</summary>
+    internal sealed record Read<T>(IReadOnlyList<T> Rows, string? Status = null, bool Truncated = false, DateTime? SamplerChangedAtUtc = null);
 
     internal sealed record Reads(
         Read<DarlingPgTrendReader.PgWaitLoadBucket> Waits,
@@ -43,7 +45,8 @@ internal static class PgTimelineModel
     internal sealed record Series(string Label, string Color, IReadOnlyList<Point> Points);
 
     /// <summary><paramref name="Note"/> replaces the chart when no series has a point.</summary>
-    internal sealed record Strip(string Key, string Title, string Unit, IReadOnlyList<Series> Series, double? Max, bool Bytes, string? Note);
+    internal sealed record Strip(string Key, string Title, string Unit, IReadOnlyList<Series> Series, double? Max, bool Bytes, string? Note,
+        DateTime? SamplerChangedAtUtc = null);
 
     internal sealed record Mark(DateTime TimeUtc, string Text);
 
@@ -89,14 +92,15 @@ internal static class PgTimelineModel
         var checkpoints = reads.Checkpoints.Rows;
         var strips = new List<Strip>
         {
-            MakeStrip("waits", "Sampled wait load by class", "ms/sec", reads.Waits.Status, "wait load", waits),
+            MakeStrip("waits", "Sampled wait load by class", "ms/sec", reads.Waits.Status, "wait load", waits)
+                with { SamplerChangedAtUtc = reads.Waits.SamplerChangedAtUtc },
             MakeStrip("cpu", "CPU", "%", reads.Cpu.Status, "instance CPU",
                 [new("CPU", "#2eaef1", Timed(reads.Cpu.Rows, r => r.SampleTimeUtc, r => r.CpuPercent))], max: 100),
             MakeStrip("tps", "Transactions per second", "tx/sec", reads.Server.Status, "server transactions",
                 [new("Transactions", "#81c784", Timed(server, p => p.CollectionTimeUtc, p => p.TransactionsPerSecond))]),
             MakeStrip("temp", "Temp spill", "per second", reads.Server.Status, "temp-file spill",
                 [new("Temp bytes", "#ffb74d", Timed(server, p => p.CollectionTimeUtc, p => p.TempBytesPerSecond))], bytes: true),
-            MakeStrip("checkpoints", "Checkpoints", "per bucket", reads.Checkpoints.Status, "checkpoints",
+            MakeStrip("checkpoints", "Checkpoints", $"per {CountText.Plural(ViewerDataService.PgTrendBucketMinutes(startUtc, endUtc), "minute")}", reads.Checkpoints.Status, "checkpoints",
             [
                 new("Timed", "#9aa5b1", Timed(checkpoints, p => p.CollectionTimeUtc, p => p.CheckpointsTimed)),
                 new("Requested", "#ef5350", Timed(checkpoints, p => p.CollectionTimeUtc, p => p.CheckpointsRequested)),

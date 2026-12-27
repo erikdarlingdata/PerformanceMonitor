@@ -84,7 +84,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 return await UnavailableAsync(
                     postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
                     await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
-                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken),
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", (windowStart, windowEnd), cancellationToken),
                         cancellationToken);
 
             /* Same window bounds as the latest read, so the window's last_snapshot_at IS captured_at and the
@@ -211,7 +211,7 @@ public sealed class DarlingMcpMemoryGrantTools
                     return await UnavailableAsync(
                         postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
                         await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
-                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken),
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", (windowStart, windowEnd), cancellationToken),
                         cancellationToken);
 
                 notice = await NoticeAsync(postgres, resolved.ServerName, windowStart, now, emptyAnswer: false, cancellationToken);
@@ -254,7 +254,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 return await UnavailableAsync(
                     postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
                     await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
-                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken),
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", (windowStart, windowEnd), cancellationToken),
                         cancellationToken);
 
             var window = await DarlingMemoryGrantReader.GetMemoryGrantsWindowAsync(
@@ -415,7 +415,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 }
 
                 /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of an empty or unavailable answer. */
-                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_pressure_events", cancellationToken) is { } precondition)
+                if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_pressure_events", (windowStart, windowEnd), cancellationToken) is { } precondition)
                 {
                     return precondition;
                 }
@@ -497,7 +497,7 @@ public sealed class DarlingMcpMemoryGrantTools
             return responseByteBudget is int byteBudget
                 ? McpResponseBudget.CapArrayInReply(
                     reply, "events", "newest events kept, oldest first", "events",
-                    kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[rows.Count - kept].SampleTime),
+                    kept => McpEventListBudget.CutRemedy(kept, "oldest", rows[rows.Count - kept].SampleTime, rows[^1].SampleTime),
                     "budget_truncated", "budget_note", byteBudget,
                     onKept: (payload, kept) =>
                     {

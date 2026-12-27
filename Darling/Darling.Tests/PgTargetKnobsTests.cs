@@ -451,6 +451,11 @@ public sealed class PgTargetKnobsTests
         Assert.Contains("pg_stat_wal is not implemented on Aurora", advice.Investigation, StringComparison.Ordinal);
         Assert.DoesNotContain("0 B of WAL", advice.Investigation, StringComparison.Ordinal);
         Assert.Contains("not reported on Aurora", advice.Remediation, StringComparison.Ordinal);
+
+        /* #13477: without a WAL figure the other causes come before the size. */
+        Assert.Contains("CHECKPOINT statement", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("base backup", advice.Remediation, StringComparison.Ordinal);
+        Assert.DoesNotContain("raise max_wal_size", advice.Remediation, StringComparison.Ordinal);
     }
 
     /// <summary>#7457: a quiet stock server's tracked zero is "no WAL was written", never "not reported on Aurora".</summary>
@@ -586,6 +591,13 @@ public sealed class PgTargetKnobsTests
         Assert.StartsWith("Buffer cache under pressure: shared_buffers turned over 3 times per hour", adviceAurora.Headline, StringComparison.Ordinal);
         Assert.Contains("not graded on Aurora", adviceAurora.Investigation, StringComparison.Ordinal);
         Assert.Contains("40 % were served from outside shared_buffers", adviceAurora.Investigation, StringComparison.Ordinal);
+
+        /* #13480: only the background writer crossed its line, so the headline gives its figure and not the 1 % of misses. */
+        var writer = Scored(Buffer(missShare: 0.01, blocksPerSec: 800, evictionsTracked: true, turnoversPerHour: 0.2, bgwriterTracked: true, haltShare: 0.4));
+        Assert.True(writer.BaseSeverity > 0);
+        var writerHeadline = PgTargetAdvice.Compose(PgTargetFactKeys.BufferCachePressure, Lookup(writer))!.Headline;
+        Assert.Contains("40 %", writerHeadline, StringComparison.Ordinal);
+        Assert.DoesNotContain("1 %", writerHeadline, StringComparison.Ordinal);
 
         /* PG 13: neither pg_stat_io nor pg_write_stats. */
         var pg13 = Scored(Buffer(missShare: 0.20, blocksPerSec: 800, evictionsTracked: false, turnoversPerHour: null, bgwriterTracked: false, haltShare: null));

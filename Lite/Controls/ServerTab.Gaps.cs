@@ -78,7 +78,7 @@ public partial class ServerTab : UserControl
             QueryStoreRegressionsCapNote.Text = RegressionsNote(
                 rows.Count, rows.Count > 0 ? rows[0].TotalCount : 0, shortBaseline ? ServerTimeHelper.FormatServerTime(dataStart) : null, leftOut);
             QueryStoreRegressionsCapNote.Visibility = QueryStoreRegressionsCapNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            await ShowGridNoteAsync(QueryStoreRegressionsGrid, "query_store", rows.Count, RegressionsEmptyText(hasBaseline, hasRecent));
+            await ShowGridNoteAsync(QueryStoreRegressionsGrid, "query_store", rows.Count, RegressionsEmptyText(hasBaseline, hasRecent), (baselineStart, endUtc));
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
         {
@@ -120,7 +120,7 @@ public partial class ServerTab : UserControl
 
         var (fromUtc, toUtc) = RowsRangeUtc(QueryStoreRegressionsGrid);
         var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, 0,
-            item.QueryTextSample, GetHoursBack(), _credentialResolver.GetConnectionString(_server), GetPickerZone, fromUtc, toUtc);
+            item.QueryTextSample, GetHoursBack(), LivePlanConnectionString(item.DatabaseName), GetPickerZone, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }
