@@ -348,6 +348,27 @@ SELECT 3::int AS pid, 'salesdb'::name AS datname, 16400::oid AS relid, 'scanning
             rows.OrderBy(r => r.Pid).Select(r => (r.Pid!.Value, r.Relation!, r.Phase)));
     }
 
+    /// <summary>#13475: a BRIN summarize worker is not called a vacuum.</summary>
+    [Fact]
+    public async Task TheRead_NamesABrinSummarizeWorkerApartFromAVacuum()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 912_141, "avw-brin", ct);
+        var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await InsertAsync(connection, ct, 912_141, now, 801, "public.orders_ts_brin", "summarizing BRIN ranges", null, null, false, now.AddMinutes(-2), 2, 3);
+        await InsertAsync(connection, ct, 912_141, now, 802, "public.orders", "scanning heap", 10, 0, false, now.AddMinutes(-1), 2, 3);
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        using var doc = JsonDocument.Parse(await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(dataSource, "avw-brin", 24, cancellationToken: ct));
+        Assert.Equal(
+            new[] { (801, "brin summarize"), (802, "vacuum") },
+            doc.RootElement.GetProperty("active").EnumerateArray().Select(a => (a.GetProperty("pid").GetInt32(), a.GetProperty("operation").GetString()!)).Order());
+    }
+
     [Fact]
     public async Task TheRead_AnswersEachOfTheFourEmptyStatusesForItsOwnReason()
     {

@@ -116,10 +116,11 @@ public sealed class PgAdviceCommandLiveTests
     }
 
     /// <summary>
-    /// A long run on a TOAST table gives the command of the table that owns it, or the query that finds that table. One on a BRIN index gives none.
+    /// A long run on a TOAST table gives the command of the table that owns it, or the query that finds that table, and the table's owner can run both.
+    /// One on a BRIN index or a system catalog gives none.
     /// </summary>
     [Fact]
-    public async Task ALongRunOnAToastTableOrABrinIndex_PrintsOnlyWhatTheServerAccepts()
+    public async Task ALongRunOnAToastTableABrinIndexOrACatalog_PrintsOnlyWhatTheServerAccepts()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the printed commands.");
@@ -136,6 +137,33 @@ public sealed class PgAdviceCommandLiveTests
         var end = MinuteEnd();
         await InsertDelayAsync(connection, end, ct);
 
+        var role = "advice_owner_" + Guid.NewGuid().ToString("N");
+        await ExecAsync(connection, $"CREATE ROLE {role}; GRANT USAGE ON SCHEMA \"Sales.eu\" TO {role}; ALTER TABLE \"Sales.eu\".\"Known\" OWNER TO {role}; ALTER TABLE \"Sales.eu\".\"Unknown\" OWNER TO {role}", ct);
+        try
+        {
+            await ToastCommandsRunAsTheOwnerAsync(connection, postgres, role, end, ct);
+        }
+        finally
+        {
+            await ExecAsync(connection, $"RESET ROLE; DROP OWNED BY {role}; DROP ROLE {role}", CancellationToken.None);
+        }
+
+        foreach (var catalog in new[] { "pg_catalog.pg_largeobject", "pg_toast.pg_toast_2619" })
+        {
+            var advice = await LongRunAdviceAsync(connection, postgres, catalog, "scanning heap", end, ct);
+            Assert.Null(advice.RemediationTsql);
+            Assert.DoesNotContain("ALTER TABLE", advice.Remediation, StringComparison.Ordinal);
+            Assert.Contains("server-wide", advice.Remediation, StringComparison.Ordinal);
+        }
+
+        var brin = await LongRunAdviceAsync(connection, postgres, "public.orders_ts_brin", "summarizing BRIN ranges", end, ct);
+        Assert.Null(brin.RemediationTsql);
+        Assert.DoesNotContain("ALTER ", brin.Remediation, StringComparison.Ordinal);
+        Assert.Contains("BRIN index public.orders_ts_brin", brin.Headline, StringComparison.Ordinal);
+    }
+
+    private static async Task ToastCommandsRunAsTheOwnerAsync(NpgsqlConnection connection, NpgsqlDataSource postgres, string role, DateTime end, CancellationToken ct)
+    {
         foreach (var name in new[] { "Known", "Unknown" })
         {
             var toast = await TextAsync(connection, $"SELECT 'pg_toast.' || t.relname FROM pg_class AS c JOIN pg_class AS t ON t.oid = c.reltoastrelid WHERE c.relname = '{name}'", ct);
@@ -156,18 +184,19 @@ VALUES ($1, $2, $3, $4, 'app', 'pg_toast', $5, 't', 'Sales.eu', 'Known', false)"
             else
             {
                 Assert.Null(advice.RemediationTsql);
-                var owner = await TextAsync(connection, Regex.Match(advice.Remediation, "SELECT c\\.oid.+?;").Value.Replace("::regclass FROM", "::regclass::text FROM", StringComparison.Ordinal), ct);
+                var query = Regex.Match(advice.Remediation, "SELECT c\\.oid.+?;").Value.Replace("::regclass FROM", "::regclass::text FROM", StringComparison.Ordinal);
+                await ExecAsync(connection, "SET ROLE pg_monitor", ct);
+                var owner = await TextAsync(connection, query, ct);
+                await ExecAsync(connection, $"SET ROLE {role}", ct);
+                Assert.Equal(owner, await TextAsync(connection, query, ct));
                 command = command.Replace("<schema>.<table>", owner, StringComparison.Ordinal);
             }
 
+            await ExecAsync(connection, $"SET ROLE {role}", ct);
             await ExecAsync(connection, command, ct);
+            await ExecAsync(connection, "RESET ROLE", ct);
             Assert.Equal("autovacuum_vacuum_cost_delay=0", await TextAsync(connection, $"SELECT array_to_string(reloptions, ',') FROM pg_class WHERE oid = '{toast}'::regclass", ct));
         }
-
-        var brin = await LongRunAdviceAsync(connection, postgres, "public.orders_ts_brin", "summarizing BRIN ranges", end, ct);
-        Assert.Null(brin.RemediationTsql);
-        Assert.DoesNotContain("ALTER ", brin.Remediation, StringComparison.Ordinal);
-        Assert.Contains("BRIN index public.orders_ts_brin", brin.Headline, StringComparison.Ordinal);
     }
 
     /// <summary>A failed name lookup costs the command its name and keeps the facts that were already read.</summary>

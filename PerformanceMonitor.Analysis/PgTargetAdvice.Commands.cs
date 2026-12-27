@@ -33,6 +33,14 @@ public static partial class PgTargetAdvice
     /// <summary>True for a TOAST table, which autovacuum vacuums in a run of its own and whose settings are set through the table that owns it.</summary>
     public static bool IsToastTable(string? joined) => joined is not null && joined.StartsWith("pg_toast.", StringComparison.Ordinal);
 
+    /// <summary>
+    /// True for a table in <c>pg_catalog</c> and for its TOAST table, on which PostgreSQL refuses ALTER TABLE. A TOAST table's name ends in its owner's OID,
+    /// and a catalog has a fixed OID under 10000.
+    /// </summary>
+    private static bool IsSystemCatalog(string? joined) => joined is not null && (joined.StartsWith("pg_catalog.", StringComparison.Ordinal)
+        || (joined.StartsWith("pg_toast.pg_toast_", StringComparison.Ordinal)
+            && long.TryParse(joined.AsSpan("pg_toast.pg_toast_".Length), NumberStyles.None, CultureInfo.InvariantCulture, out var owner) && owner < 10_000));
+
     /// <summary>The fact's own table for a command, a placeholder when its name is not known.</summary>
     private static string CommandTable(Fact fact) => CommandName(fact.ObjectName, fact.Relation) ?? "<schema>.<table>";
 

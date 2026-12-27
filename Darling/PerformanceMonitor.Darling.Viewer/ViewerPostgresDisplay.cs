@@ -3642,7 +3642,7 @@ internal static class PgDisplay
                 {
                     Database = r.Datname ?? "",
                     Table = r.Relation ?? "",
-                    Kind = r.IsAnalyze == true ? "Analyze" : r.ToPreventWraparound == true ? "Anti-wraparound vacuum" : "Vacuum",
+                    Kind = r.Phase == PgAutovacuumPhase.BrinSummarize ? "BRIN summarize" : r.IsAnalyze == true ? "Analyze" : r.ToPreventWraparound == true ? "Anti-wraparound vacuum" : "Vacuum",
                     Phase = r.Phase ?? "",
                     Scanned = r.HeapBlksTotal is > 0 && r.HeapBlksScanned is { } scanned ? $"{(double)scanned / r.HeapBlksTotal.Value:P0}" : "",
                     IndexPasses = r.IndexVacuumCount is { } passes ? passes.ToString("N0", CultureInfo.InvariantCulture) : "",
