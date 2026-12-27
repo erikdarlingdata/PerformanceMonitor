@@ -595,6 +595,13 @@ public class AnalysisService
             phases.ReachedFindings = true;
             LastAnalysisTime = DateTime.UtcNow;
 
+            /* #13771: nothing is stored for a pass with no finding, so the tab learns here that the stored batch is out of date. */
+            if (context.PersistFindings && findings.Count == 0 && context.Coverage?.ReachesEnd(context.TimeRangeEnd) == true)
+            {
+                QuietPasses.For(_duckDb).Record(context.ServerId, LastAnalysisTime.Value, WindowCoverage.NotAllClearNote(
+                    context.Coverage, CollectionCaveats.Describe(context.CollectionFailures, LastCollectionFamilyCount)));
+            }
+
             // 8. Notify listeners. Gated with the insert for the same reason and not a weaker one:
             //    this event is how findings reach notification, and an alert about last Tuesday
             //    delivered today is the persistence problem with a shorter fuse.

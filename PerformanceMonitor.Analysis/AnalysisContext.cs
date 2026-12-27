@@ -858,6 +858,19 @@ public sealed class WindowCoverage
     /// <summary>True when the window was observed, but less of it than <see cref="PartialThreshold"/>.</summary>
     public bool IsPartial => IsObserved && Fraction < PartialThreshold;
 
+    /// <summary>
+    /// True when collection still ran at the window's end (#13771), so a pass with no finding speaks for the server as it is now. A server that went
+    /// offline has an unobserved tail. The tail may last 15 minutes or two of the window's own collection intervals, and never half the window.
+    /// </summary>
+    public bool ReachesEnd(DateTime windowEndUtc)
+    {
+        if (!IsObserved || LastSampleTime is not { } last)
+            return false;
+
+        var allowedMs = Math.Max(TimeSpan.FromMinutes(15).TotalMilliseconds, 2 * NominalMs / Math.Max(1, SampleCount));
+        return (windowEndUtc - last).TotalMilliseconds <= Math.Min(allowedMs, NominalMs / 2);
+    }
+
     /// <summary>The stamp for a window the collector never observed (no rows, a reversed or zero-length
     /// window, or only an orphan first row): nothing to divide by, and the whole window is the gap.</summary>
     public static WindowCoverage Unobserved(double nominalMs) => new()

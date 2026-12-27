@@ -7,9 +7,11 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -970,7 +972,7 @@ public sealed class DarlingObservabilityTests
         /* Insufficient-data pass: the marker upserts insufficient_data = true with the engine's message. */
         await DarlingObservability.WriteAnalysisStateAsync(
             postgres, TestServerId, insufficientData: true, "Not enough data for reliable analysis. Need 1.0 days.",
-            null, TestContext.Current.CancellationToken);
+            quiet: null, null, TestContext.Current.CancellationToken);
 
         var (insufficient1, message1) = await ReadAnalysisStateAsync(connection);
         Assert.True(insufficient1);
@@ -979,7 +981,7 @@ public sealed class DarlingObservabilityTests
         /* A real pass on enough data: the SAME row (server_id PK) flips to false and clears the message —
            the upsert overwrites rather than inserting a second row. */
         await DarlingObservability.WriteAnalysisStateAsync(
-            postgres, TestServerId, insufficientData: false, null, null, TestContext.Current.CancellationToken);
+            postgres, TestServerId, insufficientData: false, null, quiet: null, null, TestContext.Current.CancellationToken);
 
         var (insufficient2, message2) = await ReadAnalysisStateAsync(connection);
         Assert.False(insufficient2);
@@ -1021,7 +1023,7 @@ public sealed class DarlingObservabilityTests
            message. */
         await DarlingObservability.WriteAnalysisStateAsync(
             postgres, TestServerId, insufficientData: false, "No facts were collected in the analysis window.",
-            null, TestContext.Current.CancellationToken);
+            quiet: null, null, TestContext.Current.CancellationToken);
 
         var windowEmptyMarker = await viewer.GetAnalysisStateAsync(TestServerId);
         Assert.NotNull(windowEmptyMarker);
@@ -1032,7 +1034,7 @@ public sealed class DarlingObservabilityTests
         /* The next facts-bearing pass (false, null) upserts the SAME row — the window-empty marker
            self-heals rather than sticking to a recovered server. */
         await DarlingObservability.WriteAnalysisStateAsync(
-            postgres, TestServerId, insufficientData: false, null, null, TestContext.Current.CancellationToken);
+            postgres, TestServerId, insufficientData: false, null, quiet: null, null, TestContext.Current.CancellationToken);
 
         var healedMarker = await viewer.GetAnalysisStateAsync(TestServerId);
         Assert.NotNull(healedMarker);
@@ -1041,6 +1043,58 @@ public sealed class DarlingObservabilityTests
         Assert.Null(healedMarker.Message);
 
         await DeleteTestRowsAsync(connection);
+    }
+
+    /// <summary>
+    /// #13771: which stored finding the Recommendations tab still shows after each kind of pass. A pass with findings writes its state later than its
+    /// batch, and a pass over hours nothing watched read nothing newer, so neither ends a batch. It also must not bring back what a quiet pass ended.
+    /// </summary>
+    [Fact]
+    public async Task OnlyAQuietPassEndsAStoredBatch_AndAnUnwatchedPassAfterItBringsNothingBack_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the quiet pass test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteTestRowsAsync(connection);
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+        await using var viewer = new ViewerDataService(connectionString!);
+        var batch = ViewerDataService.MapFindings([new AnalysisFinding { RootFactKey = "FILE_GROWTH", AnalysisTime = DateTime.UtcNow }]);
+
+        async Task<(int Cards, DateTime? Analyzed, AnalysisStateMarker State)> AfterAsync(string? message, bool? quiet)
+        {
+            await DarlingObservability.WriteAnalysisStateAsync(postgres, TestServerId, insufficientData: false, message, quiet, null, ct);
+            var state = await viewer.GetAnalysisStateAsync(TestServerId, ct);
+            var (rows, analyzed) = RecommendationsViewModel.CurrentFindings(batch, state);
+            return (rows.Count, analyzed, state!);
+        }
+
+        try
+        {
+            var withFindings = await AfterAsync(null, quiet: null);
+            Assert.Equal((1, batch[0].Finding.AnalysisTime), (withFindings.Cards, withFindings.Analyzed));
+
+            var offline = await AfterAsync("Nothing was collected.", quiet: false);
+            Assert.Equal((1, batch[0].Finding.AnalysisTime), (offline.Cards, offline.Analyzed));
+
+            var partly = await AfterAsync("1 of 30 fact families could not be read.", quiet: true);
+            Assert.Equal((0, true), (partly.Cards, partly.State.WindowEmpty));
+
+            var clean = await AfterAsync(null, quiet: true);
+            Assert.Equal((0, false), (clean.Cards, clean.State.WindowEmpty));
+            Assert.Equal(clean.State.AnalysisTimeUtc, clean.Analyzed);
+
+            var offlineAfterClean = await AfterAsync("Nothing was collected.", quiet: false);
+            Assert.Equal((0, true), (offlineAfterClean.Cards, offlineAfterClean.State.WindowEmpty));
+            Assert.Equal(clean.Analyzed, offlineAfterClean.Analyzed);
+        }
+        finally
+        {
+            await DeleteTestRowsAsync(connection);
+        }
     }
 
     private static async Task<(bool Insufficient, string? Message)> ReadAnalysisStateAsync(NpgsqlConnection connection)

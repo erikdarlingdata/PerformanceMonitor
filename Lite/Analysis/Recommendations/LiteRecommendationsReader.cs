@@ -32,12 +32,17 @@ public sealed class LiteRecommendationsReader
     /// <summary>
     /// Reads the latest analysis batch for the server and returns the mapped advise-only cards sorted by severity descending.
     /// <paramref name="hoursBack"/> bounds the read (see <see cref="LatestBatchOnly"/>). <paramref name="serverName"/> is
-    /// carried onto each card for the Ask-AI prompt.
+    /// carried onto each card for the Ask-AI prompt. A later pass that found nothing ends the batch (#13771).
     /// </summary>
     public async Task<List<LiteRecommendationItem>> GetRecommendationsAsync(
         int serverId, string serverName, int hoursBack = 24, int limit = 100)
     {
         var findings = await _findingStore.GetRecentFindingsAsync(serverId, hoursBack, limit);
+        if (_findingStore.LastQuietPass(serverId) is { } quiet)
+        {
+            findings.RemoveAll(f => f.AnalysisTime <= quiet.TimeUtc);
+        }
+
         /* #3712: the two knobs the notification path applied when these findings fired, so the grid's
            not-paged marker and the gate's decision read the same settings. */
         var lens = new FindingRoutingLens(App.AnalysisNotifySeverity, App.AnalysisUncorroboratedRoute);

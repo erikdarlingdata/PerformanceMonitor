@@ -109,6 +109,29 @@ public class AnalysisServiceTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(findings.Count, retrieved.Count);
     }
 
+    /// <summary>#13771: the tab drops the stored batch after a pass that found nothing on a window collected to its end, and only then.</summary>
+    [Theory]
+    [InlineData(240, 0)]
+    [InlineData(60, 1)]
+    public async Task APassThatFoundNothing_EndsTheStoredBatch_UnlessCollectionHadStopped(int coveredMinutes, int cards)
+    {
+        using var seeder = new TestDataSeeder(_duckDb);
+        await seeder.ClearTestDataAsync();
+        await seeder.SeedTestServerAsync();
+        await seeder.SeedWaitStatsAsync(new() { ["SOS_SCHEDULER_YIELD"] = (1_600, 1_600, 0) }, coveredMinutes);
+        var context = TestDataSeeder.CreateTestContext();
+        var store = new FindingStore(_duckDb);
+        await store.SaveFindingsAsync(
+            [new AnalysisStory { Severity = 1.0, Confidence = 1.0, Category = "config", StoryPath = "FILE_GROWTH", StoryPathHash = "l13771", StoryText = "", RootFactKey = "FILE_GROWTH", FactCount = 1 }],
+            context);
+        var reader = new PerformanceMonitorLite.Analysis.Recommendations.LiteRecommendationsReader(store);
+        Assert.Single(await reader.GetRecommendationsAsync(context.ServerId, "server"));
+
+        Assert.Empty(await CreateTestService().AnalyzeAsync(context));
+
+        Assert.Equal(cards, (await reader.GetRecommendationsAsync(context.ServerId, "server")).Count);
+    }
+
     [Fact]
     public async Task MuteFinding_ExcludesFromNextRun()
     {

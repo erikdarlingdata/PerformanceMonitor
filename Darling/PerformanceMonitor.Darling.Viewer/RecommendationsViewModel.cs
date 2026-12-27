@@ -12,6 +12,7 @@ using System.Globalization;
 using System.Linq;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -691,6 +692,20 @@ public sealed class RecommendationsViewModel
         if (!offline)
             return status;
         return string.IsNullOrEmpty(status) ? FleetRollup.OfflineNote : status + ". " + FleetRollup.OfflineNote;
+    }
+
+    /// <summary>
+    /// #13771: the findings that still describe the server and the time of the analysis the tab shows. A quiet pass newer than the batch ends it, and
+    /// its own time is then the tab's. The time is null when there is neither a finding nor a quiet pass.
+    /// </summary>
+    internal static (List<ViewerFindingRow> Rows, DateTime? AnalyzedUtc) CurrentFindings(
+        IReadOnlyList<ViewerFindingRow> rows, AnalysisStateMarker? state)
+    {
+        var quiet = state?.QuietPassUtc;
+        var current = rows.Where(r => QuietPass.Stands(r.Finding, quiet)).ToList();
+        var batchStands = current.Count > 0
+            && (quiet is null || current.Any(r => !string.Equals(r.Finding.RootFactKey, SameStatementPileupDetector.RootFactKey, StringComparison.Ordinal)));
+        return (current, batchStands ? current[0].Finding.AnalysisTime : quiet);
     }
 
     /// <summary>

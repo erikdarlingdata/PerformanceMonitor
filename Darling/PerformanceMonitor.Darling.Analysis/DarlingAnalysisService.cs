@@ -174,6 +174,10 @@ public sealed class DarlingAnalysisService
     /// Such a pass stored no findings, and the reply says so.</summary>
     public bool LastPassLeftOutForTime { get; private set; }
 
+    /// <summary>#13771: whether the last pass ran whole on a window collected to its end and found nothing, so the stored batch is out of date
+    /// (<see cref="QuietPass"/>).</summary>
+    public bool LastPassWasQuiet { get; private set; }
+
     /// <summary>
     /// The time an on-demand pass gives its anomaly detectors (#9879), from the start of the pass. Null runs them without
     /// one. The scheduled pass never has one, whatever this holds.
@@ -510,6 +514,7 @@ public sealed class DarlingAnalysisService
             Timeline = context.ReadTimeline
         };
         LastPassLeftOutForTime = false;
+        LastPassWasQuiet = false;
         (Task<Fact?> Work, CancellationTokenSource Cancel, AnalysisContext Own)? attributionBeside = null;
         PassEndReads? passEndReads = null;
 
@@ -944,6 +949,8 @@ public sealed class DarlingAnalysisService
             {
                 await _findingStore.InsertFindingsAsync(findings, context);
             }
+
+            LastPassWasQuiet = storesFindings && findings.Count == 0 && context.Coverage?.ReachesEnd(context.TimeRangeEnd) == true;
 
             phases.Mark("remediation build and store");
             phases.ReachedFindings = true;
