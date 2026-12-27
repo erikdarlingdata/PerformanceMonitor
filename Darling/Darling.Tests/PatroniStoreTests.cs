@@ -322,7 +322,7 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         foreach (var (stored, truncated) in new[] { (4, true), (3, false) })
         {
             await StoreTimelinesAsync(connection, ServerId, stored);
-            using var answer = JsonDocument.Parse(await DarlingMcpPgPatroniTools.GetPgPatroni(postgres, ServerName, 3, TestContext.Current.CancellationToken));
+            using var answer = JsonDocument.Parse(await DarlingMcpPgPatroniTools.GetPgPatroni(postgres, ServerName, 3, cancellationToken: TestContext.Current.CancellationToken));
 
             Assert.Equal(3, answer.RootElement.GetProperty("promotions").GetArrayLength());
             Assert.Equal(stored, answer.RootElement.GetProperty("promotions")[0].GetProperty("timeline").GetInt64());
