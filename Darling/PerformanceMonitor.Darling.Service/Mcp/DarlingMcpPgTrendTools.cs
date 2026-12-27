@@ -504,7 +504,7 @@ public sealed class DarlingMcpPgTrendTools
         if (!timing.Known)
         {
             return unknown + " avg_read_ms and avg_write_ms come only from the intervals with a recorded time, and are NULL in the others. "
-                + "get_collection_health shows whether pg_server_config runs." + wal;
+                + (timing.ReadFailed ? "Ask again to get it." : "get_collection_health shows whether pg_server_config runs.") + wal;
         }
 
         var there = unknown is null ? "" : " " + unknown + " There they come only from the intervals with a recorded time.";
@@ -623,7 +623,8 @@ public sealed class DarlingMcpPgTrendTools
 
             /* Asked of the server's OWN configuration rather than inferred from the zeros: the counters cannot tell an instant disk from
                one nobody timed. The reader leaves a latency null where the setting was off or changed, and where nothing recorded a time (#13450). */
-            var ioTiming = await DarlingPgIoTiming.ReadAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
+            var ioTiming = await DarlingPgIoTiming.ReadOrUnreadAsync(postgres, resolved.ServerId, start, windowEnd,
+                ex => logger?.LogWarning(ex, "The track_io_timing history could not be read, so {Tool} answers without it.", "get_pg_io_trend"), cancellationToken);
             var points = await DarlingPgTrendReader.GetIoTrendAsync(
                 postgres, resolved.ServerId, chosenBackend, chosenContext, start, windowEnd, bucketMinutes, ioTiming, cancellationToken);
 
@@ -707,8 +708,11 @@ public sealed class DarlingMcpPgTrendTools
                 io_timing_tracked = timing.EverOn || points.Any(p => p.DataFilesTimed),
                 io_timing_source = timing.Known
                     ? "the target's own track_io_timing, as collected into pg_server_config"
-                    : "inferred from the data - no settings snapshot of this server covers the window, so io_timing_tracked "
+                    : (timing.ReadFailed
+                          ? "inferred from the data - the settings history could not be read, so io_timing_tracked "
+                          : "inferred from the data - no settings snapshot of this server covers the window, so io_timing_tracked ")
                       + "says only whether any data file I/O time was recorded in it",
+                io_timing_read_failed = timing.ReadFailed,
                 io_timing_changes = DarlingMcpPgIoTools.TimingChanges(timing),
                 io_timing_unknown_before = McpHelpers.FormatUtcInstant(timing.UnknownBeforeUtc),
                 io_timing_unknown_after = McpHelpers.FormatUtcInstant(timing.UnknownAfterUtc),

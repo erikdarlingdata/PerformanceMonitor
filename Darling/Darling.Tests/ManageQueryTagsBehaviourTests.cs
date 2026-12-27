@@ -183,6 +183,21 @@ public sealed class ManageQueryTagsBehaviourTests
         Assert.Contains("would_tag: 0xAA (application = <script>x</script>)", text);
     }
 
+    /// <summary>#13617: the figures of a rule test never stand beside a form that holds another rule by then.</summary>
+    [Fact]
+    public void ARuleTestResult_IsNotShown_OnceTheFormHoldsAnotherRule()
+    {
+        if (!TryRun("ruleTestChanged", out var r)) return;
+
+        Assert.Contains("12 keys", r.GetProperty("current").GetString());
+        foreach (var changed in new[] { "late", "edited" })
+        {
+            var text = r.GetProperty(changed).GetString();
+            Assert.NotEqual("", text);
+            Assert.DoesNotContain("12 keys", text);
+        }
+    }
+
     /// <summary>#12968: a blank or non-whole priority is refused in the form, on Edit and on New.</summary>
     [Fact]
     public void ABlankOrFractionalPriority_IsRefusedInTheForm_AndNothingIsSent()

@@ -228,6 +228,10 @@ VALUES ($1, $2, $3, 'trend-seven-days', '{group}', '{replica}', '{replicaRole}',
         var metrics = await new LocalDataService(duckDb).GetServerMetricsAsync();
 
         Assert.Equal(verdict, metrics[ServerId].ProvisioningStatus);
+        if (after is not null)
+        {
+            Assert.Equal(after, metrics[ServerId].AgRole.Role, ignoreCase: true);
+        }
     }
 
     /// <summary>A fixed-offset zone whose wall clock reads about noon at <paramref name="nowUtc"/>.</summary>

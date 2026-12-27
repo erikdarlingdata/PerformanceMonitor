@@ -181,6 +181,24 @@ internal static class SteadyQueryStoreSeed
         await LogRunsAsync(connection, PickedEnd.AddHours(-2).AddMinutes(15), PickedEnd.AddHours(-2).AddMinutes(15), failed: false, ct);
     }
 
+    /// <summary>#13633: a second database with the first one's rows up to <paramref name="readOnlyFrom"/>, when its Query Store went read-only. Raw answers for both.</summary>
+    internal static async Task AddDatabaseReadOnlyFromAsync(NpgsqlConnection connection, string database, DateTime readOnlyFrom, CancellationToken ct)
+    {
+        await ReadRawOnlyAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO collect.query_store_stats
+            SELECT (jsonb_populate_record(NULL::collect.query_store_stats, to_jsonb(s) || jsonb_build_object(
+                'collection_id', (SELECT max(m.collection_id) FROM collect.query_store_stats AS m) + row_number() OVER (), 'database_name', $2::text))).*
+            FROM collect.query_store_stats AS s
+            WHERE s.server_id = $1 AND s.database_name = 'd' AND s.collection_time < $3
+            """, ServerId, database, readOnlyFrom);
+        await DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, interval_length_minutes)
+            SELECT 7000 + row_number() OVER (), c.t, $1, $2, $3, CASE WHEN c.t < $4 THEN 'READ_WRITE' ELSE 'READ_ONLY' END, 60
+            FROM (SELECT capture_time AS t FROM collect.query_store_health WHERE server_id = $1 AND database_name = 'd' UNION SELECT $4::timestamp) AS c
+            """, ServerId, ServerName, database, readOnlyFrom);
+    }
+
     /// <summary>One raw row of <paramref name="database"/> with another interval, collection time and count.</summary>
     internal static Task CopyAsync(NpgsqlConnection connection, string database, DateTime start, DateTime end, DateTime collectedAt, long executions, CancellationToken ct) =>
         DarlingMcpTestData.ExecAsync(connection, ct, """

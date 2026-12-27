@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using PerformanceMonitor.Common;
@@ -31,6 +32,9 @@ public partial class FinOpsTab : UserControl
     private enum StorageDrillLevel { Parent, Objects, Indexes }
 
     private StorageDrillLevel _storageLevel = StorageDrillLevel.Parent;
+
+    /* One count text for each drill level. The label on screen is bound to the text of the level it shows. */
+    private readonly TextBlock[] _storageCounts = [.. Enum.GetValues<StorageDrillLevel>().Select(_ => new TextBlock())];
     private string _objDrillDb = "";
     private string _objDrillSchema = "";
     private string _objDrillTable = "";
@@ -46,16 +50,33 @@ public partial class FinOpsTab : UserControl
     private int GetObjectHeatmapDaysBack() =>
         Math.Max(1, (int)Math.Ceiling(LiteTimeRange.HoursBackOf(ObjectHeatmapWindowPicker, 720) / 24.0));
 
-    /// <summary>Resets the Storage Growth drill back to the per-database parent view (server change / refresh).</summary>
+    /// <summary>A server change: back to the databases, with no count and no kept rows of the server before.</summary>
     private void ResetStorageDrill()
     {
         _objDrillDb = _objDrillSchema = _objDrillTable = "";
+        foreach (var level in Enum.GetValues<StorageDrillLevel>())
+        {
+            StorageCount(level).Text = "";
+        }
+
+        foreach (var grid in new[] { StorageGrowthDataGrid, ObjectGrowthDetailGrid, ObjectIndexDetailGrid })
+        {
+            ReadParts[grid].Forget();
+        }
+
         ShowStorageView(StorageDrillLevel.Parent);
     }
+
+    private TextBlock StorageCount(StorageDrillLevel level) => _storageCounts[(int)level];
+
+    private void BindStorageCount(StorageDrillLevel level) =>
+        StorageGrowthCountIndicator.SetBinding(TextBlock.TextProperty,
+            new Binding(nameof(TextBlock.Text)) { Source = StorageCount(level), Mode = BindingMode.TwoWay });
 
     private void ShowStorageView(StorageDrillLevel level)
     {
         _storageLevel = level;
+        BindStorageCount(level);
         StorageParentView.Visibility = level == StorageDrillLevel.Parent ? Visibility.Visible : Visibility.Collapsed;
         StorageObjectView.Visibility = level == StorageDrillLevel.Objects ? Visibility.Visible : Visibility.Collapsed;
         StorageIndexView.Visibility = level == StorageDrillLevel.Indexes ? Visibility.Visible : Visibility.Collapsed;
@@ -150,7 +171,7 @@ public partial class FinOpsTab : UserControl
             var orderedObjects = orderedKeys.Select(k => byKey[k]).ToList();
 
             ObjectGrowthDetailGrid.ItemsSource = orderedObjects;
-            StorageGrowthCountIndicator.Text = orderedObjects.Count > 0 ? CountText.Plural(orderedObjects.Count, "object") : "";
+            StorageCount(StorageDrillLevel.Objects).Text = orderedObjects.Count > 0 ? CountText.Plural(orderedObjects.Count, "object") : "";
             ObjectGrowthNoDataMessage.Visibility = orderedObjects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             RenderObjectHeatmap(databaseName, orderedKeys, samples);
@@ -191,7 +212,7 @@ public partial class FinOpsTab : UserControl
             var data = await Task.Run(() => _dataService.GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName));
             if (_loads.Superseded(nameof(LoadObjectIndexDetailAsync), gen)) return;
             ObjectIndexDetailGrid.ItemsSource = data;
-            StorageGrowthCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") : "";
+            StorageCount(StorageDrillLevel.Indexes).Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") : "";
             ObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MarkShown(ObjectIndexDetailGrid, serverId, gen);
         }

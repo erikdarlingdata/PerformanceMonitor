@@ -14,16 +14,16 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// One panel that is bound from a read of its own, and how it is emptied when a read for another server fails (#13501).
-/// A null message or count means it has none. Panels that share one count pass <c>ownsCount</c>: it says whether the count is this panel's now.
+/// A null message or count means it has none.
 /// </summary>
-public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, Action empty, Func<bool>? ownsCount = null)
+public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, Action empty)
 {
     private readonly ShownServer _shown = new();
     private string? _ownMessage;
     private int _boundAt;
 
     /// <summary>A panel of a tab that loads each panel by itself, so no sub-tab is needed to find it.</summary>
-    public ReadPart(TextBlock? message, TextBlock? count, Action empty, Func<bool>? ownsCount = null) : this(-1, message, count, empty, ownsCount)
+    public ReadPart(TextBlock? message, TextBlock? count, Action empty) : this(-1, message, count, empty)
     {
     }
 
@@ -52,22 +52,21 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     /// </summary>
     public void Failed(int serverId, int boundBefore)
     {
-        var ownCount = ownsCount?.Invoke() == false ? null : count;
         if (!_shown.MustEmpty(serverId))
         {
             /* A panel this load did bind is current: another panel's read is the one that failed. */
-            if (ownCount is not null && _boundAt <= boundBefore)
+            if (count is not null && _boundAt <= boundBefore)
             {
-                ownCount.Text = ShownServer.WithKeptNote(ownCount.Text);
+                count.Text = ShownServer.WithKeptNote(count.Text);
             }
 
             return;
         }
 
         empty();
-        if (ownCount is not null)
+        if (count is not null)
         {
-            ownCount.Text = "";
+            count.Text = "";
         }
 
         if (message is not null)

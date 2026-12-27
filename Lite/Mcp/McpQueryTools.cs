@@ -26,6 +26,45 @@ public sealed class McpQueryTools
         return fullText ? "Omit full_text to fit more queries as 400-character previews. " + rest : rest;
     }
 
+    /// <summary>The <c>cpu_attribution</c> of a reply, for the ranked CPU (ms) of the rows it holds. A failed read of the server's CPU or cores
+    /// leaves the ratio not known and never costs the rows (#13660).</summary>
+    private static async Task<Func<double, object>> CpuAttributionAsync(
+        LocalDataService dataService, int serverId, DateTime startUtc, DateTime endUtc, bool truncated, string tool)
+    {
+        var attributionOf = await ExplainingRead.OrElseAsync<Func<double, CpuAttribution.Result>>(async _ =>
+        {
+            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(serverId, startUtc, endUtc);
+            var propertiesTask = dataService.GetLatestServerPropertiesAsync(serverId);
+            await Task.WhenAll(cpuAggregateTask, propertiesTask);
+            var cpuAggregate = await cpuAggregateTask;
+            var properties = await propertiesTask;
+            /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
+               which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
+               an elastic pool (see CpuAttribution). */
+            return rankedCpuSeconds => CpuAttribution.Compute(
+                rankedCpuSeconds, startUtc, endUtc,
+                cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
+                properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
+        },
+        CpuAttribution.NotRead,
+        ex => AppLogger.Warn("McpQueryTools", $"{tool}: the server's CPU could not be read, so cpu_attribution has no ratio: {ex.Message}"),
+        CancellationToken.None);
+        var spanNote = truncated
+            ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(startUtc)}: cpu_attribution covers the time from there."
+            : null;
+        return rankedCpuMs =>
+        {
+            var attribution = attributionOf(rankedCpuMs / 1000.0);
+            return new
+            {
+                ranked_cpu_seconds = attribution.RankedCpuSeconds,
+                sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
+                attributed_cpu_ratio = attribution.AttributedCpuRatio,
+                note = spanNote is null ? attribution.Note : (attribution.Note is null ? spanNote : attribution.Note + " " + spanNote)
+            };
+        };
+    }
+
     [McpServerTool(Name = "get_top_queries_by_cpu"), Description("Cached queries (sys.dm_exec_query_stats) ranked by CPU in a window ending at as_of. Filters (database_name, parallel_only, min_dop) apply before top: filter_applied names the floor; an empty page under it is the window's real answer, not a miss. min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes, not windowed; cpu_attribution's ratio is omitted when inputs are missing. window_truncated marks a window floor, not a page cut; effective_start is where it begins. Row cap is top, not limit; truncated if top or the 32 KB budget cut rows, budget_truncated the budget alone. <<GUIDE>> Gets expensive queries from sys.dm_exec_query_stats (plan cache). Best for: currently cached queries with detailed per-execution stats, DOP, spilled pages (total_spills counts 8 KB pages written to tempdb, not spill events), and query_hash for trending. Returns query_hash, query_plan_hash, sql_handle, plan_handle, and host_object (the hosting procedure/function for proc-hosted statements, null for ad-hoc): groups key on (database, query_hash, host_object), so INSERT...EXEC callers in different procedures report separately with their own text. distinct_texts counts statement texts merged into a group (>1 = ad-hoc literal variants or pre-upgrade history; query_text is one representative, 0 means no stored text for the group). Supports database and parallelism filtering; every filter is applied IN the query before the ranking and the cap, so the page is the top-N of the FILTERED population (filter_applied names the parallelism floor in force, null when none), and an empty page under parallel_only/min_dop is the window's answer rather than a page artefact. min/max_cpu_ms and min/max_elapsed_ms are LIFETIME extremes for the plan's time in cache (same semantics as max_dop), not windowed: totals and avgs are windowed deltas; rows where an extreme provably predates the window carry extremes_note. max_dop comes from sys.dm_exec_query_stats and is a lifetime-max for the plan's time in cache, so a plan compiled before MAXDOP was lowered keeps reporting the old higher value until it is evicted or recompiled; confirm current parallelism when Query Store is on: find the statement in get_query_store_top (filter by database_name, match on query_hash) and pass that row's database_name and plan_id to analyze_query_store_plan, which fetches the compiled plan from the monitored server's Query Store (Lite keeps no plans, so analyze_query_plan cannot answer). Reads the raw tier only, which can be shorter than hours_back when the store holds less history than the window (a young install, or a window older than the archive keeps): window_truncated is the store's retention floor, not a page cut, and effective_start / effective_hours_back say where the answer begins. With no database_name, rows from a database the server no longer lists rank after the listed ones and carry database_dropped: true. query_text is a 400-character preview (query_text_truncated says it was cut); full_text = true returns up to 2,000 characters. The page is held to the 32,768-byte response budget, heaviest first, whole rows only. truncated = true says rows were left out, by the top cap or by the budget; budget_truncated = true and budget_note are the budget cut alone, and budget_note says how many of how many fit." + McpHelpers.WindowTruncatedDescription + " " + McpToolGuideTopics.CpuTimeExtremesAndAttribution)]
     public static async Task<string> GetTopQueriesByCpu(
         LocalDataService dataService,
@@ -194,32 +233,7 @@ public sealed class McpQueryTools
                backs the aggregate read AND the ratio math, and the two independent reads run
                concurrently (review catches; Darling has both by construction). */
             /* #13457: the share starts where the list does, also inside the slack that calls the window truncated. */
-            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, effectiveStart, nowUtc);
-            var propertiesTask = dataService.GetLatestServerPropertiesAsync(resolved.ServerId);
-            await Task.WhenAll(cpuAggregateTask, propertiesTask);
-            var cpuAggregate = await cpuAggregateTask;
-            var properties = await propertiesTask;
-            /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
-               which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
-               an elastic pool (see CpuAttribution). */
-            object AttributionOf(double rankedCpuMs)
-            {
-                var attribution = CpuAttribution.Compute(
-                    rankedCpuMs / 1000.0,
-                    effectiveStart, nowUtc,
-                    cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
-                    properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
-                var spanNote = truncated
-                    ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(effectiveStart)}: ranked CPU and the measured denominator both cover the time from there."
-                    : null;
-                return new
-                {
-                    ranked_cpu_seconds = attribution.RankedCpuSeconds,
-                    sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
-                    attributed_cpu_ratio = attribution.AttributedCpuRatio,
-                    note = spanNote is null ? attribution.Note : (attribution.Note is null ? spanNote : attribution.Note + " " + spanNote)
-                };
-            }
+            var attributionOf = await CpuAttributionAsync(dataService, resolved.ServerId, effectiveStart, nowUtc, truncated, "get_top_queries_by_cpu");
 
             var result = rows.Select(r => new
             {
@@ -280,7 +294,7 @@ public sealed class McpQueryTools
                     : null,
                 /* #3541 A13: the filter that shaped the population, stated on the payload; null when none. */
                 filter_applied = filterApplied,
-                cpu_attribution = AttributionOf(rows.Sum(r => r.TotalCpuMs)),
+                cpu_attribution = attributionOf(rows.Sum(r => r.TotalCpuMs)),
                 /* #7725: disclosed, never silent (get_top_procedures_by_cpu's rule, Darling's twin): the dropped databases this read left out
                    and that have no row in the reply. Null when every one of them got rows, or the read left none out. */
                 databases_left_out = DatabasesLeftOut.Named(droppedWithoutRows),
@@ -303,7 +317,7 @@ public sealed class McpQueryTools
                 {
                     kept["truncated"] = moreThanTop || count < rows.Count;
                     /* #13490: the CPU share is that of the rows the cut leaves. */
-                    kept["cpu_attribution"] = JsonSerializer.SerializeToNode(AttributionOf(rows.Take(count).Sum(r => r.TotalCpuMs)), McpHelpers.JsonOptions);
+                    kept["cpu_attribution"] = JsonSerializer.SerializeToNode(attributionOf(rows.Take(count).Sum(r => r.TotalCpuMs)), McpHelpers.JsonOptions);
                 });
         }
         catch (Exception ex)
@@ -438,32 +452,7 @@ public sealed class McpQueryTools
             /* #2320: same attributed-CPU disclosure as the queries tool — one shared computation, one
                nowUtc backing aggregate and ratio, same concurrent independent reads. */
             /* #13457: the share starts where the list does, also inside the slack that calls the window truncated. */
-            var cpuAggregateTask = dataService.GetCpuWindowAggregateAsync(resolved.ServerId, effectiveStart, nowUtc);
-            var propertiesTask = dataService.GetLatestServerPropertiesAsync(resolved.ServerId);
-            await Task.WhenAll(cpuAggregateTask, propertiesTask);
-            var cpuAggregate = await cpuAggregateTask;
-            var properties = await propertiesTask;
-            /* The core count is what the server is given: on an Azure SQL Database the stored cpu_count is the schedulers it can see,
-               which can be more than its vCores, so this divides by its vcore_count, or omits the ratio for a DTU-model objective or
-               an elastic pool (see CpuAttribution). */
-            object AttributionOf(double rankedCpuMs)
-            {
-                var attribution = CpuAttribution.Compute(
-                    rankedCpuMs / 1000.0,
-                    effectiveStart, nowUtc,
-                    cpuAggregate.SampleCount, cpuAggregate.FirstSample, cpuAggregate.LastSample, cpuAggregate.AvgSqlCpuPercent,
-                    properties?.EngineEdition, properties?.CpuCount ?? 0, properties?.VcoreCount);
-                var spanNote = truncated
-                    ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(effectiveStart)}: ranked CPU and the measured denominator both cover the time from there."
-                    : null;
-                return new
-                {
-                    ranked_cpu_seconds = attribution.RankedCpuSeconds,
-                    sql_cpu_seconds_in_window = attribution.SqlCpuSecondsInWindow,
-                    attributed_cpu_ratio = attribution.AttributedCpuRatio,
-                    note = spanNote is null ? attribution.Note : (attribution.Note is null ? spanNote : attribution.Note + " " + spanNote)
-                };
-            }
+            var attributionOf = await CpuAttributionAsync(dataService, resolved.ServerId, effectiveStart, nowUtc, truncated, "get_top_procedures_by_cpu");
 
             var result = rows.Select(r => new
             {
@@ -506,7 +495,7 @@ public sealed class McpQueryTools
                 truncation_note = truncated
                     ? "The window reaches further back than this server's raw procedure_stats retains (or this server has been monitored for less time than that), so the older part of it was not read."
                     : null,
-                cpu_attribution = AttributionOf(rows.Sum(r => r.TotalCpuMs)),
+                cpu_attribution = attributionOf(rows.Sum(r => r.TotalCpuMs)),
                 /* #5633 review (finding D): null when the read left no database out. */
                 databases_left_out = DatabasesLeftOut.Named(leftOutWithoutRows),
                 databases_left_out_count = DatabasesLeftOut.Count(leftOutWithoutRows),
@@ -525,7 +514,7 @@ public sealed class McpQueryTools
             /* #12909: the page ends at the last whole row that fits the response budget. */
             /* #13490: the CPU share is that of the rows the cut leaves. */
             return McpResponseBudget.CapProceduresReply(reply, offset, windowEnd, moreThanTop, onKept: (kept, count) =>
-                kept["cpu_attribution"] = JsonSerializer.SerializeToNode(AttributionOf(rows.Take(count).Sum(r => r.TotalCpuMs)), McpHelpers.JsonOptions));
+                kept["cpu_attribution"] = JsonSerializer.SerializeToNode(attributionOf(rows.Take(count).Sum(r => r.TotalCpuMs)), McpHelpers.JsonOptions));
         }
         catch (Exception ex)
         {

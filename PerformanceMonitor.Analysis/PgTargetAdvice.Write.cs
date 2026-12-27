@@ -86,6 +86,8 @@ public static partial class PgTargetAdvice
 
         if ((KnobMeta(full, "wal_io_timing_in_pg_stat_io") ?? 0) > 0)
             sb.Append("PostgreSQL 18 moved the WAL write and sync times from pg_stat_wal to pg_stat_io, so no sync time per WAL sync is stated here. ");
+        else if ((KnobMeta(full, PgTargetScorer.IoReasonTimingUnreadKey) ?? 0) > 0)
+            sb.Append(PgIoTimingText.UnreadSentence("track_wal_io_timing")).Append(" No sync time per WAL sync is stated. ");
         else if ((KnobMeta(full, PgTargetScorer.IoUncountedTimeMsKey) ?? 0) > 0)
             sb.Append("The server recorded a WAL sync time, but ").Append(PgIoTimingText.NoWholeInterval("track_wal_io_timing"))
               .Append(", so it is not known which syncs the time belongs to, and no sync time per WAL sync can be stated.")
