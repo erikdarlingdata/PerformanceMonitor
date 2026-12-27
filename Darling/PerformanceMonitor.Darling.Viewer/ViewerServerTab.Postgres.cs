@@ -2811,19 +2811,14 @@ public partial class ViewerServerTab
         var coverage = await Timed(timer, "PostgreSQL index bloat coverage read", _dataService.GetPgIndexBloatCoverageAsync(
             _server.ServerId, endUtc, rows.Count));
 
-        var exactly = rows.Count(r => r.SkippedReason is null && !r.IsEstimate);
-
         PerformanceMonitor.Ui.EmptyState.SetShortened(PgIndexBloatNote, rows.Count == 0
             /* The coverage verdict, not a guess at the cause: a missing pg_stats grant is only one of them. */
             ? "Nothing recorded in this window, so nothing is known about bloat. Only B-tree indexes are covered. " + coverage.Message
-            : $"About {PgDisplay.Bytes(page.ReclaimableBytesShown)} looks reclaimable across {CountText.Plural(rows.Count, "index", "indexes")}, estimated from catalog statistics"
+            : PgDisplay.IndexBloatSummary(rows, page.ReclaimableBytesShown)
               + (coverage.Arm is PgIndexBloatCoverageArm.PartialCoverage or PgIndexBloatCoverageArm.NothingTrusted
                   ? ", and some indexes have no trusted estimate"
                   : string.Empty)
               + ". No index page is read. Confirm with pgstatindex (Exact Measurement) before a REINDEX. It reads every page, so run it on one index at a time."
-              + (exactly > 0
-                  ? $"  {CountText.Plural(exactly, "row")} {(exactly == 1 ? "is an older exact measurement" : "are older exact measurements")}, see Kind."
-                  : string.Empty)
               /* The grid's own counts before the server's (#3434), and coverage on the populated path too. */
               + "  " + page.Composition
               + "  " + coverage.Message,
