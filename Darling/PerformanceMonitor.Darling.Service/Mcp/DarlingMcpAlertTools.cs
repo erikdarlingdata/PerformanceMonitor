@@ -401,10 +401,9 @@ public sealed partial class DarlingMcpAlertTools
             if (list.Count == 0)
             {
                 /*
-                    This tool exists so an agent can tell a genuinely healthy-quiet server from one whose
-                    alerts are being suppressed, and an empty array answered that question with silence.
-                    Both kinds of empty are true negatives -- nothing is being suppressed either way, which
-                    is why both are "empty" rather than one being "unavailable" -- but they are not the same
+                    Both kinds of empty are true negatives about mute rules, so both are "empty" rather than
+                    "unavailable". Only the rules are read here: an alert type switched off in the settings
+                    is quiet too, so each sentence names get_alert_settings. The two are not the same
                     fact. No rule has ever been written is a different state from five rules that all lapsed,
                     and the second one is a mute somebody INTENDED that is no longer in force.
                 */
@@ -412,8 +411,8 @@ public sealed partial class DarlingMcpAlertTools
                 return McpHelpers.Status(
                     "empty",
                     configured == 0
-                        ? "No mute rules are configured for this store, so no alert is being suppressed anywhere: a quiet alert history is genuine rather than muted."
-                        : $"No mute rules are in force right now: {configured} {(configured == 1 ? "rule exists but it is" : "rules exist but every one of them is")} disabled or expired, so nothing is being suppressed. Pass enabled_only=false to list them: this is a lapsed mute, not an absent one.",
+                        ? "No mute rules are configured for this store, so no mute rule holds back an alert. An alert type can still be switched off, which also leaves the alert history quiet: see get_alert_settings."
+                        : $"No mute rules are in force right now: {configured} {(configured == 1 ? "rule exists but it is" : "rules exist but every one of them is")} disabled or expired, so no mute rule holds back an alert now. An alert type can still be switched off: see get_alert_settings. Pass enabled_only=false to list them: this is a lapsed mute, not an absent one.",
                     new { enabled_only, configured_count = configured, excluded_by_filter = configured - list.Count });
             }
 

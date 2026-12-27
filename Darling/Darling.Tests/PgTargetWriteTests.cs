@@ -402,7 +402,9 @@ public sealed class PgTargetWriteTests
         var aurora = PgTargetAdvice.Compose(PgTargetFactKeys.WalVolumeShift, Lookup(UnavailableShift("reason_wal_stats_not_reported")))!;
         Assert.Equal("WAL volume is not reported by this engine", aurora.Headline);
         Assert.Contains("not implemented on Aurora", aurora.Investigation, StringComparison.Ordinal);
-        Assert.Contains("get_pg_top_queries", aurora.Investigation, StringComparison.Ordinal);
+        /* #13734: Aurora counts no WAL per statement either, so no text sends the reader to a tool for it. */
+        Assert.DoesNotContain("wal_bytes per statement", aurora.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("statements generating WAL", aurora.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("0 B/s", aurora.Headline + aurora.Investigation, StringComparison.Ordinal);
 
         /* #7457: zero while checkpoints wrote buffers is a counter nobody populates - and no Aurora in the text. */
@@ -419,6 +421,7 @@ public sealed class PgTargetWriteTests
         var old = PgTargetAdvice.Compose(PgTargetFactKeys.WalVolumeShift, Lookup(UnavailableShift("reason_pg_stat_wal_absent")))!;
         Assert.Equal("WAL volume is not reported by this engine", old.Headline);
         Assert.Contains("below 14", old.Investigation, StringComparison.Ordinal);
+        Assert.Contains("get_pg_top_queries", old.Investigation, StringComparison.Ordinal);
 
         /* The static path (no fact in hand) is non-null and honest about being context. */
         var stat = PgTargetAdvice.Static(PgTargetFactKeys.WalVolumeShift)!;

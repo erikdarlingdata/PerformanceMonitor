@@ -328,7 +328,7 @@ public sealed class SlackInteractionHandler : ISlackEventHandlers
         if (!change.CanTryUndo)
         {
             await JournalAsync(c.Card, c.Actor, c.Identity, c.Press, "not_pending", null, ct);
-            await RespondAsync(c.Press, "This change was already undone or is too old to undo, so nothing was done.", ct);
+            await RespondAsync(c.Press, "This change was already undone, is too old to undo, or what it made was deleted by a later change, so nothing was done.", ct);
             return;
         }
 

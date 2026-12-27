@@ -11,7 +11,7 @@ namespace PerformanceMonitor.Exporter.Tests;
 /// </summary>
 public sealed class QuerySnapshotsBatchTests
 {
-    private const int FeatureVersion = 8;
+    private const int FeatureVersion = 9;
 
     private sealed record Outcome(List<string> Written, List<string> Parsed, int KeyCalls, int DigestCalls);
 

@@ -28,6 +28,30 @@ public static class FileIoChartFiles
     public static IReadOnlyList<IGrouping<string, T>> WriteChartFiles<T>(IEnumerable<T> points, Func<T, string> fileKey, Func<T, bool> inWriteTen)
         => Flagged(points, fileKey, inWriteTen);
 
+    /// <summary>
+    /// One file's line: its points in time order, without those that have no latency because nothing was read or written (#13745).
+    /// Empty when the file has none, and then the chart leaves it out. <c>Add.TimeSeries</c> decides where the line breaks, as for a missing bucket.
+    /// </summary>
+    public static (double[] Xs, double[] Ys) LatencyLine<T>(IEnumerable<T> points, Func<T, DateTime> time, Func<T, double?> latencyMs)
+    {
+        var xs = new List<double>();
+        var ys = new List<double>();
+        foreach (var point in points.OrderBy(time))
+        {
+            if (latencyMs(point) is double ms)
+            {
+                xs.Add(time(point).ToOADate());
+                ys.Add(ms);
+            }
+        }
+
+        return (xs.ToArray(), ys.ToArray());
+    }
+
+    /// <summary>Read plus write latency for the tempdb chart: a side with no operations adds nothing, and null when both had none.</summary>
+    public static double? ReadPlusWrite(double? readMs, double? writeMs)
+        => readMs is null && writeMs is null ? null : (readMs ?? 0) + (writeMs ?? 0);
+
     private static List<IGrouping<string, T>> Flagged<T>(IEnumerable<T> points, Func<T, string> fileKey, Func<T, bool> flag)
         => points
             .Where(flag)

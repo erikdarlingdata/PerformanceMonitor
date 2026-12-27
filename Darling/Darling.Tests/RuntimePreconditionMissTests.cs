@@ -61,6 +61,37 @@ public sealed class CollectorRuntimePreconditionTests
         }
     }
 
+    /// <summary>#13734: three setup states share one stored status. Each is told by its own stored text, live and past, and only a missing extension
+    /// is answered with one to install.</summary>
+    [Theory]
+    [InlineData("pg_cpu_utilization", "insights", "performance_insights_off", "Turning Performance Insights on")]
+    [InlineData("pg_wait_insights", "insights_waits", "performance_insights_off", "Turning Performance Insights on")]
+    [InlineData("pg_plan_capture", "auto_explain", "auto_explain_not_loaded", "set auto_explain.log_min_duration")]
+    [InlineData("pg_buffer_usage", "extension", "extension_missing", "Installing")]
+    public void ARunThatStoodDown_IsToldByItsStoredText(string collector, string kind, string reason, string remedy)
+    {
+        var ran = new DateTime(2026, 8, 20, 14, 0, 0, DateTimeKind.Utc);
+        var stored = kind switch
+        {
+            "insights" => PerformanceMonitor.Darling.Service.Targets.PerformanceInsightsOffException.Sentence,
+            "insights_waits" => PerformanceMonitor.Darling.Service.Targets.PerformanceInsightsOffException.WaitsSentence,
+            "auto_explain" => PerformanceMonitor.Darling.Service.DarlingCollectorRunner.AutoExplainNotLoadedSentence("pg_stat_statements", null, ran),
+            _ => "pg_buffercache is not installed in this database.",
+        };
+
+        foreach (var past in new[] { false, true })
+        {
+            var message = CollectorRuntimePrecondition.CollectionOutcomeMessage(Server, collector, "EXTENSION_MISSING", stored, ran, pastRange: past)!;
+            var own = message.Replace(stored, "", StringComparison.Ordinal);
+            Assert.Equal(kind == "extension", own.Contains("the PostgreSQL extension", StringComparison.Ordinal));
+            Assert.Equal(!past, own.Contains(remedy, StringComparison.Ordinal));
+
+            var hints = System.Text.Json.JsonSerializer.SerializeToElement(CollectorRuntimePrecondition.StructuredReason(collector, "EXTENSION_MISSING", message, past));
+            Assert.Equal(reason, hints.GetProperty("reason").GetString());
+            Assert.Equal(!past && kind == "auto_explain", hints.TryGetProperty("restart_required", out var restart) && restart.GetBoolean());
+        }
+    }
+
     /// <summary>
     /// The state the vocabulary exists for. A missing capture session yields zero rows for as long as it is
     /// missing, which is byte-identical to a server that simply did not deadlock — so the message has to say

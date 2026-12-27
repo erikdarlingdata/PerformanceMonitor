@@ -72,6 +72,18 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal("More detail", e.GetProperty("summary").GetString());
         Assert.Equal(r.GetProperty("message").GetString(), e.GetProperty("detailBody").GetString());
         Assert.Contains("SQLSTATE 42P01", e.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
+
+        /* #13734: Performance Insights off and auto_explain not loaded have a short line of their own, and it names no extension. */
+        foreach (var (reason, subject) in new[] { ("performance_insights_off", "Performance Insights"), ("auto_explain_not_loaded", "auto_explain") })
+        {
+            foreach (var key in new[] { reason, reason + "_past" })
+            {
+                var line = r.GetProperty(key);
+                Assert.Contains(subject, line.GetProperty("text").GetString()!, StringComparison.Ordinal);
+                Assert.DoesNotContain("extension", line.GetProperty("text").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
+                Assert.Equal(1, line.GetProperty("hasDetails").GetInt32());
+            }
+        }
     }
 
     private static void AssertShort(JsonElement r, string name, string line, string full)
@@ -80,6 +92,36 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal(line, strip.GetProperty("text").GetString()!.Split("More detail")[0]);
         Assert.Equal(1, strip.GetProperty("hasDetails").GetInt32());
         Assert.Equal(full, strip.GetProperty("detailBody").GetString());
+    }
+
+    /// <summary>#13750: a loaded auto_explain logs no plan until its threshold is set, so the panel names both steps.</summary>
+    [Fact]
+    public void AutoExplainNotLoaded_NamesTheThresholdAsTheSecondStep()
+    {
+        var shown = Run().GetProperty("auto_explain_not_loaded").GetProperty("text").GetString()!.Split("More detail")[0];
+        Assert.Contains("shared_preload_libraries", shown, StringComparison.Ordinal);
+        Assert.Contains("auto_explain.log_min_duration", shown, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13750: a panel gives the reason the reply knows. That nothing was collected is said only for a range without a run.</summary>
+    [Fact]
+    public void EachWindowState_HasItsOwnLine_AndOnlyARangeWithoutARunSaysNothingWasCollected()
+    {
+        var states = Run().GetProperty("states");
+        string Line(string name) => states.GetProperty(name).GetProperty("text").GetString()!.Split("More detail")[0];
+
+        var lines = states.EnumerateObject().ToDictionary(s => s.Name, s => Line(s.Name));
+        Assert.Equal(["notWatched"], lines.Where(l => l.Value.StartsWith("No data was collected", StringComparison.Ordinal)).Select(l => l.Key));
+        Assert.Equal(lines.Count, lines.Values.Distinct(StringComparer.Ordinal).Count());
+        Assert.Contains("blocked process threshold is 0", lines["thresholdOff"], StringComparison.Ordinal);
+        Assert.DoesNotContain("Collectors", lines["thresholdOff"], StringComparison.Ordinal);
+        Assert.Contains("no run succeeded", lines["failed"], StringComparison.Ordinal);
+        Assert.Contains("Collectors", lines["failed"], StringComparison.Ordinal);
+        Assert.Contains("some can be missing", lines["partlyRead"], StringComparison.Ordinal);
+        Assert.Contains("does not cover the whole range", lines["partlyWatched"], StringComparison.Ordinal);
+        Assert.Contains("could not be read", lines["unknown"], StringComparison.Ordinal);
+        Assert.Contains("No deadlock was recorded", lines["unheardOf"], StringComparison.Ordinal);
+        Assert.Contains("no longer stored", lines["trendNotHeld"], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -477,9 +519,11 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal(1, yes.GetProperty("hasDetails").GetInt32());
         Assert.Equal(r.GetProperty("message").GetString(), yes.GetProperty("detailBody").GetString());
 
-        // A reply that is not a true negative is not an "empty" answer, so the panel's sentence is not used: the line says nothing was collected (#12805).
+        // A reply that is not a true negative is not an "empty" answer, so the panel's sentence is not used: the line is the reply's own (#13750).
         var no = r.GetProperty("emptyLineUnavailable");
-        Assert.StartsWith("No data was collected for this range. Check the Collectors panel.", no.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith("The pg_buffer_usage collector is running", no.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.EndsWith(" Check the Collectors panel.", no.GetProperty("text").GetString()!.Split("More detail")[0], StringComparison.Ordinal);
+        Assert.Equal("The rows of these days have been purged.", r.GetProperty("purgedDays").GetProperty("text").GetString()!.Split("More detail")[0]);
         Assert.Equal(r.GetProperty("message").GetString(), no.GetProperty("detailBody").GetString());
     }
 
@@ -534,11 +578,11 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.StartsWith("No statement execution time to chart in this window.", duration[0], StringComparison.Ordinal);
         Assert.Contains(message, duration[0], StringComparison.Ordinal);
 
-        // An answer that is not a true negative never gets the panel's sentence: it says nothing was collected, with the tool's text behind a click (#12805).
+        // An answer that is not a true negative never gets the panel's sentence: it says what the tool said, with the whole text behind a click (#13750).
         foreach (var name in new[] { "waitTrendUnavailable", "durationTrendUnavailable" })
         {
             var body = Bodies(r, name)[0];
-            Assert.StartsWith("No data was collected for this range. Check the Collectors panel.", body, StringComparison.Ordinal);
+            Assert.StartsWith("Nothing gained samples on this server in the window", body, StringComparison.Ordinal);
             Assert.Contains(message, body, StringComparison.Ordinal);
         }
     }
@@ -547,10 +591,10 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     public void TheQueryStoreMemoryClerk_SaysItsNoteOnce_AndTheOverheadNoteNamesNoCodeConstant()
     {
         var r = Run();
-        // The clerk never appeared: the note says why, and the panel adds no second empty sentence beneath it.
+        // No clerk appeared: the note says why, and the panel adds no second empty sentence beneath it.
         var clerk = r.GetProperty("qsClerk");
         Assert.Equal(0, clerk.GetProperty("empties").GetInt32());
-        Assert.StartsWith("The clerk never appeared in the window.", clerk.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith("No Query Store clerk appeared in the window.", clerk.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("No memory clerk figures", clerk.GetProperty("text").GetString(), StringComparison.Ordinal);
 
         // The overhead note keeps its short line, and the full text behind "More detail" no longer names the collector's constant.

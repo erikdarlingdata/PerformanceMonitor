@@ -39,15 +39,15 @@ public sealed record TempDbSample(
 
 /// <summary>
 /// One tempdb file's I/O-latency point: a bucket (or for a singleton bucket a raw collection) time, the file name, and the read/write average latencies
-/// (ms). Mirror of Lite's <c>FileIoTrendPoint</c>.
+/// (ms), null for a side with no operations. Mirror of Lite's <c>FileIoTrendPoint</c>.
 /// <para>#4234: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, except when every bucket holds one physical collection, and then every point is
 /// stamped at its own raw time (<see cref="ViewerDataService.GetTempDbFileIoTrendAsync"/>).</para>
 /// </summary>
 public sealed record TempDbFileIoSample(
     DateTime CollectionTime,
     string FileName,
-    double AvgReadLatencyMs,
-    double AvgWriteLatencyMs);
+    double? AvgReadLatencyMs,
+    double? AvgWriteLatencyMs);
 
 public sealed partial class ViewerDataService
 {
@@ -99,7 +99,7 @@ public sealed partial class ViewerDataService
     /// <para>#3540: a row with <c>sample_interval_seconds</c> 0 has its deltas nulled in the <c>rated</c> CTE, not
     /// counted as 0. <c>IS DISTINCT FROM 0</c> keeps pre-V127 rows (NULL). The row still counts toward
     /// <c>collection_count</c>, so a bucket is not mistaken for a singleton. <c>HAVING COUNT(rated_reads) &gt; 0</c>
-    /// drops an all-unrated bucket, so it reads as absent, not 0.00 ms.</para>
+    /// drops an all-unrated bucket, so it reads as absent, not 0.00 ms. #13745: a side with no operations is NULL.</para>
     /// $1 server_id, $2 window start, $3 window end (naive UTC), $4 bucket width minutes.
     /// </summary>
     public const string TempDbFileIoTrendSql = $$"""
@@ -121,8 +121,8 @@ public sealed partial class ViewerDataService
         SELECT
             file_name,
             GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-            CASE WHEN SUM(rated_reads) > 0 THEN SUM(rated_stall_read_ms) / SUM(rated_reads) ELSE 0 END AS avg_read_latency_ms,
-            CASE WHEN SUM(rated_writes) > 0 THEN SUM(rated_stall_write_ms) / SUM(rated_writes) ELSE 0 END AS avg_write_latency_ms,
+            CASE WHEN SUM(rated_reads) > 0 THEN SUM(rated_stall_read_ms) / SUM(rated_reads) END AS avg_read_latency_ms,
+            CASE WHEN SUM(rated_writes) > 0 THEN SUM(rated_stall_write_ms) / SUM(rated_writes) END AS avg_write_latency_ms,
             MIN(collection_time) AS first_collection_time,
             COUNT(*) AS collection_count
         FROM rated
@@ -271,7 +271,7 @@ public sealed partial class ViewerDataService
         });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = bucketMinutes });
 
-        var rows = new List<(string FileName, DateTime BucketStart, DateTime FirstCollectionTime, double AvgRead, double AvgWrite)>();
+        var rows = new List<(string FileName, DateTime BucketStart, DateTime FirstCollectionTime, double? AvgRead, double? AvgWrite)>();
         var everyBucketSingleton = true;
 
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
@@ -286,8 +286,8 @@ public sealed partial class ViewerDataService
                 reader.IsDBNull(0) ? "" : reader.GetString(0),
                 reader.GetDateTime(1),
                 reader.GetDateTime(4),
-                reader.IsDBNull(2) ? 0 : reader.GetDouble(2),
-                reader.IsDBNull(3) ? 0 : reader.GetDouble(3)));
+                reader.IsDBNull(2) ? null : reader.GetDouble(2),
+                reader.IsDBNull(3) ? null : reader.GetDouble(3)));
         }
 
         foreach (var row in rows)

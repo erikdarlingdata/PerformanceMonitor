@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// One file's I/O-latency point for the File I/O tab's Latency sub-tab, mirroring Lite's <c>FileIoTrendPoint</c>. The read
-/// averages stall-ms per op by (bucket, database_name, file_name).
+/// averages stall-ms per op by (bucket, database_name, file_name). A side with no operations in the bucket has null latencies (#13745).
 /// <para>#4234: <c>CollectionTime</c> is a <c>date_bin</c> bucket start, or the raw collection time when every bucket holds one
 /// collection (<see cref="ViewerDataService.GetFileIoLatencyTrendAsync"/>).</para>
 /// </summary>
@@ -28,10 +28,10 @@ public sealed record FileIoLatencyPoint(
     DateTime CollectionTime,
     string DatabaseName,
     string FileName,
-    double AvgReadLatencyMs,
-    double AvgWriteLatencyMs,
-    double AvgQueuedReadLatencyMs,
-    double AvgQueuedWriteLatencyMs,
+    double? AvgReadLatencyMs,
+    double? AvgWriteLatencyMs,
+    double? AvgQueuedReadLatencyMs,
+    double? AvgQueuedWriteLatencyMs,
     long Reads = 0,
     long Writes = 0,
     bool InReadTen = false,
@@ -135,10 +135,10 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The bucketed File I/O latency read over <c>v_file_io_stats</c> (#4234): the 10 busiest files by reads and 10 by writes.
-    /// Latency is summed stall over summed ops, stalls CAST to double first. Missing queued-stall columns read 0.
+    /// Latency is summed stall over summed ops, stalls CAST to double first. Missing queued-stall columns count as 0.
     /// <para>#3540: a row with <c>sample_interval_seconds</c> = 0 has its deltas nulled, not counted as 0, but stays in the FROM
     /// so it counts in <c>collection_count</c>. <c>IS DISTINCT FROM 0</c> keeps pre-V127 NULLs.
-    /// <c>HAVING COUNT(rated_reads) &gt; 0</c> drops all-unrated buckets. A rated row with 0 ops is a real 0 ms.</para>
+    /// <c>HAVING COUNT(rated_reads) &gt; 0</c> drops all-unrated buckets. #13745: a side with no operations is NULL, never 0 ms.</para>
     /// <para><c>first_collection_time</c> and <c>collection_count</c> tell a singleton bucket from a merged one.
     /// $1 server_id, $2 start, $3 end (naive UTC), $4 bucket minutes, $5 database filter (#5312, text[], NULL = all),
     /// applied inside <c>top_files</c>.</para>
@@ -151,16 +151,16 @@ public sealed partial class ViewerDataService
             GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
             CASE WHEN SUM(rated_reads) > 0
                  THEN SUM(CAST(rated_stall_read_ms AS double precision)) / SUM(rated_reads)
-                 ELSE 0 END AS avg_read_latency_ms,
+                 END AS avg_read_latency_ms,
             CASE WHEN SUM(rated_writes) > 0
                  THEN SUM(CAST(rated_stall_write_ms AS double precision)) / SUM(rated_writes)
-                 ELSE 0 END AS avg_write_latency_ms,
+                 END AS avg_write_latency_ms,
             CASE WHEN SUM(rated_reads) > 0
                  THEN SUM(CAST(rated_stall_queued_read_ms AS double precision)) / SUM(rated_reads)
-                 ELSE 0 END AS avg_queued_read_latency_ms,
+                 END AS avg_queued_read_latency_ms,
             CASE WHEN SUM(rated_writes) > 0
                  THEN SUM(CAST(rated_stall_queued_write_ms AS double precision)) / SUM(rated_writes)
-                 ELSE 0 END AS avg_queued_write_latency_ms,
+                 END AS avg_queued_write_latency_ms,
             MIN(collection_time) AS first_collection_time,
             COUNT(*) AS collection_count,
             /* Release walk V9b: the bucket's read and write counts ride along so the Overview lane can weight the
@@ -304,7 +304,7 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(DatabaseFilterParameter(databaseNames));
 
         var rows = new List<(string DatabaseName, string FileName, DateTime BucketStart, DateTime FirstCollectionTime,
-            double AvgRead, double AvgWrite, double AvgQueuedRead, double AvgQueuedWrite, long Reads, long Writes, bool InReadTen, bool InWriteTen)>();
+            double? AvgRead, double? AvgWrite, double? AvgQueuedRead, double? AvgQueuedWrite, long Reads, long Writes, bool InReadTen, bool InWriteTen)>();
         var everyBucketSingleton = true;
 
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
@@ -320,10 +320,10 @@ public sealed partial class ViewerDataService
                 reader.IsDBNull(1) ? "" : reader.GetString(1),
                 reader.GetDateTime(2),
                 reader.GetDateTime(7),
-                reader.IsDBNull(3) ? 0 : reader.GetDouble(3),
-                reader.IsDBNull(4) ? 0 : reader.GetDouble(4),
-                reader.IsDBNull(5) ? 0 : reader.GetDouble(5),
-                reader.IsDBNull(6) ? 0 : reader.GetDouble(6),
+                reader.IsDBNull(3) ? null : reader.GetDouble(3),
+                reader.IsDBNull(4) ? null : reader.GetDouble(4),
+                reader.IsDBNull(5) ? null : reader.GetDouble(5),
+                reader.IsDBNull(6) ? null : reader.GetDouble(6),
                 reader.IsDBNull(9) ? 0 : reader.GetInt64(9),
                 reader.IsDBNull(10) ? 0 : reader.GetInt64(10),
                 !reader.IsDBNull(11) && reader.GetBoolean(11),

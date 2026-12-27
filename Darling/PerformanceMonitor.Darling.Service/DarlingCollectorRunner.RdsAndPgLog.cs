@@ -392,7 +392,7 @@ LIMIT 1";
     internal static string AutoExplainNotLoadedSentence(string? observed, string? detail, DateTime checkedAtUtc, string logName = "RDS log")
     {
         var sb = new StringBuilder();
-        sb.Append("auto_explain is not loaded on this target, so its server log holds no plan to capture. ");
+        sb.Append(PerformanceMonitor.Collectors.CollectorRuntimePrecondition.AutoExplainNotLoadedText).Append(", so its server log holds no plan to capture. ");
         sb.Append("The plan-capture readiness check (facet library_loaded, ");
         sb.Append(checkedAtUtc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
         sb.Append(" UTC) read shared_preload_libraries as '");

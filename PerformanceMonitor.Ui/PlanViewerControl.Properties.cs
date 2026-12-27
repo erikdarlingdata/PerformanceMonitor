@@ -538,8 +538,11 @@ public partial class PlanViewerControl
                     AddPropertyRow("Max Used", $"{mg.MaxUsedMemoryKB:N0} KB");
                 if (mg.HasMaxUsedMemory || mg.RequestedMemoryKB != 0)
                     AddPropertyRow("Requested", $"{mg.RequestedMemoryKB:N0} KB");
-                AddPropertyRow("Desired", $"{mg.DesiredMemoryKB:N0} KB");
-                AddPropertyRow("Required", $"{mg.RequiredMemoryKB:N0} KB");
+                // #13740: a cached plan carries only the serial figures.
+                if (mg.HasDesiredMemory)
+                    AddPropertyRow("Desired", $"{mg.DesiredMemoryKB:N0} KB");
+                if (mg.HasRequiredMemory)
+                    AddPropertyRow("Required", $"{mg.RequiredMemoryKB:N0} KB");
                 AddPropertyRow("Serial Required", $"{mg.SerialRequiredMemoryKB:N0} KB");
                 AddPropertyRow("Serial Desired", $"{mg.SerialDesiredMemoryKB:N0} KB");
                 if (mg.GrantWaitTimeMs > 0)

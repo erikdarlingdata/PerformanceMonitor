@@ -46,7 +46,7 @@ public sealed class DarlingMcpServerTrendTools
     internal const int MaxClerkCount = 10;
 
     private const string TrendGuide =
-        " total_waits is every wait type summed into one wait_time_ms_per_second rate (summed wait time over the seconds it covered); a collection whose interval was unknowable is left out, not drawn as 0. cpu_scheduler points average the runnable, blocked and queued task counts; a count a collection did not report averages as 0, not as missing. memory_clerks gives one series per clerk type, in MB; clerk_types names them (comma-separated, up to 10, matched exactly), default the 5 heaviest in the window; named types with no samples in the window come back in missing_clerk_types. plan_cache gives single-use and multi-use plan cache MB. latch gives wait_time_ms_per_second and spinlock collisions_per_second, one series per latch class or spinlock name, as a rate over the seconds each collection covered (a collection whose interval was unknowable is left out); names narrows them (comma-separated, up to 10, matched exactly), default the 5 with the most wait time or collisions in the window, and named ones with no samples come back in missing_names. session_stats averages the server-wide session counts per bucket and carries the top application and host of the newest collection in each bucket. collector_duration gives one series per collector of its longest and average successful run and the run count per bucket; names narrows it, default the 5 with the longest run. tempdb_file_io gives one series per tempdb file of avg_read_latency_ms and avg_write_latency_ms (summed stall over summed operations; 0 when the file did no reads or writes in the bucket); names are tempdb file names, default the 5 with the most operations. tempdb_size is the allocated size, reserved plus unallocated MB, averaged per bucket. file_io_throughput gives read_mb_per_sec and write_mb_per_sec per file, named database.file (for example tempdb.tempdev), as bytes over the seconds each collection covered; a collection whose interval was unknowable is left out; names narrows them, default the 5 with the most bytes. Everything else is a level, averaged per bucket.";
+        " total_waits is every wait type summed into one wait_time_ms_per_second rate (summed wait time over the seconds it covered); a collection whose interval was unknowable is left out, not drawn as 0. cpu_scheduler points average the runnable, blocked and queued task counts; a count a collection did not report averages as 0, not as missing. memory_clerks gives one series per clerk type, in MB; clerk_types names them (comma-separated, up to 10, matched exactly), default the 5 heaviest in the window; named types with no samples in the window come back in missing_clerk_types. plan_cache gives single-use and multi-use plan cache MB. latch gives wait_time_ms_per_second and spinlock collisions_per_second, one series per latch class or spinlock name, as a rate over the seconds each collection covered (a collection whose interval was unknowable is left out); names narrows them (comma-separated, up to 10, matched exactly), default the 5 with the most wait time or collisions in the window, and named ones with no samples come back in missing_names. session_stats averages the server-wide session counts per bucket and carries the top application and host of the newest collection in each bucket. collector_duration gives one series per collector of its longest and average successful run and the run count per bucket; names narrows it, default the 5 with the longest run. tempdb_file_io gives one series per tempdb file of avg_read_latency_ms and avg_write_latency_ms (summed stall over summed operations; each is null when the file had no operations of that kind in the bucket, both when it was idle, and 0 when they took under a millisecond); names are tempdb file names, default the 5 with the most operations. tempdb_size is the allocated size, reserved plus unallocated MB, averaged per bucket. file_io_throughput gives read_mb_per_sec and write_mb_per_sec per file, named database.file (for example tempdb.tempdev), as bytes over the seconds each collection covered; a collection whose interval was unknowable is left out; names narrows them, default the 5 with the most bytes. Everything else is a level, averaged per bucket.";
 
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_server_trend"), Description(
@@ -265,7 +265,7 @@ public sealed class DarlingMcpServerTrendTools
         if (metric == "tempdb_file_io")
         {
             return $"Each point summarizes the collections of one tempdb file in one {TrendBuckets.Adjective(bucketMinutes)} bucket and {stamp}"
-                + "avg_read_latency_ms and avg_write_latency_ms are recomputed from the summed stall time over the summed operations, never averaged from per-collection latencies; a collection whose interval was unknowable is left out; a bucket with usable rows but no reads (or no writes) reads 0 for that side, and a bucket with no usable read row at all (writes only) is left out. "
+                + "avg_read_latency_ms and avg_write_latency_ms are recomputed from the summed stall time over the summed operations, never averaged from per-collection latencies; a collection whose interval was unknowable is left out; a bucket with no reads has a null read latency, and one with no writes a null write latency; 0 is operations that took under a millisecond; and a bucket with no usable read row at all (writes only) is left out. "
                 + TrendBuckets.Sizing(requested, budgetPoints);
         }
 
@@ -523,13 +523,19 @@ public sealed class DarlingMcpServerTrendTools
         return items;
     }
 
-    /// <summary>Adds a number, a text column as it is, or nothing when the column is NULL. A number is rounded to 2 places, except a rate
+    /// <summary>Adds a number, a text column as it is, or nothing when the column is NULL (a latency: null). A number is rounded to 2 places, except a rate
     /// (a column named <c>..._per_sec</c> or <c>..._per_second</c>), which keeps 4 significant digits and never fewer than 2 places (#7586): a
     /// file moving 0.0042 MB/s is not 0, and a steady small rate is not a line that jumps between 0.01 and 0.02.</summary>
     private static void AddNumber(Dictionary<string, object?> point, string key, NpgsqlDataReader reader, int ordinal)
     {
         if (reader.IsDBNull(ordinal))
         {
+            /* #13745: a bucket with no operations says so with a null latency. */
+            if (key.EndsWith("_latency_ms", StringComparison.Ordinal))
+            {
+                point[key] = null;
+            }
+
             return;
         }
 

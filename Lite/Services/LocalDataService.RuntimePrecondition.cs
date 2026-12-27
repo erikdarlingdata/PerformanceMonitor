@@ -230,4 +230,87 @@ FROM counts";
             Convert.ToInt32(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture),
             Convert.ToInt32(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture));
     }
+
+    /// <summary>
+    /// #13735: the databases among <paramref name="snapshots"/> (a name and the UTC time of its index snapshot, null for a live read) whose
+    /// index usage is a readable secondary's: by their own group's role or standby state now, or that role at that time
+    /// (<see cref="LocalReplicaRoles"/>). Darling's twin is <c>DarlingReadableSecondaryDatabases</c>.
+    /// </summary>
+    public async Task<IReadOnlySet<string>> GetReadableSecondaryDatabasesAsync(int serverId, IEnumerable<(string? Database, DateTime? TakenUtc)> snapshots)
+    {
+        var secondary = new HashSet<string>(StringComparer.Ordinal);
+        var asked = snapshots.Where(s => s.Database is not null).Select(s => (Database: s.Database!, s.TakenUtc)).Distinct().ToList();
+        if (asked.Count == 0)
+        {
+            return secondary;
+        }
+
+        var times = asked.Where(a => a.TakenUtc is not null).Select(a => a.TakenUtc!.Value).Distinct().ToList();
+        using var connection = await OpenConnectionAsync();
+        var agRelation = await HotFirstRelationAsync(connection, [serverId], "ag_replica_states", "v_ag_replica_states",
+            "server_id, collection_time, is_local, role_desc, ag_name");
+        var memberRelation = await HotFirstRelationAsync(connection, [serverId], "ag_database_replica_states", "v_ag_database_replica_states",
+            "server_id, collection_time, is_local, database_name, ag_name");
+        var linkRelation = await HotFirstRelationAsync(connection, [serverId], "dag_link_states", "v_dag_link_states",
+            "server_id, collection_time, is_local, role_desc, member_ag_name");
+        var stateRelation = await HotFirstRelationAsync(connection, [serverId], "database_states", "v_database_states",
+            "server_id, collection_time, database_name, is_in_standby");
+        using var command = connection.CreateCommand();
+        /* One row per fact. at_index 0 is now, the others are the index snapshots. The newest group snapshot at or before each time
+           counts, from one hour before the properties row of that time on. */
+        string Newest(string relation) => @"(
+    SELECT p.at_index, MAX(n.collection_time) AS taken
+    FROM props_at AS p
+    JOIN " + relation + @" AS n
+      ON n.server_id = $1 AND n.collection_time <= p.at_time AND n.collection_time >= COALESCE(p.taken - INTERVAL 1 HOUR, '-infinity'::TIMESTAMP)
+    GROUP BY p.at_index)";
+        command.CommandText = @"
+WITH times AS (
+    SELECT 0 AS at_index, 'infinity'::TIMESTAMP AS at_time" + string.Concat(times.Select((_, i) => $" UNION ALL SELECT {i + 1}, CAST(${i + 2} AS TIMESTAMP)")) + @"),
+props_at AS (
+    SELECT t.at_index, t.at_time, MAX(sp.collection_time) AS taken, arg_max(struct_pack(role := sp.ag_replica_role), sp.collection_time) AS newest
+    FROM times AS t
+    LEFT JOIN v_server_properties AS sp ON sp.server_id = $1 AND sp.collection_time <= t.at_time
+    GROUP BY t.at_index, t.at_time)
+SELECT p.at_index, 'properties' AS kind, NULL AS group_name, p.newest.role AS fact
+FROM props_at AS p
+UNION ALL
+SELECT a.at_index, 'replica', r.ag_name, r.role_desc
+FROM " + Newest(agRelation) + @" AS a JOIN " + agRelation + @" AS r ON r.server_id = $1 AND r.collection_time = a.taken AND r.is_local
+UNION ALL
+SELECT a.at_index, 'member', m.ag_name, m.database_name
+FROM " + Newest(memberRelation) + @" AS a JOIN " + memberRelation + @" AS m ON m.server_id = $1 AND m.collection_time = a.taken AND m.is_local
+UNION ALL
+SELECT a.at_index, 'forwarder', l.member_ag_name, NULL
+FROM " + Newest(linkRelation) + @" AS a JOIN " + linkRelation + @" AS l ON l.server_id = $1 AND l.collection_time = a.taken AND l.is_local AND upper(l.role_desc) = 'SECONDARY'
+UNION ALL
+SELECT 0, 'standby', NULL, s.database_name
+FROM " + stateRelation + @" AS s
+WHERE s.server_id = $1 AND s.is_in_standby AND s.collection_time = (SELECT MAX(n.collection_time) FROM " + stateRelation + @" AS n WHERE n.server_id = $1)";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        foreach (var taken in times)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(taken, DateTimeKind.Unspecified) });
+        }
+
+        var roles = Enumerable.Range(0, times.Count + 1).Select(_ => new LocalReplicaRoles()).ToArray();
+        using (var reader = await command.ExecuteReaderAsync())
+        {
+            while (await reader.ReadAsync())
+            {
+                roles[Convert.ToInt32(reader.GetValue(0), System.Globalization.CultureInfo.InvariantCulture)].Add(
+                    reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3));
+            }
+        }
+
+        foreach (var (name, takenUtc) in asked)
+        {
+            if (ReadableSecondaryIndexUsage.IsSecondaryCopy(name, roles[0], takenUtc is { } at ? roles[times.IndexOf(at) + 1] : null))
+            {
+                secondary.Add(name);
+            }
+        }
+
+        return secondary;
+    }
 }

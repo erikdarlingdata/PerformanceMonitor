@@ -129,7 +129,7 @@ public sealed class ViewerFileIoBlockingLivePostgresTests
 
             var latency = await viewer.GetFileIoLatencyTrendAsync(FileIoSingletonServerId, t1.AddMinutes(-1), t3.AddMinutes(1));
             Assert.Equal(new[] { t1, t2, t3 }, latency.Select(p => p.CollectionTime).ToArray());
-            Assert.All(latency, p => Assert.Equal(10.0, p.AvgReadLatencyMs, precision: 3));
+            Assert.All(latency, p => Assert.Equal(10.0, p.AvgReadLatencyMs));
 
             /* Throughput drops the first collection (no prior LAG interval), leaving t2/t3. */
             var throughput = await viewer.GetFileIoThroughputTrendAsync(FileIoSingletonServerId, t1.AddMinutes(-1), t3.AddMinutes(1));
@@ -184,16 +184,16 @@ public sealed class ViewerFileIoBlockingLivePostgresTests
 
             var tempdb = rows.Single(r => r.DatabaseName == "tempdb");
             /* 100 stall / 10 reads = 10 ms read; 20 stall / 4 writes = 5 ms write. */
-            Assert.Equal(10.0, tempdb.AvgReadLatencyMs, precision: 3);
-            Assert.Equal(5.0, tempdb.AvgWriteLatencyMs, precision: 3);
+            Assert.Equal(10.0, tempdb.AvgReadLatencyMs);
+            Assert.Equal(5.0, tempdb.AvgWriteLatencyMs);
             /* Queued: 30 / 10 = 3 ms read; 8 / 4 = 2 ms write. */
-            Assert.Equal(3.0, tempdb.AvgQueuedReadLatencyMs, precision: 3);
-            Assert.Equal(2.0, tempdb.AvgQueuedWriteLatencyMs, precision: 3);
+            Assert.Equal(3.0, tempdb.AvgQueuedReadLatencyMs);
+            Assert.Equal(2.0, tempdb.AvgQueuedWriteLatencyMs);
 
             var so = rows.Single(r => r.DatabaseName == "StackOverflow");
-            /* 50 stall / 5 reads = 10 ms read; 0 writes → CASE ELSE 0 write latency. */
-            Assert.Equal(10.0, so.AvgReadLatencyMs, precision: 3);
-            Assert.Equal(0.0, so.AvgWriteLatencyMs, precision: 3);
+            /* 50 stall / 5 reads = 10 ms read; 0 writes, so no write latency (#13745). */
+            Assert.Equal(10.0, so.AvgReadLatencyMs);
+            Assert.Null((double?)so.AvgWriteLatencyMs);
 
             bodySucceeded = true;
         }
@@ -243,18 +243,18 @@ public sealed class ViewerFileIoBlockingLivePostgresTests
 
             /* 4,000 ms of stall over 500 reads. */
             var data = Assert.Single(rows, r => r.FileName == "Db0_data");
-            Assert.Equal(8.0, data.AvgReadLatencyMs, precision: 3);
+            Assert.Equal(8.0, data.AvgReadLatencyMs);
 
             /* Release walk V9b: the points carry their read counts, so the Overview lane's figure is total stall over total
                reads across the files that had reads (8.0 ms), not the average over the log files' zero-read points too. */
             Assert.Equal(500, data.Reads);
             Assert.All(rows.Where(r => r.FileName.EndsWith("_log", StringComparison.Ordinal)), r => Assert.Equal(0, r.Reads));
-            Assert.Equal(8.0, PerformanceMonitor.Ui.IoLatencyWeighting.Weighted(rows.Select(r => (r.AvgReadLatencyMs, r.Reads))), precision: 3);
+            Assert.Equal(8.0, PerformanceMonitor.Ui.IoLatencyWeighting.Weighted(rows.Select(r => ((double?)r.AvgReadLatencyMs ?? 0, r.Reads))), precision: 3);
 
             /* The write ranking still keeps ten of the twelve log files, at their 2 ms writes. */
             var logs = rows.Where(r => r.FileName.EndsWith("_log", StringComparison.Ordinal)).ToList();
             Assert.Equal(10, logs.Count);
-            Assert.All(logs, r => Assert.Equal(2.0, r.AvgWriteLatencyMs, precision: 3));
+            Assert.All(logs, r => Assert.Equal(2.0, r.AvgWriteLatencyMs));
 
             bodySucceeded = true;
         }
@@ -333,6 +333,53 @@ VALUES (1, $1, $2, $3, 'Db', 'nullreads_log', NULL, 7, NULL, 7, NULL, 7)", conne
         {
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, "file_io_stats", FileIoRankOrderServerId, cleanupCt));
+        }
+    }
+
+    /// <summary>#13745: nothing read is no read latency, and reads that took under a millisecond are a real 0. The file and the tempdb read share the rule.</summary>
+    [Fact]
+    public async Task FileIoLatencyTrends_ABucketWithoutReads_HasNoReadLatency_AndASubMillisecondOneIsZero_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live idle-bucket File I/O test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, "file_io_stats", FileIoServerId, ct);
+
+        await using var viewer = new ViewerDataService(connectionString!);
+
+        var bodySucceeded = false;
+        try
+        {
+            var t1 = new DateTime(2026, 3, 11, 13, 0, 37);
+            foreach (var (minute, reads, writes, stallRead, stallWrite) in new[] { (0, 10L, 5L, 100L, 25L), (5, 0L, 0L, 0L, 0L), (10, 5L, 5L, 0L, 0L), (15, 10L, 0L, 200L, 0L) })
+            {
+                await InsertFileIoAsync(connection, FileIoServerId, t1.AddMinutes(minute), "tempdb", "tempdev",
+                    deltaReads: reads, deltaWrites: writes, deltaReadBytes: 0, deltaWriteBytes: 0,
+                    deltaStallReadMs: stallRead, deltaStallWriteMs: stallWrite, deltaStallQueuedReadMs: 0, deltaStallQueuedWriteMs: 0);
+            }
+
+            var points = await viewer.GetFileIoLatencyTrendAsync(FileIoServerId, t1.AddMinutes(-1), t1.AddMinutes(16), cancellationToken: ct);
+            var tempdb = await viewer.GetTempDbFileIoTrendAsync(FileIoServerId, t1.AddMinutes(-1), t1.AddMinutes(16), ct);
+
+            double?[] readMs = [10, null, 0, 20], writeMs = [5, null, 0, null], queuedReadMs = [0, null, 0, 0], queuedWriteMs = [0, null, 0, null];
+            Assert.Equal(readMs, points.Select(p => (double?)p.AvgReadLatencyMs).ToArray());
+            Assert.Equal(writeMs, points.Select(p => (double?)p.AvgWriteLatencyMs).ToArray());
+            Assert.Equal(queuedReadMs, points.Select(p => (double?)p.AvgQueuedReadLatencyMs).ToArray());
+            Assert.Equal(queuedWriteMs, points.Select(p => (double?)p.AvgQueuedWriteLatencyMs).ToArray());
+            Assert.Equal(readMs, tempdb.Select(p => (double?)p.AvgReadLatencyMs).ToArray());
+            Assert.Equal(writeMs, tempdb.Select(p => (double?)p.AvgWriteLatencyMs).ToArray());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, "file_io_stats", FileIoServerId, cleanupCt));
         }
     }
 

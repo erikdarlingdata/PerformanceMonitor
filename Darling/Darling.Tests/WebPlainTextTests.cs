@@ -240,8 +240,8 @@ public sealed class WebPlainTextTests
         ], out _);
         Assert.Equal("No Query Store rows in the 24-hour window for a database this server still has. 29 databases the server no longer lists were left out of this read.", o[0]);
         Assert.Equal("Here the window starts before the baseline period, so the baseline holds only the part the store has.", o[1]);
-        Assert.Equal("The clerk is in the newest capture's top 25; Latest MB is its current footprint.", o[2]);
-        Assert.Contains("Latest MB is its last observed footprint", o[3]);
+        Assert.Equal("Latest MB is the sum of the Query Store clerks stored in the newest capture.", o[2]);
+        Assert.Contains("Latest MB is their last observed sum", o[3]);
         Assert.StartsWith("No memory clerk capture in the window: the collector wrote nothing", o[4]);
         Assert.Contains("The memory clerks collector stores the top 25 clerks over 1 MB per capture", o[5]);
         foreach (var line in o)

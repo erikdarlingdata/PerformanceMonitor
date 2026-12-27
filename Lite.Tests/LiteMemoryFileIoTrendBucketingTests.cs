@@ -145,8 +145,30 @@ public sealed class LiteMemoryFileIoTrendBucketingLiveTests : IClassFixture<Shar
         var points = await _dataService.GetFileIoLatencyTrendAsync(ServerId, fromDate: t1.AddMinutes(-1), toDate: t3.AddMinutes(1));
 
         Assert.Equal(new[] { t1, t2, t3 }, points.Select(p => p.CollectionTime).ToArray());
-        Assert.Equal(new[] { 10.0, 15.0, 20.0 }, points.Select(p => p.AvgReadLatencyMs).ToArray());
-        Assert.Equal(new[] { 5.0, 10.0, 15.0 }, points.Select(p => p.AvgWriteLatencyMs).ToArray());
+        Assert.Equal(new double?[] { 10.0, 15.0, 20.0 }, points.Select(p => (double?)p.AvgReadLatencyMs).ToArray());
+        Assert.Equal(new double?[] { 5.0, 10.0, 15.0 }, points.Select(p => (double?)p.AvgWriteLatencyMs).ToArray());
+    }
+
+    /// <summary>#13745: nothing read is no read latency, and reads that took under a millisecond are a real 0. The file and the tempdb read share the rule.</summary>
+    [Fact]
+    public async Task FileIoLatencyTrends_ABucketWithoutReads_HasNoReadLatency_AndASubMillisecondOneIsZero()
+    {
+        var t1 = new DateTime(2026, 3, 11, 13, 0, 37);
+        await SeedFileIoAsync(t1, "tempdb", "tempdev", reads: 10, writes: 5, readBytes: 0, writeBytes: 0, stallReadMs: 100, stallWriteMs: 25, interval: 300);
+        await SeedFileIoAsync(t1.AddMinutes(5), "tempdb", "tempdev", reads: 0, writes: 0, readBytes: 0, writeBytes: 0, stallReadMs: 0, stallWriteMs: 0, interval: 300);
+        await SeedFileIoAsync(t1.AddMinutes(10), "tempdb", "tempdev", reads: 5, writes: 5, readBytes: 0, writeBytes: 0, stallReadMs: 0, stallWriteMs: 0, interval: 300);
+        await SeedFileIoAsync(t1.AddMinutes(15), "tempdb", "tempdev", reads: 10, writes: 0, readBytes: 0, writeBytes: 0, stallReadMs: 200, stallWriteMs: 0, interval: 300);
+
+        var points = await _dataService.GetFileIoLatencyTrendAsync(ServerId, fromDate: t1.AddMinutes(-1), toDate: t1.AddMinutes(16));
+        var tempdb = await _dataService.GetTempDbFileIoTrendAsync(ServerId, fromDate: t1.AddMinutes(-1), toDate: t1.AddMinutes(16));
+
+        double?[] reads = [10, null, 0, 20], writes = [5, null, 0, null], queuedReads = [0, null, 0, 0], queuedWrites = [0, null, 0, null];
+        Assert.Equal(reads, points.Select(p => (double?)p.AvgReadLatencyMs).ToArray());
+        Assert.Equal(writes, points.Select(p => (double?)p.AvgWriteLatencyMs).ToArray());
+        Assert.Equal(queuedReads, points.Select(p => (double?)p.AvgQueuedReadLatencyMs).ToArray());
+        Assert.Equal(queuedWrites, points.Select(p => (double?)p.AvgQueuedWriteLatencyMs).ToArray());
+        Assert.Equal(reads, tempdb.Select(p => (double?)p.AvgReadLatencyMs).ToArray());
+        Assert.Equal(writes, tempdb.Select(p => (double?)p.AvgWriteLatencyMs).ToArray());
     }
 
     [Fact]
@@ -207,7 +229,7 @@ public sealed class LiteMemoryFileIoTrendBucketingLiveTests : IClassFixture<Shar
         var points = await _dataService.GetFileIoLatencyTrendAsync(ServerId, fromDate: minute.AddMinutes(-1), toDate: minute.AddMinutes(1));
 
         var point = Assert.Single(points);
-        Assert.Equal(2.8, point.AvgReadLatencyMs, precision: 6);
+        Assert.Equal(2.8, point.AvgReadLatencyMs);
     }
 
     /// <summary>The throughput twin: two collections in the SAME one-minute bucket, each rated at a 300-second

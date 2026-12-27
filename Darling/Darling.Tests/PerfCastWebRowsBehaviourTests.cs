@@ -62,5 +62,7 @@ public sealed class PerfCastWebRowsBehaviourTests
             rows);
         Assert.Equal(new[] { 0, 1, 2 }, root.GetProperty("hours").EnumerateArray().Select(h => h.GetInt32()).ToArray());
         Assert.False(root.GetProperty("cut").GetBoolean());
+        /* #13751: the page draws the findings note once beside listed findings (with none, the limits rows say it). */
+        Assert.Equal(new[] { 1, 0 }, root.GetProperty("drawn").EnumerateArray().Select(n => n.GetInt32()).ToArray());
     }
 }

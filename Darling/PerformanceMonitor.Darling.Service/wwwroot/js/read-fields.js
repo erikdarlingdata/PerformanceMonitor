@@ -680,6 +680,7 @@ export const READ_FIELDS = {
       emptyText: "No cost samples for this collector.",
       columns: [
         { key: "day", label: "Day" },
+        { key: "partial", label: "Part Of A Day", format: "bool" },
         { key: "run_count", label: "Runs", format: "int" },
         { key: "total_sql_ms", label: "Total SQL", format: "ms" },
         { key: "avg_sql_ms", label: "Avg SQL", format: "ms" },
@@ -847,6 +848,7 @@ export const READ_FIELDS = {
         { key: "growth_mixed_forms", label: "Growth mixes forms", format: "bool", hideWhenEmpty: true },
         { key: "growth_bytes", label: "Growth (bytes)", format: "int", hideWhenEmpty: true },
         { key: "delta_since", label: "Since", hideWhenEmpty: true },
+        { key: "size_note", label: "Size note", wrap: true, hideWhenEmpty: true },
         { key: "last_run_duration_ms", label: "Last run", format: "ms", hideWhenEmpty: true },
         { key: "schedule_interval_ms", label: "Cadence", format: "ms", hideWhenEmpty: true },
         { key: "duration_vs_cadence_percent", label: "Of cadence %", format: "num1", hideWhenEmpty: true },

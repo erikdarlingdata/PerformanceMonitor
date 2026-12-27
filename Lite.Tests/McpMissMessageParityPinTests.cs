@@ -63,8 +63,8 @@ public sealed class McpMissMessageParityPinTests
         "This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks.",
 
         /* get_mute_rules */
-        "No mute rules are configured for this store, so no alert is being suppressed anywhere: a quiet alert history is genuine rather than muted.",
-        "disabled or expired, so nothing is being suppressed. Pass enabled_only=false to list them: this is a lapsed mute, not an absent one.",
+        "No mute rules are configured for this store, so no mute rule holds back an alert. An alert type can still be switched off, which also leaves the alert history quiet: see get_alert_settings.",
+        "disabled or expired, so no mute rule holds back an alert now. An alert type can still be switched off: see get_alert_settings. Pass enabled_only=false to list them: this is a lapsed mute, not an absent one.",
 
         /* compare_analysis */
         "in EITHER window, so there is nothing to compare: this is NOT a report that nothing changed.",

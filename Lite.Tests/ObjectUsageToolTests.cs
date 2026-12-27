@@ -212,7 +212,9 @@ public sealed class ObjectUsageToolTests : IClassFixture<SharedDuckDbFixture>, I
 
         Assert.Equal(70, Obj(root, "Orders").GetProperty("reads").GetInt64());
         var tables = root.GetProperty("coverage")[0].GetProperty("tables");
-        Assert.Equal(1, tables.GetProperty("resets_crossed").GetInt32());
+        /* The last return to NODE2 leaves NODE1's use after day 5 unread, up to the 4 days to that snapshot (#13739). */
+        Assert.Equal(2, tables.GetProperty("resets_crossed").GetInt32());
+        Assert.Equal(4 * 24, tables.GetProperty("blind_hours").GetDouble());
         Assert.Equal("NodeChanged, NodeBaseline", tables.GetProperty("resets")[0].GetProperty("reasons").GetString());
         Assert.Equal(2, tables.GetProperty("answering_servers").GetArrayLength());
     }

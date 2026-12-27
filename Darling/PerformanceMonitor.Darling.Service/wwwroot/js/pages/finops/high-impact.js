@@ -70,7 +70,9 @@ const COLUMNS = [
 function noticeText(data) {
   const n = (data.rows || []).length;
   const lead = n === 1 ? "1 query in the top " : n + " queries in the top ";
-  return lead + LIMIT + " on CPU, duration, reads, writes, memory or executions, ranked by impact score, last " + (data.hours_back ?? HOURS) + " hours.";
+  const hours = data.hours_back ?? HOURS;
+  const grants = hours > 24 ? " Memory % is of the grants read, mostly from the newest 24 hours." : "";
+  return lead + LIMIT + " on CPU, duration, reads, writes, memory or executions, ranked by impact score, last " + hours + (hours === 1 ? " hour" : " hours") + ". Each % is a share of all queries collected in the window." + grants;
 }
 
 export const tab = {

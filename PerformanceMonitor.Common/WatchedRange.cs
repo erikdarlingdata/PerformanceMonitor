@@ -42,6 +42,12 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     /// <summary>True for <see cref="NotRunByEngine"/>'s verdict.</summary>
     public bool EngineDoesNotRun { get; init; }
 
+    /// <summary>The range ends before the server was added (#13750), so its run count says nothing about how new the collector is now.</summary>
+    public bool EndsBeforeServerAdded { get; init; }
+
+    /// <summary>The range starts before the run history does, on a server that was there already (#13750), so earlier runs can be gone from the log.</summary>
+    public bool StartsBeforeRunHistory { get; init; }
+
     /// <summary>A run that covers this range left a part of its source unread, so the range is not proven quiet (#13386).</summary>
     public bool ReadInPart { get; init; }
 
@@ -315,7 +321,7 @@ public sealed record WatchedRange(
     public WatchVerdict Judge(Func<DateTime, string>? formatTime = null, bool overRows = false)
     {
         var time = formatTime ?? DefaultTime;
-        var verdict = JudgeRuns(time, overRows);
+        var verdict = JudgeRuns(time, overRows) with { StartsBeforeRunHistory = ServerAddedUtc <= StartUtc && StartUtc < LogFromUtc };
         if (LostSentence(Lost, time) is { } lost)
         {
             var inPart = verdict.Kind is WatchKind.AllClear or WatchKind.PartlyWatched;
@@ -367,7 +373,7 @@ public sealed record WatchedRange(
         /* A good run in the range proves it was watched, whatever the registration says (a server removed and added again). */
         if (OkRuns == 0 && !readLater && ServerAddedUtc is { } added && EndUtc <= added)
         {
-            return new(WatchKind.NotWatched, AddedAfterRange(time(added)));
+            return new(WatchKind.NotWatched, AddedAfterRange(time(added))) { EndsBeforeServerAdded = true };
         }
 
         if (OkRuns == 0 && LogFromUtc is { } logFrom && EndUtc <= logFrom)
@@ -388,7 +394,7 @@ public sealed record WatchedRange(
             if (LostRuns > 0 && LastOtherStatus == "SUCCESS" && CollectorName == "blocked_process_report")
             {
                 return new(WatchKind.EveryRunFailed,
-                    "The blocked process threshold is 0 on this server, so no blocked process report was raised and nothing was watched.");
+                    $"The blocked process threshold {(EndsInThePast(EndUtc, DateTime.UtcNow) ? "was 0 in this range" : "is 0 on this server")}, so no blocked process report was raised and nothing was watched.");
             }
 
             return OtherRuns > 0

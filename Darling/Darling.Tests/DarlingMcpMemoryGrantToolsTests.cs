@@ -441,6 +441,8 @@ FROM generate_series(1, " + samples + ") g",
             var ct = TestContext.Current.CancellationToken;
             await SeedWindowAsync(c, "lowonly", end.AddDays(-3), null, 30, end);
             await SeedEventAsync(c, "lowonly", end.AddHours(-2), end.AddHours(-2));
+            /* #13742: this LOW row has the process indicator at 3, so nothing about it is unexplained. */
+            Assert.Equal(JsonValueKind.Null, WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "lowonly", 24, end)).GetProperty("indicator_note").ValueKind);
             await DarlingMcpTestData.ExecAsync(c, ct,
                 "UPDATE memory_pressure_events SET memory_indicators_process = 1, memory_indicators_system = 0 WHERE server_name = $1", WindowName("lowonly"));
             await WindowFloorLiveHarness.SeedWatchedAsync(c, WindowName("lowonly"), WindowCollector, end.AddHours(-6), end, ct);
@@ -451,6 +453,7 @@ FROM generate_series(1, " + samples + ") g",
             Assert.StartsWith("Only ", partly.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
             Assert.DoesNotContain("nothing was found", partly.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
             Assert.Equal(1, partly.GetProperty("events").GetArrayLength());
+            Assert.Contains("do not cover", partly.GetProperty("indicator_note").GetString(), StringComparison.Ordinal);
 
             /* The page reads the same sentence, so its panel names the part that was watched. */
             var page = WindowFloorLiveHarness.Parse(await WebDataStartNote.AddAsync(

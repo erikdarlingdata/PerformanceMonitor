@@ -56,14 +56,14 @@ public sealed class ViewerShortPanelLines12805Tests
         var note = new TextBlock();
         ViewerServerTab.ShowQueryStoreOverheadNote(note, new ViewerDataService.QueryStoreOverheadSummary
         {
-            MemoryClerk = "No memory_clerks sample in this window, so MEMORYCLERK_QUERYDISKSTORE is unknown.",
+            MemoryClerk = "No memory_clerks sample in this window, so Query Store's memory clerks are unknown.",
             MemoryClerkShort = "Query Store memory use is not known in this window.",
             ExcludedWaitTypes = "QDS_SHUTDOWN_QUEUE",
         });
 
         Assert.Equal("Query Store memory use is not known in this window.", note.Text);
         var full = ((TextBlock)note.ToolTip).Text;
-        Assert.Contains("MEMORYCLERK_QUERYDISKSTORE", full, StringComparison.Ordinal);
+        Assert.Contains("memory clerks are unknown", full, StringComparison.Ordinal);
         Assert.Contains("QDS_SHUTDOWN_QUEUE", full, StringComparison.Ordinal);
     });
 

@@ -84,6 +84,9 @@ out.bloatReclaimable = cellOf(PG_INDEX_BLOAT_COLUMNS, [{ schema_name: "s", table
   out.cutTiles = [
     ...cuts(shared.PG_SLOT_STATS.filter((s) => s.key === "worst_slot"), { worst_slot: long }),
     ...cuts(shared.PG_STANDBY_STATS.filter((s) => s.key === "standby.captured_at"), { standby: { captured_at: "2026-11-05T17:30:00Z" } }),
+    ...cuts(shared.SERVER_CONNECTION_PANEL.stats.filter((s) => s.format === "time"), {
+      server_connection: { since: "2026-11-05T17:30:00Z", next_connect_attempt: "2026-11-05T17:35:00Z" },
+    }),
     ...cuts(shared.PG_AUTOVACUUM_STATS.filter((s) => s.key === "worst_table"), { worst_table: long }),
     ...cuts(shared.PG_WRAPAROUND_STATS.filter((s) => s.key === "worst_database"), { worst_database: long }),
     ...cuts(activity.PG_BLOCKING_STATS.filter((s) => s.key === "worst_chain_root_state"), { worst_chain_root_state: long }),

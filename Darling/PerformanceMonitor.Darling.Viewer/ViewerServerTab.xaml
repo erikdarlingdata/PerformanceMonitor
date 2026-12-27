@@ -2015,7 +2015,7 @@
                          already collected (QueryStoreClutter over DarlingQueryStoreClutterReader, the same
                          statements and the same verdict get_query_store_clutter serves) — nothing here runs a new
                          query against the monitored server. Clutter is per DATABASE, so it is the grid; overhead is
-                         per SERVER (instance-wide QDS_* waits and one memory clerk), so it is the block below and
+                         per SERVER (instance-wide QDS_* waits and the memory clerks), so it is the block below and
                          is never attributed to a database. A readable secondary stays in the grid with its
                          Excluded / Excluded Because columns filled: dropping the row would leave an operator
                          unable to tell "not cluttered" from "not shown". -->
@@ -2103,7 +2103,7 @@
                                        FontSize="11" TextWrapping="Wrap"
                                        Foreground="{DynamicResource ForegroundMutedBrush}"
                                        Text="Select a database above for its recommendation."/>
-                            <!-- Per SERVER, and labelled as such: QDS_* waits and the Query Store memory clerk are
+                            <!-- Per SERVER, and labelled as such: QDS_* waits and the Query Store memory clerks are
                                  instance-wide. The proxy is the NON-sleep QDS types only — the four sleep waits are
                                  dropped at collection — which is why the excluded list is printed rather than implied. -->
                             <Expander Grid.Row="5" Header="Query Store overhead (per server)" Margin="8,0,8,8" IsExpanded="True">

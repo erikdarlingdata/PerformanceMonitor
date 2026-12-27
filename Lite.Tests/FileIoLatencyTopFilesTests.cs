@@ -95,8 +95,8 @@ public sealed class FileIoLatencyTopFilesTests : IClassFixture<SharedDuckDbFixtu
         Assert.Contains("Db1_data", files);
 
         /* 4,000 ms of stall over 500 reads. */
-        Assert.Contains(points, p => p.FileName == "Db0_data" && Math.Abs(p.AvgReadLatencyMs - 8.0) < 0.001);
-        Assert.Contains(points, p => p.FileName == "Db1_data" && Math.Abs(p.AvgReadLatencyMs - 5.0) < 0.001);
+        Assert.Contains(points, p => p.FileName == "Db0_data" && p.AvgReadLatencyMs == 8.0);
+        Assert.Contains(points, p => p.FileName == "Db1_data" && p.AvgReadLatencyMs == 5.0);
     }
 
     [Fact]
@@ -109,7 +109,7 @@ public sealed class FileIoLatencyTopFilesTests : IClassFixture<SharedDuckDbFixtu
         /* Twelve log files write 100,000 each; the ten the write ranking keeps are the first ten by name, and they chart their 2 ms writes. */
         var logs = points.Where(p => p.FileName.EndsWith("_log", StringComparison.Ordinal)).Select(p => p.FileName).Distinct().ToList();
         Assert.Equal(10, logs.Count);
-        Assert.All(points.Where(p => p.FileName.EndsWith("_log", StringComparison.Ordinal)), p => Assert.Equal(2.0, p.AvgWriteLatencyMs, 3));
+        Assert.All(points.Where(p => p.FileName.EndsWith("_log", StringComparison.Ordinal)), p => Assert.Equal(2.0, p.AvgWriteLatencyMs));
     }
 
     /// <summary>
@@ -130,13 +130,13 @@ public sealed class FileIoLatencyTopFilesTests : IClassFixture<SharedDuckDbFixtu
         /* (4,000 + 1,500) ms of stall over (500 + 300) reads at each time the data files were charted. */
         var perTime = points.GroupBy(p => p.CollectionTime)
             .Where(g => g.Any(p => p.Reads > 0))
-            .Select(g => IoLatencyWeighting.Weighted(g.Select(x => (x.AvgReadLatencyMs, x.Reads))))
+            .Select(g => IoLatencyWeighting.Weighted(g.Select(x => ((double?)x.AvgReadLatencyMs ?? 0, x.Reads))))
             .ToList();
         Assert.NotEmpty(perTime);
         Assert.All(perTime, v => Assert.Equal(6.875, v, 3));
 
         /* The old plain average of the same rows is far below it: the lane understated read latency. */
-        var plain = points.GroupBy(p => p.CollectionTime).Select(g => g.Average(x => x.AvgReadLatencyMs)).Max();
+        var plain = points.GroupBy(p => p.CollectionTime).Select(g => g.Average(x => (double?)x.AvgReadLatencyMs ?? 0)).Max();
         Assert.True(plain < 2.0, $"plain average {plain}");
     }
 
@@ -144,7 +144,7 @@ public sealed class FileIoLatencyTopFilesTests : IClassFixture<SharedDuckDbFixtu
     private static List<(DateTime Time, double Value)> SeriesFromPerFilePoints(List<FileIoTrendPoint> points) =>
         points.GroupBy(p => p.CollectionTime)
             .OrderBy(g => g.Key)
-            .Select(g => (g.Key, IoLatencyWeighting.Weighted(g.Select(x => (x.AvgReadLatencyMs, x.Reads)))))
+            .Select(g => (g.Key, IoLatencyWeighting.Weighted(g.Select(x => ((double?)x.AvgReadLatencyMs ?? 0, x.Reads)))))
             .ToList();
 
     /// <summary>
@@ -351,6 +351,29 @@ public sealed class FileIoLatencyTopFilesTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal(10, write.Count);
         Assert.DoesNotContain(write, g => g.Key is "Db00.log" or "Db01.log");
         Assert.All(write, g => Assert.EndsWith(".log", g.Key, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// #13745: a time without operations gets no point. The line runs on to the next real point over a short idle time and breaks over a
+    /// long one, as it does for a missing bucket, and a file that was idle throughout has no line.
+    /// </summary>
+    [Fact]
+    public void ChartLine_DrawsNoPointForATimeWithoutOperations()
+    {
+        var t = new DateTime(2026, 3, 11, 9, 0, 0);
+        double?[] figures = [4, 0, null, 6, 5, null, null, null, null, 7];
+        var file = figures.Select((ms, i) => (Time: t.AddMinutes(i), Ms: ms)).ToList();
+
+        var (xs, ys) = FileIoChartFiles.LatencyLine(file, p => p.Time, p => p.Ms);
+
+        Assert.Equal(new double[] { 4, 0, 6, 5, 7 }, ys);
+        Assert.Equal(new[] { 0, 1, 3, 4, 9 }.Select(i => t.AddMinutes(i).ToOADate()), xs);
+        Assert.Equal(new[] { 4, 0, 6, 5, double.NaN, 7 }, TimeSeriesGaps.BreakAtGaps(xs, ys).Ys);
+        Assert.Empty(FileIoChartFiles.LatencyLine(file.Where(p => p.Ms is null), p => p.Time, p => p.Ms).Xs);
+
+        Assert.Null(FileIoChartFiles.ReadPlusWrite(null, null));
+        Assert.Equal(3, FileIoChartFiles.ReadPlusWrite(null, 3));
+        Assert.Equal(0, FileIoChartFiles.ReadPlusWrite(0, null));
     }
 
 }

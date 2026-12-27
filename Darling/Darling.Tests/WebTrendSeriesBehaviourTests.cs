@@ -99,6 +99,15 @@ public sealed class WebTrendSeriesBehaviourTests
         Assert.Equal("10 ms", Top(chart));
     }
 
+    /// <summary>#13745: the tempdb file line breaks over idle time, however uneven the pauses, and a point alone is a dot.</summary>
+    [Fact]
+    public void TempDbFileIo_BreaksTheLineOverIdleTime()
+    {
+        var chart = Card(Run("bursts"), "tempdbFileIo").GetProperty("charts").EnumerateArray().Single();
+        Assert.Equal(2, chart.GetProperty("lines").GetInt32());
+        Assert.Equal(1, chart.GetProperty("dots").GetInt32());
+    }
+
     /// <summary>The allocated size is one line, labelled as the desktop labels it.</summary>
     [Fact]
     public void TempDbSize_DrawsOneAllocatedLine()

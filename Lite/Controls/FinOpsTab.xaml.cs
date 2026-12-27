@@ -1779,13 +1779,19 @@ public partial class FinOpsTab : UserControl
                 token);
             if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
 
+            /* #13735: the procedure judges an index by this replica's counters. */
+            var secondaryNote = propertiesDataService == null
+                ? null
+                : await Task.Run(() => propertiesDataService.ReviewUnusedOnSecondaryAsync(serverId, details));
+            if (_loads.Superseded(nameof(RunIndexAnalysis_Click), gen)) return;
+
             _indexSummaryFilterMgr!.UpdateData(summaries);
             _indexDetailFilterMgr!.UpdateData(details);
             IndexAnalysisGridsHoldRows(details.Count > 0 || summaries.Count > 0);
             IndexAnalysisNoDataMessage.Visibility = details.Count == 0 && summaries.Count == 0
                 ? Visibility.Visible : Visibility.Collapsed;
             IndexAnalysisStatusText.Text = details.Count > 0
-                ? CountText.Plural(details.Count, "index", "indexes") + " found"
+                ? CountText.Plural(details.Count, "index", "indexes") + " found" + (secondaryNote is null ? "" : ". " + secondaryNote)
                 : "Analysis complete: no index issues found";
             MarkShown(IndexAnalysisDetailGrid, serverId, gen);
         }

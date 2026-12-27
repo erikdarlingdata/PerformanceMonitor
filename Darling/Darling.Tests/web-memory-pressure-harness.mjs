@@ -157,7 +157,7 @@ const scenarios = {
   },
   // Only normal samples: nothing drawn, the table still lists them.
   quiet: () => {
-    answer = () => data({ server: "SRV1", hours_back: 6, events: [ev(at(1, 5), 1, 0), ev(at(2, 5), 0, 1)] });
+    answer = () => data({ server: "SRV1", hours_back: 6, indicator_note: "NOTE-ON-LOW-ROWS", events: [ev(at(1, 5), 1, 0), ev(at(2, 5), 0, 1)] });
     return modules.tabs.memoryPressurePanels("SRV1", { hours: 6, label: "last 6 hours" });
   },
   // #13021: only normal samples, over a range that was watched in part.

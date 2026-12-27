@@ -379,6 +379,40 @@ SELECT now() at time zone 'utc' - interval '1 hour', 7, 'srv-7', 'Blocking', 9, 
         });
     }
 
+    /// <summary>#13742: a change whose object a later change deleted offers no undo, in the list and in the read of the one change. An object that
+    /// was set again, whose delete was undone, or that only shares its name on another server still does.</summary>
+    [Fact]
+    public async Task AChangeWhoseObjectALaterChangeDeleted_CannotBeUndone() => await RunAsync(async (undo, connection, ct) =>
+    {
+        const string rule = "{\"id\":41,\"name\":\"r\",\"enabled\":true}";
+        var mute = await JournalChangeAsync(connection, "mute", "d1", 7, null, Mute("agent says"), ct: ct, ageHours: 9);
+        var custom = await JournalChangeAsync(connection, "rule", "", 7, null, rule, ct: ct, ageHours: 9);
+        var threshold = await JournalChangeAsync(connection, "override", "blocking_sessions", 7, null, "{\"value\":5}", ct: ct, ageHours: 9);
+        var guide = await JournalChangeAsync(connection, AgentChangeKinds.PlanGuideCreate, "g", 7, null, null, database: "db1", ct: ct, ageHours: 9);
+        var otherServer = await JournalChangeAsync(connection, "override", "blocking_sessions", 8, null, "{\"value\":5}", ct: ct, ageHours: 9);
+        var putBack = await JournalChangeAsync(connection, "mute", "d2", 7, null, Mute("agent says"), ct: ct, ageHours: 9);
+        var setAgain = await JournalChangeAsync(connection, "override", "cpu", 7, null, "{\"value\":5}", ct: ct, ageHours: 9);
+
+        await JournalChangeAsync(connection, "mute", "d1", 7, Mute("agent says"), null, ct: ct, ageHours: 5);
+        await JournalChangeAsync(connection, "rule", "Custom:41", 7, rule, null, ct: ct, ageHours: 5);
+        await JournalChangeAsync(connection, "override", "blocking_sessions", 7, "{\"value\":5}", null, ct: ct, ageHours: 5);
+        await JournalChangeAsync(connection, AgentChangeKinds.PlanGuideDrop, "g", 7, null, null, database: "db1", ct: ct, ageHours: 5);
+        var undoneDelete = await JournalChangeAsync(connection, "mute", "d2", 7, Mute("agent says"), null, ct: ct, ageHours: 5);
+        Assert.True((await undo.UndoAsync(undoneDelete, "erik", ct)).Undone);
+        await JournalChangeAsync(connection, "override", "cpu", 7, "{\"value\":5}", null, ct: ct, ageHours: 5);
+        await JournalChangeAsync(connection, "override", "cpu", 7, null, "{\"value\":5}", ct: ct, ageHours: 4);
+
+        var now = DateTime.UtcNow;
+        var list = (await undo.ReadAsync(cancellationToken: ct)).Changes.ToDictionary(c => c.CalledId);
+        foreach (var (called, canUndo) in new[] { (mute, false), (custom, false), (threshold, false), (guide, false), (otherServer, true), (putBack, true), (setAgain, true) })
+        {
+            Assert.True(canUndo == list[called].CanTryUndo(now), $"list: {list[called].DetailJson}");
+            Assert.True(canUndo == (await undo.GetAsync(called, ct))!.CanTryUndo(now), $"one change: {list[called].DetailJson}");
+            var ofRequest = await undo.ReadAsync(requestId: list[called].RequestId, cancellationToken: ct);
+            Assert.True(canUndo == Assert.Single(ofRequest.Changes).CanTryUndo(now), $"one request: {list[called].DetailJson}");
+        }
+    });
+
     [Fact]
     public async Task UndoWorksFor365Days_AndRefusesPastIt()
     {

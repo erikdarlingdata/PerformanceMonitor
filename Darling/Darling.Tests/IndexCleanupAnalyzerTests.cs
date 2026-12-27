@@ -1087,4 +1087,66 @@ public class IndexCleanupAnalyzerTests
 
         Assert.Contains(r.Recommendations, x => x.Action == IndexCleanupAction.Disable);
     }
+
+    // ── Readable secondary (#13735) ────────────────────────────────────────────────────────────────
+
+    /// <summary>On a readable secondary the counters are one replica's, so an unread index is a review row and in no savings figure.
+    /// A duplicate is still found by structure, and an unread one that is kept says so. A database of the server's own is as on a primary.</summary>
+    [Fact]
+    public void AnUnreadIndexOnAReadableSecondary_IsReviewedNotDisabled_AndDuplicatesStay()
+    {
+        var inputs = new[]
+        {
+            Idx("PK_T", "[Id]", indexId: 1, type: "CLUSTERED", primaryKey: true, seeks: 5, reservedMb: 1024m),
+            Idx("IX_Unread", "[A]", indexId: 2, reservedMb: 2048m),
+            Idx("IX_Dup1", "[B]", indexId: 3, reservedMb: 1024m),
+            Idx("IX_Dup2", "[B]", indexId: 4, reservedMb: 1024m),
+            Idx("IX_Read", "[C]", indexId: 5, seeks: 9, reservedMb: 1024m),
+        };
+
+        var secondary = IndexCleanupAnalyzer.Analyze(inputs, Opts() with { SecondaryDatabases = new HashSet<string> { "TestDb" } });
+
+        foreach (var name in new[] { "IX_Unread", "IX_Dup1" })
+        {
+            var review = Rec(secondary, name)!;
+            Assert.Equal(IndexCleanupResultKind.Review, review.ResultKind);
+            Assert.Equal(IndexCleanupRules.UnusedOnSecondary, review.ConsolidationRule);
+            Assert.Equal("", review.Script);
+        }
+
+        var duplicate = Assert.Single(secondary.Recommendations, r => r.ResultKind == IndexCleanupResultKind.Disable);
+        Assert.Equal(("IX_Dup2", IndexCleanupRules.ExactDuplicate, "IX_Dup1"), (duplicate.IndexName, duplicate.ConsolidationRule, duplicate.TargetIndexName));
+        Assert.Null(Rec(secondary, "IX_Read"));
+        Assert.Equal((1, 0, 1m), (secondary.OverallRollup.IndexesToDisable, secondary.OverallRollup.UnusedIndexes, secondary.OverallRollup.TotalMaxSavingsGb));
+        Assert.Equal(ReadableSecondaryIndexUsage.Note, secondary.ReadableSecondaryNote);
+
+        var other = IndexCleanupAnalyzer.Analyze(inputs, Opts() with { SecondaryDatabases = new HashSet<string> { "AnotherDb" } });
+        Assert.Equal(3, other.OverallRollup.UnusedIndexes);
+        Assert.Null(other.ReadableSecondaryNote);
+        Assert.Equal(IndexCleanupAnalyzer.Analyze(inputs, Opts()).Recommendations, other.Recommendations);
+    }
+
+    /// <summary>#13735: without group rows, or with a role that is neither PRIMARY nor SECONDARY, the server's one role decides, and an
+    /// unknown one claims nothing. The two groups of one server answer each for its own databases.</summary>
+    [Fact]
+    public void ADatabasesRole_IsItsOwnGroups_AndTheServersOnlyWithoutOne()
+    {
+        LocalReplicaRoles Roles(string? properties, params (string Kind, string Group, string Value)[] rows)
+        {
+            var roles = new LocalReplicaRoles();
+            roles.Add(LocalReplicaRoles.PropertiesKind, null, properties);
+            foreach (var (kind, group, value) in rows) roles.Add(kind, group, value);
+            return roles;
+        }
+
+        Assert.True(Roles("Secondary").IsSecondaryCopy("A"));
+        Assert.False(Roles("Primary").IsSecondaryCopy("A"));
+        Assert.False(Roles(null).IsSecondaryCopy("A"));
+        Assert.False(Roles(null, ("replica", "g", "RESOLVING"), ("member", "g", "A")).IsSecondaryCopy("A"));
+
+        var two = Roles("Primary", ("replica", "g1", "PRIMARY"), ("replica", "g2", "SECONDARY"), ("member", "g1", "A"), ("member", "g2", "B"));
+        Assert.False(two.IsSecondaryCopy("A"));
+        Assert.True(two.IsSecondaryCopy("B"));
+        Assert.False(two.IsSecondaryCopy("OutsideAnyGroup"));
+    }
 }

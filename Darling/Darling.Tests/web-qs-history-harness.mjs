@@ -222,6 +222,27 @@ const scenarios = {
     await flush();
     Object.assign(out, query(0));
   },
+  /* #13751: custom ranges read as whole hours: one of 6 h 20 min, one of 6 h. */
+  async widenedAfterAnswer() {
+    respond(history());
+    const noticesFor = async (hours, start) => {
+      util.setActiveRange({ server: "srv-a", hours, startMs: Date.parse(start), endMs: Date.parse("2026-03-04T06:00:00Z"), asOf: "2026-03-04T06:00:00.000Z" });
+      const cell = mod.queryStoreHistoryColumn("srv-a", hours).render({ ...row, query_id: hours });
+      cell.byText("History").click();
+      await flush();
+      return cell.all((n) => n.className === "strip notice").map((n) => n.textContent);
+    };
+    out.widened = await noticesFor(7, "2026-03-03T23:40:00Z");
+    out.wholeHours = await noticesFor(6, "2026-03-04T00:00:00Z");
+  },
+  /* #13751: the reply's note about the range arrives with window_truncated false. */
+  async rangeNote() {
+    respond(history({ truncation_note: "The reply's own note about the range." }));
+    const cell = col().render(row);
+    cell.byText("History").click();
+    await flush();
+    out.notices = cell.all((n) => n.className === "strip notice").map((n) => n.textContent);
+  },
   async windowChange() {
     respond(history());
     const first = col().render(row);

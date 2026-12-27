@@ -180,7 +180,7 @@ export const TABLE_COLUMNS = [
   { key: "last_autovacuum_cancel", label: "Last cancel", format: "time", group: "Maintenance" },
   { key: "relations_past_trigger", label: "Parts past the start point", format: "int", group: "Maintenance",
     hint: "How many parts of the table (the table itself, or its chunks or partitions) are past the point where autovacuum starts, by dead rows or, for a plain table, by new rows." },
-  { key: "growth_bytes_7d", label: "7-day growth", format: "bytes", group: "Maintenance", hint: "Blank for a table the store does not record sizes for." },
+  { key: "growth_bytes_7d", label: "7-day growth", format: "bytes", group: "Maintenance", hint: "Blank for a table the store does not record sizes for, or records together with another table." },
 
   { key: "inserts_per_day", label: "Inserts per day", format: "int", group: "Churn" },
   { key: "updates_per_day", label: "Updates per day", format: "int", group: "Churn" },
@@ -516,6 +516,8 @@ function drawTables(res, headerBox, tablesBox) {
     emptyText: "The store has no tables to show.",
   }));
   parts.push(el("div", { class: "meta store-health-note", text: ESTIMATE_NOTE }));
+  const growthNote = rows.map((r) => r.growth_note).find(Boolean);
+  if (growthNote) parts.push(el("div", { class: "meta store-health-note", text: String(growthNote) }));
   if (d.rates_known === false) parts.push(el("div", { class: "meta store-health-note", text: RATES_NOTE }));
   mount(tablesBox, parts);
   applyMeasureLock();

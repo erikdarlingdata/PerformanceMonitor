@@ -565,6 +565,12 @@ public sealed class DarlingMcpPgSessionStatesTools
                 }), cancellationToken, start);
         }
 
+        if (captures.CapturesTotal == 0
+            && await DarlingServerOfflineNote.AddedAfterRangeAsync(postgres, serverId, start, end, hints, cancellationToken) is { } addedLater)
+        {
+            return addedLater;
+        }
+
         return await DarlingServerOfflineNote.UnavailableAsync(
             postgres, serverId, displayName,
             (captures.CapturesTotal > 0

@@ -388,7 +388,8 @@ public partial class ViewerServerTab : IDisposable
         var rangeStart = startUtc.ToOADate();
         var rangeEnd = endUtc.ToOADate();
 
-        if (data.Count == 0)
+        /* No rows, or no reads and writes in any of them: nothing to draw. */
+        if (data.All(d => d.AvgReadLatencyMs is null && d.AvgWriteLatencyMs is null))
         {
             TempDbFileIoChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
             TempDbFileIoChart.Plot.Axes.SetLimitsX(ChartXStart(TempDbFileIoChart.Plot, rangeStart, rangeEnd), rangeEnd);
@@ -400,7 +401,7 @@ public partial class ViewerServerTab : IDisposable
         /* One series per tempdb data file (Lite groups on the file-name column). */
         var files = data
             .GroupBy(d => d.FileName)
-            .OrderByDescending(g => g.Sum(d => d.AvgReadLatencyMs + d.AvgWriteLatencyMs))
+            .OrderByDescending(g => g.Sum(d => FileIoChartFiles.ReadPlusWrite(d.AvgReadLatencyMs, d.AvgWriteLatencyMs) ?? 0))
             .Take(12)
             .ToList();
 
@@ -409,9 +410,7 @@ public partial class ViewerServerTab : IDisposable
 
         foreach (var fileGroup in files)
         {
-            var points = fileGroup.OrderBy(d => d.CollectionTime).ToList();
-            var times = points.Select(d => d.CollectionTime.ToOADate()).ToArray();
-            var latency = points.Select(d => d.AvgReadLatencyMs + d.AvgWriteLatencyMs).ToArray();
+            var (times, latency) = FileIoChartFiles.LatencyLine(fileGroup, d => d.CollectionTime, d => FileIoChartFiles.ReadPlusWrite(d.AvgReadLatencyMs, d.AvgWriteLatencyMs));
             var color = ScottPlot.Color.FromHex(SeriesColors[colorIdx % SeriesColors.Length]);
             colorIdx++;
 

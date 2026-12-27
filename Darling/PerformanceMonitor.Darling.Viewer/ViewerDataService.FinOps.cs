@@ -884,12 +884,12 @@ public sealed class HighImpactQueryRow
 
     /// <summary>Null when no stored row carries the grant (#10095): the cell is blank, not 0.</summary>
     public decimal? PeakMemoryMb { get; set; }
-    public decimal CpuShare { get; set; }
-    public decimal DurationShare { get; set; }
-    public decimal ReadsShare { get; set; }
-    public decimal WritesShare { get; set; }
-    public decimal MemoryShare { get; set; }
-    public decimal ExecutionsShare { get; set; }
+    public decimal? CpuShare { get; set; }
+    public decimal? DurationShare { get; set; }
+    public decimal? ReadsShare { get; set; }
+    public decimal? WritesShare { get; set; }
+    public decimal? MemoryShare { get; set; }
+    public decimal? ExecutionsShare { get; set; }
     public int ImpactScore { get; set; }
     public string SampleQueryText { get; set; } = "";
     public string FullQueryText { get; set; } = "";

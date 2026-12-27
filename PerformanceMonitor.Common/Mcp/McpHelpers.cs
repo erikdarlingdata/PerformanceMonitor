@@ -179,6 +179,18 @@ internal static class McpHelpers
         return root.ToJsonString(JsonOptions);
     }
 
+    /// <summary>Adds the readable-secondary sentence to a reply (#13735). Without one the reply is returned as it is.</summary>
+    public static string WithReadableSecondaryNote(string json, string? note)
+    {
+        if (note is null || System.Text.Json.Nodes.JsonNode.Parse(json) is not System.Text.Json.Nodes.JsonObject root)
+        {
+            return json;
+        }
+
+        root[ReadableSecondaryIndexUsage.NoteKey] = note;
+        return root.ToJsonString(JsonOptions);
+    }
+
     /// <summary>Adds each flag that is true to the end of a reply. A false one stays out.</summary>
     public static string WithTrueFlags(string json, params (string Name, bool Value)[] flags)
     {

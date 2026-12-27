@@ -72,6 +72,14 @@ out.panelOwnLine = describe(panelEmptyStrip({ extensionMissingLine: "pg_stat_kca
 out.sourceUnreadable = describe(panelEmptyStrip({}, {
   kind: "empty", status: "precondition", message: longMessage, hints: { reason: "source_unreadable", collector: "pg_column_stats" },
 }));
+/* #13734: two setup states that are no missing extension, live and past. */
+for (const reason of ["performance_insights_off", "auto_explain_not_loaded"]) {
+  const shown = (past_range) => describe(panelEmptyStrip({ extensionMissingLine: "An extension is not installed." }, {
+    kind: "empty", status: "precondition", message: longMessage, hints: { reason, extensions: [], past_range },
+  }));
+  out[reason] = shown(false);
+  out[reason + "_past"] = shown(true);
+}
 /* #13447: a range that is over tells its cause in the past. */
 out.pastSourceUnreadable = describe(panelEmptyStrip({}, {
   kind: "empty", status: "precondition", message: longMessage, hints: { reason: "source_unreadable", collector: "pg_column_stats", past_range: true },
@@ -123,6 +131,20 @@ out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadl
   /* #13185: raw rows are gone and the hourly rollup cannot rank this way: the answer has no note. */
   const cannotRank = "raw procedure_stats holds nothing in this window; the hourly rollup, which covers this window, cannot rank by reads (the stitched rollups carry no per-procedure logical reads). Rank by cpu to read the rollup.";
   out.notHeldNoNote = strip("unavailable", cannotRank, panel, { window_truncated: true, window_state: "not_held" });
+  /* #13750: each window state of an `unavailable` answer, as the service words it, and a trend that carries the state beside its status. */
+  const state = (word, note) => strip("unavailable", quiet, panel, { window_truncated: true, window_state: word, truncation_note: note });
+  out.states = {
+    thresholdOff: state("every_run_failed", "The blocked process threshold is 0 on this server, so no blocked process report was raised and nothing was watched."),
+    failed: state("every_run_failed", "The deadlocks collector ran 5 times in this range and no run succeeded (last: ERROR at 2026-01-05 00:00:00 UTC), so nothing was watched."),
+    partlyRead: state("partly_read", "A part of the events was not read at 2026-01-05 00:00:00 UTC, so some can be missing."),
+    partlyWatched: state("partly_watched", "Only 10:00 to 11:00 was watched, and nothing was found in it."),
+    unknown: state("unknown", "Whether this range was watched could not be read."),
+    unheardOf: state("a_new_state", "A note nobody reads."),
+    trendNotHeld: describe(panelEmptyStrip(panel, { kind: "empty", status: "unavailable", message: quiet, hints: null,
+      data: { status: "unavailable", window_state: "not_held", truncation_note: purged } })),
+    notWatched: state("not_watched", null),
+  };
+  out.purgedDays = strip("unavailable", "The rows of these days have been purged. " + quiet, panel);
   out.longPrecondition = strip("precondition", never, panel);
   out.longNotCollected = strip("not_collected", quiet, panel);
   out.longLossy = strip("empty", lossy, panel, { ring_buffer_loss: { events_lost: 3 } });
@@ -221,11 +243,11 @@ out.waitTrendEmpty = await runFanout(pgWaitTrendSpecs({ label: "last 6h" }), { s
 out.waitTrendUnavailable = await runFanout(pgWaitTrendSpecs({ label: "last 6h" }), { status: "unavailable", message: trendMessage, hints: null });
 out.durationTrendEmpty = await runFanout(pgQueryDurationTrendSpecs({ label: "last 6h" }), { status: "empty", message: trendMessage, hints: null });
 out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label: "last 6h" }), { status: "unavailable", message: trendMessage, hints: null });
-/* #7410 pass 4: the real Queries tab on a SQL Server. One fetch answers every panel; the Query Store clutter read gets a payload whose memory clerk
+/* #7410 pass 4: the real Queries tab on a SQL Server. One fetch answers every panel; the Query Store clutter read gets a payload whose memory clerks
    never appeared, the heatmap read gets a true negative. Only fetch is a stand-in. */
 {
   const { SERVER_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
-  const clerkNote = "The clerk never appeared in the window. memory_clerks stores the top 25 clerks over 1 MB per capture, so this is a RANK, not a zero.";
+  const clerkNote = "No Query Store clerk appeared in the window. memory_clerks stores the top 25 clerks over 1 MB per capture, so this is a RANK, not a zero.";
   const overviewNote = "The excluded types are sleep waits - Query Store's background tasks idling - dropped at collection by IgnoredWaitDefaults on both SKUs, and dropped again here by name if a row ever carried one. The proxy is a proxy.";
   const heatmapMessage = "Query stats WERE collected for example-sql-01 in the last 6 hour(s), but no capture recorded an execution. A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected. Delta-based collection also needs a SECOND cycle before the first non-zero row exists.";
   const clutter = { databases: [{ database_name: "d", verdict: "Healthy" }], server_note: null, qs_overhead: { wait_stats: { included: [{ wait_type: "QDS_X", total_wait_ms: 5 }], excluded_note: overviewNote }, memory_clerk: { latest_memory_mb: null, max_memory_mb_in_window: null, latest_clerk_captured_at: null, note: clerkNote } } };
@@ -246,7 +268,7 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
     const b = p.findAll((x) => String(x.className).includes("panel-body"))[0];
     return { text: b.textContent, details: b.findAll((x) => x.tag === "details").length, empties: b.findAll((x) => String(x.className).includes("strip empty")).length };
   };
-  out.qsClerk = bodyOf("Query Store Memory Clerk");
+  out.qsClerk = bodyOf("Query Store Memory Clerks");
   out.qsOverview = bodyOf("Query Store Overhead (per server)");
   out.heatmapEmpty = bodyOf("Query Heatmap");
   out.heatmapEmptyMessage = heatmapMessage;

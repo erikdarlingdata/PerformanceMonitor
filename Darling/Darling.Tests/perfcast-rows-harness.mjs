@@ -9,6 +9,17 @@ import { withDocumentListeners } from "./web-picker-driver.mjs";
 
 const jsDir = process.argv[2];
 globalThis.Node = class {};
+class Drawn extends Node {
+  constructor() { super(); this.children = []; this.textContent = ""; this.dataset = {}; }
+  appendChild(child) { this.children.push(child); return child; }
+  setAttribute() {}
+  addEventListener() {}
+}
+const texts = (node, out = []) => {
+  if (Array.isArray(node)) node.forEach((child) => texts(child, out));
+  else if (node) { out.push(node.textContent); texts(node.children || [], out); }
+  return out;
+};
 globalThis.document = withDocumentListeners({ createElement: () => ({}), createElementNS: () => ({}), createTextNode: () => ({}) });
 
 const asked = [];
@@ -24,6 +35,8 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "perfcast-rows-"));
 try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
+  /* The view's two tables are not looked at here, only the sentences the page draws beside them. */
+  fs.writeFileSync(path.join(scratch, "panels.js"), "export function gridTable() { return null; }");
   const page = await import(pathToFileURL(path.join(scratch, "pages", "perfcast.js")).href);
 
   const finding = (subject, used, value, unit, more) => ({
@@ -45,11 +58,27 @@ try {
   }).slice(1);
 
   const read = await page.readProjection({ server: "srv-a", lookback: 28, ahead: 28, multiplier: 1, step: null });
+  /* #13751: how often the whole page draws each note. */
+  globalThis.document.createElement = () => new Drawn();
+  const times = (findings, note) => {
+    const data = {
+      cpu: { limit: { resource: "CPU", value: 100, unit: "percent", basis: "B" }, state: "not_reached", sentence: "S", queries_multiplier_applied: 1 },
+      limits: { findings, findings_note: "findings note" },
+      plan_risk: { state: "nothing_flagged", sentence: "P", queries: [], queries_left_off: 0 },
+    };
+    const view = page.perfcastView({ res: { data }, hours: [], cut: false }, { multiplier: 1 }, () => {});
+    return texts(view).filter((text) => text === note).length;
+  };
+  const drawn = [
+    times([finding("close", 5, 10, "MB")], "findings note"),
+    times([], "findings note"),
+  ];
   process.stdout.write(JSON.stringify({
     rows: rows.map((r) => [r.use, r.limit, r.state_text]),
     asked,
     hours: read.hours.map((h) => h.hour),
     cut: read.cut,
+    drawn,
   }));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

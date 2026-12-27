@@ -95,6 +95,36 @@ public sealed class CollectorRunEmptyReasonTests
         Assert.Equal(new CollectorRunFacts(1, 1, Last, 0).ProcedureStatsEmpty(24).Message, new CollectorRunFacts(1, 1, Last, 0).ProcedureStatsEmpty(24, 3).Message);
     }
 
+    /// <summary>#13750: too few logged runs up to the end of a range prove a new collector only when that log still covers the range.</summary>
+    [Fact]
+    public void ProcedureStats_OverARangeTheRunHistoryLost_DoesNotCallTheCollectorNew()
+    {
+        var end = new DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Unspecified);
+        var range = new WatchedRange("procedure_stats", end.AddHours(-1), end, 5, false);
+        var none = new CollectorRunFacts(0, 0, null, null);
+        /* The last one ends just after the run history starts, on a server that is older than the range. */
+        foreach (var lost in new[]
+        {
+            range with { LogFromUtc = end.AddDays(9) },
+            range with { ServerAddedUtc = end.AddDays(9) },
+            range with { LogFromUtc = end.AddMinutes(-5), ServerAddedUtc = end.AddDays(-9) },
+        })
+        {
+            var verdict = lost.Judge();
+            var json = DarlingMcpDataTools.EmptyProcedureStatsStatus(none, 1, watched: verdict);
+            Assert.Equal("unavailable", Field(json, "status"));
+            Assert.DoesNotContain("not yet", Field(json, "message"), StringComparison.Ordinal);
+            Assert.Contains(verdict.Sentence!, Field(json, "message"), StringComparison.Ordinal);
+            Assert.DoesNotContain("not yet", DatabasesLeftOut.ProcedureBanner(["Gone"], 0, none, 1, verdict), StringComparison.Ordinal);
+        }
+
+        /* A server added inside the range can have a new collector, whatever the run history covers. */
+        foreach (var young in new[] { range, range with { LogFromUtc = end.AddMinutes(-5), ServerAddedUtc = end.AddMinutes(-6) } })
+        {
+            Assert.Contains("not yet", Field(DarlingMcpDataTools.EmptyProcedureStatsStatus(none, 1, watched: young.Judge()), "message"), StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void DatabasesLeftOut_ListsTheFirstTwentyNames_AndTheNoteCarriesTheFullCount()
     {

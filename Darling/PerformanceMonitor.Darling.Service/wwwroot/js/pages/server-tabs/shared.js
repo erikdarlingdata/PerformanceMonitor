@@ -13,6 +13,7 @@ import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS, CATEGORICAL_COLORS } from "../../charts.js";
+import { bucketMsOf } from "../../chart-gaps.js";
 import { historyTarget, procedurePoints } from "../stats-history.js";
 import { mergeSeriesRows } from "../../multi-picker.js";
 import { findingTitle, severityLabel, mergeBySentence, chainLine } from "../analysis-findings.js";
@@ -905,6 +906,7 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
     format: opts.format,
     unit: opts.unit,
     emptyText: opts.emptyText,
+    emptyTextFrom: opts.emptyTextFrom,
     /* #7682: a series with no measured value is left out (CPU's Other and Total on a Linux server), and the reply's footNoteKey field says why under the chart. */
     hideEmptySeries: opts.hideEmptySeries === true,
     footNoteKey: opts.footNoteKey,
@@ -1065,8 +1067,8 @@ export const SERVER_CONNECTION_PANEL = {
   stats: [
     { key: "server_connection.message", label: "Connection", format: "text", sentence: true, localizeText: true, localizeMinutes: true, sinceKey: "server_connection.since" },
     { key: "server_connection.status", label: "Collection", format: "status", small: true },
-    { key: "server_connection.since", label: "Unreachable since", format: "time", small: true },
-    { key: "server_connection.next_connect_attempt", label: "Next retry", format: "time", small: true },
+    { key: "server_connection.since", label: "Unreachable since", format: "time", small: true, wrap: true },
+    { key: "server_connection.next_connect_attempt", label: "Next retry", format: "time", small: true, wrap: true },
   ],
 };
 
@@ -1332,6 +1334,8 @@ const SERIES_TRENDS = {
   tempdb_file_io: {
     title: "tempdb File I/O Latency",
     subtitle: "avg read plus write latency per tempdb file",
+    /* #13745: an idle bucket has no point, so the steps are uneven and only the bucket's width can judge a gap. */
+    bucketGaps: true,
     seriesKey: "file_name",
     emptyText: "No tempdb file I/O samples in this window.",
     emptyWins: true,
@@ -1341,7 +1345,7 @@ const SERIES_TRENDS = {
         title: "Read plus write latency",
         unit: "ms",
         value: (r) => (r.avg_read_latency_ms == null && r.avg_write_latency_ms == null ? null : (r.avg_read_latency_ms || 0) + (r.avg_write_latency_ms || 0)),
-        empty: "No tempdb file I/O samples in this window.",
+        empty: "No reads or writes in this window.",
       },
     ],
   },
@@ -1374,6 +1378,10 @@ export function seriesTrendPanel(server, ctx, kind) {
     if (res.kind === "empty") return mount(body, [keptWindowStrip(res), panelEmptyStrip(spec, res)]);
     const series = (res.data.series || []).filter((s) => s && s[spec.seriesKey] != null);
     if (!series.length) return mount(body, [keptWindowStrip(res), dataClaimStrip(res.data, spec) || emptyStrip(spec.emptyText)]);
+    /* Every row's time, also of a row with no figure: it still marks a collection. */
+    const bucketMs = spec.bucketGaps
+      ? bucketMsOf(res.data.bucket_minutes, series.flatMap((s) => (s.trend || []).map((r) => { const d = parseUtc(r.time); return d ? d.getTime() : NaN; })))
+      : null;
     /* #3653 A5: the payload's baseline discontinuities as a notice above the charts. */
     const draw = (chart) => {
       /* A file or collector keeps its colour in every chart of the panel: the palette index is its place in the read, not in the
@@ -1400,6 +1408,7 @@ export function seriesTrendPanel(server, ctx, kind) {
               /* #7670: the ticks are picked in the unit the labels print in, so a 78 s top reads 0, 0.5, 1.0, 1.5 min and not 20 s steps rounded to 0.3, 0.7 min. */
               sizeUnit: chart.unit === "ms" ? "ms" : null,
               ...windowFromHours(res.keptHours || ctx.hours),
+              bucketMs,
             }, "series-trend|" + server + "|" + kind + "|" + chart.unit, chartZoomScope(ctx.hours)),
           ]
         : [spec.charts.length > 1 ? el("h4", { text: chart.title }) : null, dataClaimStrip(res.data, spec) || emptyStrip(chart.empty)];

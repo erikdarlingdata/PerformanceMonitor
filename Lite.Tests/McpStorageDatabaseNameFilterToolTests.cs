@@ -593,4 +593,86 @@ VALUES ($1, $2, $3, $4, $5, $6, 'ROWS', '', 100, 10, 10, 81920, 81920, 20, 30, 6
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.TryGetProperty("status", out var status) ? status.GetString() ?? "" : "rows";
     }
+
+    // ── get_pvs_stats: a distributed group's forwarder and a name on the newest list of databases (#13738) ──
+
+    private static string MessageOf(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.GetProperty("message").GetString() ?? "";
+    }
+
+    [Fact]
+    public async Task PvsStats_ADistributedGroupsForwarder_CarriesTheNote_UntilItIsTheGlobalPrimary()
+    {
+        await SeedPvsAsync("master", 5, 10);
+        await ExecAsync("INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'AG1','NODE1','PRIMARY',true)",
+            _nextId++, Minute(8), _serverId, ServerName);
+        await ExecAsync("INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) VALUES ($1,$2,$3,$4,'AG1','AgDb','NODE1',true)",
+            _nextId++, Minute(8), _serverId, ServerName);
+        const string Link = "INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'DAG1','AG1',$5,true)";
+
+        // A group's own primary with no distributed group holds no secondary copy.
+        Assert.Null(SecondaryNoteOf(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName)));
+
+        await ExecAsync(Link, _nextId++, Minute(8), _serverId, ServerName, "SECONDARY");
+        var note = SecondaryNoteOf(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName));
+        Assert.StartsWith("1 database", note, StringComparison.Ordinal);
+        Assert.Equal(note, (await _dataService.GetPvsStatsLatestWithNoteAsync(_serverId, _serverManager)).SecondaryNote);
+
+        var empty = await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName, database_name: "AgDb");
+        Assert.Equal("empty", StatusOf(empty));
+        Assert.Equal(note, SecondaryNoteOf(empty));
+        Assert.DoesNotContain("Check the database", MessageOf(empty), StringComparison.Ordinal);
+
+        // After a failover of the distributed group the newest snapshot decides.
+        await ExecAsync(Link, _nextId++, Minute(6), _serverId, ServerName, "PRIMARY");
+        Assert.Null(SecondaryNoteOf(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName)));
+
+        // A forwarder that is also a plain secondary of a second group: each copy's sentence names its own server.
+        await ExecAsync(Link, _nextId++, Minute(5), _serverId, ServerName, "SECONDARY");
+        await ExecAsync("INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'AG2','NODE1','SECONDARY',true)",
+            _nextId++, Minute(8), _serverId, ServerName);
+        await ExecAsync("INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) VALUES ($1,$2,$3,$4,'AG2','PlainDb','NODE1',true)",
+            _nextId++, Minute(8), _serverId, ServerName);
+        var plain = SecondaryNoteOf(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName, database_name: "PlainDb"));
+        Assert.Contains("primary replica", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("global primary", plain, StringComparison.Ordinal);
+        Assert.Contains("global primary", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("primary replica", note, StringComparison.Ordinal);
+        Assert.Equal(plain + " " + note, SecondaryNoteOf(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName)));
+    }
+
+    [Fact]
+    public async Task PvsStats_AChosenDatabaseOnTheNewestList_IsNotQuestioned_AndOneThatLeftItIs()
+    {
+        await SeedPvsAsync("master", 5, 10);
+        const string Config = "INSERT INTO database_config (config_id, capture_time, server_id, server_name, database_name, state_desc, is_accelerated_database_recovery_on) VALUES ($1,$2,$3,$4,$5,CASE WHEN $5 = 'OfflineDb' THEN 'OFFLINE' ELSE 'ONLINE' END,$6)";
+        await ExecAsync(Config, _nextId++, Minute(60), _serverId, ServerName, "OfflineDb", false);
+        await ExecAsync(Config, _nextId++, Minute(120), _serverId, ServerName, "GoneDb", true);
+        await ExecAsync(Config, _nextId++, Minute(60), _serverId, ServerName, "AdrOffDb", false);
+        await ExecAsync(Config, _nextId++, Minute(60), _serverId, ServerName, "AdrOnDb", true);
+
+        foreach (var (database, questioned) in new[] { ("AdrOffDb", false), ("AdrOnDb", false), ("OfflineDb", false), ("GoneDb", true), ("adronDB", true) })
+        {
+            var reply = await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName, database_name: database);
+            Assert.Equal("empty", StatusOf(reply));
+            Assert.Null(SecondaryNoteOf(reply));
+            Assert.Equal(questioned, MessageOf(reply).Contains("Check the database name", StringComparison.Ordinal));
+            Assert.Equal(database == "AdrOffDb", MessageOf(reply).Contains("recovery is off", StringComparison.Ordinal));
+            Assert.Equal(database == "OfflineDb", MessageOf(reply).Contains("OFFLINE", StringComparison.Ordinal));
+        }
+
+        // A name that the server's exclusion list covers is told as such, listed or not.
+        _serverManager.GetEnabledServers()[0].ExcludedDatabases = ["Excl*"];
+        var excluded = MessageOf(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName, database_name: "ExclDb"));
+        Assert.Contains("excluded databases", excluded, StringComparison.Ordinal);
+        Assert.DoesNotContain("Check the database", excluded, StringComparison.Ordinal);
+
+        // At a time before the newest list, the list of that time answers.
+        await SeedPvsAsync("master", 100, 10);
+        var asOf = Minute(90).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        foreach (var (database, questioned) in new[] { ("GoneDb", false), ("AdrOnDb", true) })
+            Assert.Equal(questioned, MessageOf(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName, database_name: database, as_of: asOf)).Contains("Check the database name", StringComparison.Ordinal));
+    }
 }

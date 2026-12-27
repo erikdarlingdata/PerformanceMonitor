@@ -361,6 +361,8 @@ export const SERVER_TABS = [
         sourceKey: "source",
         bySource: BLOCKING_BY_SOURCE,
         emptyText: "No blocked process reports in this window: an empty trend here means none were captured, not that nothing was collected.",
+        /* #13750: with the blocked process threshold at 0 only the snapshots looked. The report panel below says why. */
+        emptyTextFrom: (data) => (data && data.hints && data.hints.blocked_process_threshold_note ? "No blocking in the DMV snapshots of this window." : null),
       }),
       linePanel("Deadlock Trend", "get_deadlock_trend", { server, hours: ctx.hours }, "trend", "time", COUNT_SERIES, {
         format: "int",
@@ -502,7 +504,16 @@ export const SERVER_TABS = [
             2,
             null,
             /* #7545: why some rows have no XML, from the reply that folded the left-out reports into the grid. */
-            ["left_out_note"]
+            ["left_out_note"],
+            null,
+            null,
+            null,
+            null,
+            false,
+            null,
+            false,
+            /* #13750: the one place on this tab that says why there are no reports. */
+            { emptyNoteKey: "blocked_process_threshold_note" }
           ),
         false
       ),
@@ -748,7 +759,7 @@ export const SERVER_TABS = [
         { orderRows: orderRegressionRows, loadingViz: GRID_LOADING_VIZ }
       )),
       /* #3797: the clutter view. ONE fetch, three panels — the per-database rows, the per-server QDS wait
-         block and the per-server memory clerk — because the read composes four arms over two raw hypertables
+         block and the per-server memory clerks — because the read composes four arms over two raw hypertables
          and three separate fetches of it would pay for that three times on one tab (the fanout() reason).
 
          include_fleet_median is deliberately NOT sent. It walks query_store_stats and wait_stats fleet-wide
@@ -757,11 +768,11 @@ export const SERVER_TABS = [
          not computed, which an agent calling the tool can ask for and this page does not.
 
          The last two panels are SERVER blocks beside DATABASE rows, and their titles say so: the QDS_* waits
-         and the Query Store memory clerk are instance-wide, and nothing on this page attributes them to a
+         and the Query Store memory clerks are instance-wide, and nothing on this page attributes them to a
          database. Each shows the payload's own note as its notice — the wait block because the proxy is the
          NON-sleep QDS types only and a reader who takes it for the whole of Query Store's cost is reading it
-         wrong, the clerk because its absence is a RANK (outside the collector's top 25) and not a zero. */
-      ...lazyPanels([{ title: "Query Store Clutter", viz: GRID_LOADING_VIZ }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerk", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
+         wrong, the clerks because their absence is a RANK (outside the collector's top 25) and not a zero. */
+      ...lazyPanels([{ title: "Query Store Clutter", viz: GRID_LOADING_VIZ }, { title: "Query Store Overhead (per server)", viz: "table" }, { title: "Query Store Memory Clerks", viz: "stat", span: 1 }], () => fanout("get_query_store_clutter", { server, hours: ctx.hours, limit: 50 }, [
         {
           title: "Query Store Clutter",
           subtitle: "per database, worst first",
@@ -799,7 +810,7 @@ export const SERVER_TABS = [
             "collection on purpose, so their absence here is the filter working, not a quiet server.",
         },
         {
-          title: "Query Store Memory Clerk",
+          title: "Query Store Memory Clerks",
           subtitle: SNAPSHOT,
           span: 1,
           dbScope: "server",
@@ -1090,14 +1101,25 @@ export const SERVER_TABS = [
         "newest 100 runs, steps and job outcomes",
         "No SQL Agent job runs were retained in this window."
       ),
-      tablePanelPlain(
+      tablePanel(
         "Index Usage",
         "get_index_usage",
         { server },
         "indexes",
         INDEX_COLUMNS,
         "daily collection",
-        "No index usage rows recorded. Index and object stats are collected daily."
+        "No index usage rows recorded. Index and object stats are collected daily.",
+        2,
+        "readable_secondary_note",
+        null,
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        false,
+        { emptyLine: true }
       ),
     ],
   },

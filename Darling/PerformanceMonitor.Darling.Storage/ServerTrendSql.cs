@@ -378,7 +378,7 @@ public static class ServerTrendSql
     /// The tempdb per-file I/O latency trend for <paramref name="nameCount"/> files in one query, grouped by file and bucket: average
     /// read and write latency (summed stall ms over summed operations). The <c>file_name IN (...)</c> list takes $4 onward and the
     /// bucket width the parameter after it. A row with interval 0 or a NULL operation or stall delta is left out of the sums. A bucket
-    /// with no usable read row is dropped, and one with usable rows but no reads (or writes) reads 0 ms for that side, as the chart does.
+    /// with no usable read row is dropped, and one with usable rows but no reads (or writes) is NULL for that side (#13745).
     /// </summary>
     public static string TempDbFileIo(int nameCount)
     {
@@ -404,8 +404,8 @@ public static class ServerTrendSql
             SELECT
                 file_name,
                 GREATEST(date_bin(CAST({{widthParam}} AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-                CASE WHEN SUM(rated_reads) > 0 THEN SUM(rated_stall_read_ms) / SUM(rated_reads) ELSE 0 END AS avg_read_latency_ms,
-                CASE WHEN SUM(rated_writes) > 0 THEN SUM(rated_stall_write_ms) / SUM(rated_writes) ELSE 0 END AS avg_write_latency_ms,
+                CASE WHEN SUM(rated_reads) > 0 THEN SUM(rated_stall_read_ms) / SUM(rated_reads) END AS avg_read_latency_ms,
+                CASE WHEN SUM(rated_writes) > 0 THEN SUM(rated_stall_write_ms) / SUM(rated_writes) END AS avg_write_latency_ms,
                 MIN(collection_time) AS first_collection_time,
                 COUNT(*) AS collection_count
             FROM rated

@@ -99,6 +99,34 @@ public sealed class FinOpsHighImpactReaderLiveTests
         }
     }
 
+    /// <summary>#13749: 20 equal hashes are 5% each on the raw statement, though it keeps 5 of them, and a zero total has no share.</summary>
+    [Fact]
+    public async Task StorageRead_Shares_AreOfEveryHashInTheWindow_NotOfTheListedOnes()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live high-impact reader test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        var at = DarlingMcpTestData.Naive(DateTime.UtcNow).AddHours(-1);
+        for (var i = 1; i <= 20; i++)
+        {
+            await Plant(connection, ct, at, "0xEQ" + i.ToString("D2"), "Db0", exec: 10, cpuUs: 100_000L, elapsedUs: 200_000L, reads: 1_000L, writes: 0L, grantKb: 1_024L);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rows = await DarlingFinOpsHighImpactReader.ReadAsync(dataSource, ServerId, 24, 60, ct, topN: 5);
+
+        Assert.Equal(5, rows.Count);
+        Assert.All(rows, r =>
+        {
+            Assert.Equal(new decimal?[] { 5m, 5m, 5m, null, 5m, 5m }, new decimal?[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.WritesShare, r.MemoryShare, r.ExecutionsShare });
+        });
+    }
+
     /// <summary>
     /// #7166: max_grant_kb is a lifetime high-water mark, so a steady 1 GB grant seen in 96 collection rows is 1 GB,
     /// not 96 GB, and it ranks below a 50 GB grant seen once. Across plans the figure is the NEWEST row's reading:
@@ -174,7 +202,7 @@ public sealed class FinOpsHighImpactReaderLiveTests
     private static void AssertRow(
         (string Hash, string Db, long Exec, decimal Cpu, decimal Dur, long Reads, long Writes, decimal Mem, decimal[] Shares, int Score) e,
         string hash, string db, long exec, decimal cpu, decimal dur, long reads, long writes, decimal? mem,
-        decimal[] shares, int score, string sample, string full)
+        decimal?[] shares, int score, string sample, string full)
     {
         Assert.Equal(e.Hash, hash);
         Assert.Equal(e.Db, db);
@@ -184,7 +212,7 @@ public sealed class FinOpsHighImpactReaderLiveTests
         Assert.Equal(e.Reads, reads);
         Assert.Equal(e.Writes, writes);
         Assert.Equal(e.Mem, mem);
-        Assert.Equal(e.Shares, shares);
+        Assert.Equal(Array.ConvertAll(e.Shares, v => (decimal?)v), shares);
         Assert.Equal(e.Score, score);
         Assert.Equal("SELECT " + e.Hash + ";", sample);
         Assert.Equal("SELECT " + e.Hash + ";", full);

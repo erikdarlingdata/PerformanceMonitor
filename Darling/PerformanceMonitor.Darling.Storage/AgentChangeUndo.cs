@@ -36,7 +36,8 @@ public sealed record AgentChangeRow(
     string? UndoneBy,
     int? MutedAlerts,
     ForceReviewMark? ForceReview = null,
-    string? ServerName = null)
+    string? ServerName = null,
+    bool DeletedSince = false)
 {
     /// <summary>What the Server column and the MCP answer show (#6310): the registry's name, or the id with "(removed)" when the server
     /// is no longer registered; empty for a change with no server.</summary>
@@ -54,10 +55,12 @@ public sealed record AgentChangeRow(
     /// <summary>True for a plan force or unforce (#5632, step 9) or a plan guide create or drop (#6569): the server's state decides its undo, not the journal's result.</summary>
     public bool IsPlanChange => Kind is AgentChangeKinds.PlanForce or AgentChangeKinds.PlanUnforce or AgentChangeKinds.PlanGuideCreate or AgentChangeKinds.PlanGuideDrop;
 
-    /// <summary>True when an undo can be tried: nobody undid it, it is inside the window, and the kind has an undo. A store kind needs a done
+    /// <summary>True when an undo can be tried: nobody undid it, it is inside the window, no later change in the journal deleted its object
+    /// (<see cref="DeletedSince"/>, #13742), and the kind has an undo. A person's own delete is not journaled, so the undo still checks. A store kind needs a done
     /// change. A plan force or unforce may be done, failed or unknown, because the undo reads the server first and decides from what it finds.</summary>
     public bool CanTryUndo(DateTime nowUtc) =>
         UndoneAtUtc is null
+        && !DeletedSince
         && nowUtc - CalledAtUtc <= AgentChangeUndo.Window
         && (IsPlanChange || (Result == AgentChangeResult.Done && AgentChangeUndo.UndoableKinds.Contains(Kind ?? "")));
 }
@@ -181,6 +184,7 @@ LEFT JOIN LATERAL (
     ORDER BY y.journal_id DESC LIMIT 1) AS u ON true
 WHERE c.event = 'action_called' AND c.event_time >= $1 AND ($3::bigint IS NULL OR c.journal_id = $3)
   AND ($4::uuid IS NULL OR c.request_id = $4)
+  AND ($5::text[] IS NULL OR c.detail->'target'->>'id' = ANY($5))
 ORDER BY c.event_time DESC, c.journal_id DESC
 LIMIT $2";
 
@@ -273,6 +277,8 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         var enabled = await ReadEnabledAsync(connection, null, cancellationToken);
         var changes = await ReadChangesAsync(connection, since, limit, null, requestId, cancellationToken);
+        /* The unfiltered list is the newest changes, so it holds every change later than any row on it. One request's rows do not. */
+        changes = MarkDeletedSince(changes, requestId is null ? changes : await LaterChangesAsync(connection, changes, cancellationToken));
 
         for (var i = 0; i < changes.Count; i++)
         {
@@ -299,12 +305,13 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
         return new AgentChangesRead(enabled, changes, refusals);
     }
 
-    private async Task<List<AgentChangeRow>> ReadChangesAsync(NpgsqlConnection connection, DateTime since, int limit, long? calledId, Guid? requestId, CancellationToken cancellationToken)
+    private async Task<List<AgentChangeRow>> ReadChangesAsync(NpgsqlConnection connection, DateTime since, int limit, long? calledId, Guid? requestId, CancellationToken cancellationToken, string[]? targetIds = null)
     {
         var changes = new List<AgentChangeRow>();
         await using var command = Command(connection, null, ListSql, P(since), P(limit),
             new NpgsqlParameter<long?> { TypedValue = calledId, NpgsqlDbType = NpgsqlDbType.Bigint },
-            new NpgsqlParameter<Guid?> { TypedValue = requestId, NpgsqlDbType = NpgsqlDbType.Uuid });
+            new NpgsqlParameter<Guid?> { TypedValue = requestId, NpgsqlDbType = NpgsqlDbType.Uuid },
+            new NpgsqlParameter<string[]?> { TypedValue = targetIds, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -321,6 +328,65 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
         }
 
         return changes;
+    }
+
+    /// <summary>What a change acted on, equal for two changes of one object. The server counts only where it is part of the object's key.</summary>
+    private readonly record struct ChangedObject(string Kind, string Id, int ServerId, string Database);
+
+    /// <summary>The object of a change and whether the change removed it, or null for a kind with no stored object (a force, a kill, an eviction).</summary>
+    private static (ChangedObject Object, bool Removed)? ObjectOf(AgentChangeRow row)
+    {
+        var guide = row.Kind is AgentChangeKinds.PlanGuideCreate or AgentChangeKinds.PlanGuideDrop;
+        if (row.Kind is not { } kind || (!guide && !UndoableKinds.Contains(kind)))
+            return null;
+        var target = (JsonNode.Parse(row.DetailJson) as JsonObject)?["target"] as JsonObject;
+        var after = guide || row.ResultJson is null ? null : AfterImageNode(kind, (JsonNode.Parse(row.ResultJson) as JsonObject)?["after"]);
+        /* The create tools journal no target id: the new rule's id is in the after image. */
+        var id = target?["id"]?.ToString();
+        if (string.IsNullOrWhiteSpace(id))
+            id = (after as JsonObject)?["id"]?.ToString();
+        if (string.IsNullOrWhiteSpace(id))
+            return null;
+
+        var removed = guide ? kind == AgentChangeKinds.PlanGuideDrop : after is null;
+        if (kind == AgentChangeKinds.CustomRule && id.StartsWith("Custom:", StringComparison.OrdinalIgnoreCase))
+            id = id[7..];
+        if (kind is AgentChangeKinds.Mute or AgentChangeKinds.CustomRule)
+            return (new ChangedObject(kind, id, 0, ""), removed);
+        var server = target?["server_id"] is JsonValue sv && sv.TryGetValue(out int s) ? s : row.ServerId ?? 0;
+        return (new ChangedObject(guide ? AgentChangeKinds.PlanGuideCreate : kind, id, server, target?["database"]?.ToString() ?? ""), removed);
+    }
+
+    /// <summary>#13742: sets <see cref="AgentChangeRow.DeletedSince"/> on each change whose object the newest later change removed. Only a done
+    /// change that nobody undid counts, so an object that was put back or set again is not deleted.</summary>
+    private static List<AgentChangeRow> MarkDeletedSince(List<AgentChangeRow> changes, IReadOnlyList<AgentChangeRow> later)
+    {
+        var newest = new Dictionary<ChangedObject, (long CalledId, bool Removed)>();
+        foreach (var row in later)
+        {
+            if (row.Result == AgentChangeResult.Done && row.UndoneAtUtc is null && ObjectOf(row) is { } change
+                && (!newest.TryGetValue(change.Object, out var known) || row.CalledId > known.CalledId))
+                newest[change.Object] = (row.CalledId, change.Removed);
+        }
+
+        return changes.ConvertAll(row => ObjectOf(row) is { Removed: false } change
+            && newest.TryGetValue(change.Object, out var last) && last.Removed && last.CalledId > row.CalledId
+                ? row with { DeletedSince = true }
+                : row);
+    }
+
+    /// <summary>The journal's changes to the objects of <paramref name="changes"/> since the oldest of them: a read filtered to one request
+    /// or one change does not hold them. Reads nothing when no change left an object behind.</summary>
+    private async Task<List<AgentChangeRow>> LaterChangesAsync(NpgsqlConnection connection, List<AgentChangeRow> changes, CancellationToken cancellationToken)
+    {
+        var left = changes.Where(c => c.UndoneAtUtc is null && ObjectOf(c) is { Removed: false }).ToList();
+        if (left.Count == 0)
+            return [];
+        /* A custom rule's target is journaled as its number or as Custom:<number>. */
+        var ids = left.Select(c => ObjectOf(c)!.Value.Object)
+            .SelectMany(o => o.Kind == AgentChangeKinds.CustomRule ? new[] { o.Id, "Custom:" + o.Id } : [o.Id])
+            .Distinct(StringComparer.Ordinal).ToArray();
+        return await ReadChangesAsync(connection, left.Min(c => c.CalledAtUtc), 1000, null, null, cancellationToken, ids);
     }
 
     /// <summary>The alerts muted since a mute change was made, newest first; empty for any other kind.</summary>
@@ -368,13 +434,17 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
     public async Task<AgentChangeRow?> GetAsync(long calledId, CancellationToken cancellationToken = default)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
-        return await ReadAsync(connection, calledId, cancellationToken);
+        if (await ReadAsync(connection, calledId, cancellationToken) is not { } row)
+            return null;
+        List<AgentChangeRow> one = [row];
+        return MarkDeletedSince(one, await LaterChangesAsync(connection, one, cancellationToken))[0];
     }
 
     private async Task<AgentChangeRow?> ReadAsync(NpgsqlConnection connection, long calledId, CancellationToken cancellationToken) =>
         (await ReadChangesAsync(connection, DateTime.UnixEpoch, 1, calledId, null, cancellationToken)).SingleOrDefault();
 
-    /// <summary>#6979: the calls of one request, oldest first, in the list's own row shape and by the list's own SQL (<see cref="ListSql"/>). Writes nothing.</summary>
+    /// <summary>#6979: the calls of one request, oldest first, in the list's own row shape and by the list's own SQL (<see cref="ListSql"/>). Writes nothing.
+    /// It does not set <see cref="AgentChangeRow.DeletedSince"/>: the report notice names the changes and offers no undo.</summary>
     public async Task<IReadOnlyList<AgentChangeRow>> ChangesOfRequestAsync(Guid requestId, CancellationToken cancellationToken = default)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);

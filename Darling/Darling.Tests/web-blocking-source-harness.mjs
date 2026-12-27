@@ -150,6 +150,31 @@ BODIES.deadlockLossCut = {
   },
 };
 
+/* #13750: a server with the blocked process threshold at 0, where the snapshots saw nothing, and one with it on that was quiet. */
+{
+  const quiet = "No blocking was recorded for SRV1 in the last 24 hours. 2880 collector runs did execute over this window, so this is a genuine all-clear rather than missing data: see hints.captures for which collectors ran and when.";
+  const off = "Blocked process reports are off on this server because 'blocked process threshold (s)' is 0. Blocking is still answered from DMV snapshots. To turn reports on, set the threshold with sp_configure.";
+  const why = "The blocked process threshold is 0 on this server, so no blocked process report was raised and nothing was watched.";
+  const clear = { window_truncated: false, window_state: "all_clear", truncation_note: null };
+  const answers = (note) => ({
+    trend: { status: "empty", message: quiet, hints: { ...clear, ...note }, source: null },
+    stats: { source: null, blocking_duration: [], deadlock_severity: [] },
+    blocking: { status: "empty", message: "No blocking events found in this window.", hints: { ...clear, ...note } },
+  });
+  BODIES.thresholdOn = { ...answers({}), xml: { status: "empty", message: "No blocked process report XML available in this window.", hints: clear } };
+  BODIES.thresholdOff = {
+    ...answers({ blocked_process_threshold_note: off }),
+    xml: { status: "unavailable", message: "No blocked process report XML available in this window. " + why,
+      hints: { effective_start: null, window_truncated: true, window_state: "every_run_failed", truncation_note: why, blocked_process_threshold_note: off } },
+  };
+  const cut = "Only 10:00 to 11:00 was watched, and nothing was found in it.";
+  BODIES.thresholdOffPart = {
+    ...BODIES.thresholdOff,
+    xml: { status: "empty", message: "No blocked process report XML available in this window. " + cut,
+      hints: { effective_start: null, window_truncated: true, window_state: "partly_watched", truncation_note: cut, blocked_process_threshold_note: off } },
+  };
+}
+
 /* #7682: the CPU tab's CPU Utilization chart. A server that cannot report host CPU (SQL Server on Linux before 2025 CU1) answers null Other and Total on
    every sample plus a host_cpu_note; a server that can answers numbers and no note. */
 const cpuSamples = (other) => [0, 1, 2].map((i) => ({ sample_time: "2026-01-01T0" + i + ":00:00.0000000Z", sql_server_cpu: 10 + i, other_process_cpu: other, total_cpu: other == null ? null : 10 + i + other }));
@@ -200,7 +225,11 @@ globalThis.fetch = async (url) => {
         ? body.deadlockTrend || {}
         : u.includes("/get_deadlocks")
           ? body.deadlocks || {}
-          : {};
+          : u.includes("/get_blocked_process_xml")
+            ? body.xml || {}
+            : /\/get_blocking\b(?!_)/.test(u)
+              ? body.blocking || {}
+              : {};
   return { status: 200, ok: true, text: async () => JSON.stringify(answer) };
 };
 

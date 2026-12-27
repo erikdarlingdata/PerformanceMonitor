@@ -48,8 +48,8 @@ public enum ObjectUsageResetReasons
     Restart = 1,
 
     /// <summary>An instance answered for the first time in the window (a failover, or read-only routing to another node). Its counters were
-    /// counted whole unless <see cref="NodeBaseline"/> is also set. A return to an instance already seen is not a reset: its counters are
-    /// measured from that instance's own last snapshot.</summary>
+    /// counted whole unless <see cref="NodeBaseline"/> is also set. A return to an instance already seen does not reset it: its counters
+    /// are measured from that instance's own last snapshot.</summary>
     NodeChanged = 2,
 
     /// <summary>A counter went down. The DMV was cleared without a restart: the database went offline and online (or AUTO_CLOSE closed it),
@@ -62,6 +62,10 @@ public enum ObjectUsageResetReasons
     /// <summary>With <see cref="NodeChanged"/>: the new instance had been up since before the window, so its counters may hold use from before
     /// it. Nothing of this snapshot was counted; its counters are measured from here, and its last-seen stamps count.</summary>
     NodeBaseline = 16,
+
+    /// <summary>An instance already seen answered again, and the one before it has not been read since (#13739). Its own counters are not
+    /// reset. Worked out per window, never stored in the chain.</summary>
+    NodeReturned = 32,
 }
 
 /// <summary>A snapshot the window treated as a counter reset.</summary>
@@ -70,7 +74,8 @@ public enum ObjectUsageResetReasons
 /// <param name="FromServerName">The answering instance of the snapshot before it, when known.</param>
 /// <param name="ToServerName">The answering instance of this snapshot, when known.</param>
 /// <param name="BlindFrom">For a clear of the counters: the same instance's last snapshot before it. Use after that and
-/// before the clear was wiped and cannot be shown. Null where nothing was lost (an instance seen first).</param>
+/// before the clear was wiped and cannot be shown. For a change of the answering instance: the last snapshot of the one that
+/// answered before, whose later use was never read. Null where nothing was lost, or where that instance was read again.</param>
 public sealed record ObjectUsageReset(
     DateTime CollectionTime, ObjectUsageResetReasons Reasons, string? FromServerName, string? ToServerName, DateTime? BlindFrom = null)
 {
@@ -117,8 +122,8 @@ public sealed record ObjectUsageTotals(
 /// <param name="AnsweringServerNames">Every answering instance, in order first seen.</param>
 /// <param name="Objects">One row per table or indexed view seen.</param>
 /// <param name="IndexResets">Times one index's counters were cleared on their own and only it was counted whole.</param>
-/// <param name="BlindTime">Time the window could not see, summed per clear from the prior snapshot. An upper
-/// bound.</param>
+/// <param name="BlindTime">Time the window could not see: each reset's blind time, with time that two of them cover counted
+/// once. An upper bound.</param>
 public sealed record ObjectUsageWindowResult(
     DateTime? CoveredFrom,
     DateTime? CoveredTo,
@@ -134,7 +139,7 @@ public sealed record ObjectUsageWindowResult(
 /// Usage totals over a window of daily <c>index_object_stats</c> snapshots for ONE database of ONE registration, correct
 /// across counter resets (#8784): the DMV is cumulative since last cleared, so this adds snapshot-to-snapshot deltas.
 /// <para><b>Per answering instance</b> (read-only routing can change the node): each snapshot is compared with the last
-/// one the SAME instance answered. A return to a seen node is not a reset. A snapshot with no instance name is taken as
+/// one the SAME instance answered. A return to a seen node does not reset it. A snapshot with no instance name is taken as
 /// the previous one.</para>
 /// <para><b>Whole-database reset</b>: <c>sqlserver_start_time</c> moved past <see cref="StartTimeTolerance"/>, or at
 /// least half of the used indexes show a counter down or a <c>last_user_*</c> stamp gone NULL
@@ -147,7 +152,8 @@ public sealed record ObjectUsageWindowResult(
 /// <para><b>Errors lean toward "used"</b>: for a decommissioning decision only an under-count is dangerous. A clear sets
 /// stamps to NULL, so any stamp read after it is in the window, and last seen is carried across every snapshot.</para>
 /// <para><b>A clear takes use with it</b>, so each reset carries <see cref="ObjectUsageReset.BlindFrom"/> and the result
-/// totals it (<see cref="ObjectUsageWindowResult.BlindTime"/>).</para>
+/// totals it (<see cref="ObjectUsageWindowResult.BlindTime"/>). So does an instance that stops answering, until it is read
+/// again without a clear.</para>
 /// <para><b>The baseline</b> is the first snapshot fed: nothing of it is counted
 /// (<see cref="ObjectUsageWindowResult.CoveredFrom"/>), though its stamps count. To start at a time, feed the newest
 /// snapshot at or before it first.</para>
@@ -159,7 +165,7 @@ public sealed class ObjectUsageWindow
     private readonly List<ObjectUsageSample> _snapshot = new();
     private readonly ObjectUsageStepper _stepper = new();
     private readonly Dictionary<int, ObjectState> _objects = new();
-    private readonly List<ObjectUsageReset> _resets = new();
+    private readonly ObjectUsageResetLedger _ledger = new();
     private readonly List<string> _servers = new();
 
     private DateTime? _snapshotTime;
@@ -212,9 +218,10 @@ public sealed class ObjectUsageWindow
             .ThenBy(o => o.ObjectId)
             .ToList();
 
+        var resets = _ledger.Resets();
         return new ObjectUsageWindowResult(
-            _stepper.Nodes.CoveredFrom, _stepper.Nodes.PreviousTime, _snapshotCount, _largestGap, _resets.ToList(), _servers.ToList(), objects, _indexResets,
-            TimeSpan.FromTicks(_resets.Sum(r => r.BlindTime.Ticks)));
+            _stepper.Nodes.CoveredFrom, _stepper.Nodes.PreviousTime, _snapshotCount, _largestGap, resets, _servers.ToList(), objects, _indexResets,
+            ObjectUsageResetLedger.BlindTime(resets));
     }
 
     /// <summary>
@@ -226,7 +233,7 @@ public sealed class ObjectUsageWindow
     {
         var result = Complete();
         return new ObjectUsageFoldPrefix(
-            result, _stepper.Nodes, _objects.ToDictionary(o => o.Key, o => (IReadOnlyCollection<int>)o.Value.IndexIds));
+            result, _stepper.Nodes, _ledger, _objects.ToDictionary(o => o.Key, o => (IReadOnlyCollection<int>)o.Value.IndexIds));
     }
 
     private void Flush()
@@ -240,15 +247,11 @@ public sealed class ObjectUsageWindow
            builder and window replay. This fold only adds up what each step says. */
         var step = _stepper.Step(time, _snapshot);
         var node = step.Node;
+        _ledger.Record(node, step.Reasons, step.BlindFrom);
 
         if (!node.IsBaseline)
         {
             _indexResets += step.IndexResets;
-            if (step.Reasons != ObjectUsageResetReasons.None)
-            {
-                _resets.Add(new ObjectUsageReset(time, step.Reasons, node.PreviousServer, node.Server, step.BlindFrom));
-            }
-
             var gap = time - node.PreviousTime!.Value;
             if (_largestGap is not { } largest || gap > largest)
             {
@@ -323,6 +326,7 @@ public sealed class ObjectUsageWindow
 /// <summary>A fold over the first stretch of a window, kept so the replay of the rest can carry on from where it ended (#11909).</summary>
 /// <param name="Result">The fold's answer over the stretch, the snapshot where the chain's facts begin included.</param>
 /// <param name="Nodes">The node tracker as the fold left it: every instance seen so far, with its last snapshot and kept start.</param>
+/// <param name="Ledger">The stretch's resets, and which instances it left with use still unread.</param>
 /// <param name="IndexIds">The index ids each object had in the stretch, which a count of them cannot be added to the replay's.</param>
 internal sealed record ObjectUsageFoldPrefix(
-    ObjectUsageWindowResult Result, ObjectUsageNodeTracker Nodes, IReadOnlyDictionary<int, IReadOnlyCollection<int>> IndexIds);
+    ObjectUsageWindowResult Result, ObjectUsageNodeTracker Nodes, ObjectUsageResetLedger Ledger, IReadOnlyDictionary<int, IReadOnlyCollection<int>> IndexIds);

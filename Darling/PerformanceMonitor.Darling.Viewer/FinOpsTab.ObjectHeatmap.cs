@@ -282,11 +282,12 @@ public partial class FinOpsTab
         ReadParts[FinOpsObjectIndexDetailGrid].Reading((databaseName, schemaName, tableName));
         var drilled = (_finopsStorageLevel, _finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable);
         return await _finopsObjectIndexLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "index detail read", _dataService.GetObjectIndexDetailAsync(server.ServerId, databaseName, schemaName, tableName, cancellationToken: ViewerReadScope.Current)),
-            data => ViewerServerTab.ClientStep(timer, "index detail bind", () =>
+            () => ViewerServerTab.Timed(timer, "index detail read", _dataService.GetObjectIndexDetailWithNoteAsync(server.ServerId, databaseName, schemaName, tableName, cancellationToken: ViewerReadScope.Current)),
+            read => ViewerServerTab.ClientStep(timer, "index detail bind", () =>
             {
+                var data = read.Rows;
                 FinOpsObjectIndexDetailGrid.ItemsSource = data;
-                FinOpsStorageCount(FinOpsStorageDrillLevel.Indexes).Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "index", "indexes") : "";
+                FinOpsStorageCount(FinOpsStorageDrillLevel.Indexes).Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "index", "indexes") + (read.SecondaryNote is { } note ? ". " + note : "") : "";
                 FinOpsObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 MarkShown(FinOpsObjectIndexDetailGrid, server);
             }),

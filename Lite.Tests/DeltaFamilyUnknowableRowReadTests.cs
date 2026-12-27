@@ -148,7 +148,7 @@ public sealed class DeltaFamilyUnknowableRowReadTests : IClassFixture<SharedDuck
     /// <summary>
     /// The file I/O latency trend: a restart's (0 stall, 0 reads) row used to render as "0.00 ms" for the file
     /// — a point at the bottom of the chart claiming instant storage. With the marker stored it is absent; a
-    /// pre-v60 row with 0 reads still reads 0 (the pre-existing idle-file convention, not this lane's).
+    /// pre-v60 row is kept, and a side with no operations has no latency (#13745).
     /// </summary>
     [Fact]
     public async Task FileIoLatencyTrend_DropsTheUnknowableRow_KeepsPreV60Rows()
@@ -164,9 +164,9 @@ public sealed class DeltaFamilyUnknowableRowReadTests : IClassFixture<SharedDuck
         var points = await _dataService.GetFileIoLatencyTrendAsync(ServerId, hoursBack: 3);
 
         Assert.Equal(new[] { t1, t3 }, points.Select(p => p.CollectionTime).ToArray());
-        Assert.Equal(10.0, points[0].AvgReadLatencyMs, precision: 6);
-        Assert.Equal(20.0, points[1].AvgReadLatencyMs, precision: 6);
-        Assert.Equal(5.0, points[1].AvgWriteLatencyMs, precision: 6);
+        Assert.Equal(10.0, points[0].AvgReadLatencyMs);
+        Assert.Equal(20.0, points[1].AvgReadLatencyMs);
+        Assert.Equal(5.0, points[1].AvgWriteLatencyMs);
 
         /* The tempdb file read is the same shape over database_name = 'tempdb'. */
         await SeedFileIoAsync(t2, reads: 0, writes: 0, stallRead: 0, stallWrite: 0, interval: 0, database: "tempdb", file: "tempdev");
@@ -174,7 +174,7 @@ public sealed class DeltaFamilyUnknowableRowReadTests : IClassFixture<SharedDuck
         var tempdb = await _dataService.GetTempDbFileIoTrendAsync(ServerId, hoursBack: 3);
         var tempdbPoint = Assert.Single(tempdb);
         Assert.Equal(t3, tempdbPoint.CollectionTime);
-        Assert.Equal(10.0, tempdbPoint.AvgReadLatencyMs, precision: 6);
+        Assert.Equal(10.0, tempdbPoint.AvgReadLatencyMs);
     }
 
     /// <summary>

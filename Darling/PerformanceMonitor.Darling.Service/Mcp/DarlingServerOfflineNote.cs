@@ -8,6 +8,7 @@
 
 using System;
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -159,6 +160,62 @@ internal static class DarlingServerOfflineNote
                 + "from it and nothing is arriving to read; get_collection_health names the failing collectors and their errors."
             : $"{displayName} is offline: the store holds no successful collection from it within its retained history, "
                 + "so nothing is arriving to read, whatever the collectors would otherwise report.";
+    }
+
+    /// <summary>When a server was added, for a range that ends before that and holds no run of it (#13734). A server removed and added again
+    /// can have runs from before. $1 server_id, $2/$3 range.</summary>
+    internal const string AddedAfterRangeSql = $"""
+        SELECT s.created_date
+        FROM collect.servers AS s
+        WHERE s.server_id = $1
+        AND   s.created_date >= $3
+        AND   NOT EXISTS
+        (
+            SELECT 1
+            FROM collect.collection_log AS c
+            WHERE c.server_id = $1
+            AND   c.collection_time > $2
+            AND   c.collection_time <= $3
+            AND   {CollectionCycleRow.NotCycleRowSql}
+        )
+        """;
+
+    /// <summary>
+    /// #13734: the <c>unavailable</c> answer for a range that ends before the server was added, in the words and hints the web page gives it
+    /// (<see cref="WebDataStartNote"/>). Null when it was added earlier, the time is not known or the read failed: the caller keeps its own answer.
+    /// </summary>
+    internal static async Task<string?> AddedAfterRangeAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, object? hints, CancellationToken cancellationToken)
+    {
+        DateTime added;
+        try
+        {
+            await using var command = postgres.CreateCommand(AddedAfterRangeSql);
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            DarlingMcpReadParameters.AddTimestamp(command, startUtc);
+            DarlingMcpReadParameters.AddTimestamp(command, endUtc);
+            if (await command.ExecuteScalarAsync(cancellationToken) is not DateTime found)
+            {
+                return null;
+            }
+
+            added = found;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        var line = WatchedRange.AddedAfterRange(added.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC");
+        var all = JsonSerializer.SerializeToNode(hints, McpHelpers.JsonOptions) as JsonObject ?? new JsonObject();
+        all["effective_start"] = null;
+        all["effective_end"] = null;
+        all["window_truncated"] = true;
+        all["window_state"] = "not_watched";
+        all["truncation_note"] = line;
+        all[WebDataStartNote.RangeLineHint] = line;
+        return McpHelpers.Status("unavailable", line, all);
     }
 
     /// <summary>
