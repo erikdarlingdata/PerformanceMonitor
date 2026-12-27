@@ -1034,6 +1034,7 @@ internal static partial class DarlingDataReader
     /// <summary>
     /// Blocked-session count per database per collection. Blocked means a task with <c>blocking_session_id > 0</c> and not its
     /// own session (parallel exchange waits, #7577). DISTINCT sessions. Bucketed, divided by EVERY collection that ran (#7974).
+    /// Sessions without a database name are a series of their own, and a database filter leaves them out (#13819).
     /// $1 server_id, $2/$3 window (naive UTC), $4 databases (NULL = all, #5244), $5 bucket minutes.
     /// </summary>
     public static readonly string BlockedSessionTrendSql = $$"""
@@ -1049,7 +1050,6 @@ internal static partial class DarlingDataReader
             AND   blocking_session_id <> session_id
             AND   collection_time > $2
             AND   collection_time <= $3
-            AND   database_name IS NOT NULL
             {{DatabaseFilter.All.Clause("database_name", 4)}}
             GROUP BY
                 collection_time,
@@ -1097,15 +1097,18 @@ internal static partial class DarlingDataReader
     /// <summary>How many databases have blocked sessions in the window under the same filter: the blocked series' share of the series count the
     /// bucket width is sized for (#7904). $1 server_id, $2 start, $3 end (naive UTC), $4 the databases.</summary>
     public static readonly string BlockedSessionSeriesCountSql = $$"""
-        SELECT COUNT(DISTINCT database_name)
-        FROM waiting_tasks
-        WHERE server_id = $1
-        AND   blocking_session_id > 0
-        AND   blocking_session_id <> session_id
-        AND   collection_time > $2
-        AND   collection_time <= $3
-        AND   database_name IS NOT NULL
-        {{DatabaseFilter.All.Clause("database_name", 4)}}
+        SELECT COUNT(*)
+        FROM
+        (
+            SELECT DISTINCT database_name
+            FROM waiting_tasks
+            WHERE server_id = $1
+            AND   blocking_session_id > 0
+            AND   blocking_session_id <> session_id
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            {{DatabaseFilter.All.Clause("database_name", 4)}}
+        ) AS series
         """;
 
     /// <summary>
