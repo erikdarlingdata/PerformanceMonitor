@@ -114,8 +114,8 @@ function listSpecs(d, route) {
     title: label + "s",
     columns: [
       { label, cell: (r) => linkCell(route, { [filter]: nameOf(r) }, nameOf(r), "Filter to " + filter + " " + nameOf(r), r.recorded) },
-      { label: "Events", cell: (r) => node(fmtInt(r.count)) },
-      { label: "Errors", error: (r) => r.errors > 0, cell: (r) => node(fmtInt(r.errors)) },
+      { label: "Events", num: true, cell: (r) => node(fmtInt(r.count)) },
+      { label: "Errors", num: true, error: (r) => r.errors > 0, cell: (r) => node(fmtInt(r.errors)) },
     ],
   });
   return [
@@ -126,8 +126,8 @@ function listSpecs(d, route) {
       columns: [
         { label: "SQLSTATE", error: () => true, cell: (r) => linkCell(route, { sqlstate: r.sqlstate }, r.sqlstate, "Filter to SQLSTATE " + r.sqlstate, r.recorded) },
         { label: "Example", wrap: true, cell: (r) => node(txt(r.example_message)) },
-        { label: "Events", cell: (r) => node(fmtInt(r.count)) },
-        { label: "Databases", cell: (r) => node(fmtInt(r.databases)) },
+        { label: "Events", num: true, cell: (r) => node(fmtInt(r.count)) },
+        { label: "Databases", num: true, cell: (r) => node(fmtInt(r.databases)) },
         { label: "Last", cell: (r) => node(when(r.last)) },
       ],
     },
@@ -146,7 +146,7 @@ function listSpecs(d, route) {
         },
         { label: "Database", cell: (r) => node(txt(r.database)) },
         { label: "Client", cell: (r) => filterLink(route, { client: clientOf(r) }, r.client_address ?? NOT_RECORDED, r.client_address != null ? "Filter to client " + r.client_address : "Filter to lines with no recorded client") },
-        { label: "Events", error: () => true, cell: (r) => node(fmtInt(r.count)) },
+        { label: "Events", num: true, error: () => true, cell: (r) => node(fmtInt(r.count)) },
         { label: "Last", cell: (r) => node(when(r.last)) },
       ],
     },
@@ -157,7 +157,7 @@ function listSpecs(d, route) {
         { label: "Lock", cell: (r) => node(r.lock_mode ?? NOT_RECORDED) },
         { label: "Waited For", wrap: true, cell: (r) => node(r.lock_object ?? NOT_RECORDED) },
         { label: "Relation", wrap: true, cell: (r) => node(lockRelation(r)) },
-        { label: "Events", cell: (r) => node(fmtInt(r.count)) },
+        { label: "Events", num: true, cell: (r) => node(fmtInt(r.count)) },
       ],
     },
     {
@@ -166,8 +166,8 @@ function listSpecs(d, route) {
       columns: [
         { label: "#", cell: (r) => node(r.statement) },
         { label: "Database", cell: (r) => linkCell(route, { database: r.database }, r.database, "Filter to database " + r.database, r.database_recorded) },
-        { label: "Files", cell: (r) => node(fmtInt(r.count)) },
-        { label: "Size", cell: (r) => node(r.bytes == null ? "—" : fmtBytes(r.bytes)) },
+        { label: "Files", num: true, cell: (r) => node(fmtInt(r.count)) },
+        { label: "Size", num: true, cell: (r) => node(r.bytes == null ? "—" : fmtBytes(r.bytes)) },
       ],
     },
   ];
@@ -176,11 +176,11 @@ function listSpecs(d, route) {
 function table(columns, rows) {
   return el("div", { class: "table-wrap" }, [
     el("table", { class: "data" }, [
-      el("thead", {}, [el("tr", {}, columns.map((c) => el("th", { text: c.label })))]),
+      el("thead", {}, [el("tr", {}, columns.map((c) => el("th", { class: c.num ? "num" : null, text: c.label })))]),
       el("tbody", {}, rows.map((row) => el("tr", {}, columns.map((c) => {
         /* A count of zero errors is not drawn in the error color. */
         const isError = c.error ? c.error(row) : false;
-        return el("td", { class: c.wrap ? "wrap" : isError ? "error-text" : null, style: isError ? "color:var(--error, #e5534b)" : null }, [c.cell(row)]);
+        return el("td", { class: [c.wrap && "wrap", c.num && "num", isError && "error-text"].filter(Boolean).join(" ") || null, style: isError ? "color:var(--error, #e5534b)" : null }, [c.cell(row)]);
       })))),
     ]),
   ]);
