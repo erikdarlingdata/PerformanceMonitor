@@ -568,20 +568,21 @@ ORDER BY accumulated_wait_ms DESC";
 
         async Task<List<QuerySnapshotRow>> ReadAsync(string relation)
         {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
 
         command.CommandText = $@"
 WITH blocked_counts AS (
-    SELECT collection_time, blocking_session_id AS blocker_session_id, COUNT(*) AS blocked_session_count
+    SELECT collection_time, blocking_session_id AS blocker_session_id, /*SCOPE:*/ AS blocker_scope, COUNT(*) AS blocked_session_count
     FROM v_query_snapshots
     WHERE server_id = $1
     AND   collection_time > $2
     AND   collection_time <= $3
     AND   blocking_session_id > 0
     {MonitorSnapshotClause("program_name", false)}
-    GROUP BY collection_time, blocking_session_id
+    GROUP BY collection_time, blocking_session_id, blocker_scope
 )
 SELECT
     q.session_id,
@@ -624,6 +625,7 @@ FROM v_query_snapshots q
 LEFT JOIN blocked_counts bc
   ON  bc.collection_time = q.collection_time
   AND bc.blocker_session_id = q.session_id
+  AND bc.blocker_scope = /*SCOPE:q.*/
 WHERE q.server_id = $1
 AND   q.collection_time > $2
 AND   q.collection_time <= $3
@@ -631,7 +633,7 @@ AND   rtrim(q.wait_type) = rtrim($4)
 {MonitorSnapshotClause("q.program_name", false)}
 ORDER BY q.wait_time_ms DESC
 LIMIT 500";
-        command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
+        command.CommandText = ApplySessionScope(command.CommandText, perDatabase).Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
@@ -703,20 +705,21 @@ LIMIT 500";
 
         async Task<List<QuerySnapshotRow>> ReadAsync(string relation)
         {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
 
         command.CommandText = $@"
 WITH blocked_counts AS (
-    SELECT collection_time, blocking_session_id AS blocker_session_id, COUNT(*) AS blocked_session_count
+    SELECT collection_time, blocking_session_id AS blocker_session_id, /*SCOPE:*/ AS blocker_scope, COUNT(*) AS blocked_session_count
     FROM v_query_snapshots
     WHERE server_id = $1
     AND   collection_time > $2
     AND   collection_time <= $3
     AND   blocking_session_id > 0
     {MonitorSnapshotClause("program_name", false)}
-    GROUP BY collection_time, blocking_session_id
+    GROUP BY collection_time, blocking_session_id, blocker_scope
 )
 SELECT
     q.session_id,
@@ -759,13 +762,14 @@ FROM v_query_snapshots q
 LEFT JOIN blocked_counts bc
   ON  bc.collection_time = q.collection_time
   AND bc.blocker_session_id = q.session_id
+  AND bc.blocker_scope = /*SCOPE:q.*/
 WHERE q.server_id = $1
 AND   q.collection_time > $2
 AND   q.collection_time <= $3
 {MonitorSnapshotClause("q.program_name", includeMonitor)}
 ORDER BY q.collection_time DESC
 LIMIT 2000";
-        command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
+        command.CommandText = ApplySessionScope(command.CommandText, perDatabase).Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });

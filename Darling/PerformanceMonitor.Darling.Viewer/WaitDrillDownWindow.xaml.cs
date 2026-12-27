@@ -150,7 +150,8 @@ public partial class WaitDrillDownWindow : Window
         var (allTotalCount, allSnapshots) = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc, includeMonitor: true);
         var truncationNote = allSnapshots.Count < allTotalCount ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", showing newest 1,000 of {allTotalCount:N0} snapshots") : "";
 
-        var headBlockerInfos = WalkBlockingChains(waiters.Select(ToSnapshotInfo), allSnapshots.Select(ToSnapshotInfo));
+        var headBlockerInfos = WalkBlockingChains(waiters.Select(ToSnapshotInfo), allSnapshots.Select(ToSnapshotInfo),
+            sessionIdsPerDatabase: await _dataService.GetRecommendationEngineEditionAsync(_serverId) == PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
 
         if (headBlockerInfos.Count == 0)
         {
@@ -161,13 +162,13 @@ public partial class WaitDrillDownWindow : Window
 
         /* Look up the original full rows for each head blocker and stamp the chain metadata. */
         var snapshotLookup = allSnapshots
-            .GroupBy(s => (s.CollectionTime, s.SessionId))
+            .GroupBy(s => (s.CollectionTime, s.SessionId, s.DatabaseName))
             .ToDictionary(g => g.Key, g => g.First());
 
         var headBlockerRows = new List<ViewerQuerySnapshotRow>();
         foreach (var hb in headBlockerInfos)
         {
-            if (snapshotLookup.TryGetValue((hb.CollectionTime, hb.SessionId), out var row))
+            if (snapshotLookup.TryGetValue((hb.CollectionTime, hb.SessionId, hb.DatabaseName), out var row))
             {
                 row.BlockedSessionCount = hb.BlockedSessionCount;
                 row.ChainBlockingPath = hb.BlockingPath;
@@ -427,12 +428,12 @@ public partial class WaitDrillDownWindow : Window
     {
         if (row.HasLiveQueryPlan)
         {
-            var live = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: true);
+            var live = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: true, row.DatabaseName);
             if (!string.IsNullOrEmpty(live)) return (live, true);
         }
         if (row.HasQueryPlan)
         {
-            var est = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false);
+            var est = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false, row.DatabaseName);
             return (est, false);
         }
         return (null, false);

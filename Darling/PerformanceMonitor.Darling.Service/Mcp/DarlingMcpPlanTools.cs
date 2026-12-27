@@ -361,6 +361,7 @@ public sealed class DarlingMcpPlanTools
         [Description("Server name or display name.")] string? server_name = null,
         [Description("The row's request_id; omit for 0.")] int request_id = 0,
         [Description("True for the live (actual) plan; false for the estimated plan.")] bool live = false,
+        [Description("The row's database_name; omit to match any database.")] string? database_name = null,
         CancellationToken cancellationToken = default)
     {
         /* Parsed as an instant in UTC with every fractional digit kept: the store compares collection_time
@@ -374,7 +375,7 @@ public sealed class DarlingMcpPlanTools
         try
         {
             var xml = await DarlingStoredPlanReader.GetQuerySnapshotPlanXmlAsync(
-                postgres, resolved.ServerId, collectionTimeUtc, session_id, request_id, live, maxOutputChars: OutputChars, cancellationToken: cancellationToken);
+                postgres, resolved.ServerId, collectionTimeUtc, session_id, request_id, live, OutputChars, database_name, cancellationToken);
             if (string.IsNullOrEmpty(xml))
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
                     ?? McpHelpers.Status(
@@ -503,9 +504,9 @@ public sealed class DarlingMcpPlanTools
                     break;
                 default:
                     (text, isolation, db) = await DarlingReproScript.ReadSnapshotTextAsync(
-                        postgres, resolved.ServerId, snapshotTime, session_id!.Value, request_id, cancellationToken);
+                        postgres, resolved.ServerId, snapshotTime, session_id!.Value, request_id, database_name, cancellationToken);
                     planXml = text == null ? null : await DarlingStoredPlanReader.GetQuerySnapshotPlanXmlAsync(
-                        postgres, resolved.ServerId, snapshotTime, session_id.Value, request_id, live: false, cancellationToken: cancellationToken);
+                        postgres, resolved.ServerId, snapshotTime, session_id.Value, request_id, live: false, databaseName: db, cancellationToken: cancellationToken);
                     break;
             }
 

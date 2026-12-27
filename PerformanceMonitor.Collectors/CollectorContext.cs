@@ -694,6 +694,12 @@ public sealed class CollectorContext
     public IReadOnlyDictionary<string, string>? SnapshotKnownPlans { get; set; }
 
     /// <summary>
+    /// #13661: characters of estimated plans the databases read so far in this pass put on their rows. The rows of a pass are held until its last database,
+    /// so <c>query_snapshots</c> keeps no more plans once this passes its limit.
+    /// </summary>
+    public long SnapshotPlanCharsHeld { get; set; }
+
+    /// <summary>
     /// Milliseconds <c>ExecuteReaderAsync</c> took to return for the item just read (#2164), set by the host around the open. For a multi-statement batch such as query_store's staged shape,
     /// ADO.NET returns the reader at the first ROWSET, so this spans every preceding non-rowset statement plus the final select's time-to-first-row. Zero when the host does not measure it (Lite), so never read zero as "instant".
     /// </summary>

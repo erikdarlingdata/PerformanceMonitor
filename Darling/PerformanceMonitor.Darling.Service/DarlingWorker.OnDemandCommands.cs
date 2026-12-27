@@ -565,17 +565,17 @@ public sealed partial class DarlingWorker
 
         try
         {
-            var rows = await runner.FetchRowsAsync(
-                QuerySnapshotsCollector.Instance, runtime, ActiveQueriesFetchTimeoutSeconds, cancellationToken);
+            var (rows, note) = await runner.FetchActiveQueriesAsync(
+                runtime, TimeSpan.FromSeconds(ActiveQueriesFetchTimeoutSeconds), cancellationToken);
             _logger.LogInformation("[{Server}] fetch_active_queries returned {Count} running request(s)", displayName, rows.Count);
-            return new CommandOutcome(true, "active queries fetched", ActiveQueriesLivePayload.Serialize(rows, DateTime.UtcNow));
+            return new CommandOutcome(true, "active queries fetched", ActiveQueriesLivePayload.Serialize(rows, DateTime.UtcNow, note));
         }
         catch (OperationCanceledException)
         {
             /* Service shutdown mid-read — let the poller's catch stop the loop cleanly. */
             throw;
         }
-        catch (SqlException ex) when (ex.Number == -2)
+        catch (Exception ex) when (ex is TimeoutException or SqlException { Number: -2 })
         {
             return new CommandOutcome(false, "timed out",
                 JsonError($"reading the live active queries on '{displayName}' did not finish within the {ActiveQueriesFetchTimeoutSeconds}s budget and was cancelled"));

@@ -80,7 +80,8 @@ public sealed partial class ViewerDataService
         if (result.Status == StatusSucceeded)
         {
             return new ActiveQueriesLiveResult(
-                ActiveQueriesLiveStatus.Fetched, DeserializeActiveQueriesRows(result.ResultJson), null);
+                ActiveQueriesLiveStatus.Fetched, DeserializeActiveQueriesRows(result.ResultJson),
+                ReadStringField(result.ResultJson, "note") is { Length: > 0 } note ? note : null);
         }
 
         /* ReadStringField lives in the LivePlan partial of this same class. */
@@ -259,5 +260,6 @@ public enum ActiveQueriesLiveStatus
     TimedOut,
 }
 
-/// <summary>A live active-queries fetch's outcome: the running-request rows on success, else a message to surface.</summary>
+/// <summary>A live active-queries fetch's outcome: the running-request rows on success, with a message when some
+/// databases were not read (#13661), else a message to surface.</summary>
 public sealed record ActiveQueriesLiveResult(ActiveQueriesLiveStatus Status, List<ViewerQuerySnapshotRow> Rows, string? Message);

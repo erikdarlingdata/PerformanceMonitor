@@ -185,11 +185,14 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
           return;
         }
         const rows = liveRows(outcome.result, includeMonitor);
+        /* #13661: the databases of an Azure SQL Database server the read has no rows of. */
+        const notRead = outcome.result.note ? " " + outcome.result.note : "";
         say(
           server,
-          rows.length === 0
-            ? "Nothing is running on this server right now." + (includeMonitor ? "" : " The monitor's own statements are left out.")
-            : rows.length + (rows.length === 1 ? " running request" : " running requests") + " read live, kept for about an hour.",
+          (rows.length === 0
+            ? (notRead ? "Nothing is running in the databases that were read." : "Nothing is running on this server right now.") +
+              (includeMonitor ? "" : " The monitor's own statements are left out.")
+            : rows.length + (rows.length === 1 ? " running request" : " running requests") + " read live, kept for about an hour.") + notRead,
           rows
         );
       } finally {

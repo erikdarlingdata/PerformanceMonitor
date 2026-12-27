@@ -192,14 +192,26 @@ public sealed class QuerySnapshotPlanOnDemandTests : IClassFixture<SharedDuckDbF
         Assert.Equal(live ? liveXml : estimatedXml, fetched);
     }
 
+    /// <summary>#13661: two databases of an Azure SQL Database server can each have session 81 in one capture. The plan is the named one's.</summary>
+    [Fact]
+    public async Task GetSnapshotPlanTextAsync_OneSessionIdInTwoDatabases_ReadsThePlanOfTheRowsDatabase()
+    {
+        var t = WholeSecondsNow();
+        await SeedSnapshotAsync(t, 81, 0, "<ShowPlanXML><A/></ShowPlanXML>", null, database: "alpha");
+        await SeedSnapshotAsync(t, 81, 0, "<ShowPlanXML><B/></ShowPlanXML>", null, database: "beta");
+
+        Assert.Equal("<ShowPlanXML><A/></ShowPlanXML>", await _dataService.GetSnapshotPlanTextAsync(_serverId, t, 81, 0, live: false, databaseName: "alpha"));
+        Assert.Equal("<ShowPlanXML><B/></ShowPlanXML>", await _dataService.GetSnapshotPlanTextAsync(_serverId, t, 81, 0, live: false, databaseName: "beta"));
+    }
+
     /* ───────────────────────── seeding ───────────────────────── */
 
-    private Task SeedSnapshotAsync(DateTime at, int sessionId, int? requestId, string? queryPlan, string? liveQueryPlan, string? waitType = null) => ExecAsync(@"
+    private Task SeedSnapshotAsync(DateTime at, int sessionId, int? requestId, string? queryPlan, string? liveQueryPlan, string? waitType = null, string database = "TestDb") => ExecAsync(@"
 INSERT INTO query_snapshots
     (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status,
      blocking_session_id, wait_type, cpu_time_ms, total_elapsed_time_ms, query_plan, live_query_plan, request_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
-        _nextId--, Naive(at), _serverId, ServerName, sessionId, "TestDb", "SELECT 1", "running",
+        _nextId--, Naive(at), _serverId, ServerName, sessionId, database, "SELECT 1", "running",
         0, waitType, 1000L, 1500L, queryPlan, liveQueryPlan, requestId);
 
     private static DateTime WholeSecondsNow()

@@ -12,7 +12,7 @@ public sealed partial class McpSessionTools
     private sealed record WaitView(
         string Kind, string Description, string? SortedBy, string Order, long Total,
         List<QuerySnapshotRow> Rows,
-        Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo> Heads);
+        Dictionary<(DateTime, int, string), WaitDrillDownHelper.HeadBlockerInfo> Heads);
 
     /// <summary>
     /// #12805: the rows of the apps' wait drill-down, from <paramref name="pageRows"/> (every query of the window for a brief wait, else the
@@ -27,7 +27,7 @@ public sealed partial class McpSessionTools
         var capNote = pageRows.Count < population
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Showing the newest {pageRows.Count:N0} of {population:N0}.")
             : "";
-        var noHeads = new Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo>();
+        var noHeads = new Dictionary<(DateTime, int, string), WaitDrillDownHelper.HeadBlockerInfo>();
 
         if (waitClass.Category == WaitDrillDownHelper.WaitCategory.Chain)
         {
@@ -36,14 +36,15 @@ public sealed partial class McpSessionTools
             if (all.Count < allCount)
                 capNote = string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Blocking chains read from the newest {all.Count:N0} of {allCount:N0} snapshots.");
 
-            var chains = WaitDrillDownHelper.WalkBlockingChains(pageRows.Select(ToSnapshotInfo), all.Select(ToSnapshotInfo));
-            var byKey = all.GroupBy(r => (r.CollectionTime, r.SessionId)).ToDictionary(g => g.Key, g => g.First());
-            var headRows = chains.Where(h => byKey.ContainsKey((h.CollectionTime, h.SessionId))).Select(h => byKey[(h.CollectionTime, h.SessionId)]).ToList();
+            var chains = WaitDrillDownHelper.WalkBlockingChains(pageRows.Select(ToSnapshotInfo), all.Select(ToSnapshotInfo),
+                sessionIdsPerDatabase: await dataService.GetSqlEngineEditionAsync(serverId) == PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
+            var byKey = all.GroupBy(r => (r.CollectionTime, r.SessionId, r.DatabaseName ?? "")).ToDictionary(g => g.Key, g => g.First());
+            var headRows = chains.Where(h => byKey.ContainsKey((h.CollectionTime, h.SessionId, h.DatabaseName))).Select(h => byKey[(h.CollectionTime, h.SessionId, h.DatabaseName)]).ToList();
             if (headRows.Count == 0)
                 return new WaitView("head_blockers", description + " No blocking chains found, showing waiters." + capNote, null, "collection_time_desc", population, pageRows, noHeads);
 
             return new WaitView("head_blockers", description + capNote, null, "blocked_session_count_desc", headRows.Count, headRows,
-                chains.ToDictionary(h => (h.CollectionTime, h.SessionId)));
+                chains.ToDictionary(h => (h.CollectionTime, h.SessionId, h.DatabaseName)));
         }
 
         var (sortedBy, key) = waitClass.SortProperty switch
@@ -69,5 +70,6 @@ public sealed partial class McpSessionTools
         SessionId = row.SessionId,
         BlockingSessionId = row.BlockingSessionId,
         CollectionTime = row.CollectionTime,
+        DatabaseName = row.DatabaseName ?? "",
     };
 }

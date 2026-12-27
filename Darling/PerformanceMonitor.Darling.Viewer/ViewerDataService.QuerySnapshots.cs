@@ -134,14 +134,14 @@ public sealed partial class ViewerDataService
     /// wide columns all take their rows through this one text, so they agree on the population. A head blocker is a membership test on the narrow
     /// <c>heads</c> keys, not a join, so the planner cannot hash or sort the window's wide rows to join them.
     /// </summary>
-    private const string QuerySnapshotPopulation = $"""
+    private static readonly string QuerySnapshotPopulation = $"""
         FROM query_snapshots
         WHERE server_id = $1
         AND   collection_time > $2
         AND   collection_time <= $3
         AND   ($4::text[] IS NULL OR database_name = ANY($4))
         AND   ($5::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
-        AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%' OR (collection_time, session_id) IN (SELECT head_time, head_session FROM heads))
+        AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%' OR (collection_time, session_id, {SnapshotSessionScope.Of("")}) IN (SELECT head_time, head_session, head_scope FROM heads))
         """;
 
     /// <summary>
@@ -156,7 +156,7 @@ public sealed partial class ViewerDataService
     /// </summary>
     public static readonly string LatestQuerySnapshotsSql = $"""
         WITH heads AS (
-            SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session
+            SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session, {SnapshotSessionScope.Of("")} AS head_scope
             FROM query_snapshots
             WHERE server_id = $1
             AND   collection_time > $2
@@ -205,6 +205,7 @@ public sealed partial class ViewerDataService
                   WHERE b.server_id = query_snapshots.server_id
                   AND   b.collection_time = query_snapshots.collection_time
                   AND   b.blocking_session_id = query_snapshots.session_id
+                  AND   {SnapshotSessionScope.Of("b.")} = {SnapshotSessionScope.Of("query_snapshots.")}
                   AND   b.session_id <> b.blocking_session_id))
         ORDER BY cpu_time_ms DESC
         """;
@@ -287,6 +288,7 @@ public sealed partial class ViewerDataService
         AND   collection_time = $2
         AND   session_id = $3
         AND   COALESCE(request_id, 0) = $4
+        AND   ($5::text IS NULL OR database_name = $5)
         AND   query_plan IS NOT NULL
         LIMIT 1
         """;
@@ -300,6 +302,7 @@ public sealed partial class ViewerDataService
         AND   collection_time = $2
         AND   session_id = $3
         AND   COALESCE(request_id, 0) = $4
+        AND   ($5::text IS NULL OR database_name = $5)
         AND   live_query_plan IS NOT NULL
         LIMIT 1
         """;
@@ -307,10 +310,11 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// On-demand plan fetch for one Active-Queries / wait drill-down snapshot row (#4239): a stored-row read carries only the has-plan flags.
     /// <paramref name="collectionTimeUtc"/> must be the row's <see cref="ViewerQuerySnapshotRow.CollectionTime"/> exactly (naive UTC, microsecond-preserving),
-    /// never <c>CollectionTimeLocal</c>, which is shifted for display. Returns null when no plan was captured for that request.
+    /// never <c>CollectionTimeLocal</c>, which is shifted for display. <paramref name="databaseName"/> is the row's own: on Azure SQL Database
+    /// two databases can hold one session id (#13661). Returns null when no plan was captured for that request.
     /// </summary>
     public async Task<string?> GetQuerySnapshotPlanXmlAsync(
-        int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, bool live, CancellationToken cancellationToken = default)
+        int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, bool live, string? databaseName = null, CancellationToken cancellationToken = default)
     {
         await using var command = _dataSource.CreateCommand(live ? QuerySnapshotLivePlanSql : QuerySnapshotEstimatedPlanSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -318,6 +322,7 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = sessionId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = requestId });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = string.IsNullOrEmpty(databaseName) ? System.DBNull.Value : databaseName });
         var result = await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken));
         return result is string s ? s : null;
     }

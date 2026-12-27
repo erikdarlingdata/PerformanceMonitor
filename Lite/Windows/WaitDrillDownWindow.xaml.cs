@@ -194,7 +194,8 @@ public partial class WaitDrillDownWindow : Window
         var waiterInfos = waiters.Select(ToSnapshotInfo).ToList();
         var allInfos = allSnapshots.Select(ToSnapshotInfo).ToList();
 
-        var headBlockerInfos = WalkBlockingChains(waiterInfos, allInfos);
+        var headBlockerInfos = WalkBlockingChains(waiterInfos, allInfos,
+            sessionIdsPerDatabase: await System.Threading.Tasks.Task.Run(() => _dataService.GetSqlEngineEditionAsync(_serverId)) == PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
 
         if (headBlockerInfos.Count == 0)
         {
@@ -207,13 +208,13 @@ public partial class WaitDrillDownWindow : Window
 
         // Look up original full rows for each head blocker and set chain metadata
         var snapshotLookup = allSnapshots
-            .GroupBy(s => (s.CollectionTime, s.SessionId))
+            .GroupBy(s => (s.CollectionTime, s.SessionId, s.DatabaseName))
             .ToDictionary(g => g.Key, g => g.First());
 
         var headBlockerRows = new List<QuerySnapshotRow>();
         foreach (var hb in headBlockerInfos)
         {
-            if (snapshotLookup.TryGetValue((hb.CollectionTime, hb.SessionId), out var row))
+            if (snapshotLookup.TryGetValue((hb.CollectionTime, hb.SessionId, hb.DatabaseName), out var row))
             {
                 // Overwrite the SQL-derived same-snapshot count with the chain walker's transitive count
                 row.BlockedSessionCount = hb.BlockedSessionCount;

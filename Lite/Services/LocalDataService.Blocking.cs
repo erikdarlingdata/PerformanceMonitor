@@ -283,6 +283,7 @@ ORDER BY bucket";
 
         async Task<List<QuerySnapshotRow>> ReadAsync(string relation)
         {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
@@ -321,7 +322,7 @@ SELECT
 FROM v_query_snapshots AS w
 LEFT JOIN (
     /* (capture, session) pairs some OTHER session in the SAME capture names as its blocker. A session naming itself is not its own victim. */
-    SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session
+    SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session, /*SCOPE:*/ AS head_scope
     FROM v_query_snapshots
     WHERE server_id = $1
     AND   collection_time > $2
@@ -331,12 +332,13 @@ LEFT JOIN (
 ) AS h
   ON  h.head_time = w.collection_time
   AND h.head_session = w.session_id
+  AND h.head_scope = /*SCOPE:w.*/
 WHERE w.server_id = $1
 AND   w.collection_time > $2
 AND   w.collection_time <= $3" + dbClause + @"
 AND   (w.query_text IS NULL OR w.query_text NOT LIKE 'WAITFOR%' OR h.head_session IS NOT NULL)
 ORDER BY w.collection_time DESC, w.cpu_time_ms DESC";
-        command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
+        command.CommandText = ApplySessionScope(command.CommandText, perDatabase).Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
@@ -399,7 +401,7 @@ ORDER BY w.collection_time DESC, w.cpu_time_ms DESC";
     /// <para>No <c>rowid</c> tie-break: DuckDB does not propagate <c>rowid</c> through this UNION view.
     /// <c>AND {column} IS NOT NULL</c> (#4297) stops a duplicate with no plan from winning.</para>
     /// </summary>
-    public async Task<string?> GetSnapshotPlanTextAsync(int serverId, DateTime collectionTime, int sessionId, int requestId, bool live)
+    public async Task<string?> GetSnapshotPlanTextAsync(int serverId, DateTime collectionTime, int sessionId, int requestId, bool live, string? databaseName = null)
     {
 
         /* #7256: the capture is one instant, so a capture newer than the newest archived row of query_snapshots is read from the hot table alone. The view opens every Parquet file of it (one per day). */
@@ -418,6 +420,7 @@ WHERE server_id = $1
 AND   collection_time = $2
 AND   session_id = $3
 AND   COALESCE(request_id, 0) = $4
+AND   ($5 IS NULL OR database_name = $5)
 AND   {column} IS NOT NULL
 LIMIT 1";
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
@@ -426,6 +429,8 @@ LIMIT 1";
         command.Parameters.Add(new DuckDBParameter { Value = collectionTime });
         command.Parameters.Add(new DuckDBParameter { Value = sessionId });
         command.Parameters.Add(new DuckDBParameter { Value = requestId });
+        /* #13661: on Azure SQL Database two databases can hold one session id, so the row's own database is part of its key. */
+        command.Parameters.Add(new DuckDBParameter { Value = string.IsNullOrEmpty(databaseName) ? DBNull.Value : databaseName });
 
         var result = await command.ExecuteScalarAsync();
         return result is null or DBNull ? null : (string)result;
@@ -441,7 +446,7 @@ LIMIT 1";
             return Task.FromResult<string?>(row.QueryPlan);
         if (!row.HasQueryPlan)
             return Task.FromResult<string?>(null);
-        return GetSnapshotPlanTextAsync(serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false);
+        return GetSnapshotPlanTextAsync(serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false, row.DatabaseName);
     }
 
     /// <summary>The actual/live-captured plan counterpart of <see cref="ResolveSnapshotEstimatedPlanAsync"/>.</summary>
@@ -451,7 +456,7 @@ LIMIT 1";
             return Task.FromResult<string?>(row.LiveQueryPlan);
         if (!row.HasLiveQueryPlan)
             return Task.FromResult<string?>(null);
-        return GetSnapshotPlanTextAsync(serverId, row.CollectionTime, row.SessionId, row.RequestId, live: true);
+        return GetSnapshotPlanTextAsync(serverId, row.CollectionTime, row.SessionId, row.RequestId, live: true, row.DatabaseName);
     }
 
     /// <summary>
@@ -480,6 +485,7 @@ LIMIT 1";
 
         async Task<(List<QuerySnapshotRow> Rows, long PopulationCount)> ReadAsync(string relation)
         {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
@@ -534,7 +540,7 @@ WITH window_rows AS (
 ),
 heads AS (
     /* (capture, session) pairs some OTHER session in the SAME capture points at. A session naming itself is not its own victim. */
-    SELECT DISTINCT collection_time, blocking_session_id AS session_id
+    SELECT DISTINCT collection_time, blocking_session_id AS session_id, /*SCOPE:*/ AS session_scope
     FROM window_rows
     WHERE blocking_session_id > 0
     AND   blocking_session_id <> session_id
@@ -548,11 +554,13 @@ population AS (
             FROM window_rows b
             WHERE b.collection_time = w.collection_time
             AND   b.session_id = w.blocking_session_id
+            AND   /*SCOPE:b.*/ = /*SCOPE:w.*/
         ) AS blocker_in_capture
     FROM window_rows w
     LEFT JOIN heads h
       ON  h.collection_time = w.collection_time
       AND h.session_id = w.session_id
+      AND h.session_scope = /*SCOPE:w.*/
     WHERE (w.query_text IS NULL OR w.query_text NOT LIKE 'WAITFOR%' OR h.session_id IS NOT NULL)" + dbClause + blockingClause + waitClause + (tags is null ? "" : QueryTagReadScope.HashToken("w.query_hash")) + @"
 )
 SELECT
@@ -588,6 +596,7 @@ SELECT
         FROM population q
         WHERE q.collection_time = p.collection_time
         AND   q.session_id = p.blocking_session_id
+        AND   /*SCOPE:q.*/ = /*SCOPE:p.*/
     ) AS blocker_in_population,
     COUNT(*) OVER () AS population_count,
     p.request_id,
@@ -601,7 +610,7 @@ SELECT
 FROM population p
 ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
 LIMIT $4";
-        command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
+        command.CommandText = ApplySessionScope(command.CommandText, perDatabase).Replace("v_query_snapshots", relation, StringComparison.Ordinal);
         if (tags is not null)
         {
             command.CommandText = tags.Apply(command.CommandText, 5 + dbValues.Count + (waitFilter == null ? 0 : 1));

@@ -87,7 +87,7 @@ internal static class DarlingStoredPlanReader
     /// The stored estimated plan for one Active Queries snapshot row by its natural key. BYTE-EQUAL to the Viewer's
     /// <c>ViewerDataService.QuerySnapshotEstimatedPlanSql</c> (a test pins it). <c>COALESCE(request_id, 0)</c> matches a row collected with
     /// no request_id, which the grids carry as 0. $1 server_id, $2 collection_time (naive UTC, microsecond-exact), $3 session_id,
-    /// $4 request_id.
+    /// $4 request_id, $5 the row's database (NULL = any): on Azure SQL Database two databases can hold one session id (#13661).
     /// </summary>
     public const string QuerySnapshotPlanSql = """
         SELECT query_plan
@@ -96,6 +96,7 @@ internal static class DarlingStoredPlanReader
         AND   collection_time = $2
         AND   session_id = $3
         AND   COALESCE(request_id, 0) = $4
+        AND   ($5::text IS NULL OR database_name = $5)
         AND   query_plan IS NOT NULL
         LIMIT 1
         """;
@@ -104,7 +105,7 @@ internal static class DarlingStoredPlanReader
     /// many rows at once. The key is the active-query row's own natural key; a NULL request_id matches 0, as the single read does.
     /// $1 server_id, $2 collection times, $3 session ids, $4 request ids (three parallel arrays).</summary>
     public const string QuerySnapshotPlansBatchSql = """
-        SELECT q.collection_time, q.session_id, COALESCE(q.request_id, 0), q.query_plan
+        SELECT q.collection_time, q.session_id, COALESCE(q.request_id, 0), q.query_plan, COALESCE(q.database_name, '')
         FROM unnest($2::timestamp[], $3::int[], $4::int[]) AS k(collection_time, session_id, request_id)
         JOIN query_snapshots q
           ON  q.server_id = $1
@@ -123,6 +124,7 @@ internal static class DarlingStoredPlanReader
         AND   collection_time = $2
         AND   session_id = $3
         AND   COALESCE(request_id, 0) = $4
+        AND   ($5::text IS NULL OR database_name = $5)
         AND   live_query_plan IS NOT NULL
         LIMIT 1
         """;
@@ -1018,14 +1020,14 @@ internal static class DarlingStoredPlanReader
     /// </summary>
     public static async Task<string?> GetQuerySnapshotPlanXmlAsync(
         NpgsqlDataSource postgres, int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, bool live,
-        int maxOutputChars = int.MaxValue, CancellationToken cancellationToken = default) =>
+        int maxOutputChars = int.MaxValue, string? databaseName = null, CancellationToken cancellationToken = default) =>
         SensitiveStatements.Xml(
-            await GetQuerySnapshotPlanXmlRawAsync(postgres, serverId, collectionTimeUtc, sessionId, requestId, live, cancellationToken),
+            await GetQuerySnapshotPlanXmlRawAsync(postgres, serverId, collectionTimeUtc, sessionId, requestId, live, databaseName, cancellationToken),
             maxOutputChars);
 
     private static async Task<string?> GetQuerySnapshotPlanXmlRawAsync(
         NpgsqlDataSource postgres, int serverId, DateTime collectionTimeUtc, int sessionId, int requestId, bool live,
-        CancellationToken cancellationToken)
+        string? databaseName, CancellationToken cancellationToken)
     {
         await using var command = postgres.CreateCommand(live ? QuerySnapshotLivePlanSql : QuerySnapshotPlanSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
@@ -1033,20 +1035,21 @@ internal static class DarlingStoredPlanReader
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = sessionId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = requestId });
+        DarlingMcpReadParameters.AddNullableText(command, string.IsNullOrEmpty(databaseName) ? null : databaseName);
         var result = await command.ExecuteScalarAsync(cancellationToken);
         return result is string s ? s : null;
     }
 
     /// <summary>
     /// The stored plans of several Active Queries snapshot rows in one statement (<see cref="QuerySnapshotPlansBatchSql"/>), keyed by
-    /// (collection_time, session_id, request_id or 0). A key that captured no plan is absent. Each collection time is the row's own,
+    /// (collection_time, session_id, request_id or 0, database_name or empty). A key that captured no plan is absent. Each collection time is the row's own,
     /// relabelled <c>Unspecified</c> (the #1969 trap). Read by get_active_queries for page latch waits (#9055).
     /// </summary>
-    public static async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId), string>> GetQuerySnapshotPlansAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyList<(DateTime CollectionTime, int SessionId, int RequestId)> keys,
+    public static async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName), string>> GetQuerySnapshotPlansAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName)> keys,
         int maxOutputChars = int.MaxValue, CancellationToken cancellationToken = default)
     {
-        var filtered = new Dictionary<(DateTime CollectionTime, int SessionId, int RequestId), string>();
+        var filtered = new Dictionary<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName), string>();
         foreach (var (key, plan) in await GetQuerySnapshotPlansRawAsync(postgres, serverId, keys, cancellationToken))
         {
             var xml = SensitiveStatements.Xml(plan, maxOutputChars);
@@ -1056,11 +1059,11 @@ internal static class DarlingStoredPlanReader
         return filtered;
     }
 
-    private static async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId), string>> GetQuerySnapshotPlansRawAsync(
-        NpgsqlDataSource postgres, int serverId, IReadOnlyList<(DateTime CollectionTime, int SessionId, int RequestId)> keys,
+    private static async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName), string>> GetQuerySnapshotPlansRawAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName)> keys,
         CancellationToken cancellationToken)
     {
-        var plans = new Dictionary<(DateTime CollectionTime, int SessionId, int RequestId), string>();
+        var plans = new Dictionary<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName), string>();
         if (keys.Count == 0) return plans;
         await using var command = postgres.CreateCommand(QuerySnapshotPlansBatchSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
@@ -1075,7 +1078,7 @@ internal static class DarlingStoredPlanReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            plans[(reader.GetDateTime(0), reader.GetInt32(1), reader.GetInt32(2))] = reader.GetString(3);
+            plans[(reader.GetDateTime(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetString(4))] = reader.GetString(3);
         }
 
         return plans;

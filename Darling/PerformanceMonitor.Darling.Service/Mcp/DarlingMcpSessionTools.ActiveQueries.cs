@@ -19,7 +19,7 @@ public sealed partial class DarlingMcpSessionTools
     private sealed record WaitView(
         string Kind, string Description, string? SortedBy, string Order, long Total,
         List<DarlingSessionReader.ActiveQueryRow> Rows,
-        Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo> Heads);
+        Dictionary<(DateTime, int, string), WaitDrillDownHelper.HeadBlockerInfo> Heads);
 
     /// <summary>
     /// #12805: the rows of the apps' wait drill-down, from <paramref name="page"/> (every query of the window for a brief wait, else the
@@ -33,7 +33,7 @@ public sealed partial class DarlingMcpSessionTools
         var capNote = page.Rows.Count < page.PopulationCount
             ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Showing the newest {page.Rows.Count:N0} of {page.PopulationCount:N0}.")
             : "";
-        var noHeads = new Dictionary<(DateTime, int), WaitDrillDownHelper.HeadBlockerInfo>();
+        var noHeads = new Dictionary<(DateTime, int, string), WaitDrillDownHelper.HeadBlockerInfo>();
 
         if (waitClass.Category == WaitDrillDownHelper.WaitCategory.Chain)
         {
@@ -42,14 +42,15 @@ public sealed partial class DarlingMcpSessionTools
             if (all.Rows.Count < all.PopulationCount)
                 capNote = string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Blocking chains read from the newest {all.Rows.Count:N0} of {all.PopulationCount:N0} snapshots.");
 
-            var chains = WaitDrillDownHelper.WalkBlockingChains(page.Rows.Select(ToSnapshotInfo), all.Rows.Select(ToSnapshotInfo));
-            var byKey = all.Rows.GroupBy(r => (r.CollectionTime, r.SessionId)).ToDictionary(g => g.Key, g => g.First());
-            var headRows = chains.Where(h => byKey.ContainsKey((h.CollectionTime, h.SessionId))).Select(h => byKey[(h.CollectionTime, h.SessionId)]).ToList();
+            var chains = WaitDrillDownHelper.WalkBlockingChains(page.Rows.Select(ToSnapshotInfo), all.Rows.Select(ToSnapshotInfo),
+                sessionIdsPerDatabase: await DarlingEngineCapability.EngineEditionAsync(postgres, serverId, cancellationToken) == PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
+            var byKey = all.Rows.GroupBy(r => (r.CollectionTime, r.SessionId, r.DatabaseName ?? "")).ToDictionary(g => g.Key, g => g.First());
+            var headRows = chains.Where(h => byKey.ContainsKey((h.CollectionTime, h.SessionId, h.DatabaseName))).Select(h => byKey[(h.CollectionTime, h.SessionId, h.DatabaseName)]).ToList();
             if (headRows.Count == 0)
                 return new WaitView("head_blockers", description + " No blocking chains found, showing waiters." + capNote, null, "collection_time_desc", page.PopulationCount, page.Rows, noHeads);
 
             return new WaitView("head_blockers", description + capNote, null, "blocked_session_count_desc", headRows.Count, headRows,
-                chains.ToDictionary(h => (h.CollectionTime, h.SessionId)));
+                chains.ToDictionary(h => (h.CollectionTime, h.SessionId, h.DatabaseName)));
         }
 
         var (sortedBy, key) = waitClass.SortProperty switch
@@ -75,6 +76,7 @@ public sealed partial class DarlingMcpSessionTools
         SessionId = row.SessionId,
         BlockingSessionId = row.BlockingSessionId,
         CollectionTime = row.CollectionTime,
+        DatabaseName = row.DatabaseName ?? "",
     };
 
     /// <summary>

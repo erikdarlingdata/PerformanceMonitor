@@ -540,8 +540,8 @@ public static partial class DarlingWebEndpoints
                 : !OptionalInt(c, "request_id", out var snapRequest) ? UnparseableParam("request_id")
                 : !DarlingMcpPlanTools.TryParseCollectionTime(snapTime, out _) ? UnparseableParam("collection_time", "Expected the collection_time exactly as get_active_queries returned it (ISO 8601).")
                 : First(c, "live") is { } liveText && !bool.TryParse(liveText, out _) ? UnparseableParam("live", "Expected true or false.")
-                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetActiveQueryPlanXml(pg, snapTime, snapSession.Value, Server(c), snapRequest ?? 0, QueryBool(c, "live", false), c.RequestAborted),
-                    PlanIdentity(("collection_time", snapTime), ("session_id", snapSession), ("request_id", snapRequest ?? 0), ("live", QueryBool(c, "live", false)))),
+                : PlanAnswerAsync(c, () => DarlingMcpPlanTools.GetActiveQueryPlanXml(pg, snapTime, snapSession.Value, Server(c), snapRequest ?? 0, QueryBool(c, "live", false), Str(c, "database_name"), c.RequestAborted),
+                    PlanIdentity(("collection_time", snapTime), ("session_id", snapSession), ("request_id", snapRequest ?? 0), ("live", QueryBool(c, "live", false)), ("database_name", Str(c, "database_name")))),
             /* #5233: the repro script. A key that is present but unreadable is refused, never defaulted. The JSON passes
                through unwrapped. */
             ["get_query_repro_script"] = (c, pg, an) => !RequireText(c, "kind", out var reproKind)

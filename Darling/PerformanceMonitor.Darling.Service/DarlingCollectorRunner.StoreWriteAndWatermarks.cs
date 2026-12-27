@@ -1003,15 +1003,49 @@ public sealed partial class DarlingCollectorRunner
     }
 
     /// <summary>
+    /// The live running requests of one server (the <c>fetch_active_queries</c> command). On Azure SQL Database every database the
+    /// scheduled run would ask is read, inside <paramref name="timeLimit"/> (#13661). The note names the databases not read.
+    /// </summary>
+    public async Task<AzureLiveRead.Answer<QuerySnapshotsCollector.Row>> FetchActiveQueriesAsync(
+        ServerRuntime server, TimeSpan timeLimit, CancellationToken cancellationToken)
+    {
+        var definition = QuerySnapshotsCollector.Instance;
+        var seconds = (int)timeLimit.TotalSeconds;
+        if (!definition.RunsPerDatabase(server.Target))
+        {
+            return new(await FetchRowsAsync(definition, server, seconds, cancellationToken), null);
+        }
+
+        var answer = await AzureLiveRead.ReadAsync(
+            token => AzureDatabaseListOverrideForTests is { } listOverride
+                ? listOverride(server, token)
+                : GetAzureDatabaseListAsync(server, DatabaseScopeFor(definition.Name, server.ServerId), token),
+            (database, token) => FetchRowsAsync(definition, server, seconds, database, token),
+            timeLimit,
+            cancellationToken);
+        answer.Rows.Sort((a, b) => b.CpuTimeMs.CompareTo(a.CpuTimeMs));
+        return answer;
+    }
+
+    /// <summary>
     /// The read-only "fetch phase only" twin of <see cref="RunAsync"/>: runs the definition's single query and shredder against
     /// one server's live connection and returns the rows without storing them (the <c>fetch_active_queries</c> command). Only
     /// the single-statement path is supported, since it exists for <see cref="QuerySnapshotsCollector"/>. A collector that does
     /// not apply to the target yields an empty list. A <c>SqlException</c> propagates to the caller.
     /// </summary>
-    public async Task<List<TRow>> FetchRowsAsync<TRow>(
+    public Task<List<TRow>> FetchRowsAsync<TRow>(
         ICollectorDefinition<TRow> definition,
         ServerRuntime server,
         int commandTimeoutSeconds,
+        CancellationToken cancellationToken) =>
+        FetchRowsAsync(definition, server, commandTimeoutSeconds, databaseName: null, cancellationToken);
+
+    /// <summary>The same read over a connection to <paramref name="databaseName"/>, null for the registration's own.</summary>
+    private async Task<List<TRow>> FetchRowsAsync<TRow>(
+        ICollectorDefinition<TRow> definition,
+        ServerRuntime server,
+        int commandTimeoutSeconds,
+        string? databaseName,
         CancellationToken cancellationToken)
     {
         if (!CollectorCatalog.AppliesTo(definition, server.Target))
@@ -1047,8 +1081,10 @@ public sealed partial class DarlingCollectorRunner
 
         /* Engine-neutral: a Postgres target gets an NpgsqlConnection here and the definition's
            ReadAsync never knows the difference — it reads a DbDataReader either way. */
-        var provider = TargetProviders.For(server.Target);
-        using var connection = provider.CreateConnection(server.ConnectionString);
+        var provider = TargetProviderOverrideForTests?.Invoke(server.Target) ?? TargetProviders.For(server.Target);
+        context.CurrentDatabaseName = databaseName;
+        using var connection = provider.CreateConnection(
+            databaseName is null ? server.ConnectionString : provider.WithDatabase(server.ConnectionString, databaseName));
         await PostgresTargetProvider.OpenTargetAsync(connection, cancellationToken);
 
         /* #6143: built after the open, so the query names each extension by the schema read on this connection. */

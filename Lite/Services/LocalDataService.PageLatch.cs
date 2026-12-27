@@ -25,14 +25,14 @@ public partial class LocalDataService
     /// touches, and the newest daily index snapshot ranks them by page latch waits. The page kind, plan pick and fallback are in
     /// <see cref="PageLatchResource"/>, shared with Darling (twin: <c>DarlingPageLatchReader</c>).
     /// </summary>
-    public async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId), PageLatchAnswer>> DescribePageLatchWaitsAsync(
+    public async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName), PageLatchAnswer>> DescribePageLatchWaitsAsync(
         int serverId, IReadOnlyList<QuerySnapshotRow> rows, CancellationToken cancellationToken = default)
     {
-        var answers = new Dictionary<(DateTime, int, int), PageLatchAnswer>();
+        var answers = new Dictionary<(DateTime, int, int, string), PageLatchAnswer>();
         var pageRows = rows.Where(r => PageLatchResource.IsPageLatchWait(r.WaitType) && PageLatchResource.TryParse(r.WaitResource, out _, out _, out _)).ToList();
         if (pageRows.Count == 0) return answers;
 
-        var keys = pageRows.Select(r => (r.CollectionTime, r.SessionId, r.RequestId)).Distinct().ToList();
+        var keys = pageRows.Select(r => (r.CollectionTime, r.SessionId, r.RequestId, r.DatabaseName)).Distinct().ToList();
         var plans = await ReadPageLatchPlansAsync(serverId, keys);
 
         var databaseIds = pageRows
@@ -50,7 +50,7 @@ public partial class LocalDataService
         var parsed = new Dictionary<string, IReadOnlyList<PlanIndexReference>>(StringComparer.Ordinal);
         foreach (var row in pageRows)
         {
-            var key = (row.CollectionTime, row.SessionId, row.RequestId);
+            var key = (row.CollectionTime, row.SessionId, row.RequestId, row.DatabaseName);
             if (answers.ContainsKey(key)) continue;
             var plan = plans.TryGetValue(key, out var text) ? text : null;
             var answer = PageLatchResource.Describe(
@@ -74,13 +74,13 @@ public partial class LocalDataService
         return answers;
     }
 
-    private async Task<Dictionary<(DateTime, int, int), string>> ReadPageLatchPlansAsync(
-        int serverId, List<(DateTime CollectionTime, int SessionId, int RequestId)> keys)
+    private async Task<Dictionary<(DateTime, int, int, string), string>> ReadPageLatchPlansAsync(
+        int serverId, List<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName)> keys)
     {
         var windowStart = keys.Min(k => k.CollectionTime);
         return await ReadWindowSkippingEmptyArchiveAsync("query_snapshots", "collection_time", windowStart, ReadAsync, CancellationToken.None);
 
-        async Task<Dictionary<(DateTime, int, int), string>> ReadAsync(string relation)
+        async Task<Dictionary<(DateTime, int, int, string), string>> ReadAsync(string relation)
         {
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
@@ -99,17 +99,17 @@ public partial class LocalDataService
             }
 
             command.CommandText = $@"
-SELECT collection_time, session_id, COALESCE(request_id, 0), query_plan
+SELECT collection_time, session_id, COALESCE(request_id, 0), query_plan, COALESCE(database_name, '')
 FROM {relation}
 WHERE server_id = $1
 AND   query_plan IS NOT NULL
 AND   ({where})";
 
-            var plans = new Dictionary<(DateTime, int, int), string>();
+            var plans = new Dictionary<(DateTime, int, int, string), string>();
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                plans[(reader.GetDateTime(0), reader.GetInt32(1), reader.GetInt32(2))] = reader.GetString(3);
+                plans[(reader.GetDateTime(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetString(4))] = reader.GetString(3);
             }
 
             return plans;

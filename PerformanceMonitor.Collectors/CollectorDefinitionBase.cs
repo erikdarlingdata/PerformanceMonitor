@@ -101,6 +101,9 @@ public abstract class CollectorDefinitionBase<TRow> : ICollectorDefinition<TRow>
     /* Declared here as well as on the interface, the IsDarlingOnly pair and for the same reason. See ICollectorSchemaInfo.PassWallClockBudget. */
     public virtual TimeSpan? PassWallClockBudget => null;
 
+    /* Declared here as well as on the interface, the IsDarlingOnly pair and for the same reason. See ICollectorSchemaInfo.StoresPassAsOneBatch. */
+    public virtual bool StoresPassAsOneBatch => false;
+
     public virtual CollectorTargetEngine TargetEngine => CollectorTargetEngine.SqlServer;
 
     /// <summary>

@@ -33,6 +33,13 @@ public partial class RemoteCollectorService
     /// <summary>Throws from directly before a database's store write, inside the loop's try. Null in production.</summary>
     internal Action<string>? PerDatabaseWriteFaultForTests { get; set; }
 
+    /// <summary>The clock a pass budget is measured on. Null in production: the system clock.</summary>
+    internal TimeProvider? PassBudgetClockForTests { get; set; }
+
+    /* #13661: the last database a pass started before its budget ran out, per (server, collector). In memory: a restart
+       begins at the first database. Darling's twin is DarlingCollectorRunner._passResumeAfter. */
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int ServerId, string Collector), string> _passResumeAfter = new();
+
     /// <summary>Supplies a database's reader instead of a live connection. Null in production.</summary>
     internal Func<string, CollectorQuery, DbDataReader>? AzureDatabaseReaderOverrideForTests { get; set; }
 
@@ -377,9 +384,31 @@ public partial class RemoteCollectorService
             /* #9359: the stored clamp entry changes the landed databases call for, written once after the loop. */
             var azureLandedChanges = new List<QueryStoreLandedChange>();
 
+            /* #13661: a definition with a pass budget stops starting databases once it is spent, and the next pass
+               starts after the last one read. Mirrors Darling. */
+            var passKey = (serverId, definition.Name);
+            var passBudget = definition.PassWallClockBudget is { } passSpan ? new PassBudget(passSpan, PassBudgetClockForTests) : null;
+            if (passBudget is not null)
+            {
+                _passResumeAfter.TryGetValue(passKey, out var resumeAfter);
+                databases = PassBudget.ResumeOrder(databases, resumeAfter);
+            }
+
+            string? lastStarted = null;
+            string? passNote = null;
+            List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
+
             foreach (var databaseName in databases)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                if (lastStarted is not null && passBudget is { Spent: true })
+                {
+                    passNote = PassBudget.StopNote(passBudget.BudgetSeconds, attempted, databases.Count);
+                    break;
+                }
+
+                lastStarted = databaseName;
                 attempted++;
                 grantFanout.Attempted(databaseName);
 
@@ -593,9 +622,14 @@ public partial class RemoteCollectorService
                     sqlMs += dbSqlMs;
                     sliceFolded = true;
 
-                    /* Flush this database before reading the next — peak memory is one database's rows. */
+                    /* Flush this database before reading the next — peak memory is one database's rows. A snapshot
+                       is held for the one write after the loop (#13661). */
                     long dbStorageMs = 0;
-                    if (batch.Count > 0)
+                    if (passRows is not null)
+                    {
+                        passRows.AddRange(batch);
+                    }
+                    else if (batch.Count > 0)
                     {
                         var storageSlice = Stopwatch.StartNew();
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
@@ -750,6 +784,22 @@ public partial class RemoteCollectorService
 
             context.CurrentDatabaseName = null;
 
+            if (passRows is { Count: > 0 })
+            {
+                var passStorage = Stopwatch.StartNew();
+                rowsWritten += WriteBatch(duckConnection, definition, passRows, serverId, context.ServerName, collectionTime, context);
+                storageMs += passStorage.ElapsedMilliseconds;
+            }
+
+            if (passNote is null)
+            {
+                _passResumeAfter.TryRemove(passKey, out _);
+            }
+            else
+            {
+                _passResumeAfter[passKey] = lastStarted!;
+            }
+
             await PersistQueryStoreLandedAsync(serverId, azureLandedChanges, cancellationToken);
 
             /* #1875: ONE note for the cycle and ONE capped log burst, composed from every database's
@@ -760,8 +810,10 @@ public partial class RemoteCollectorService
                 emptyListNote,
                 EnumeratedCollectorDriver.MergeNotes(
                     cycleProbeFailures.Note,
-                    EnumeratedCollectorDriver.BuildPartialFailureNote(
-                        failed, attempted, failedDatabases, firstFailure?.Message)));
+                    EnumeratedCollectorDriver.MergeNotes(
+                        EnumeratedCollectorDriver.BuildPartialFailureNote(
+                            failed, attempted, failedDatabases, firstFailure?.Message),
+                        passNote)));
             LogEnumerationProbeFailures(definition, server, cycleProbeFailures.Failures);
 
             /* One database failing is routine (offline, mid-restore, a permissions oddity) and stays a

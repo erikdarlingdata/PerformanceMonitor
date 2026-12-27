@@ -181,15 +181,17 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
     }
 
     [Fact]
-    public void BuildQuery_Azure_UsesReqStaging_DisablesLivePlan_SingleConnection()
+    public void BuildQuery_Azure_UsesReqStaging_DisablesLivePlan_RunsPerDatabase()
     {
         var plan = QuerySnapshotsCollector.Instance.BuildQuery(CollectorTestContext.Make(s_deltas, isAzureSqlDb: true));
 
         Assert.Contains("INTO #req", plan.Text, StringComparison.Ordinal);
         Assert.Contains("live_query_plan = CONVERT(xml, NULL),", plan.Text, StringComparison.Ordinal);
         Assert.Empty(plan.Parameters);
-        /* Unlike query_stats, snapshots stay single-connection on Azure — the #req staging scopes it. */
-        Assert.False(QuerySnapshotsCollector.Instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureSqlDb = true }));
+        /* #13661: the statement sees the connected database only, so each database is asked. No other engine is. */
+        Assert.True(QuerySnapshotsCollector.Instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureSqlDb = true }));
+        Assert.False(QuerySnapshotsCollector.Instance.RunsPerDatabase(new CollectorTargetInfo()));
+        Assert.False(QuerySnapshotsCollector.Instance.RunsPerDatabase(new CollectorTargetInfo { IsAzureManagedInstance = true }));
     }
 
     [Fact]

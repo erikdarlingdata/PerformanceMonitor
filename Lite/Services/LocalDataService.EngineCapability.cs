@@ -51,6 +51,21 @@ LIMIT 1";
     }
 
     /// <summary>
+    /// True for Azure SQL Database, where each database numbers its own sessions (#13661): two rows of one capture can carry one session
+    /// id there, and a blocker is always in its victim's database.
+    /// </summary>
+    private async Task<bool> SessionIdsPerDatabaseAsync(int serverId) =>
+        await GetSqlEngineEditionAsync(serverId) == CollectorEngineCapability.AzureSqlDatabaseEngineEdition;
+
+    /// <summary>
+    /// Fills a statement's <c>/*SCOPE:alias.*/</c> marks with what a session id is unique in beside its capture: the row's database when
+    /// <paramref name="perDatabase"/>, else one empty text for every row. Darling's twin is <c>SnapshotSessionScope</c>.
+    /// </summary>
+    private static string ApplySessionScope(string sql, bool perDatabase) =>
+        System.Text.RegularExpressions.Regex.Replace(
+            sql, @"/\*SCOPE:(\w*\.?)\*/", perDatabase ? "COALESCE($1database_name, '')" : "''");
+
+    /// <summary>
     /// Every server's engine edition in one read, keyed by server id, from the row <see cref="GetSqlEngineEditionAsync"/> reads.
     /// A server whose newest row has no edition is left out. Lite seeds the Azure master scope from it at startup
     /// (<see cref="KnownEngineEditions"/>).

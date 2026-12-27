@@ -383,7 +383,7 @@ public sealed partial class DarlingMcpSessionTools
                 {
                     if (queryRows[i] is not JsonObject drillRow) continue;
                     var source = shown[i];
-                    if (memory!.TryGetValue((source.CollectionTime, source.SessionId), out var grant))
+                    if (memory!.TryGetValue((source.CollectionTime, source.SessionId, source.DatabaseName ?? ""), out var grant))
                     {
                         foreach (var (key, value) in new[]
                         {
@@ -395,7 +395,7 @@ public sealed partial class DarlingMcpSessionTools
                         }
                     }
 
-                    if (view.Heads.TryGetValue((source.CollectionTime, source.SessionId), out var head))
+                    if (view.Heads.TryGetValue((source.CollectionTime, source.SessionId, source.DatabaseName ?? ""), out var head))
                     {
                         drillRow["blocked_session_count"] = head.BlockedSessionCount;
                         drillRow["blocking_path"] = head.BlockingPath;

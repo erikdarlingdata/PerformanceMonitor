@@ -187,7 +187,7 @@ WITH ranked AS (
         query_hash,
         query_text,
         ROW_NUMBER() OVER (
-            PARTITION BY collection_time, session_id
+            PARTITION BY collection_time, session_id, /*SCOPE:*/
             ORDER BY COALESCE(tempdb_current_mb, 0) DESC,
                      COALESCE(tempdb_allocations_mb, 0) DESC,
                      COALESCE(tran_log_used_mb, 0) DESC,
@@ -423,9 +423,10 @@ LIMIT {HotspotPayloads.MaxCollapsedQuerySnapshotRows + 1}";
         int serverId, DateTime startUtc, DateTime endUtc)
     {
         var items = new List<HotspotPayloads.TempDbQuerySnapshotRow>();
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        command.CommandText = HotspotCollapsedQuerySnapshotsSql;
+        command.CommandText = ApplySessionScope(HotspotCollapsedQuerySnapshotsSql, perDatabase);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
         command.Parameters.Add(new DuckDBParameter { Value = endUtc });

@@ -734,6 +734,7 @@ public sealed partial class DarlingCollectorRunner
 
             string? azureLastStarted = null;
             string? azureStoppedAfter = null;
+            List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
 
             /* #9359: the stored clamp entry changes the landed databases call for, written once after the loop. */
             var azureLandedChanges = new List<QueryStoreLandedChange>();
@@ -1103,10 +1104,15 @@ public sealed partial class DarlingCollectorRunner
                         stagedDatabaseWatermark = StageQueryStoreDatabaseWatermark(batch, databaseName, collectionTime);
                     }
 
-                    /* Flush this database before reading the next — peak memory is one database's rows. */
+                    /* Flush this database before reading the next — peak memory is one database's rows. A snapshot
+                       is held for the one write after the loop (#13661). */
                     long dbStorageMs = 0;
                     /* #12116: an empty pg_cron read is a job list with no job in it, which the change gate stores as an empty snapshot. */
-                    if (batch.Count > 0 || StoresEmptyBatch(definition))
+                    if (passRows is not null)
+                    {
+                        passRows.AddRange(batch);
+                    }
+                    else if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
                         var storageSlice = Stopwatch.StartNew();
                         PerDatabaseWriteFaultForTests?.Invoke(databaseName);
@@ -1346,6 +1352,13 @@ public sealed partial class DarlingCollectorRunner
             }
 
             context.CurrentDatabaseName = null;
+
+            if (passRows is { Count: > 0 })
+            {
+                var passStorage = Stopwatch.StartNew();
+                rowsWritten += await WriteBatchAsync(pgConnection, definition, passRows, server, collectionTime, context, cancellationToken);
+                storageMs += passStorage.ElapsedMilliseconds;
+            }
 
             await PersistQueryStoreLandedAsync(server.ServerId, azureLandedChanges, cancellationToken, pgConnection);
 

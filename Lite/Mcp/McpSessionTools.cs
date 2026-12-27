@@ -235,14 +235,14 @@ public sealed partial class McpSessionTools
                                 if (value > 0) pageRow[key] = value;
                             }
 
-                            if (view.Heads.TryGetValue((shown[i].CollectionTime, shown[i].SessionId), out var head))
+                            if (view.Heads.TryGetValue((shown[i].CollectionTime, shown[i].SessionId, shown[i].DatabaseName ?? ""), out var head))
                             {
                                 pageRow["blocked_session_count"] = head.BlockedSessionCount;
                                 pageRow["blocking_path"] = head.BlockingPath;
                             }
                         }
 
-                        if (pageLatch.TryGetValue((shown[i].CollectionTime, shown[i].SessionId, shown[i].RequestId), out var latchAnswer))
+                        if (pageLatch.TryGetValue((shown[i].CollectionTime, shown[i].SessionId, shown[i].RequestId, shown[i].DatabaseName), out var latchAnswer))
                             pageRow["page_latch"] = latchAnswer.ToJson();
                     }
                 }

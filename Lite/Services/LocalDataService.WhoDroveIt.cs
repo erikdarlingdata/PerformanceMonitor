@@ -339,7 +339,7 @@ ORDER BY p.rk, t.hr";
     /// </summary>
     internal const string PileupsSql = $@"
 WITH snap AS (
-    SELECT collection_time, query_hash, session_id, NULLIF(trim(wait_type), '') AS wait_type,
+    SELECT collection_time, query_hash, session_id || '|' || /*SCOPE:*/ AS session_id, NULLIF(trim(wait_type), '') AS wait_type,
            COALESCE(wait_time_ms, 0) AS wait_time_ms, COALESCE(blocking_session_id, 0) AS blocking_session_id, query_text
     FROM v_query_snapshots
     WHERE server_id = $1
@@ -383,9 +383,10 @@ ORDER BY p.sessions DESC NULLS LAST, p.collection_time DESC NULLS LAST, p.query_
 
         async Task<List<Pileup>> ReadAsync(string relation)
         {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        command.CommandText = PileupsSql;
+        command.CommandText = ApplySessionScope(PileupsSql, perDatabase);
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });

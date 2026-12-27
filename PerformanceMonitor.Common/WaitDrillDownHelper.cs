@@ -38,14 +38,18 @@ public static class WaitDrillDownHelper
 
     /// <summary>
     /// Lightweight result from the chain walker — just the head blocker identity and blocked count.
-    /// Callers look up the original full row by (CollectionTime, SessionId).
+    /// Callers look up the original full row by (CollectionTime, SessionId, DatabaseName).
     /// </summary>
     public sealed record HeadBlockerInfo(
         DateTime CollectionTime,
         int SessionId,
         int BlockedSessionCount,
         string BlockingPath
-    );
+    )
+    {
+        /// <summary>The database of the head blocker's own row.</summary>
+        public string DatabaseName { get; init; } = "";
+    }
 
     public sealed record SnapshotInfo
     {
@@ -95,23 +99,29 @@ public static class WaitDrillDownHelper
 
     /// <summary>
     /// Walks blocking chains to find head blockers. Returns lightweight HeadBlockerInfo records, so callers look up the
-    /// full rows by (CollectionTime, SessionId).
+    /// full rows by (CollectionTime, SessionId, DatabaseName).
+    /// <para><paramref name="sessionIdsPerDatabase"/> is true for Azure SQL Database (#13661): each database numbers its own sessions there,
+    /// so a chain stays inside its waiter's database. Elsewhere a blocker can run in any database.</para>
     /// </summary>
     public static List<HeadBlockerInfo> WalkBlockingChains(
         IEnumerable<SnapshotInfo> waiters,
-        IEnumerable<SnapshotInfo> allSnapshots)
+        IEnumerable<SnapshotInfo> allSnapshots,
+        bool sessionIdsPerDatabase = false)
     {
+        string Scope(SnapshotInfo s) => sessionIdsPerDatabase ? s.DatabaseName : "";
+
+        /* A session with several requests has several rows in one capture. Its first row stands for it. */
         var byTime = allSnapshots
-            .GroupBy(s => s.CollectionTime)
+            .GroupBy(s => (s.CollectionTime, Scope(s)))
             .ToDictionary(
                 g => g.Key,
-                g => g.ToDictionary(s => s.SessionId));
+                g => g.GroupBy(s => s.SessionId).ToDictionary(s => s.Key, s => s.First()));
 
-        var headBlockers = new Dictionary<(DateTime, int), (SnapshotInfo Info, HashSet<int> BlockedSessions)>();
+        var headBlockers = new Dictionary<(DateTime, string, int), (SnapshotInfo Info, HashSet<int> BlockedSessions)>();
 
         foreach (var waiter in waiters)
         {
-            if (!byTime.TryGetValue(waiter.CollectionTime, out var sessionsAtTime))
+            if (!byTime.TryGetValue((waiter.CollectionTime, Scope(waiter)), out var sessionsAtTime))
                 continue;
 
             var head = FindHeadBlocker(waiter, sessionsAtTime);
@@ -122,7 +132,7 @@ public static class WaitDrillDownHelper
             if (head == null || head.SessionId == waiter.SessionId)
                 continue;
 
-            var key = (waiter.CollectionTime, head.SessionId);
+            var key = (waiter.CollectionTime, Scope(waiter), head.SessionId);
             if (!headBlockers.TryGetValue(key, out var existing))
             {
                 existing = (head, new HashSet<int>());
@@ -137,7 +147,7 @@ public static class WaitDrillDownHelper
                 hb.Info.CollectionTime,
                 hb.Info.SessionId,
                 hb.BlockedSessions.Count,
-                $"Head SPID {hb.Info.SessionId} blocking {CountText.Plural(hb.BlockedSessions.Count, "session")}"))
+                $"Head SPID {hb.Info.SessionId} blocking {CountText.Plural(hb.BlockedSessions.Count, "session")}") { DatabaseName = hb.Info.DatabaseName })
             .OrderByDescending(r => r.BlockedSessionCount)
             .ThenByDescending(r => r.CollectionTime)
             .ToList();

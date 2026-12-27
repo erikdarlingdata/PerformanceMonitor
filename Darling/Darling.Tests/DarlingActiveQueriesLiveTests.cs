@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Viewer;
@@ -183,6 +185,41 @@ public sealed class DarlingActiveQueriesLiveTests
 
         Assert.Equal(ActiveQueriesLiveStatus.Failed, result.Status);
         Assert.Equal("timed out", result.Message);
+    }
+
+    /// <summary>
+    /// #13661: a database that never answers costs the live read its limit and nothing else. The others are read beside it, no more than
+    /// <see cref="AzureLiveRead.MaxConcurrentDatabases"/> at once, and when none answered the read is a timeout.
+    /// </summary>
+    [Fact]
+    public async Task AzureLiveRead_ADatabaseThatNeverAnswers_IsNamed_AndTheOthersAreKept()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var never = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var databases = new List<string> { "held" };
+        for (var i = 0; i < 20; i++) databases.Add("db" + i);
+        int open = 0, most = 0;
+
+        async Task<List<string>> ReadAsync(string database, CancellationToken token)
+        {
+            var now = Interlocked.Increment(ref open);
+            most = Math.Max(most, now);
+            /* The first full set of reads waits for each other, so the reads are proven to run beside each other. */
+            if (now == AzureLiveRead.MaxConcurrentDatabases) gate.TrySetResult();
+            await gate.Task;
+            if (database == "held") return await never.Task;
+            Interlocked.Decrement(ref open);
+            return new List<string> { database };
+        }
+
+        var answer = await AzureLiveRead.ReadAsync(_ => Task.FromResult(databases), ReadAsync, TimeSpan.FromSeconds(1), ct);
+
+        Assert.Equal(databases.GetRange(1, 20), answer.Rows);
+        Assert.Equal(AzureLiveRead.MaxConcurrentDatabases, most);
+        Assert.Contains("held", answer.Note, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<TimeoutException>(() => AzureLiveRead.ReadAsync(
+            _ => Task.FromResult(new List<string> { "held" }), (_, _) => never.Task, TimeSpan.FromMilliseconds(50), ct));
     }
 
     /// <summary>

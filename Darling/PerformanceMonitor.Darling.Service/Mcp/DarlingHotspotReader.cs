@@ -183,7 +183,7 @@ internal static class DarlingHotspotReader
                 query_hash,
                 query_text,
                 ROW_NUMBER() OVER (
-                    PARTITION BY collection_time, session_id
+                    PARTITION BY collection_time, session_id, {SnapshotSessionScope.Of("")}
                     ORDER BY COALESCE(tempdb_current_mb, 0) DESC,
                              COALESCE(tempdb_allocations_mb, 0) DESC,
                              COALESCE(tran_log_used_mb, 0) DESC,

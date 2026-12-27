@@ -614,9 +614,12 @@ internal static class DarlingWhoDroveItReader
     /// The capture times where at least $4 distinct sessions ran the same non-NULL query_hash at once. The waits of each pile-up come from
     /// the same rows, so the counts add up to its sessions (a session with no wait has a NULL wait_type row).
     /// </summary>
-    internal const string PileupsSql = $"""
+    internal static readonly string PileupsSql = $"""
         WITH snap AS MATERIALIZED (
-            SELECT collection_time, query_hash, session_id, NULLIF(btrim(wait_type), '') AS wait_type,
+            SELECT collection_time, query_hash,
+                   /* #13661: a session id is unique only inside its database on Azure SQL Database. */
+                   (CAST(hashtext({SnapshotSessionScope.Of("")}) AS bigint) << 32) + session_id AS session_id,
+                   NULLIF(btrim(wait_type), '') AS wait_type,
                    COALESCE(wait_time_ms, 0) AS wait_time_ms, COALESCE(blocking_session_id, 0) AS blocking_session_id, query_text
             FROM query_snapshots
             WHERE server_id = $1

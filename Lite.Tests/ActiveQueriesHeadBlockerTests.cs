@@ -61,12 +61,12 @@ public sealed class ActiveQueriesHeadBlockerTests : IClassFixture<SharedDuckDbFi
         await InsertAsync(at.AddMinutes(-1), Head, "WAITFOR DELAY '00:10:00'", blockedBy: 0);
     }
 
-    private Task InsertAsync(DateTime at, int session, string text, int blockedBy) => ExecAsync(@"
+    private Task InsertAsync(DateTime at, int session, string text, int blockedBy, string database = "TestDb") => ExecAsync(@"
 INSERT INTO query_snapshots
     (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status,
      blocking_session_id, wait_type, cpu_time_ms, total_elapsed_time_ms, program_name, request_id)
-VALUES ($1, $2, $3, $4, $5, 'TestDb', $6, 'suspended', $7, $8, 10, 300000, 'Orders.Api', 0)",
-        _nextId--, DateTime.SpecifyKind(at, DateTimeKind.Unspecified), _serverId, ServerName, session, text, blockedBy, blockedBy > 0 ? "LCK_M_S" : null);
+VALUES ($1, $2, $3, $4, $5, $9, $6, 'suspended', $7, $8, 10, 300000, 'Orders.Api', 0)",
+        _nextId--, DateTime.SpecifyKind(at, DateTimeKind.Unspecified), _serverId, ServerName, session, text, blockedBy, blockedBy > 0 ? "LCK_M_S" : null, database);
 
     [Fact]
     public async Task TheGridRead_KeepsTheWaitforHeadBlocker_AndDropsTheIdleShell()
@@ -104,6 +104,37 @@ VALUES ($1, $2, $3, $4, $5, 'TestDb', $6, 'suspended', $7, $8, 10, 300000, 'Orde
 
         Assert.Equal(Reader, Assert.Single(grid).SessionId);
         Assert.Equal(Reader, Assert.Single(page).SessionId);
+    }
+
+    /// <summary>
+    /// #13661: each database of an Azure SQL Database server numbers its own sessions, so only the session of the victim's own database is
+    /// its head blocker, in both reads and in the blocking chain. On every other engine a blocker can be in another database.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task AHeadBlocker_IsInItsVictimsDatabase_OnlyOnAzureSqlDatabase(int edition)
+    {
+        var at = DateTime.UtcNow.AddMinutes(-5);
+        await ExecAsync(
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES (1, $1, $2, $3, 'E', '16.0.1000.6', 'RTM', $4, 0)",
+            DateTime.SpecifyKind(at, DateTimeKind.Unspecified), _serverId, ServerName, edition);
+        await InsertAsync(at, Head, "WAITFOR DELAY '00:10:00'", blockedBy: 0, "alpha");
+        await InsertAsync(at, Head, "WAITFOR DELAY '00:10:00'", blockedBy: 0, "beta");
+        await InsertAsync(at, Victim, "SELECT 1", blockedBy: Head, "beta");
+
+        var expected = edition == 5 ? new[] { "beta" } : new[] { "alpha", "beta" };
+        var grid = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, hoursBack: 1);
+        var (page, _) = await _dataService.GetActiveQueriesPageAsync(_serverId, 1, 100);
+        Assert.Equal(expected, grid.Where(r => r.SessionId == Head).Select(r => r.DatabaseName).Order(StringComparer.Ordinal));
+        Assert.Equal(expected, page.Where(r => r.SessionId == Head).Select(r => r.DatabaseName).Order(StringComparer.Ordinal));
+
+        var all = new[] { ("alpha", Head, 0), ("beta", Head, 0), ("beta", Victim, Head) }
+            .Select(r => new PerformanceMonitor.Common.WaitDrillDownHelper.SnapshotInfo { DatabaseName = r.Item1, SessionId = r.Item2, BlockingSessionId = r.Item3, CollectionTime = at })
+            .ToList();
+        var head = Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains([all[2]], all, sessionIdsPerDatabase: edition == 5));
+        Assert.Equal((Head, 1), (head.SessionId, head.BlockedSessionCount));
+        if (edition == 5) Assert.Equal("beta", head.DatabaseName);
     }
 
     private async Task ExecAsync(string sql, params object?[] values)

@@ -57,13 +57,13 @@ internal static class DarlingPageLatchReader
         rows.Where(r => PageLatchResource.IsPageLatchWait(r.WaitType) && PageLatchResource.TryParse(r.WaitResource, out _, out _, out _)).ToList();
 
     /// <summary>
-    /// The answer for each page latch row, keyed by (collection_time, session_id, request_id or 0). Empty, with no store read at all, when
+    /// The answer for each page latch row, keyed by (collection_time, session_id, request_id or 0, database_name). Empty, with no store read at all, when
     /// no row waits on a page latch.
     /// </summary>
-    public static async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId), PageLatchAnswer>> DescribeAsync(
+    public static async Task<Dictionary<(DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName), PageLatchAnswer>> DescribeAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<DarlingSessionReader.ActiveQueryRow> rows, CancellationToken cancellationToken)
     {
-        var answers = new Dictionary<(DateTime, int, int), PageLatchAnswer>();
+        var answers = new Dictionary<(DateTime, int, int, string), PageLatchAnswer>();
         var pageRows = PageLatchRows(rows);
         if (pageRows.Count == 0) return answers;
 
@@ -110,8 +110,8 @@ internal static class DarlingPageLatchReader
     }
 
     /// <summary>The key a row's answer is stored under.</summary>
-    public static (DateTime CollectionTime, int SessionId, int RequestId) Key(DarlingSessionReader.ActiveQueryRow row) =>
-        (row.CollectionTime, row.SessionId, row.RequestId ?? 0);
+    public static (DateTime CollectionTime, int SessionId, int RequestId, string DatabaseName) Key(DarlingSessionReader.ActiveQueryRow row) =>
+        (row.CollectionTime, row.SessionId, row.RequestId ?? 0, row.DatabaseName ?? "");
 
     private static async Task<List<PageLatchIndexStat>> ReadIndexStatsAsync(
         NpgsqlDataSource postgres, int serverId, DateTime snapshotTime, int[] databaseIds, CancellationToken cancellationToken)
