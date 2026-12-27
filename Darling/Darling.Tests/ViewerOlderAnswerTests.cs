@@ -7,139 +7,774 @@
  */
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
+using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>#13634: a read that ends after a newer one, or after a change that started later, draws nothing and says nothing.</summary>
-[Collection("application-theme")]
+/// <summary>
+/// #13019: in the real tab and the real tag window, an answer for an earlier choice does not land under a newer one. The reads are held
+/// by hand and every other read fails at once, because the store's socket does not exist.
+/// </summary>
+[Collection("viewer-time-statics")]
 public sealed class ViewerOlderAnswerTests
 {
-    private static void WithTheme(Func<ViewerDataService, Task> body) => StaTestThread.Run(async () =>
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    private const string NoStore = "Host=/no-such-socket-dir;Port=5432;Database=darling;Username=darling;Timeout=5";
+    private static readonly DateTime Day = new(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>One Queries grid with its held reads. A grid read answers one row, a comparison read one item.</summary>
+    private sealed class HeldGrid
     {
-        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        var theme = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") };
-        app.Resources.MergedDictionaries.Add(theme);
+        private readonly ViewerServerTab _tab;
+        private readonly string _pick;
+        private readonly string _load;
+        private readonly DataGrid _grid;
+        private readonly DataGrid _comparison;
+        internal readonly TimeRangeSlicerControl Strip;
+        internal readonly List<(Action Answer, Action Fail)> StripReads = [];
+        internal readonly List<(DateTime Start, Action<object> Answer, Action<Exception> Fail)> Reads = [];
+        internal readonly List<Action<object>> Comparisons = [];
+        internal readonly List<string> Statuses = [];
+        internal readonly Func<object> NewRow;
+        internal readonly Func<object> NewItem;
+
+        /// <summary><paramref name="holdStrip"/> false leaves the strip's own read to the missing store, where it fails.</summary>
+        internal HeldGrid(string grid, bool holdStrip = false)
+        {
+            _tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+            _tab.StatusChanged += Statuses.Add;
+            _tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+            {
+                TopQueriesGrid = (start, _) => Hold(start, row => new ViewerRoutedRead<ViewerQueryStatsRow>([(ViewerQueryStatsRow)row], "raw", null)),
+                TopProceduresGrid = (start, _) => Hold(start, row => new ViewerRoutedRead<ViewerProcedureStatsRow>([(ViewerProcedureStatsRow)row], "raw", null)),
+                QueryStoreGrid = (start, _) => Hold(start, row => (new List<ViewerQueryStoreRow> { (ViewerQueryStoreRow)row }, (QueryStoreIntervalWide.WideReadPlan?)null)),
+                TopQueriesSlicer = holdStrip ? (start, _) => HoldStrip(start, buckets => buckets) : null,
+                TopProceduresSlicer = holdStrip ? (start, _) => HoldStrip(start, buckets => buckets) : null,
+                QueryStoreSlicer = holdStrip ? (start, _) => HoldStrip(start, buckets => (buckets, (QueryStoreIntervalWide.WideReadPlan?)null)) : null,
+                QueryStatsComparison = (_, _, _, _) => HoldComparison<QueryStatsComparisonItem>(),
+                ProcStatsComparison = (_, _, _, _) => HoldComparison<ProcedureStatsComparisonItem>(),
+                QueryStoreComparison = (_, _, _, _) => HoldComparison<QueryStatsComparisonItem>(),
+            };
+            var stats = grid == "Top Queries";
+            var procedures = grid == "Top Procedures";
+            _pick = stats ? "OnQueryStatsSlicerChanged" : procedures ? "OnProcStatsSlicerChanged" : "OnQueryStoreSlicerChanged";
+            _load = stats ? "LoadTopQueriesAsync" : procedures ? "LoadTopProceduresAsync" : "LoadQueryStoreAsync";
+            var gridName = stats ? "QueryStatsGrid" : procedures ? "ProcedureStatsGrid" : "QueryStoreGrid";
+            var comparisonName = stats ? "QueryStatsComparisonGrid" : procedures ? "ProcStatsComparisonGrid" : "QueryStoreComparisonGrid";
+            NewRow = () => stats ? new ViewerQueryStatsRow() : procedures ? new ViewerProcedureStatsRow() : new ViewerQueryStoreRow();
+            NewItem = () => procedures ? new ProcedureStatsComparisonItem() : new QueryStatsComparisonItem();
+            _grid = (DataGrid)_tab.FindName(gridName);
+            _comparison = (DataGrid)_tab.FindName(comparisonName);
+            Strip = (TimeRangeSlicerControl)_tab.FindName(stats ? "QueryStatsSlicer" : procedures ? "ProcStatsSlicer" : "QueryStoreSlicer");
+        }
+
+        /// <summary>A strip read that answers a day of hourly buckets.</summary>
+        private Task<T> HoldStrip<T>(DateTime start, Func<List<TimeSliceBucket>, T> answerOf)
+        {
+            var held = new TaskCompletionSource<T>();
+            StripReads.Add((() => held.SetResult(answerOf([.. Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = start.AddHours(hour), Value = 1 })])),
+                () => held.SetException(new InvalidOperationException("strip"))));
+            return held.Task;
+        }
+
+        /// <summary>Marks the second half of the strip, as a drag does, and reads the grid for it.</summary>
+        internal async Task PickSecondHalfAsync(DateTime start)
+        {
+            typeof(TimeRangeSlicerControl).GetField("_rangeStart", Private)!.SetValue(Strip, 0.5);
+            await PickAsync(start.AddHours(12));
+        }
+
+        private Task<T> Hold<T>(DateTime start, Func<object, T> answerOf)
+        {
+            var held = new TaskCompletionSource<T>();
+            Reads.Add((start, row => held.SetResult(answerOf(row)), held.SetException));
+            return held.Task;
+        }
+
+        private Task<List<T>> HoldComparison<T>()
+        {
+            var held = new TaskCompletionSource<List<T>>();
+            Comparisons.Add(item => held.SetResult([(T)item]));
+            return held.Task;
+        }
+
+        internal void CompareWithYesterday() => _tab.SetCompareSelectionWithoutReload(1);
+
+        /// <summary>Drags the strip to a range that starts at <paramref name="start"/> and waits until its grid read is held.</summary>
+        internal async Task PickAsync(DateTime start)
+        {
+            var before = Reads.Count;
+            typeof(ViewerServerTab).GetMethod(_pick, Private)!.Invoke(_tab, [null, new SlicerRangeEventArgs(start, start.AddHours(1))]);
+            await UntilAsync(() => Reads.Count > before);
+        }
+
+        internal async Task<Task> LoadAsync(DateTime start)
+        {
+            var before = Reads.Count;
+            var load = (Task)typeof(ViewerServerTab).GetMethod(_load, Private)!.Invoke(_tab, [start, start.AddDays(1), null])!;
+            await UntilAsync(() => Reads.Count > before);
+            return load;
+        }
+
+        internal object? Row => _grid.ItemsSource is IEnumerable rows ? rows.Cast<object>().SingleOrDefault() : null;
+
+        internal string SaysInTheGrid => ((TextBlock)_tab.FindName("QueryStoreComparisonEmptyText")).Text;
+
+        internal object? Compared => _comparison.ItemsSource is IEnumerable items ? items.Cast<object>().SingleOrDefault() : null;
+    }
+
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void OnlyTheNewestPickDrawsTheGrid_InBothOrders_AndAnOlderFailureSaysNothing(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid);
+        var newest = held.NewRow();
+
+        /* The newer answer lands first. */
+        await held.PickAsync(Day);
+        await held.PickAsync(Day.AddHours(5));
+        held.Reads[1].Answer(newest);
+        await UntilAsync(() => ReferenceEquals(newest, held.Row));
+        held.Reads[0].Answer(held.NewRow());
+        await SettleAsync();
+        Assert.Same(newest, held.Row);
+
+        /* The older answer lands first. */
+        await held.PickAsync(Day);
+        await held.PickAsync(Day.AddHours(6));
+        held.Reads[2].Answer(held.NewRow());
+        await SettleAsync();
+        Assert.Same(newest, held.Row);
+        newest = held.NewRow();
+        held.Reads[3].Answer(newest);
+        await UntilAsync(() => ReferenceEquals(newest, held.Row));
+
+        /* The older read fails last. */
+        await held.PickAsync(Day);
+        await held.PickAsync(Day.AddHours(7));
+        newest = held.NewRow();
+        held.Reads[5].Answer(newest);
+        await UntilAsync(() => ReferenceEquals(newest, held.Row));
+        held.Reads[4].Fail(new InvalidOperationException("older"));
+        await SettleAsync();
+        Assert.Empty(held.Statuses);
+        Assert.Same(newest, held.Row);
+    });
+
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void AnOlderPickStoppedAtItsComparison_DoesNotDrawIt_OverTheNewerPicks(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid);
+        held.CompareWithYesterday();
+        await held.PickAsync(Day);
+        var older = held.NewRow();
+        held.Reads[0].Answer(older);
+        await UntilAsync(() => ReferenceEquals(older, held.Row));
+
+        await held.PickAsync(Day.AddHours(5));
+        held.Reads[1].Answer(held.NewRow());
+        var newest = held.NewItem();
+        await UntilAsync(() => held.Comparisons.Count == 2);
+        held.Comparisons[1](newest);
+        await UntilAsync(() => ReferenceEquals(newest, held.Compared));
+
+        held.Comparisons[0](held.NewItem());
+        await SettleAsync();
+        Assert.Same(newest, held.Compared);
+    });
+
+    /// <summary>The strip's own read fails here, so the reloaded strip is empty and holds no picked range: the grid then reads the whole range.</summary>
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    public void ALoadThatEndsAfterAPick_DoesNotDrawItsOlderRows_AndReadsTheWholeRangeWhenTheStripKeptNoPick(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid);
+        var load = await held.LoadAsync(Day);
+        await held.PickAsync(Day.AddHours(5));
+        var picked = held.NewRow();
+        held.Reads[1].Answer(picked);
+        await UntilAsync(() => ReferenceEquals(picked, held.Row));
+
+        held.Reads[0].Answer(held.NewRow());
+        await load;
+        await UntilAsync(() => held.Reads.Count == 3);
+        Assert.Same(picked, held.Row);
+        Assert.Equal(Day, held.Reads[2].Start);
+
+        var whole = held.NewRow();
+        held.Reads[2].Answer(whole);
+        await UntilAsync(() => ReferenceEquals(whole, held.Row));
+    });
+
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void ALoadThatEndsAfterAPick_ReadsTheWholeRange_WhenItsStripShowsTheWholeRange(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true);
+        var load = await held.LoadAsync(Day);
+        await held.PickAsync(Day.AddHours(5));
+        var picked = held.NewRow();
+        held.Reads[1].Answer(picked);
+        await UntilAsync(() => ReferenceEquals(picked, held.Row));
+
+        held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
+        await load;
+        await UntilAsync(() => held.Reads.Count == 3);
+        Assert.Same(picked, held.Row);
+        Assert.Equal(Day, held.Reads[2].Start);
+    });
+
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void APickDraws_WhenTheNewerLoadFails(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid);
+        await held.PickAsync(Day.AddHours(5));
+        var load = await held.LoadAsync(Day);
+        var picked = held.NewRow();
+        held.Reads[0].Answer(picked);
+        await UntilAsync(() => ReferenceEquals(picked, held.Row));
+
+        held.Reads[1].Fail(new InvalidOperationException("load"));
+        await Assert.ThrowsAnyAsync<Exception>(() => load);
+        await SettleAsync();
+        Assert.Same(picked, held.Row);
+        Assert.Equal(2, held.Reads.Count);
+    });
+
+    /// <summary>#13010: the pick has drawn and waits for its comparison when a load fails and empties the grid.</summary>
+    [Fact]
+    public void AFailedLoad_EndsThePickWhoseRowsItEmptied() => RunThemed(async () =>
+    {
+        var held = new HeldGrid("Query Store");
+        held.CompareWithYesterday();
+        await held.PickAsync(Day.AddHours(5));
+        var picked = held.NewRow();
+        held.Reads[0].Answer(picked);
+        await UntilAsync(() => ReferenceEquals(picked, held.Row));
+
+        var load = await held.LoadAsync(Day);
+        held.Reads[1].Fail(new InvalidOperationException("load"));
+        await Assert.ThrowsAnyAsync<Exception>(() => load);
+        held.Comparisons[0](held.NewItem());
+        await SettleAsync();
+        Assert.Null(held.Row);
+        Assert.Null(held.Compared);
+        Assert.Equal(ViewerServerTab.GridNotLoadedText, held.SaysInTheGrid);
+    });
+
+    [Fact]
+    public void APickThatAnsweredDuringALoad_KeepsItsComparison_WhenTheLoadFails() => RunThemed(async () =>
+    {
+        var held = new HeldGrid("Query Store");
+        held.CompareWithYesterday();
+        await held.PickAsync(Day.AddHours(5));
+        var load = await held.LoadAsync(Day);
+        var (picked, item) = (held.NewRow(), held.NewItem());
+        held.Reads[0].Answer(picked);
+        held.Comparisons[0](item);
+        await UntilAsync(() => ReferenceEquals(item, held.Compared));
+
+        held.Reads[1].Fail(new InvalidOperationException("load"));
+        await Assert.ThrowsAnyAsync<Exception>(() => load);
+        await SettleAsync();
+        Assert.Same(picked, held.Row);
+        Assert.Same(item, held.Compared);
+    });
+
+    /// <summary>The other two grids empty their strip when its read fails, so only Query Store's strip can keep the pick.</summary>
+    [Fact]
+    public void AFailedStripRead_ReadsThePickedRangeAgain_WhenItsLoadDrewOverThePick() => RunThemed(async () =>
+    {
+        var held = new HeldGrid("Query Store", holdStrip: true);
+        var first = await held.LoadAsync(Day);
+        held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
+        await first;
+        await held.PickSecondHalfAsync(Day);
+        held.Reads[1].Answer(held.NewRow());
+
+        var second = await held.LoadAsync(Day);
+        var whole = held.NewRow();
+        held.Reads[2].Answer(whole);
+        held.StripReads[1].Fail();
+        await Assert.ThrowsAnyAsync<Exception>(() => second);
+        await SettleAsync();
+        Assert.Same(whole, held.Row);
+        await UntilAsync(() => held.Reads.Count == 4);
+        Assert.Equal(Day.AddHours(12), held.Reads[3].Start);
+    });
+
+    [Fact]
+    public void AFailedStripRead_KeepsTheRowsOfAnotherDay_AndDropsTheOldStrip() => RunThemed(async () =>
+    {
+        var held = new HeldGrid("Query Store", holdStrip: true);
+        var first = await held.LoadAsync(Day);
+        held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
+        await first;
+        await held.PickSecondHalfAsync(Day);
+        held.Reads[1].Answer(held.NewRow());
+
+        var second = await held.LoadAsync(Day.AddDays(2));
+        var newest = held.NewRow();
+        held.Reads[2].Answer(newest);
+        held.StripReads[1].Fail();
+        await Assert.ThrowsAnyAsync<Exception>(() => second);
+        await SettleAsync();
+        Assert.Same(newest, held.Row);
+        Assert.Equal(3, held.Reads.Count);
+        Assert.False(held.Strip.HasData);
+    });
+
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    public void AnOlderLoadsStrip_DoesNotReplaceTheNewerLoads(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true);
+        var older = await held.LoadAsync(Day);
+        held.Reads[0].Answer(held.NewRow());
+        await SettleAsync();
+        var newer = await held.LoadAsync(Day.AddDays(2));
+        held.Reads[1].Answer(held.NewRow());
+        held.StripReads[1].Answer();
+        await newer;
+        Assert.Equal(Day.AddDays(2), held.Strip.SelectionStartUtc);
+
+        held.StripReads[0].Answer();
+        await older;
+        Assert.Equal(Day.AddDays(2), held.Strip.SelectionStartUtc);
+    });
+
+    /// <summary>#13344: the comparison's rows and banner are shown while the start of the stored rows is still read. It is added when it
+    /// arrives, and not once another range was picked.</summary>
+    [Theory]
+    [InlineData("QueryStats")]
+    [InlineData("ProcStats")]
+    [InlineData("QueryStore")]
+    public void TheComparison_DoesNotWaitForTheStartOfTheStoredRows(string grid) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var starts = new List<TaskCompletionSource<(WatchVerdict, DateTime?)>>();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            QueryStatsComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+            ProcStatsComparison = (_, _, _, _) => Task.FromResult(new List<ProcedureStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+            QueryStoreComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+            EmptyBaseline = (_, _) =>
+            {
+                starts.Add(new());
+                return starts[^1].Task;
+            },
+        };
+        tab.SetCompareSelectionWithoutReload(2);
+        var banner = (TextBlock)tab.FindName(grid + "ComparisonBanner");
+        var rows = (DataGrid)tab.FindName(grid + "ComparisonGrid");
+        var picks = new StripGridReads();
+        object? Call(string method, params object?[] arguments) => typeof(ViewerServerTab).GetMethod(method, Private)!.Invoke(tab, arguments);
+        async Task PickAsync(int day)
+        {
+            var apply = (Task)Call($"Apply{grid}ComparisonAsync", Call($"Start{grid}Comparison", Day.AddDays(day), Day.AddDays(day + 1), null), picks.BeginPick())!;
+            await UntilAsync(() => starts.Count == day + 1);
+            await SettleAsync();
+            Assert.True(apply.IsCompletedSuccessfully, "the comparison waits for the start of the stored rows");
+            Assert.Single(rows.Items);
+            Assert.StartsWith("Comparing against baseline", banner.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("gone", banner.Text, StringComparison.Ordinal);
+        }
+
+        await PickAsync(0);
+        var olderNote = tab.BaselineNoteLanded;
+        await PickAsync(1);
+        var shown = banner.Text;
+        starts[0].SetResult((new WatchVerdict(WatchKind.NotHeld, "The older range is gone."), Day));
+        await olderNote;
+        Assert.Equal(shown, banner.Text);
+
+        starts[1].SetResult((new WatchVerdict(WatchKind.NotHeld, "The newer range is gone."), Day));
+        await tab.BaselineNoteLanded;
+        Assert.StartsWith(shown, banner.Text, StringComparison.Ordinal);
+        Assert.Contains("The newer range is gone. Stored rows start at", banner.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("older", banner.Text, StringComparison.Ordinal);
+    });
+
+    /// <summary>Both reads are held, so the older one fails while the newer pick waits.</summary>
+    [Theory]
+    [InlineData("OnActiveQueriesSlicerChanged")]
+    [InlineData("OnBlockingSlicerChanged")]
+    [InlineData("OnDeadlockSlicerChanged")]
+    public void OnTheOtherStripGrids_OnlyTheNewestPicksFailureIsShown(string pick) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var fail = new List<Action>();
+        Func<DateTime, DateTime, Task<T>> Hold<T>() => (_, _) =>
+        {
+            var read = new TaskCompletionSource<T>();
+            fail.Add(() => read.SetException(new InvalidOperationException("The read failed.")));
+            return read.Task;
+        };
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            ActiveQueriesPick = Hold<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>(),
+            BlockedProcessPick = Hold<ViewerBlockedProcessReportsRead>(),
+            DeadlockPick = Hold<List<ViewerDeadlockRow>>(),
+        };
+        var statuses = new List<string>();
+        tab.StatusChanged += statuses.Add;
+        for (var hour = 0; hour < 2; hour++)
+        {
+            typeof(ViewerServerTab).GetMethod(pick, Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(Day.AddHours(hour), Day.AddHours(hour + 1))]);
+        }
+
+        Assert.Equal(2, fail.Count);
+        fail[0]();
+        await SettleAsync();
+        Assert.Empty(statuses);
+
+        fail[1]();
+        await UntilAsync(() => statuses.Count > 0);
+        await SettleAsync();
+        Assert.Single(statuses);
+    });
+
+    private static ViewerServerTab PostgresTab(string? engineKind = MonitoredEngineKind.Postgres) =>
+        new(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineKind: engineKind)) { SlowLoadSink = _ => { } };
+
+    private static object? Field(ViewerServerTab tab, string name) => typeof(ViewerServerTab).GetField(name, Private)!.GetValue(tab);
+
+    private static ViewerDataService.PgTrend<DarlingPgTrendReader.PgDatabaseTrendPoint> DatabaseTrend(string subject) =>
+        new(subject, 5, [.. Enumerable.Range(1, 2).Select(hour => new DarlingPgTrendReader.PgDatabaseTrendPoint(Day.AddHours(hour), 1, 0, 0, 1, 1, 1, 50, 0, 0, 0, 0, false))]);
+
+    private static ViewerDataService.PgTrend<DarlingPgTrendReader.PgQueryDurationTrendPoint> DurationTrend(string subject) =>
+        new(subject, 5, [.. Enumerable.Range(1, 2).Select(hour => new DarlingPgTrendReader.PgQueryDurationTrendPoint(Day.AddHours(hour), 1, 1, 1, 1))]);
+
+    private static int LinesIn(DependencyObject root) =>
+        root is ScottPlot.WPF.WpfPlot chart
+            ? chart.Plot.GetPlottables().OfType<ScottPlot.Plottables.Scatter>().Count()
+            : LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>().Sum(LinesIn);
+
+    /// <summary>#13525: the first filter's read fails after the second filter's read answered.</summary>
+    [Fact]
+    public void AnOlderLogFiltersFailure_LeavesTheNewerFiltersAnswer() => RunThemed(async () =>
+    {
+        var tab = PostgresTab();
+        var reads = new List<TaskCompletionSource<DarlingPgLogEventReader.PgLogEventsPage>>();
+        tab.PgLogEventsReadOverride = _ =>
+        {
+            reads.Add(new());
+            return reads[^1].Task;
+        };
+        tab.PgWatchedReadOverride = _ => Task.FromResult(new WatchVerdict(WatchKind.NotWatched, "The newer answer."));
+        Task Reload() => (Task)typeof(ViewerServerTab).GetMethod("ReloadPgLogEventsAsync", Private)!.Invoke(tab, null)!;
+
+        var older = Reload();
+        var newer = Reload();
+        reads[1].SetResult(new([], 0));
+        await newer;
+        var answered = tab.PgLogEventsNote.Text;
+        reads[0].SetException(new InvalidOperationException("older"));
+        await older;
+        Assert.Contains("The newer answer.", answered, StringComparison.Ordinal);
+        Assert.Equal(answered, tab.PgLogEventsNote.Text);
+
+        /* The newest read's own failure is shown. */
+        var last = Reload();
+        reads[2].SetException(new InvalidOperationException("last"));
+        await last;
+        Assert.NotEqual(answered, tab.PgLogEventsNote.Text);
+    });
+
+    /// <summary>#13525: "By statement" reads the Activity tab again, and a newer range ends that load as it ends a refresh.</summary>
+    [Fact]
+    public void AByStatementLoad_DrawsNothing_OnceANewerRangeIsPicked() => RunThemed(async () =>
+    {
+        var tab = PostgresTab();
+        TaskCompletionSource<ViewerDataService.PgTrend<DarlingPgTrendReader.PgDatabaseTrendPoint>>? held = null;
+        var subject = "first";
+        var hold = false;
+        tab.PgDatabaseTrendReadOverride = _ => hold ? (held = new()).Task : Task.FromResult(DatabaseTrend(subject));
+        var window = new Window { Content = tab, Width = 1600, Height = 900 };
+        StaTestThread.ShowOffScreen(window);
         try
         {
-            await using var data = new ViewerDataService("Host=127.0.0.1;Port=1;Username=u;Database=d");
-            await body(data);
+            tab.InnerTabs.SelectedIndex = ViewerServerTab.PgActivityInnerTabIndex;
+            await UntilAsync(() => tab.PgDatabaseTrendNote.Text.Contains("first", StringComparison.Ordinal) && Field(tab, "_refreshInFlight") is false);
+
+            hold = true;
+            tab.PgTopByStatementCheckBox.IsChecked = true;
+            await UntilAsync(() => held is not null);
+
+            hold = false;
+            subject = "newer";
+            tab.SetToolbarWindowUtc(Day, Day.AddHours(3));
+            typeof(ViewerServerTab).GetMethod("RangePicker_RangeChanged", Private)!.Invoke(tab, [null, new TimeRangeChangedEventArgs(tab.HeldRange, tab.RangePicker.Resolve()!)]);
+            await UntilAsync(() => tab.PgDatabaseTrendNote.Text.Contains("newer", StringComparison.Ordinal));
+
+            held!.SetResult(DatabaseTrend("older"));
+            await SettleAsync();
+            Assert.Contains("newer", tab.PgDatabaseTrendNote.Text, StringComparison.Ordinal);
         }
         finally
         {
-            app.Resources.MergedDictionaries.Remove(theme);
+            window.Close();
         }
     });
 
-    private static async Task Idle() => await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-
-    private static Func<Task<T>> Held<T>(List<TaskCompletionSource<T>> reads) => () =>
-    {
-        reads.Add(new());
-        return reads[^1].Task;
-    };
-
-    private static AgentChangesRead Changes(int count) =>
-        new(true, Enumerable.Range(1, count).Select(n => new AgentChangeRow(n, DateTime.UtcNow, null, 7, "agent:a", "why",
-            "{\"kind\":\"mute\",\"tool\":\"t\"}", AgentChangeResult.Done, null, null, null, null)).ToList(), []);
-
-    private static IReadOnlyList<ProposalViewRow> Proposals(int count) =>
-        ProposalViewRow.ReadList("{\"proposals\":[" + string.Join(",", Enumerable.Range(1, count).Select(n =>
-            "{\"proposal_id\":\"" + new Guid(n, 0, 0, new byte[8]) + "\",\"tool\":\"kill_session\",\"state\":\"pending\"}")) + "]}");
-
+    /// <summary>#13525: the check's answer is about the range it was started in.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void AgentChanges_AnOlderReadOrItsFailure_LeavesTheNewerLists(bool olderFails) => WithTheme(async data =>
+    public void AnIndexCheck_ShowsItsAnswer_OnlyWhileItsRangeIsPicked(bool pickAnother) => RunThemed(async () =>
     {
-        var changes = new List<TaskCompletionSource<AgentChangesRead>>();
-        var proposals = new List<TaskCompletionSource<IReadOnlyList<ProposalViewRow>?>>();
-        var said = 0;
-        var tab = new AgentChangesTab { ReadChanges = Held(changes), ReadProposals = Held(proposals) };
-        tab.Initialize(data, readOnly: false, "alice");
-        tab.Status += _ => said++;
+        var tab = PostgresTab();
+        var selection = new PgIndexCandidateSelection([new PgIndexCandidates.Candidate("app", "public", "t1", ["id"], "CREATE INDEX CONCURRENTLY ON public.t1 (id)",
+            [PgIndexCandidates.SourceQualstats], [new PgIndexCandidates.QueryServed(1, 1)], 100, 50d, 0.1, null, null, null,
+            new PgIndexCandidates.Overlap(PgIndexCandidates.OverlapNone, null), null)], loginReason: null);
+        selection.Rows[0].IsChecked = true;
+        typeof(ViewerServerTab).GetField("_pgCandidateSelection", Private)!.SetValue(tab, selection);
+        var held = new TaskCompletionSource<CommandResult?>();
+        tab.PgCandidateCheckOverride = () => held.Task;
 
-        void EndOlder<T>(TaskCompletionSource<T> read, T answer)
+        typeof(ViewerServerTab).GetMethod("PgCheckSelected_Click", Private)!.Invoke(tab, [null, new RoutedEventArgs()]);
+        if (pickAnother)
         {
-            if (olderFails)
-            {
-                read.SetException(new InvalidOperationException("held read"));
-            }
-            else
-            {
-                read.SetResult(answer);
-            }
+            tab.SetToolbarWindowUtc(Day, Day.AddHours(3));
         }
 
-        var olderProposals = tab.LoadProposalsAsync();
-        var older = tab.LoadAsync();
-        var newer = tab.LoadAsync();
-        changes[1].SetResult(Changes(2));
-        await Idle();
-        proposals[1].SetResult(Proposals(2));
-        await newer;
-
-        EndOlder(changes[0], Changes(1));
-        await Idle();
-        /* A load that reads the proposals again here gets the current list, so only the held reads are older. */
-        foreach (var later in proposals.Skip(2))
-        {
-            later.SetResult(Proposals(2));
-        }
-
-        await older;
-        EndOlder(proposals[0], Proposals(1));
-        await olderProposals;
-
-        Assert.Equal((2, 2, 0), (tab.ChangesGrid.Items.Count, tab.ProposalsGrid.Items.Count, said));
+        held.SetResult(new CommandResult("failed", "the-answer", null));
+        await UntilAsync(() => Field(tab, "_pgCandidateCheckRunning") is false);
+        Assert.Equal(!pickAnother, tab.PgIndexCandidateResultsNote.Text.Contains("the-answer", StringComparison.Ordinal));
     });
 
-    /// <summary>The opening read of the key ends while the key is made, or after the key was read again.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ASigningKeyMadeWhileTheOpeningReadRuns_IsShownAsSaved(bool endsDuringTheWrite) => WithTheme(async data =>
+    /// <summary>#13525: one of the two trends fails for a new range. The other is drawn, and the failed one keeps no line of the old range.</summary>
+    [Fact]
+    public void ATrendThatFails_IsCleared_AndTheOtherOneIsDrawn() => RunThemed(async () =>
     {
-        var reads = new List<TaskCompletionSource<ViewerSigningKeyState?>>();
-        var hold = Held(reads);
-        var made = new TaskCompletionSource<string?>();
-        var dialog = new NotificationRouteEditDialog(null, new NotificationRouteRow { RouteId = 7, MetricMatch = "High CPU" }, data)
+        var tab = PostgresTab();
+        tab.PgDatabaseTrendReadOverride = _ => Task.FromResult(DatabaseTrend("first"));
+        tab.PgQueryDurationTrendReadOverride = _ => Task.FromResult(DurationTrend("first"));
+        await tab.LoadInnerTabAsync(ViewerServerTab.PgActivityInnerTabIndex, new ViewerLoadTimer(0));
+        Assert.True(LinesIn(tab.PgDatabaseTrendHost) > 0);
+        Assert.True(LinesIn(tab.PgQueryDurationTrendHost) > 0);
+
+        tab.PgDatabaseTrendReadOverride = _ => Task.FromResult(DatabaseTrend("second"));
+        tab.PgQueryDurationTrendReadOverride = _ => Task.FromException<ViewerDataService.PgTrend<DarlingPgTrendReader.PgQueryDurationTrendPoint>>(new InvalidOperationException("boom"));
+        await tab.LoadInnerTabAsync(ViewerServerTab.PgActivityInnerTabIndex, new ViewerLoadTimer(0));
+        Assert.Contains("second", tab.PgDatabaseTrendNote.Text, StringComparison.Ordinal);
+        Assert.True(LinesIn(tab.PgDatabaseTrendHost) > 0);
+        Assert.Equal(0, LinesIn(tab.PgQueryDurationTrendHost));
+    });
+
+    /// <summary>#13528: the connections list is cut at its limit, and the note names the number of all groups.</summary>
+    [Fact]
+    public void ACutConnectionsList_NamesTheNumberOfAllGroups() => RunThemed(async () =>
+    {
+        var tab = PostgresTab();
+        long total = 40;
+        tab.PgConnectionGroupsReadOverride = _ => Task.FromResult<(DarlingPgConnectionStatsReader.PgConnectionTotals?, List<DarlingPgConnectionStatsReader.PgConnectionGroup>)>(
+            (null, [.. Enumerable.Range(0, 25).Select(n => new DarlingPgConnectionStatsReader.PgConnectionGroup("g" + n, 1, 0, 0, null, 1, Day, total))]));
+        Task Load() => (Task)typeof(ViewerServerTab).GetMethod("LoadPgConnectionGroupsAsync", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!;
+
+        await Load();
+        Assert.Contains("40", tab.PgConnectionsNote.Text, StringComparison.Ordinal);
+        total = 25;
+        await Load();
+        Assert.Equal(string.Empty, tab.PgConnectionsNote.Text);
+    });
+
+    /// <summary>#13530: a tab opened before the engine was known gets the PostgreSQL pages when it is, and keeps its range. A later record moves nothing.</summary>
+    [Fact]
+    public void ATabWhoseEngineBecomesKnown_GetsItsPagesOnce_AndKeepsItsRange() => RunThemed(() =>
+    {
+        var tab = PostgresTab(engineKind: null);
+        tab.SetToolbarWindowUtc(Day, Day.AddHours(3));
+        var range = tab.HeldRange;
+        Visibility PageAt(int index) => ((TabItem)tab.InnerTabs.Items[index]).Visibility;
+        Assert.Equal(Visibility.Collapsed, PageAt(ViewerServerTab.PgActivityInnerTabIndex));
+
+        var known = new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineKind: MonitoredEngineKind.Postgres);
+        tab.UpdateServer(known);
+        Assert.Equal(Visibility.Visible, PageAt(ViewerServerTab.PgActivityInnerTabIndex));
+        Assert.Equal(Visibility.Collapsed, PageAt(0));
+        Assert.Equal(ViewerPostgresTabs.FirstInnerTabIndex, tab.InnerTabs.SelectedIndex);
+        Assert.Equal(range, tab.HeldRange);
+
+        tab.InnerTabs.SelectedIndex = ViewerServerTab.PgActivityInnerTabIndex;
+        tab.UpdateServer(known);
+        Assert.Equal(ViewerServerTab.PgActivityInnerTabIndex, tab.InnerTabs.SelectedIndex);
+        return Task.CompletedTask;
+    });
+
+    /// <summary>#13135: the connections grid has two reads, the groups and then why it is empty. All of them are held.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOlderConnectionsLoad_WritesNeitherTheGridNorTheNote(bool regroup) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineKind: MonitoredEngineKind.Postgres)) { SlowLoadSink = _ => { } };
+        var reads = new List<TaskCompletionSource<(DarlingPgConnectionStatsReader.PgConnectionTotals?, List<DarlingPgConnectionStatsReader.PgConnectionGroup>)>>();
+        var watched = new List<TaskCompletionSource<WatchVerdict>>();
+        tab.PgConnectionGroupsReadOverride = _ =>
         {
-            MakeSigningKey = _ => made.Task,
-            ReadSigningState = _ => hold(),
+            reads.Add(new());
+            return reads[^1].Task;
         };
-        StaTestThread.ShowOffScreen(dialog);
-        await Idle();
-
-        typeof(NotificationRouteEditDialog).GetMethod("SigningKeyButton_Click", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(dialog, [dialog, new RoutedEventArgs()]);
-        if (endsDuringTheWrite)
+        tab.PgWatchedReadOverride = _ =>
         {
-            reads[0].SetResult(null);
-            await Idle();
+            watched.Add(new());
+            return watched[^1].Task;
+        };
+        var grid = (DataGrid)tab.FindName("PgConnectionsGrid");
+        var note = (TextBlock)tab.FindName("PgConnectionsNote");
+        var grouping = (ComboBox)tab.FindName("PgConnectionGroupByCombo");
+        Task Load(int day) => (Task)typeof(ViewerServerTab).GetMethod("LoadPgConnectionGroupsAsync", Private)!.Invoke(tab, [Day.AddDays(day), Day.AddDays(day + 1), null])!;
+        void Answer(int read, params string[] names) =>
+            reads[read].SetResult((null, [.. names.Select(name => new DarlingPgConnectionStatsReader.PgConnectionGroup(name, 1, 0, 0, null, 1, Day))]));
+        void ShowsOnly(string name)
+        {
+            Assert.Equal(name, Assert.Single(grid.ItemsSource.Cast<PgDisplay.ConnectionRow>()).Name);
+            Assert.Equal(string.Empty, note.Text);
         }
 
-        var canMakeAnother = dialog.SigningKeyButton.IsEnabled;
-        made.SetResult("new-key");
-        await Idle();
-        reads[1].SetResult(new ViewerSigningKeyState("sealed", "", null, "", ""));
-        await Idle();
-        if (!endsDuringTheWrite)
+        /* The older load waits for its note while the newer one draws. */
+        var older = Load(0);
+        Answer(0);
+        await UntilAsync(() => watched.Count == 1);
+        grouping.SelectedIndex = regroup ? 1 : grouping.SelectedIndex;
+        var newer = Load(regroup ? 0 : 1);
+        Answer(1, "first");
+        await newer;
+        watched[0].SetResult(new WatchVerdict(WatchKind.NotWatched, "The older range was not watched."));
+        await older;
+        ShowsOnly("first");
+
+        /* The older load's rows arrive last, and then its failure does. */
+        older = Load(0);
+        newer = Load(1);
+        Answer(3, "second");
+        await newer;
+        Answer(2, "older");
+        await older;
+        ShowsOnly("second");
+
+        older = Load(0);
+        newer = Load(1);
+        Answer(5, "third");
+        await newer;
+        reads[4].SetException(new InvalidOperationException("older"));
+        await older;
+        ShowsOnly("third");
+
+        /* A tab load's section waits for its turn while a newer load runs from start to end. */
+        var sections = (ViewerServerTab.PgSection[])typeof(ViewerServerTab).GetMethod("PgConnectionSections", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!;
+        newer = Load(1);
+        Answer(6, "fourth");
+        await newer;
+        var queued = sections[1].Load();
+        if (reads.Count > 7)
         {
-            reads[0].SetResult(null);
-            await Idle();
+            Answer(7, "queued");
         }
 
-        var saved = dialog.SigningKeyRemoveButton.IsEnabled;
-        dialog.Close();
-        Assert.Equal((false, true), (canMakeAnother, saved));
+        await queued;
+        ShowsOnly("fourth");
+    });
+
+    [Fact]
+    public void TheTagWindow_ReadsAgainForTheNewestChoice_AndDoesNotShowTheOlderReadsError() => RunThemed(async () =>
+    {
+        var reads = new List<TaskCompletionSource<List<DarlingServer>>>();
+        var window = new QueryTagUsageWindow(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null), () =>
+        {
+            reads.Add(new TaskCompletionSource<List<DarlingServer>>());
+            return reads[^1].Task;
+        });
+        var message = (TextBlock)typeof(QueryTagUsageWindow).GetField("_message", Private)!.GetValue(window)!;
+        var range = (TimeRangePicker)typeof(QueryTagUsageWindow).GetField("_range", Private)!.GetValue(window)!;
+        void Pick(string preset) => Assert.True(range.Select(TimeRangePresets.Find(preset)!));
+        ((ComboBox)typeof(QueryTagUsageWindow).GetField("_scope", Private)!.GetValue(window)!).SelectedIndex = 1;
+        Assert.Single(reads);
+
+        Pick("4h");
+        Pick("1w");
+        Assert.Single(reads);
+        reads[0].SetException(new InvalidOperationException("the older read"));
+        await SettleAsync();
+        Assert.DoesNotContain("the older read", message.Text, StringComparison.Ordinal);
+        Assert.Equal(2, reads.Count);
+
+        reads[1].SetException(new InvalidOperationException("the newest read"));
+        await SettleAsync();
+        Assert.Contains("the newest read", message.Text, StringComparison.Ordinal);
+        /* The third one is the picker's note of where the stored data starts. */
+        Assert.Equal(3, reads.Count);
+    });
+
+    /// <summary>Lets everything already queued on the UI thread run.</summary>
+    private static async Task SettleAsync()
+    {
+        for (var turn = 0; turn < 5; turn++)
+        {
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        }
+    }
+
+    private static async Task UntilAsync(Func<bool> done)
+    {
+        for (var turn = 0; !done() && turn < 1000; turn++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True(done(), "the awaited step did not happen");
+    }
+
+    private static void RunThemed(Func<Task> body) => StaTestThread.Run(async () =>
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary? added = null;
+        if (!app.Resources.Contains("NumericCell"))
+        {
+            added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") };
+            app.Resources.MergedDictionaries.Add(added);
+        }
+
+        try
+        {
+            await body();
+        }
+        finally
+        {
+            if (added is not null)
+            {
+                app.Resources.MergedDictionaries.Remove(added);
+            }
+        }
     });
 }
