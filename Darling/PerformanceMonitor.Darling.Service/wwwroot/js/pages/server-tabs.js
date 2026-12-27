@@ -2173,7 +2173,7 @@ export const POSTGRES_TABS = [
     id: "replication",
     label: "Replication",
     build: (server, ctx) => [
-      ...fanout("get_pg_patroni", { server }, PG_PATRONI_PANELS),
+      ...fanout("get_pg_patroni", { server, as_of: activeRangeEnd(server) }, PG_PATRONI_PANELS),
       ...fanout("get_pg_replication_slots", { server, hours: ctx.hours }, [
         {
           title: "Slot Summary",
