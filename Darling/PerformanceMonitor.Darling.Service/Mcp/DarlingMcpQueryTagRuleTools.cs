@@ -126,7 +126,7 @@ public sealed class DarlingMcpQueryTagRuleTools
         "and up to 25 samples with the matched field and value. It uses the same matcher the tag map builder runs. A disabled saved rule is tested as if it were enabled. " +
         "A draft is tested as a new rule would rank: its priority, and last among equals. Sightings are what the collectors saw in the window; keys the collectors have not yet sighted are not tested. " +
         "A sighting's last-seen stamp moves at most every 6 hours, so a window under 7 hours is widened to 7 and the answer says so. " +
-        "On a PostgreSQL server_id it tests against the stored session samples: application, login, host and database map to application_name, user, client address and database name, and comment matches the parsed statement-comment tags (key=value or key); object, text and text_tag do not apply and answer not_applicable.")]
+        "PostgreSQL servers are tested against the stored session samples (in `postgres` when every server is tested and both engines are there): application, login, host and database map to application_name, user, client address and database name, and comment matches the parsed statement-comment tags (key=value or key); object, text and text_tag do not apply and answer not_applicable.")]
     public static Task<string> TestQueryTagRule(
         NpgsqlDataSource postgres,
         [Description("A saved rule to test (from list_query_tag_rules). Omit to test a draft built from field, pattern and tag_id.")] int? rule_id = null,
@@ -296,14 +296,14 @@ public sealed class DarlingMcpQueryTagRuleTools
     /// #12363: the dry run on a PostgreSQL target. The rule's field is mapped (<see cref="PgQueryTagRules"/>) and matched against the session
     /// identities of the stored active-session samples. Counts are identities and their samples, never SQL Server keys.
     /// </summary>
-    private static async Task<string> TestOnPostgresAsync(
+    private static async Task<JsonObject> TestOnPostgresAsync(
         QueryTagRuleStore store, QueryTagRule testRule, JsonObject ruleNode, IReadOnlyList<QueryTagRuleRow> allRules,
-        bool draft, int serverId, int windowHours, TimeProvider clock,
+        bool draft, int? serverId, IReadOnlyCollection<int> serverIds, int windowHours, TimeProvider clock,
         CancellationToken ct)
     {
         if (PgQueryTagRules.NotApplicableReason(testRule.Field) is { } reason)
         {
-            return Serialize(new JsonObject
+            return new JsonObject
             {
                 ["status"] = "not_applicable",
                 ["message"] = reason + " Nothing was tested.",
@@ -311,20 +311,20 @@ public sealed class DarlingMcpQueryTagRuleTools
                 ["rule"] = ruleNode,
                 ["server_id"] = serverId,
                 ["applies_to_postgres"] = false,
-            });
+            };
         }
 
         var until = clock.GetUtcNow().UtcDateTime;
-        var identities = await store.ReadPgSessionIdentitiesAsync(serverId, until.AddHours(-windowHours), until, ct);
+        var identities = await store.ReadPgSessionIdentitiesAsync(serverIds, until.AddHours(-windowHours), until, ct);
         var competing = allRules.Where(r => r.Id != testRule.Id).Select(r => r.ToRule()).ToList();
         var withTest = competing.Append(testRule).ToList();
         var alone = new[] { testRule };
         long matchedIdentities = 0, matchedSamples = 0, wouldTagIdentities = 0, wouldTagSamples = 0, heldIdentities = 0;
         var samples = new List<JsonNode?>();
         var samplesTruncated = false;
-        foreach (var (identity, count) in identities)
+        foreach (var (sampledOn, identity, count) in identities)
         {
-            if (PgQueryTagRules.Winner(serverId, identity, alone) is null)
+            if (PgQueryTagRules.Winner(sampledOn, identity, alone) is null)
             {
                 continue;
             }
@@ -332,7 +332,7 @@ public sealed class DarlingMcpQueryTagRuleTools
             matchedIdentities++;
             matchedSamples += count;
             // By rule, as the SQL Server arm: a higher-ranked rule that carries the same tag still holds the identity.
-            var wins = PgQueryTagRules.Winner(serverId, identity, withTest)?.Id == testRule.Id;
+            var wins = PgQueryTagRules.Winner(sampledOn, identity, withTest)?.Id == testRule.Id;
             if (wins)
             {
                 wouldTagIdentities++;
@@ -351,6 +351,7 @@ public sealed class DarlingMcpQueryTagRuleTools
             {
                 samples.Add(new JsonObject
                 {
+                    ["server_id"] = sampledOn,
                     ["application_name"] = identity.ApplicationName,
                     ["username"] = identity.Username,
                     ["client_addr"] = identity.ClientAddr,
@@ -362,15 +363,16 @@ public sealed class DarlingMcpQueryTagRuleTools
             }
         }
 
-        return Serialize(new JsonObject
+        return new JsonObject
         {
             ["status"] = identities.Count == 0 ? "empty" : "ok",
             ["message"] = (identities.Count == 0
-                ? "No active session samples in the window, so there is nothing to test against."
+                ? "No active session samples in the window, so no session was tested."
                 : "Nothing was written. Saving the rule changes how the next get_resource_use_by_tag counts the PostgreSQL sessions."),
             ["draft"] = draft,
             ["rule"] = ruleNode,
             ["server_id"] = serverId,
+            ["servers_tested"] = serverIds.Count,
             ["applies_to_postgres"] = true,
             ["matches_against"] = "session identities (application_name, user, client address, database) of the stored active-session samples",
             ["window_hours"] = windowHours,
@@ -382,7 +384,26 @@ public sealed class DarlingMcpQueryTagRuleTools
             ["held_by_higher_rule"] = heldIdentities,
             ["samples_truncated"] = samplesTruncated,
             ["samples"] = new JsonArray(samples.ToArray()),
-        });
+        };
+    }
+
+    private const string PostgresTimeoutText =
+        "The read of the PostgreSQL session samples took too long, so these servers were not tested. Pass a smaller window_hours, or a server_id.";
+
+    /// <summary>The whole reply when only PostgreSQL servers are tested. A client timeout names the arguments that narrow the read.</summary>
+    private static async Task<string> TestOnlyPostgresAsync(
+        QueryTagRuleStore store, QueryTagRule testRule, JsonObject ruleNode, IReadOnlyList<QueryTagRuleRow> allRules,
+        bool draft, int? serverId, IReadOnlyCollection<int> serverIds, int windowHours, TimeProvider clock,
+        CancellationToken ct)
+    {
+        try
+        {
+            return Serialize(await TestOnPostgresAsync(store, testRule, ruleNode, allRules, draft, serverId, serverIds, windowHours, clock, ct));
+        }
+        catch (Exception ex) when (McpHelpers.IsClientTimeout(ex))
+        {
+            return McpHelpers.FormatError("test_query_tag_rule", new TimeoutException(PostgresTimeoutText, ex));
+        }
     }
 
     internal static async Task<string> TestCore(
@@ -459,7 +480,13 @@ public sealed class DarlingMcpQueryTagRuleTools
                PostgreSQL meaning says so instead of answering zero matches. */
             if (serverId is int pgSid && MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(pgSid, ct)))
             {
-                return await TestOnPostgresAsync(store, testRule, ruleNode, allRules, draft, pgSid, requestedHours, clock, ct);
+                return await TestOnlyPostgresAsync(store, testRule, ruleNode, allRules, draft, pgSid, [pgSid], requestedHours, clock, ct);
+            }
+
+            (IReadOnlyList<int> Postgres, bool AnySqlServer) every = serverId is null ? await store.ReadServersByEngineAsync(ct) : ([], true);
+            if (every.Postgres.Count > 0 && (testRule.Field == QueryTagRuleField.Comment || !every.AnySqlServer))
+            {
+                return await TestOnlyPostgresAsync(store, testRule, ruleNode, allRules, draft, null, every.Postgres, requestedHours, clock, ct);
             }
 
             if (testRule.Field == QueryTagRuleField.Comment)
@@ -556,11 +583,35 @@ public sealed class DarlingMcpQueryTagRuleTools
             var cutNote = truncated
                 ? string.Create(CultureInfo.InvariantCulture, $" The newest {TestSightingRows:N0} sighting rows were read; the counts are of those.")
                 : string.Empty;
-            return Serialize(new JsonObject
+            JsonObject? postgres = null;
+            if (every.Postgres.Count > 0)
             {
-                ["status"] = keys == 0 && !truncated ? "empty" : "ok",
-                ["message"] = keys == 0 && !truncated
-                    ? "No query sightings in the window, so there is nothing to test against. Sightings are recorded by the collectors as they see queries." + widenedNote
+                try
+                {
+                    postgres = await TestOnPostgresAsync(store, testRule, ruleNode.DeepClone().AsObject(), allRules, draft, null, every.Postgres, requestedHours, clock, ct);
+                }
+                catch (Exception ex) when (McpHelpers.IsClientTimeout(ex))
+                {
+                    postgres = new JsonObject
+                    {
+                        ["status"] = "not_tested",
+                        ["message"] = PostgresTimeoutText,
+                        ["server_ids"] = new JsonArray(every.Postgres.Select(id => (JsonNode?)id).ToArray()),
+                    };
+                }
+            }
+
+            var nothingRead = keys == 0 && !truncated;
+            var reply = new JsonObject
+            {
+                ["status"] = !nothingRead ? "ok" : (string?)postgres?["status"] switch
+                {
+                    null or "empty" or "not_applicable" => "empty",
+                    "not_tested" => "unavailable",
+                    _ => "ok",
+                },
+                ["message"] = nothingRead
+                    ? "No query sightings in the window, so no SQL Server query was tested. Sightings are recorded by the collectors as they see queries." + widenedNote
                     : "Nothing was written. Saving the rule changes the tag map on the next collector pass." + cutNote + widenedNote,
                 ["draft"] = draft,
                 ["rule"] = ruleNode,
@@ -575,7 +626,13 @@ public sealed class DarlingMcpQueryTagRuleTools
                 ["held_by_higher_rule"] = heldByRule,
                 ["samples_truncated"] = tagged.Count + held.Count > MaxSamples,
                 ["samples"] = new JsonArray(samples.Select(s => (JsonNode?)s).ToArray()),
-            });
+            };
+            if (postgres is not null)
+            {
+                reply["postgres"] = postgres;
+            }
+
+            return Serialize(reply);
         }
         catch (Exception ex)
         {

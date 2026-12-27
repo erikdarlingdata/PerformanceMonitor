@@ -138,7 +138,13 @@ public static class QueryTagUsageView
         return new QueryTagUsageTable(section.Name, title, block["status"]?.ToString() ?? "ok", block.GetValueOrDefault("message") as string, Note(block), Columns(section), rows);
     }
 
-    private static string? Note(Dictionary<string, object?> block) => block.GetValueOrDefault("note") as string;
+    /* A block under a tag filter has no untagged figures and its total leaves the unreadable deadlocks out. */
+    private static string? Note(Dictionary<string, object?> block) => PerformanceMonitor.Common.QueryTagUsageLabels.JoinNotes(
+        block.GetValueOrDefault("note") as string,
+        block.GetValueOrDefault("untagged") is not null && block.GetValueOrDefault("unparsed_graphs") is int unreadable
+            ? PerformanceMonitor.Common.QueryTagUsageLabels.UnreadableDeadlocks(unreadable) : null,
+        block.GetValueOrDefault("scan_truncated") is true
+            ? PerformanceMonitor.Common.QueryTagUsageLabels.DeadlockScanCut(LocalDataService.QueryTagDeadlockScanCeiling) : null);
 
     private static List<string> Columns(QueryTagRollupSection section) => ["Tag", .. section.Measures.Select(m => PerformanceMonitor.Common.QueryTagUsageLabels.MeasureLabel(m.Name))];
 

@@ -228,6 +228,13 @@ public partial class ManageQueryTagsWindow : Window
             StatusText.Text = outcome.Message;
             if (!outcome.Ok)
             {
+                if (outcome.ListChanged)
+                {
+                    ChangedAny = true;
+                    await ReloadAsync();
+                    StatusText.Text = outcome.Message;
+                }
+
                 return (outcome.Message, MessageBoxImage.Information);
             }
 

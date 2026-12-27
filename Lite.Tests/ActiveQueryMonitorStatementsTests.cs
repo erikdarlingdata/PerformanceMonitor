@@ -131,6 +131,24 @@ VALUES ($1, $2, $3, $4, $5, 'TestDb', $6, 'running', 0, 1000, 1500, $7, 0)",
         Assert.Equal(3, all.Count);
     }
 
+    /* #13507: the live bar keeps the databases picked in the toolbar, and so does its count. Database name is column 1 of the snapshot query. */
+    [Fact]
+    public async Task TheLiveBar_KeepsThePickedDatabasesOnly()
+    {
+        static object[] Live(int session, string database)
+        {
+            var row = new object[36];
+            Array.Fill(row, DBNull.Value);
+            (row[0], row[1]) = (session, database);
+            return row;
+        }
+
+        using var reader = new Lite.Tests.Helpers.FakeCollectorDataReader(new[] { Live(61, "db_a"), Live(62, "db_b"), Live(63, "db_c") });
+        var kept = await PerformanceMonitorLite.Controls.ServerTab.ReadLiveSnapshotRowsAsync(
+            reader, new DateTime(2026, 11, 4, 12, 0, 0), databaseNames: ["db_a", "db_c"]);
+        Assert.Equal(new[] { 61, 63 }, kept.Select(r => r.SessionId).ToArray());
+    }
+
     private async Task ExecAsync(string sql, params object?[] values)
     {
         using var readLock = _duckDb.AcquireReadLock();
