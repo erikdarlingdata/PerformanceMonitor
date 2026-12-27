@@ -764,6 +764,54 @@ WHERE server_id = $11 AND database_name = $12",
         });
     }
 
+    /* #13430: a rename moves create_date, so the store's earlier name decides. An id that a capture lacks in between belongs to another database. */
+    [Fact]
+    public async Task ARenamedDatabase_IsJudgedByWhatTheStoreKnowsOfItsEarlierName()
+    {
+        var at = DateTime.UtcNow.AddMinutes(-5);
+        var day = TimeSpan.FromDays(1);
+        await WithStoreAsync(async (connection, ct) =>
+        {
+            async Task StatesAsync(TimeSpan ago, params (string Name, int Id)[] databases)
+            {
+                foreach (var (name, id) in databases)
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        "INSERT INTO collect.database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) VALUES ($1,$2,$3,$4,$5,$6,'ONLINE',false)",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at - ago), ServerId, ServerName, name, id);
+                }
+            }
+
+            /* The databases that end as sales, stock, reused, young and unseen carry the create date of two hours ago. */
+            var before = at.AddHours(-3);
+            await InsertAsync(connection, ct, before, new Seed("sales_old", CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));
+            await InsertAsync(connection, ct, before, new Seed("stock_old", CheckDbAgo: day, FullAgo: day, LogState: "none_in_window"));
+            await InsertAsync(connection, ct, before, new Seed("reused_old", CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));
+            await InsertAsync(connection, ct, before, new Seed("young_old", CreatedAgo: day, CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));
+            await StatesAsync(TimeSpan.FromMinutes(181), ("sales_old", 5), ("stock_old", 6), ("reused_old", 7), ("young_old", 8));
+            await StatesAsync(TimeSpan.FromMinutes(150), ("sales_old", 5), ("stock_old", 6), ("young_old", 8));
+            await StatesAsync(TimeSpan.FromMinutes(1), ("sales", 5), ("stock", 6), ("reused", 7), ("young", 8), ("unseen", 9));
+            foreach (var name in new[] { "sales", "stock", "reused", "young", "unseen" })
+            {
+                await InsertAsync(connection, ct, at, new Seed(name, CreatedAgo: TimeSpan.FromHours(2), CheckDbAgo: day, FullState: "none_in_window", LogState: "none_in_window"));
+            }
+        }, async (postgres, ct) =>
+        {
+            var tool = ByName(Parse(await Call(postgres, ct))).ToDictionary(d => d.Key, d => d.Value.GetProperty("full_backup").GetProperty("state").GetString());
+            var (capturedAt, facts) = (await DarlingFleetReader.ReadDatabaseProtectionCapturesAsync(postgres, DateTime.UtcNow, ct))[ServerId];
+            var fleet = facts.ToDictionary(f => f.DatabaseName, f => (string?)DatabaseProtectionBands.Evaluate(f, capturedAt, DatabaseProtectionThresholds.Default).FullBackup.State);
+
+            foreach (var states in new[] { tool, fleet })
+            {
+                Assert.Equal(
+                    ["reused=new_database", "sales=none_in_window", "stock=ok", "unseen=new_database", "young=new_database"],
+                    states.OrderBy(s => s.Key, StringComparer.Ordinal).Select(s => s.Key + "=" + s.Value).ToArray());
+            }
+
+            return 0;
+        });
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(5)]  // Azure SQL Database runs this collector too, so a miss there is a missing capture, not an engine gap
