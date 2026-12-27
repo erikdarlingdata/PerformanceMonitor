@@ -20,8 +20,8 @@ namespace Darling.Tests;
 /// rows side by side would report a 10,121 MB rise.
 ///
 /// <para>A growth read leaves the old-shape rows out, at read time, so the database reads like one added inside the
-/// window: a blank past size and growth 0. <c>DatabaseFileGrowthReadTests</c> runs the file-growth read on such rows. Lite's <c>AzureSiblingGrowthTests</c> run the twin query and the same predicate on a real DuckDB store, with
-/// the upgrade history seeded.</para>
+/// window: a blank past size and growth 0. <c>DatabaseFileGrowthReadTests</c> runs the file-growth read on such rows.
+/// Lite's <c>AzureSiblingGrowthTests</c> run the twin query and the same predicate on a real DuckDB store.</para>
 /// </summary>
 public sealed class AzureSiblingGrowthTests
 {
