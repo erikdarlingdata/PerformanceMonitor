@@ -95,7 +95,8 @@ public static class PvsSecondaryNote
             return reason + $" Check the database {(unknown.Count == 1 ? "name" : "names")} {Quoted(unknown)}: "
                 + (listed.Count == 0
                     ? NoRowLooksMissing
-                    : $"the filter matches exactly, and the newest list of databases does not have {(unknown.Count == 1 ? "it" : "them")}.");
+                    : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"the filter matches exactly, and the list of databases captured at {listed[0].CaptureTime:o} does not have {(unknown.Count == 1 ? "it" : "them")}."));
         }
 
         if (IsNotCollected(known[0]))
