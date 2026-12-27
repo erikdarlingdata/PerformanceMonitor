@@ -331,7 +331,7 @@ public sealed class ManageQueryTagsModel
 
     /// <summary>
     /// The Test button: a dry run that writes nothing, by the same matcher and the same counting as <c>test_query_tag_rule</c>.
-    /// A PostgreSQL server is tested against its session samples.
+    /// A PostgreSQL server is tested against its session samples, and a rule for every server against both.
     /// </summary>
     public async Task<string> TestRuleAsync(QueryTagRuleForm form, long? editingRuleId)
     {
@@ -344,7 +344,6 @@ public sealed class ManageQueryTagsModel
         var saved = await _rules.ListRulesAsync();
         var competing = saved.Where(r => r.Id != testRule.Id).Select(r => r.ToRule()).ToList();
         var withTest = competing.Append(testRule).ToList();
-        var alone = new[] { testRule };
         if (form.ServerId is int sid)
         {
             if (!(await _rules.FindRegisteredServerIdsAsync(new[] { sid })).Contains(sid))
@@ -354,15 +353,44 @@ public sealed class ManageQueryTagsModel
 
             if (MonitoredEngineKind.IsPostgres(await _rules.ReadEngineKindAsync(sid)))
             {
-                return await TestOnPostgresAsync(testRule, withTest, sid);
+                return await TestOnPostgresAsync(testRule, withTest, new[] { sid });
             }
+
+            return testRule.Field == QueryTagRuleField.Comment
+                ? CommentIsPostgresOnly
+                : await TestOnSqlServerAsync(form, testRule, withTest);
         }
 
-        if (testRule.Field == QueryTagRuleField.Comment)
+        var (postgres, anySqlServer) = await _rules.ReadServersByEngineAsync();
+        if (postgres.Count == 0)
         {
-            return CommentIsPostgresOnly;
+            return testRule.Field == QueryTagRuleField.Comment
+                ? CommentIsPostgresOnly
+                : await TestOnSqlServerAsync(form, testRule, withTest);
         }
 
+        if (testRule.Field == QueryTagRuleField.Comment || !anySqlServer)
+        {
+            return await TestOnPostgresAsync(testRule, withTest, postgres);
+        }
+
+        var sqlServerPart = await TestOnSqlServerAsync(form, testRule, withTest);
+        string postgresPart;
+        try
+        {
+            postgresPart = await TestOnPostgresAsync(testRule, withTest, postgres);
+        }
+        catch (NpgsqlException ex) when (ex.InnerException is TimeoutException)
+        {
+            postgresPart = $"Not tested: reading {CountText.Plural(postgres.Count, "PostgreSQL server")} took too long. Pick one server to test it.";
+        }
+
+        return string.Join(Environment.NewLine, "SQL Server:", sqlServerPart, string.Empty, "PostgreSQL:", postgresPart);
+    }
+
+    private async Task<string> TestOnSqlServerAsync(QueryTagRuleForm form, QueryTagRule testRule, IReadOnlyList<QueryTagRule> withTest)
+    {
+        var alone = new[] { testRule };
         var fetched = await _rules.ReadSightingsAsync(form.ServerId, DateTimeOffset.UtcNow.AddHours(-WindowHours), TestSightingRows + 1);
         var truncated = fetched.Count > TestSightingRows;
         IReadOnlyList<QueryTagSightingRow> rows = fetched;
@@ -425,7 +453,7 @@ public sealed class ManageQueryTagsModel
 
         if (keys == 0 && !truncated)
         {
-            return "No query sightings in the window, so there is nothing to test against. Sightings are recorded by the collectors as they see queries.";
+            return "No query sightings in the window, so no query was tested. Sightings are recorded by the collectors as they see queries.";
         }
 
         // Up to MaxHeldSamples slots go to held keys: they answer why the rule will not take effect.
@@ -441,7 +469,7 @@ public sealed class ManageQueryTagsModel
         return string.Join(Environment.NewLine, lines);
     }
 
-    private async Task<string> TestOnPostgresAsync(QueryTagRule testRule, IReadOnlyList<QueryTagRule> withTest, int serverId)
+    private async Task<string> TestOnPostgresAsync(QueryTagRule testRule, IReadOnlyList<QueryTagRule> withTest, IReadOnlyCollection<int> serverIds)
     {
         if (PgQueryTagRules.NotApplicableReason(testRule.Field) is { } reason)
         {
@@ -449,15 +477,15 @@ public sealed class ManageQueryTagsModel
         }
 
         var until = DateTime.UtcNow;
-        var identities = await _rules.ReadPgSessionIdentitiesAsync(serverId, until.AddHours(-WindowHours), until);
+        var identities = await _rules.ReadPgSessionIdentitiesAsync(serverIds, until.AddHours(-WindowHours), until);
         if (identities.Count == 0)
         {
-            return "No active session samples in the window, so there is nothing to test against.";
+            return "No active session samples in the window, so no session was tested.";
         }
 
         long matched = 0, samples = 0, wouldTag = 0;
         var shown = new List<string>();
-        foreach (var (identity, count) in identities)
+        foreach (var (serverId, identity, count) in identities)
         {
             if (PgQueryTagRules.Winner(serverId, identity, new[] { testRule }) is null)
             {
