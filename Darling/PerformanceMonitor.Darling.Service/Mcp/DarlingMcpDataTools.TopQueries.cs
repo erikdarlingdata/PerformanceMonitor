@@ -1031,7 +1031,7 @@ public sealed partial class DarlingMcpDataTools
             /* The list's own start, also inside the slack that calls the window truncated; the note is for a truncated window. */
             var held = RawWindowFloor.EffectiveStart(firstBucket, requestedStart);
             return (held, requestedEnd, !RawWindowFloor.IsTruncated(firstBucket, requestedStart) ? null : string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"The raw data starts at {McpHelpers.FormatEffectiveStart(held)}: ranked CPU and the measured denominator both cover the time from there."));
+                $"The raw data starts at {McpHelpers.FormatEffectiveStart(held)}: cpu_attribution covers the time from there."));
         }
 
         var (start, end) = HourlyWindowEdges.ServedSpan(requestedStart, firstBucket, requestedEnd, ceiling);
@@ -1043,7 +1043,7 @@ public sealed partial class DarlingMcpDataTools
         }
 
         return (start, end.Value, string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"Hourly tier: ranked CPU and the measured denominator both cover the served span {McpHelpers.FormatEffectiveStart(start)} to {McpHelpers.FormatEffectiveStart(end.Value)}."));
+            $"Hourly tier: cpu_attribution covers the served span {McpHelpers.FormatEffectiveStart(start)} to {McpHelpers.FormatEffectiveStart(end.Value)}."));
     }
 
     /// <summary>

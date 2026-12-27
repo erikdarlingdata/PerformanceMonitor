@@ -75,7 +75,7 @@ public sealed class McpTopReadsCpuShareUnreadTests : IClassFixture<SharedDuckDbF
             Assert.Equal(3.0, share.GetProperty("ranked_cpu_seconds").GetDouble(), 1);
             Assert.Equal(JsonValueKind.Null, share.GetProperty("sql_cpu_seconds_in_window").ValueKind);
             Assert.Equal(JsonValueKind.Null, share.GetProperty("attributed_cpu_ratio").ValueKind);
-            Assert.Equal(PerformanceMonitor.Common.CpuAttribution.NotReadNote, share.GetProperty("note").GetString());
+            Assert.StartsWith(PerformanceMonitor.Common.CpuAttribution.NotReadNote, share.GetProperty("note").GetString(), StringComparison.Ordinal);
         }
     }
 

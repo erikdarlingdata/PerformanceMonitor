@@ -50,7 +50,7 @@ public sealed class McpQueryTools
         ex => AppLogger.Warn("McpQueryTools", $"{tool}: the server's CPU could not be read, so cpu_attribution has no ratio: {ex.Message}"),
         CancellationToken.None);
         var spanNote = truncated
-            ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(startUtc)}: ranked CPU and the measured denominator both cover the time from there."
+            ? $"The raw data starts at {McpHelpers.FormatEffectiveStart(startUtc)}: cpu_attribution covers the time from there."
             : null;
         return rankedCpuMs =>
         {
