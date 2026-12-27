@@ -10,11 +10,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Threading;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -32,7 +34,94 @@ public sealed class ViewerDialogSaveTests
     private const int ServerId = 12951;
 
     private static AlertRuleEditDialog NewRuleDialog(Func<AlertRuleEditDialog, Task<string?>> save) =>
-        new(Array.Empty<string>(), Array.Empty<DarlingTag>(), template: CustomAlertTemplates.All[0], save: save);
+        new(Array.Empty<RegisteredServer>(), Array.Empty<DarlingTag>(), template: CustomAlertTemplates.All[0], save: save);
+
+    private static AlertRuleEditDialog EditRuleDialog(
+        string op, string[] scope, IReadOnlyList<RegisteredServer> servers, Func<AlertRuleEditDialog, Task<string?>>? save = null)
+    {
+        var definition = new JsonObject
+        {
+            ["metric"] = new JsonObject { ["source"] = "wait_stats", ["measure"] = "wait_time_ms", ["aggregate"] = "sum", ["hours"] = 1 },
+            ["predicate"] = new JsonObject { ["op"] = op, ["warnThreshold"] = 100 },
+            ["scope"] = new JsonObject { ["mode"] = "servers", ["servers"] = new JsonArray(scope.Select(s => (JsonNode)s).ToArray()) },
+        };
+        var saved = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        return new(servers, Array.Empty<DarlingTag>(), new CustomAlertRule(7, "rule", definition.ToJsonString(), null, true, 1, saved, saved, null), save: save);
+    }
+
+    /// <summary>#13492: the form shows display names and saves stored names, and an entry that names no one server stays.</summary>
+    [Fact]
+    public void ARuleSavedWithADisplayName_OpensOnThatServer_AndSavesItsStoredName()
+    {
+        RegisteredServer[] servers = [new(1, "host-a", "Sales"), new(2, "host-b", "Twin"), new(3, "host-c", "Twin"), new(4, "host-d", "Billing")];
+        string[] scope = ["Sales", "HOST-D", "Twin", "gone"];
+        StaTestThread.Run(() =>
+        {
+            using var theme = new Theme();
+            string? json = null;
+            var dialog = EditRuleDialog("ge", scope, servers, d =>
+            {
+                json = d.DefinitionJson;
+                return Task.FromResult<string?>("not closed");
+            });
+            var list = (ListBox)dialog.FindName("ServerList");
+            Assert.Contains(list.SelectedItems.Cast<AlertRuleServerChoice>(), c => c is { StoredName: "host-a", Label: "Sales" });
+
+            ClickSave(dialog);
+
+            Assert.Equal(new[] { "host-a", "host-d", "Twin", "gone" }, AlertRuleEditorModel.Load(json!)!.Servers);
+            dialog.Close();
+        });
+
+        Assert.Equal("Sales, Billing", AlertRuleEditorModel.DescribeServers(servers, ["Sales", "HOST-D"]));
+        Assert.NotEqual("Twin, gone", AlertRuleEditorModel.DescribeServers(servers, ["Twin", "gone"]));
+    }
+
+    /// <summary>#13492: a stored operator is read as what it means, and one the form does not know is shown as stored.</summary>
+    [Theory]
+    [InlineData("<", "lt")]
+    [InlineData("<=", "le")]
+    [InlineData(">", "gt")]
+    [InlineData(">=", "ge")]
+    [InlineData("near", "near")]
+    public void AStoredOperator_IsNotReplaced(string stored, string shown)
+    {
+        StaTestThread.Run(() =>
+        {
+            using var theme = new Theme();
+            var dialog = EditRuleDialog(stored, ["host-a"], [new(1, "host-a", "host-a")]);
+            Assert.Equal(shown, ((ComboBox)dialog.FindName("OpCombo")).SelectedItem);
+            dialog.Close();
+        });
+    }
+
+    /// <summary>#13492: a test answer that arrives after the form changed is not shown beside the new values.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALateTestAnswer_IsShownOnlyForTheFormItWasAskedFor(bool edited)
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var theme = new Theme();
+            var answer = new TaskCompletionSource<AlertRuleTestAnswer>();
+            var dialog = EditRuleDialog("ge", ["host-a"], [new(1, "host-a", "host-a")]);
+            dialog.TestRequest = _ => answer.Task;
+            var button = (Button)dialog.FindName("TestButton");
+            button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            if (edited)
+            {
+                ((TextBox)dialog.FindName("WarnBox")).Text = "900";
+            }
+
+            answer.SetResult(new AlertRuleTestAnswer("the answer", Array.Empty<AlertRuleTestRow>()));
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            Assert.True(button.IsEnabled);
+
+            Assert.Equal(edited ? "" : "the answer", ((TextBlock)dialog.FindName("TestText")).Text);
+            dialog.Close();
+        });
+    }
 
     private static void ClickSave(Window dialog) =>
         ((Button)dialog.FindName("SaveButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));

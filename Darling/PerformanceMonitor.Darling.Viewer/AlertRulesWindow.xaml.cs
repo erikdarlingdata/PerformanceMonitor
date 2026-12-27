@@ -57,7 +57,7 @@ public partial class AlertRulesWindow : Window
 {
     private readonly ViewerDataService _dataService;
     private readonly ObservableCollection<AlertRuleRow> _rows = new();
-    private IReadOnlyList<string> _serverNames = Array.Empty<string>();
+    private IReadOnlyList<RegisteredServer> _servers = Array.Empty<RegisteredServer>();
     private IReadOnlyList<DarlingTag> _tags = Array.Empty<DarlingTag>();
     private bool _canWrite;
 
@@ -91,7 +91,7 @@ public partial class AlertRulesWindow : Window
     {
         try
         {
-            _serverNames = (await _dataService.GetMonitoredServersAsync()).Select(s => s.Name).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+            _servers = (await _dataService.GetMonitoredServersAsync()).Select(ViewerDataService.RegisteredServerOf).ToList();
             _tags = await _dataService.GetServerTagsAsync();
             var summaries = await _dataService.ListCustomAlertRulesAsync();
             var firing = await _dataService.GetCustomAlertFiringCountsAsync();
@@ -127,7 +127,7 @@ public partial class AlertRulesWindow : Window
 
         var scope = form.Scope switch
         {
-            AlertRuleScopeKind.Servers => string.Join(", ", form.Servers),
+            AlertRuleScopeKind.Servers => AlertRuleEditorModel.DescribeServers(_servers, form.Servers),
             AlertRuleScopeKind.Tag => $"Tag: {_tags.FirstOrDefault(t => t.Id == form.TagId)?.Name ?? $"#{form.TagId} (not found)"}",
             _ => "All servers",
         };
@@ -152,7 +152,7 @@ public partial class AlertRulesWindow : Window
 
     private async Task AddAsync(CustomAlertTemplate? template)
     {
-        var dialog = new AlertRuleEditDialog(_serverNames, _tags, null, template, async d => SaveRefusal(
+        var dialog = new AlertRuleEditDialog(_servers, _tags, null, template, async d => SaveRefusal(
             await _dataService.CreateCustomAlertRuleAsync(
                 d.RuleName, d.Description, d.DefinitionJson, d.RuleEnabled, d.ExpiresAtUtc))) { Owner = this, TestRequest = args => _dataService.RequestAlertRuleTestAsync(args) };
         if (dialog.ShowDialog() != true)
@@ -194,7 +194,7 @@ public partial class AlertRulesWindow : Window
                 return;
             }
 
-            var dialog = new AlertRuleEditDialog(_serverNames, _tags, rule, save: async d => SaveRefusal(
+            var dialog = new AlertRuleEditDialog(_servers, _tags, rule, save: async d => SaveRefusal(
                 await _dataService.UpdateCustomAlertRuleAsync(
                     rule.Id, d.RuleName, d.Description, d.DefinitionJson, d.RuleEnabled, rule.Version, d.ExpiresAtUtc))) { Owner = this, TestRequest = args => _dataService.RequestAlertRuleTestAsync(args) };
             dialog.ShowDialog();

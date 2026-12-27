@@ -104,15 +104,14 @@ public sealed partial class DarlingWorker
         DrainForensics? drain, FetchPhaseCost? fetchPhases, int? sweepPeerMaxMs, ILogger? logger, CancellationToken cancellationToken,
         string? readSource = null, bool timedOut = false)
     {
-        await DarlingObservability.LogCollectionAsync(
+        var rowWritten = await DarlingObservability.LogCollectionAsync(
             _postgres!, runtime, collectorName, status, rowsCollected, sqlMs, storageMs, errorMessage, fanout, phases, drain,
             fetchPhases, sweepPeerMaxMs, logger, cancellationToken, readSource);
         RecordRunForBackoff(server, runtime, collectorName, status, errorMessage, timedOut);
 
-        /* #8528: the row just written is the collector's own reading after any session start the ensure made, so a capture session
-           marked as started and awaiting its read has been read: the Capture Down self-alert judges this collector's newest row as it
-           stands. A row that is not SESSION_MISSING also ends the collector's run of missing-session rows. */
-        server.CaptureSessionRestarts.RowWritten(collectorName, status);
+        /* #8528: a written row is the collector's own reading after any session start the ensure made, so the Capture Down
+           self-alert judges it as it stands. Without the row the newest stored one is still from before the start (#13426). */
+        server.CaptureSessionRestarts.RunEnded(collectorName, status, rowWritten);
     }
 
     /// <summary>

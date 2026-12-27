@@ -110,6 +110,26 @@ public sealed class DarlingMcpPgBouncerToolsLiveTests
         Assert.Empty(AlertNotebookTableCatalogTests.TableKeysNotOn("get_pg_bouncer", JsonDocument.Parse(json).RootElement.GetProperty("pools")[0]));
     });
 
+    /// <summary>#13399: the row that sums the rest comes last although it is the largest, and a row limit still keeps it.</summary>
+    [Fact]
+    public Task TheRowOfAllOtherClientGroupsComesLast() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var at = DateTime.UtcNow.AddMinutes(-2);
+        await TotalAsync(c, at, A);
+        await ClientAsync(c, at, "small", 1);
+        await ClientAsync(c, at, "large", 5);
+        await ClientAsync(c, at, "rest", 50);
+        await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
+            "UPDATE collect.pg_pgbouncer_clients SET is_other = TRUE WHERE server_id = $1 AND application_name = 'rest'", ServerId);
+
+        async Task<long[]> CountsAsync(int limit) =>
+            (await DarlingPgBouncerReader.GetClientsAsync(
+                postgres, ServerId, at.AddMinutes(-30), at.AddMinutes(1), limit, TestContext.Current.CancellationToken)).Rows.Select(r => r.Clients).ToArray();
+
+        Assert.Equal(new long[] { 5, 1, 50 }, await CountsAsync(25));
+        Assert.Equal(new long[] { 5, 50 }, await CountsAsync(2));
+    });
+
     [Fact]
     public Task TheAnswerHoldsConsolesWaitingPoolsTrafficAndClientsInOrderAndCut() => WithStoreAsync(A, async (postgres, c) =>
     {

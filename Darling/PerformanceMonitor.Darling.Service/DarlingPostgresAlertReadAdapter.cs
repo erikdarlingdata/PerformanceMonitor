@@ -356,6 +356,7 @@ public sealed class DarlingPostgresAlertReadAdapter : IPostgresAlertReadAdapter
                 CROSS JOIN first_snapshot AS f
                 WHERE server_id = $1
                 AND   collection_time >= $2::timestamp - interval '{{PgWaitSamplingLookback.Minutes}} minutes'
+                AND   collection_time > f.run_after
                 AND   lower(event_type) = lower($3)
                 AND   lower(event) = lower($4)
                 AND   query_id IS NOT NULL

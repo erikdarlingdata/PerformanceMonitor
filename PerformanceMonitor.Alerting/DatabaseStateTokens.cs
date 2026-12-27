@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitor.Alerting;
@@ -37,6 +38,9 @@ public static class DatabaseStateTokens
     /// </summary>
     public const string Ignore = "(ignore)";
 
+    /// <summary>What an editor shows for a database with no expected state. Never stored.</summary>
+    public const string NotSetText = "(not set)";
+
     /// <summary>The metric name every database-state alert fires under (the AlertSeverity map key).</summary>
     public const string MetricName = "Database State";
 
@@ -54,6 +58,15 @@ public static class DatabaseStateTokens
     /// state overrides. STANDBY is absent on purpose: it is synthetic and stable, so worth learning.
     /// </summary>
     public const string NeverBaselinedSqlList = CriticalSqlList + ", '" + Restoring + "', '" + Recovering + "'";
+
+    /// <summary>
+    /// Whether one snapshot's state is not the expected one, for the editors and the MCP read. With no expected state only an integrity state
+    /// deviates, as in the alert's <see cref="CriticalSqlList"/> arm (#13515).
+    /// </summary>
+    public static bool Deviates(string currentState, string? expectedState) =>
+        string.IsNullOrEmpty(expectedState) || string.Equals(expectedState, NotSetText, StringComparison.Ordinal)
+            ? SeverityFor(currentState) == AlertSeverityLevel.Critical
+            : !string.Equals(expectedState, Ignore, StringComparison.Ordinal) && !string.Equals(currentState, expectedState, StringComparison.Ordinal);
 
     /// <summary>
     /// The fixed severity for a given <c>state_desc</c>: CRITICAL for the integrity-failure states

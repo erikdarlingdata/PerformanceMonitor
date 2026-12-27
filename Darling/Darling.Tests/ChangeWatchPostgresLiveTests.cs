@@ -387,6 +387,40 @@ public sealed class ChangeWatchPostgresLiveTests
         });
     }
 
+    /// <summary>#13410: the service's own sampler was down for most of the after hour, so its first and last captures do not make the hour collected.</summary>
+    [Fact]
+    public async Task AWindowTheServiceSamplerWasDownIn_IsNotComparedOnItsWaits()
+    {
+        await RunAsync(true, async (h, ct) =>
+        {
+            await AddPgServerAsync(h.Connection, ct);
+            var start = h.Now.AddHours(-3);
+            await ConfigAsync(h.Connection, start.AddMinutes(-50), "work_mem", "4096", null, ct);
+            await ConfigAsync(h.Connection, start.AddMinutes(-10), "work_mem", "4096", null, ct);
+            await h.NewPassAt(() => start).DetectAsync(ct);
+            var change = start.AddMinutes(5);
+            await ConfigAsync(h.Connection, change, "work_mem", "65536", null, ct);
+            await h.NewPassAt(() => start.AddMinutes(10)).DetectAsync(ct);
+
+            await SamplingAsync(h.Connection, change.AddMinutes(-60), "IO", "DataFileRead", 100, 1_000, ct);
+            await SamplingAsync(h.Connection, change, "IO", "DataFileRead", 1000, 1_000 + 12 * 3_000, ct);
+            await using (var down = new NpgsqlCommand("""
+                UPDATE collect.pg_wait_sampling SET sampled_ms = 30000;
+                DELETE FROM collect.pg_wait_sampling WHERE collection_time > $1 AND collection_time < $2
+                """.Replace("$1", $"'{Naive(change.AddMinutes(6)):yyyy-MM-dd HH:mm:ss}'", StringComparison.Ordinal)
+                   .Replace("$2", $"'{Naive(change.AddMinutes(59)):yyyy-MM-dd HH:mm:ss}'", StringComparison.Ordinal), h.Connection))
+            {
+                Assert.True(await down.ExecuteNonQueryAsync(ct) > 24);
+            }
+
+            await h.NewPass().EvaluateDueAsync(ct);
+
+            var json = await ResultAsync(h.Connection, ct);
+            Assert.Contains(json["not_measured"]!.AsArray(), n => n!["measure"]!.GetValue<string>() == "total_wait_ms_per_second");
+            Assert.DoesNotContain(json["measures"]!.AsArray(), m => m!["measure"]!.GetValue<string>() == "total_wait_ms_per_second");
+        });
+    }
+
     [Fact]
     public async Task ATargetWithNeitherWaitSource_NamesBothMissingPieces_AndAStatementAbsentBeforeIsListed()
     {
