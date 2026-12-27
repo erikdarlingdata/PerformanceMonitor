@@ -353,7 +353,9 @@ public sealed class McpHealthTools
                     .Select(s => serverManager.GetConnectionStatus(s.Id))
                     .FirstOrDefault(),
                 DateTime.UtcNow, hasCollectorRows: rows.Count > 0);
-            if (rows.Count == 0)
+            /* #13491: a collector with a run time and no run in the window is listed too, kept out of rows so no count reads it. */
+            var missedRows = runTimes is null ? [] : await runTimes.MissingRowsAsync(dataService, resolved.ServerId, rows);
+            if (rows.Count == 0 && missedRows.Count == 0)
             {
                 if (serverConnection is null)
                     return McpHelpers.Status("unavailable", "No collection health data available.");
@@ -373,12 +375,14 @@ public sealed class McpHealthTools
             List<object> engineNotCollected;
             (rows, engineNotCollected) = await McpEngineCapability.SplitCollectionHealthByEngineAsync(
                 dataService, serverManager, resolved.ServerId, resolved.DisplayName, rows);
+            (missedRows, _) = await McpEngineCapability.SplitCollectionHealthByEngineAsync(
+                dataService, serverManager, resolved.ServerId, resolved.DisplayName, missedRows);
 
             /* #4938: a collector's run time, read fresh on every call from the schedule the sweep reads. It is never an
                input to the band: HealthStatus is classified from the shipped cadence inside the health read. */
             var runTimeReadings = runTimes is null
                 ? new Dictionary<string, CollectorRunTimeReading>(StringComparer.OrdinalIgnoreCase)
-                : await runTimes.ReadAsync(dataService, resolved.ServerId, rows, DateTime.UtcNow);
+                : await runTimes.ReadAsync(dataService, resolved.ServerId, [.. rows, .. missedRows], DateTime.UtcNow);
 
             /* #7375: on a server with Always On off, a HEALTHY Always On collector is listed once as not_collected with Darling's sentence
                and is left out of the listed rows and the detail counts, as on Darling. The newest server_properties row decides, a NULL flag
@@ -404,7 +408,23 @@ public sealed class McpHealthTools
                     : IsCollectionHealthCompactEligible(r)
                         ? (object)CompactCollectionHealthRow(r, runTime)
                         : (object)PartialCollectionHealthRow(r, runTime);
-            }).Concat(alwaysOnNotCollected).Concat(engineNotCollected);
+            }).Concat(missedRows
+                .Where(r => !CollectorHealthClassifier.IsNotCollectedWhenAlwaysOnOff(r.CollectorName, CollectorHealthClassifier.Healthy, alwaysOnOff))
+                .Select(r =>
+                {
+                    runTimeReadings.TryGetValue(r.CollectorName, out var runTime);
+                    return (object)new
+                    {
+                        collector = r.CollectorName,
+                        status = r.HealthStatus,
+                        message = r.NoRunInWindowMessage,
+                        last_run = McpHelpers.FormatUtcInstant(r.LastRunTime),
+                        last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
+                        run_at = runTime?.RunAt,
+                        next_run_utc = runTime?.NextRunUtcText,
+                        run_time_note = runTime?.SkippedDayNote,
+                    };
+                })).Concat(alwaysOnNotCollected).Concat(engineNotCollected);
 
             static object FullCollectionHealthRow(CollectorHealthRow r, CollectorRunTimeReading? runTime) => new
             {

@@ -421,6 +421,41 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
         Assert.Equal(expectedNext, ParseUtc(rows[Daily].GetProperty("next_run_utc")));
     }
 
+    /* #13491: a weekly collector whose last run is older than the health window is still listed. */
+    [Fact]
+    public async Task AWeeklyCollectorThatMissedItsRun_IsListedWithItsLastAndNextRun_AndCountsAsNothing()
+    {
+        var now = DateTime.UtcNow;
+        var (_, text) = RunTimeAwayFromNow();
+        var lastRun = now.AddDays(-9);
+        await SeedLogAsync(Daily, lastRun, "SUCCESS", 5000, 10);
+        await SeedLogAsync(Frequent, now.AddMinutes(-1), "SUCCESS", 80, 40);
+
+        var (rows, root) = await CallAsync(RunTimes((Daily, 10080, text, true), (Frequent, 1, null, true)), fullDetail: false);
+
+        var missed = rows[Daily];
+        Assert.Equal("NO_RECENT_RUN", missed.GetProperty("status").GetString());
+        Assert.Equal("No run in the last 7 days.", missed.GetProperty("message").GetString());
+        Assert.Equal(lastRun, ParseUtc(missed.GetProperty("last_run")), TimeSpan.FromSeconds(1));
+        Assert.Equal(text, missed.GetProperty("run_at").GetString());
+        Assert.True(ParseUtc(missed.GetProperty("next_run_utc")) > now);
+        Assert.DoesNotContain(root.GetProperty("sweep_pressure").GetProperty("heaviest_collectors").EnumerateArray(),
+            e => e.GetProperty("collector").GetString() == Daily);
+    }
+
+    /* #13491: with no run in the window at all, the reply still lists it, and a disabled one is not added. */
+    [Fact]
+    public async Task ACollectorThatNeverRan_IsListedAsNeverRun_AndADisabledOneIsNotAdded()
+    {
+        var (_, text) = RunTimeAwayFromNow();
+
+        var (rows, _) = await CallAsync(RunTimes((Daily, 10080, text, true), (FiveMinutes, 10080, text, false)), fullDetail: true);
+
+        Assert.Equal("NEVER_RUN", rows[Daily].GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, rows[Daily].GetProperty("last_run").ValueKind);
+        Assert.False(rows.ContainsKey(FiveMinutes));
+    }
+
     private async Task SeedLogAsync(string collector, DateTime collectionTimeUtc, string status, double durationMs, int? rowsCollected)
     {
         using var readLock = _duckDb.AcquireReadLock();

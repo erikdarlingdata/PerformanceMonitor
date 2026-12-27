@@ -1726,8 +1726,11 @@ public partial class ServerTab : UserControl
                grid renders. Both grids sit in this server's own tab, so the two are the same while the tab is showing,
                and the stamped one also holds when the display mode flips or another tab is selected first. */
             var tabClock = _serverClock;
+            /* #13491: not after a failed health read, which would call every run-time collector missing. */
+            if (!healthReadFailed) await AddMissedRunTimeRowsAsync(collectionHealthTask.Result, ct);
             foreach (var row in collectionHealthTask.Result) row.Clock = tabClock;
             ApplyEngineGate(collectionHealthTask.Result, _server.DisplayName, _engineEdition, _awsRdsKind, _sqlMajorVersion);
+            collectionHealthTask.Result.RemoveAll(row => row.NoRunInWindow && row.EngineGated);
             foreach (var row in collectionLogTask.Result) row.Clock = tabClock;
 
             SkippedCyclesSummary.Text = (await skippedCyclesTask)?.SummaryLine(tabClock) ?? "Skipped cycles in 24 h: could not be read";
@@ -1761,6 +1764,24 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshCollectionHealthAsync failed: {ex}");
+        }
+    }
+
+    /// <summary>#13491: appends the run-time collectors the health window holds no run of. A failed read adds none and is logged.</summary>
+    private async System.Threading.Tasks.Task AddMissedRunTimeRowsAsync(List<CollectorHealthRow> rows, CancellationToken ct)
+    {
+        if (_collectorRunTimes is null) return;
+        try
+        {
+            rows.AddRange(await Task.Run(() => _collectorRunTimes.MissingRowsAsync(_dataService, _serverId, rows, ct), ct));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] missed collector runs could not be read: {ex.Message}");
         }
     }
 
