@@ -231,7 +231,6 @@ public sealed class QueryStoreTrendRoutingTests
         var sql = QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter);
 
         Assert.DoesNotContain("interval '30 days'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("collection_time >= $2 - interval '1 day'", sql, StringComparison.Ordinal);
 
         /* GREATEST($2 - 1 day, $4): the raw region starts at the later of the rollup boundary and a day before the window start
            (the longest interval that can overlap it, #13035), so a stalled refresh widens the scan only to the stall — never to the window's full
@@ -277,10 +276,10 @@ public sealed class QueryStoreTrendRoutingTests
             .Replace("\n            AND   ($5::text[] IS NULL OR database_name = ANY($5))", "", StringComparison.Ordinal);
         Assert.Equal(QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter: false), stripped);
 
-        /* Every arm of the viewer's copy carries the filter: the rollup scan, the identified-interval arm,
-           and the legacy arm — three occurrences, or one arm silently ignores the user's selection. */
+        /* Every scan of the viewer's copy carries the filter: the rollup, the identified intervals, the older rows of the
+           late intervals (#13458) and the legacy rows. A scan without it ignores the user's selection. */
         var occurrences = viewerSql.Split("$5::text[] IS NULL").Length - 1;
-        Assert.Equal(3, occurrences);
+        Assert.Equal(4, occurrences);
         Assert.Equal(viewerSql, DarlingTrendReader.QueryStoreDurationTrendRollupFilteredSql);
         Assert.DoesNotContain("$5", QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter: false), StringComparison.Ordinal);
     }
