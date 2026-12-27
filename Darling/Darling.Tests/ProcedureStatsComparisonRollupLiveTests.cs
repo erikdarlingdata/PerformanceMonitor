@@ -132,6 +132,30 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
             }
         });
 
+    /// <summary>#13522: a query tag cuts both windows before their first 100 are picked, in the whole hours of the rollup and in the raw edges.</summary>
+    [Fact]
+    public Task Comparison_WithAQueryTag_PicksItsFirst100AmongTheTagsOwnRows() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await SeedAsync(connection, ct);
+            await RefreshAsync(connection, Hour.AddHours(-32), ct);
+            await QueryTagReadsTierLiveTests.TagAsync(connection, ServerId, "object", "CompareTag", ["DbB.dbo.usp_bulk000", "DbA.dbo.usp_0"], ct);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            Assert.True((await viewer.PlanProcedureStatsComparisonWindowAsync(Current.Start, Current.End, ct)).UsesRollup);
+            async Task<List<Row>> ReadAsync(string? tag) => Rows(await viewer.GetProcedureStatsComparisonAsync(ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End,
+                tags: await viewer.ResolveQueryTagFilterAsync(tag, ct), cancellationToken: ct));
+
+            var all = await ReadAsync(null);
+            Assert.DoesNotContain(all, r => r.Object == "usp_bulk000");
+            var tagged = await ReadAsync("CompareTag");
+            Assert.Equal(["usp_0", "usp_bulk000"], tagged.Select(r => r.Object).Order(StringComparer.Ordinal));
+            Assert.Equal(all.Where(r => r.Object == "usp_0"), tagged.Where(r => r.Object == "usp_0"));
+            Assert.All(tagged, r => Assert.True(r.Exec > 0 && r.BaselineExec > 0));
+            var untagged = await ReadAsync(ViewerDataService.UntaggedChoice);
+            Assert.True(untagged.Count >= 100 && !untagged.Any(r => r.Object is "usp_bulk000" or "usp_0"), $"untagged answered {untagged.Count} rows");
+        });
+
     [Fact]
     public Task Comparison_WhenTheBaselinesRawRowsAreGone_StillAnswersItFromTheRollup() =>
         WithStoreAsync(async (scratch, connection, ct) =>
@@ -205,11 +229,11 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
         });
 
     [Fact]
-    public Task Comparison_WhenTheStartHourIsOlderThanRaw_TakesThatWholeHourFromTheRollup() =>
+    public Task Comparison_PastRawRetention_TakesTheHoursTheGridTakes() =>
         WithStoreAsync(async (scratch, connection, ct) =>
         {
-            /* #11963: a window starting past raw retention reads the hour its start falls in whole from the rollup, since raw cannot hold the early
-               minutes of it. Raw is not purged here, so the raw statement over the hour's own start is the oracle for what the rollup holds. */
+            /* A window starting past raw retention reads whole hours only, each that starts in it. Raw is not purged at first, so the raw statement over
+               those hours is the oracle for what the rollup holds. */
             var older = Hour.AddDays(-6);
             var current = (Start: older.AddMinutes(17), End: older.AddHours(8).AddMinutes(33));
             var baseline = (Start: older.AddDays(-1).AddMinutes(17), End: older.AddDays(-1).AddHours(8).AddMinutes(33));
@@ -230,14 +254,42 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
             await RefreshAsync(connection, Hour.AddDays(-8), ct);
 
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
-            Assert.Equal(older, (await viewer.PlanProcedureStatsComparisonWindowAsync(current.Start, current.End, ct)).Whole!.Value.Start);
+            Assert.Equal((older.AddHours(1), older.AddHours(9)), (await viewer.PlanProcedureStatsComparisonWindowAsync(current.Start, current.End, ct)).Whole!.Value);
 
             var asAsked = await RawAsync(connection, current, baseline, ct);
-            var wholeHour = await RawAsync(connection, (older.AddSeconds(-1), current.End), (older.AddDays(-1).AddSeconds(-1), baseline.End), ct);
+            var wholeHour = await RawAsync(connection, (older.AddHours(1).AddSeconds(-1), older.AddHours(9).AddSeconds(-1)),
+                (older.AddDays(-1).AddHours(1).AddSeconds(-1), older.AddDays(-1).AddHours(9).AddSeconds(-1)), ct);
             Assert.NotEqual(asAsked, wholeHour);
             Assert.Equal(wholeHour.Select(r => (r.Key, r.Exec, r.Duration, r.Cpu, r.Reads, r.BaselineExec, r.BaselineDuration, r.BaselineCpu, r.BaselineReads)),
                 Rows(await viewer.GetProcedureStatsComparisonAsync(ServerId, current.Start, current.End, baseline.Start, baseline.End, cancellationToken: ct))
                     .Select(r => (r.Key, r.Exec, r.Duration, r.Cpu, r.Reads, r.BaselineExec, r.BaselineDuration, r.BaselineCpu, r.BaselineReads)));
+
+            /* #13522: every range past raw retention compares the hours the grid shows for it, with the raw rows still there and with them gone. */
+            async Task AssertGridHoursAsync(int fromMinute, int toMinute)
+            {
+                var range = (Start: older.AddMinutes(fromMinute), End: older.AddMinutes(toMinute));
+                var grid = (await viewer.GetTopProceduresByCpuRoutedAsync(ServerId, range.Start, range.End, cancellationToken: ct)).Rows;
+                Assert.Equal(3, grid.Count);
+                var rows = Rows(await viewer.GetProcedureStatsComparisonAsync(ServerId, range.Start, range.End, range.Start.AddDays(-1), range.End.AddDays(-1), cancellationToken: ct));
+                Assert.Equal(grid.Select(r => (r.ObjectName, r.TotalExecutions)).Order(), rows.Select(r => (r.Object, r.Exec)).Order());
+                Assert.All(rows, r => Assert.Equal(r.Exec, r.BaselineExec));
+            }
+
+            (int From, int To)[] ranges = [(0, 60), (30, 90), (0, 120), (17, 513)];
+            foreach (var (from, to) in ranges)
+            {
+                await AssertGridHoursAsync(from, to);
+            }
+
+            await using (var purge = new NpgsqlCommand($"DELETE FROM collect.procedure_stats WHERE server_id = {ServerId}", connection))
+            {
+                Assert.True(await purge.ExecuteNonQueryAsync(ct) > 500);
+            }
+
+            foreach (var (from, to) in ranges)
+            {
+                await AssertGridHoursAsync(from, to);
+            }
         });
 
     /// <summary>#13253: raw is purged, the io hourly rollup starts inside the window and after the baseline, and the interval hourly rows reach back over
@@ -271,9 +323,9 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
                 await refresh.ExecuteNonQueryAsync(ct);
             }
 
-            /* The hour a window starts in is read whole and the minutes past the last whole hour are gone with raw. */
-            var wholeHours = await RawAsync(connection, (older.AddSeconds(-1), older.AddHours(8).AddSeconds(-1)),
-                (older.AddDays(-1).AddSeconds(-1), older.AddDays(-1).AddHours(8).AddSeconds(-1)), ct);
+            /* The hours that start in a window are read whole. */
+            var wholeHours = await RawAsync(connection, (older.AddHours(1).AddSeconds(-1), older.AddHours(9).AddSeconds(-1)),
+                (older.AddDays(-1).AddHours(1).AddSeconds(-1), older.AddDays(-1).AddHours(9).AddSeconds(-1)), ct);
             Assert.Equal(3, wholeHours.Count(r => r.Exec > 0 && r.BaselineExec > 0));
             await using (var purge = new NpgsqlCommand("DELETE FROM collect.procedure_stats", connection))
             {
@@ -285,6 +337,39 @@ public sealed class ProcedureStatsComparisonRollupLiveTests
             Assert.Equal(wholeHours.Select(r => (r.Key, r.Exec, r.Duration, r.Cpu, r.BaselineExec, r.BaselineDuration, r.BaselineCpu)),
                 read.Select(r => (r.Key, r.Exec, r.Duration, r.Cpu, r.BaselineExec, r.BaselineDuration, r.BaselineCpu)));
             Assert.All(read, r => Assert.Equal((null, null), (r.Reads, r.BaselineReads)));
+        });
+
+    /// <summary>#13522: a recent half hour comes from raw rows and an older one from the hour that starts in it, so a steady procedure shows no change.</summary>
+    [Fact]
+    public Task Comparison_OfARecentRangeWithAnOlderHour_ComparesExecutionsPerHour() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var current = (Start: Hour.AddHours(-3).AddMinutes(50), End: Hour.AddHours(-2).AddMinutes(20));
+            var baseline = (From: current.Start.AddDays(-6), To: current.End.AddDays(-6));
+            foreach (var start in new[] { current.Start, baseline.From })
+            {
+                await using var seed = new NpgsqlCommand($"""
+                    INSERT INTO collect.procedure_stats
+                        (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type, sql_handle,
+                         delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, delta_physical_reads, sample_interval_seconds)
+                    SELECT extract(epoch FROM t)::bigint, t, {ServerId}, '{ServerName}', 'DbSteady', 'dbo', 'usp_steady', 'P', '0xSTEADY', 10, 1000, 1000, 100, 1, 300
+                    FROM generate_series($1::timestamp - interval '1 hour', $1::timestamp + interval '2 hours', interval '5 minutes') AS t
+                    """, connection);
+                seed.Parameters.AddWithValue(NpgsqlDbType.Timestamp, start);
+                Assert.Equal(37, await seed.ExecuteNonQueryAsync(ct));
+            }
+
+            await RefreshAsync(connection, Hour.AddDays(-8), ct);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            ((DateTime From, DateTime To) Current, (DateTime From, DateTime To) Baseline)? ranges = null;
+            var row = Assert.Single(await ViewerServerTab.WithWindowLengths(current.Start, current.End, baseline,
+                viewer.GetProcedureStatsComparisonAsync(ServerId, current.Start, current.End, baseline.From, baseline.To, ["DbSteady"],
+                    rangesRead: (now, before) => ranges = (now, before), cancellationToken: ct), () => ranges));
+
+            Assert.Equal((60L, 120L), (row.ExecutionCount, row.BaselineExecutionCount));
+            Assert.Equal(0.0, row.ExecutionDeltaPct!.Value, 6);
+            Assert.Equal((baseline.From.AddMinutes(10), baseline.From.AddMinutes(70)), ranges!.Value.Baseline);
         });
 
     private sealed record Row(string Database, string Schema, string Object, string Text, long Exec, double Duration, double Cpu, double? Reads,
