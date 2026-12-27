@@ -182,7 +182,7 @@ ORDER BY lower(database_name), database_name";
     }
 
     /// <summary>
-    /// #6554: what <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> judges: the replica role FinOps shows
+    /// #6554: what <see cref="CollectorRuntimePrecondition.QueryStoreReadableSecondaryMessage"/> judges: the stored replica role
     /// (<see cref="NewestAgRoleSql"/>, #13684; none without a properties row) and how many databases in the newest <c>query_store_health</c> capture carry the readable-secondary bit, of how many (leaving out tempdb,
     /// which the on-prem capture always holds, and databases whose Query Store is OFF).
     /// </summary>

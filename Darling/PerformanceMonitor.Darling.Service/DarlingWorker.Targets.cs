@@ -1196,7 +1196,7 @@ public sealed partial class DarlingWorker
                        nothing and logs a success with zero rows every slot, which get_collection_health reads as a run that needs
                        a look. The slot is served like the backoff's above (counted, the stamp moved on) and the run is skipped, so
                        no collection_log row is written. The answer comes from three facts in the store: the
-                       newest query_store_health capture, ag_replica_role when that capture has no database Query Store is read
+                       newest query_store_health capture, the stored replica role when that capture has no database Query Store is read
                        for, and the collector's own newest run, which is the only one left once the capture has aged out of
                        retention. It is asked again at every slot. A server that becomes a secondary stops at its next slot; one
                        stood down on its own run that stored no row runs again once that run is an hour old, so a promoted
