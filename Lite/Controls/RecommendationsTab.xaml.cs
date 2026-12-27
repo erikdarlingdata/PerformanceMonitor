@@ -359,6 +359,12 @@ public partial class RecommendationsTab : UserControl
                never replayed; only the read that was refused is. */
             if (_reloadRequested)
             {
+                /* #13688: the status text is about the server the generate ran for. */
+                if ((ServerSelector.SelectedItem as ServerConnection)?.Id != server.Id)
+                {
+                    StatusText.Text = string.Empty;
+                }
+
                 await RefreshDataAsync();
             }
         }

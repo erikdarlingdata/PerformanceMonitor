@@ -92,7 +92,7 @@ WHERE server_id = $1";
     /// Returns <c>null</c> when no pass has run and <see cref="AnalysisStateMarker.Unread"/> on any read error, such as a store not yet
     /// migrated to V19. Neither is an all-clear (#12948).
     /// </summary>
-    public async Task<AnalysisStateMarker?> GetAnalysisStateAsync(int serverId)
+    public async Task<AnalysisStateMarker?> GetAnalysisStateAsync(int serverId, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -100,8 +100,8 @@ WHERE server_id = $1";
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
 
-            await using var reader = await command.ExecuteReaderAsync();
-            if (!await reader.ReadAsync())
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
             {
                 return null;
             }
@@ -112,7 +112,7 @@ WHERE server_id = $1";
             var analysisTime = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
             return new AnalysisStateMarker(insufficient, message, analysisTime);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             ViewerLogger.Warn("Recommendations", $"analysis state read failed for server {serverId}: {ex.Message}");
             return AnalysisStateMarker.Unread;
@@ -136,17 +136,17 @@ WHERE server_id = $1";
         DarlingForcePlanTargetStateReader.TryReadAsync(
             _dataSource, serverId, rows.Where(r => r is not null).Select(r => r.Finding),
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
-            logger: ViewerStoreLogger.Instance, cancellationToken: cancellationToken);
+            logger: new ViewerStoreLogger(cancellationToken), cancellationToken: cancellationToken);
 
     /// <summary>
     /// The latest analysis run's findings for one server, mapped to display rows, read through <see cref="PgFindingStore"/>
     /// (<c>GetLatestFindingsSql</c>, the MAX(analysis_time) batch, severity descending, with <c>remediation_action_json</c>).
     /// The store's read degrades to an empty list on error, and the tab then shows the analysis-cadence empty state.
     /// </summary>
-    public async Task<List<ViewerFindingRow>> GetLatestFindingsAsync(int serverId)
+    public async Task<List<ViewerFindingRow>> GetLatestFindingsAsync(int serverId, CancellationToken cancellationToken = default)
     {
         _findingStore ??= new PgFindingStore(_dataSource);
-        var findings = await _findingStore.GetLatestFindingsAsync(serverId);
+        var findings = await _findingStore.GetLatestFindingsAsync(serverId, cancellationToken);
         var rows = MapFindings(findings);
 
         /* Mark rows whose story pattern is already muted so the tab shows the state and can offer
@@ -160,7 +160,7 @@ WHERE server_id = $1";
            must not silently change). A real server_id is never 0, so the m.ServerId == serverId check
            below routes both NULL and legacy-0 rows to the global branch. Among duplicate per-server rows
            for one hash the smallest mute_id wins, so the choice is stable. */
-        var muted = await _findingStore.GetMutedStoriesAsync(serverId);
+        var muted = await _findingStore.GetMutedStoriesAsync(serverId, cancellationToken);
         if (muted.Count > 0)
         {
             var perServerMuteId = new Dictionary<string, long>(StringComparer.Ordinal);
