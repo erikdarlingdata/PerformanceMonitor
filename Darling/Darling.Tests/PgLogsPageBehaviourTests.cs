@@ -147,6 +147,19 @@ public sealed class PgLogsPageBehaviourTests
         Assert.Equal(new[] { "carol" }, r.GetProperty("userLinks").EnumerateArray().Select(e => e.GetString()).ToArray());
     }
 
+    [Theory]
+    [InlineData("errors", "Events,Databases")]
+    [InlineData("applications", "Events,Errors")]
+    [InlineData("failed_sign_ins", "Events")]
+    [InlineData("lock_waits", "Events")]
+    [InlineData("temp_files", "Files,Size")]
+    public void ANumberColumn_StandsOnTheRight_InItsHeadingAndItsRows(string list, string expected)
+    {
+        var r = Run("numbers").GetProperty(list);
+        Assert.Equal(expected, Str(r, "head"));
+        Assert.Equal(expected, Str(r, "row"));
+    }
+
     [Fact]
     public void ALockWaitRow_ShowsItsModeItsObjectAndItsTable()
     {

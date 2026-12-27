@@ -106,6 +106,19 @@ const scenarios = {
     out.links = links(list).length;
     out.elements = list.all((n) => n.tag === "img").length;
   },
+  numbers() {
+    const page = parts.buildSummary({ kind: "data", data: {
+      ...summary,
+      failed_sign_ins: [{ user_name: "bob", database: "app", database_recorded: true, client_address: "10.0.0.1", count: 2 }],
+      lock_waits: [{ relation_name: "t", relation_recorded: true, lock_mode: "ShareLock", lock_object: "relation", count: 1 }],
+      temp_files: [{ statement: 1, database: "app", database_recorded: true, count: 1, bytes: 1 }],
+    } }, route, deps);
+    for (const key of ["errors", "applications", "failed_sign_ins", "lock_waits", "temp_files"]) {
+      const [head, row] = card(page, key).all((n) => n.tag === "tr");
+      const right = (tr) => tr.children.map((c, i) => (/(^| )num( |$)/.test(c.className) ? head.children[i].textContent : null)).filter(Boolean);
+      out[key] = { head: right(head).join(), row: right(row).join() };
+    }
+  },
   scale() {
     const chart = (extra) => card(parts.buildSummary({ kind: "data", data: { ...summary, ...extra } }, route, deps), "chart");
     const part = (c, name) => c.all((x) => x.attrs["data-part"] === name)[0];
