@@ -690,7 +690,7 @@ public sealed class WebTopCompareByQueryLiveTests
         Assert.False((await ReadAsync("")).TryGetProperty("compare_watch", out _));
         Assert.False((await ReadAsync("&with_window_end=true&keys=" + Uri.EscapeDataString("""[["d","0x01","dbo.p"]]"""))).TryGetProperty("compare_watch", out _));
 
-        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.collection_log RENAME TO collection_log_gone");
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.config_collector_schedules RENAME TO schedules_gone");
         var unread = (await ReadAsync("&with_window_end=true")).GetProperty("compare_watch");
         Assert.Equal((false, "not_judged"), Said(unread));
         Assert.False(string.IsNullOrEmpty(unread.GetProperty("sentence").GetString()));
