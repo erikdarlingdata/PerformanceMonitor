@@ -23,6 +23,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Service.Mcp;
@@ -145,6 +146,50 @@ VALUES ($1, $2, $3, $4, 1, 1, TRUE, 'webhook', NULL, FALSE, FALSE, NULL, NULL, $
     private static DateTime AlertTimeOf(JsonElement alert) =>
         DateTime.Parse(alert.GetProperty("alert_time").GetString()!, CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
+
+    /// <summary>#13417: the link's time is cut to the second, so the snapshot that raised the alert is stored later in that second.
+    /// The leader is back 5 minutes later, inside the slack of the windowed reads.</summary>
+    [Fact]
+    public async Task ALeaderlessCluster_ThatHealedMinutesLater_ShowsTheSnapshotOfTheAlert()
+    {
+        const string metric = "PostgreSQL Cluster No Leader";
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await OpenAsync(ct);
+        var at = HoursAgo(3);
+        await RegisterAsync(store, Mine, "pg-one", "pg-one", enabled: true, ct);
+        await DarlingMcpTestData.ExecAsync(store.Connection, ct,
+            "UPDATE servers SET engine_kind = 'postgresql' WHERE server_id = $1", Mine);
+        await DarlingMcpTestData.ExecAsync(store.Connection, ct,
+            "INSERT INTO config_monitored_servers (server_id, name, host, patroni_urls) VALUES ($1, 'pg-one', 'pg.example.test', 'https://pg1:8008')", Mine);
+        await FireAsync(store, at, Mine, "pg-one", metric, ct);
+        foreach (var (time, role) in new[] { (at.AddMilliseconds(400), "replica"), (at.AddMinutes(5), "leader") })
+        {
+            foreach (var kind in new[] { "cluster", "member" })
+            {
+                await DarlingMcpTestData.ExecAsync(store.Connection, ct, @"
+INSERT INTO collect.pg_patroni_cluster (collection_id, collection_time, server_id, server_name, scope, system_identifier, row_kind, paused, member_name, role, state)
+VALUES ($1, $2, $3, 'pg-one', 'orders', '7000000000000000001', $4, FALSE, $5, $6, 'running')",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(time), Mine, kind,
+                    kind == "member" ? "pg1" : DBNull.Value, kind == "member" ? role : DBNull.Value);
+            }
+        }
+
+        using var triage = await OpenLinkAsync(store, "/api/triage", "pg-one", metric, at, ct);
+        var section = Assert.Single(triage.RootElement.GetProperty("sections").EnumerateArray(), s => s.GetProperty("read").GetString() == "get_pg_patroni");
+        Assert.Equal("replica", Assert.Single(section.GetProperty("data").GetProperty("members").EnumerateArray()).GetProperty("role").GetString());
+
+        /* The page runs a notebook cell's read with the cell's own params. */
+        using var notebook = await OpenNotebookAsync(store, "pg-one", metric, at, ct);
+        var cells = notebook.RootElement.GetProperty("definition").GetProperty("cells").EnumerateArray()
+            .Where(c => c.TryGetProperty("read", out _)).ToDictionary(c => c.GetProperty("read").GetString()!, c => c.GetProperty("params"));
+        var context = new DefaultHttpContext { RequestAborted = ct };
+        context.Request.QueryString = new QueryString("?server=pg-one&as_of=" + Uri.EscapeDataString(cells["get_pg_patroni"].GetProperty("as_of").GetString()!));
+        using var answer = JsonDocument.Parse(await DarlingWebEndpoints.BuildReadDispatch()["get_pg_patroni"](context, store.Postgres, null!));
+        Assert.Equal("replica", Assert.Single(answer.RootElement.GetProperty("members").EnumerateArray()).GetProperty("role").GetString());
+
+        /* A read of a window still runs past the alert. */
+        Assert.Equal(Stamp(at + DarlingTriageEndpoint.AnchorSlack), cells["get_pg_replication_stats"].GetProperty("as_of").GetString());
+    }
 
     [Fact]
     public async Task UnresolvedServer_WithNoRowOfItsOwn_ShowsNoOtherServersAlert()
