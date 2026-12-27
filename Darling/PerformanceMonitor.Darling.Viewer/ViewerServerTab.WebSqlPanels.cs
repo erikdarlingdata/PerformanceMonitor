@@ -147,15 +147,15 @@ public partial class ViewerServerTab
             ResourceSemaphoreCollectedText.Text = HistoryTime.SnapshotCollected(latest.Count > 0 ? latest[0].CollectionTime : null, "--");
         });
 
-        await Timed(timer, "Resource Semaphore engine gap read", ShowEngineGapAsync(ResourceSemaphorePressureNoDataMessage, "memory_grant_stats", window.Count, keepsOwnEmptyText: true));
-        await Timed(timer, "Resource Semaphore snapshot engine gap read", ShowEngineGapAsync(ResourceSemaphoreNoDataMessage, "memory_grant_stats", latest.Count, keepsOwnEmptyText: true));
+        await Timed(timer, "Resource Semaphore engine gap read", ShowEngineGapAsync(ResourceSemaphorePressureNoDataMessage, "memory_grant_stats", window.Count, keepsOwnEmptyText: true, (startUtc, endUtc)));
+        await Timed(timer, "Resource Semaphore snapshot engine gap read", ShowEngineGapAsync(ResourceSemaphoreNoDataMessage, "memory_grant_stats", latest.Count, keepsOwnEmptyText: true, (startUtc, endUtc)));
     }
 
     /// <summary>Fills the Plan Cache by Type grid from the newest snapshot in the window.</summary>
-    private async Task RenderPlanCacheByTypeAsync(List<PlanCacheGroupRow> rows, ViewerLoadTimer? timer = null)
+    private async Task RenderPlanCacheByTypeAsync(List<PlanCacheGroupRow> rows, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         ClientStep(timer, "Plan Cache by type grid build", () => PlanCacheByTypeGrid.ItemsSource = rows);
-        await Timed(timer, "Plan Cache by type engine gap read", ShowEngineGapAsync(PlanCacheByTypeNoDataMessage, "plan_cache_stats", rows.Count, keepsOwnEmptyText: true));
+        await Timed(timer, "Plan Cache by type engine gap read", ShowEngineGapAsync(PlanCacheByTypeNoDataMessage, "plan_cache_stats", rows.Count, keepsOwnEmptyText: true, (startUtc, endUtc)));
     }
 
     /// <summary>Fills the Sessions by Application grid from the newest per-application snapshot.</summary>

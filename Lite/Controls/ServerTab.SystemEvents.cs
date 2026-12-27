@@ -93,7 +93,7 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task LoadSchedulerIssuesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        var data = await Task.Run(() => _dataService.GetSchedulerIssuesAsync(_serverId, hoursBack, fromDate, toDate));
+        var data = await StripReadAsync("SchedulerIssues", fromDate, () => Task.Run(() => _dataService.GetSchedulerIssuesAsync(_serverId, hoursBack, fromDate, toDate)));
         _seSchedulerFilterMgr!.UpdateData(data);
         SchedulerIssuesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
         await ShowEventPanelAsync(SchedulerIssuesNoDataMessage, SchedulerIssuesWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
@@ -252,7 +252,7 @@ public partial class ServerTab : UserControl
         TextBlock message, TextBlock banner, QueryWindowRelation relation, string collectorName, int rowCount, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         message.Visibility = Visibility.Collapsed;
-        await ShowSkipNoteAsync(message, collectorName, rowCount);
+        await ShowSkipNoteAsync(message, collectorName, rowCount, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
         ShowEventEmptyState(message, rowCount, collectorName);
         await ShowEmptyPanelWatchedAsync(message, banner, () => RefreshStoredWindowBannerAsync(relation, banner, hoursBack, fromDate, toDate, rowCount));
     }
@@ -269,7 +269,8 @@ public partial class ServerTab : UserControl
     /// #12900: a grid with no rows whose collector's latest run was a named skip says that in place of its all-clear. The
     /// engine sentence wins, and a failed read leaves the grid's own text.
     /// </summary>
-    private async System.Threading.Tasks.Task ShowSkipNoteAsync(TextBlock message, string collectorName, int rowCount)
+    private async System.Threading.Tasks.Task ShowSkipNoteAsync(
+        TextBlock message, string collectorName, int rowCount, (DateTime StartUtc, DateTime EndUtc) range)
     {
         if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, awsRdsKind: AwsRdsKind.None) is not null)
             return;
@@ -279,7 +280,7 @@ public partial class ServerTab : UserControl
         {
             try
             {
-                skip = await System.Threading.Tasks.Task.Run(() => SkippedRunNoteAsync(_dataService, _serverId, _server.DisplayName, collectorName));
+                skip = await System.Threading.Tasks.Task.Run(() => SkippedRunNoteAsync(_dataService, _serverId, _server.DisplayName, collectorName, range));
             }
             catch (Exception ex) when (!ReadScope.IsCancelled)
             {
@@ -290,16 +291,18 @@ public partial class ServerTab : UserControl
         SetSkipNote(message, skip);
     }
 
-    /// <summary>The sentence for a collector whose latest run was a named skip, or null when it was not.</summary>
-    internal static async System.Threading.Tasks.Task<string?> SkippedRunNoteAsync(LocalDataService data, int serverId, string serverName, string collectorName)
+    /// <summary>The sentence for a collector whose latest run was a named skip, or null when it was not. Over a past <paramref name="range"/>
+    /// that is the newest run inside it (#13447).</summary>
+    internal static async System.Threading.Tasks.Task<string?> SkippedRunNoteAsync(
+        LocalDataService data, int serverId, string serverName, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
-        var (status, errorMessage, observedUtc) = await data.GetLatestCollectorOutcomeAsync(serverId, collectorName);
+        var (status, errorMessage, observedUtc) = await data.GetLatestCollectorOutcomeAsync(serverId, collectorName, range);
         return CollectorRuntimePrecondition.IsNamedSkip(status)
-            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc)
+            ? CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(
+                serverName, collectorName, status, errorMessage, observedUtc, pastRange: PerformanceMonitor.Common.WatchedRange.IsPast(range))
             : null;
     }
 
-    /* The sub-tab's own Refresh button runs only its loader, so the nothing-collected note is put back here too. */
     private void SetSkipNote(TextBlock message, string? skip)
     {
         if (message.Tag is not string ownText)
@@ -309,13 +312,6 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>The per-sub-tab Refresh button reloads the active System Events sub-tab over the toolbar's
-    /// current window (mirrors the other tabs' toolbar-driven refresh). It skips RefreshVisibleTabAsync, so it learns the
-    /// engine edition itself before the loader words its empty state.</summary>
-    private async void SystemEventsRefresh_Click(object sender, RoutedEventArgs e)
-    {
-        var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
-
-        await RefreshEngineEditionAsync();
-        await RefreshSystemEventsAsync(hoursBack, fromDate, toDate);
-    }
+    /// current window. It goes through the refresh coordinator, so an older refresh cannot end after it (#13502).</summary>
+    private async void SystemEventsRefresh_Click(object sender, RoutedEventArgs e) => await RefreshVisibleTabOnlyAsync();
 }

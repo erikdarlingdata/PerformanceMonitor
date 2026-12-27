@@ -690,6 +690,7 @@ public sealed partial class ViewerDataService
             WHERE server_id = $1
             AND   collection_time > $2 AND collection_time <= $3
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
+            /*TAG:object:database_name,schema_name,object_name*/
             AND   delta_execution_count > 0
             GROUP BY database_name, schema_name, object_name
             ORDER BY SUM(delta_execution_count) DESC
@@ -701,6 +702,7 @@ public sealed partial class ViewerDataService
             WHERE server_id = $1
             AND   collection_time > $4 AND collection_time <= $5
             AND   ($6::text[] IS NULL OR database_name = ANY($6))
+            /*TAG:object:database_name,schema_name,object_name*/
             AND   delta_execution_count > 0
             GROUP BY database_name, schema_name, object_name
             ORDER BY SUM(delta_execution_count) DESC
@@ -908,7 +910,8 @@ public sealed partial class ViewerDataService
     /// <para>#11963: each window reads the procedure io hourly rollup for its whole hours when it can (<see cref="PlanProcedureStatsComparisonWindowAsync"/>),
     /// as Top Queries does (#11952). When neither window can, the raw statement (<see cref="ProcedureStatsComparisonSql"/>) answers.
     /// <paramref name="sourceNote"/> receives what served the read, for the slow-load line, and <paramref name="baselineDataStart"/> the read of where
-    /// the baseline's source starts (#13201).</para>
+    /// the baseline's source starts (#13201), <paramref name="currentReadsRollup"/> whether hourly rows answer the current window (#13522), and
+    /// <paramref name="rangesRead"/> the current and the baseline range the rows come from (<see cref="ComparisonWindow.ReadRange"/>).</para>
     /// </summary>
     public async Task<List<ProcedureStatsComparisonItem>> GetProcedureStatsComparisonAsync(
         int serverId,
@@ -917,11 +920,16 @@ public sealed partial class ViewerDataService
         IReadOnlyList<string>? databaseNames = null,
         Action<string>? sourceNote = null,
         Action<Task<DateTime?>>? baselineDataStart = null,
+        Action<bool>? currentReadsRollup = null,
+        QueryTagFilter? tags = null,
+        Action<(DateTime From, DateTime To), (DateTime From, DateTime To)>? rangesRead = null,
         CancellationToken cancellationToken = default)
     {
         var current = await PlanProcedureStatsComparisonWindowAsync(currentStart, currentEnd, cancellationToken);
         var baseline = await PlanProcedureStatsComparisonWindowAsync(baselineStart, baselineEnd, cancellationToken);
         var routed = current.UsesRollup || baseline.UsesRollup;
+        currentReadsRollup?.Invoke(current.UsesRollup);
+        rangesRead?.Invoke(current.ReadRange, baseline.ReadRange);
         sourceNote?.Invoke($"current {current.Describe()}, baseline {baseline.Describe()}");
         StartBaselineStartRead(baselineDataStart, baseline, "procedure_stats", serverId, GetProcedureStatsWindowFloorAsync, cancellationToken);
 
@@ -930,7 +938,7 @@ public sealed partial class ViewerDataService
         var databaseKeys = new List<string?>();
         var schemaKeys = new List<string?>();
         var objectKeys = new List<string?>();
-        await using (var command = _dataSource.CreateCommand(routed ? BuildProcedureStatsComparisonSql(current, baseline) : ProcedureStatsComparisonSql))
+        await using (var command = _dataSource.CreateCommand(QueryTagReadJoin.Apply(routed ? BuildProcedureStatsComparisonSql(current, baseline) : ProcedureStatsComparisonSql, serverId, tags)))
         {
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);

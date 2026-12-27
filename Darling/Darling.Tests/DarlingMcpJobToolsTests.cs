@@ -50,15 +50,15 @@ public sealed class DarlingMcpJobToolsSurfaceAndSqlTests
     }
 
     [Fact]
-    public void ParamContract_ServerNameOnly_Optional()
+    public void ParamContract_ServerNameAndAsOf_Optional()
     {
         var method = ToolMethods().Single(m => m.GetCustomAttribute<McpServerToolAttribute>()!.Name == "get_running_jobs");
         var p = method.GetParameters()
             .Where(x => x.GetCustomAttribute<DescriptionAttribute>() is not null)
             .Select(x => (x.Name!, x.HasDefaultValue))
             .ToArray();
-        Assert.Equal(new[] { "server_name" }, p.Select(x => x.Item1).ToArray());
-        Assert.True(p.Single().Item2);
+        Assert.Equal(new[] { "server_name", "as_of" }, p.Select(x => x.Item1).ToArray());
+        Assert.All(p, x => Assert.True(x.Item2));
     }
 
     [Fact]

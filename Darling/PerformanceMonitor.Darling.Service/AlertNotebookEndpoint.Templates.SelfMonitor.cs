@@ -36,7 +36,7 @@ internal static partial class AlertNotebookEndpoint
         {
             HeaderCell(metric, serverName, incident, row),
             StatusCell(status),
-            ServerOnlyReadCell("get_collection_health", "Collection health", serverName),
+            ServerOnlyReadCell("get_collection_health", "Collection health (now)", serverName),
         };
 
         if (string.Equals(metric, "Collection Stopped", StringComparison.OrdinalIgnoreCase))
@@ -97,7 +97,7 @@ internal static partial class AlertNotebookEndpoint
             ["days_back"] = "14",
         },
         ["viz"] = "table",
-        ["title"] = "Collector cost trend",
+        ["title"] = "Collector cost (last 14 days, to now)",
     };
 
     /// <summary>A <c>get_collector_stall_probes</c> read cell. The read declares <c>server</c>, <c>days_back</c> and

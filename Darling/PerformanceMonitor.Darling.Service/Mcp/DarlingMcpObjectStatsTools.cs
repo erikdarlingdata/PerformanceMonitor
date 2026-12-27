@@ -680,13 +680,14 @@ public sealed class DarlingMcpObjectStatsTools
 
     [ReadsLatestSnapshot(LatestSnapshotShape.Stamped)]
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_database_sizes"), Description("Gets database file sizes, space usage, and volume free space. Shows each database file with total size, used space, auto-growth settings, and the underlying volume's capacity. Use for capacity planning and identifying space pressure. LATEST IS A TIME: this reads the newest size snapshot, not a window, and captured_at is the instant it was collected - a volume's free space here is what it was AT that stamp, and a file that grew since is not reflected until the next collection.")]
+    [McpServerTool(Name = "get_database_sizes"), Description("Gets database file sizes, space usage, and volume free space. Shows each database file with total size, used space, auto-growth settings, and the underlying volume's capacity. Use for capacity planning and identifying space pressure. LATEST IS A TIME: this reads the newest size snapshot (with as_of, the newest at or before it), not a window, and captured_at is the instant it was collected - a volume's free space here is what it was AT that stamp, and a file that grew since is not reflected until the next collection.")]
     public static Task<string> GetDatabaseSizes(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         CancellationToken cancellationToken = default) =>
-        GetDatabaseSizes(postgres, server_name, DatabaseFilter.One(database_name), cancellationToken);
+        GetDatabaseSizes(postgres, server_name, DatabaseFilter.One(database_name), as_of, cancellationToken);
 
     /// <summary>
     /// #5244: get_database_sizes over a SET of databases (<see cref="DatabaseFilter.All"/> = every database): the files of the
@@ -695,20 +696,23 @@ public sealed class DarlingMcpObjectStatsTools
     /// Every answer carries the <c>database_name</c> echo.</para>
     /// </summary>
     internal static async Task<string> GetDatabaseSizes(
-        NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, CancellationToken cancellationToken = default)
+        NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, string? as_of = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
+        var asOfError = AsOfSnapshot.Resolve(as_of, out var asOfUtc);
+        if (asOfError != null) return asOfError;
+
         try
         {
-            var rows = await DarlingObjectStatsReader.GetLatestDatabaseSizesAsync(postgres, resolved.ServerId, databases, cancellationToken);
+            var rows = await DarlingObjectStatsReader.GetLatestDatabaseSizesAsync(postgres, resolved.ServerId, databases, asOfUtc, cancellationToken);
             if (rows.Count == 0)
             {
                 /* #5244: when the server HAS a size snapshot and the chosen databases are not in it, the answer is about the
                    chosen databases, not about collection. The probe is the same newest-snapshot resolver the read used. */
                 if (!databases.IsAll
-                    && await DarlingObjectStatsReader.GetLatestSnapshotTimeAsync(postgres, resolved.ServerId, cancellationToken) is { } snapshot)
+                    && await DarlingObjectStatsReader.GetLatestSnapshotTimeAsync(postgres, resolved.ServerId, asOfUtc, cancellationToken) is { } snapshot)
                 {
                     return McpHelpers.StatusForDatabase(
                         "empty",
@@ -722,6 +726,9 @@ public sealed class DarlingMcpObjectStatsTools
                 return McpHelpers.WithDatabase(
                            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_size_stats", cancellationToken),
                            databases.Describe())
+                    ?? (asOfUtc is DateTime at
+                        ? McpHelpers.StatusForDatabase("unavailable", AsOfSnapshot.NoneMessage("database size", AsOfSnapshot.HourlyLookback, at), databases.Describe())
+                        : null)
                     /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                     ?? McpHelpers.WithDatabase(
                         await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "database_size_stats", cancellationToken),

@@ -57,10 +57,10 @@ public partial class ServerTab
     /// <para>#4966: it names the START of the first column drawn (<see cref="FirstColumnDrawn"/>) or the coverage start,
     /// whichever is earlier (<see cref="EarlierOfFloorAndRowShown"/>), as the viewer's heatmap does.</para>
     /// </summary>
-    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshQueryHeatmapBannerAsync(HeatmapResult drawn, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshQueryHeatmapBannerAsync(HeatmapResult drawn, int hoursBack, DateTime? fromDate, DateTime? toDate, PerformanceMonitor.Ui.StripGridReads.Ticket mine)
     {
         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-        return RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryHeatmapWindowTruncatedBanner, windowStart, windowEnd, FirstColumnDrawn(drawn));
+        return RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryHeatmapWindowTruncatedBanner, windowStart, windowEnd, FirstColumnDrawn(drawn), mine: mine);
     }
 
     /// <summary>

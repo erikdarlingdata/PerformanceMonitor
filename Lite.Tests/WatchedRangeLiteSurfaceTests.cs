@@ -95,6 +95,34 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
         "INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml) VALUES ($1, $2, $3, $4, $2, $5)",
         _nextId, Naive(at), _serverId, ServerName, $"<deadlock id=\"{_nextId++}\"/>");
 
+    /// <summary>#13447: the Blocked Process Reports grid also lists DMV snapshots, so a report collector that was refused, or never ran,
+    /// does not speak over a snapshot collector that watched the range.</summary>
+    [Theory]
+    [InlineData("PERMISSIONS")]
+    [InlineData(null)]
+    public async Task TheBlockedProcessGridNote_IsSilent_WhenTheSnapshotCollectorWatchedTheRange(string? reportRuns)
+    {
+        await _duckDb.InitializeAsync();
+        await SeedRunsAsync(Held, 24, "dmv_blocking_snapshot");
+        if (reportRuns is not null)
+        {
+            await _seed.ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'blocked_process_report', $4, 12, $5, 0)",
+                _nextId++, _serverId, ServerName, Naive(_end.AddHours(-2)), reportRuns);
+        }
+
+        var data = Service();
+        var (from, to) = (_end.AddHours(-24), _end);
+
+        var note = await ServerTab.BlockedProcessGridNoteAsync(data, _serverId,
+            () => ServerTab.ReadGridNoteAsync(data, _serverId, ServerName, false, "blocked_process_report",
+                PerformanceMonitor.Collectors.AwsRdsKind.None, 0, PerformanceMonitor.Collectors.CollectorEngineCapability.UnknownEngineEdition, (from, to)),
+            from, to, TimeZoneInfo.Utc, PerformanceMonitor.Collectors.AwsRdsKind.None, 0);
+
+        Assert.Null(note);
+    }
+
     /// <summary>#13253: a comparison baseline with no rows says why, and only one that was watched and is held lets a row be NEW.</summary>
     [Theory]
     [InlineData("query_stats", "query_stats", "query_hash", "delta_execution_count", QueryWindowRelation.QueryStats)]
@@ -488,6 +516,11 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 Assert.Equal((System.Windows.Visibility.Collapsed, 0.0, System.Windows.Visibility.Visible), (message.Visibility, stripMessage.Opacity, note.Visibility));
                 Assert.NotEqual("", stripMessage.Text);
                 Assert.Equal((stripMessage.Text, System.Windows.Visibility.Visible), (noteText.Text, noteText.Visibility));
+                /* #13522: the row of the baseline alone is GONE only when the range was watched as a whole. Else the banner names the range. */
+                var alone = Assert.IsAssignableFrom<PerformanceMonitor.Ui.ComparisonItemBase>(
+                    Assert.Single(Find<System.Windows.Controls.DataGrid>(name + "ComparisonGrid").ItemsSource.Cast<object>()));
+                Assert.Equal(shape == Held ? ("GONE", -100.0) : ("", (double?)null), (alone.StatusBadge, alone.ExecutionDeltaPct));
+                Assert.Equal(shape != Held, Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Text.Contains("current range: ", StringComparison.Ordinal));
 
                 /* #13253: one row in the window only, against a day that was not watched to its start: the banner says why, and the row is not NEW. */
                 await _seed.ExecuteAsync($"UPDATE {table} SET collection_time = $1 WHERE server_id = $2", from.AddHours(1), _serverId);

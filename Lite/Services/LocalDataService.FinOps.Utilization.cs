@@ -33,6 +33,25 @@ public partial class LocalDataService
         return Convert.ToBoolean(await probe.ExecuteScalarAsync());
     }
 
+    /// <summary>The predicate that keeps one snapshot of <paramref name="relation"/>: the server's newest, or with
+    /// <paramref name="asOfUtc"/> its newest at or before that time (#13582), searched from <c>$first</c> to <c>$first+1</c>
+    /// (<see cref="AddAsOf"/>). An as-of read uses the archive view: the time range prunes its files. $1 is the server.</summary>
+    private static string NewestSnapshotClause(string relation, DateTime? asOfUtc, int first = 2)
+    {
+        if (asOfUtc is null)
+            return $"collection_time = (SELECT MAX(collection_time) FROM {relation} WHERE server_id = $1)";
+        var range = $"collection_time >= ${first} AND collection_time <= ${first + 1}";
+        return $"{range} AND collection_time = (SELECT MAX(collection_time) FROM {relation} WHERE server_id = $1 AND {range})";
+    }
+
+    /// <summary>Adds the two search bounds of <see cref="NewestSnapshotClause"/>; nothing without an as-of time.</summary>
+    private static void AddAsOf(DuckDBCommand command, DateTime? asOfUtc, TimeSpan lookback)
+    {
+        if (asOfUtc is not DateTime at) return;
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(at - lookback, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(at, DateTimeKind.Unspecified) });
+    }
+
     /// <summary>#7216: the relation that answers "the newest server_properties row that carries a utc_offset_minutes". Archival moves
     /// only OLDER rows out, so when the hot table holds a non-NULL offset for the server, the newest such row is in it and the view
     /// need not be read. Otherwise (a pre-v42 store whose rows predate the column, or a server whose rows are all archived) the view

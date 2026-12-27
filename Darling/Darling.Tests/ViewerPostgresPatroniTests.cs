@@ -115,11 +115,26 @@ public sealed class ViewerPostgresPatroniTests
 
         var note = PgDisplay.PatroniNote(old, new("ERROR", "address 1: HTTP 503."), now);
 
-        Assert.StartsWith("Failover is paused. Last read ", note);
-        Assert.EndsWith("more than 5 minutes ago. address 1: HTTP 503.", note);
-        Assert.Equal("", PgDisplay.PatroniNote(old with { CollectionTimeUtc = now, Paused = false }, new("SUCCESS", null), now));
+        Assert.Contains("paused", note, StringComparison.Ordinal);
+        Assert.Contains(PgDisplay.SnapshotTime(old.CollectionTimeUtc), note, StringComparison.Ordinal);
+        Assert.Contains("ago", note, StringComparison.Ordinal);
+        Assert.Contains("address 1: HTTP 503.", note, StringComparison.Ordinal);
+    }
 
-        /* A range that ends later today is judged at the present time. */
-        Assert.Equal("", PgDisplay.PatroniNote(old with { CollectionTimeUtc = now, Paused = false }, new("SUCCESS", null), now.AddHours(8)));
+    [Fact]
+    public void TheNoteAlwaysShowsTheReadTime_AndCallsOnlyACurrentRangeOld()
+    {
+        var now = DateTime.UtcNow;
+        var fresh = new DarlingPgPatroniReader.PgPatroniSnapshot(now, "s", "4", false, []);
+        var past = now.AddDays(-2);
+        var beforePast = fresh with { CollectionTimeUtc = past.AddMinutes(-20) };
+
+        /* A range that ends later today is judged at the present time, and one that ended two days ago has no "ago". */
+        foreach (var (snapshot, endUtc) in new[] { (fresh, now), (fresh, now.AddHours(8)), (beforePast, past) })
+        {
+            var note = PgDisplay.PatroniNote(snapshot, new("SUCCESS", null), endUtc);
+            Assert.Contains(PgDisplay.SnapshotTime(snapshot.CollectionTimeUtc), note, StringComparison.Ordinal);
+            Assert.DoesNotContain("ago", note, StringComparison.Ordinal);
+        }
     }
 }

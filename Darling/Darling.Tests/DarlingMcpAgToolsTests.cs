@@ -67,7 +67,7 @@ public sealed class DarlingMcpAgToolsSurfaceTests
     }
 
     [Theory]
-    [InlineData("get_ag_health", "server_name,limit")]
+    [InlineData("get_ag_health", "server_name,limit,as_of")]
     public void ParamContract_MatchesContract(string toolName, string expectedCsv)
     {
         Assert.Equal(expectedCsv.Split(','), McpParams(toolName).Select(p => p.Name).ToArray());

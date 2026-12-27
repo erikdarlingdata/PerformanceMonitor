@@ -129,6 +129,7 @@ public static class DarlingPgDeadlockReader
                 WHERE d.server_id = $1
                 AND   ($2::text IS NULL OR d.deadlock_hash = $2::text)
                 AND   ($3::timestamp IS NULL OR (COALESCE(d.occurred_at, d.collection_time) = $3::timestamp AND d.victim_pid = $4::integer))
+                AND   ($6::timestamp IS NULL OR COALESCE(d.occurred_at, d.collection_time) <= $6::timestamp)
                 AND   d.deadlock_hash IS NOT NULL
                 /* The DISTINCT ON key must lead the sort; the earliest sighting of each report is the one
                    closest to when it actually happened. */
@@ -185,8 +186,14 @@ public static class DarlingPgDeadlockReader
 
     /// <param name="deadlockHash">An identity a read here returned: a hash, or a
     /// <see cref="PgDeadlockLogParser.ReportIdentity"/>. Null or blank for the most recent reports.</param>
-    public static async Task<List<PgDeadlockDetailRow>> GetDeadlockDetailAsync(
+    public static Task<List<PgDeadlockDetailRow>> GetDeadlockDetailAsync(
         NpgsqlDataSource postgres, int serverId, string? deadlockHash, int limit,
+        CancellationToken cancellationToken = default) =>
+        GetDeadlockDetailAsync(postgres, serverId, deadlockHash, limit, null, cancellationToken);
+
+    /// <summary>The same read of only the reports that occurred at or before <paramref name="occurredByUtc"/> (#13582). Null reads all, and a hash ignores it.</summary>
+    public static async Task<List<PgDeadlockDetailRow>> GetDeadlockDetailAsync(
+        NpgsqlDataSource postgres, int serverId, string? deadlockHash, int limit, DateTime? occurredByUtc,
         CancellationToken cancellationToken = default)
     {
         var rows = new List<PgDeadlockDetailRow>();
@@ -201,6 +208,8 @@ public static class DarlingPgDeadlockReader
             byReport ? DateTime.SpecifyKind(reportAt, DateTimeKind.Unspecified) : (object)DBNull.Value);
         command.Parameters.AddWithValue(NpgsqlDbType.Integer, byReport ? reportPid : (object)DBNull.Value);
         command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp,
+            occurredByUtc is { } end && string.IsNullOrWhiteSpace(deadlockHash) ? DateTime.SpecifyKind(end, DateTimeKind.Unspecified) : (object)DBNull.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         while (await reader.ReadAsync(cancellationToken))

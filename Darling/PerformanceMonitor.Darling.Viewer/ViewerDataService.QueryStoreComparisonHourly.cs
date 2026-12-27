@@ -318,6 +318,7 @@ ORDER BY h.hour";
                 WHERE query_store_stats.server_id = $1
                 AND   query_store_stats.{{column}} = ANY(${{parameter}}::timestamp[])
                 AND   ($6::text[] IS NULL OR query_store_stats.database_name = ANY($6))
+                /*TAG:hash:query_store_stats.query_hash*/
                 /*SELFKEY:stats*/
 """;
 
@@ -343,6 +344,7 @@ ORDER BY h.hour";
                 FROM {{dedupedName}} qs
                 WHERE qs.rn = 1
                 AND   qs.execution_count > 0
+                /*TAG:hash:qs.query_hash*/
         {{hourArm}}
         {{dayArm}}
             ) AS u

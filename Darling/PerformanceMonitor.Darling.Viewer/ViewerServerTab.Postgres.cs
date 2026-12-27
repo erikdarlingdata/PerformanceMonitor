@@ -1221,7 +1221,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL instance cluster grid build", () => PgInstanceClusterGrid.ItemsSource = clusterRows);
 
         /* #13135: the members are stored even when AWS refuses the maintenance call, so an empty list then is not a count of none. */
-        var notRead = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(cluster.CollectionTimeUtc, timer) : null;
+        var notRead = clusterRows.Count > 0 && cluster!.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(cluster.CollectionTimeUtc, endUtc, timer) : null;
 
         ShowNote(PgInstanceClusterNote, GoogleInstancesNameNote(_server, clusterRows.Count) ?? await WatchedPanelNotePartsAsync("pg_instance_cluster", clusterRows.Count,
             "No cluster snapshot was stored in this window.",
@@ -1492,7 +1492,7 @@ public partial class ViewerServerTab
 
         using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = Timed(timer, "PostgreSQL lock stats data start read", StartPgDataStartProbe("pg_lock_stats", startUtc, endUtc));
-        var rowsTask = Timed(timer, "PostgreSQL lock stats read", _dataService.GetPgLockStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
+        var rowsTask = Timed(timer, "PostgreSQL lock stats read", PgLockStatsReadOverride?.Invoke() ?? _dataService.GetPgLockStatsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         await AwaitReadWatchingProbeAsync(rowsTask, dataStartTask, "PostgreSQL Lock Stats");
         var rows = rowsTask.Result;
         readFanOut.Release();
@@ -2757,8 +2757,10 @@ public partial class ViewerServerTab
 
         if (await Timed(timer, "PostgreSQL pg_cron hidden jobs read", _dataService.GetPgCronJobsHiddenAsync(_server.ServerId, startUtc, endUtc)))
         {
+            var past = WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow);
             ShowNote(PgCronJobsNote, new PanelNoteText(
-                (rows.Count == 0 ? string.Empty : counts) + "Jobs of other logins may be hidden.", PgCronJobRunsCollector.JobsHiddenNote));
+                (rows.Count == 0 ? string.Empty : counts) + (past ? "Jobs of other logins may have been hidden in this range." : "Jobs of other logins may be hidden."),
+                past ? PgCronJobRunsCollector.JobsHiddenThenNote : PgCronJobRunsCollector.JobsHiddenNote));
             return;
         }
 

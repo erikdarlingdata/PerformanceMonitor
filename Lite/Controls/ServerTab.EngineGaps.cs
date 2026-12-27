@@ -279,14 +279,21 @@ public partial class ServerTab : UserControl
     /// For a grid whose only message is its empty text (#12805): with no rows it says the note in place of
     /// <paramref name="ownText"/>. A grid with rows reads nothing.
     /// </summary>
-    private System.Threading.Tasks.Task ShowGridNoteAsync(DataGrid grid, string collectorName, int rowCount, string ownText) =>
-        ShowGridNoteAsync(grid, rowCount, ownText, () => GridNoteAsync(collectorName));
+    private System.Threading.Tasks.Task ShowGridNoteAsync(
+        DataGrid grid, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range) =>
+        ShowGridNoteAsync(grid, rowCount, ownText, () => GridNoteAsync(collectorName, range));
+
+    /// <summary>The same for a grid whose own text is an all-clear: a range that was not watched says so in its place (#13447).</summary>
+    private System.Threading.Tasks.Task ShowWatchedGridNoteAsync(
+        DataGrid grid, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range) =>
+        ShowGridNoteAsync(grid, rowCount, ownText, async () =>
+            await GridNoteAsync(collectorName, range) ?? (await JudgeCollectorAsync(collectorName, range.StartUtc, range.EndUtc))?.Sentence);
 
     /// <summary>The note of an empty grid, or null. The whole-server note wins over everything but the engine's.</summary>
-    private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName)
+    private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName, (DateTime StartUtc, DateTime EndUtc)? range)
     {
         var note = await ReadGridNoteAsync(
-            _dataService, _serverId, _server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition);
+            _dataService, _serverId, _server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition, range);
 
         return EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is null
             ? NothingNote ?? note
@@ -315,14 +322,14 @@ public partial class ServerTab : UserControl
     /// <summary>The engine gap, skipped-run or never-ran sentence for an empty grid, or null. A failed read makes no claim.</summary>
     internal static async System.Threading.Tasks.Task<string?> ReadGridNoteAsync(
         LocalDataService data, int serverId, string serverName, bool isAzureSqlDatabase, string collectorName,
-        AwsRdsKind awsRdsKind, int sqlMajorVersion, int engineEdition)
+        AwsRdsKind awsRdsKind, int sqlMajorVersion, int engineEdition, (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
         string? skipped = null;
         var runs = CollectorRunHistory.Empty;
         try
         {
             (skipped, runs) = await System.Threading.Tasks.Task.Run(async () =>
-                (await SkippedRunNoteAsync(data, serverId, serverName, collectorName), await data.GetCollectorRunHistoryAsync(serverId)));
+                (await SkippedRunNoteAsync(data, serverId, serverName, collectorName, range), await data.GetCollectorRunHistoryAsync(serverId)));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -383,13 +390,14 @@ public partial class ServerTab : UserControl
     internal static (string Text, Visibility Visibility) CollectorOutcomeState(
         string serverName, bool isAzureSqlDatabase, string collectorName, int rowCount,
         string? status, string? errorMessage, DateTime? observedUtc,
-        DateTime? collectorLastRunUtc, DateTime? serverLastCollectedUtc, DateTime? serverFirstCollectedUtc)
+        DateTime? collectorLastRunUtc, DateTime? serverLastCollectedUtc, DateTime? serverFirstCollectedUtc, bool pastRange = false)
     {
         string? noRun = null;
 
         if (CollectorRuntimePrecondition.IsNamedSkip(status))
         {
-            noRun = CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(serverName, collectorName, status, errorMessage, observedUtc);
+            noRun = CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(
+                serverName, collectorName, status, errorMessage, observedUtc, pastRange: pastRange);
         }
         else if (collectorLastRunUtc is null && serverLastCollectedUtc is not null)
         {
@@ -418,7 +426,7 @@ public partial class ServerTab : UserControl
     /// Fills the tempdb tab's note (#6861). It reads the collector's last run and its latest tempdb_stats run only when the window
     /// has no tempdb rows and the engine does not rule the collector out. A failed read leaves no note.
     /// </summary>
-    private async System.Threading.Tasks.Task ShowTempDbOutcomeAsync(int rowCount)
+    private async System.Threading.Tasks.Task ShowTempDbOutcomeAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range)
     {
         string? status = null;
         string? errorMessage = null;
@@ -437,7 +445,7 @@ public partial class ServerTab : UserControl
                 if (collectorLastRunUtc is not null)
                 {
                     (status, errorMessage, observedUtc) =
-                        await System.Threading.Tasks.Task.Run(() => _dataService.GetLatestCollectorOutcomeAsync(_serverId, "tempdb_stats"));
+                        await System.Threading.Tasks.Task.Run(() => _dataService.GetLatestCollectorOutcomeAsync(_serverId, "tempdb_stats", range));
                 }
             }
             catch (Exception ex) when (!ReadScope.IsCancelled)
@@ -450,7 +458,7 @@ public partial class ServerTab : UserControl
 
         var (text, visibility) = CollectorOutcomeState(
             _server.DisplayName, _isAzureSqlDatabase, "tempdb_stats", rowCount, status, errorMessage, observedUtc,
-            collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc);
+            collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc, PerformanceMonitor.Common.WatchedRange.IsPast(range));
 
         if (rowCount == 0 && NothingNote is { } nothing && visibility != Visibility.Visible)
             (text, visibility) = (nothing, Visibility.Visible);

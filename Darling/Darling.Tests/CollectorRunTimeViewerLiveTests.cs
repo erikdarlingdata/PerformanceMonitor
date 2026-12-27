@@ -596,4 +596,122 @@ VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
         }
     }
+
+    /* #13585: the grid lists a collector with a run time and no run in the 7 days, once however often the run times are read. */
+    [Fact]
+    public async Task TheGrid_ListsACollectorWithARunTimeAndNoRunInTheWindow()
+    {
+        const int ServerId = 7;
+        const string ServerName = "run-time-health-read";
+        const string ServerConfig = "server_config";
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await ExecAsync(connection, "UPDATE servers SET engine_kind = 'sqlserver'", ct);
+            var lastRun = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-9), DateTimeKind.Unspecified);
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message)
+VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 20, 10, NULL)",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(), lastRun, ServerId, ServerName, ServerConfig);
+            await ExecAsync(connection, RunTimeRows + $"({ServerId}, '{ServerConfig}', 120), ({ServerId}, 'query_store_hints', 120)", ct);
+
+            /* #8361: every Query Store database is a readable secondary, so the service never runs query_store_hints here. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, desired_state, readonly_reason,
+                                current_storage_size_mb, max_storage_size_mb, size_based_cleanup_mode, stale_query_threshold_days,
+                                max_plans_per_query, interval_length_minutes, query_capture_mode, wait_stats_capture_mode)
+VALUES ($1, $2, $3, $4, 'db1', 'READ_ONLY', 'READ_WRITE', 8, 100, 1000, 'AUTO', 30, 200, 60, 'AUTO', 'ON')",
+                PerformanceMonitor.Collectors.CollectionIdGenerator.Next(),
+                DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-3), DateTimeKind.Unspecified), ServerId, ServerName);
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var rows = await viewer.GetCollectionHealthAsync(ServerId, ct);
+            Assert.Empty(rows);
+            await viewer.ApplyCollectorRunTimesAsync(ServerId, rows, ct);
+            await viewer.ApplyCollectorRunTimesAsync(ServerId, rows, ct);
+
+            var row = Assert.Single(rows);
+            Assert.Equal("NO_RECENT_RUN", row.DisplayStatus);
+            Assert.Equal(PerformanceMonitor.Common.CollectorDetailNote.NoRunMessage(everRan: true), row.NoteFormatted);
+            Assert.True(Math.Abs((row.LastRunTime!.Value - lastRun).TotalSeconds) < 1);
+            Assert.Equal("02:00", row.RunAt);
+            Assert.NotNull(row.NextRunUtc);
+            Assert.Empty(row.AvgDurationFormatted);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
+
+    /* #13585: Run now moves the slot the service holds to the one the reads name from its row, and a failed run counts too. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunNowOfAWeeklyCollector_MovesTheServicesSlotToTheOneTheReadsName(bool fails)
+    {
+        const int ServerId = 7;
+        const string ServerName = "run-time-run-now";
+        const string Weekly = "server_config";
+        Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await ExecAsync(connection, "UPDATE servers SET engine_kind = 'sqlserver'", ct);
+
+            /* Half a day away, so the run is on neither side of a slot. */
+            var now = DateTime.UtcNow;
+            var runAt = ((now.Hour * 60) + now.Minute + 720) % 1440;
+            await ExecAsync(connection, ScheduleRows + $"({ServerId}, '{Weekly}', 10080)", ct);
+            await ExecAsync(connection, RunTimeRows + $"({ServerId}, '{Weekly}', {runAt})", ct);
+            ScheduleOverride[] overrides = [new(ServerId, Weekly, 10080, null, true, null, runAt)];
+
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var worker = DarlingRunTimeSchedulingTests.MakeWorker(overrides);
+            worker.StoreForTests = postgres;
+            worker.DispatchOverrideForTests = (_, _, _) => fails
+                ? Task.FromException<CollectorRunResult>(new InvalidOperationException("the run failed"))
+                : Task.FromResult(new CollectorRunResult(3, 5, 7, []));
+            var server = DarlingRunTimeSchedulingTests.MakeServer(ServerId);
+            await worker.SeedCollectorAtConnectAsync(
+                server, null!, Weekly, ServerId, StoreConfigProvider.ResolveSchedule(Weekly, ServerId, overrides),
+                new Dictionary<string, DateTime> { [Weekly] = now.AddDays(-3) }, now, ct);
+            var held = server.NextDue[Weekly];
+
+            var outcome = await worker.RunSnapshotAsync([server], null!, server.Config.ServerId, ct, [Weekly]);
+            Assert.True(outcome.Success, outcome.ResultJson);
+
+            using var doc = System.Text.Json.JsonDocument.Parse(
+                await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpDataTools.GetCollectionHealth(postgres, ServerName, cancellationToken: ct));
+            var row = Assert.Single(doc.RootElement.GetProperty("collectors").EnumerateArray());
+            Assert.Equal(fails, row.TryGetProperty("errors", out var errors) && errors.GetInt64() == 1);
+            Assert.Equal(held.AddDays(3), server.NextDue[Weekly]);
+            Assert.Equal(server.NextDue[Weekly], row.GetProperty("next_run_utc").GetDateTime().ToUniversalTime());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => { });
+        }
+    }
 }

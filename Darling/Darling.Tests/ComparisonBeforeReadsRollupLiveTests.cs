@@ -60,10 +60,10 @@ public sealed class ComparisonBeforeReadsRollupLiveTests
                 await refresh.ExecuteNonQueryAsync(ct);
             }
 
-            /* The hour a window starts in is read whole and the minutes past the last whole hour are gone with raw. */
+            /* The hours that start in a window are read whole. */
             await using var raw = new NpgsqlCommand(ViewerDataService.QueryStatsComparisonSql, connection);
-            ViewerDataService.AddComparisonParameters(raw, ServerId, older.AddSeconds(-1), older.AddHours(8).AddSeconds(-1),
-                older.AddDays(-1).AddSeconds(-1), older.AddDays(-1).AddHours(8).AddSeconds(-1));
+            ViewerDataService.AddComparisonParameters(raw, ServerId, older.AddHours(1).AddSeconds(-1), older.AddHours(9).AddSeconds(-1),
+                older.AddDays(-1).AddHours(1).AddSeconds(-1), older.AddDays(-1).AddHours(9).AddSeconds(-1));
             raw.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
             var wholeHours = await MeasuresAsync(raw, 3, ct);
             Assert.Equal(3, wholeHours.Count);

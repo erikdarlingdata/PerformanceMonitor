@@ -126,7 +126,7 @@ public sealed class DarlingMcpPgLogEventTools
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (answer is null)
                 {
                     /* #4966: not_collected and the precondition stay bare. */
@@ -396,7 +396,7 @@ public sealed class DarlingMcpPgLogEventTools
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingPgRdsOnlyStatus.CloudLogStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
                     ?? await EmptyAnswerAsync(
                         postgres, resolved.ServerName, resolved.DisplayName, windowStart, windowEnd, hours_back, familyFilter, 0, "LOG", filters, from, logger, cancellationToken), cancellationToken, windowStart);
             }

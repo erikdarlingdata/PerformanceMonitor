@@ -105,6 +105,8 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
     [InlineData(1, 100, "ERROR", 0, 0, "no run succeeded")]
     [InlineData(24, 100, "EXTENSION_MISSING", 0, 0, "no run succeeded")]
     [InlineData(24, 100, "PERMISSIONS", 0, 0, "no run succeeded")]
+    [InlineData(24, 100, "EXTENSION_MISSING", 0, 3, "no run succeeded")]
+    [InlineData(24, 100, "PERMISSIONS", 0, 3, "no run succeeded")]
     [InlineData(1, -50, "EXTENSION_MISSING", 0, 0, "did not run in this range")]
     [InlineData(1, -50, "PERMISSIONS", 0, 0, "did not run in this range")]
     [InlineData(24, 100, "SUCCESS", 5, 500, "its rows are no longer stored.")]
@@ -134,8 +136,9 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                 {
                     var (text, hover) = note(panel.Note);
                     var both = text + "\n" + hover;
-                    /* An Aurora server never lists a standby, watched or not. A missing extension or grant is in the panel's own text (#13055). */
-                    if (sentence is null || (runsForPercent > 0 && status is ("EXTENSION_MISSING" or "PERMISSIONS") && SetupNotes.ContainsKey(panel.Note)) || (aurora && panel.Note == "PgReplicationStatsNote"))
+                    /* An Aurora server never lists a standby, watched or not. A missing extension or grant is in the panel's own text (#13055),
+                       except over a past range, since that text speaks about today (#13447). */
+                    if (sentence is null || (endedDaysAgo == 0 && runsForPercent > 0 && status is ("EXTENSION_MISSING" or "PERMISSIONS") && SetupNotes.ContainsKey(panel.Note)) || (aurora && panel.Note == "PgReplicationStatsNote"))
                     {
                         /* The advice note opens with what the advice is missing, so its answer can be in the help text. */
                         if (panel.Note == "PgVacuumAdviceNote")
@@ -191,9 +194,10 @@ VALUES (1, $2, $3, 'pg_instance_cluster', $1, 12, 'PERMISSIONS', 1, 'refused')",
     [InlineData("ERROR", null)]
     [InlineData("SUCCESS", "PERMISSIONS")]
     [InlineData("PERMISSIONS", "SUCCESS")]
-    public async Task AClusterWithARefusedMaintenanceCall_DoesNotSayNothingIsQueued(string status, string? newerStatus)
+    [InlineData("PERMISSIONS", null, 3)]
+    public async Task AClusterWithARefusedMaintenanceCall_DoesNotSayNothingIsQueued(string status, string? newerStatus, int endedDaysAgo = 0)
     {
-        var end = DateTime.UtcNow;
+        var end = DateTime.UtcNow.AddDays(-endedDaysAgo);
         await LoadAsync(MonitoredEngineKind.AuroraPostgres, ["LoadPgInstanceEventsAsync"], end.AddHours(-1), end,
             async (connection, ct) =>
             {
@@ -220,6 +224,11 @@ VALUES (2, $2, $3, 'pg_instance_cluster', $1, 12, $4, 0, '')", DarlingMcpTestDat
                 Assert.Equal(status != "SUCCESS", text.Contains("the queued maintenance was not read", StringComparison.Ordinal));
                 /* The line shows one sentence, so the missing permission is in the hover. */
                 Assert.Equal(status != "SUCCESS", hover.Contains("rds:DescribePendingMaintenanceActions", StringComparison.Ordinal));
+                if (endedDaysAgo > 0)
+                {
+                    Assert.DoesNotContain("cannot read", text + hover, StringComparison.Ordinal);
+                    Assert.Contains("The run that stored this snapshot ended as", hover, StringComparison.Ordinal);
+                }
             });
     }
 

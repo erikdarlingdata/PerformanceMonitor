@@ -144,6 +144,31 @@ public sealed class AlertHistoryServerScopeTests : IDisposable
         Assert.All(fleet.GetProperty("alerts").EnumerateArray(), a => Assert.Equal(ChattyServer, a.GetProperty("server_name").GetString()));
     }
 
+    /// <summary>#13490: a named server's answer carries that server's coverage, not the fleet's.</summary>
+    [Fact]
+    public async Task ServerName_SaysHowFarBackThatServersDataGoes()
+    {
+        var service = await SeedAsync((1, _quietId, QuietServer));
+        using (var connection = new DuckDBConnection($"Data Source={_dbPath}"))
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            foreach (var (id, serverId, hoursAgo) in new[] { (1L, _quietId, 1), (2L, _chattyId, 100), (3L, _chattyId, 1) })
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = "INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type) VALUES ($1, $2, $3, 'x', 'SOS_SCHEDULER_YIELD')";
+                foreach (var value in new object[] { id, DateTime.UtcNow.AddHours(-hoursAgo), serverId })
+                {
+                    command.Parameters.Add(new DuckDBParameter { Value = value });
+                }
+
+                await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+        }
+
+        var scoped = await CallAsync(service, 72, 50, QuietServer);
+        Assert.True(scoped.GetProperty("window_truncated").GetBoolean());
+    }
+
     [Fact]
     public async Task ServerName_ThatMatchesNoServer_IsTheResolverError()
     {

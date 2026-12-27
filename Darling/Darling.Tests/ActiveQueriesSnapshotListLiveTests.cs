@@ -178,6 +178,12 @@ public sealed class ActiveQueriesSnapshotListLiveTests
             Assert.Equal(1, head.GetProperty("blocked_session_count").GetInt32());
             Assert.Equal("Head SPID 91 blocking 1 session", head.GetProperty("blocking_path").GetString());
             Assert.Equal(64, head.GetProperty("requested_memory_mb").GetDouble());
+            Assert.False(head.TryGetProperty("blocker_not_shown", out var notShown) && notShown.ValueKind != JsonValueKind.Null);
+
+            // #13459: the filter narrows the waiters. Their head is in the other database.
+            var filtered = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, database_name: DbA, wait_type: "LCK_M_S", related: true, cancellationToken: ct));
+            var otherHead = Assert.Single(filtered.GetProperty("queries").EnumerateArray().ToArray());
+            Assert.Equal((91, DbB), (otherHead.GetProperty("session_id").GetInt32(), otherHead.GetProperty("database_name").GetString()));
 
             var cpu = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, wait_type: "SOS_SCHEDULER_YIELD", related: true, cancellationToken: ct));
             var view = cpu.GetProperty("wait_view");
@@ -198,6 +204,75 @@ public sealed class ActiveQueriesSnapshotListLiveTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
         }
+    }
+
+    /// <summary>#13459: two requests of one session keep their own grants, the head of a lock chain is the session that runs nothing rather than the
+    /// blocked one below it, and the highest rows of a range past the cap are the ones kept.</summary>
+    [Fact]
+    public async Task RelatedWaitDrillDown_ReadsTwoRequestsOfASession_AHeadWithoutARequest_AndTheHighestRowsPastTheCap()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live active-queries snapshot list test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(cs!, ct);
+            await SeedBusyRangeAsync(postgres, ct);
+
+            var cpu = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, wait_type: "SOS_SCHEDULER_YIELD", related: true, limit: 2, cancellationToken: ct));
+            var top = cpu.GetProperty("queries").EnumerateArray().ToArray();
+            Assert.Equal(new[] { (60, 90000L, 10d), (60, 80000L, 20d) },
+                top.Select(q => (q.GetProperty("session_id").GetInt32(), q.GetProperty("cpu_time_ms").GetInt64(), q.GetProperty("requested_memory_mb").GetDouble())));
+            Assert.Contains("1,000", cpu.GetProperty("wait_view").GetProperty("description").GetString(), StringComparison.Ordinal);
+
+            var locks = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, wait_type: "LCK_M_X", related: true, cancellationToken: ct));
+            var head = Assert.Single(locks.GetProperty("queries").EnumerateArray().ToArray());
+            Assert.Equal(63, head.GetProperty("session_id").GetInt32());
+            Assert.Equal("no running request", head.GetProperty("status").GetString());
+            Assert.Equal(1, head.GetProperty("blocked_session_count").GetInt32());
+
+            // The filters narrow the waiters: the chain is not found from a database that has none.
+            var elsewhere = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, database_name: DbA, wait_type: "LCK_M_X", related: true, cancellationToken: ct));
+            Assert.False(elsewhere.TryGetProperty("queries", out _));
+
+            // 600 more snapshots with one waiter that nobody blocks: the chain's snapshot has two and is read, the oldest of the others are not.
+            Assert.False(locks.GetProperty("truncated").GetBoolean());
+            await using (var update = postgres.CreateCommand(
+                $"UPDATE collect.query_snapshots SET wait_type = 'LCK_M_X' WHERE server_id = {ServerId} AND session_id BETWEEN 1001 AND 1600; " +
+                $"UPDATE collect.query_snapshots SET wait_type = 'LCK_M_X', blocking_session_id = 63 WHERE server_id = {ServerId} AND session_id = 60;"))
+            {
+                await update.ExecuteNonQueryAsync(ct);
+            }
+
+            var cut = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, wait_type: "LCK_M_X", related: true, cancellationToken: ct));
+            Assert.Equal(63, Assert.Single(cut.GetProperty("queries").EnumerateArray().ToArray()).GetProperty("session_id").GetInt32());
+            Assert.True(cut.GetProperty("truncated").GetBoolean());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>
+    /// #13459: 1,100 cheap requests, one a second, over the newest 20 minutes, and one snapshot 30 minutes ago. In it session 60 has two requests
+    /// with a grant of their own and the highest CPU, 61 waits for 62, and 62 waits for 63, which has no request there.
+    /// </summary>
+    private static async Task SeedBusyRangeAsync(NpgsqlDataSource postgres, CancellationToken ct)
+    {
+        await using var seed = postgres.CreateCommand($"""
+            INSERT INTO collect.query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, blocking_session_id, wait_type, cpu_time_ms, request_id, requested_memory_mb, program_name)
+            SELECT 134590000 + n, date_trunc('second', now() AT TIME ZONE 'UTC') - make_interval(secs => 60 + n), {ServerId}, '{ServerName}', 1000 + n, 'AppDb', 'SELECT 1', 'running', 0, NULL, 10, 0, 1, 'Orders.Api'
+            FROM generate_series(1, 1100) AS n
+            UNION ALL
+            SELECT 134595000 + v.id, date_trunc('second', now() AT TIME ZONE 'UTC') - INTERVAL '30 minutes', {ServerId}, '{ServerName}', v.session_id, 'AppDb', 'SELECT 1', 'running', v.blocker, v.wait, v.cpu, v.request_id, v.grant_mb, 'Orders.Api'
+            FROM (VALUES (1, 60, 0, NULL, 90000, 0, 10), (2, 60, 0, NULL, 80000, 1, 20), (3, 61, 62, 'LCK_M_X', 5, 0, 0), (4, 62, 63, 'LCK_M_S', 5, 0, 0)) AS v (id, session_id, blocker, wait, cpu, request_id, grant_mb)
+            """);
+        await seed.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>#6860: the snapshots form names a display-named server by its display name (#6179), not its connection key, in the

@@ -247,7 +247,7 @@ public sealed class DarlingAnalysisStoreTests
         /* Unknown/disconnected server: the resolver returns null and the fetch degrades
            to null without touching any server (Lite's ServerManager-miss semantics). */
         var resolved = false;
-        var fetcher = new PgPlanFetcher(_ => { resolved = true; return null; });
+        var fetcher = new PgPlanFetcher(_ => { resolved = true; return null; }, isAzureSqlDatabase: null);
         Assert.Null(await fetcher.FetchPlanXmlAsync(TestServerId, "0x0600FF00", TestContext.Current.CancellationToken));
         Assert.True(resolved);
 

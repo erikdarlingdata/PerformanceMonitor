@@ -57,7 +57,7 @@ public sealed class McpLatchSpinlockTools
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "latch_stats", awsRdsKind: AwsRdsKind.None)
                         /* #10212: the collector's newest run recorded a named precondition: say what to fix (the notice leaves a precondition bare). */
-                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "latch_stats")
+                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "latch_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No latch statistics available in the requested time range."),
                     dataService, QueryWindowRelation.LatchStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "latch_stats");
 
@@ -133,7 +133,7 @@ public sealed class McpLatchSpinlockTools
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "spinlock_stats", awsRdsKind: AwsRdsKind.None)
                         /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
-                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "spinlock_stats")
+                        ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "spinlock_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No spinlock statistics available in the requested time range."),
                     dataService, QueryWindowRelation.SpinlockStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "spinlock_stats");
 

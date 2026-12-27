@@ -56,6 +56,7 @@ internal static class DarlingAgReader
     /// Reads the whole fleet's AG topology (or one server's, when <paramref name="serverIdFilter"/> is set):
     /// every (reporting server, AG) group with its replicas and its per-database secondary state, each pre-banded.
     /// An empty store yields an empty result — never an error.
+    /// <para><paramref name="asOfUtc"/> (#13582) reads each server's newest snapshot at or before that time, and judges staleness from it.</para>
     /// </summary>
     public static async Task<AgHealthResult> GetAgHealthAsync(
         NpgsqlDataSource postgres,
@@ -63,17 +64,18 @@ internal static class DarlingAgReader
         DateTime? nowUtc = null,
         int? limit = null,
         int? responseByteBudget = McpResponseBudget.DefaultBytes,
+        DateTime? asOfUtc = null,
         CancellationToken cancellationToken = default)
     {
-        var effectiveNow = nowUtc ?? DateTime.UtcNow;
-        var replicas = await ReadReplicasAsync(postgres, serverIdFilter, effectiveNow, cancellationToken);
+        var effectiveNow = asOfUtc ?? nowUtc ?? DateTime.UtcNow;
+        var replicas = await ReadReplicasAsync(postgres, serverIdFilter, effectiveNow, asOfUtc, cancellationToken);
 
         /* Short-circuit: no replica rows means no AGs anywhere in scope, and the database-grain table cannot
            hold rows for an AG that has no replicas. The common case (a fleet with no Always On at all) therefore
            costs exactly one indexed read that returns nothing — this read runs on every dashboard poll. */
         var databases = replicas.Count == 0
             ? new List<DatabaseRow>()
-            : await ReadDatabasesAsync(postgres, serverIdFilter, effectiveNow, cancellationToken);
+            : await ReadDatabasesAsync(postgres, serverIdFilter, effectiveNow, asOfUtc, cancellationToken);
 
         /* #6159: a primary learned from the stored column is shown by its display name when it is a monitored server. The names are read only
            when some row carries a stored primary. */
@@ -86,7 +88,7 @@ internal static class DarlingAgReader
 
         /* #12342: the distributed AG links, additive. The ordinary reads above never see these rows, and a store with no DAG answers an empty section. */
         var dags = await DarlingDagReader.ReadAsync(
-            postgres, serverIdFilter, effectiveNow, responseByteBudget is null ? null : DarlingDagReader.SectionByteBudget, cancellationToken);
+            postgres, serverIdFilter, effectiveNow, responseByteBudget is null ? null : DarlingDagReader.SectionByteBudget, cancellationToken, asOfUtc);
 
         return Build(replicas, databases, effectiveNow, limit, responseByteBudget, displayNameOf, dags);
     }
@@ -577,9 +579,9 @@ internal static class DarlingAgReader
     /// <see cref="ReplicaRow"/>, field for field, so <see cref="Build"/> and every banding rule below it needed
     /// no change when the read moved.</summary>
     private static async Task<List<ReplicaRow>> ReadReplicasAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken)
     {
-        var raw = await DarlingAgStatesReader.GetReplicaStatesAsync(postgres, serverIdFilter, nowUtc, cancellationToken);
+        var raw = await DarlingAgStatesReader.GetReplicaStatesAsync(postgres, serverIdFilter, nowUtc, asOfUtc, cancellationToken);
         var rows = new List<ReplicaRow>(raw.Count);
         foreach (var row in raw)
         {
@@ -595,9 +597,9 @@ internal static class DarlingAgReader
 
     /// <summary>Same mapping as <see cref="ReadReplicasAsync"/>, for the database grain.</summary>
     private static async Task<List<DatabaseRow>> ReadDatabasesAsync(
-        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, int? serverIdFilter, DateTime nowUtc, DateTime? asOfUtc, CancellationToken cancellationToken)
     {
-        var raw = await DarlingAgStatesReader.GetDatabaseReplicaStatesAsync(postgres, serverIdFilter, nowUtc, cancellationToken);
+        var raw = await DarlingAgStatesReader.GetDatabaseReplicaStatesAsync(postgres, serverIdFilter, nowUtc, asOfUtc, cancellationToken);
         var rows = new List<DatabaseRow>(raw.Count);
         foreach (var row in raw)
         {

@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 
@@ -101,23 +102,11 @@ public sealed partial class ViewerDataService
                     return new PgIndexCandidateComposition.SourceResult(source, "not_collected", message, 0);
             }
 
-            await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.LatestCollectorOutcomeSql))
-            {
-                command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-                command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collector });
-                await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-                if (await reader.ReadAsync(ViewerReadScope.Effective(cancellationToken)))
-                {
-                    var message = CollectorRuntimePrecondition.CollectionOutcomeMessage(
-                        serverName, collector,
-                        reader.IsDBNull(0) ? null : reader.GetString(0),
-                        reader.IsDBNull(1) ? null : reader.GetString(1),
-                        reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc));
-                    if (message is not null)
-                        return new PgIndexCandidateComposition.SourceResult(source, CollectorRuntimePrecondition.StatusWord, message, 0);
-                }
-            }
+            var (status, errorMessage, observedUtc) = await CollectorOutcomeStatements.ReadOutcomeAsync(
+                postgres, serverId, collector, (startUtc, endUtc), ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+            if (CollectorRuntimePrecondition.CollectionOutcomeMessage(
+                    serverName, collector, status, errorMessage, observedUtc, pastRange: WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow)) is { } precondition)
+                return new PgIndexCandidateComposition.SourceResult(source, CollectorRuntimePrecondition.StatusWord, precondition, 0);
 
             /* #12963: rows were stored in the window and none is kept, so a clean run there proves nothing now. The service's tool says the same. */
             await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.RunsOfAWindowWithRowsSql))

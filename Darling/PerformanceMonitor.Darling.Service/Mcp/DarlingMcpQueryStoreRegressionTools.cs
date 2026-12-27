@@ -457,9 +457,8 @@ public sealed class DarlingMcpQueryStoreRegressionTools
         if (!hasBaseline && !hasRecent)
         {
             /* #10212: the window holds no measured answer, so the collector's newest run speaks first: a named skip (Query Store off, a refused
-               grant) is asked before the window notice or the healthy-empty message. A replay skips it, as it skips the healthy-empty answer
-               below, because the newest run describes the server now and not the window. Lite's twin. */
-            if (!replay && await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_store", cancellationToken) is { } precondition)
+               grant) is asked before the window notice or the healthy-empty message. Lite's twin. */
+            if (await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "query_store", (baselineStart, end), cancellationToken) is { } precondition)
             {
                 return precondition;
             }

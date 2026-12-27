@@ -149,11 +149,14 @@ public partial class ViewerServerTab
         }
     }
 
+    /// <summary>#13502: a test answers the Scheduler Issues read by hand through this. Null in the app.</summary>
+    internal Func<Task<List<SchedulerIssueRow>>>? SchedulerIssuesReadOverride { get; set; }
+
     private async Task LoadSchedulerIssuesAsync(ViewerLoadTimer? timer = null)
     {
         var (startUtc, endUtc) = GetWindowUtc();
         var dataStartTask = Timed(timer, "System Events data start read", _dataService.GetSystemHealthEventsDataStartAsync(_server.ServerId, startUtc, endUtc));
-        var dataReadTask = Timed(timer, "Scheduler Issues read", _dataService.GetSchedulerIssuesAsync(_server.ServerId, startUtc, endUtc));
+        var dataReadTask = Timed(timer, "Scheduler Issues read", SchedulerIssuesReadOverride?.Invoke() ?? _dataService.GetSchedulerIssuesAsync(_server.ServerId, startUtc, endUtc));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "System Events");
         var data = dataReadTask.Result;
         ClientStep(timer, "Scheduler Issues grid build", () => _seSchedulerFilterMgr!.UpdateData(data));
@@ -271,7 +274,7 @@ public partial class ViewerServerTab
         var data = SystemHealthEntryRow.NewestFirst(dataReadTask.Result);
         ClientStep(timer, "system_health Entries grid build", () => ShowSystemHealthEntries(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
-        await ShowEngineGapAsync(SystemHealthEntriesNoDataMessage, "system_health_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(SystemHealthEntriesNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
     }
 
     internal const string SystemHealthEntriesEmptyText = "No system_health entries in this window.";
@@ -322,16 +325,15 @@ public partial class ViewerServerTab
         CollectorEngineCapability.NotCollectedMessage(serverName, engineEdition, engineKind, "system_health_events", awsRdsKind: AwsRdsKind.None);
 
     /// <summary>
-    /// The per-sub-tab Refresh button reloads the active System Events sub-tab through the same status-bar
-    /// error surfacing the shell's <see cref="LoadInnerTabAsync"/> uses (mirrors FinOps' RunFinOpsLoad).
+    /// The per-sub-tab Refresh button reloads the active System Events sub-tab through <see cref="RefreshActiveInnerTabAsync"/>,
+    /// so an older refresh cannot end after it (#13502).
     /// </summary>
     private async void SystemEventsRefresh_Click(object sender, RoutedEventArgs e)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            await LoadSystemEventsAsync();
-            StatusChanged?.Invoke($"{_server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
+            await RefreshActiveInnerTabAsync();
         }
         catch (Exception ex)
         {

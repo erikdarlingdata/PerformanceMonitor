@@ -151,7 +151,7 @@ public partial class ViewerServerTab
             return;
         }
 
-        var notRead = snapshot.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(snapshot.CollectionTimeUtc, timer, isSqlServer: true) : null;
+        var notRead = snapshot.Maintenance.Count == 0 ? await PgMaintenanceNotReadAsync(snapshot.CollectionTimeUtc, endUtc, timer, isSqlServer: true) : null;
         var members = CountText.Plural(snapshot.Members.Count, "instance");
         ShowNote(CloudStateNote, new PanelNoteText(
             $"Collected at {PgDisplay.Timestamp(snapshot.CollectionTimeUtc)}: "
