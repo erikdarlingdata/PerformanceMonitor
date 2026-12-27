@@ -162,8 +162,8 @@ VALUES ($1, $2, $3, $4, 'app', 'public', 't', 'c', '=', $5, 120, 1000, $6, CASE 
             var row = Assert.Single(pinned);
             Assert.Equal(Light, row.QueryId);
             Assert.Equal(10, row.RowsFiltered);
-            Assert.Null((double?)row.WorstEstimateErrorRatio);
-            Assert.Equal(1.5, (double?)unpinned[0].WorstEstimateErrorRatio);
+            Assert.Null(row.WorstEstimateErrorRatio);
+            Assert.Equal(1.5, unpinned[0].WorstEstimateErrorRatio);
         });
     }
 
