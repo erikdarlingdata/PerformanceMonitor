@@ -433,12 +433,28 @@ const cloudNoteShort = (rowsKey, noteKey, overRows) => (data) => {
   if (!data || !Array.isArray(data[rowsKey])) return null;
   return data[rowsKey].length > 0 ? overRows : cloudEmptyNoteShort(data, data[noteKey]);
 };
+/* #13452: the failed read to say over stored events, or null when there is none or the list's own note already gives its reason. */
+function failedReadOverRows(data) {
+  const failed = hasRows(data, "events") && data.failed_run_note ? String(data.failed_run_note) : null;
+  if (!failed) return null;
+  const [, at, why] = /\bat (\d{4}-\d\d-\d\dT[\d:.]+Z)[^.]*\.\s+(.+)$/s.exec(failed) || [];
+  if (String(data.events_note || "").includes(why || failed)) return null;
+  return { full: failed, short: "A read failed" + (at ? " at " + at : "") + ", so events can be missing." };
+}
+/** The full note of an events panel: the list's own note, then the failed read. */
+export const cloudEventsNote = (data) => {
+  const failed = failedReadOverRows(data);
+  return [data && data.events_note, failed && failed.full].filter(Boolean).join(" ") || null;
+};
+/** The PostgreSQL events panel shows its own note in full, and a short one only when a failed read is beside it. */
+export const pgEventsNoteShort = (data) => (failedReadOverRows(data) ? cloudEventsNoteShort(data) : null);
 /* Over rows, the events note is there only when the collector no longer reads the provider's list or did not read a part of it, so the page shows it there too. */
 export const cloudEventsNoteShort = (data) => {
   if (!data || !Array.isArray(data.events)) return null;
   /* #13326: a quiet window whose newest reads failed says so for every provider. */
   if (data.events.length === 0) return !data.events_status && data.failed_run_note ? noteReason(data.failed_run_note) : cloudEmptyNoteShort(data, data.events_note);
-  return data.events_note ? noteReason(data.events_note) : null;
+  const failed = failedReadOverRows(data);
+  return [data.events_note && noteReason(data.events_note), failed && failed.short].filter(Boolean).join(" ") || null;
 };
 /** #13326: the events panel's empty sentence for a short reply, with the newest failed read after it. Null keeps the panel's own. */
 export const eventsEmptyText = (own) => (data) => {
