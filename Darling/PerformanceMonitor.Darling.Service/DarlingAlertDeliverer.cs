@@ -590,7 +590,19 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
         /* Memory is the fast path. A clear it knows nothing of (the service restarted since the fire, which every nightly
            install does) reads the open episode's delivered fire rows from history. */
-        fire ??= await ReadDeliveredFireAsync(resolution, cancellationToken);
+        if (fire is null)
+        {
+            fire = await ReadDeliveredFireAsync(resolution, cancellationToken);
+        }
+        else if (resolution.Subject is not null && fire.PagerDutyDedupKeys.Count + fire.GenericDedupKeys.Count > 0
+            && await ReadDeliveredFireAsync(resolution, cancellationToken) is { } stored)
+        {
+            /* #13544: an alert still open across an upgrade fired under a server-wide key first and under its subject's key
+               after. History holds the first key, and this clear closes both. */
+            fire.PagerDutyDedupKeys.UnionWith(stored.PagerDutyDedupKeys);
+            fire.GenericDedupKeys.UnionWith(stored.GenericDedupKeys);
+        }
+
         if (fire is null)
         {
             return record;

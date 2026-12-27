@@ -80,6 +80,12 @@ public class AlertContext
     public bool EscalationBypassesCooldown { get; set; }
 
     /// <summary>
+    /// True when <see cref="Incidents"/> holds one entry that only keys this alert (#13544): the alert is about one subject and
+    /// its own details describe it, so Per-event mode sends it whole. Never persisted or rendered.
+    /// </summary>
+    public bool IncidentOnlyKeysAlert { get; set; }
+
+    /// <summary>
     /// One entry per distinct grouped incident this alert covers (#1140): a stable dedup fingerprint and the involved
     /// objects, which downstream automation uses to collapse recurrences. <c>null</c> or empty means no fingerprintable
     /// incident. Persisted in the alert-history context JSON.
