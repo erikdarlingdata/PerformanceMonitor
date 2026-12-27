@@ -385,7 +385,7 @@ WHERE status = 'in_progress'
                 }
 
                 TestCustomAlertRuleArgs.TryParse(command.ArgsJson, out var testRuleId, out var testDefinition);
-                var tested = await Mcp.DarlingMcpCustomAlertTools.TestCustomAlertRule(_customAlertStore, testRuleId, testDefinition);
+                var tested = await Mcp.DarlingMcpCustomAlertTools.TestCustomAlertRule(_customAlertStore, testRuleId, testDefinition, CancellationToken.None);
                 return new CommandOutcome(true, "alert rule tested", tested);
             }
 
