@@ -50,6 +50,7 @@ public partial class PeopleWindow : Window
         _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
         ReadPeople = () => _dataService.ReadPeopleAsync();
         ReadPeopleWithHistory = () => _dataService.ReadPeopleWithHistoryAsync();
+        ReadScopeInputs = async () => await _dataService.GetNotificationRouteScopeInputsAsync();
         _readOnly = readOnly;
         _login = login;
         ConfirmDelete = person => MessageBox.Show(this, PeopleText.DeleteConfirmation(person.DisplayName), "Delete person",
@@ -64,6 +65,9 @@ public partial class PeopleWindow : Window
 
     /// <summary>Asks before a delete and answers whether to go on. A message box by default. The tests answer for the person a message box waits on.</summary>
     internal Func<PersonViewRow, bool> ConfirmDelete { get; set; }
+
+    /// <summary>Add a grant's read of the servers and tags, the store's unless a test sets it.</summary>
+    internal Func<Task<ViewerRouteScopeInputs?>> ReadScopeInputs { get; set; }
 
     private PersonViewRow? SelectedPerson => PeopleGrid.SelectedItem as PersonViewRow;
 
@@ -261,11 +265,16 @@ public partial class PeopleWindow : Window
         ViewerRouteScopeInputs? inputs = null;
         try
         {
-            inputs = await _dataService.GetNotificationRouteScopeInputsAsync();
+            inputs = await ReadScopeInputs();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             StatusText.Text = "Could not read the servers and tags: " + ex.Message;
+        }
+
+        if (this.IsGone())
+        {
+            return;
         }
 
         var dialog = new PersonGrantDialog(person.DisplayName, inputs) { Owner = this };

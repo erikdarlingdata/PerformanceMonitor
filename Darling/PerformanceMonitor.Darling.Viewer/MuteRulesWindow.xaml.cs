@@ -96,7 +96,13 @@ public partial class MuteRulesWindow : Window
 
     private async void AddRule_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new MuteRuleEditDialog((MuteRule?)null, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = this };
+        var recurrence = await _dataService.SupportsMuteRecurrenceAsync();
+        if (this.IsGone())
+        {
+            return;
+        }
+
+        var dialog = new MuteRuleEditDialog((MuteRule?)null, recurrence) { Owner = this };
         dialog.Save = async () =>
             await _dataService.InsertMuteRuleUnlessDuplicateAsync(dialog.Rule) is null ? null : MuteRuleDuplicates.Notice;
         if (dialog.ShowDialog() == true)
@@ -112,7 +118,13 @@ public partial class MuteRulesWindow : Window
             return;
         }
 
-        var dialog = new MuteRuleEditDialog(selected, await _dataService.SupportsMuteRecurrenceAsync()) { Owner = this };
+        var recurrence = await _dataService.SupportsMuteRecurrenceAsync();
+        if (this.IsGone())
+        {
+            return;
+        }
+
+        var dialog = new MuteRuleEditDialog(selected, recurrence) { Owner = this };
         dialog.Save = async () =>
         {
             await _dataService.UpdateMuteRuleAsync(dialog.Rule);

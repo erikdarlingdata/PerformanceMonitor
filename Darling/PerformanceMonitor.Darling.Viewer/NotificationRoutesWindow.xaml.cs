@@ -130,7 +130,13 @@ public partial class NotificationRoutesWindow : Window
 
     private async void AddRoute_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new NotificationRouteEditDialog(_scopeInputs, null, null, _routes) { Owner = this, NobodyCanApprove = await NobodyCanApproveAsync() };
+        var nobodyCanApprove = await NobodyCanApproveAsync();
+        if (this.IsGone())
+        {
+            return;
+        }
+
+        var dialog = new NotificationRouteEditDialog(_scopeInputs, null, null, _routes) { Owner = this, NobodyCanApprove = nobodyCanApprove };
         dialog.Save = () => SaveRouteAsync(dialog, null);
         if (dialog.ShowDialog() == true)
         {
@@ -190,7 +196,13 @@ public partial class NotificationRoutesWindow : Window
             return;
         }
 
-        var dialog = new NotificationRouteEditDialog(_scopeInputs, selected, _dataService, _routes) { Owner = this, NobodyCanApprove = await NobodyCanApproveAsync() };
+        var nobodyCanApprove = await NobodyCanApproveAsync();
+        if (this.IsGone())
+        {
+            return;
+        }
+
+        var dialog = new NotificationRouteEditDialog(_scopeInputs, selected, _dataService, _routes) { Owner = this, NobodyCanApprove = nobodyCanApprove };
         dialog.Save = () => SaveRouteAsync(dialog, selected);
         if (dialog.ShowDialog() == true)
         {

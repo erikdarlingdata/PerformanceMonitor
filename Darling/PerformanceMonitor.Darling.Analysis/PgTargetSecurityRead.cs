@@ -89,12 +89,12 @@ public static class PgSecurityCheckFinding
 
 public sealed partial class PgTargetFactCollector
 {
-    /// <summary>#12816: the <c>PG_SECURITY_*</c> facts, from the newest stored checks.</summary>
+    /// <summary>#12816: the <c>PG_SECURITY_*</c> facts, from the newest stored checks at or before the end of the range.</summary>
     private async Task ReadSecurityFactsAsync(AnalysisContext context, List<Fact> facts)
     {
         try
         {
-            var rows = await DarlingPgSecurityChecksReader.GetLatestAsync(_postgres, context.ServerId, context.CancellationToken);
+            var rows = await DarlingPgSecurityChecksReader.GetLatestAsync(_postgres, context.ServerId, context.TimeRangeEnd, context.CancellationToken);
             facts.AddRange(PgSecurityCheckFinding.ToFacts(rows, context.ServerId, context.TimeRangeEnd));
         }
         catch (Exception ex) when (!AnalysisShutdown.IsExpectedAbandon(ex, context.CancellationToken))

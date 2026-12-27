@@ -21,7 +21,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// Reads the write-side counters (<c>pg_write_stats</c>, #2544) as a CHANGE OVER THE WINDOW. Differenced on read, not stored as deltas,
 /// so a column the major version lacks stays NULL.
 /// <para>The checkpointer, bgwriter and WAL reset independently, so each family is differenced only when its own <c>stats_reset</c>
-/// is unchanged, else NULL. NULL is never coalesced to zero.</para>
+/// is unchanged at every sample and no step crosses to another node (#13421), else NULL. NULL is never coalesced to zero.</para>
 /// <para>A clean restart (#3955) leaves the stamps and adds the shutdown checkpoint, so requested count, checkpoint write and sync time,
 /// checkpoint buffers and <c>slru_written</c> are NULL (<see cref="PgWriteStatsRow.PostmasterRestartedDuringWindow"/>), found by
 /// <see cref="PostmasterRestart.SpansSql"/> over <c>postmaster_start_time</c> (V139). Timed and completed counts stay.</para>
@@ -34,7 +34,8 @@ public static class DarlingPgWriteStatsReader
     /// window holds a postmaster restart, as are the checkpoint write and sync time and buffer counts.</param>
     /// <param name="BuffersBackend">Buffers a backend wrote itself. NULL, not zero, on PostgreSQL 17+ (moved to <c>pg_stat_io</c>).</param>
     /// <param name="WalWriteTimeMs">NULL on PostgreSQL 18+, which removed the WAL timing columns.</param>
-    /// <param name="ResetDuringWindow">True when a <c>stats_reset</c> stamp moved inside the window, so that family reports NULL.</param>
+    /// <param name="ResetDuringWindow">True when a <c>stats_reset</c> stamp moved between two samples of the window, so that family
+    /// reports NULL, or when two samples came from different nodes (<see cref="PostmasterRestart.OtherNodeSql"/>), so every family does.</param>
     /// <param name="PostmasterRestartedDuringWindow">True when two consecutive samples came from different postmasters
     /// (<see cref="PostmasterRestart.SpansSql"/>, #3955), so <paramref name="CheckpointsRequested"/>,
     /// <paramref name="CheckpointWriteTimeMs"/>,
@@ -89,6 +90,10 @@ public static class DarlingPgWriteStatsReader
 
     private static readonly string FallTotalsSql = string.Join(", ", s_differenced.Select(c => $"SUM(fell_{c}) AS fell_{c}"));
 
+    /* The step into this row crossed a reset or another node. IS DISTINCT FROM, so NULL on both rows counts as unchanged. */
+    private static string MovedSql(string stamp) =>
+        $"(LAG(collection_time) OVER series IS NOT NULL AND ({stamp} IS DISTINCT FROM LAG({stamp}) OVER series OR {PostmasterRestart.OtherNodeSql}))";
+
     /* first_value/last_value over the window, then one subtraction — rather than MAX-MIN, which is wrong the
        moment a reset happens (MIN would come from AFTER the reset and MAX from before it, producing a
        plausible-looking number from two unrelated epochs).
@@ -97,9 +102,8 @@ public static class DarlingPgWriteStatsReader
        CURRENT ROW) returns the CURRENT row, not the last one - the single most common window-function bug in
        this shape, and it would silently make every delta zero on the newest row.
 
-       Each family's reset is compared first_value vs last_value on its own stamp. IS DISTINCT FROM rather
-       than <>, so a NULL stamp on both ends counts as unchanged instead of poisoning the comparison to NULL
-       and blanking a perfectly good difference.
+       Each family's stamp is compared at every step (MovedSql), not between the two ends: after a failover and
+       back both ends carry the first node's stamp (#13421).
 
        #3955: restarted_here is the shared restart rule over consecutive rows (it needs the series window, so
        bounded carries one), and edges folds it into one flag. A restart anywhere inside the window blanks every
@@ -119,6 +123,9 @@ public static class DarlingPgWriteStatsReader
                 wal_write, wal_sync, wal_write_time_ms, wal_sync_time_ms, wal_stats_reset,
                 postmaster_start_time,
                 {{PostmasterRestart.SpansSql}} AS restarted_here,
+                {{MovedSql("checkpointer_stats_reset")}} AS ck_moved,
+                {{MovedSql("bgwriter_stats_reset")}} AS bg_moved,
+                {{MovedSql("wal_stats_reset")}} AS wal_moved,
                 {{FallStepsSql}}
             FROM pg_write_stats
             WHERE server_id = $1
@@ -132,6 +139,9 @@ public static class DarlingPgWriteStatsReader
                 max(collection_time)    AS window_end,
                 count(*)                AS samples,
                 bool_or(restarted_here) AS restarted,
+                bool_or(ck_moved)       AS ck_moved,
+                bool_or(bg_moved)       AS bg_moved,
+                bool_or(wal_moved)      AS wal_moved,
                 {{FallTotalsSql}}
             FROM bounded
         ),
@@ -147,44 +157,38 @@ public static class DarlingPgWriteStatsReader
             /* Checkpointer family: differenced only when its own reset stamp held still. Requested, and the four
                columns below that the shutdown checkpoint's own work lands in, also need the window to hold no
                postmaster restart (#3955). */
-            CASE WHEN ck_reset THEN l.num_timed - f.num_timed - CAST(e.fell_num_timed AS bigint) END AS checkpoints_timed,
-            CASE WHEN ck_reset AND NOT e.restarted THEN l.num_requested - f.num_requested - CAST(e.fell_num_requested AS bigint) END AS checkpoints_requested,
-            CASE WHEN ck_reset THEN l.num_done - f.num_done - CAST(e.fell_num_done AS bigint) END AS checkpoints_done,
-            CASE WHEN ck_reset THEN l.restartpoints_timed - f.restartpoints_timed - CAST(e.fell_restartpoints_timed AS bigint) END AS restartpoints_timed,
-            CASE WHEN ck_reset THEN l.restartpoints_req - f.restartpoints_req - CAST(e.fell_restartpoints_req AS bigint) END AS restartpoints_requested,
-            CASE WHEN ck_reset THEN l.restartpoints_done - f.restartpoints_done - CAST(e.fell_restartpoints_done AS bigint) END AS restartpoints_done,
+            CASE WHEN NOT e.ck_moved THEN l.num_timed - f.num_timed - CAST(e.fell_num_timed AS bigint) END AS checkpoints_timed,
+            CASE WHEN NOT e.ck_moved AND NOT e.restarted THEN l.num_requested - f.num_requested - CAST(e.fell_num_requested AS bigint) END AS checkpoints_requested,
+            CASE WHEN NOT e.ck_moved THEN l.num_done - f.num_done - CAST(e.fell_num_done AS bigint) END AS checkpoints_done,
+            CASE WHEN NOT e.ck_moved THEN l.restartpoints_timed - f.restartpoints_timed - CAST(e.fell_restartpoints_timed AS bigint) END AS restartpoints_timed,
+            CASE WHEN NOT e.ck_moved THEN l.restartpoints_req - f.restartpoints_req - CAST(e.fell_restartpoints_req AS bigint) END AS restartpoints_requested,
+            CASE WHEN NOT e.ck_moved THEN l.restartpoints_done - f.restartpoints_done - CAST(e.fell_restartpoints_done AS bigint) END AS restartpoints_done,
             /* #3955: the shutdown checkpoint's own work is in these four too, and nothing separates it. */
-            CASE WHEN ck_reset AND NOT e.restarted THEN l.checkpoint_write_time_ms - f.checkpoint_write_time_ms - CAST(e.fell_checkpoint_write_time_ms AS double precision) END AS checkpoint_write_time_ms,
-            CASE WHEN ck_reset AND NOT e.restarted THEN l.checkpoint_sync_time_ms - f.checkpoint_sync_time_ms - CAST(e.fell_checkpoint_sync_time_ms AS double precision) END AS checkpoint_sync_time_ms,
-            CASE WHEN ck_reset AND NOT e.restarted THEN l.buffers_written_checkpoint - f.buffers_written_checkpoint - CAST(e.fell_buffers_written_checkpoint AS bigint) END AS buffers_written_checkpoint,
-            CASE WHEN ck_reset AND NOT e.restarted THEN l.slru_written - f.slru_written - CAST(e.fell_slru_written AS bigint) END AS slru_written,
+            CASE WHEN NOT e.ck_moved AND NOT e.restarted THEN l.checkpoint_write_time_ms - f.checkpoint_write_time_ms - CAST(e.fell_checkpoint_write_time_ms AS double precision) END AS checkpoint_write_time_ms,
+            CASE WHEN NOT e.ck_moved AND NOT e.restarted THEN l.checkpoint_sync_time_ms - f.checkpoint_sync_time_ms - CAST(e.fell_checkpoint_sync_time_ms AS double precision) END AS checkpoint_sync_time_ms,
+            CASE WHEN NOT e.ck_moved AND NOT e.restarted THEN l.buffers_written_checkpoint - f.buffers_written_checkpoint - CAST(e.fell_buffers_written_checkpoint AS bigint) END AS buffers_written_checkpoint,
+            CASE WHEN NOT e.ck_moved AND NOT e.restarted THEN l.slru_written - f.slru_written - CAST(e.fell_slru_written AS bigint) END AS slru_written,
             /* Background-writer family. */
-            CASE WHEN bg_reset THEN l.buffers_clean - f.buffers_clean - CAST(e.fell_buffers_clean AS bigint) END AS buffers_clean,
-            CASE WHEN bg_reset THEN l.maxwritten_clean - f.maxwritten_clean - CAST(e.fell_maxwritten_clean AS bigint) END AS maxwritten_clean,
-            CASE WHEN bg_reset THEN l.buffers_alloc - f.buffers_alloc - CAST(e.fell_buffers_alloc AS bigint) END AS buffers_alloc,
-            CASE WHEN bg_reset THEN l.buffers_backend - f.buffers_backend - CAST(e.fell_buffers_backend AS bigint) END AS buffers_backend,
-            CASE WHEN bg_reset THEN l.buffers_backend_fsync - f.buffers_backend_fsync - CAST(e.fell_buffers_backend_fsync AS bigint) END AS buffers_backend_fsync,
+            CASE WHEN NOT e.bg_moved THEN l.buffers_clean - f.buffers_clean - CAST(e.fell_buffers_clean AS bigint) END AS buffers_clean,
+            CASE WHEN NOT e.bg_moved THEN l.maxwritten_clean - f.maxwritten_clean - CAST(e.fell_maxwritten_clean AS bigint) END AS maxwritten_clean,
+            CASE WHEN NOT e.bg_moved THEN l.buffers_alloc - f.buffers_alloc - CAST(e.fell_buffers_alloc AS bigint) END AS buffers_alloc,
+            CASE WHEN NOT e.bg_moved THEN l.buffers_backend - f.buffers_backend - CAST(e.fell_buffers_backend AS bigint) END AS buffers_backend,
+            CASE WHEN NOT e.bg_moved THEN l.buffers_backend_fsync - f.buffers_backend_fsync - CAST(e.fell_buffers_backend_fsync AS bigint) END AS buffers_backend_fsync,
             /* WAL family. */
-            CASE WHEN wal_reset THEN l.wal_records - f.wal_records - CAST(e.fell_wal_records AS bigint) END AS wal_records,
-            CASE WHEN wal_reset THEN l.wal_fpi - f.wal_fpi - CAST(e.fell_wal_fpi AS bigint) END AS wal_fpi,
-            CASE WHEN wal_reset THEN l.wal_bytes - f.wal_bytes - CAST(e.fell_wal_bytes AS numeric) END AS wal_bytes,
-            CASE WHEN wal_reset THEN l.wal_buffers_full - f.wal_buffers_full - CAST(e.fell_wal_buffers_full AS bigint) END AS wal_buffers_full,
-            CASE WHEN wal_reset THEN l.wal_write - f.wal_write - CAST(e.fell_wal_write AS bigint) END AS wal_write,
-            CASE WHEN wal_reset THEN l.wal_sync - f.wal_sync - CAST(e.fell_wal_sync AS bigint) END AS wal_sync,
-            CASE WHEN wal_reset THEN l.wal_write_time_ms - f.wal_write_time_ms - CAST(e.fell_wal_write_time_ms AS double precision) END AS wal_write_time_ms,
-            CASE WHEN wal_reset THEN l.wal_sync_time_ms - f.wal_sync_time_ms - CAST(e.fell_wal_sync_time_ms AS double precision) END AS wal_sync_time_ms,
-            NOT (ck_reset AND bg_reset AND wal_reset)                            AS reset_during_window,
+            CASE WHEN NOT e.wal_moved THEN l.wal_records - f.wal_records - CAST(e.fell_wal_records AS bigint) END AS wal_records,
+            CASE WHEN NOT e.wal_moved THEN l.wal_fpi - f.wal_fpi - CAST(e.fell_wal_fpi AS bigint) END AS wal_fpi,
+            CASE WHEN NOT e.wal_moved THEN l.wal_bytes - f.wal_bytes - CAST(e.fell_wal_bytes AS numeric) END AS wal_bytes,
+            CASE WHEN NOT e.wal_moved THEN l.wal_buffers_full - f.wal_buffers_full - CAST(e.fell_wal_buffers_full AS bigint) END AS wal_buffers_full,
+            CASE WHEN NOT e.wal_moved THEN l.wal_write - f.wal_write - CAST(e.fell_wal_write AS bigint) END AS wal_write,
+            CASE WHEN NOT e.wal_moved THEN l.wal_sync - f.wal_sync - CAST(e.fell_wal_sync AS bigint) END AS wal_sync,
+            CASE WHEN NOT e.wal_moved THEN l.wal_write_time_ms - f.wal_write_time_ms - CAST(e.fell_wal_write_time_ms AS double precision) END AS wal_write_time_ms,
+            CASE WHEN NOT e.wal_moved THEN l.wal_sync_time_ms - f.wal_sync_time_ms - CAST(e.fell_wal_sync_time_ms AS double precision) END AS wal_sync_time_ms,
+            (e.ck_moved OR e.bg_moved OR e.wal_moved)                            AS reset_during_window,
             e.restarted                                                          AS postmaster_restarted,
             l.postmaster_start_time                                              AS postmaster_start_time
         FROM edges AS e
         CROSS JOIN firsts AS f
         CROSS JOIN lasts AS l
-        CROSS JOIN LATERAL (
-            SELECT
-                NOT (l.checkpointer_stats_reset IS DISTINCT FROM f.checkpointer_stats_reset) AS ck_reset,
-                NOT (l.bgwriter_stats_reset     IS DISTINCT FROM f.bgwriter_stats_reset)     AS bg_reset,
-                NOT (l.wal_stats_reset          IS DISTINCT FROM f.wal_stats_reset)          AS wal_reset
-        ) AS r
         /* Two samples are the minimum for a difference to exist at all. One sample would difference a row
            against itself and report a confident zero, which is indistinguishable from a genuinely idle
            server - so the read returns nothing and the caller says it needs another cycle. */
@@ -223,7 +227,7 @@ public static class DarlingPgWriteStatsReader
     /// <summary>
     /// #12276: checkpoints per bucket, from consecutive samples. A negative step or a moved <c>checkpointer_stats_reset</c> takes the new
     /// value whole and flags <c>counter_reset</c>. A negative step with an unmoved stamp counts nothing: the counter came back from a saved
-    /// copy (#13294). A bucket holding a restart is flagged <c>restart</c> with NULL requested count and write
+    /// copy (#13294). A step to another node counts nothing and flags <c>counter_reset</c> (#13421). A bucket holding a restart is flagged <c>restart</c> with NULL requested count and write
     /// time (#3955, #12325), and <c>num_timed</c> stays. Columns the version lacks stay NULL.
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 bucket minutes, cut as <see cref="DarlingPgTrendReader.ServerTrendSql"/>
     /// does.</para>
@@ -244,6 +248,7 @@ public static class DarlingPgWriteStatsReader
                 /* A row with no stamp, or a row before it with none (the first row too), is no evidence of a reset. */
                 coalesce(checkpointer_stats_reset <> LAG(checkpointer_stats_reset) OVER series, false) AS reset_here,
                 coalesce(checkpointer_stats_reset = LAG(checkpointer_stats_reset) OVER series, false) AS stamp_held,
+                ({{PostmasterRestart.OtherNodeByStampSql("checkpointer_stats_reset")}} OR {{PostmasterRestart.OtherNodeSql}}) AS other_node,
                 {{PostmasterRestart.SpansSql}} AS restarted_here
             FROM pg_write_stats
             WHERE server_id = $1
@@ -253,18 +258,18 @@ public static class DarlingPgWriteStatsReader
         )
         SELECT
             GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-            CAST(SUM(CASE WHEN reset_here OR (raw_timed < 0 AND NOT stamp_held) THEN num_timed WHEN raw_timed < 0 THEN 0 ELSE raw_timed END) AS bigint) AS checkpoints_timed,
+            CAST(SUM(CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_timed < 0 AND NOT stamp_held) THEN num_timed WHEN raw_timed < 0 THEN 0 ELSE raw_timed END) AS bigint) AS checkpoints_timed,
             /* A bucket holding any restart interval has no requested or write figure: SUM would skip a NULL interval and state the rest as the bucket's. */
             CASE WHEN bool_or(restarted_here) THEN NULL
-                 ELSE CAST(SUM(CASE WHEN reset_here OR (raw_requested < 0 AND NOT stamp_held) THEN num_requested WHEN raw_requested < 0 THEN 0 ELSE raw_requested END) AS bigint)
+                 ELSE CAST(SUM(CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_requested < 0 AND NOT stamp_held) THEN num_requested WHEN raw_requested < 0 THEN 0 ELSE raw_requested END) AS bigint)
             END AS checkpoints_requested,
             CASE WHEN bool_or(restarted_here) THEN NULL
-                 ELSE CAST(SUM(CASE WHEN reset_here OR (raw_write_ms < 0 AND NOT stamp_held) THEN checkpoint_write_time_ms WHEN raw_write_ms < 0 THEN 0 ELSE raw_write_ms END) AS double precision)
+                 ELSE CAST(SUM(CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_write_ms < 0 AND NOT stamp_held) THEN checkpoint_write_time_ms WHEN raw_write_ms < 0 THEN 0 ELSE raw_write_ms END) AS double precision)
             END AS write_ms,
-            bool_or(reset_here OR LEAST(raw_timed, raw_requested, raw_write_ms, raw_restartpoints) < 0) AS counter_reset,
+            bool_or(other_node OR reset_here OR LEAST(raw_timed, raw_requested, raw_write_ms, raw_restartpoints) < 0) AS counter_reset,
             bool_or(restarted_here) AS restart,
             COUNT(*) AS intervals,
-            CAST(SUM(CASE WHEN reset_here OR (raw_restartpoints < 0 AND NOT stamp_held) THEN restartpoints_done WHEN raw_restartpoints < 0 THEN 0 ELSE raw_restartpoints END) AS bigint) AS restartpoints
+            CAST(SUM(CASE WHEN other_node THEN 0 WHEN reset_here OR (raw_restartpoints < 0 AND NOT stamp_held) THEN restartpoints_done WHEN raw_restartpoints < 0 THEN 0 ELSE raw_restartpoints END) AS bigint) AS restartpoints
         FROM sampled
         WHERE interval_seconds IS NOT NULL
         GROUP BY 1
