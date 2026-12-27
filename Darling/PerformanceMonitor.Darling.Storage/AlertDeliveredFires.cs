@@ -29,9 +29,11 @@ public interface IDeliveredFireReader
     /// <summary>The delivered, unmuted fire rows of <paramref name="metricName"/> on <paramref name="serverKey"/> written
     /// after the alert's last resolution row (stored under <paramref name="resolutionTitle"/>), newest first and at most
     /// <see cref="PgAlertHistoryStore.OpenDeliveredFireRowCap"/>; null when there are none or the key has no per-server
-    /// rows. Throws on a read failure.</summary>
+    /// rows. With a <paramref name="subjectDedupKey"/> only that subject's fires count, and another subject's resolution row
+    /// does not close them (#13440). Throws on a read failure.</summary>
     Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
-        string serverKey, string metricName, string resolutionTitle, CancellationToken cancellationToken = default);
+        string serverKey, string metricName, string resolutionTitle, CancellationToken cancellationToken = default,
+        string? subjectDedupKey = null);
 }
 
 /// <summary>

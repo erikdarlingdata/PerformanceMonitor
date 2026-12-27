@@ -22,6 +22,9 @@ public static class AlertResolutionRecords
     /// <summary>The member of a resolution row's <c>context_json</c> that names the metric the row resolves.</summary>
     public const string ResolvesMember = "Resolves";
 
+    /// <summary>The member that names the one subject a resolution row closes (#13440). A row without it closes the whole metric.</summary>
+    public const string ResolvesSubjectMember = "ResolvesSubject";
+
     /// <summary>The metric a stored row's <c>context_json</c> says it resolves; null when it names none.</summary>
     public static string? ReadResolves(string? contextJson)
     {
@@ -58,14 +61,14 @@ public static class AlertResolutionRecords
         NumericCurrentValue: null, NumericThresholdValue: null,
         Delivery: AlertDelivery.NoChannelApplies(),
         Muted: false, DetailText: SensitiveStatements.Text(resolution.Message),
-        ContextJson: ResolutionContextJson(contextJson, resolution.MetricName));
+        ContextJson: ResolutionContextJson(contextJson, resolution.MetricName, resolution.SubjectDedupKey));
 
     /// <summary>
     /// A resolution row's <c>context_json</c>: the caller's context plus <see cref="ResolvesMember"/> naming the
     /// FIRING metric, because the row's <c>metric_name</c> is the resolution title ("CPU Resolved").
     /// A context that is not a JSON object is replaced.
     /// </summary>
-    public static string ResolutionContextJson(string? contextJson, string metricName)
+    public static string ResolutionContextJson(string? contextJson, string metricName, string? subjectDedupKey = null)
     {
         JsonObject node;
         try
@@ -81,6 +84,11 @@ public static class AlertResolutionRecords
         }
 
         node[ResolvesMember] = metricName;
+        if (subjectDedupKey is not null)
+        {
+            node[ResolvesSubjectMember] = subjectDedupKey;
+        }
+
         return node.ToJsonString();
     }
 }

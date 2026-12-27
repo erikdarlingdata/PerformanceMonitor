@@ -223,7 +223,7 @@ public sealed class AlertResolutionRestartTests
         }
 
         public Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
-            string serverKey, string metricName, string resolutionTitle, CancellationToken cancellationToken = default)
+            string serverKey, string metricName, string resolutionTitle, CancellationToken cancellationToken = default, string? subjectDedupKey = null)
         {
             var lastClear = _rows.FindLastIndex(r => r.Record.ServerId == serverKey && r.Record.MetricName == resolutionTitle);
             var open = _rows.Skip(lastClear + 1)

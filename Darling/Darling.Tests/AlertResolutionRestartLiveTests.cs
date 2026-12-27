@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -83,6 +84,81 @@ public sealed class AlertResolutionRestartLiveTests
         using var delete = new NpgsqlCommand("DELETE FROM config.config_alert_log WHERE server_id = $1", connection);
         delete.Parameters.AddWithValue(ServerId);
         await delete.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>#13440: two subjects of one metric fired before the restart. Each clear is handled by a new deliverer and resolves
+    /// only its own PagerDuty and generic webhook key, and the first clear's row does not close the second subject.</summary>
+    [Fact]
+    public async Task AClearAfterARestart_ResolvesOnlyItsOwnSubject_AndTheNextSubjectCanStillClear()
+    {
+        var connectionString = RequireLivePostgres();
+        var ct = TestContext.Current.CancellationToken;
+        await using var dataSource = await MigrateAndOpenAsync(connectionString, ct);
+        const string metric = "PgBouncer Clients Waiting";
+        var bodySucceeded = false;
+        try
+        {
+            await using (var connection = await dataSource.OpenConnectionAsync(ct))
+            {
+                await DeleteAsync(connection, ct);
+            }
+
+            using var generic = new CapturingWebhookEndpoint();
+            var pagerDuty = new List<string>();
+            var config = new DarlingConfig();
+            config.Webhooks.PagerDutyRoutingKey = "rk-test";
+            config.Webhooks.PagerDutyAutoResolve = true;
+            config.Webhooks.GenericUrl = generic.Url;
+            config.Webhooks.GenericSendResolutions = true;
+            config.Webhooks.GenericBodyTemplate = "{\"status\":\"{{status}}\",\"key\":\"{{dedup_key}}\"}";
+            var history = new PgAlertHistoryStore(dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, NullLogger.Instance);
+
+            DarlingAlertDeliverer Start()
+            {
+                var settings = new DarlingAlertSettings(config);
+                var webhooks = new WebhookAlertService(
+                    settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, history);
+                webhooks.PostPagerDutyAsyncOverride = (_, json) =>
+                {
+                    pagerDuty.Add(json);
+                    return Task.FromResult<string?>(null);
+                };
+                return new DarlingAlertDeliverer(settings, history, webhooks, NullLogger.Instance);
+            }
+
+            static List<string> Keys(IEnumerable<string> bodies, string status, string value, string key) =>
+                bodies.Select(b => System.Text.Json.JsonDocument.Parse(b).RootElement)
+                    .Where(e => e.GetProperty(status).GetString() == value)
+                    .Select(e => e.GetProperty(key).GetString()!).ToList();
+
+            var before = Start();
+            foreach (var subject in new[] { "pool-a", "pool-b" })
+            {
+                await before.DeliverAsync(
+                    Fire("subject-host", metric) with
+                    {
+                        Context = new AlertContext { Incidents = new List<AlertIncident> { new(subject, new[] { subject }) } },
+                        SubjectDedupKey = subject,
+                    }, ct);
+            }
+
+            var expected = new List<string>();
+            foreach (var subject in new[] { "pool-a", "pool-b" })
+            {
+                await Start().DeliverResolutionAsync(
+                    new AlertResolution(ServerKey, "subject-host", metric, "PgBouncer Clear", "no client is waiting", subject),
+                    cancellationToken: ct);
+                expected.Add(subject);
+                Assert.Equal(expected, Keys(pagerDuty, "event_action", "resolve", "dedup_key"));
+                Assert.Equal(expected, Keys(generic.Bodies, "status", "resolved", "key"));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString, bodySucceeded, DeleteAsync);
+        }
     }
 
     [Fact]

@@ -18,9 +18,12 @@ namespace PerformanceMonitor.Alerting;
 /// <param name="MetricName">The alert metric that recovered (e.g. "High CPU"), for host filtering.</param>
 /// <param name="Title">Lite's toast title, verbatim (e.g. "CPU Resolved", "Blocking Cleared").</param>
 /// <param name="Message">Lite's toast message, verbatim (e.g. "SERVER: Total CPU back to 12%").</param>
+/// <param name="SubjectDedupKey">The dedup key of the one subject (a pool, a member, a database) that recovered, or null when
+/// the whole metric did. It equals the <see cref="AlertOutcome.SubjectDedupKey"/> of that subject's fires (#13440).</param>
 public sealed record AlertResolution(
     string ServerKey,
     string ServerName,
     string MetricName,
     string Title,
-    string Message);
+    string Message,
+    string? SubjectDedupKey = null);

@@ -392,7 +392,8 @@ SELECT server_id FROM servers WHERE server_id IS NOT NULL", connection) { Comman
     /// digest. The first-fire time comes from every row in the episode, before the row cap. Seeks <c>idx_config_alert_log_time</c> for both halves.
     /// </summary>
     public async Task<DeliveredFireHistory?> GetOpenDeliveredFiresAsync(
-        string serverKey, string metricName, string resolutionTitle, CancellationToken cancellationToken = default)
+        string serverKey, string metricName, string resolutionTitle, CancellationToken cancellationToken = default,
+        string? subjectDedupKey = null)
     {
         /* Same identity scope as the cooldown seeds (#3456): a key that is not a server id has no per-server rows. */
         var sid = AlertHistoryServerIdentity.SeedScope(serverKey);
