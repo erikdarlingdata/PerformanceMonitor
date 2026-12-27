@@ -257,6 +257,7 @@ public partial class ServerTab : UserControl
             RegisteredAtUtcLookup = id => id == _serverId ? _server.RegisteredAtUtc : null,
             EngineGatedLookup = (id, collector) =>
                 id == _serverId && Mcp.McpEngineCapability.IsEngineGated(_engineEdition, _awsRdsKind, _sqlMajorVersion, collector),
+            LiveEngineEditionLookup = id => id == _serverId ? _engineEdition : CollectorEngineCapability.UnknownEngineEdition,
         };
         _configAuditAnalysis = new AnalysisService(duckDb);
         _serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));

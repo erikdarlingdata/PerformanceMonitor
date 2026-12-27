@@ -574,7 +574,7 @@ public sealed class PgInstanceEventsReadLiveTests
     [InlineData("aurora-postgres", 48, 24, true, false, WatchKind.AllClear)]
     [InlineData("aurora-postgres", 13 * 24, 48, true, false, WatchKind.PartlyWatched)]
     [InlineData("aurora-postgres", 16 * 24, 24, true, false, WatchKind.EveryRunFailed)]
-    [InlineData("aurora-postgres", 48, 24, true, true, WatchKind.PartlyWatched)]
+    [InlineData("aurora-postgres", 48, 24, true, true, WatchKind.AllClear)]
     [InlineData("aurora-postgres", 48, 24, false, false, WatchKind.EveryRunFailed)]
     [InlineData("azure-postgres", 2, 12, true, false, WatchKind.AllClear)]
     [InlineData("azure-postgres", 12, 24, true, false, WatchKind.PartlyWatched)]

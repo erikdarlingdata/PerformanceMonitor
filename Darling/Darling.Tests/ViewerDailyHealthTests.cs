@@ -67,12 +67,12 @@ public sealed class ViewerDailySummarySqlTests
            The 80 is the card band's Warning bar restated as a SQL literal (#3539 A2) — pinned against the
            constant so the day cell and the card cannot drift on what "high CPU" means, and NOT against the
            alert engine's knob, which would recolour every past day when retuned. */
-        Assert.Contains("(sqlserver_cpu_utilization + COALESCE(other_process_cpu_utilization, 0)) >= 80", sql, StringComparison.Ordinal);
+        Assert.Contains("(measured.sqlserver_cpu_utilization + COALESCE(measured.other_process_cpu_utilization, 0)) >= 80", sql, StringComparison.Ordinal);
         Assert.Equal(80.0, ServerHealthThresholds.CpuWarningPercent);
         Assert.Contains(
             ">= " + ServerHealthThresholds.CpuWarningPercent.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + ")",
             sql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_cpu_utilization_stats", sql, StringComparison.Ordinal);
+        Assert.Contains("FROM cpu_utilization_stats", sql, StringComparison.Ordinal);
         Assert.Contains("FILTER (WHERE", sql, StringComparison.Ordinal);
 
         /* Collect errors off the collection_log ERROR rows; all-status runs mark the day collected AND are

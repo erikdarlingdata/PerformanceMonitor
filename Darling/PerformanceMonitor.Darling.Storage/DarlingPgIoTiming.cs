@@ -91,6 +91,33 @@ public sealed class DarlingPgIoTiming
         ORDER BY collection_time
         """;
 
+    /// <summary>The changes among $2/$3 (settings snapshot before and after, naive UTC) with a step to another node in them, by the I/O samples of
+    /// server $1 (<see cref="PostmasterRestart.OtherNodeByStatsResetSql"/>, #13645). A day on each side finds the samples around a long outage.</summary>
+    public const string OtherNodeChangesSql = $"""
+        SELECT change.after_time
+        FROM unnest($2::timestamp[], $3::timestamp[]) AS change(after_time, seen_time)
+        WHERE EXISTS (
+            SELECT 1
+            FROM (
+                SELECT
+                    collection_time,
+                    LAG(collection_time) OVER series AS previous_time,
+                    {PostmasterRestart.OtherNodeByStatsResetSql} AS other_node
+                FROM (
+                    SELECT i.collection_time, max(i.stats_reset) AS stats_reset
+                    FROM pg_io_stats AS i
+                    WHERE i.server_id = $1
+                    AND   i.collection_time >= change.after_time - interval '1 day'
+                    AND   i.collection_time <= change.seen_time + interval '1 day'
+                    GROUP BY i.collection_time
+                ) AS samples
+                WINDOW series AS (ORDER BY collection_time)
+            ) AS steps
+            WHERE steps.other_node
+            AND   steps.previous_time < change.seen_time
+            AND   steps.collection_time > change.after_time)
+        """;
+
     /// <summary>The filter over the bound <see cref="TimedSpans"/> (<c>span</c>) for one step: all of it lies inside a stretch, else a change
     /// could lie in it. The statement supplies <c>previous_time</c> and <c>collection_time</c>.</summary>
     public const string StepInSpanSql = "previous_time   >= span.from_time AND collection_time <= span.to_time";
@@ -98,30 +125,75 @@ public sealed class DarlingPgIoTiming
     private readonly IReadOnlyList<Snapshot> _snapshots;
     private readonly string _setting;
     private readonly bool _readFailed;
+    private readonly bool _otherNodesReadFailed;
+    private readonly HashSet<DateTime> _otherNodeAfter;
 
-    public DarlingPgIoTiming(IReadOnlyList<Snapshot> snapshots, string setting = TrackIoTiming, bool readFailed = false)
+    /// <param name="snapshots">The edges of the runs of equal values, oldest first.</param>
+    /// <param name="setting">The setting they are of.</param>
+    /// <param name="otherNodeAfter">The last snapshot before each change that another node took over in, when the caller read them.</param>
+    /// <param name="readFailed">True when the history could not be read.</param>
+    /// <param name="otherNodesReadFailed">True when it is not known which changes another node took over in.</param>
+    public DarlingPgIoTiming(IReadOnlyList<Snapshot> snapshots, string setting = TrackIoTiming, IEnumerable<DateTime>? otherNodeAfter = null, bool readFailed = false,
+        bool otherNodesReadFailed = false)
     {
         ArgumentNullException.ThrowIfNull(snapshots);
         _snapshots = snapshots;
         _setting = setting;
+        _otherNodeAfter = [.. otherNodeAfter ?? []];
         _readFailed = readFailed;
+        _otherNodesReadFailed = otherNodesReadFailed;
     }
 
     /// <summary>The history whose read failed: every part of the time is not known, and <see cref="Summary.ReadFailed"/> says why.</summary>
     public static DarlingPgIoTiming Unread(string setting = TrackIoTiming) => new([], setting, readFailed: true);
 
     /// <summary><see cref="ReadAsync(NpgsqlDataSource, int, DateTime, DateTime, CancellationToken)"/> for a caller that has rows to show
-    /// without it: <see cref="Unread"/> when the read fails.</summary>
+    /// without it: <see cref="Unread"/> when the read fails. When only the read of the nodes fails, the history stands and
+    /// <see cref="PgIoTimingText.Change.OtherNode"/> is null.</summary>
     public static Task<DarlingPgIoTiming> ReadOrUnreadAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, Action<Exception> onFailure, CancellationToken cancellationToken = default) =>
-        ExplainingRead.OrElseAsync(ct => ReadAsync(postgres, serverId, startUtc, endUtc, ct), Unread(), onFailure, cancellationToken);
+        ExplainingRead.OrElseAsync(ct => ReadAsync(postgres, serverId, startUtc, endUtc, onFailure, ct), Unread(), onFailure, cancellationToken);
 
-    public static async Task<DarlingPgIoTiming> ReadAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    public static Task<DarlingPgIoTiming> ReadAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        ReadAsync(postgres, serverId, startUtc, endUtc, onNodesFailure: null, cancellationToken);
+
+    private static async Task<DarlingPgIoTiming> ReadAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, Action<Exception>? onNodesFailure, CancellationToken cancellationToken)
     {
         await using var command = postgres.CreateCommand(SettingRunsSql);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-        return await ReadAsync(command, TrackIoTiming, serverId, startUtc, endUtc, cancellationToken);
+        var history = await ReadAsync(command, TrackIoTiming, serverId, startUtc, endUtc, cancellationToken);
+        var changes = Enumerable.Range(1, Math.Max(history._snapshots.Count - 1, 0))
+            .Where(i => history._snapshots[i - 1].On != history._snapshots[i].On)
+            .Select(i => (After: history._snapshots[i - 1].TimeUtc, Seen: history._snapshots[i].TimeUtc)).ToList();
+        if (changes.Count == 0)
+        {
+            return history;
+        }
+
+        var otherNodeAfter = onNodesFailure is null
+            ? await ReadOtherNodesAsync(postgres, serverId, changes, cancellationToken)
+            : await ExplainingRead.OrElseAsync<List<DateTime>?>(async ct => await ReadOtherNodesAsync(postgres, serverId, changes, ct), null, onNodesFailure, cancellationToken);
+        return new DarlingPgIoTiming(history._snapshots, TrackIoTiming, otherNodeAfter, otherNodesReadFailed: otherNodeAfter is null);
+    }
+
+    private static async Task<List<DateTime>> ReadOtherNodesAsync(
+        NpgsqlDataSource postgres, int serverId, List<(DateTime After, DateTime Seen)> changes, CancellationToken cancellationToken)
+    {
+        await using var nodes = postgres.CreateCommand(OtherNodeChangesSql);
+        nodes.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        nodes.Parameters.AddWithValue(serverId);
+        nodes.Parameters.AddWithValue(changes.Select(c => DateTime.SpecifyKind(c.After, DateTimeKind.Unspecified)).ToArray());
+        nodes.Parameters.AddWithValue(changes.Select(c => DateTime.SpecifyKind(c.Seen, DateTimeKind.Unspecified)).ToArray());
+        var otherNodeAfter = new List<DateTime>();
+        await using var reader = await nodes.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            otherNodeAfter.Add(reader.GetDateTime(0));
+        }
+
+        return otherNodeAfter;
     }
 
     /// <summary>The same read of <paramref name="setting"/> on a caller's open connection, with its deadline.</summary>
@@ -224,7 +296,8 @@ public sealed class DarlingPgIoTiming
             var (before, after) = (_snapshots[i - 1], _snapshots[i]);
             if (before.On != after.On && before.TimeUtc < toUtc && after.TimeUtc > fromUtc)
             {
-                changes.Add(new PgIoTimingText.Change(before.TimeUtc, after.TimeUtc, after.On));
+                changes.Add(new PgIoTimingText.Change(before.TimeUtc, after.TimeUtc, after.On,
+                    _otherNodesReadFailed ? null : _otherNodeAfter.Contains(before.TimeUtc)));
             }
         }
 

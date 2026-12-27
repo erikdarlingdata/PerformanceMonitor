@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -118,6 +119,35 @@ public sealed class QueriesAtSpikeDistinctRequestsTests : IClassFixture<SharedDu
         Assert.Equal(4000L, entries[0].Cpu);
     }
 
+    /// <summary>#13645: the busiest sample was measured 40 minutes before its collection stored it, so the spike's queries are those of that time.</summary>
+    [Fact]
+    public async Task PeakStoredLate_ListsTheQueriesOfTheTimeItWasMeasured()
+    {
+        var stored = await SeedPeakAsync(measuredAgo: TimeSpan.FromMinutes(40));
+        var measured = stored.AddMinutes(-40);
+        await SnapshotAsync(measured.AddSeconds(30), sessionId: 70, cpuTimeMs: 1000, "SELECT at the peak");
+        await SnapshotAsync(stored.AddSeconds(-30), sessionId: 71, cpuTimeMs: 2000, "SELECT when stored");
+
+        var entry = Assert.Single(await QueriesAtSpikeAsync(measured));
+
+        Assert.Equal(70, entry.Session);
+    }
+
+    /// <summary>#13645: the only sample was measured 90 minutes before its collection. On an Azure SQL Database its stamp is right as it is, and
+    /// the connection check knows the engine before the server properties are stored.</summary>
+    [Fact]
+    public async Task AzurePeakStoredLate_WithNoStoredEdition_ListsTheQueriesOfTheTimeItWasMeasured()
+    {
+        var stored = await SeedPeakAsync(measuredAgo: TimeSpan.FromMinutes(90), quietNewest: false);
+        var measured = stored.AddMinutes(-90);
+        await SnapshotAsync(measured.AddSeconds(30), sessionId: 70, cpuTimeMs: 1000, "SELECT at the peak");
+        await SnapshotAsync(stored.AddSeconds(-30), sessionId: 71, cpuTimeMs: 2000, "SELECT when stored");
+
+        var entry = Assert.Single(await QueriesAtSpikeAsync(measured, liveEdition: CollectorEngineCapability.AzureSqlDatabaseEngineEdition));
+
+        Assert.Equal(70, entry.Session);
+    }
+
     /// <summary>#13661: one session id in two databases of an Azure SQL Database server is two requests. Elsewhere it is one that changed database.</summary>
     [Theory]
     [InlineData(5, new[] { 4000L, 3000L })]
@@ -134,20 +164,29 @@ public sealed class QueriesAtSpikeDistinctRequestsTests : IClassFixture<SharedDu
         Assert.Equal(expected, (await QueriesAtSpikeAsync(peak)).Select(e => e.Cpu));
     }
 
-    private async Task<DateTime> SeedPeakAsync()
+    /// <summary>One collection: the peak, measured <paramref name="measuredAgo"/> before it, and when that is not zero and
+    /// <paramref name="quietNewest"/> is set, a quiet newest sample.</summary>
+    private async Task<DateTime> SeedPeakAsync(TimeSpan measuredAgo = default, bool quietNewest = true)
     {
         var now = DateTime.UtcNow;
         var peak = new DateTime(now.Ticks - (now.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc).AddMinutes(-10);
 
-        await ExecAsync(@"
-INSERT INTO cpu_utilization_stats
-    (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
-VALUES ($1, $2, $3, $4, $2, $5, 95, 0)",
-            _nextId--, Naive(peak), _serverId, ServerName, peak);
+        await CpuAsync(peak, peak - measuredAgo, 95);
+        if (measuredAgo != default && quietNewest)
+        {
+            await CpuAsync(peak, peak, 5);
+        }
+
         return peak;
     }
 
-    private async Task<System.Collections.Generic.List<(int Session, long Cpu)>> QueriesAtSpikeAsync(DateTime peak)
+    private Task CpuAsync(DateTime storedAt, DateTime measuredAt, int sqlCpu) => ExecAsync(@"
+INSERT INTO cpu_utilization_stats
+    (collection_id, collection_time, server_id, server_name, sample_time, sample_time_utc, sqlserver_cpu_utilization, other_process_cpu_utilization)
+VALUES ($1, $2, $3, $4, $5, $5, $6, 0)",
+        _nextId--, Naive(storedAt), _serverId, ServerName, Naive(measuredAt), sqlCpu);
+
+    private async Task<System.Collections.Generic.List<(int Session, long Cpu)>> QueriesAtSpikeAsync(DateTime peak, int? liveEdition = null)
     {
         var context = new AnalysisContext
         {
@@ -157,7 +196,8 @@ VALUES ($1, $2, $3, $4, $2, $5, 95, 0)",
             TimeRangeEnd = peak.AddMinutes(5),
         };
         var finding = new AnalysisFinding { RootFactKey = "CPU_SPIKE", StoryPath = "CPU_SPIKE", PathKeys = ["CPU_SPIKE"], Severity = 1.0 };
-        await new DrillDownCollector(_duckDb).EnrichFindingsAsync([finding], context);
+        var collector = new DrillDownCollector(_duckDb) { LiveEngineEditionLookup = liveEdition is { } edition ? _ => edition : null };
+        await collector.EnrichFindingsAsync([finding], context);
 
         Assert.NotNull(finding.DrillDown);
         Assert.True(finding.DrillDown!.TryGetValue("queries_at_spike", out var raw), "no queries_at_spike drill-down");

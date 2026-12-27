@@ -82,13 +82,13 @@ public partial class ServerTab : UserControl
     /// The runs in which a strip's collector looked, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
     /// of hours, and when the read fails: the strip then shows no gap.
     /// </summary>
-    private async System.Threading.Tasks.Task<List<DateTime>?> StripRunsAsync(string collectorName, int hoursBack, DateTime? fromDate, DateTime? toDate, int buckets)
+    private async System.Threading.Tasks.Task<StripRuns?> StripRunsAsync(string collectorName, int hoursBack, DateTime? fromDate, DateTime? toDate, int buckets)
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         if (buckets == 0 || StripReadsOverride is not null || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
         try
         {
-            return await Task.Run(() => _dataService.GetGoodRunTimesAsync(_serverId, collectorName, startUtc, endUtc));
+            return await Task.Run(() => _dataService.GetStripRunsAsync(_serverId, collectorName, startUtc, endUtc));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

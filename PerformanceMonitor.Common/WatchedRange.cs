@@ -49,7 +49,10 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 
     /// <summary>A part of the range was watched, or its rows are gone, so a refused run in it is not why it is empty (#13447). A failed judge
     /// read shows neither, so the refusal stands.</summary>
-    public bool OutweighsRefusal => Kind is WatchKind.AllClear or WatchKind.PartlyWatched or WatchKind.NotHeld;
+    public bool OutweighsRefusal => BetweenRuns || Kind is WatchKind.AllClear or WatchKind.PartlyWatched or WatchKind.NotHeld;
+
+    /// <summary>The range lies between two runs of a healthy collector, so nothing looked in it and nothing is wrong (#13645).</summary>
+    public bool BetweenRuns { get; init; }
 
     /// <summary>The run history starts inside the range and the part it covers was watched to the end, so the older part is unknown and
     /// not unwatched (#13018).</summary>
@@ -141,7 +144,7 @@ public readonly record struct LostSpan(DateTime? FromUtc, DateTime ToUtc);
 /// <param name="CatchesUp">The collector's next run stores what happened since its last one.</param>
 /// <param name="FirstOkUtc">The first good run from one <see cref="Gap"/> before the start up to the end.</param>
 /// <param name="LastOkUtc">The last of those.</param>
-/// <param name="NextOkUtc">The first good run within one <see cref="Gap"/> after the end.</param>
+/// <param name="NextOkUtc">The first good run within one <see cref="Gap"/> after the end, or up to <see cref="LaterRunUntil"/>.</param>
 /// <param name="OkRuns">Good runs inside the range.</param>
 /// <param name="OtherRuns">Every other run inside the range.</param>
 /// <param name="LastOtherStatus">The status of the newest of those.</param>
@@ -234,6 +237,21 @@ public sealed record WatchedRange(
     public bool NeedsPriorRun =>
         FirstCatchUpUtc is { } first && !(FirstOkUtc is null ? NextOkFresh : FirstOkFresh) && (LastOkUtc is null || first > StartUtc + StartGap) && CaughtUp(StartUtc, first);
 
+    /// <summary>How far after the end a reader looks for the next good run of a collector that reads back, which covers a range inside an
+    /// outage however late it came (#13645). Null when no such run can change the verdict.</summary>
+    public DateTime? LaterRunUntil(DateTime nowUtc)
+    {
+        var gap = Gap(StartUtc, EndUtc, IntervalMinutes);
+        if (!CatchesUp || LostRuns > 0 || NextOkUtc is not null || EndUtc < StartUtc || EndUtc + gap >= nowUtc
+            || (LastOkUtc >= EndUtc - gap && (OkRuns > 0 || OtherRuns == 0)))
+        {
+            return null;
+        }
+
+        var reach = MaxCatchup is { } limit ? (LastOkUtc > StartUtc ? LastOkUtc.Value : StartUtc) + limit : nowUtc;
+        return reach <= EndUtc + gap ? null : reach < nowUtc ? reach : nowUtc;
+    }
+
     /// <summary>The run at <paramref name="nextUtc"/> stored everything since <paramref name="fromUtc"/>.</summary>
     private bool CaughtUp(DateTime fromUtc, DateTime nextUtc) =>
         CatchesUp && LostRuns == 0 && (MaxCatchup is not { } limit || nextUtc - fromUtc <= limit);
@@ -248,6 +266,17 @@ public sealed record WatchedRange(
     /// end, so a stopped collector does not count (#13245).</summary>
     public bool LiesBetweenRuns =>
         OkRuns == 0 && OtherRuns == 0 && LastOkUtc is { } last && (EndUtc - last).TotalMinutes <= 1.5 * IntervalMinutes;
+
+    /// <summary>An interval in words.</summary>
+    public static string HowOften(int minutes) => minutes switch
+    {
+        1 => "once a minute",
+        60 => "once an hour",
+        1440 => "once a day",
+        _ when minutes % 1440 == 0 => $"every {minutes / 1440} days",
+        _ when minutes % 60 == 0 => $"every {minutes / 60} hours",
+        _ => $"every {minutes} minutes",
+    };
 
     /// <summary>A range that ends in the future is judged up to now.</summary>
     public static DateTime ClipEnd(DateTime endUtc, DateTime nowUtc) => endUtc <= nowUtc ? endUtc : nowUtc;
@@ -323,7 +352,7 @@ public sealed record WatchedRange(
         var gap = Gap(StartUtc, EndUtc, IntervalMinutes);
         var startCaughtUp = PriorOkUtc is not null && NeedsPriorRun;
         var lastOk = LastOkUtc ?? (startCaughtUp ? PriorOkUtc : null);
-        var endCaughtUp = lastOk is { } stopped && NextOkUtc is { } next && !NextOkFresh && next <= EndUtc + gap
+        var endCaughtUp = lastOk is { } stopped && NextOkUtc is { } next && !NextOkFresh
             && CaughtUp(stopped > StartUtc ? stopped : StartUtc, next);
         /* The first run ever came after the range and read back into it (#13314). */
         var readLater = FirstLookUtc is not null && OkRuns == 0;
@@ -395,6 +424,12 @@ public sealed record WatchedRange(
         var hole = CountedHole();
         if (from <= StartUtc + StartGap && ends && hole is null)
         {
+            /* Rows in the range show that something looked, so a banner above rows keeps the all-clear. */
+            if (LiesBetweenRuns && !CatchesUp && !overRows)
+            {
+                return new(WatchKind.NotWatched, $"No run of the {CollectorName} collector falls in this range. Its schedule is {HowOften(IntervalMinutes)}.") { BetweenRuns = true };
+            }
+
             return new(WatchKind.AllClear, null, from, to);
         }
 

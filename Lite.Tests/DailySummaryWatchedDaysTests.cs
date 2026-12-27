@@ -92,6 +92,8 @@ FROM range(0, {count}) AS m");
         await SeedAllAsync(whole, whole.AddMinutes(1435));
         await SeedAllAsync(office.AddHours(9), office.AddHours(17));
         await SeedAllAsync(tenMinutes.AddHours(9), tenMinutes.AddHours(9).AddMinutes(10));
+        /* The session restarted in the pause, so the later run read none of it back. */
+        await ExecAsync($"UPDATE collection_log SET error_message = '{XeShredGate.SessionRestartedMeasurement}=1' WHERE collection_time = TIMESTAMP '{tenMinutes:yyyy-MM-dd} 09:00:00'");
         var service = new LocalDataService(_duckDb);
 
         var range = Root(await McpHealthTools.GetDailySummaryRange(service, _serverManager, ServerName, 10));

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -30,7 +31,8 @@ public sealed class PgIoTimingHistoryLiveTests
     /// (2 ms a read or write), <paramref name="walTimed"/> adds a WAL row of 30 writes each and says which took time (4 ms a write), <paramref name="settings"/> is the settings history, in minutes from 10:00.</summary>
     private static async Task<JsonElement> TrendAsync(
         Func<DateTime, bool> timed, (int Minute, string Value)[] settings, int bucketMinutes = 10, bool checkpointer = false, bool stats = false,
-        Func<DateTime, bool>? walTimed = null, int[]? collectorsOwnAt = null, Func<string, Task>? unread = null)
+        Func<DateTime, bool>? walTimed = null, int[]? collectorsOwnAt = null, int? failoverMinute = null, Func<string, Task>? unread = null,
+        Func<NpgsqlDataSource, Task>? beforeTheTool = null)
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the I/O timing history tests.");
@@ -93,10 +95,23 @@ public sealed class PgIoTimingHistoryLiveTests
                 100L + i, at, ServerId, ServerName, 30L * i, walTime, 245_760m * i);
         }
 
+        if (failoverMinute is { } failover)
+        {
+            /* Both nodes had their counters before the window, the new one for longer. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE pg_io_stats SET stats_reset = CASE WHEN collection_time < $2 THEN $3 ELSE $4 END WHERE server_id = $1",
+                ServerId, T0.AddMinutes(failover), T0.AddDays(-1), T0.AddDays(-5));
+        }
+
         if (unread is not null)
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE pg_server_config RENAME COLUMN vartype TO vartype_gone");
             await unread(scratch.ConnectionString);
+        }
+
+        if (beforeTheTool is not null)
+        {
+            await beforeTheTool(postgres);
         }
 
         var json = stats
@@ -130,6 +145,46 @@ public sealed class PgIoTimingHistoryLiveTests
         var stats = await TrendAsync(at => at > T0.AddMinutes(90), settings, stats: true);
         Assert.Equal(JsonValueKind.Null, stats.GetProperty("combinations")[0].GetProperty("avg_read_ms").ValueKind);
         Assert.Contains("switched on between", Note(stats), StringComparison.Ordinal);
+    }
+
+    /// <summary>#13645: a change with a failover in it can be the difference between two nodes. One without is a switch.</summary>
+    [Theory]
+    [InlineData(90, false, true)]
+    [InlineData(90, true, true)]
+    [InlineData(150, false, false)]
+    public async Task AChangeWithAStepToAnotherNodeInIt_SaysSo(int failoverMinute, bool stats, bool otherNode)
+    {
+        var root = await TrendAsync(at => at > T0.AddMinutes(90), [(0, "off"), (60, "off"), (120, "on"), (180, "on")], stats: stats, failoverMinute: failoverMinute);
+
+        Assert.Equal(otherNode, Assert.Single(root.GetProperty("io_timing_changes").EnumerateArray()).GetProperty("other_node").GetBoolean());
+        Assert.Equal(otherNode, Note(root).Contains("another node", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13645: the read of the I/O samples only says whether a change was another node's. Its failure keeps the change and claims neither.</summary>
+    [Fact]
+    public async Task UnreadableSamplesOfAChange_KeepTheChange_AndTheNodeIsNotKnown()
+    {
+        await TrendAsync(_ => true, [(0, "off"), (60, "off"), (120, "on"), (180, "on")], stats: true, failoverMinute: 90, beforeTheTool: async postgres =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var failures = new List<Exception>();
+            await using (var rename = postgres.CreateCommand("ALTER TABLE pg_io_stats RENAME COLUMN stats_reset TO stats_reset_gone"))
+            {
+                await rename.ExecuteNonQueryAsync(ct);
+            }
+
+            var timing = (await DarlingPgIoTiming.ReadOrUnreadAsync(postgres, ServerId, T0, T0.AddHours(3), failures.Add, ct)).Over(T0, T0.AddHours(3));
+
+            Assert.IsType<PostgresException>(Assert.Single(failures));
+            Assert.False(timing.ReadFailed);
+            Assert.Null(Assert.Single(timing.Changes).OtherNode);
+            var sentence = timing.ChangeSentence(t => t.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture))!;
+            Assert.Contains("not known", sentence, StringComparison.Ordinal);
+            Assert.DoesNotContain("switched", sentence, StringComparison.Ordinal);
+
+            await using var back = postgres.CreateCommand("ALTER TABLE pg_io_stats RENAME COLUMN stats_reset_gone TO stats_reset");
+            await back.ExecuteNonQueryAsync(ct);
+        });
     }
 
     /// <summary>#13660: the settings history only explains the latencies, so its failure leaves the rows and says "not known".</summary>

@@ -19,6 +19,10 @@ namespace PerformanceMonitorLite.Services;
 
 public partial class LocalDataService
 {
+    /// <summary>The marker in <see cref="DailySummaryRangeSql"/> for <see cref="CpuStampsArePlatformUtcAsync"/>'s answer, a literal
+    /// because the statement's parameters after $3 belong to the master scope.</summary>
+    private const string CpuPlatformUtcMarker = "/*cpu-platform-utc*/";
+
     /// <summary>The marker in <see cref="DailySummaryRangeSql"/> that the <c>queries</c> CTE's source text replaces (#11500).</summary>
     private const string DailyQueriesSourceMarker = "/*daily_queries_source*/";
 
@@ -28,7 +32,7 @@ public partial class LocalDataService
     /// <see cref="DailyHealthBandCalculator"/> computes the band, shared with the Darling viewer. <see cref="GetDailySummaryAsync"/>
     /// delegates here so the calendar cell and the drilled-in day agree.
     /// </summary>
-    private static readonly string DailySummaryRangeSql = @"
+    private static string DailySummaryRangeSql => @"
 WITH wait_per_type AS (
     SELECT date_trunc('day', collection_time) AS d, rtrim(wait_type) AS wait_type, SUM(delta_wait_time_ms) AS ms
     FROM v_wait_stats
@@ -91,10 +95,9 @@ cpu AS (
        configurable CPU threshold: this statement re-counts at read time, so binding it to a knob would
        recolour every past day the moment the knob moved. The count feeds a bar that scales with the window
        (DailyHealthThresholds.HighCpuCriticalSamplesFor). */
-    SELECT date_trunc('day', collection_time) AS d,
+    SELECT date_trunc('day', measured_utc) AS d,
            COUNT(*) FILTER (WHERE (sqlserver_cpu_utilization + COALESCE(other_process_cpu_utilization, 0)) >= 80) AS c
-    FROM v_cpu_utilization_stats
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3
+    FROM ({CpuSamplesSqlFor("($2 - INTERVAL 1 MICROSECOND)", "($3 - INTERVAL 1 MICROSECOND)", CpuPlatformUtcMarker)}) AS measured
     GROUP BY 1
 ),
 coll AS (
@@ -224,6 +227,8 @@ ORDER BY s.d";
            and the same day is judged the same way on both. */
         var retentionHorizon = DailySummaryRetentionHorizon(ReaderUtcNow());
 
+        var cpuPlatformUtc = await CpuStampsArePlatformUtcAsync(serverId) ? "TRUE" : "FALSE";
+
         async Task<List<DailySummaryRow>> ReadAsync(string queriesSource)
         {
             using var connection = await OpenConnectionAsync();
@@ -232,7 +237,8 @@ ORDER BY s.d";
             var sql = scoped
                 ? DailySummaryRangeSql.Replace("/*scope*/", SeparatelyMonitoredScope.BprFilter(separate, 4))
                 : DailySummaryRangeSql;
-            command.CommandText = sql.Replace(DailyQueriesSourceMarker, queriesSource, StringComparison.Ordinal);
+            command.CommandText = sql.Replace(DailyQueriesSourceMarker, queriesSource, StringComparison.Ordinal)
+                .Replace(CpuPlatformUtcMarker, cpuPlatformUtc, StringComparison.Ordinal);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = fromDate.Date });
             command.Parameters.Add(new DuckDBParameter { Value = toDate.Date });

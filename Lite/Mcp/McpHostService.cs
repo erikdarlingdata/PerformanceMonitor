@@ -107,7 +107,10 @@ public sealed class McpHostService : BackgroundService
             collectorFrequencyMinutes: schedules is null
                 ? null
                 : (serverId, collector) => schedules.GetFrequencyForStorageServer(serverManager, serverId, collector),
-            baselineCache: BaselineCache.For(duckDb)));
+            baselineCache: BaselineCache.For(duckDb))
+        {
+            LiveEngineEditionLookup = serverId => McpEngineCapability.LiveEngineEditionOf(serverManager, serverId)
+        });
     }
 
     /// <summary>

@@ -138,7 +138,8 @@ SELECT (
     /// The latest per-database Query Store configuration snapshot, optionally narrowed to the databases a read was scoped to. Reads
     /// <c>v_query_store_health</c>, the relation the grid and <c>get_query_store_health</c> answer from, so it never claims a state they would not confirm.
     /// <para>The database filter is evidence: a caller who scoped a read to one database needs THAT database's configuration, since a
-    /// server-wide answer would hide an off database behind a healthy one.</para>
+    /// server-wide answer would hide an off database behind a healthy one. A picked database answers from the newest capture that holds it
+    /// (#13645), up to <see cref="CollectorRuntimePrecondition.QueryStoreStateLookbackMinutes"/> before the server's newest.</para>
     /// </summary>
     public async Task<(List<CollectorRuntimePrecondition.QueryStoreDatabaseState> States, DateTime? ObservedUtc)>
         GetQueryStoreStatesAsync(int serverId, IReadOnlyList<string>? databaseNames = null, DateTime? endUtc = null)
@@ -148,11 +149,19 @@ SELECT (
         using var command = connection.CreateCommand();
         var dbClause = BuildDbInClause(databaseNames, "database_name", 2, out var dbValues);
 
-        command.CommandText = @"
+        var lookbackMinutes = dbValues.Count == 0
+            ? 0
+            : CollectorRuntimePrecondition.QueryStoreStateLookbackMinutes(CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                CollectorScheduleDefaults.ResolveFrequencyMinutes(
+                    "query_store_health", CollectorFrequencyMinutes?.Invoke(serverId, "query_store_health"), fleetOverride: null)));
+        var untilEnd = pastEnd is null ? "" : $" AND capture_time <= ${dbValues.Count + 2}";
+
+        command.CommandText = $@"
 SELECT database_name, actual_state, capture_time, interval_length_minutes, readonly_reason
 FROM v_query_store_health
-WHERE server_id = $1
-AND   capture_time = (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1" + (pastEnd is null ? "" : $" AND capture_time <= ${dbValues.Count + 2}") + ")" + dbClause + @"
+WHERE server_id = $1{untilEnd}
+AND   capture_time >= (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1{untilEnd}) - to_minutes({lookbackMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture)}){dbClause}
+QUALIFY row_number() OVER (PARTITION BY database_name ORDER BY capture_time DESC) = 1
 ORDER BY lower(database_name), database_name";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -162,7 +171,6 @@ ORDER BY lower(database_name), database_name";
             command.Parameters.Add(new DuckDBParameter { Value = bound });
 
         var states = new List<CollectorRuntimePrecondition.QueryStoreDatabaseState>();
-        DateTime? observedUtc = null;
 
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
@@ -171,14 +179,11 @@ ORDER BY lower(database_name), database_name";
                 reader.IsDBNull(0) ? string.Empty : reader.GetString(0),
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3), System.Globalization.CultureInfo.InvariantCulture),
-                reader.IsDBNull(4) ? null : Convert.ToInt32(reader.GetValue(4), System.Globalization.CultureInfo.InvariantCulture)));
-
-            observedUtc ??= reader.IsDBNull(2)
-                ? null
-                : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
+                reader.IsDBNull(4) ? null : Convert.ToInt32(reader.GetValue(4), System.Globalization.CultureInfo.InvariantCulture),
+                reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc)));
         }
 
-        return (states, observedUtc);
+        return CollectorRuntimePrecondition.NewestCapture(states);
     }
 
     /// <summary>

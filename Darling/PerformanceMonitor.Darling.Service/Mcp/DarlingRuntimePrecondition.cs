@@ -72,24 +72,28 @@ SELECT (
     /// The latest per-database Query Store configuration snapshot, optionally narrowed to one database. Reads <c>v_query_store_health</c>, the relation
     /// <c>get_query_store_health</c> answers from, so this never claims a state that tool would not confirm. $1 server_id, $2 database name or NULL for every database.
     /// <para>The filter is part of the evidence: a caller who asked <c>get_query_store_top</c> for one database needs that database's Query Store state,
-    /// and a server-wide answer would hide an off database behind a healthy sibling.</para>
+    /// and a server-wide answer would hide an off database behind a healthy sibling. $3 is how many minutes before the server's newest capture a
+    /// database's own newest may lie (#13645): a database that was offline then is not in the newest. Zero reads the newest capture alone.</para>
     /// </summary>
     public const string LatestQueryStoreStatesSql = @"
-SELECT database_name, actual_state, capture_time, interval_length_minutes, readonly_reason::integer
+SELECT DISTINCT ON (lower(database_name), database_name)
+    database_name, actual_state, capture_time, interval_length_minutes, readonly_reason::integer
 FROM v_query_store_health
 WHERE server_id = $1
-AND   capture_time = (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1)
+AND   capture_time >= (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1) - make_interval(mins => $3)
 AND   ($2::text[] IS NULL OR database_name = ANY($2))
-ORDER BY lower(database_name), database_name";
+ORDER BY lower(database_name), database_name, capture_time DESC";
 
-    /// <summary><see cref="LatestQueryStoreStatesSql"/> as of the end of a range that ends in the past (#13447). $3 is that end.</summary>
+    /// <summary><see cref="LatestQueryStoreStatesSql"/> as of the end of a range that ends in the past (#13447). $4 is that end.</summary>
     public const string QueryStoreStatesAsOfSql = @"
-SELECT database_name, actual_state, capture_time, interval_length_minutes, readonly_reason::integer
+SELECT DISTINCT ON (lower(database_name), database_name)
+    database_name, actual_state, capture_time, interval_length_minutes, readonly_reason::integer
 FROM v_query_store_health
 WHERE server_id = $1
-AND   capture_time = (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1 AND capture_time <= $3)
+AND   capture_time <= $4
+AND   capture_time >= (SELECT MAX(capture_time) FROM v_query_store_health WHERE server_id = $1 AND capture_time <= $4) - make_interval(mins => $3)
 AND   ($2::text[] IS NULL OR database_name = ANY($2))
-ORDER BY lower(database_name), database_name";
+ORDER BY lower(database_name), database_name, capture_time DESC";
 
     /// <summary>
     /// The <c>precondition</c> envelope when the collector serving this read recorded one on its most recent run, else <c>null</c>
@@ -738,12 +742,16 @@ ORDER BY lower(database_name), database_name";
     {
         var pastEnd = endUtc is { } end && WatchedRange.EndsInThePast(end, DateTime.UtcNow) ? endUtc : null;
         var states = new List<CollectorRuntimePrecondition.QueryStoreDatabaseState>();
-        DateTime? observedUtc = null;
+        var lookbackMinutes = databases.IsAll
+            ? 0
+            : CollectorRuntimePrecondition.QueryStoreStateLookbackMinutes(
+                await CollectorWatchReader.EffectiveIntervalMinutesAsync(postgres, serverId, QueryStoreHealthCollector.Instance.Name, cancellationToken));
 
         await using var command = postgres.CreateCommand(pastEnd is null ? LatestQueryStoreStatesSql : QueryStoreStatesAsOfSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddInt(command, serverId);
         command.Parameters.Add(databases.Parameter());
+        DarlingMcpReadParameters.AddInt(command, lookbackMinutes);
         if (pastEnd is { } bound)
         {
             DarlingMcpReadParameters.AddTimestamp(command, bound);
@@ -757,13 +765,10 @@ ORDER BY lower(database_name), database_name";
                 reader.IsDBNull(0) ? string.Empty : reader.GetString(0),
                 reader.IsDBNull(1) ? null : reader.GetString(1),
                 reader.IsDBNull(3) ? null : reader.GetInt64(3),
-                reader.IsDBNull(4) ? null : reader.GetInt32(4)));
-
-            observedUtc ??= reader.IsDBNull(2)
-                ? null
-                : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
+                reader.IsDBNull(4) ? null : reader.GetInt32(4),
+                reader.IsDBNull(2) ? null : DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc)));
         }
 
-        return (states, observedUtc);
+        return CollectorRuntimePrecondition.NewestCapture(states);
     }
 }
