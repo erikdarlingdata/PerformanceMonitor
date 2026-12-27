@@ -663,6 +663,8 @@ public static class ShowPlanParser
                 SerialDesiredMemoryKB = ParseLong(memEl.Attribute("SerialDesiredMemory")?.Value),
                 RequiredMemoryKB = ParseLong(memEl.Attribute("RequiredMemory")?.Value),
                 DesiredMemoryKB = ParseLong(memEl.Attribute("DesiredMemory")?.Value),
+                HasRequiredMemory = memEl.Attribute("RequiredMemory") != null,
+                HasDesiredMemory = memEl.Attribute("DesiredMemory") != null,
                 RequestedMemoryKB = ParseLong(memEl.Attribute("RequestedMemory")?.Value),
                 GrantedMemoryKB = ParseLong(memEl.Attribute("GrantedMemory")?.Value),
                 MaxUsedMemoryKB = ParseLong(memEl.Attribute("MaxUsedMemory")?.Value),
