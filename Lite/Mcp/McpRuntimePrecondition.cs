@@ -26,14 +26,16 @@ internal static class McpRuntimePrecondition
 {
     /// <summary>
     /// The <c>precondition</c> envelope when the collector recorded one on its most recent run, else <c>null</c> and the caller falls
-    /// through to its own <c>empty</c> or <c>unavailable</c> miss.
+    /// through to its own <c>empty</c> or <c>unavailable</c> miss. Over a <paramref name="range"/> that ends in the past, only its own newest
+    /// run counts (#13447).
     /// </summary>
     public static async Task<string?> StatusAsync(
         LocalDataService dataService,
         int serverId,
         string serverName,
         string collectorName,
-        bool isCloudSql = false)
+        bool isCloudSql = false,
+        (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
         string? status;
         string? errorMessage;
@@ -42,7 +44,7 @@ internal static class McpRuntimePrecondition
         try
         {
             (status, errorMessage, observedUtc) =
-                await dataService.GetLatestCollectorOutcomeAsync(serverId, collectorName);
+                await dataService.GetLatestCollectorOutcomeAsync(serverId, collectorName, range);
         }
         catch (Exception)
         {
@@ -150,7 +152,12 @@ internal static class McpRuntimePrecondition
         try
         {
             (status, errorMessage, observedUtc) =
-                await dataService.GetLatestCollectorOutcomeAsync(serverId, collectorName);
+                await dataService.GetLatestCollectorOutcomeAsync(serverId, collectorName, range);
+            /* #13447: with no run inside a past range the judge below says that nothing watched it. */
+            if (status is null && range is not null)
+            {
+                (status, errorMessage, observedUtc) = await dataService.GetLatestCollectorOutcomeAsync(serverId, collectorName);
+            }
         }
         catch (Exception)
         {
@@ -305,13 +312,15 @@ internal static class McpRuntimePrecondition
 
     /// <summary>
     /// The <c>precondition</c> envelope when the recorded Query Store configuration says the databases the read covered are not
-    /// recording runtime statistics, else <c>null</c> (no snapshot yet, or one database in scope is READ_WRITE).
+    /// recording runtime statistics, else <c>null</c> (no snapshot yet, or one database in scope is READ_WRITE). A past
+    /// <paramref name="endUtc"/> is answered by the configuration stored then (#13447).
     /// </summary>
     public static async Task<string?> QueryStoreStatusAsync(
         LocalDataService dataService,
         int serverId,
         string serverName,
-        string? databaseName)
+        string? databaseName,
+        DateTime? endUtc = null)
     {
         List<CollectorRuntimePrecondition.QueryStoreDatabaseState> states;
         DateTime? observedUtc;
@@ -320,7 +329,8 @@ internal static class McpRuntimePrecondition
         {
             (states, observedUtc) = await dataService.GetQueryStoreStatesAsync(
                 serverId,
-                string.IsNullOrEmpty(databaseName) ? null : new[] { databaseName });
+                string.IsNullOrEmpty(databaseName) ? null : new[] { databaseName },
+                endUtc);
         }
         catch (Exception)
         {

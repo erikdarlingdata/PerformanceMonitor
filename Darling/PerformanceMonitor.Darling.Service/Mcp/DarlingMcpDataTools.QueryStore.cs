@@ -191,7 +191,7 @@ public sealed partial class DarlingMcpDataTools
                     return await UnwatchedMissAsync(
                         postgres, resolved.ServerId, resolved.ServerName, "query_store_stats", requestedStart, now,
                         async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
-                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", (requestedStart, windowEnd), cancellationToken),
                         rolledUp: tablePlan is not null,
                         $"No Query Store query on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
                         $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken, heldFrom: tablePlan?.ReadStart)
@@ -247,10 +247,10 @@ public sealed partial class DarlingMcpDataTools
                        records actual_state per database every hour for exactly this purpose. Asking it turns
                        a hedge into a fact plus the ALTER DATABASE that fixes it, and it answers for the
                        database this read was scoped to rather than for the server's most flattering one. */
-                    ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
+                    ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, windowEnd, cancellationToken)
                     /* And the collector's own last run, for the case Query Store is on and the collector is
                        the thing that cannot read it. */
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", (requestedStart, windowEnd), cancellationToken)
                     /* #6181: a server just added stores no Query Store row until its first interval closes. When none was
                        ever stored but Query Store is READ_WRITE and the collector's last run succeeded, say that instead of
                        "may not be enabled". */
@@ -290,8 +290,8 @@ public sealed partial class DarlingMcpDataTools
                 if (await PurgedRawAnswerAsync(
                     postgres, resolved, "query_store", "query_store_stats", requestedStart, now, ranFacts, "Query Store", "no query can be ranked",
                     async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
-                        ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
-                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
+                        ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, windowEnd, cancellationToken)
+                        ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", (requestedStart, windowEnd), cancellationToken),
                     cancellationToken,
                     () => Task.FromResult(IntervalTableFinding(tablePlan, now, ranFacts.SuccessfulRunsInWindow ?? 0))) is { } purged)
                 {

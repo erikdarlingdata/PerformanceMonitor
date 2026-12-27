@@ -70,7 +70,7 @@ public sealed class McpHotspotTools
             if (samples.Count == 0)
             {
                 var emptyBase = await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats", awsRdsKind: AwsRdsKind.None)
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats");
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats", range: (windowStartUtc, windowEndUtc));
                 if (emptyBase is not null) return emptyBase;
 
                 var notice = await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowStartUtc, windowEndUtc, "tempdb_stats");

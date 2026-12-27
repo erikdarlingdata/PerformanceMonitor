@@ -133,7 +133,7 @@ public sealed class DarlingMcpPgCronTools
                         cancellationToken, start);
                 }
 
-                var other = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken);
+                var other = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (other is not null) return other;
 
                 if (string.Equals(latest, "ERROR", StringComparison.OrdinalIgnoreCase))

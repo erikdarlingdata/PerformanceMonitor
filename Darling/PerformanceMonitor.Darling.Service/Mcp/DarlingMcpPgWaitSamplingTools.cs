@@ -82,7 +82,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
                 return BuildInsightsJson(resolved.DisplayName, hours_back, insightsPage, limit, full_text, insightsNotice);
             }
 
-            var insightsNote = InsightsNote(await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", cancellationToken));
+            var insightsNote = InsightsNote(await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken));
 
             /* #3541 A7: the caller's limit + 1 as the fetch, the extra row as the observed truncation
                signal - and the window's sample count rides on the same statement, so the shares below
@@ -115,7 +115,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
                 var bare = await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_sampling", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_sampling", cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_sampling", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (bare is not null)
                 {
                     return bare;

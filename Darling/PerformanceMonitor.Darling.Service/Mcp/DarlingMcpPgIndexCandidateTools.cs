@@ -244,9 +244,9 @@ public sealed class DarlingMcpPgIndexCandidateTools
     {
         var envelope = collector == PgIndexCandidateComposition.ForeignKeyCollector
             ? await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken)
-                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", cancellationToken)
+                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_index_gaps", (start, end), cancellationToken)
             : await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken)
-                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", cancellationToken);
+                ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_predicate_stats", (start, end), cancellationToken);
 
         if (envelope is not null)
         {

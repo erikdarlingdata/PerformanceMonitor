@@ -94,7 +94,7 @@ public sealed class DarlingMcpPgSequenceCapacityTools
             if (stored.Count == 0)
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_sequence_capacity", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_sequence_capacity", cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_sequence_capacity", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (unmet is not null) return unmet;
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,

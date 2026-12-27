@@ -154,7 +154,7 @@ public sealed class DarlingMcpForcedPlanTools
                 /* #6753: no capture in the window is "could have it, does not now" (unavailable), as get_query_store_hints says for
                    the same state. Query Store OFF or in ERROR in every database in scope is a setup step, so it answers precondition. */
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store_forced_plans", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
+                    ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, windowEnd, cancellationToken)
                     ?? await NoCaptureAnswerAsync(postgres, resolved.ServerName, "query_store_forced_plans", "forced-plan capture", where, hours_back, start, windowEnd, cancellationToken);
             }
 
@@ -302,7 +302,7 @@ public sealed class DarlingMcpForcedPlanTools
             if (read.Captures.Count == 0)
             {
                 return await HintsNotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, cancellationToken)
-                    ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken)
+                    ?? await DarlingRuntimePrecondition.QueryStoreStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, databases, windowEnd, cancellationToken)
                     ?? await NoCaptureAnswerAsync(postgres, resolved.ServerName, "query_store_hints", "Query Store hint capture", where, hours_back, start, windowEnd, cancellationToken);
             }
 

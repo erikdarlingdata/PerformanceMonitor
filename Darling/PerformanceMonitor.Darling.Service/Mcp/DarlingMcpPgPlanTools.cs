@@ -603,7 +603,7 @@ public sealed class DarlingMcpPgPlanTools
         }
 
         var precondition = await DarlingRuntimePrecondition.StatusAsync(
-            postgres, serverId, serverName, "pg_plan_capture_readiness", cancellationToken);
+            postgres, serverId, serverName, "pg_plan_capture_readiness", (windowEnd.AddHours(-hoursBack), windowEnd), cancellationToken);
         if (precondition != null)
         {
             return precondition;

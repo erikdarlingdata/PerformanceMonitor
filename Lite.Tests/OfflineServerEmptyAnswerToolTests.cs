@@ -140,6 +140,33 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         Assert.DoesNotContain("genuine all-clear", answer, StringComparison.Ordinal);
     }
 
+    /// <summary>#13447: a past range is explained by its own newest run, a range that ends now by the newest of all. Darling's twin has the same cases.</summary>
+    [Theory]
+    [InlineData("SUCCESS", "PERMISSIONS", 3, "empty")]
+    [InlineData("PERMISSIONS", "SUCCESS", 3, "precondition")]
+    [InlineData(null, "PERMISSIONS", 3, "unavailable")]
+    [InlineData("SUCCESS", "PERMISSIONS", 0, "precondition")]
+    public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays(string? then, string today, int endedDaysAgo, string status)
+    {
+        var end = DateTime.UtcNow.AddDays(-endedDaysAgo).AddSeconds(-30);
+        for (var minutes = 0; minutes <= 180; minutes += 15)
+        {
+            await SeedCollectionLogAsync("cpu_utilization", end.AddMinutes(-minutes), "SUCCESS", rows: 0);
+            if (then is not null)
+            {
+                await SeedCollectionLogAsync("deadlocks", end.AddMinutes(-minutes), then, rows: 0);
+            }
+        }
+
+        await SeedCollectionLogAsync("deadlocks", DateTime.UtcNow, today, rows: 0);
+        var asOf = endedDaysAgo == 0 ? null : end.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+
+        var answer = await McpBlockingTools.GetDeadlocks(new LocalDataService(_duckDb), _serverManager, ServerName, 2, as_of: asOf);
+
+        Assert.True(status == JsonDocument.Parse(answer).RootElement.GetProperty("status").GetString(), answer);
+        Assert.Equal(then is null, answer.Contains("did not run in this range", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// #13030: a good CPU run is no evidence about blocking. The offline answer names the collector that did not run, or the time blocking was
     /// last watched, through the event list and through a window wrapper, which adds no second notice.

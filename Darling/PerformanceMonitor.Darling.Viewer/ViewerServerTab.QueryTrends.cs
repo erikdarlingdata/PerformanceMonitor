@@ -162,7 +162,7 @@ public partial class ViewerServerTab
     /// <summary>Why an empty trend chart is not an all-clear, or null (#13021): the engine gap or named skip first, then the watched range.</summary>
     private async Task<string?> TrendUnwatchedAsync(string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw)
     {
-        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0, (startUtc, endUtc));
         return visibility == System.Windows.Visibility.Visible
             ? text
             : await _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw, ViewerReadScope.Current);

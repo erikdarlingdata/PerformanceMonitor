@@ -98,7 +98,7 @@ public sealed class DarlingMcpPgWraparoundTablesTools
             if (latest is null)
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_wraparound_tables", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_wraparound_tables", cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_wraparound_tables", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (unmet is not null) return unmet;
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,

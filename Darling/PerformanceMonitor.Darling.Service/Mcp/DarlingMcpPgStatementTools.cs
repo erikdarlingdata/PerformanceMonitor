@@ -184,7 +184,7 @@ public sealed class DarlingMcpPgStatementTools
                        mutable at runtime, so nothing decided at connect time could report it and then stop
                        reporting it when somebody acts on the advice. */
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_statement_stats", cancellationToken)
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_statement_stats", (windowStart, windowEnd), cancellationToken)
                     /* #12963: rows were stored in the window and purged. Asked before the two answers below, which read the runs as an idle
                        window or a setup fault. */
                     ?? await DarlingMcpWindowNotice.NotHeldStatusAsync(
@@ -224,7 +224,7 @@ public sealed class DarlingMcpPgStatementTools
             /* #12055: the newest Performance Insights run's setup state, read only when the window holds no Performance Insights rows (rows say it all). A failed read is null. */
             var insightsStatus = statementWaits.InsightsRows == true
                 ? null
-                : await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", cancellationToken);
+                : await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", (windowStart, windowEnd), cancellationToken);
             return Capped(
                 WithRange(BuildTopQueriesJson(resolved.DisplayName, hoursBack, page, limit, evictions, notice, full_text, statementWaits, insightsStatus), isRange, windowStart, windowEnd),
                 moreThanPage);
@@ -693,7 +693,7 @@ public sealed class DarlingMcpPgStatementTools
             return (PgQueryDetailStatus.NotCollected, rdsOnly);
         }
 
-        if (await DarlingRuntimePrecondition.MessageAsync(postgres, serverId, serverName, collector, cancellationToken) is { } precondition)
+        if (await DarlingRuntimePrecondition.MessageAsync(postgres, serverId, serverName, collector, (start, end), cancellationToken) is { } precondition)
         {
             return (PgQueryDetailStatus.Precondition, precondition);
         }

@@ -63,7 +63,7 @@ public sealed class McpDefaultTraceTools
             if (rows.Count == 0)
                 return McpHelpers.WithDatabase(await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "default_trace_events", awsRdsKind: AwsRdsKind.None), database)
                     /* #9107: a server whose default trace is turned off needs setup: the capability gap above wins, then this. */
-                    ?? McpHelpers.WithDatabase(await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "default_trace_events"), database)
+                    ?? McpHelpers.WithDatabase(await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "default_trace_events", range: (windowEnd.AddHours(-hours_back), windowEnd)), database)
                     /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Darling's twin. */
                     ?? await McpRuntimePrecondition.NeverRanAsync(dataService, resolved.ServerId, resolved.DisplayName, "default_trace_events",
                         await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.StatusForDatabase("empty",

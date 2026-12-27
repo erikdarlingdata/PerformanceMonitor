@@ -111,6 +111,92 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
         });
     }
 
+    /// <summary>
+    /// #13447: the newest run inside a past range explains its empty answer, whatever the collector's newest run says today. A range that ends
+    /// now still names today's problem.
+    /// </summary>
+    [Theory]
+    [InlineData("health", "SUCCESS", "SESSION_MISSING", 3, "empty")]
+    [InlineData("health", "SESSION_MISSING", "SUCCESS", 3, "precondition")]
+    [InlineData("health", null, "SESSION_MISSING", 3, "unavailable")]
+    [InlineData("health", "SUCCESS", "SESSION_MISSING", 0, "precondition")]
+    [InlineData("query_store_trend", "SUCCESS", "PERMISSIONS", 3, "empty")]
+    [InlineData("query_store_trend", "PERMISSIONS", "SUCCESS", 3, "precondition")]
+    [InlineData("query_store_trend", null, "PERMISSIONS", 3, "unavailable")]
+    [InlineData("query_store_trend", "SUCCESS", "PERMISSIONS", 0, "precondition")]
+    [InlineData("regressions", "PERMISSIONS", "SUCCESS", 3, "precondition")]
+    public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays_AgainstDevPostgres(string read, string? then, string today, int endedDaysAgo, string status)
+    {
+        var collector = read == "health" ? "system_health_events" : "query_store";
+        var name = $"darling-mcp-past-{read}-{then}-{endedDaysAgo}";
+        await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var now = WindowFloorLiveHarness.AnchorNow();
+            var end = now.AddDays(-endedDaysAgo);
+            await WindowFloorLiveHarness.SeedServerAsync(connection, name, now.AddDays(-30), collector, null, 60, now, Tables, ct);
+            await SeedRunsAsync(connection, name, "cpu_utilization", end.AddHours(-26), now, "SUCCESS", null, ct);
+            if (then is not null)
+            {
+                await SeedRunsAsync(connection, name, collector, end.AddHours(-26), end.AddMinutes(-2), then, then == "SUCCESS" ? null : "refused then", ct);
+            }
+
+            await SeedRunsAsync(connection, name, collector, now, now, today, today == "SUCCESS" ? null : "refused today", ct);
+            if (read == "health")
+            {
+                await SeedRowsAsync(connection, name, "health_other_type", end, ct);
+            }
+            else if (read == "query_store_trend")
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id)
+VALUES ($1, $2, $3, $4, $5, 1, 1, 'Regular', $2, 10, 1000, 1000, 1)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddHours(-30)), ServerIdHelper.GetDeterministicHashCode(name), name, Db);
+            }
+
+            var asOf = endedDaysAgo == 0 ? null : end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            var json = read switch
+            {
+                "health" => await DarlingMcpHealthParserTools.GetMemoryNodeOOM(postgres, name, 24, 50, as_of: asOf),
+                "regressions" => await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, name, 24, as_of: asOf, cancellationToken: ct),
+                _ => await DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, name, 24, asOf, cancellationToken: ct),
+            };
+
+            Assert.True(status == DarlingMcpTestData.StatusOf(json), json);
+            Assert.Equal(status == "precondition" && endedDaysAgo == 0, json.Contains("refused today", StringComparison.Ordinal));
+            if (then is null)
+            {
+                Assert.Contains("did not run in this range, so nothing was watched.", json, StringComparison.Ordinal);
+            }
+        });
+    }
+
+    /// <summary>#13447: Query Store turned off today does not explain a past range, and one that was off then does.</summary>
+    [Theory]
+    [InlineData("READ_WRITE", "OFF", false)]
+    [InlineData("OFF", "READ_WRITE", true)]
+    public async Task APastRange_IsExplainedByTheQueryStoreStateStoredThen_AgainstDevPostgres(string then, string today, bool named)
+    {
+        var name = $"darling-mcp-past-qs-state-{then}";
+        await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), ["query_store"], [name], [.. Tables, "query_store_health"], async (connection, postgres, _) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var now = WindowFloorLiveHarness.AnchorNow();
+            var end = now.AddDays(-3);
+            await WindowFloorLiveHarness.SeedServerAsync(connection, name, now.AddDays(-30), "query_store", end.AddHours(-26), 60, now, [.. Tables, "query_store_health"], ct);
+            foreach (var (at, state) in new[] { (end.AddHours(-2), then), (now, today) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, desired_state) VALUES ($1, $2, $3, $4, $5, $6, $6)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerIdHelper.GetDeterministicHashCode(name), name, Db, state);
+            }
+
+            var json = await DarlingMcpDataTools.GetQueryStoreTop(postgres, name, 24, 10, as_of: end.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct);
+
+            Assert.True(named == (DarlingMcpTestData.StatusOf(json) == "precondition"), json);
+        });
+    }
+
     /// <summary>The word for each state, under <c>hints</c> and beside <c>status</c>. An answer that is not <c>empty</c> is the same string.</summary>
     [Theory]
     [InlineData("all_clear", "empty")]

@@ -150,7 +150,7 @@ public sealed class DarlingMcpInstanceEventsTools
             {
                 gateStatus ??= (missingEvents is null ? null : McpHelpers.Status("precondition", missingEvents))
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", cancellationToken);
+                        postgres, resolved.ServerId, resolved.DisplayName, "instance_cloud_events", (windowStart, windowEnd), cancellationToken);
                 if (gateStatus is null)
                 {
                     (gateStatus, failedNote, judged) = await Shared.FailedRunsAsync(
@@ -337,7 +337,7 @@ public sealed class DarlingMcpInstanceEventsTools
         NpgsqlDataSource postgres, int serverId, string serverName, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken) =>
         Shared.PreconditionMessage(
             await DarlingEngineCapability.NotCollectedStatusAsync(postgres, serverId, serverName, "instance_cloud_metrics", cancellationToken)
-            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "instance_cloud_metrics", cancellationToken))
+            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "instance_cloud_metrics", (windowStart, windowEnd), cancellationToken))
         ?? await Shared.UnwatchedSentenceAsync(postgres, serverId, "instance_cloud_metrics", windowStart, windowEnd, logger, cancellationToken);
 
     /// <summary>Why no snapshot is in the window. Purged rows come before the refusal, which can be newer than the window (#13143).</summary>
@@ -355,7 +355,7 @@ public sealed class DarlingMcpInstanceEventsTools
             : Shared.WithFailure(verdict.Sentence, await Shared.RefusedRunAsync(postgres, serverId, "instance_cloud_state", windowStart, windowEnd, logger, cancellationToken));
         return (verdict.Kind == WatchKind.NotHeld
             ? verdict.Sentence
-            : Shared.PreconditionMessage(await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "instance_cloud_state", cancellationToken))
+            : Shared.PreconditionMessage(await DarlingRuntimePrecondition.StatusAsync(postgres, serverId, serverName, "instance_cloud_state", (windowStart, windowEnd), cancellationToken))
                 ?? unwatched, null);
     }
 }

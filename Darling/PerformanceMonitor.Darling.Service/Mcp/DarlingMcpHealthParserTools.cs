@@ -970,7 +970,7 @@ public sealed class DarlingMcpHealthParserTools
 
         /* #10212: the precondition answers only where the window holds no measured answer, so it comes after rung 1 and the truncation rung above
            (events of this type captured, or a truncated run in the window, are measured) and before the rungs that say nothing was measured. */
-        if (await DarlingRuntimePrecondition.StatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, cancellationToken) is { } precondition)
+        if (await DarlingRuntimePrecondition.StatusAsync(postgres, c.ServerId, c.DisplayName, SystemHealthCollectorName, (c.WindowEnd.AddHours(-hoursBack), c.WindowEnd), cancellationToken) is { } precondition)
         {
             return precondition;
         }

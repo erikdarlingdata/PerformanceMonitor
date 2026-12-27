@@ -91,7 +91,7 @@ public sealed class DarlingMcpPgIndexGapsTools
             if (stored.Count == 0)
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (unmet is not null) return unmet;
 
                 /* #12137: the collector stores a row only for a finding, so no row means either "ran and found nothing" or "has not run yet". Only a clean run in the

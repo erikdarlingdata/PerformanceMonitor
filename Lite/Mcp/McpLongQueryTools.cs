@@ -81,7 +81,7 @@ public sealed class McpLongQueryTools
                        is missing. The precondition answer names that state instead of quietly blaming a knob
                        that is already switched on. */
                     ?? McpHelpers.WithDatabase(
-                        await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "long_query_completions"), database);
+                        await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "long_query_completions", range: (windowEnd.AddHours(-hours_back), windowEnd)), database);
                 if (unmet != null)
                 {
                     return unmet;

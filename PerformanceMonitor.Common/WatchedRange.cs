@@ -231,6 +231,13 @@ public sealed record WatchedRange(
     /// <summary>A range that ends in the future is judged up to now.</summary>
     public static DateTime ClipEnd(DateTime endUtc, DateTime nowUtc) => endUtc <= nowUtc ? endUtc : nowUtc;
 
+    /// <summary>How long after its end a range still counts as one that ends now: the time a page or a caller takes to ask.</summary>
+    public static readonly TimeSpan EndsNowTolerance = TimeSpan.FromMinutes(5);
+
+    /// <summary>The one definition of a range that ends in the past (#13447). The newest run inside such a range explains an empty
+    /// answer, and the newest run of all explains one that ends now.</summary>
+    public static bool EndsInThePast(DateTime endUtc, DateTime nowUtc) => endUtc < nowUtc - EndsNowTolerance;
+
     /// <summary>Whether a run stored rows, or may have, so that where the stored rows start can change the verdict.</summary>
     public bool CanHaveLostRows =>
         RefusedRowsStored > 0 || (RowsStored != 0 && (LastOkUtc ?? PriorOkUtc) is not null);

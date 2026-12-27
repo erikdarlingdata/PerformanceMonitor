@@ -1568,7 +1568,7 @@ public sealed class McpHealthTools
                 }
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or healthy-empty message. */
-                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks");
+                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks", range: (windowEnd.AddHours(-hours_back), windowEnd));
                 if (precondition != null)
                 {
                     return precondition;
@@ -1708,9 +1708,9 @@ public sealed class McpHealthTools
                 }
 
                 /* #10212: the blocked-process-report collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
-                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report")
+                var precondition = await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "blocked_process_report", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     /* get_blocking_stats also reads the deadlocks collector, so its newest run is asked second. */
-                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks");
+                    ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "deadlocks", range: (windowEnd.AddHours(-hours_back), windowEnd));
                 if (precondition != null)
                 {
                     return precondition;

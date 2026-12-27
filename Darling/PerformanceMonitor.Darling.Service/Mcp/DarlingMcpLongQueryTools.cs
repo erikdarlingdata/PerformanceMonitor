@@ -115,7 +115,7 @@ public sealed class DarlingMcpLongQueryTools
                        is missing. The precondition answer names that state instead of quietly blaming a knob
                        that is already switched on. */
                     ?? McpHelpers.WithDatabase(
-                        await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "long_query_completions", cancellationToken),
+                        await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "long_query_completions", (windowStart, windowEnd), cancellationToken),
                         databaseFilter.Describe());
                 if (unmet != null)
                 {

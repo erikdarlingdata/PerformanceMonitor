@@ -279,14 +279,15 @@ public partial class ServerTab : UserControl
     /// For a grid whose only message is its empty text (#12805): with no rows it says the note in place of
     /// <paramref name="ownText"/>. A grid with rows reads nothing.
     /// </summary>
-    private System.Threading.Tasks.Task ShowGridNoteAsync(DataGrid grid, string collectorName, int rowCount, string ownText) =>
-        ShowGridNoteAsync(grid, rowCount, ownText, () => GridNoteAsync(collectorName));
+    private System.Threading.Tasks.Task ShowGridNoteAsync(
+        DataGrid grid, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range) =>
+        ShowGridNoteAsync(grid, rowCount, ownText, () => GridNoteAsync(collectorName, range));
 
     /// <summary>The note of an empty grid, or null. The whole-server note wins over everything but the engine's.</summary>
-    private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName)
+    private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName, (DateTime StartUtc, DateTime EndUtc)? range)
     {
         var note = await ReadGridNoteAsync(
-            _dataService, _serverId, _server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition);
+            _dataService, _serverId, _server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition, range);
 
         return EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is null
             ? NothingNote ?? note
@@ -315,14 +316,14 @@ public partial class ServerTab : UserControl
     /// <summary>The engine gap, skipped-run or never-ran sentence for an empty grid, or null. A failed read makes no claim.</summary>
     internal static async System.Threading.Tasks.Task<string?> ReadGridNoteAsync(
         LocalDataService data, int serverId, string serverName, bool isAzureSqlDatabase, string collectorName,
-        AwsRdsKind awsRdsKind, int sqlMajorVersion, int engineEdition)
+        AwsRdsKind awsRdsKind, int sqlMajorVersion, int engineEdition, (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
         string? skipped = null;
         var runs = CollectorRunHistory.Empty;
         try
         {
             (skipped, runs) = await System.Threading.Tasks.Task.Run(async () =>
-                (await SkippedRunNoteAsync(data, serverId, serverName, collectorName), await data.GetCollectorRunHistoryAsync(serverId)));
+                (await SkippedRunNoteAsync(data, serverId, serverName, collectorName, range), await data.GetCollectorRunHistoryAsync(serverId)));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -418,7 +419,7 @@ public partial class ServerTab : UserControl
     /// Fills the tempdb tab's note (#6861). It reads the collector's last run and its latest tempdb_stats run only when the window
     /// has no tempdb rows and the engine does not rule the collector out. A failed read leaves no note.
     /// </summary>
-    private async System.Threading.Tasks.Task ShowTempDbOutcomeAsync(int rowCount)
+    private async System.Threading.Tasks.Task ShowTempDbOutcomeAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range)
     {
         string? status = null;
         string? errorMessage = null;
@@ -437,7 +438,7 @@ public partial class ServerTab : UserControl
                 if (collectorLastRunUtc is not null)
                 {
                     (status, errorMessage, observedUtc) =
-                        await System.Threading.Tasks.Task.Run(() => _dataService.GetLatestCollectorOutcomeAsync(_serverId, "tempdb_stats"));
+                        await System.Threading.Tasks.Task.Run(() => _dataService.GetLatestCollectorOutcomeAsync(_serverId, "tempdb_stats", range));
                 }
             }
             catch (Exception ex) when (!ReadScope.IsCancelled)

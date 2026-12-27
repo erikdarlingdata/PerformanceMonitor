@@ -92,7 +92,7 @@ public sealed class DarlingMcpPgHostStatsTools
                 /* Engine first, so an Aurora target is never told to install an extension it cannot. Then the collector's own recorded outcome: EXTENSION_MISSING names
                    system_stats, PERMISSIONS names the grant. Only a collector that is running clean with no row in the window falls through to unavailable. */
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_host_stats", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_host_stats", cancellationToken);
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "pg_host_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (unmet is not null) return unmet;
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,

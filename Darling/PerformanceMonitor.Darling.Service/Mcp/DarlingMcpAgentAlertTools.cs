@@ -77,7 +77,7 @@ public sealed class DarlingMcpAgentAlertTools
             if (!read.HasCapture)
             {
                 var bare = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts", cancellationToken)
-                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken)
                     /* #6874: the gate is !IsAzureSqlDb && !IsAwsRds && !IsAzureManagedInstance. The engine half is answered above, so AWS RDS
                        is the one candidate left. Since #6894 the registry records the RDS fact on every connect and the capability read above answers
                        not_collected for it, so this route is reached only by a server no connect has stamped yet (or a read that failed). The

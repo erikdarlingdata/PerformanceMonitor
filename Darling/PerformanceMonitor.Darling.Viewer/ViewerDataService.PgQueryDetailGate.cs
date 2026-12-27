@@ -108,7 +108,7 @@ public sealed partial class ViewerDataService
             {
                 try
                 {
-                    var (status, errorMessage, observedUtc) = await GetLatestCollectorOutcomeAsync(server.ServerId, collector, cancellationToken);
+                    var (status, errorMessage, observedUtc) = await GetLatestCollectorOutcomeAsync(server.ServerId, collector, (startUtc, endUtc), cancellationToken);
                     return ViewerServerTab.CollectorOutcomeNote(server.DisplayName, collector, status, errorMessage, observedUtc);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)

@@ -69,7 +69,7 @@ public sealed partial class ViewerDataService
         var (text, _) = await ViewerServerTab.ReadEngineGapStateAsync(
             (serverId, collector) => GetCollectorLastRunAsync(serverId, collector, cancellationToken), null,
             server.ServerId, server.DisplayName, server.EngineEdition, server.EngineKind, "agent_alerts", 0,
-            (serverId, collector) => GetLatestCollectorOutcomeAsync(serverId, collector, cancellationToken), server.AwsRdsKind,
+            (serverId, collector) => GetLatestCollectorOutcomeAsync(serverId, collector, (windowEndUtc.AddHours(-hoursBack), windowEndUtc), cancellationToken), server.AwsRdsKind,
             () => GetServiceStartedAsync(cancellationToken), isCloudSql: server.IsCloudSql);
         if (!string.IsNullOrEmpty(text))
         {

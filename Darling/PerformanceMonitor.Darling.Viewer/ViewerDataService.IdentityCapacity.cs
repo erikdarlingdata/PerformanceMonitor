@@ -68,7 +68,7 @@ public sealed partial class ViewerDataService
            the monitored server's own sentence, as get_identity_capacity says it. A diagnostic read that fails leaves the honest miss. */
         try
         {
-            var (status, errorMessage, observedUtc) = await GetLatestCollectorOutcomeAsync(server.ServerId, "identity_capacity", cancellationToken);
+            var (status, errorMessage, observedUtc) = await GetLatestCollectorOutcomeAsync(server.ServerId, "identity_capacity", (windowEndUtc.AddHours(-hoursBack), windowEndUtc), cancellationToken);
             var note = ViewerServerTab.CollectorOutcomeNote(server.DisplayName, "identity_capacity", status, errorMessage, observedUtc);
             if (!string.IsNullOrEmpty(note))
             {

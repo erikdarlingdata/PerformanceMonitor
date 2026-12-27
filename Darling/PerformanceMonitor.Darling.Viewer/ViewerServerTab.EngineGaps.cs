@@ -255,11 +255,12 @@ public partial class ViewerServerTab
     /// <summary>The collectors a read has seen run for this tab's server. It is used on the UI thread only.</summary>
     private readonly HashSet<string> _collectorsSeenToRun = new(StringComparer.Ordinal);
 
-    private Task<(string Text, Visibility Visibility)> EngineGapStateAsync(string collectorName, int rowCount) =>
+    private Task<(string Text, Visibility Visibility)> EngineGapStateAsync(
+        string collectorName, int rowCount, (DateTime StartUtc, DateTime EndUtc)? range = null) =>
         ReadEngineGapStateAsync(
             (serverId, collector) => _dataService.GetCollectorLastRunAsync(serverId, collector), _collectorsSeenToRun,
             _server.ServerId, _server.DisplayName, _server.EngineEdition, _server.EngineKind, collectorName, rowCount,
-            (serverId, collector) => _dataService.GetLatestCollectorOutcomeAsync(serverId, collector), _server.AwsRdsKind,
+            (serverId, collector) => _dataService.GetLatestCollectorOutcomeAsync(serverId, collector, range), _server.AwsRdsKind,
             () => _dataService.GetServiceStartedAsync(), _server.SqlMajorVersion ?? 0, _server.IsCloudSql);
 
     /// <summary>
@@ -292,18 +293,18 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// Why an empty surface over a range is not an all-clear (#12948), or null when it is one: the engine gap or named skip first,
-    /// then the judge's sentence. <paramref name="orCollectorName"/> is a second collector whose rows the surface also shows.
+    /// then the judge's sentence. A skip after a past range does not explain it (#13447). <paramref name="orCollectorName"/> is a second collector whose rows the surface also shows.
     /// </summary>
     private async Task<string?> EmptyRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, string? orCollectorName = null)
     {
-        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0, (startUtc, endUtc));
         return visibility == Visibility.Visible ? text : await UnwatchedSentenceAsync(collectorName, startUtc, endUtc, orCollectorName);
     }
 
     /// <summary><see cref="EmptyRangeNoteAsync"/> for a grid that may have read a rollup, see <see cref="ViewerDataService.EmptyRangeClaimAsync"/>.</summary>
     private async Task<string?> EmptyRoutedRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw)
     {
-        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0, (startUtc, endUtc));
         return visibility == Visibility.Visible ? text
             : await _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw);
     }
@@ -311,7 +312,7 @@ public partial class ViewerServerTab
     /// <summary><see cref="EmptyRangeNoteAsync"/> for a surface of a capture-session collector, which can also have lost events (#13066).</summary>
     private async Task<string?> EmptyCaptureNoteAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc, string? orCollectorName = null)
     {
-        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0, (startUtc, endUtc));
         return visibility == Visibility.Visible ? text : await UnwatchedOrLossAsync(collectorName, ownText, startUtc, endUtc, orCollectorName);
     }
 
@@ -328,17 +329,19 @@ public partial class ViewerServerTab
     /// </summary>
     /// <param name="keepsOwnEmptyText">Whether the element has its own words for an empty surface with no note
     /// (the Trace Flags grid: "No trace flags are enabled"). The note's sentence replaces them where it applies.</param>
-    private async Task ShowEngineGapAsync(TextBlock message, string collectorName, int rowCount, bool keepsOwnEmptyText = false)
+    /// <param name="range">The range the surface was read over, or null for one that shows the newest state.</param>
+    private async Task ShowEngineGapAsync(TextBlock message, string collectorName, int rowCount, bool keepsOwnEmptyText = false,
+        (DateTime StartUtc, DateTime EndUtc)? range = null)
     {
         if (!keepsOwnEmptyText)
         {
-            var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
+            var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount, range);
             PerformanceMonitor.Ui.EmptyState.SetMessage(message, text);
             message.Visibility = visibility;
             return;
         }
 
-        await SetOwnNoDataTextAsync(message, collectorName, rowCount, range: null);
+        await SetOwnNoDataTextAsync(message, collectorName, rowCount, range: range);
         message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

@@ -105,7 +105,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "Memory grant charts draw", () => RenderMemoryGrantCharts(grantChartTask.Result, startUtc, endUtc));
         ClientStep(timer, "Memory pressure events chart draw", () => RenderMemoryPressureEventsChart(pressureTask.Result, startUtc, endUtc));
         await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressureTask.Result);
-        await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureTask.Result.Count));
+        await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureTask.Result.Count, range: (startUtc, endUtc)));
         await ShowMemoryPressureWatchedAsync(pressureTask.Result, startUtc, endUtc, timer);
         ClientStep(timer, "Memory clerk picker build", () => PopulateMemoryClerkPicker(clerkTypesTask.Result));
 
