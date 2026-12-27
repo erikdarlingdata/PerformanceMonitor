@@ -70,15 +70,33 @@ public sealed class PlanViewerPropertiesFilterAndStatisticsTests
         });
     }
 
+    /// <summary>#13740: a cached plan carries only the serial grant figures, and a figure it lacks is not a 0.</summary>
+    [Fact]
+    public void TheMemoryGrant_OfACachedPlan_ShowsTheSerialFigures_AndNoZeroForTheOthers()
+    {
+        const string grant = "<MemoryGrantInfo SerialRequiredMemory=\"1024\" SerialDesiredMemory=\"173008\" />";
+        WithPanelOf(Plan("2019-09-26T15:03:34.27").Replace("<OptimizerStatsUsage>", grant + "<OptimizerStatsUsage>", StringComparison.Ordinal), (control, _) =>
+        {
+            var shown = OnScreen(control);
+
+            Assert.Contains("Serial Desired", shown);
+            Assert.Contains($"{173008:N0} KB", shown);
+            Assert.DoesNotContain("Desired", shown);
+            Assert.DoesNotContain("Required", shown);
+        });
+    }
+
     /// <summary>Loads a one-statement plan whose statistics carry <paramref name="lastUpdate"/>, opens the statement's properties, and runs <paramref name="body"/>.</summary>
-    private static void WithPanel(string lastUpdate, Action<PlanViewerControl, Border> body) =>
+    private static void WithPanel(string lastUpdate, Action<PlanViewerControl, Border> body) => WithPanelOf(Plan(lastUpdate), body);
+
+    private static void WithPanelOf(string planXml, Action<PlanViewerControl, Border> body) =>
         StaTestThread.Run(async () =>
         {
             var control = NewControl();
             try
             {
                 var host = Host(control);
-                await control.LoadPlan(Plan(lastUpdate), "Stored Plan");
+                await control.LoadPlan(planXml, "Stored Plan");
                 LayOut(host);
 
                 var root = OperatorBorders(control).First(b => ((PlanNode)b.Tag).Parent == null);

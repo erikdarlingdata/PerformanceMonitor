@@ -1105,10 +1105,15 @@ public static partial class PlanAnalyzer
             if (!string.IsNullOrEmpty(node.OutputColumns))
                 lookupMsg += $"\nColumns fetched: {Truncate(node.OutputColumns, 200)}";
 
-            // Only call out the predicate if it actually filters rows
-            if (!string.IsNullOrEmpty(node.Predicate))
+            // With runtime figures, only call out the predicate if it actually filters rows. Without them that is
+            // unknown, so name it: an index that lacks its columns keeps the lookup (#13740).
+            if (!string.IsNullOrEmpty(node.Predicate) && !node.HasActualStats)
             {
-                var predicateFilters = node.HasActualStats && node.ActualExecutions > 0
+                lookupMsg += $"\nPredicate checked in the lookup: {Truncate(node.Predicate, 200)}\nThe columns of this predicate have to be in the nonclustered index too, or the lookup stays.";
+            }
+            else if (!string.IsNullOrEmpty(node.Predicate))
+            {
+                var predicateFilters = node.ActualExecutions > 0
                     && node.ActualRows < node.ActualExecutions;
                 if (predicateFilters)
                     lookupMsg += string.Create(CultureInfo.InvariantCulture, $"\nResidual predicate (filtered {CountText.Plural(node.ActualExecutions - node.ActualRows, "row")}): {Truncate(node.Predicate, 200)}");
