@@ -55,7 +55,7 @@ public sealed class CollectorRuntimePreconditionTests
         Assert.Equal(message, CollectorRuntimePrecondition.CollectionOutcomeReaderMessage(Server, collector, status, stored, ran, pastRange: true));
         Assert.Contains("2026-08-20 14:00:00Z", message, StringComparison.Ordinal);
         Assert.Contains(" this range", message, StringComparison.Ordinal);
-        foreach (var today in new[] { "its last run", "currently", " is ", " are ", "PRECONDITION", "within the hour", "Grant", "ALTER ANY" })
+        foreach (var today in new[] { "its last run", "currently", " is ", " are ", "PRECONDITION", "within the hour", "Grant", "ALTER ANY", "nothing from", "turned off" })
         {
             Assert.DoesNotContain(today, stored is null ? message : message.Replace(stored, "", StringComparison.Ordinal), StringComparison.Ordinal);
         }

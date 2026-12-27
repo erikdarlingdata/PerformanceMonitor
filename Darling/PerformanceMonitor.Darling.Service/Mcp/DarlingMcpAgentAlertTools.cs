@@ -83,7 +83,7 @@ public sealed class DarlingMcpAgentAlertTools
                        not_collected for it, so this route is reached only by a server no connect has stamped yet (or a read that failed). The
                        gated-off route is the one get_running_jobs uses for the same case. */
                     /* #13447: whether the collector runs today does not explain a past range. */
-                    ?? (WatchedRange.EndsInThePast(windowEnd, DateTime.UtcNow) ? null : await DarlingRuntimePrecondition.GatedOffStatusAsync(
+                    ?? (WatchedRange.IsPast((start, windowEnd)) ? null : await DarlingRuntimePrecondition.GatedOffStatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "agent_alerts",
                         CollectorRuntimePrecondition.AgentAlertsPossibleCauses, cancellationToken));
                 if (bare != null) return bare;

@@ -168,7 +168,7 @@ public static class CollectorRuntimePrecondition
         /* The run read nothing, but the runs before it can have, so only the end of the range is claimed. */
         if (Is(CollectorSuccessStatus) && PerformanceMonitor.Common.DefaultTraceOffNote.TryParse(errorMessage))
         {
-            return $"The default trace of {serverName} was turned off at the end of this range: the {collectorName} collector's newest run " +
+            return $"The default trace of {serverName} was off at the end of this range: the {collectorName} collector's newest run " +
                    $"in it{DescribeObserved(observedUtc)} found no default trace to read.";
         }
 
@@ -184,8 +184,7 @@ public static class CollectorRuntimePrecondition
         }
 
         var said = string.IsNullOrWhiteSpace(errorMessage) ? "" : $" The server said then: {errorMessage.Trim()}";
-        return $"In this range {cause}. The collector's newest run in the range{DescribeObserved(observedUtc)} recorded that, " +
-               $"so nothing from {CapturePathOf(collectorName)} was stored.{said}";
+        return $"In this range {cause}. The collector's newest run in the range{DescribeObserved(observedUtc)} recorded that.{said}";
     }
 
     /// <summary>

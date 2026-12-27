@@ -688,8 +688,9 @@ export function shortEmptyLine(res, extensionLine) {
       capture_session_missing: "The Extended Events session this panel reads was not running in this range",
       extension_missing: "The extension this panel reads was not installed on this server in this range",
       extension_not_loaded: "The library of the extension this panel reads was not loaded on this server in this range",
+      pg_cron_jobs_hidden: "Jobs of other logins may have been hidden in this range",
     }[h.reason];
-    return cause ? cause + ", so nothing was collected." : null;
+    return cause ? cause + "." : null;
   }
   if (h.reason === "extension_not_loaded") {
     const names = Array.isArray(h.extensions) ? h.extensions.filter((n) => typeof n === "string" && n) : [];

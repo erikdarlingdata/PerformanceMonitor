@@ -75,6 +75,9 @@ public sealed class DarlingMcpPgCronTools
         try
         {
             var stored = await DarlingPgCronJobReader.ReadJobsAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
+            /* What was missing in a past range can be there today, so no step to take is named (#13447). */
+            var past = WatchedRange.IsPast((start, windowEnd));
+            var hiddenNote = past ? PgCronJobRunsCollector.JobsHiddenThenNote : PgCronJobRunsCollector.JobsHiddenNote;
             var jobsHidden = await DarlingPgCronJobReader.ReadJobsHiddenAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceRaw);
 
@@ -93,14 +96,20 @@ public sealed class DarlingMcpPgCronTools
                 if (jobsHidden)
                 {
                     return McpHelpers.Status(CollectorRuntimePrecondition.StatusWord,
-                        $"No pg_cron job is stored for {resolved.DisplayName}, and this is not an all-clear. {PgCronJobRunsCollector.JobsHiddenNote}",
-                        new { reason = "pg_cron_jobs_hidden" });
+                        $"No pg_cron job is stored for {resolved.DisplayName}, and this is not an all-clear. {hiddenNote}",
+                        past ? new { reason = "pg_cron_jobs_hidden", past_range = true } : (object)new { reason = "pg_cron_jobs_hidden" });
                 }
 
                 var (reported, installed) = await DarlingPgCronJobReader.ReadCensusAsync(postgres, resolved.ServerId, windowEnd, cancellationToken);
                 var latest = await DarlingRuntimePrecondition.LatestStatusInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);
                 /* A refused run proves the cron schema exists. The extension list is read once a day, so it can still say pg_cron is missing. */
                 var refused = string.Equals(latest, CollectorRuntimePrecondition.DegradedStatus, StringComparison.OrdinalIgnoreCase);
+                if (reported > 0 && installed == 0 && !refused && past)
+                {
+                    return McpHelpers.Status(CollectorRuntimePrecondition.StatusWord,
+                        $"At the end of this range pg_cron was not installed on {resolved.DisplayName}: no database reported the extension then, so there were no pg_cron jobs to read.");
+                }
+
                 if (reported > 0 && installed == 0 && !refused)
                 {
                     var engineKind = await DarlingSqlLimitsReader.ReadEngineKindAsync(postgres, resolved.ServerId, McpCommandDeadlines.ReadSeconds, cancellationToken);
@@ -115,7 +124,7 @@ public sealed class DarlingMcpPgCronTools
                         preload + "The collector reads every database, so it needs no connection setting, and it starts collecting on the first cycle after the extension exists.");
                 }
 
-                if (refused)
+                if (refused && !past)
                 {
                     return McpHelpers.Status(CollectorRuntimePrecondition.StatusWord,
                         $"pg_cron is installed on {resolved.DisplayName} but the monitoring login cannot read it: pg_monitor does not cover the cron schema. " +
@@ -176,7 +185,7 @@ public sealed class DarlingMcpPgCronTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
-                jobs_hidden_note = jobsHidden ? PgCronJobRunsCollector.JobsHiddenNote : null,
+                jobs_hidden_note = jobsHidden ? hiddenNote : null,
                 failed_only,
                 summary,
                 jobs_returned = listed.Count,

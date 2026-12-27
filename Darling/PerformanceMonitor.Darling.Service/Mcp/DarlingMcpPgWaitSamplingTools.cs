@@ -82,7 +82,8 @@ public sealed class DarlingMcpPgWaitSamplingTools
                 return BuildInsightsJson(resolved.DisplayName, hours_back, insightsPage, limit, full_text, insightsNotice);
             }
 
-            var insightsNote = InsightsNote(await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken));
+            var insightsNote = InsightsNote(await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken),
+                WatchedRange.IsPast((windowEnd.AddHours(-hours_back), windowEnd)));
 
             /* #3541 A7: the caller's limit + 1 as the fetch, the extra row as the observed truncation
                signal - and the window's sample count rides on the same statement, so the shares below
@@ -183,10 +184,12 @@ public sealed class DarlingMcpPgWaitSamplingTools
 
     /// <summary>
     /// #12055: what the sampler's answer says about Performance Insights when that read has no rows: the setup state its newest run recorded, or null when it
-    /// recorded none (not an Aurora target, or no run yet), which claims nothing.
+    /// recorded none (not an Aurora target, or no run yet), which claims nothing. With <paramref name="pastRange"/> it is told in the past (#13447).
     /// </summary>
-    internal static string? InsightsNote(string? latestStatus) => latestStatus switch
+    internal static string? InsightsNote(string? latestStatus, bool pastRange = false) => latestStatus switch
     {
+        "PERMISSIONS" when pastRange => "Performance Insights waits by statement were not read in this range: the monitoring role lacked pi:DescribeDimensionKeys (a grant beside pi:GetResourceMetrics) then. These are the sampler's rows, one second in thirty.",
+        "EXTENSION_MISSING" when pastRange => "Performance Insights waits by statement were not read in this range: Performance Insights was off on this instance then. These are the sampler's rows, one second in thirty.",
         "PERMISSIONS" => "Performance Insights waits by statement are not read: the monitoring role lacks pi:DescribeDimensionKeys (a grant beside pi:GetResourceMetrics). These are the sampler's rows, one second in thirty.",
         "EXTENSION_MISSING" => "Performance Insights waits by statement are not read: Performance Insights is off on this instance. These are the sampler's rows, one second in thirty.",
         _ => null,

@@ -226,7 +226,7 @@ public sealed class DarlingMcpPgStatementTools
                 ? null
                 : await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, "pg_wait_insights", (windowStart, windowEnd), cancellationToken);
             return Capped(
-                WithRange(BuildTopQueriesJson(resolved.DisplayName, hoursBack, page, limit, evictions, notice, full_text, statementWaits, insightsStatus), isRange, windowStart, windowEnd),
+                WithRange(BuildTopQueriesJson(resolved.DisplayName, hoursBack, page, limit, evictions, notice, full_text, statementWaits, insightsStatus, WatchedRange.IsPast((windowStart, windowEnd))), isRange, windowStart, windowEnd),
                 moreThanPage);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -312,7 +312,8 @@ public sealed class DarlingMcpPgStatementTools
         McpWindowNotice? windowNotice = null,
         bool fullText = false,
         StatementWaitsRead? statementWaits = null,
-        string? insightsLatestStatus = null)
+        string? insightsLatestStatus = null,
+        bool pastRange = false)
     {
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
         var truncated = page.Rows.Count > limit;
@@ -456,7 +457,7 @@ public sealed class DarlingMcpPgStatementTools
                 covered_from_utc = waitsRead.CoveredFromUtc,
                 /* #12055: the "same rows" claim is made only when the probe saw no Performance Insights rows: with rows, or a probe that failed, get_pg_wait_sampling may answer from Performance Insights. Always the sampler in this answer. Performance Insights is named only in performance_insights, and never added to these waits. */
                 source = "sampler",
-                performance_insights = ShapePerformanceInsights(waitsRead.InsightsRows, insightsLatestStatus),
+                performance_insights = ShapePerformanceInsights(waitsRead.InsightsRows, insightsLatestStatus, pastRange),
                 note = "waits per statement come from the session wait sampler" + (waitsRead.InsightsRows == false ? " (get_pg_wait_sampling reads the same rows)" : "") + ": sampled, so a floor that misses waits shorter than a sample. "
                      + "Shares are of the statement's own samples; a statement with no sample has waits null and waits_status no_samples. "
                      + "partial_window true means the sampler's first collection in the window came more than one collection interval after its start (covered_from_utc), so the shares cover only the window from there.",
@@ -470,7 +471,7 @@ public sealed class DarlingMcpPgStatementTools
     /// that it is on), and get_pg_wait_sampling carries each row's queryid (#12055). <c>permissions</c> and <c>off</c> are the newest Performance Insights run's setup
     /// state, worded by <see cref="DarlingMcpPgWaitSamplingTools.InsightsNote"/> as get_pg_wait_sampling words them.
     /// </summary>
-    internal static object? ShapePerformanceInsights(bool? insightsRows, string? latestStatus)
+    internal static object? ShapePerformanceInsights(bool? insightsRows, string? latestStatus, bool pastRange = false)
     {
         if (insightsRows == true)
         {
@@ -482,7 +483,7 @@ public sealed class DarlingMcpPgStatementTools
             };
         }
 
-        var note = DarlingMcpPgWaitSamplingTools.InsightsNote(latestStatus);
+        var note = DarlingMcpPgWaitSamplingTools.InsightsNote(latestStatus, pastRange);
         return note is null ? null : new { status = latestStatus == "PERMISSIONS" ? "permissions" : "off", note };
     }
 

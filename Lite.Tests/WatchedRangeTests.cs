@@ -101,7 +101,11 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
             var verdict = range.Judge();
             Assert.True(kind == verdict.Kind, $"{name}: expected {kind}, got {verdict.Kind} ({verdict.Sentence})");
             Assert.Equal(kind == WatchKind.AllClear, verdict.Sentence is null);
+            Assert.Equal(kind is not (WatchKind.EveryRunFailed or WatchKind.NotWatched), verdict.OutweighsRefusal);
         }
+
+        /* A read that failed proves nothing about the range, so the refusal stands. */
+        Assert.False(WatchVerdict.Unknown.OutweighsRefusal);
 
         Assert.Equal("This range has not started yet, so nothing was watched.", notStarted.Judge().Sentence);
         Assert.EndsWith(" The longest gap in it is 3:00 to 6:00.", freshHole.Judge(t => t.ToString("H:mm")).Sentence, StringComparison.Ordinal);

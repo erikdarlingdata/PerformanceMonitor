@@ -49,8 +49,8 @@ LIMIT 1";
 
     /// <summary>
     /// The run that explains an empty answer, or all null when there is none (#13447): the newest run inside <paramref name="range"/> when that
-    /// ends in the past (<see cref="WatchedRange.EndsInThePast"/>), else the newest run of all. A refused run explains a past range only when no part
-    /// of it was watched. The one rule for the service and the viewer.
+    /// ends in the past (<see cref="WatchedRange.EndsInThePast"/>), else the newest run of all. A refused run explains a past range unless the watch
+    /// verdict outweighs it (<see cref="WatchVerdict.OutweighsRefusal"/>). The one rule for the service and the viewer.
     /// </summary>
     public static async Task<(string? Status, string? ErrorMessage, DateTime? ObservedUtc)> ReadOutcomeAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, (DateTime StartUtc, DateTime EndUtc)? range, int commandTimeoutSeconds,
@@ -81,7 +81,7 @@ LIMIT 1";
 
         /* One refused run does not explain a past range that was watched in part or read back later. The caller's own watch verdict does. */
         return past is { } judged && CollectorRuntimePrecondition.IsNamedSkip(outcome.Status)
-            && (await CollectorWatchReader.JudgeAsync(postgres, serverId, null, collectorName, judged.StartUtc, judged.EndUtc, cancellationToken: cancellationToken)).Kind != WatchKind.EveryRunFailed
+            && (await CollectorWatchReader.JudgeAsync(postgres, serverId, null, collectorName, judged.StartUtc, judged.EndUtc, cancellationToken: cancellationToken)).OutweighsRefusal
             ? (null, null, null)
             : outcome;
     }

@@ -47,6 +47,10 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 
     public bool IsAllClear => Kind == WatchKind.AllClear;
 
+    /// <summary>A part of the range was watched, or its rows are gone, so a refused run in it is not why it is empty (#13447). A failed judge
+    /// read shows neither, so the refusal stands.</summary>
+    public bool OutweighsRefusal => Kind is WatchKind.AllClear or WatchKind.PartlyWatched or WatchKind.NotHeld;
+
     /// <summary>The run history starts inside the range and the part it covers was watched to the end, so the older part is unknown and
     /// not unwatched (#13018).</summary>
     public bool OnlyOlderPartUnknown { get; init; }

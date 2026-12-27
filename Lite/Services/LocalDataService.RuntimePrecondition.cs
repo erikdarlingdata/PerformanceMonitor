@@ -32,7 +32,7 @@ public partial class LocalDataService
 
         /* One refused run does not explain a past range that was watched in part or read back later. The caller's own watch verdict does. */
         return past is { } judged && CollectorRuntimePrecondition.IsNamedSkip(outcome.Status)
-            && (await JudgeWatchedRangeAsync(serverId, collectorName, judged.StartUtc, judged.EndUtc)).Kind != WatchKind.EveryRunFailed
+            && (await JudgeWatchedRangeAsync(serverId, collectorName, judged.StartUtc, judged.EndUtc)).OutweighsRefusal
             ? (null, null, null)
             : outcome;
     }
