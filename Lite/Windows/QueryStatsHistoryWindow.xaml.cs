@@ -308,16 +308,20 @@ public partial class QueryStatsHistoryWindow : Window
         if (string.IsNullOrEmpty(_queryHash)) return new HistoryRowPlan(null, IsOther: false);
         return await HistoryRowPlan.FetchAsync(row?.QueryPlanHash, async planHash =>
         {
-            string? plan = null;
-            try { plan = await System.Threading.Tasks.Task.Run(() => _dataService.GetCachedQueryPlanAsync(_serverId, _queryHash, planHash)); }
-            catch { /* DuckDB lookup failed: fall through to the live server */ }
-            if (!string.IsNullOrEmpty(plan) || string.IsNullOrEmpty(_connectionString)) return plan;
-
-            plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash, planHash));
-            if (!string.IsNullOrEmpty(plan)) onLive?.Invoke();
-            return plan;
+            return await HistoryRowPlan.StoredThenLiveAsync(planHash,
+                () => System.Threading.Tasks.Task.Run(() => _dataService.GetCachedQueryPlanAsync(_serverId, _queryHash, planHash, DatabaseOf(planHash))),
+                async () =>
+                {
+                    if (string.IsNullOrEmpty(_connectionString)) return null;
+                    var plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash, planHash, DatabaseOf(planHash)));
+                    if (!string.IsNullOrEmpty(plan)) onLive?.Invoke();
+                    return plan;
+                });
         });
     }
+
+    /// <summary>The row's own plan is one of the window's database. Another plan, shown as such, can be of any.</summary>
+    private string? DatabaseOf(string? planHash) => planHash is null ? null : _databaseName;
 
     private async System.Threading.Tasks.Task<string?> FetchPlanAsync() => (await FetchRowPlanAsync(row: null)).PlanXml;
 
@@ -332,7 +336,7 @@ public partial class QueryStatsHistoryWindow : Window
     {
         if (string.IsNullOrEmpty(_queryHash) || string.IsNullOrEmpty(_connectionString)) return new HistoryRowPlan(null, IsOther: false);
         return await HistoryRowPlan.FetchAsync(row?.QueryPlanHash, async planHash =>
-            await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash, planHash)));
+            await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash, planHash, DatabaseOf(planHash))));
     }
 
     private async void ViewCachedPlan_Click(object sender, RoutedEventArgs e)

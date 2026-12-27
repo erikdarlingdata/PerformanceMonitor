@@ -930,9 +930,10 @@ ORDER BY collection_time";
 
     /// <summary>
     /// Looks up a cached query plan from DuckDB by server_id and query_hash.
-    /// Returns the most recently collected plan XML, or null if not found. With <paramref name="queryPlanHash"/> only that plan counts (#13520).
+    /// Returns the most recently collected plan XML, or null if not found. With <paramref name="queryPlanHash"/> only that plan counts (#13520),
+    /// and with <paramref name="databaseName"/> only one compiled in that database: two databases can share both hashes.
     /// </summary>
-    public async Task<string?> GetCachedQueryPlanAsync(int serverId, string queryHash, string? queryPlanHash = null)
+    public async Task<string?> GetCachedQueryPlanAsync(int serverId, string queryHash, string? queryPlanHash = null, string? databaseName = null)
     {
         const string query = @"
 SELECT query_plan_xml
@@ -940,6 +941,7 @@ FROM v_query_stats
 WHERE server_id = $1
 AND   query_hash = $2
 AND   (CAST($3 AS VARCHAR) IS NULL OR query_plan_hash = CAST($3 AS VARCHAR))
+AND   (CAST($4 AS VARCHAR) IS NULL OR database_name = CAST($4 AS VARCHAR))
 AND   query_plan_xml IS NOT NULL
 AND   query_plan_xml <> ''
 ORDER BY collection_time DESC
@@ -951,6 +953,7 @@ LIMIT 1";
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = queryHash });
         cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = string.IsNullOrEmpty(queryPlanHash) ? DBNull.Value : queryPlanHash });
+        cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = string.IsNullOrEmpty(databaseName) ? DBNull.Value : databaseName });
         var result = await cmd.ExecuteScalarAsync();
         return result as string;
     }
@@ -979,7 +982,7 @@ LIMIT 1";
     /// <summary>
     /// Fetches a query plan on-demand from the remote server by query hash. With <paramref name="queryPlanHash"/> only that plan counts (#13520).
     /// </summary>
-    public static async Task<string?> FetchQueryPlanOnDemandAsync(string connectionString, string queryHash, string? queryPlanHash = null)
+    public static async Task<string?> FetchQueryPlanOnDemandAsync(string connectionString, string queryHash, string? queryPlanHash = null, string? databaseName = null)
     {
         const string query = @"
 SELECT TOP (1)
@@ -988,6 +991,14 @@ FROM sys.dm_exec_query_stats AS qs
 OUTER APPLY sys.dm_exec_text_query_plan(qs.plan_handle, qs.statement_start_offset, qs.statement_end_offset) AS tqp
 WHERE CONVERT(varchar(64), qs.query_hash, 1) = @query_hash
 AND   (@query_plan_hash IS NULL OR CONVERT(varchar(64), qs.query_plan_hash, 1) = @query_plan_hash)
+AND   (@database_name IS NULL OR EXISTS
+(
+    SELECT
+        1/0
+    FROM sys.dm_exec_plan_attributes(qs.plan_handle) AS pa
+    WHERE pa.attribute = N'dbid'
+    AND   CONVERT(integer, pa.value) = DB_ID(@database_name)
+))
 AND   tqp.query_plan IS NOT NULL
 ORDER BY
     qs.total_elapsed_time DESC
@@ -998,6 +1009,7 @@ OPTION(RECOMPILE);";
         using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
         command.Parameters.Add(new SqlParameter("@query_hash", SqlDbType.VarChar, 64) { Value = queryHash });
         command.Parameters.Add(new SqlParameter("@query_plan_hash", SqlDbType.VarChar, 64) { Value = string.IsNullOrEmpty(queryPlanHash) ? DBNull.Value : queryPlanHash });
+        command.Parameters.Add(new SqlParameter("@database_name", SqlDbType.NVarChar, 128) { Value = string.IsNullOrEmpty(databaseName) ? DBNull.Value : databaseName });
         // #11484: read in chunks, as the batch plan fetch does (#9195).
         return await LivePlanXmlRead.FirstValueAsync(command, CancellationToken.None);
     }

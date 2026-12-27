@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Runtime.ExceptionServices;
 using System.Threading.Tasks;
 
 namespace PerformanceMonitorLite.Services;
@@ -39,5 +40,33 @@ internal sealed record HistoryRowPlan(string? PlanXml, bool IsOther)
 
         var other = await fetch(null);
         return new HistoryRowPlan(other, IsOther: !string.IsNullOrEmpty(other));
+    }
+
+    /// <summary>
+    /// The collected plan, else the live one. When the store read fails the live server is still asked. If it has no such plan either, a failed
+    /// read of the row's own plan (<paramref name="rowPlanId"/>) is thrown, because nobody knows that the plan is not stored.
+    /// </summary>
+    internal static async Task<string?> StoredThenLiveAsync(string? rowPlanId, Func<Task<string?>> stored, Func<Task<string?>> live)
+    {
+        ExceptionDispatchInfo? failed = null;
+        try
+        {
+            if (await stored() is { Length: > 0 } plan)
+            {
+                return plan;
+            }
+        }
+        catch (Exception ex)
+        {
+            failed = ExceptionDispatchInfo.Capture(ex);
+        }
+
+        var livePlan = await live();
+        if (string.IsNullOrEmpty(livePlan) && rowPlanId is not null)
+        {
+            failed?.Throw();
+        }
+
+        return livePlan;
     }
 }

@@ -44,15 +44,16 @@ public sealed class HistoryRowPlanTests : IDisposable
         await RowAsync(1, newest.AddHours(-2), "0xOLDER", "<older />");
         await RowAsync(2, newest.AddHours(-1), "0xNEVERSTORED", null);
         await RowAsync(3, newest, "0xNEWER", "<newer />");
+        await RowAsync(4, newest.AddHours(1), "0xNEWER", "<elsewhere />", "OtherDb");
 
         var data = new LocalDataService(_duckDb);
         Task<HistoryRowPlan> ReadAsync(string? planHash) =>
-            HistoryRowPlan.FetchAsync(planHash, id => data.GetCachedQueryPlanAsync(ServerId, "0xQ", id));
+            HistoryRowPlan.FetchAsync(planHash, id => data.GetCachedQueryPlanAsync(ServerId, "0xQ", id, id is null ? null : "Db"));
 
         Assert.Equal(new HistoryRowPlan("<older />", false), await ReadAsync("0xOLDER"));
         Assert.Equal(new HistoryRowPlan("<newer />", false), await ReadAsync("0xNEWER"));
-        Assert.Equal(new HistoryRowPlan("<newer />", true), await ReadAsync("0xNEVERSTORED"));
-        Assert.Equal(new HistoryRowPlan("<newer />", false), await ReadAsync(""));
+        Assert.Equal(new HistoryRowPlan("<elsewhere />", true), await ReadAsync("0xNEVERSTORED"));
+        Assert.Equal(new HistoryRowPlan("<elsewhere />", false), await ReadAsync(""));
         Assert.Equal(new HistoryRowPlan(null, false), await HistoryRowPlan.FetchAsync("0xOLDER", _ => Task.FromResult<string?>(null)));
     }
 
@@ -68,7 +69,16 @@ public sealed class HistoryRowPlanTests : IDisposable
         Assert.False(askedForAnother);
     }
 
-    private async Task RowAsync(long id, DateTime at, string planHash, string? planXml)
+    [Fact]
+    public async Task AFailedStoreRead_AsksTheServer_AndIsThrownWhenTheServerHasNoSuchPlan()
+    {
+        static Task<string?> Failed() => throw new InvalidOperationException("read failed");
+        Assert.Equal("<live />", await HistoryRowPlan.StoredThenLiveAsync("0xOWN", Failed, () => Task.FromResult<string?>("<live />")));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => HistoryRowPlan.StoredThenLiveAsync("0xOWN", Failed, () => Task.FromResult<string?>(null)));
+        Assert.Null(await HistoryRowPlan.StoredThenLiveAsync(null, Failed, () => Task.FromResult<string?>(null)));
+    }
+
+    private async Task RowAsync(long id, DateTime at, string planHash, string? planXml, string database = "Db")
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
@@ -77,8 +87,8 @@ public sealed class HistoryRowPlanTests : IDisposable
         cmd.CommandText = @"
 INSERT INTO query_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_plan_hash, query_plan_xml)
-VALUES ($1, $2, $3, 'history-row-plan', 'Db', '0xQ', $4, $5)";
-        foreach (var v in new object[] { -id, at, ServerId, planHash, (object?)planXml ?? DBNull.Value })
+VALUES ($1, $2, $3, 'history-row-plan', $6, '0xQ', $4, $5)";
+        foreach (var v in new object[] { -id, at, ServerId, planHash, (object?)planXml ?? DBNull.Value, database })
         {
             cmd.Parameters.Add(new DuckDBParameter { Value = v });
         }
