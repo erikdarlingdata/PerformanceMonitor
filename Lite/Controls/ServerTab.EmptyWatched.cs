@@ -330,8 +330,8 @@ public partial class ServerTab : UserControl
     private const int TopProceduresSubTabIndex = 3;
 
     /// <summary>
-    /// A load of a Queries sub-tab failed. The rows and the strip of the earlier range go, unless a newer read owns the grid or a pick inside the
-    /// range drew meanwhile. A pick inside the range that still reads keeps its strip and draws over the failure. <paramref name="unreadStrip"/> is null once the rows are drawn: a later step failed, so only its comparison goes.
+    /// A load of a Queries sub-tab failed. The rows and the strip of the earlier range go, unless a newer read owns the grid or a pick of the
+    /// same choice drew meanwhile. A pick of the same choice that still reads keeps its strip and draws over the failure. <paramref name="unreadStrip"/> is null once the rows are drawn: a later step failed, so only its comparison goes.
     /// Returns the failure for the status line, null when a newer load answers for the tab.
     /// </summary>
     private string? FailQueriesLoad(int subTab, StripGridReads.Ticket? mine, TimeRangeSlicerControl? unreadStrip, Exception ex)
@@ -378,7 +378,7 @@ public partial class ServerTab : UserControl
         ClearReadError();
         ShowGridReadFailure(GridOf(subTab), rows, "");
         var strip = StripOf(subTab);
-        if (_failedStripText is { } text && strip.EmptyText == text && rows > 0)
+        if (_failedStripText is { } text && strip.EmptyText == text)
         {
             EmptyMessageOf(subTab).Visibility = Visibility.Collapsed;
         }

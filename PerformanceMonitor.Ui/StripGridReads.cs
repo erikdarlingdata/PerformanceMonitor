@@ -15,16 +15,19 @@ namespace PerformanceMonitor.Ui;
 /// range, a pick reads the grid for the range chosen on the strip. A pick draws until a newer pick begins or a newer load draws, so
 /// a load that fails takes nothing away from a pick that is still reading. Not thread-safe: every caller runs on the UI thread.
 /// </summary>
-internal sealed class StripGridReads
+/// <param name="choice">#13796: what the user has chosen now, the time range and the filters. Each read keeps it from its start, so a load
+/// that fails tells a pick made under the same choice from one of an earlier choice. Without it every pick counts as the same choice.</param>
+internal sealed class StripGridReads(Func<object?>? choice = null)
 {
+    private readonly Func<object?>? _choice = choice;
     private int _newest;
     private int _newestLoad;
     private int _newestPick;
     private int _drawnLoad;
     private int _drawnPick;
     private int _endedPick;
-    private (DateTime StartUtc, DateTime EndUtc) _newestPickRange;
-    private (DateTime StartUtc, DateTime EndUtc) _drawnPickRange;
+    private object? _newestPickChoice;
+    private object? _drawnPickChoice;
     private int _loadWhenPickDrew;
     private int _emptiedPick;
     private int _drawnAlone;
@@ -33,18 +36,18 @@ internal sealed class StripGridReads
     /// <summary>Starts a load of the given UTC range. Call it before the load's first await.</summary>
     internal Ticket BeginLoad(DateTime startUtc, DateTime endUtc) => new(this, _newestLoad = ++_newest, isPick: false, startUtc, endUtc);
 
-    /// <summary>Starts a pick. Call it before the pick's first await. <paramref name="carried"/>: the strip raised it again by itself.
-    /// The UTC range it reads, when given, tells a later load that fails whether the pick's rows lie in the load's range.</summary>
-    internal Ticket BeginPick(bool carried = false, DateTime startUtc = default, DateTime endUtc = default)
+    /// <summary>Starts a pick. Call it before the pick's first await. <paramref name="carried"/>: the strip raised it again by itself.</summary>
+    internal Ticket BeginPick(bool carried = false)
     {
         _newestPick = ++_newest;
-        _newestPickRange = (startUtc, endUtc);
         if (!carried)
         {
             _chosenPick = _newest;
         }
 
-        return new(this, _newestPick, isPick: true, startUtc, endUtc);
+        var pick = new Ticket(this, _newestPick, isPick: true, default, default);
+        _newestPickChoice = pick.Choice;
+        return pick;
     }
 
     /// <summary>The number of the newest read, to ask later what began after it.</summary>
@@ -75,6 +78,9 @@ internal sealed class StripGridReads
     /// <summary>One read's place in the order.</summary>
     internal sealed class Ticket(StripGridReads owner, int number, bool isPick, DateTime startUtc, DateTime endUtc)
     {
+        /// <summary>What the user had chosen when this read began.</summary>
+        internal object? Choice { get; } = owner._choice?.Invoke();
+
         /// <summary>
         /// True while this read may draw the grid, its banners and its comparison: a load until a newer load or pick begins, a pick
         /// until a newer pick begins, a newer load draws or a failed load empties the pick's rows. Check it after each await, before drawing.
@@ -103,7 +109,7 @@ internal sealed class StripGridReads
             if (isPick)
             {
                 (owner._drawnPick, owner._loadWhenPickDrew) = (number, owner._newestLoad);
-                owner._drawnPickRange = (startUtc, endUtc);
+                owner._drawnPickChoice = Choice;
             }
             else
             {
@@ -114,25 +120,22 @@ internal sealed class StripGridReads
         }
 
         /// <summary>True when a pick has drawn its rows while this load ran: they are newer than the load, so its failure leaves them.
-        /// Rows of a pick that lies outside the load's range do not count: the tab names another range by then (#13796).</summary>
+        /// Rows of a pick made under another choice do not count: the tab names another range or filter by then (#13796).</summary>
         internal bool PickDrewMeanwhile => !isPick && owner._drawnPick > owner._drawnLoad && owner._loadWhenPickDrew == number
-            && LiesInRange(owner._drawnPickRange);
+            && Equals(Choice, owner._drawnPickChoice);
 
         /// <summary>
-        /// #13796: true while a pick inside this load's range has not answered. Asked once the load has failed: the pick's rows are still to come,
+        /// #13796: true while a pick made under this load's choice has not answered. Asked once the load has failed: the pick's rows are still to come,
         /// so its strip stays and the load must not take the grid.
         /// </summary>
         internal bool PickStillReads => !isPick && owner._newestPick > Math.Max(Math.Max(owner._drawnPick, owner._endedPick), owner._drawnLoad)
-            && LiesInRange(owner._newestPickRange);
+            && Equals(Choice, owner._newestPickChoice);
 
         /// <summary>A pick is over, drawn, failed or cancelled: nothing more comes from it.</summary>
         internal void EndPick()
         {
             if (isPick) owner._endedPick = Math.Max(owner._endedPick, number);
         }
-
-        private bool LiesInRange((DateTime StartUtc, DateTime EndUtc) pick) =>
-            pick.EndUtc == default || (pick.StartUtc < endUtc && pick.EndUtc > startUtc);
 
         /// <summary>
         /// #13010: asked once this read's grid read has failed. True when the grid is to be emptied. A pick whose rows go that way is

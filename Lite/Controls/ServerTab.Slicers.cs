@@ -73,15 +73,23 @@ public partial class ServerTab : UserControl
     /// <summary>The newest range pick on any strip of this tab, so a pick that finishes after a newer one writes no line (#11757).</summary>
     private int _slicerPickGeneration;
 
-    /// <summary>#13019: the order of each grid's loads and strip picks, so an older one that ends late draws nothing.</summary>
-    private readonly StripGridReads _activeQueriesReads = new();
-    private readonly StripGridReads _queryStatsReads = new();
-    private readonly StripGridReads _procStatsReads = new();
-    private readonly StripGridReads _queryStoreGridReads = new();
+    /// <summary>#13019: the order of each grid's loads and strip picks, so an older one that ends late draws nothing.
+    /// The four of the Queries tab hold <see cref="QueriesChoice"/> per read, which the constructor hands them.</summary>
+    private readonly StripGridReads _activeQueriesReads;
+    private readonly StripGridReads _queryStatsReads;
+    private readonly StripGridReads _procStatsReads;
+    private readonly StripGridReads _queryStoreGridReads;
     private readonly StripGridReads _blockedProcessReads = new();
     private readonly StripGridReads _deadlockReads = new();
     /// <summary>#13502: the order of the heatmap's loads and metric picks. It has no strip.</summary>
     private readonly StripGridReads _heatmapReads = new();
+
+    /// <summary>
+    /// #13796: the time range and the filters the user has chosen now. A range that slides with the clock stays equal, and so does a drill-down
+    /// or a typed range with the same two instants.
+    /// </summary>
+    private object QueriesChoice() =>
+        (RangePicker.Value, string.Join('\n', _selectedDatabases.Order(StringComparer.Ordinal)), _queryTagChoice, ActiveQueriesIncludeMonitor);
 
     /// <summary>#13019: a test answers the reads that go through <see cref="StripReadAsync"/> by hand. Null in the app.</summary>
     internal Func<string, DateTime?, System.Threading.Tasks.Task<object>>? StripReadsOverride { get; set; }
@@ -239,7 +247,7 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        var mine = _activeQueriesReads.BeginPick(e.Carried, e.StartUtc, e.EndUtc);
+        var mine = _activeQueriesReads.BeginPick(e.Carried);
         var includeMonitor = ActiveQueriesIncludeMonitor;
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
@@ -325,7 +333,7 @@ public partial class ServerTab : UserControl
 
     private async void OnQueryStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _queryStatsReads.BeginPick(e.Carried, e.StartUtc, e.EndUtc);
+        var mine = _queryStatsReads.BeginPick(e.Carried);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -484,7 +492,7 @@ public partial class ServerTab : UserControl
 
     private async void OnQueryStoreSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _queryStoreGridReads.BeginPick(e.Carried, e.StartUtc, e.EndUtc);
+        var mine = _queryStoreGridReads.BeginPick(e.Carried);
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -549,7 +557,7 @@ public partial class ServerTab : UserControl
 
     private async void OnProcStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _procStatsReads.BeginPick(e.Carried, e.StartUtc, e.EndUtc);
+        var mine = _procStatsReads.BeginPick(e.Carried);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {

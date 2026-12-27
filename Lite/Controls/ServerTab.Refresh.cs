@@ -561,9 +561,8 @@ public partial class ServerTab : UserControl
                 RefreshBadgesAsync,
                 LastRefreshText,
                 ct);
-            if (status is not null && status.StartsWith("Error: ", StringComparison.Ordinal))
-                ShowReadError(status["Error: ".Length..]);
-            else if (status is not null)
+            /* A failed read is on the line since it failed, and a pick that drew during the badges has taken it off (#13796). */
+            if (status is not null && !status.StartsWith("Error: ", StringComparison.Ordinal))
                 ConnectionStatusText.Text = _awaitingFirstCollection ? ConnectingStatusText : status;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
@@ -596,12 +595,16 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// A hidden server tab skips the heavy sub-tab refresh and marks it dirty, so the sub-tab refreshes when the tab is
-    /// selected again (IsVisibleChanged). Returns the Overview lane reads that failed, otherwise null.
+    /// selected again (IsVisibleChanged). Puts the reads that failed on the status line and returns them, otherwise null.
     /// </summary>
     private async Task<string?> RefreshVisibleTabIfShownAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
         if (IsVisible)
-            return await RefreshVisibleTabAsync(hoursBack, fromDate, toDate, ct);
+        {
+            var failedReads = await RefreshVisibleTabAsync(hoursBack, fromDate, toDate, ct);
+            if (failedReads is not null && !ct.IsCancellationRequested) ShowReadError(failedReads);
+            return failedReads;
+        }
 
         _refreshPendingWhileHidden = true;
         return null;

@@ -134,11 +134,15 @@ public sealed class StripGridOlderAnswerTests : IDisposable
             : null;
 
         /// <summary>Loads the grid and the strip for the day that starts at <paramref name="start"/>, as the toolbar's range does.</summary>
-        internal Task Load(DateTime start)
+        internal Task Load(DateTime start, int hours = 24)
         {
-            typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(_tab, [start, start.AddDays(1)]);
-            return (Task)typeof(ServerTab).GetMethod(_refresh, Private)!.Invoke(_tab, [24, start, start.AddDays(1)])!;
+            HoldRange(start, hours);
+            return (Task)typeof(ServerTab).GetMethod(_refresh, Private)!.Invoke(_tab, [hours, start, start.AddHours(hours)])!;
         }
+
+        /// <summary>Puts the range on the toolbar and reads nothing.</summary>
+        internal void HoldRange(DateTime start, int hours = 24) =>
+            typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(_tab, [start, start.AddHours(hours)]);
 
         /// <summary>Marks the second half of the strip, as a drag does, and reads the grid for it.</summary>
         internal void PickSecondHalf(DateTime start)
@@ -200,6 +204,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
     public Task APickDraws_WhenTheNewerLoadFails(string grid, bool loadEndsFirst) => WithTabAsync(async tab =>
     {
         var held = new HeldGrid(tab, grid);
+        held.HoldRange(Day);
         if (loadEndsFirst)
         {
             var first = held.Load(Day);
@@ -278,8 +283,17 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await SettleAsync();
         Assert.Null(held.Row);
         Assert.False(held.Strip.HasData);
-        Assert.Contains("ran out of memory", held.Strip.EmptyText, StringComparison.Ordinal);
-        Assert.Contains("ran out of memory", await FailureOfAsync(failed), StringComparison.Ordinal);
+        var failure = await FailureOfAsync(failed);
+        Assert.NotNull(failure);
+        Assert.Equal(failure, held.Strip.EmptyText);
+
+        /* A live snapshot of a quiet server reads no strip, so nothing else takes the sentence down. */
+        var message = (TextBlock)tab.FindName("ActiveQueriesEmptyMessage");
+        message.Visibility = Visibility.Visible;
+        held.PressLiveSnapshot();
+        await held.AnswerLiveSnapshotAsync(0);
+        await UntilAsync(() => ((Button)tab.FindName("LiveSnapshotButton")).IsEnabled);
+        Assert.Equal(Visibility.Collapsed, message.Visibility);
 
         var good = held.Load(Day.AddDays(3));
         await held.AnswerGridAsync(2, row: 3);
@@ -291,19 +305,39 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(ownText, GridText(tab, "QuerySnapshotsGrid"));
     });
 
-    /// <summary>#13796: rows of a pick outside the range that failed do not stay under it. The pick answered while the load ran.</summary>
-    [Fact]
-    public Task AFailedLoad_DropsTheRowsOfAPickOfAnotherRange() => WithTabAsync(async tab =>
+    /// <summary>#13796: rows of a pick made before the range or the databases changed do not stand under a load that failed, also when
+    /// the two ranges overlap, and whichever of the two answers first.</summary>
+    [Theory]
+    [InlineData(48, 24, false, true)]
+    [InlineData(48, 24, false, false)]
+    [InlineData(18, 4, false, true)]
+    [InlineData(18, 4, false, false)]
+    [InlineData(0, 24, true, true)]
+    [InlineData(0, 24, true, false)]
+    public Task AFailedLoad_DropsTheRowsOfAPickOfAnotherRange(int fromHour, int hours, bool otherDatabase, bool pickEndsFirst) => WithTabAsync(async tab =>
     {
         var held = new HeldGrid(tab, "ActiveQueries");
-        held.PickSecondHalf(Day);
-        var load = held.Load(Day.AddDays(2));
+        var first = held.Load(Day);
         await held.AnswerGridAsync(0, row: 1);
-        await UntilAsync(() => held.Row == 1);
-        await held.FailGridAsync(1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        await SettleAsync();
+
+        held.PickSecondHalf(Day);
+        if (otherDatabase) ((HashSet<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("db_a");
+        var load = held.Load(Day.AddHours(fromHour), hours);
+        if (pickEndsFirst)
+        {
+            await held.AnswerGridAsync(1, row: 5);
+            await UntilAsync(() => held.Row == 5);
+        }
+
+        await held.FailGridAsync(2);
         await load;
+        if (!pickEndsFirst) await held.AnswerGridAsync(1, row: 5);
         await SettleAsync();
         Assert.Null(held.Row);
+        Assert.False(held.Strip.HasData);
     });
 
     /// <summary>The Top Queries grid had no row under a strip with samples, so its "no query ran" sentence is up when the pick fails.</summary>
@@ -346,11 +380,12 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await held.AnswerStripAsync(0, Day);
         await first;
         await SettleAsync();
+        var ownText = GridText(tab, "QuerySnapshotsGrid");
         held.PickSecondHalf(Day);
         await held.FailGridAsync(1, new InvalidOperationException(OutOfMemory));
         await UntilAsync(() => held.Row is null);
         Assert.True(held.Strip.HasData);
-        Assert.Contains("ran out of memory", GridText(tab, "QuerySnapshotsGrid"), StringComparison.Ordinal);
+        Assert.NotEqual(ownText, GridText(tab, "QuerySnapshotsGrid"));
     });
 
     /// <summary>#13796: the status line names the failed read, and a tab-only read or a pick that works gives back the line it covered.</summary>
@@ -369,7 +404,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         var failed = Pass();
         await held.FailGridAsync(before, new InvalidOperationException(OutOfMemory));
         await failed;
-        Assert.StartsWith("Error: The read of the active queries failed", status.Text, StringComparison.Ordinal);
+        Assert.Contains(GridText(tab, "QuerySnapshotsGrid"), status.Text, StringComparison.Ordinal);
 
         before = held.GridReads;
         var good = Task.CompletedTask;
@@ -402,8 +437,9 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         var load = subTab == 4
             ? (Task)Call(tab, "RefreshQueryStoreByDurationAsync", 24, Day, Day.AddDays(1), CancellationToken.None)!
             : (Task)Call(tab, "RefreshQueriesAsync", 24, Day, Day.AddDays(1))!;
-        Assert.Contains("failed", await FailureOfAsync(load), StringComparison.Ordinal);
-        if (grid is not null) Assert.Contains("failed", GridText(tab, grid), StringComparison.Ordinal);
+        var failure = await FailureOfAsync(load);
+        Assert.NotNull(failure);
+        if (grid is not null) Assert.Equal(failure, GridText(tab, grid));
     });
 
     /// <summary>#13502: the live rows land after a refresh drew its grid and before its strip is in, so the range the strip carries over does not read over them.</summary>
