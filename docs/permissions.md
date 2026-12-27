@@ -284,7 +284,7 @@ The CHECKDB part of the protection collector reads the SQL Server error log with
 
 ### Azure SQL Database (Lite / Darling)
 
-To monitor one database, create a **contained database user** directly on it. A server login also works, and a server that you add without a database name needs one:
+To monitor one database, create a **contained database user** directly on it. A server login that has a user in the database also works. The statements for a contained user:
 
 ```sql
 -- Connect to your target database (not master)
