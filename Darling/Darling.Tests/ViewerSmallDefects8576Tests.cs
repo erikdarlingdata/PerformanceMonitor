@@ -67,6 +67,7 @@ public sealed class ViewerSmallDefects8576Tests : IDisposable
         static string Shown(bool hasCapture, bool onlyMonitor, bool picked) => PerformanceMonitor.Common.ShortText.FirstSentence(
             ViewerActiveQueriesText.LatestSnapshotEmptyText(hasCapture, onlyMonitor, picked, includeMonitor: false, stop: (3, 1200)));
         Assert.Contains("picked databases", Shown(hasCapture: true, onlyMonitor: false, picked: true), StringComparison.Ordinal);
+        Assert.Contains("WAITFOR and the monitor's own", Shown(hasCapture: true, onlyMonitor: false, picked: true), StringComparison.Ordinal);
         Assert.DoesNotContain("picked", Shown(hasCapture: true, onlyMonitor: false, picked: false), StringComparison.Ordinal);
         Assert.Contains("monitor's own", Shown(hasCapture: false, onlyMonitor: true, picked: false), StringComparison.Ordinal);
     }

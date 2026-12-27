@@ -197,12 +197,17 @@ public sealed partial class ViewerDataService
         LIMIT {MaxLatestQuerySnapshotRows}
         """;
 
+    /// <summary>The time of the newest capture $3 lets through.</summary>
+    private static readonly string NewestCaptureTime = $"""
+        SELECT MAX(collection_time) FROM query_snapshots WHERE server_id = $1
+                                 AND ($3::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
+        """;
+
     /// <summary>The rows <see cref="LatestQuerySnapshotBatchSql"/> shows, the filter it shares with <see cref="EmptySnapshotBatchSql"/>.</summary>
-    private static readonly string LatestBatchRows = $"""
+    private static string LatestBatchRows(string newestTime) => $"""
         FROM query_snapshots
         WHERE server_id = $1
-        AND   collection_time = (SELECT MAX(collection_time) FROM query_snapshots WHERE server_id = $1
-                                 AND ($3::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}))
+        AND   collection_time = ({newestTime})
         AND   ($2::text[] IS NULL OR database_name = ANY($2))
         AND   ($3::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
         AND   (query_text IS NULL OR query_text NOT LIKE 'WAITFOR%' OR EXISTS (
@@ -224,7 +229,7 @@ public sealed partial class ViewerDataService
     public static readonly string LatestQuerySnapshotBatchSql = $"""
         SELECT
         {QuerySnapshotColumns}
-        {LatestBatchRows}
+        {LatestBatchRows(NewestCaptureTime)}
         ORDER BY cpu_time_ms DESC
         """;
 
@@ -233,10 +238,10 @@ public sealed partial class ViewerDataService
     /// that capture has a row to show after all (stored since), and whether the server has any capture.
     /// </summary>
     internal static readonly string EmptySnapshotBatchSql = $"""
+        WITH newest (captured) AS MATERIALIZED ({NewestCaptureTime})
         SELECT
-            (SELECT MAX(collection_time) FROM query_snapshots WHERE server_id = $1
-             AND ($3::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})),
-            EXISTS (SELECT 1 {LatestBatchRows}),
+            (SELECT captured FROM newest),
+            EXISTS (SELECT 1 {LatestBatchRows("SELECT captured FROM newest")}),
             EXISTS (SELECT 1 FROM query_snapshots WHERE server_id = $1)
         """;
 

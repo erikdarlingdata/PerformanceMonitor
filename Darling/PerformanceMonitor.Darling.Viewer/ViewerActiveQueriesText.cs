@@ -38,8 +38,8 @@ public static class ViewerActiveQueriesText
                 : "No active query snapshot is stored for this server.";
         }
 
-        var leftOut = includeMonitor ? "WAITFOR statements are left out." : "WAITFOR statements and the monitor's own are left out.";
-        return $"This snapshot has no running query{(databasesPicked ? " for the picked databases" : " to show")}. {leftOut}"
+        /* One sentence: the grid shows the first one of a long text. */
+        return $"This snapshot has no running query{(databasesPicked ? " for the picked databases" : "")}, not counting WAITFOR{(includeMonitor ? "" : " and the monitor's own")}."
             + (stop is { } at ? $" This snapshot is not complete: its run reached {Databases(at)} before its time was up." : "");
     }
 
