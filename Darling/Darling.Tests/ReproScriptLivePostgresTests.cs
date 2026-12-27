@@ -143,7 +143,7 @@ public sealed class ReproScriptLivePostgresTests
             }
 
             var refused = await DarlingMcpPlanTools.GetQueryReproScript(postgres, "active_snapshot", ServerName, collection_time: key, session_id: 54, cancellationToken: ct);
-            Assert.Contains("alpha, beta", refused, StringComparison.Ordinal);
+            Assert.Contains("alpha and beta", refused, StringComparison.Ordinal);
             root = Parse(await DarlingMcpPlanTools.GetQueryReproScript(postgres, "active_snapshot", ServerName, "beta", collection_time: key, session_id: 54, cancellationToken: ct), out var d6);
             using (d6)
             {
