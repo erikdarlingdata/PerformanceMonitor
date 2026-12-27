@@ -536,7 +536,7 @@ public sealed class WebDataStartNoteLiveTests
             await Execute("INSERT INTO collect.pg_autovacuum_workers SELECT (jsonb_populate_record(r, jsonb_build_object('collection_time', r.collection_time + m * interval '1 minute'))).*"
                 + " FROM collect.pg_autovacuum_workers AS r CROSS JOIN generate_series(10, 50, 10) AS m WHERE r.server_id = $1");
             await Execute("UPDATE collect.pg_autovacuum_workers SET pid = 7, datname = 'app', relation = CASE WHEN collection_time > $2 THEN 'public.late' ELSE 'public.seen' END,"
-                + " xact_start = date_trunc('hour', collection_time) - interval '5 minutes', workers_running = 1, max_workers = 3, autovacuum_on = true, readable = true WHERE server_id = $1", end);
+                + " xact_start = $2 - interval '12 hours', workers_running = 1, max_workers = 3, autovacuum_on = true, readable = true WHERE server_id = $1", end);
         }
 
         if (rowsStop)
