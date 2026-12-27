@@ -182,8 +182,23 @@ OPTION(RECOMPILE);";
     public override bool AppliesTo(CollectorTargetInfo target) =>
         !target.IsAzureSqlDb && !target.IsAwsRds;
 
-    /// <summary>#13489: the UTC offset each running job started under, kept from the first run that saw it.</summary>
+    /// <summary>#13489: the UTC offset each running job started under, kept from the first run that saw it, and the last run
+    /// (<see cref="LastRun"/>) as an entry of the same form.</summary>
     internal const string StartOffsetsStateKey = "running_jobs.start_offsets";
+
+    /// <summary>The name of the last run's entry. No job has it: a job's name starts with its GUID.</summary>
+    private const string LastRunEntry = "run@";
+
+    /// <summary>How far the host's clock and the server's may be apart. Two possible starts are 30 or 60 minutes apart, so with
+    /// <see cref="LastRunLife"/> this stays under the smaller of the two at the default interval.</summary>
+    private static readonly TimeSpan ClockSlack = TimeSpan.FromMinutes(5);
+
+    /// <summary>How old the kept last run may get before a run that changes nothing else writes it again, so an idle server
+    /// costs no state write per run. An older time only rules out less.</summary>
+    private static readonly TimeSpan LastRunLife = TimeSpan.FromMinutes(15);
+
+    /// <summary>A run that read the job list: when (host clock, UTC), and the newest UTC offset seen by then.</summary>
+    private readonly record struct LastRun(DateTime AtUtc, int Offset);
 
     public override IReadOnlyList<string> StateKeys { get; } = new[] { StartOffsetsStateKey };
 
@@ -206,8 +221,9 @@ OPTION(RECOMPILE);";
     public override async ValueTask<List<Row>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken)
     {
         var rows = new List<Row>();
-        var known = ParseStartOffsets(context.State.GetValueOrDefault(StartOffsetsStateKey));
+        var (known, knownText, lastRun) = ParseState(context.State.GetValueOrDefault(StartOffsetsStateKey));
         var seen = new StringBuilder();
+        var newestOffset = lastRun?.Offset;
 
         while (await reader.ReadAsync(cancellationToken))
         {
@@ -224,23 +240,49 @@ OPTION(RECOMPILE);";
                 reader.IsDBNull(9) ? null : Convert.ToDecimal(reader.GetValue(9), CultureInfo.InvariantCulture));
 
             /* #13489: start_time is the server's local clock, so the seconds since it are off by the change in the UTC offset.
-               The offset at the start is the one the first run that saw this job kept, else the zone's answer, else today's. */
+               The offset at the start is the one the first run that saw this job kept, else OffsetAtStart works it out. */
             var offsetNow = Convert.ToInt32(reader.GetValue(10), CultureInfo.InvariantCulture);
+            newestOffset = offsetNow;
             var key = row.JobId + "@" + row.StartTime.Ticks.ToString(CultureInfo.InvariantCulture);
             var offsetAtStart = known.TryGetValue(key, out var first) ? first
-                : !reader.IsDBNull(11) ? Convert.ToInt32(reader.GetValue(11), CultureInfo.InvariantCulture)
-                : offsetNow;
+                : OffsetAtStart(row, offsetNow, reader.IsDBNull(11) ? null : Convert.ToInt32(reader.GetValue(11), CultureInfo.InvariantCulture), lastRun);
             seen.Append(key).Append('=').Append(offsetAtStart.ToString(CultureInfo.InvariantCulture)).Append(';');
             rows.Add(Corrected(row, (offsetAtStart - offsetNow) * 60L));
         }
 
-        var state = seen.ToString();
-        if (state != context.State.GetValueOrDefault(StartOffsetsStateKey, ""))
+        var jobs = seen.ToString();
+        var age = context.CollectionTime - lastRun?.AtUtc;
+        if (jobs != knownText || newestOffset != lastRun?.Offset || age < TimeSpan.Zero || age >= LastRunLife)
         {
-            context.PendingState[StartOffsetsStateKey] = state;
+            context.PendingState[StartOffsetsStateKey] = newestOffset is { } offset
+                ? string.Create(CultureInfo.InvariantCulture, $"{LastRunEntry}{context.CollectionTime.Ticks}={offset};{jobs}")
+                : jobs;
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// The UTC offset a job started under that no run has kept. The last run did not see the job, so it started after that run, and
+    /// not later than now. When only one of today's offset and the last run's puts the start there, that one is it. Else the zone's
+    /// answer (<paramref name="offsetOfZone"/>), else today's.
+    /// </summary>
+    private static int OffsetAtStart(Row row, int offsetNow, int? offsetOfZone, LastRun? lastRun)
+    {
+        if (lastRun is { } run && run.Offset != offsetNow)
+        {
+            var nowFits = Fits(offsetNow);
+            if (nowFits != Fits(run.Offset))
+            {
+                return nowFits ? offsetNow : run.Offset;
+            }
+
+            bool Fits(int offset) =>
+                row.CurrentDurationSeconds + ((offset - offsetNow) * 60L) >= 0
+                && row.StartTime.AddMinutes(-offset) >= run.AtUtc - ClockSlack;
+        }
+
+        return offsetOfZone ?? offsetNow;
     }
 
     /// <summary>The row with its duration moved by <paramref name="seconds"/>, and the two figures that follow from it.</summary>
@@ -262,19 +304,36 @@ OPTION(RECOMPILE);";
         };
     }
 
-    private static Dictionary<string, int> ParseStartOffsets(string? text)
+    /// <summary>The kept offsets, their text without the last run's entry, and the last run, null when the text has none.</summary>
+    private static (Dictionary<string, int> Offsets, string JobsText, LastRun? LastRun) ParseState(string? text)
     {
         var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
+        var jobs = new StringBuilder();
+        LastRun? lastRun = null;
         foreach (var entry in (text ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
             var at = entry.LastIndexOf('=');
-            if (at > 0 && int.TryParse(entry.AsSpan(at + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes))
+            var valid = int.TryParse(entry.AsSpan(at + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes) && at > 0;
+            if (entry.StartsWith(LastRunEntry, StringComparison.Ordinal))
+            {
+                if (valid
+                    && long.TryParse(entry.AsSpan(LastRunEntry.Length, at - LastRunEntry.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
+                    && ticks <= DateTime.MaxValue.Ticks)
+                {
+                    lastRun = new LastRun(new DateTime(ticks, DateTimeKind.Utc), minutes);
+                }
+
+                continue;
+            }
+
+            jobs.Append(entry).Append(';');
+            if (valid)
             {
                 offsets[entry[..at]] = minutes;
             }
         }
 
-        return offsets;
+        return (offsets, jobs.ToString(), lastRun);
     }
 
     public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)

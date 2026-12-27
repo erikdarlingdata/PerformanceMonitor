@@ -54,7 +54,8 @@ public static class JobHistoryCap
     /// <summary>
     /// #13514: from which time on a cut All Servers page holds every run, or null when the page is not cut or holds one server
     /// (the oldest row then says it). A server with less than its share of rows lost none; the others lost only runs older than
-    /// their own oldest row. A share rounded up can cost a server some of it, hence the slack.
+    /// their own oldest row, or in the same second (msdb keeps whole seconds), so the time is the second after it. A share rounded up
+    /// can cost a server some of it, hence the slack.
     /// </summary>
     public static DateTime? SharedCompleteFrom(IEnumerable<(int ServerId, DateTime? TimeUtc)> rows, int cap)
     {
@@ -66,7 +67,7 @@ public static class JobHistoryCap
 
         var share = PerServerShare(cap, servers.Count);
         var floor = share - Math.Max(0, (share * servers.Count) - cap);
-        return servers.Where(s => s.Count >= floor).Max(s => s.Oldest);
+        return servers.Where(s => s.Count >= floor).Max(s => s.Oldest)?.AddSeconds(1);
     }
 
     /// <summary>The count text of a cut All Servers page (#13514), which is not the newest rows of the fleet.</summary>
