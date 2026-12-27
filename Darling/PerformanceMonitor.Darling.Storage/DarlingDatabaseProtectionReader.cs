@@ -129,7 +129,8 @@ LEFT JOIN LATERAL
          (SELECT MAX(x.collection_time) AS collection_time
           FROM collect.database_size_stats AS x
           WHERE x.server_id = d.server_id
-          AND   x.collection_time > d.create_date - interval '1 day' AND x.collection_time <= d.create_date) AS sized_before
+          AND   x.collection_time > d.create_date - interval '1 day' AND x.collection_time <= d.create_date
+          AND   known.database_name IS NOT NULL) AS sized_before
     CROSS JOIN LATERAL
          (SELECT MAX(x.collection_time) AS collection_time
           FROM collect.database_size_stats AS x
