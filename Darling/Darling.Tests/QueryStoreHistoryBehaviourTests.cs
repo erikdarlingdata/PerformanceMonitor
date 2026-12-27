@@ -212,6 +212,22 @@ public sealed class QueryStoreHistoryBehaviourTests
     }
 
     [Fact]
+    public void ARangeThatIsNotWholeHours_StillSaysItWasWidened_AfterTheReadAnswers()
+    {
+        var r = Run("widenedAfterAnswer");
+        var widened = Assert.Single(r.GetProperty("widened").EnumerateArray());
+        Assert.Contains("wider than the range you picked", widened.GetString());
+        Assert.Empty(r.GetProperty("wholeHours").EnumerateArray());
+    }
+
+    [Fact]
+    public void TheRepliesNoteAboutTheRange_IsShown_WhenTheStartWasNotCut()
+    {
+        var shown = Assert.Single(Run("rangeNote").GetProperty("notices").EnumerateArray());
+        Assert.Equal("The reply's own note about the range.", shown.GetString());
+    }
+
+    [Fact]
     public void AnEmptyAnswer_ShowsItsMessage_AndNoTable()
     {
         var r = Run("empty");

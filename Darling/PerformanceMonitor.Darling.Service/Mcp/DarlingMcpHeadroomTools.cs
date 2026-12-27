@@ -118,10 +118,26 @@ public sealed class DarlingMcpHeadroomTools
 
     /// <summary><c>get_headroom_projection</c>'s answer, with the tenant read's deadline as an argument (#10528) and the tenant unit and
     /// lists as asked (#10539).</summary>
-    internal static async Task<string> ProjectAsync(
+    internal static Task<string> ProjectAsync(
         NpgsqlDataSource postgres, string? server_name, string? database_name, int lookback_days, int lookahead_days, double queries_multiplier,
         string? level_shift, bool include_hours, string? as_of, int offset, int? tenants_to_add, string? tenant_template,
         string? tenant_unit, string? tenant_include, string? tenant_exclude, TimeSpan tenantReadDeadline,
+        PerfCastGuardrailSetting? guardrailSetting, ILogger? logger, CancellationToken cancellationToken) =>
+        ProjectCoreAsync(postgres, server_name, database_name, lookback_days, lookahead_days, queries_multiplier, level_shift, include_hours, as_of, offset,
+            tenants_to_add, tenant_template, tenant_unit, tenant_include, tenant_exclude, tenantReadDeadline, wholePlanRisk: false, guardrailSetting, logger, cancellationToken);
+
+    /// <summary>The web PerfCast page's answer (#13751): plan_risk lists every query the engine shows, past the section's own byte share,
+    /// which keeps an MCP client's answer small. The whole reply's budget still cuts it.</summary>
+    internal static Task<string> ProjectForPageAsync(
+        NpgsqlDataSource postgres, string? server_name, int lookback_days, int lookahead_days, double queries_multiplier, string? level_shift,
+        bool include_hours, string? as_of, int offset, PerfCastGuardrailSetting? guardrailSetting, CancellationToken cancellationToken) =>
+        ProjectCoreAsync(postgres, server_name, null, lookback_days, lookahead_days, queries_multiplier, level_shift, include_hours, as_of, offset,
+            null, null, null, null, null, TimeSpan.FromSeconds(DarlingMcpHeadroomTenants.ReadSeconds), wholePlanRisk: true, guardrailSetting, logger: null, cancellationToken);
+
+    private static async Task<string> ProjectCoreAsync(
+        NpgsqlDataSource postgres, string? server_name, string? database_name, int lookback_days, int lookahead_days, double queries_multiplier,
+        string? level_shift, bool include_hours, string? as_of, int offset, int? tenants_to_add, string? tenant_template,
+        string? tenant_unit, string? tenant_include, string? tenant_exclude, TimeSpan tenantReadDeadline, bool wholePlanRisk,
         PerfCastGuardrailSetting? guardrailSetting, ILogger? logger, CancellationToken cancellationToken)
     {
         if (offset < 0)
@@ -267,6 +283,8 @@ public sealed class DarlingMcpHeadroomTools
             var resizeSection = await resizeTask;
             var resizeNode = resizeSection.Node;
             var planRiskSection = await planRiskTask;
+            if (wholePlanRisk && planRiskSection.Result is { } whole)
+                planRiskSection = planRiskSection with { Node = DarlingMcpHeadroomPlanRisk.Node(whole, whole.Queries.Count) };
             var planRiskNode = planRiskSection.Node;
             var (storageResult, storageNote, storageUpper) = await storageTask;
             var maintenance = await maintenanceTask;

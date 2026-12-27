@@ -475,7 +475,7 @@ public static partial class DarlingWebEndpoints
 
             /* #12805: PerfCast's projection, every number computed by the tool. */
             ["get_headroom_projection"] = (c, pg, an) => !OptionalDouble(c, "queries_multiplier", out var queries) ? UnparseableParam("queries_multiplier")
-                : DarlingMcpHeadroomTools.GetHeadroomProjection(pg, Server(c), lookback_days: QueryInt(c, "lookback_days", null, DarlingMcpHeadroomTools.MaxLookbackDays),
+                : DarlingMcpHeadroomTools.ProjectForPageAsync(pg, Server(c), lookback_days: QueryInt(c, "lookback_days", null, DarlingMcpHeadroomTools.MaxLookbackDays),
                     lookahead_days: QueryInt(c, "lookahead_days", null, DarlingMcpHeadroomTools.MaxLookaheadDays), queries_multiplier: queries ?? 1.0,
                     level_shift: Str(c, "level_shift"), include_hours: QueryBool(c, "include_hours", false), as_of: AsOf(c), offset: QueryInt(c, "offset", null, 0),
                     guardrailSetting: c.RequestServices?.GetService(typeof(PerfCastGuardrailSetting)) as PerfCastGuardrailSetting, cancellationToken: c.RequestAborted),

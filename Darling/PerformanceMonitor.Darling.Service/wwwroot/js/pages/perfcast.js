@@ -175,6 +175,12 @@ export function perfcastLimitRows(data) {
   return rows;
 }
 
+/** #13751: the note that counts the limit findings the answer left off, or null. With no findings, the limits rows already say it. */
+export function perfcastLimitsNote(data) {
+  const limits = data.limits;
+  return limits && (limits.findings || []).length && limits.findings_note ? limits.findings_note : null;
+}
+
 /** One row per listed plan risk query, in the engine's order. */
 export function perfcastPlanRows(planRisk) {
   return ((planRisk && planRisk.queries) || []).map((q) => {
@@ -265,6 +271,9 @@ export function perfcastView(out, picks, go) {
     ],
     rowClass: (r) => (r.state === "reached_at_today" ? "sev-warning" : null),
   }));
+
+  const limitsNote = perfcastLimitsNote(data);
+  if (limitsNote) nodes.push(el("p", { text: limitsNote }));
 
   const planRisk = data.plan_risk;
   if (planRisk) {

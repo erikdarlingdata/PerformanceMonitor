@@ -135,7 +135,7 @@ async function load(key, server, row, w, stamp) {
   if (!current || current.stamp !== stamp) return; // closed, or read again for another window, while the read was out
   const outcome = classifyHistoryRead(res);
   if (outcome === null) openHistories.delete(key);
-  else openHistories.set(key, { phase: "done", stamp, window: current.window, result: outcome });
+  else openHistories.set(key, { phase: "done", stamp, window: current.window, widened: current.widened, result: outcome });
   redraw(key);
 }
 
@@ -350,6 +350,8 @@ function panelFor(key, server, hours, row, w) {
         text: "Stored history starts at " + localTime(d.effective_start) + ", later than the window asked for, so older runs are not shown.",
       })
     : null;
+  /* #13751: the reply's own note about the range (an interval open at its end is counted whole), sent whether or not the start was cut. */
+  const rangeNote = d.truncation_note ? el("div", { class: "strip notice", text: d.truncation_note }) : null;
   const plansCut = d.plans_truncated ? el("div", { class: "strip notice", text: "Only the " + d.plans.length + " plans with the most total duration are listed." }) : null;
   const cut = d.points_truncated ? el("div", { class: "strip notice", text: "The chart shows the newest " + d.points.length.toLocaleString("en-US") + " snapshots of the window; older ones are not drawn." }) : null;
   const picked = QUERY_STORE_METRICS.find((m) => m.value === metrics.get(key)) || QUERY_STORE_METRICS[0];
@@ -360,7 +362,7 @@ function panelFor(key, server, hours, row, w) {
     redraw(key);
   });
   const picker = el("div", { class: "picker-row" }, [select]);
-  return el("div", { class: "plan-panel qs-history" }, [widened, notice, plansCut, cut, picker, chartFor(key, d, hours, state.window, picked), planTable(server, d, key), snapshotSection(key, server, row, w)]);
+  return el("div", { class: "plan-panel qs-history" }, [widened, notice, rangeNote, plansCut, cut, picker, chartFor(key, d, hours, state.window, picked), planTable(server, d, key), snapshotSection(key, server, row, w)]);
 }
 
 /**
