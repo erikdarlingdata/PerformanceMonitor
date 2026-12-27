@@ -306,6 +306,7 @@ public partial class ServerTab : UserControl
             var queryStats = await StripReadAsync("QueryStats", e.StartUtc, () => ReadTopQueriesAsync(0, e.ReadStartUtc, e.EndUtc));
             if (!mine.IsNewest) return;
             _queryStatsFilterMgr!.UpdateData(queryStats);
+            KeepRowsRange(QueryStatsGrid, e.ReadStartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             UpdateQueryStatsEmptyMessage(queryStats.Count);
             /* #4284: the comparison reads UTC collection_time directly, with no offset conversion of its own
@@ -463,6 +464,7 @@ public partial class ServerTab : UserControl
             var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc, SelectedDatabaseFilter, tags: tags))));
             if (!mine.IsNewest) return;
             _queryStoreFilterMgr!.UpdateData(qsData);
+            KeepRowsRange(QueryStoreGrid, e.StartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
             await RefreshQueryStoreComparisonAsync(e.StartUtc, e.EndUtc);
@@ -526,6 +528,7 @@ public partial class ServerTab : UserControl
             var (procStats, procLeftOut) = await StripReadAsync("ProcStats", e.StartUtc, () => ReadTopProceduresAsync(0, e.ReadStartUtc, e.EndUtc));
             if (!mine.IsNewest) return;
             _procStatsFilterMgr!.UpdateData(procStats);
+            KeepRowsRange(ProcedureStatsGrid, e.ReadStartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
             await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);

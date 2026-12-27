@@ -97,6 +97,21 @@ public sealed class LiteInvestigationFollowUpTests : IDisposable
 
     private static string Iso(DateTime value) => value.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
 
+    /// <summary>#13433: the resolved journal reads the alert log. When that read fails, a due follow-up still opens.</summary>
+    [Fact]
+    public async Task AFollowUp_Opens_WhenTheResolvedJournalFails()
+    {
+        _now = DateTime.UtcNow;
+        var due = _now.AddHours(2);
+        await ReportAsync(7, 1, Iso(due));
+        Exec("DROP VIEW v_config_alert_log", _db);
+
+        _now = due.AddMinutes(1);
+        var swept = await _store.SweepAsync(Ct);
+        Assert.Equal(1, swept.FollowUps);
+        Assert.Single(swept.Failures);
+    }
+
     [Fact]
     public async Task AFollowUp_OpensOnceAtItsTime_NamesTheEarlierRequest_AndItsBriefCarriesTheEarlierReport()
     {
