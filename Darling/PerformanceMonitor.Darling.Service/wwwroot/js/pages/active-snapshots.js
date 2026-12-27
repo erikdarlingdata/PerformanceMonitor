@@ -152,10 +152,12 @@ export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTa
       }
       if (mine.signal.aborted || drawing !== mine) return;
       const data = res && res.kind === "data" && res.data && Array.isArray(res.data.snapshots) ? res.data : null;
-      list = data ? { snapshots: data.snapshots, truncated: data.truncated === true, total: data.total_snapshot_times, incomplete: data.snapshot_incomplete } : { snapshots: [] };
+      list = data ? { snapshots: data.snapshots, truncated: data.truncated === true, total: data.total_snapshot_times, incomplete: data.snapshot_incomplete }
+        : { snapshots: [], incomplete: res && res.hints && res.hints.snapshot_incomplete };
     }
     if (list.snapshots.length === 0) {
-      slot.show([drawWith(mine.signal, null, null)]);
+      const note = list.incomplete ? el("div", { class: "picker-row" }, [el("span", { class: "range-control", text: list.incomplete })]) : null;
+      slot.show([drawWith(mine.signal, null, note)]);
       return;
     }
     /* #13703: the newest snapshot can miss a picked database, and the list then opens on an older one. */

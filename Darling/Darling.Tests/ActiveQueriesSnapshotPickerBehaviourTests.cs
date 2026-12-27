@@ -87,6 +87,11 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
         Assert.Contains("LIST-MISSED db9", card);
         Assert.Contains("ROWS-MISSED db9", card);
         Assert.DoesNotContain("MISSED", Run("default").GetProperty("first").GetProperty("subtitle").GetString());
+
+        // With no snapshot to list there is no picker, and the sentence still stands over the empty table.
+        var none = Run("listEmptyIncomplete").GetProperty("first");
+        Assert.False(none.GetProperty("hasSelect").GetBoolean());
+        Assert.Contains("LIST-MISSED db9", none.GetProperty("subtitle").GetString());
     }
 
     [Fact]
