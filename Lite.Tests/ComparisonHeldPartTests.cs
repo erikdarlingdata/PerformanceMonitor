@@ -203,4 +203,68 @@ public sealed class ComparisonHeldPartTests(SharedDuckDbFixture fixture) : IClas
 
         Assert.Equal(((double)row.ExecutionCount / minutes / ((double)row.BaselineExecutionCount / length) - 1) * 100, row.ExecutionDeltaPct!.Value, 6);
     }
+
+    /// <summary>
+    /// #13665: three databases, one read-only from the middle of a period on, one written all the time and one without a capture. Only the first one's
+    /// rows lose GONE when it is the current range, and NEW when it is the baseline.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStoppedQueryStore_ChangesOnlyTheRowsOfItsDatabase(bool inCurrent)
+    {
+        const int Server = 136651;
+        var ct = TestContext.Current.CancellationToken;
+        fixture.ResetData();
+        var service = new LocalDataService(fixture.DuckDb);
+        using var connection = fixture.DuckDb.CreateConnection();
+        await connection.OpenAsync(ct);
+        var end = new DateTime(2026, 3, 10, 17, 0, 0, DateTimeKind.Unspecified);
+        var (current, baseline) = ((From: end.AddHours(-4), To: end), (From: end.AddHours(-28), To: end.AddHours(-24)));
+        var stopped = inCurrent ? current : baseline;
+        var id = 0L;
+        async Task ExecAsync(string sql, params object[] values)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            foreach (var value in values)
+            {
+                command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = value });
+            }
+
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        var middle = stopped.From.AddHours(2);
+        for (var at = baseline.From.AddHours(-3); at < current.To; at = at.AddHours(1))
+        {
+            foreach (var database in new[] { "full", "written" })
+            {
+                var state = database == "full" && at >= middle && at < stopped.To ? "READ_ONLY" : "READ_WRITE";
+                await ExecAsync("INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state) VALUES ($1, $2, $3, 'srv', $4, $5)", ++id, at, Server, database, state);
+            }
+        }
+
+        string[] databases = ["full", "written", "unseen"];
+        var stores = new ComparedQueryStores(
+            await service.GetQueryStoreStopsAsync(Server, current.From, current.To, databases), await service.GetQueryStoreStopsAsync(Server, baseline.From, baseline.To, databases));
+        var (hit, clear) = inCurrent ? (stores.Current, stores.Baseline) : (stores.Baseline, stores.Current);
+        Assert.Empty(clear!);
+        Assert.Equal(new QueryStoreStop("full", "READ_ONLY", middle, null, 1, CountsCompare: false), Assert.Single(hit!));
+        Assert.Empty((await service.GetQueryStoreStopsAsync(Server, stopped.From, stopped.To, ["written", "unseen"]))!);
+
+        List<QueryStatsComparisonItem> rows = [.. databases.SelectMany(database => new QueryStatsComparisonItem[]
+        {
+            new() { DatabaseName = database, ExecutionCount = 60, BaselineExecutionCount = 240 },
+            new() { DatabaseName = database, ExecutionCount = 60 },
+            new() { DatabaseName = database, BaselineExecutionCount = 240 },
+        })];
+        ComparisonItemBase.StampWindows(rows, current.From, current.To, baseline.From, baseline.To);
+        ComparisonBaselineNote.Bind("banner", rows, readsQueryStore: true);
+        var note = ComparisonBaselineNote.NoteCurrent(rows, new WatchVerdict(WatchKind.AllClear, null), "query_store", current, stores);
+
+        Assert.Contains("full", note, StringComparison.Ordinal);
+        Assert.Equal(["", inCurrent ? "NEW" : "", inCurrent ? "" : "GONE", "", "NEW", "GONE", "", "NEW", "GONE"], rows.Select(r => r.StatusBadge));
+        Assert.Equal([null, -75.0, -75.0], new[] { rows[0], rows[3], rows[6] }.Select(r => r.ExecutionDeltaPct));
+    }
 }

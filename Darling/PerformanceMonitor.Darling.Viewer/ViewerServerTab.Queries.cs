@@ -206,6 +206,8 @@ public partial class ViewerServerTab
         /* #13344: why a baseline has no rows and where the stored ones start, handed (baseline start, baseline end). */
         public Func<DateTime, DateTime, Task<(WatchVerdict Verdict, DateTime? DataStart)>>? EmptyBaseline { get; init; }
         public Func<DateTime, DateTime, Task<WatchVerdict>>? ComparedRange { get; init; }
+        /* #13665: the databases whose Query Store stopped, handed (start, end) of one compared period. */
+        public Func<DateTime, DateTime, Task<IReadOnlyList<QueryStoreStop>?>>? QueryStoreStops { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? RegressionsDataStart { get; init; }
         public Func<DateTime, DateTime, Task<ViewerQueryStoreRegressionsRead>>? Regressions { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? ClutterDataStart { get; init; }

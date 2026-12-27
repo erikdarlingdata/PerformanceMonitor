@@ -13,7 +13,6 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
-using NpgsqlTypes;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -23,41 +22,6 @@ public sealed partial class DarlingMcpDataTools
 {
     /// <summary>What a half of the web's Compare says about how much of its window was collected (<see cref="WithCompareWatchAsync"/>).</summary>
     internal const string CompareWatchKey = "compare_watch";
-
-    /// <summary>
-    /// #13633: the databases whose Query Store stored nothing for a part of ($2, $3], by the hourly health captures. A state holds until the next
-    /// capture. The day before the window gives the state at its start. $1 server_id, $4 database names or NULL.
-    /// </summary>
-    internal const string QueryStoreStoppedSql = """
-        WITH captures AS
-        (
-            SELECT
-                database_name, capture_time, UPPER(BTRIM(actual_state)) AS state,
-                LEAD(capture_time) OVER by_time AS next_time,
-                COALESCE(LAG(UPPER(BTRIM(actual_state))) OVER by_time, '') AS previous_state
-            FROM collect.query_store_health
-            WHERE server_id = $1
-            AND   capture_time > $2 - INTERVAL '1 day'
-            AND   capture_time < $3
-            AND   ($4::text[] IS NULL OR database_name = ANY($4))
-            WINDOW by_time AS (PARTITION BY database_name ORDER BY capture_time)
-        ),
-        stopped AS
-        (
-            SELECT
-                database_name, state, previous_state, capture_time <= $2 AS from_start,
-                GREATEST(capture_time, $2) AS from_time, COALESCE(next_time, $3) AS until_time
-            FROM captures
-            WHERE state IN ('READ_ONLY', 'OFF', 'ERROR')
-            AND   COALESCE(next_time, $3) > $2
-        )
-        SELECT
-            database_name, (ARRAY_AGG(state ORDER BY from_time DESC))[1], MIN(from_time), MAX(until_time), SUM(until_time - from_time),
-            COUNT(*) FILTER (WHERE from_start OR previous_state NOT IN ('READ_ONLY', 'OFF', 'ERROR'))
-        FROM stopped
-        GROUP BY database_name
-        ORDER BY database_name
-        """;
 
     /// <summary>
     /// #13633: <paramref name="answer"/>, one half of the web's Compare, with <see cref="CompareWatchKey"/>: the shared rule (<see cref="ComparisonWatch"/>)
@@ -114,40 +78,18 @@ public sealed partial class DarlingMcpDataTools
         return reply.ToJsonString(McpHelpers.JsonOptions);
     }
 
-    /// <summary><see cref="QueryStoreStoppedSql"/> as the reply names it, or null when it could not be read. <c>from</c> and <c>until</c> are null at
-    /// the window's own ends.</summary>
+    /// <summary>The stops that <see cref="QueryStoreStopReader"/> found as the reply names them, or null when they could not be read.</summary>
     private static async Task<JsonArray?> StoppedDatabasesAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, DatabaseFilter databases, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await using var command = postgres.CreateCommand(QueryStoreStoppedSql);
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, start);
-            command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, end);
-            command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, databases.Names is { Count: > 0 } names ? names.ToArray() : DBNull.Value);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            var stopped = new JsonArray();
-            while (await reader.ReadAsync(cancellationToken))
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, DatabaseFilter databases, CancellationToken cancellationToken) =>
+        await QueryStoreStopReader.ReadAsync(postgres, serverId, start, end, databases.Names, commandTimeoutSeconds: McpCommandDeadlines.ReadSeconds, cancellationToken: cancellationToken) is { } stops
+            ? new JsonArray(stops.Select(stop => (JsonNode)new JsonObject
             {
-                var (from, until) = (reader.GetDateTime(2), reader.GetDateTime(3));
-                stopped.Add(new JsonObject
-                {
-                    ["database_name"] = reader.GetString(0),
-                    ["state"] = reader.GetString(1),
-                    ["from"] = from > start ? WindowEndText(from) : null,
-                    ["until"] = until < end ? WindowEndText(until) : null,
-                    ["times"] = reader.GetInt64(5),
-                    ["counts_compare"] = ComparisonWatch.StillCounts(reader.GetTimeSpan(4), (start, end)),
-                });
-            }
-
-            return stopped;
-        }
-        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
-        {
-            return null;
-        }
-    }
+                ["database_name"] = stop.DatabaseName,
+                ["state"] = stop.State,
+                ["from"] = stop.From is { } from ? WindowEndText(from) : null,
+                ["until"] = stop.Until is { } until ? WindowEndText(until) : null,
+                ["times"] = stop.Times,
+                ["counts_compare"] = stop.CountsCompare,
+            }).ToArray())
+            : null;
 }

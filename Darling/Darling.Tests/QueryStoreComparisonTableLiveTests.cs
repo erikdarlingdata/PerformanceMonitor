@@ -643,4 +643,65 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
         await SteadyQueryStoreSeed.LogRunsAsync(connection, began.BaselineFrom.AddMinutes(-5), began.BaselineFrom.AddMinutes(-5), failed: false, ct);
         Assert.Equal(began.BaselineFrom.AddMinutes(123), (await CompareAsync(null)).CountedFrom);
     }
+
+    /// <summary>
+    /// #13665: two databases, one read-only from noon of the current range on, then through the baseline's first part instead. Its rows are not GONE in the one
+    /// and not NEW in the other, and the other database's rows are as before.
+    /// </summary>
+    [Fact]
+    public async Task ADatabaseThatWentReadOnlyInOnePeriod_HasNoGoneAndNoNew()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13665 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseCs!, 60, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var end = SteadyQueryStoreSeed.PickedEnd;
+        var noon = end.Date.AddHours(12);
+        await SteadyQueryStoreSeed.LogRunsAsync(connection, end.AddDays(-3), end, failed: false, ct);
+        await SteadyQueryStoreSeed.AddDatabaseReadOnlyFromAsync(connection, "full", noon, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        async Task<(Dictionary<string, QueryStatsComparisonItem> Rows, PerformanceMonitor.Common.ComparedQueryStores Stores)> CompareAsync(DateTime from, DateTime to)
+        {
+            var baseline = (From: from.AddDays(-1), To: to.AddDays(-1));
+            var rows = await viewer.GetQueryStoreComparisonAsync(SteadyQueryStoreSeed.ServerId, from, to, baseline.From, baseline.To, cancellationToken: ct);
+            ComparisonItemBase.StampWindows(rows, from, to, baseline.From, baseline.To);
+            ComparisonBaselineNote.Bind("banner", rows, readsQueryStore: true);
+            string[] databases = ["d", "full"];
+            var stores = new PerformanceMonitor.Common.ComparedQueryStores(
+                await viewer.ReadQueryStoreStopsAsync(SteadyQueryStoreSeed.ServerId, from, to, databases, ct),
+                await viewer.ReadQueryStoreStopsAsync(SteadyQueryStoreSeed.ServerId, baseline.From, baseline.To, databases, ct));
+            var verdict = await viewer.JudgeComparedRangeAsync(SteadyQueryStoreSeed.ServerId, "query_store", from, to, readRaw: true, overRows: true, ct);
+            Assert.True(verdict.IsAllClear, verdict.Sentence);
+            ComparisonBaselineNote.NoteCurrent(rows, verdict, "query_store", (from, to), stores);
+            return (rows.ToDictionary(r => r.DatabaseName), stores);
+        }
+
+        /* The whole day has rows of both in both periods. */
+        var day = await CompareAsync(end.Date.AddHours(-7), end.Date.AddHours(16));
+        Assert.Equal(("full", (DateTime?)noon, (DateTime?)null), Assert.Single(day.Stores.Current!) is var stop ? (stop.DatabaseName, stop.From, stop.Until) : default);
+        Assert.Empty(day.Stores.Baseline!);
+        Assert.Null(day.Rows["full"].ExecutionDeltaPct);
+        Assert.NotNull(day.Rows["d"].ExecutionDeltaPct);
+
+        /* The afternoon has a row of the stopped database in the baseline alone. */
+        var afternoon = await CompareAsync(noon.AddHours(1), noon.AddHours(4));
+        Assert.Equal((0L, true), (afternoon.Rows["full"].ExecutionCount, afternoon.Rows["full"].BaselineExecutionCount > 0));
+        Assert.Equal(("", (double?)null), (afternoon.Rows["full"].StatusBadge, afternoon.Rows["full"].ExecutionDeltaPct));
+
+        /* The same database, stopped the day before instead. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collect.query_store_health SET actual_state = CASE WHEN capture_time < $2 THEN 'READ_ONLY' ELSE 'READ_WRITE' END WHERE server_id = $1 AND database_name = 'full'",
+            SteadyQueryStoreSeed.ServerId, end.Date.AddHours(-1));
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "DELETE FROM collect.query_store_stats WHERE server_id = $1 AND database_name = 'full' AND collection_time < $2", SteadyQueryStoreSeed.ServerId, end.Date.AddHours(-1));
+        var morning = await CompareAsync(noon.AddHours(-5), noon.AddHours(-1));
+        Assert.Equal((true, 0L), (morning.Rows["full"].ExecutionCount > 0, morning.Rows["full"].BaselineExecutionCount));
+        Assert.Empty(morning.Stores.Current!);
+        Assert.Equal("full", Assert.Single(morning.Stores.Baseline!).DatabaseName);
+        Assert.Equal("", morning.Rows["full"].StatusBadge);
+        Assert.NotNull(morning.Rows["d"].ExecutionDeltaPct);
+    }
 }
