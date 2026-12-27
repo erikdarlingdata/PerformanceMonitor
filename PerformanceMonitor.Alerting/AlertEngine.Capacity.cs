@@ -707,6 +707,7 @@ public sealed partial class AlertEngine
             readClock.Restart();
             /* #6098: the fleet-wide excluded volumes go BEFORE the breach test, so the worst-volume pick, the tier and the
                context all come from the volumes that remain, and a server whose only low volumes are excluded resolves. */
+            var readMounts = volumes.ConvertAll(v => v.MountPoint);
             volumes = VolumeExclusions.Filter(volumes, _settings.ExcludedVolumes);
             var breached = AlertContextBuilders.GetBreachedVolumes(volumes, lowDiskPercent, lowDiskGb); /* :481 */
             conditionPresent = breached.Count > 0;                                  /* :487 — feeds the sweep result */
@@ -835,13 +836,18 @@ public sealed partial class AlertEngine
                 _lowDiskEscalation.Close(key);                                      /* #5715 */
                 await ClearOccurrencesAsync(key, VolumeFreeSpaceWatermarkMetric);                                   /* :540 */
                 readClock.Restart();
-                _lastAlertedLowDisk.TryRemove(key, out _);                   /* :541 */
+                _lastAlertedLowDisk.TryRemove(key, out var toldVolumes);     /* :541 */
                 if (!suppressed)                                                    /* :542 */
                 {
+                    /* #13309: a told volume that the newest readings lack did not recover, as far as anyone knows. */
+                    var unread = (toldVolumes?.Keys ?? Enumerable.Empty<string>())
+                        .Where(m => !VolumeExclusions.IsExcluded(m, readMounts)).Order(StringComparer.OrdinalIgnoreCase).ToList();
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, "Volume Free Space",
                         EscalationSeed.VolumeFreeSpaceResolvedTitle,                               /* :545 */
-                        $"{serverName}: All volumes back above threshold"), ct);    /* :546 */
+                        unread.Count == 0
+                            ? $"{serverName}: All volumes back above threshold"     /* :546 */
+                            : $"{serverName}: Volume Free Space alert resolved - no current reading for {string.Join(", ", unread)}, so the free space there could not be re-checked"), ct);
                 }
             }
             _checkFailures.Succeeded((key, "volume free space"));

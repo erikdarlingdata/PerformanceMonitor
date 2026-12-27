@@ -118,6 +118,23 @@ public sealed class FixedDriveAlertTests
         Assert.Equal(2, fired.Context!.Incidents!.Select(i => i.DedupKey).Distinct().Count());
     }
 
+    /// <summary>A drive that is not read any more did not recover, so the resolution names it. One that was read is not named.</summary>
+    [Fact]
+    public async Task ADriveThatIsNoLongerRead_IsNamedInTheResolution()
+    {
+        var h = Armed();
+        var engine = h.Build();
+        var healthy = new VolumeFreeSpaceInfo { MountPoint = "D:\\", TotalMb = 1000 * Gb, FreeMb = 500 * Gb };
+
+        await SweepAsync(h, engine, Drive(3), healthy);
+        await SweepAsync(h, engine, healthy);
+        Assert.Contains("C:\\", Assert.Single(h.Resolutions).Message);
+
+        await SweepAsync(h, engine, Drive(3), healthy);
+        await SweepAsync(h, engine, Drive(20), healthy);
+        Assert.DoesNotContain("C:\\", h.Resolutions[1].Message);
+    }
+
     [Fact]
     public async Task ADriveThatGetsItsFirstDatabaseFile_IsTheSameOpenProblem()
     {
