@@ -21,4 +21,11 @@ public static class SnapshotSessionScope
     /// </summary>
     public static string Of(string qualifier) =>
         $"(CASE WHEN (SELECT s.sql_engine_edition FROM servers AS s WHERE s.server_id = $1) = 5 THEN COALESCE({qualifier}database_name, '') ELSE '' END)";
+
+    /// <summary>
+    /// <see cref="Of"/> for a read over many servers, or one whose $1 is not the server_id: the row's own <c>server_id</c> decides.
+    /// The list of Azure SQL Databases is read once per statement, not once per row.
+    /// </summary>
+    public static string OfRow(string qualifier) =>
+        $"(CASE WHEN {qualifier}server_id = ANY (ARRAY(SELECT s.server_id FROM servers AS s WHERE s.sql_engine_edition = 5)) THEN COALESCE({qualifier}database_name, '') ELSE '' END)";
 }
