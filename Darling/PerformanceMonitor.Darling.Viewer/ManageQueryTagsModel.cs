@@ -22,7 +22,8 @@ using PerformanceMonitor.Darling.Storage;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>The result of one window write. <c>Message</c> is what to show.</summary>
-public sealed record QueryTagOutcome(bool Ok, string Message);
+/// <param name="ListChanged">Refused because the row on screen is not the stored one, so the list must be read again.</param>
+public sealed record QueryTagOutcome(bool Ok, string Message, bool ListChanged = false);
 
 /// <summary>A node of the query-tag tree with its 0-based depth.</summary>
 public sealed record QueryTagTreeItem(QueryTagRow Tag, int Depth, IReadOnlyList<QueryTagTreeItem> Children);
@@ -205,10 +206,13 @@ public sealed class ManageQueryTagsModel
     public Task<QueryTagOutcome> UnassignAsync(QueryTagAssignmentRow row) =>
         RunAsync(async () =>
         {
-            var key = new QueryTagKey(row.Kind, row.ServerId, row.QueryHash, row.DatabaseName, row.SchemaName, row.ObjectName);
-            return await _tags.UnassignAsync(key) is null
-                ? new QueryTagOutcome(true, "That assignment was already gone.")
-                : new QueryTagOutcome(true, "Assignment removed.");
+            var (removed, changed) = await _tags.UnassignShownAsync(row);
+            if (changed)
+            {
+                return new QueryTagOutcome(false, "This assignment changed since the list was read. Nothing was removed.", ListChanged: true);
+            }
+
+            return new QueryTagOutcome(true, removed is null ? "That assignment was already gone." : "Assignment removed.");
         });
 
     private static string UnknownServer(int serverId) =>
