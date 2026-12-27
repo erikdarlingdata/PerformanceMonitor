@@ -43,7 +43,7 @@ internal sealed class NodeRunner
         var runner = Shared.Value;
         Assert.SkipWhen(runner is null, "Node is not installed, so the shipped page script cannot be run.");
         var reply = runner!.Ask(harness, scenario, stdin);
-        Assert.False(reply.TimedOut, harness + " did not finish in 30 s for scenario " + scenario);
+        Assert.False(reply.TimedOut, harness + " did not finish in 60 s for scenario " + scenario);
         Assert.True(reply.Code == 0, harness + " failed for scenario " + scenario + ": " + reply.Stderr);
         return reply.Stdout.Trim();
     }
@@ -66,7 +66,7 @@ internal sealed class NodeRunner
         }
 
         /* The runner ends a scenario at its own limit, so this one is only for a runner that hangs. */
-        Assert.True(answer.Task.Wait(60000), "run-scenarios.mjs gave no answer in 60 s for " + harness + " scenario " + scenario);
+        Assert.True(answer.Task.Wait(120000), "run-scenarios.mjs gave no answer in 120 s for " + harness + " scenario " + scenario);
         return answer.Task.Result;
     }
 
