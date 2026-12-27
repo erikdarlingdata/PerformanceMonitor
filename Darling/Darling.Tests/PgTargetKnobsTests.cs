@@ -592,6 +592,13 @@ public sealed class PgTargetKnobsTests
         Assert.Contains("not graded on Aurora", adviceAurora.Investigation, StringComparison.Ordinal);
         Assert.Contains("40 % were served from outside shared_buffers", adviceAurora.Investigation, StringComparison.Ordinal);
 
+        /* #13480: only the background writer crossed its line, so the headline gives its figure and not the 1 % of misses. */
+        var writer = Scored(Buffer(missShare: 0.01, blocksPerSec: 800, evictionsTracked: true, turnoversPerHour: 0.2, bgwriterTracked: true, haltShare: 0.4));
+        Assert.True(writer.BaseSeverity > 0);
+        var writerHeadline = PgTargetAdvice.Compose(PgTargetFactKeys.BufferCachePressure, Lookup(writer))!.Headline;
+        Assert.Contains("40 %", writerHeadline, StringComparison.Ordinal);
+        Assert.DoesNotContain("1 %", writerHeadline, StringComparison.Ordinal);
+
         /* PG 13: neither pg_stat_io nor pg_write_stats. */
         var pg13 = Scored(Buffer(missShare: 0.20, blocksPerSec: 800, evictionsTracked: false, turnoversPerHour: null, bgwriterTracked: false, haltShare: null));
         var advice13 = PgTargetAdvice.Compose(PgTargetFactKeys.BufferCachePressure, Lookup(pg13))!;
