@@ -1259,7 +1259,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
 
     /// <summary>
     /// #11340: intervals whose table row was collected after the window end, as they stood at the end: the newest raw snapshot
-    /// at or before it. Where raw holds none and does not reach the end, the table row stands (<c>from_after_end</c>).
+    /// at or before it. Where raw holds none, the table row stands (<c>from_after_end</c>) unless raw reaches the end and also reaches back
+    /// before the interval's start (#13435): only then was the interval not collected by the end, and it is left out.
     /// The raw read is bounded below by the margin before the end, since a baseline-start bound walks every raw chunk.
     /// <para>#13282: raw is read once and joined. A lookup per late row unpacks a compressed batch for each row once raw is compressed.
     /// The arguments are the SQL text of the server, the end and the database filter.</para>
@@ -1313,7 +1314,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
                     WHERE h.server_id = {{server}}
                     AND   h.collection_time <= {{end}}
                     AND   h.collection_time > {{end}} - {{QueryStoreIntervalWide.PurgeEdgeMarginSql}}
-                ) AS covers
+                ) AS covers,
+                {{QueryStoreIntervalWide.AsOfRawFloorSql("query_store_stats", server, end)}} AS raw_floor
             ) AS c
             LEFT JOIN snap AS r
               ON  r.database_name = w.database_name
@@ -1323,7 +1325,8 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
               AND r.runtime_stats_interval_id IS NOT DISTINCT FROM w.runtime_stats_interval_id
               AND r.execution_type_desc IS NOT DISTINCT FROM w.execution_type_desc
               AND r.replica_role IS NOT DISTINCT FROM w.replica_role
-            WHERE (r.found OR (NOT c.covers AND w.first_execution_time <= {{end}}))
+            WHERE (r.found OR (w.first_execution_time <= {{end}}
+                               AND NOT (c.covers AND COALESCE(c.raw_floor <= w.first_execution_time - {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}, FALSE))))
 """;
 
     /// <summary>#11340: how many Query Store intervals (a database and a runtime stats interval) of an as-of read were served from a table row collected after the end because raw no longer

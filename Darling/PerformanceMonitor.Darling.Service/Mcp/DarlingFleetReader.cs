@@ -1811,7 +1811,8 @@ SELECT r.server_id, r.collection_time,{DarlingDatabaseProtectionReader.RolledCol
 FROM (
     SELECT d.*,
            CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_full_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_full_time,
-           CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_log_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_log_time
+           CASE WHEN d.group_database_id IS NOT NULL THEN MAX(d.last_log_backup_time) OVER (PARTITION BY d.group_database_id) END AS group_log_time,
+           o.prior_create_date, o.prior_full_time, o.prior_log_time
     FROM servers AS s
     CROSS JOIN LATERAL
     (
@@ -1820,7 +1821,7 @@ FROM (
         WHERE x.server_id = s.server_id
         AND   x.collection_time >= $1
     ) AS n
-    JOIN collect.database_protection AS d ON d.server_id = s.server_id AND d.collection_time = n.collection_time
+    JOIN collect.database_protection AS d ON d.server_id = s.server_id AND d.collection_time = n.collection_time{DarlingDatabaseProtectionReader.PriorNameJoinSql}
     WHERE s.is_enabled
     AND   {SqlServerCollectedTargetSql}
 ) AS r";
