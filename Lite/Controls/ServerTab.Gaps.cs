@@ -119,7 +119,7 @@ public partial class ServerTab : UserControl
 
         var (hoursBack, fromUtc, toUtc) = GetCurrentWindowUtc();
         var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, 0,
-            item.QueryTextSample, hoursBack, _credentialResolver.GetConnectionString(_server), GetPickerZone, fromUtc, toUtc);
+            item.QueryTextSample, hoursBack, LivePlanConnectionString(item.DatabaseName), GetPickerZone, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }

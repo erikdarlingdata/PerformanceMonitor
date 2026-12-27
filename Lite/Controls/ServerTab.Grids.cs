@@ -227,7 +227,7 @@ public partial class ServerTab : UserControl
         if (QueryStatsGrid.SelectedItem is not QueryStatsRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || string.IsNullOrEmpty(item.QueryHash)) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
         var window = new Windows.QueryStatsHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryHash, GetHoursBack(), item.QueryText, connStr, GetPickerZone, () => _serverClock);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
@@ -239,7 +239,7 @@ public partial class ServerTab : UserControl
         if (ProcedureStatsGrid.SelectedItem is not ProcedureStatsRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || string.IsNullOrEmpty(item.ObjectName)) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
         var window = new Windows.ProcedureHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.SchemaName, item.ObjectName, GetHoursBack(), connStr, GetPickerZone, () => _serverClock);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
@@ -251,7 +251,7 @@ public partial class ServerTab : UserControl
         if (QueryStoreGrid.SelectedItem is not QueryStoreRow item) return;
         if (string.IsNullOrEmpty(item.DatabaseName) || item.QueryId == 0) return;
 
-        var connStr = _credentialResolver.GetConnectionString(_server);
+        var connStr = LivePlanConnectionString(item.DatabaseName);
         /* #13341: a range that ends in the past reaches the history too, so both read the same intervals. */
         var (hoursBack, fromUtc, toUtc) = GetCurrentWindowUtc();
         var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, item.PlanId, item.QueryText, hoursBack, connStr, GetPickerZone, fromUtc, toUtc);
