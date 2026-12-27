@@ -25,7 +25,8 @@ public static class CpuSampleTimeSql
     /// ring buffer records, or the hour <c>sys.dm_db_resource_stats</c> keeps.</summary>
     public static readonly TimeSpan LongestCatchup = TimeSpan.FromHours(4);
 
-    /// <summary>How far a collection's newest sample may be from <c>collection_time</c> and still be a right clock's.</summary>
+    /// <summary>How far a collection's newest sample may be from <c>collection_time</c> and still be a right clock's.
+    /// A stamp can be this far after its own <c>collection_time</c>, so the read starts this long before the window.</summary>
     public const int NewestSampleToleranceSeconds = 120;
 
     /// <summary>The samples in <c>(start, end]</c>: <c>sample_time</c> in naive UTC and the two CPU columns. $1 is the server_id.</summary>
@@ -54,7 +55,7 @@ public static class CpuSampleTimeSql
                     other_process_cpu_utilization
                 FROM cpu_utilization_stats
                 WHERE server_id = $1
-                AND   collection_time > {start}
+                AND   collection_time > {start} - INTERVAL '{NewestSampleToleranceSeconds} seconds'
                 AND   collection_time <= {end} + INTERVAL '{LongestCatchup.TotalHours} hours'
                 WINDOW batch AS (PARTITION BY server_id, collection_time)
             ) AS stamped

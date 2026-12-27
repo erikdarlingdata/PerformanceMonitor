@@ -252,6 +252,24 @@ VALUES ($1, $2, $3, $4, $5, $6)",
         });
     }
 
+    /// <summary>#13535: on a server whose clock is ahead by less than the tolerance, a sample is stamped after its own collection. Two
+    /// neighbouring ranges still return every sample once.</summary>
+    [Fact]
+    public async Task CpuUtilization_AClockSlightlyAhead_LosesNoSampleBetweenNeighbouringRanges()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var first = new DateTime(2026, 4, 6, 8, 57, 5);
+            for (var i = 0; i < 6; i++)
+            {
+                await SeedCpuAsync(connection, ct, first.AddMinutes(i), first.AddMinutes(i).AddSeconds(90), sqlCpu: 10 + i, otherCpu: 0);
+            }
+
+            Assert.Equal((2L, 11), await CpuHourAsync(postgres, "2026-04-06T09:00:00Z"));
+            Assert.Equal((4L, 15), await CpuHourAsync(postgres, "2026-04-06T10:00:00Z"));
+        });
+    }
+
     /// <summary>#13535: an Azure SQL Database's stamps are the platform's own UTC, so they stand even when the newest row of a collection is
     /// already 40 minutes old.</summary>
     [Fact]

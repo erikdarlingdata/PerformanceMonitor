@@ -129,7 +129,8 @@ public partial class LocalDataService
     /// 60 ring buffer records, or the hour <c>sys.dm_db_resource_stats</c> keeps.</summary>
     private const int CpuLongestCatchupHours = 4;
 
-    /// <summary>How far a collection's newest sample may be from <c>collection_time</c> and still be a right clock's (#13535).</summary>
+    /// <summary>How far a collection's newest sample may be from <c>collection_time</c> and still be a right clock's (#13535).
+    /// A stamp can be this far after its own <c>collection_time</c>, so the read starts this long before the window.</summary>
     private const int CpuNewestSampleToleranceSeconds = 120;
 
     /// <summary>
@@ -164,7 +165,7 @@ public partial class LocalDataService
                 other_process_cpu_utilization
             FROM v_cpu_utilization_stats
             WHERE server_id = $1
-            AND   collection_time > $2
+            AND   collection_time > $2 - INTERVAL {CpuNewestSampleToleranceSeconds} SECOND
             AND   collection_time <= $3 + INTERVAL {CpuLongestCatchupHours} HOUR
         ) AS stamped
     ) AS placed

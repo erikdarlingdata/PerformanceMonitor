@@ -706,6 +706,29 @@ public sealed class TimeHonestyRungReadTests : IClassFixture<SharedDuckDbFixture
         await AssertHourAsync(firstAfter.AddMinutes(55), 20, 30);
     }
 
+    /// <summary>#13535: on a server whose clock is ahead by less than the tolerance, a sample is stamped after its own collection. Two
+    /// neighbouring ranges still return every sample once.</summary>
+    [Fact]
+    public async Task TheCpuReads_AClockSlightlyAhead_LoseNoSampleBetweenNeighbouringRanges()
+    {
+        var first = new DateTime(2026, 3, 10, 8, 57, 5);
+        for (var i = 0; i < 6; i++)
+        {
+            var stamp = first.AddMinutes(i).AddSeconds(90);
+            await SeedCpuAsync(_serverId, "TimeHonestySrv", stamp, stamp, 10 + i, first.AddMinutes(i));
+        }
+
+        foreach (var (hour, expected) in new[] { (9, new[] { 10, 11 }), (10, new[] { 12, 13, 14, 15 }) })
+        {
+            var end = new DateTime(2026, 3, 10, hour, 0, 0);
+            var chart = await _dataService.GetCpuUtilizationAsync(_serverId, hoursBack: 1, asOfUtc: end, serverClock: ServerClock.Utc, frame: CpuTimeFrame.Utc);
+            Assert.Equal(expected, chart.Select(r => r.SqlServerCpu).ToArray());
+
+            var buckets = await _dataService.GetCpuBucketsAsync(_serverId, hoursBack: 1, asOfUtc: end, ServerClock.Utc, bucketMinutes: 1);
+            Assert.Equal(expected, buckets.Select(b => b.PeakSqlServerCpu).ToArray());
+        }
+    }
+
     /// <summary>#13535: an Azure SQL Database's stamps are the platform's own UTC, so they stand even when the newest row of a collection is
     /// already 40 minutes old.</summary>
     [Fact]

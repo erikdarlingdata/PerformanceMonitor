@@ -225,12 +225,8 @@ public partial class ViewerServerTab : IDisposable
             return;
         }
 
-        /* sample_time is the monitored server's LOCAL wall clock in the store, so GetCpuUtilizationAsync
-           de-skews it to naive UTC in SQL (#1262); the chart then plots that instant as X, like every other
-           Darling chart, and draws it in ViewerTimeHelper.CurrentDisplayZone. (The SQL de-skew — recovering
-           the offset from the collection batch — is a data correction independent of the Server/Local/UTC
-           display mode, which only decides how the instant is labelled; Lite instead shifts the raw
-           server-local sample_time by its per-server ServerTimeHelper offset.) */
+        /* SampleTime is the UTC time the sample was measured (CpuSampleTimeSql). The chart plots that instant as X, like every
+           other Darling chart, and labels it in ViewerTimeHelper.CurrentDisplayZone. */
         var times = data.Select(d => d.SampleTime.ToOADate()).ToArray();
         var sqlCpu = data.Select(d => (double)d.SqlServerCpu).ToArray();
         var otherCpu = data.Select(d => d.OtherProcessCpu ?? double.NaN).ToArray();
