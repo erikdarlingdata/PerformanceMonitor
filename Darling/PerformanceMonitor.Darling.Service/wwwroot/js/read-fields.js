@@ -847,6 +847,7 @@ export const READ_FIELDS = {
         { key: "growth_mixed_forms", label: "Growth mixes forms", format: "bool", hideWhenEmpty: true },
         { key: "growth_bytes", label: "Growth (bytes)", format: "int", hideWhenEmpty: true },
         { key: "delta_since", label: "Since", hideWhenEmpty: true },
+        { key: "size_note", label: "Size note", wrap: true, hideWhenEmpty: true },
         { key: "last_run_duration_ms", label: "Last run", format: "ms", hideWhenEmpty: true },
         { key: "schedule_interval_ms", label: "Cadence", format: "ms", hideWhenEmpty: true },
         { key: "duration_vs_cadence_percent", label: "Of cadence %", format: "num1", hideWhenEmpty: true },
