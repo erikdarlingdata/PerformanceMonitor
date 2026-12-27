@@ -235,7 +235,8 @@ public sealed class StripSelectionTests
         var start = new DateTime(2026, 10, 22, 10, 0, 30, DateTimeKind.Utc);
         var end = start.AddHours(4);
         var (off, on) = (start.AddMinutes(90), start.AddMinutes(150));
-        List<DateTime> runs = [.. Enumerable.Range(0, 241).Select(i => start.AddMinutes(i)).Where(t => t <= off || t >= on)];
+        List<DateTime> minutes = [.. Enumerable.Range(0, 241).Select(i => start.AddMinutes(i))];
+        List<DateTime> runs = [.. minutes.Where(t => t <= off || t >= on)];
         var never = new StripRuns([], [.. runs]);
 
         var nobody = new[] { (double.NegativeInfinity, double.PositiveInfinity) };
@@ -243,7 +244,13 @@ public sealed class StripSelectionTests
         Assert.Equal(nobody, EventSeries.UnwatchedSpans([new StripRuns(runs.Take(2).ToList(), runs.Take(2).ToList())], start, end));
         var alone = EventSeries.Points([(start.ToOADate(), 7), (off.ToOADate(), 9)], start.ToOADate(), end.ToOADate(), nobody);
         Assert.Equal(new[] { 7, double.NaN, 9 }, alone.Ys);
-        Assert.Empty(EventSeries.UnwatchedSpans([never, new StripRuns([.. Enumerable.Range(0, 241).Select(i => start.AddMinutes(i))], runs)], start, end));
+        Assert.Empty(EventSeries.UnwatchedSpans([never, new StripRuns(minutes, runs)], start, end));
+
+        /* Most runs fail: three holes of an hour with one good run between them are three breaks. */
+        List<DateTime> good = [.. minutes.Where((_, i) => i is <= 30 or 90 or 150 or >= 210)];
+        Assert.Equal(new[] { (30, 90), (90, 150), (150, 210) }.Select(h => (minutes[h.Item1].ToOADate(), minutes[h.Item2].ToOADate())),
+            EventSeries.UnwatchedSpans([new StripRuns(good, minutes)], start, end));
+
         var spans = EventSeries.UnwatchedSpans([new StripRuns(runs, runs), never], start, end);
         Assert.Equal(new[] { (off.ToOADate(), on.ToOADate()) }, spans);
 
