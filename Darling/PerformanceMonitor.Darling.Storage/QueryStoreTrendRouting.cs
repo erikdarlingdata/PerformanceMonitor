@@ -201,39 +201,75 @@ WITH identified AS
     AND   collection_time <= $3 + interval '1 day'
     AND   interval_start_time_utc IS NOT NULL{legacyFilter}
 ),
+late_candidates AS MATERIALIZED
+(
+    /* #13458: started below $4 with no row collected in the last hour below $4, which the scan above shows. */
+    SELECT *
+    FROM identified
+    WHERE rn = 1
+    AND   interval_start_time_utc < $4
+    AND   first_collected >= $4
+),
+late_checked AS
+(
+    /* An interval that started before that hour can have an older row, and the rollup then holds it. One scan
+       reads those rows for all candidates: a lookup per interval has no index to use here. */
+    SELECT
+        c.point_time,
+        c.execution_count,
+        c.avg_duration_us,
+        bool_or(c.is_held) OVER
+        (
+            PARTITION BY c.database_name, c.query_id, c.plan_id, c.runtime_stats_interval_id, c.first_execution_time, c.execution_type_desc, c.replica_role
+        ) AS held_by_rollup
+    FROM
+    (
+        SELECT
+            database_name,
+            query_id,
+            plan_id,
+            runtime_stats_interval_id,
+            first_execution_time,
+            execution_type_desc,
+            replica_role,
+            date_trunc('hour', interval_start_time_utc) AS point_time,
+            execution_count,
+            avg_duration_us,
+            false AS is_held
+        FROM late_candidates
+
+        UNION ALL
+
+        SELECT
+            database_name,
+            query_id,
+            plan_id,
+            runtime_stats_interval_id,
+            first_execution_time,
+            execution_type_desc,
+            replica_role,
+            NULL,
+            NULL,
+            NULL,
+            true
+        FROM query_store_stats
+        WHERE server_id = $1
+        AND   EXISTS (SELECT 1 FROM late_candidates WHERE interval_start_time_utc < $4 - interval '1 hour')
+        AND   collection_time >= $2 - interval '1 day'
+        AND   collection_time >= (SELECT MIN(interval_start_time_utc) FROM late_candidates)
+        AND   collection_time < $4 - interval '1 hour'
+        AND   interval_start_time_utc = ANY (ARRAY(SELECT DISTINCT interval_start_time_utc FROM late_candidates WHERE interval_start_time_utc < $4 - interval '1 hour')){legacyFilter}
+    ) AS c
+),
 late_intervals AS
 (
-    /* #13458: started below $4 with no row collected below $4. The scan above shows the last hour below $4, so
-       only an interval that started before that hour needs the probe. */
     SELECT
-        date_trunc('hour', i.interval_start_time_utc) AS point_time,
-        i.execution_count * i.avg_duration_us / 1000.0 AS total_duration_ms,
-        i.execution_count AS total_executions
-    FROM identified AS i
-    WHERE i.rn = 1
-    AND   i.interval_start_time_utc < $4
-    AND   i.first_collected >= $4
-    AND
-    (
-        i.interval_start_time_utc >= $4 - interval '1 hour'
-        OR NOT EXISTS
-        (
-            SELECT 1
-            FROM query_store_stats AS held
-            WHERE held.server_id = $1
-            AND   held.collection_time >= $2 - interval '1 day'
-            AND   held.collection_time >= i.interval_start_time_utc
-            AND   held.collection_time < $4 - interval '1 hour'
-            AND   held.interval_start_time_utc IS NOT NULL
-            AND   held.database_name IS NOT DISTINCT FROM i.database_name
-            AND   held.query_id IS NOT DISTINCT FROM i.query_id
-            AND   held.plan_id IS NOT DISTINCT FROM i.plan_id
-            AND   held.runtime_stats_interval_id IS NOT DISTINCT FROM i.runtime_stats_interval_id
-            AND   held.first_execution_time IS NOT DISTINCT FROM i.first_execution_time
-            AND   held.execution_type_desc IS NOT DISTINCT FROM i.execution_type_desc
-            AND   held.replica_role IS NOT DISTINCT FROM i.replica_role
-        )
-    )
+        point_time,
+        execution_count * avg_duration_us / 1000.0 AS total_duration_ms,
+        execution_count AS total_executions
+    FROM late_checked
+    WHERE point_time IS NOT NULL
+    AND   NOT held_by_rollup
 ),
 hourly_points AS
 (
