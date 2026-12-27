@@ -481,7 +481,9 @@ public partial class SettingsWindow : Window
         try
         {
             var commandId = await _dataService.EnqueuePauseAsync(pausing);
-            var result = await _dataService.PollCommandResultAsync(commandId, pausing ? ViewerDataService.PauseCommandTimeout : null);
+            /* Closing the window ends only this wait. A token inside the poll would also cancel the command the operator asked for. */
+            var result = await _dataService.PollCommandResultAsync(commandId, pausing ? ViewerDataService.PauseCommandTimeout : null)
+                .WaitAsync(_closed.Token);
             if (result is null)
             {
                 CollectionStatusText.Text = "Status: the service is still running the command. This line updates when it is done.";
