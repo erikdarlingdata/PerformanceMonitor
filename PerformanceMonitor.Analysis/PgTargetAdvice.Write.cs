@@ -557,10 +557,10 @@ public static partial class PgTargetAdvice
                     Investigation:
                         "Cluster-wide WAL volume (wal_bytes / wal_records in pg_write_stats) came back NULL over the whole window, and " +
                         "the cause could not be determined because this server's engine and version are not known to the analysis. " +
-                        "No rate is stated and nothing is graded - an absent counter is not a zero. Per-statement WAL volume is " +
-                        "collected from pg_stat_statements (wal_bytes per statement) and read by get_pg_top_queries, except on Aurora, which does not count it.",
+                        "No rate is stated and nothing is graded - an absent counter is not a zero. Per-statement WAL volume, where the engine counts it, is " +
+                        "collected from pg_stat_statements (wal_bytes per statement) and read by get_pg_top_queries.",
                     Remediation:
-                        "Let the server's engine and version be collected so the analysis can name the cause of the gap, and read get_pg_top_queries for the statements generating WAL if the engine is not Aurora.");
+                        "Let the server's engine and version be collected so the analysis can name the cause of the gap, and read get_pg_top_queries for the statements generating WAL, where the engine counts it.");
             }
 
             /* Aurora counts no WAL per statement either, so its advice names what it does report (#13734). */
