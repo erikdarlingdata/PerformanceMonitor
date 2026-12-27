@@ -256,6 +256,7 @@ public sealed class CollectorScheduleEditorUnsavedTests
             Assert.Equal(1, harness.Asked);
         });
     }
+
     /// <summary>#13606: "Apply Default to All Servers" reads again while the opening read still runs, and the opening read ends last.</summary>
     [Fact]
     public void AnOlderOpeningRead_DoesNotDropWhatWasTypedAfterTheNewerOne() =>
@@ -293,6 +294,50 @@ public sealed class CollectorScheduleEditorUnsavedTests
                 StaTestThread.Settle(window);
                 await Task.Yield();
                 Assert.Equal(9, Row(window, "wait_stats").FrequencyMinutes);
+            }
+            finally
+            {
+                window.Close();
+                await Until(() => closed);
+            }
+        });
+
+    /// <summary>#13606: a scope picked before the stored rows are in would show the defaults as if they were stored.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheScopePicker_IsOffUntilTheOpeningReadEnds(bool fails) =>
+        StaTestThread.Run(async () =>
+        {
+            _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var read = new TaskCompletionSource<List<CollectorScheduleRow>>();
+            var window = new CollectorScheduleEditorWindow(
+                new ViewerDataService("Host=127.0.0.1;Port=1;Username=u;Database=d"),
+                new List<DarlingServer> { new(ServerId, "Sales", "Sales", true, null) })
+            {
+                ReadSchedules = () => read.Task,
+                ReadRunTimes = () => Task.FromResult(new List<CollectorRunTimeRow>()),
+                AskLeave = () => MessageBoxResult.No,
+            };
+            var closed = false;
+            window.Closed += (_, _) => closed = true;
+            try
+            {
+                StaTestThread.ShowOffScreen(window);
+                StaTestThread.Settle(window);
+                Assert.False(window.ScopeCombo.IsEnabled);
+
+                if (fails)
+                {
+                    read.SetException(new InvalidOperationException("no store"));
+                }
+                else
+                {
+                    read.SetResult([]);
+                }
+
+                await Until(() => window.ScheduleGrid.Items.Count > 0);
+                await Until(() => window.ScopeCombo.IsEnabled);
             }
             finally
             {

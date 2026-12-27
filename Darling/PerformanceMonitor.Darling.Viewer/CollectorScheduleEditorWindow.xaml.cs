@@ -52,6 +52,9 @@ public partial class CollectorScheduleEditorWindow : Window
     private string _shownCells = "";       // the cells as last shown or saved, to tell whether there are unsaved edits (#12969)
     private int _scopeIndex = -1;          // the scope box's item the grid shows
     private bool _saving;
+
+    /// <summary>True until the opening read ended. The scope picker is off so long, because a scope shown before it has no stored rows (#13606).</summary>
+    private bool _opening;
     private bool _confirming;
     private bool _closeAsked;
     private bool _allowClose;
@@ -169,10 +172,20 @@ public partial class CollectorScheduleEditorWindow : Window
         /* Default to the fleet scope (index 0). */
         SelectScope(0);
 
-        /* #13606: a reload that began later shows its own answer, and typed edits may already stand on it. */
-        if (await ReloadStoredAsync())
+        _opening = true;
+        ScopeCombo.IsEnabled = false;
+        try
         {
-            LoadScopeSchedule();
+            /* #13606: a reload that began later shows its own answer, and typed edits may already stand on it. */
+            if (await ReloadStoredAsync())
+            {
+                LoadScopeSchedule();
+            }
+        }
+        finally
+        {
+            _opening = false;
+            ScopeCombo.IsEnabled = !_saving;
         }
     }
 
@@ -790,7 +803,6 @@ public partial class CollectorScheduleEditorWindow : Window
         var runTimesRead = RunTimesRead;
         var scheduleRows = _allOverrides;
 
-        var scopeWasEnabled = ScopeCombo.IsEnabled;
         var presetWasEnabled = PresetCombo.IsEnabled;
         var gridWasEnabled = ScheduleGrid.IsEnabled;
         _saving = true;
@@ -852,7 +864,7 @@ public partial class CollectorScheduleEditorWindow : Window
         {
             _saving = false;
             SaveButton.IsEnabled = !_dataService.IsReadOnly;
-            ScopeCombo.IsEnabled = scopeWasEnabled;
+            ScopeCombo.IsEnabled = !_opening;
             PresetCombo.IsEnabled = presetWasEnabled;
             ScheduleGrid.IsEnabled = gridWasEnabled;
         }
