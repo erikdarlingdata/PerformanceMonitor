@@ -127,7 +127,9 @@ public sealed class GoogleMonitorCpuIngestorTests : IDisposable
         Assert.Equal(new (DateTime, double?, double?)[] { (At(1), 50.0, null), (At(2), 100.0, null) }, await StoredAsync(store, ct));
         var url = Assert.Single(handler.Urls);
         Assert.Contains("alloydb.googleapis.com/instance/cpu/average_utilization", url, StringComparison.Ordinal);
-        Assert.Contains("instance_id=\"orders-primary\" AND resource.labels.cluster_id=\"orders-cluster\" AND resource.labels.location=\"us-east1\"", url, StringComparison.Ordinal);
+        Assert.Contains("resource.labels.project_id=\"orders-project\"", url, StringComparison.Ordinal);
+        Assert.Contains("instance_id=\"orders-primary\"", url, StringComparison.Ordinal);
+        Assert.Contains("resource.labels.cluster_id=\"orders-cluster\" AND resource.labels.location=\"us-east1\"", url, StringComparison.Ordinal);
     });
 
     [Fact]

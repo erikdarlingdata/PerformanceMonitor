@@ -36,8 +36,10 @@ internal enum GoogleLogPart
 internal sealed record GoogleLogRead(
     IReadOnlyList<PgLogEntry> Entries, DateTime ReadTo, int ForeignZoneLines, int UnreadablePlans, bool SawAnyLine, string? Note);
 
-/// <summary>The settings of the server that decide how its log lines are read.</summary>
-internal sealed record GoogleLogFormat(bool LogTimezoneIsUtc, string? LogLinePrefix, PgLogErrorVerbosity Verbosity);
+/// <summary>The settings of the server that decide how its log lines are read. <paramref name="ZoneCheck"/> asks the server about the
+/// times of a named <c>log_timezone</c>, and is null for UTC.</summary>
+internal sealed record GoogleLogFormat(
+    bool LogTimezoneIsUtc, string? LogLinePrefix, PgLogErrorVerbosity Verbosity, PgLogZoneCheck? ZoneCheck = null);
 
 /// <summary>
 /// Reads the PostgreSQL log of a Cloud SQL or AlloyDB instance from Google Cloud Logging (#13228). Google stores each part of a record
@@ -109,16 +111,21 @@ internal static class GoogleLogReader
         if (stopped is not null)
         {
             /* An empty page can carry a page token, so a stopped read can hold no entry. It then keeps its position. */
-            cut = lines.Count == 0 ? from : StoppedAt(from, to, lines[^1].Time);
+            var inPart = false;
+            cut = lines.Count == 0 ? from : StoppedAt(from, to, lines, format.LogLinePrefix, out inPart);
             note = (note is null ? "" : note + " ")
-                + $"The log held more than one run reads, so the read is {(Utc(now) - cut).TotalMinutes:0} minutes behind. The next run goes on from there.";
+                + $"The log held more than one run reads, so the read is {(Utc(now) - cut).TotalMinutes:0} minutes behind. The next run goes on from there."
+                + (inPart ? " One record filled the read, so its last parts can be missing." : "");
         }
+
+        var zones = await PgLogNamedZone.ResolveBodyAsync(
+            string.Join('\n', lines.Select(line => line.First)), format.LogTimezoneIsUtc, format.ZoneCheck?.Setting, format.ZoneCheck?.Resolver, ct);
 
         var foreignZoneLines = 0;
         var unreadable = 0;
         var entries = part == GoogleLogPart.Plans
-            ? Plans(lines, cut, name.IsAlloyDb, format, ref foreignZoneLines, ref unreadable)
-            : Records(lines, cut, name.IsAlloyDb, format, out foreignZoneLines);
+            ? Plans(lines, cut, name.IsAlloyDb, format, zones, ref foreignZoneLines, ref unreadable)
+            : Records(lines, cut, name.IsAlloyDb, format, zones, out foreignZoneLines);
         return new GoogleLogRead(entries, cut, foreignZoneLines, unreadable, lines.Count > 0, note);
     }
 
@@ -136,13 +143,23 @@ internal static class GoogleLogReader
         return source + kind + $" AND timestamp>\"{Exact(from)}\" AND timestamp<=\"{Exact(until)}\"";
     }
 
-    /// <summary>Where a read that did not get every page ends: far enough before its last entry that the records are whole, but always after its start.</summary>
-    private static DateTime StoppedAt(DateTime from, DateTime to, DateTime last)
+    /// <summary>Where a read that did not get every page ends: far enough before its last entry that the records are whole, else before the
+    /// record that the missing page can continue. When that record is at the start of the read, all is taken, <paramref name="inPart"/> is
+    /// true, and the next run moves on.</summary>
+    private static DateTime StoppedAt(DateTime from, DateTime to, List<Line> lines, string? logLinePrefix, out bool inPart)
     {
-        var cut = WholeMicroseconds(last - Completion);
+        inPart = false;
+        var cut = WholeMicroseconds(lines[^1].Time - Completion);
+        if (cut <= from && LastRecordStart(lines, logLinePrefix) is { } start)
+        {
+            /* A read asks for what is later than its position, so the position is just before the record. */
+            cut = WholeMicroseconds(start.AddTicks(-1));
+            inPart = cut <= from;
+        }
+
         if (cut <= from)
         {
-            cut = WholeMicroseconds(last);
+            cut = WholeMicroseconds(lines[^1].Time);
         }
 
         if (cut <= from)
@@ -151,6 +168,29 @@ internal static class GoogleLogReader
         }
 
         return cut < to ? cut : to;
+    }
+
+    /// <summary>The first entry of the record that began last, or of the one the last entry belongs to when that is earlier: two processes can
+    /// log at the same moment. Null when no entry has a prefix. The parts of a record have the same process and time.</summary>
+    private static DateTime? LastRecordStart(List<Line> lines, string? logLinePrefix)
+    {
+        var starts = new Dictionary<(string Pid, string Stamp), DateTime>();
+        DateTime? newest = null;
+        DateTime? ofLastEntry = null;
+        foreach (var line in lines)
+        {
+            if (PgLogEntryAssembler.HeadOf(line.First, logLinePrefix) is { } head)
+            {
+                if (starts.TryAdd((head.Pid, head.Stamp), line.Time))
+                {
+                    newest = line.Time;
+                }
+
+                ofLastEntry = starts[(head.Pid, head.Stamp)];
+            }
+        }
+
+        return ofLastEntry < newest ? ofLastEntry : newest;
     }
 
     /// <summary>One entry of the log: when Google filed it, and its text.</summary>
@@ -194,7 +234,8 @@ internal static class GoogleLogReader
 
     private sealed record Part(Line Line, int Order, PgLogLineHead Head, long? Counter);
 
-    private static List<PgLogEntry> Records(List<Line> lines, DateTime cut, bool isAlloyDb, GoogleLogFormat format, out int foreignZoneLines)
+    private static List<PgLogEntry> Records(
+        List<Line> lines, DateTime cut, bool isAlloyDb, GoogleLogFormat format, PgLogZoneMap? zones, out int foreignZoneLines)
     {
         var counter = CounterPattern(format.LogLinePrefix);
         var parts = new List<Part>();
@@ -246,7 +287,7 @@ internal static class GoogleLogReader
         }
 
         return PgLogEntryAssembler.Assemble(
-            text.ToString(), format.LogTimezoneIsUtc, format.LogLinePrefix, zones: null, format.Verbosity, out foreignZoneLines);
+            text.ToString(), format.LogTimezoneIsUtc, format.LogLinePrefix, zones, format.Verbosity, out foreignZoneLines);
     }
 
     /// <summary>One record's parts have consecutive counters. Without counters they have the same time.</summary>
@@ -332,7 +373,7 @@ internal static class GoogleLogReader
     }
 
     private static List<PgLogEntry> Plans(
-        List<Line> lines, DateTime cut, bool isAlloyDb, GoogleLogFormat format, ref int foreignZoneLines, ref int unreadable)
+        List<Line> lines, DateTime cut, bool isAlloyDb, GoogleLogFormat format, PgLogZoneMap? zones, ref int foreignZoneLines, ref int unreadable)
     {
         var plans = new List<OpenPlan>();
         var open = new List<OpenPlan>();
@@ -365,7 +406,7 @@ internal static class GoogleLogReader
 
             /* Only the prefix line goes through the assembler: it knows the user, the database and the zone under any prefix. */
             var parsed = PgLogEntryAssembler.Assemble(
-                header + "\n", format.LogTimezoneIsUtc, format.LogLinePrefix, zones: null, format.Verbosity, out var foreign);
+                header + "\n", format.LogTimezoneIsUtc, format.LogLinePrefix, zones, format.Verbosity, out var foreign);
             if (line.Time <= cut)
             {
                 foreignZoneLines += foreign;

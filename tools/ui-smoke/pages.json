@@ -437,6 +437,11 @@
             "title": "Buffer Pool Residency",
             "state": "data",
             "minRows": 5
+          },
+          {
+            "title": "SLRU Caches",
+            "state": "data",
+            "minRows": 6
           }
         ]
       }

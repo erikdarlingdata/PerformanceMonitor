@@ -931,6 +931,9 @@ export function renderTestResult(res, unit, recordKey = "") {
   const nodes = [];
   if (typeof data.note === "string" && data.note) nodes.push(noticeStrip(data.note));
 
+  /* The note names the servers a partial test did not reach. They match the scope, so no "no servers" line. */
+  if (data.status === "partial" && !results.length) return el("div", {}, nodes);
+
   if (data.status === "no_in_scope_servers" || !results.length) {
     nodes.push(emptyStrip("No monitored servers match this scope right now."));
     return el("div", {}, nodes);
