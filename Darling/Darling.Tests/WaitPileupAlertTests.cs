@@ -691,23 +691,28 @@ public sealed class WaitPileupAlertTests
         var times = Enumerable.Range(0, 5).Select(i => newestRun.AddMinutes(-i)).ToList();
         var counts = times.Select(t => new WaitPileupCount(t, Clr, "Crm", 3)).ToList();
         counts.AddRange(times.Skip(1).Select((t, i) => new WaitPileupCount(t, Clr, "Billing", i == 0 ? 14 : 12)));
+        /* #13775: a second wait piles up in Crm alone. Billing's last capture holds two requests on it that no other run saw. */
+        counts.AddRange(times.Select(t => new WaitPileupCount(t, "PAGEIOLATCH_SH", "Crm", 11)));
+        counts.Add(new WaitPileupCount(times[1], "PAGEIOLATCH_SH", "Billing", 2));
         var reach = new SnapshotPassReach();
         reach.PassEnded(1, ["Billing", "Crm"], ["Crm"], newestRun, storedRows: true);
         h.Adapter.WaitPileup = new WaitPileupWindow(times, counts, reach.PartialPasses(1));
 
-        static IEnumerable<WaitPileupRequest> Requests(string database, int count) =>
-            Enumerable.Range(1, count).Select(i => new WaitPileupRequest(Clr, database, "app_user", "BillingService", "0xAA", "EXEC dbo.usp_Calc", i * 60_000L));
+        static IEnumerable<WaitPileupRequest> Requests(string database, int count, string wait = Clr) =>
+            Enumerable.Range(1, count).Select(i => new WaitPileupRequest(wait, database, "app_user", "BillingService", "0xAA", "EXEC dbo.usp_Calc", i * 60_000L));
         h.Adapter.WaitPileupRequestsByCollection = new()
         {
-            [times[0]] = Requests("Crm", 3).ToList(),
-            [times[1]] = [.. Requests("Billing", 14), .. Requests("Crm", 3)],
+            [times[0]] = [.. Requests("Crm", 3), .. Requests("Crm", 11, "PAGEIOLATCH_SH")],
+            [times[1]] = [.. Requests("Billing", 14), .. Requests("Crm", 3), .. Requests("Billing", 2, "PAGEIOLATCH_SH"), .. Requests("Crm", 11, "PAGEIOLATCH_SH")],
         };
 
         await h.Build().EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
 
-        var item = Assert.Single(Assert.Single(h.Deliverer.Outcomes).Context!.Details, d => d.Heading == Clr);
+        var details = Assert.Single(h.Deliverer.Outcomes).Context!.Details;
+        var item = Assert.Single(details, d => d.Heading == Clr);
         Assert.Contains(("Active requests", "17 now, at least 15 in each of the last 5 collections (4 min)"), item.Fields);
         Assert.Contains(("Databases", "Billing (14), Crm (3)"), item.Fields);
+        Assert.Contains(("Databases", "Crm (11)"), Assert.Single(details, d => d.Heading == "PAGEIOLATCH_SH").Fields);
     }
 
     [Fact]
@@ -886,6 +891,118 @@ public sealed class WaitPileupAlertTests
         Assert.StartsWith("SRV-A: Wait Pile-up alert resolved - no fresh active query snapshots for 30 minutes", resolution.Message, StringComparison.Ordinal);
 
         h.Now = h.Now.AddMinutes(30);
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        Assert.Single(h.Resolutions);
+    }
+
+    /// <summary>
+    /// #13775: runs of an Azure SQL Database server a minute apart, newest first. <paramref name="billing"/> is what each found on
+    /// CLR_MANUAL_EVENT in Billing, or x when it did not read Billing. Every run read Crm.
+    /// </summary>
+    private static WaitPileupWindow PerDatabase(DateTime newestRun, string billing, int crm = 0, string crmWait = Clr)
+    {
+        var found = billing.Split(' ');
+        var times = found.Select((_, i) => newestRun.AddMinutes(-i)).ToList();
+        var counts = times.Select(t => new WaitPileupCount(t, crmWait, "Crm", crm)).ToList();
+        for (var i = 0; i < found.Length; i++)
+        {
+            if (found[i] != "x")
+            {
+                counts.Add(new WaitPileupCount(times[i], Clr, "Billing", int.Parse(found[i], System.Globalization.CultureInfo.InvariantCulture)));
+            }
+        }
+
+        return new WaitPileupWindow(
+            times, counts.Where(c => c.Requests > 0).ToList(),
+            times.Where((_, i) => found[i] == "x").Select(t => new SnapshotPassReach.PartialPass(t, ["Billing"])).ToList());
+    }
+
+    [Theory]
+    [InlineData("x x 30 x 30")]                         /* Two runs read it. */
+    [InlineData("x x x x x x x x x x x 30 30 30")]      /* Enough did, but too long before the newest run. */
+    [InlineData("x x x x x x x x x x x x x x x x")]     /* None did, so it has no row at all. */
+    public async Task AStandingAlert_WhoseDatabaseTheRunsCouldNotRead_StaysOpen_AndResolvesWithTheReasonAtTheLimit(string unread)
+    {
+        var h = Armed();
+        var engine = h.Build();
+        h.Adapter.WaitPileup = PerDatabase(h.Now.AddSeconds(-10), "30 30 30 30 30");
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        foreach (var minutes in new[] { 6, 23 })
+        {
+            h.Now = h.Now.AddMinutes(minutes);
+            h.Adapter.WaitPileup = PerDatabase(h.Now.AddSeconds(-10), unread);
+            await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+            Assert.Empty(h.Resolutions);
+        }
+
+        for (var i = 0; i < 2; i++)
+        {
+            h.Now = h.Now.AddMinutes(1);
+            h.Adapter.WaitPileup = PerDatabase(h.Now.AddSeconds(-10), unread);
+            await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+            var resolution = Assert.Single(h.Resolutions);
+            Assert.Equal("Wait Pile-up Cleared", resolution.Title);
+            Assert.Contains("Billing", resolution.Message, StringComparison.Ordinal);
+            Assert.Contains(Clr, resolution.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    /// <summary>#13775: the held alert clears as ever once three runs find the database quiet (a dropped one looks the same), or once it is excluded.</summary>
+    [Theory]
+    [InlineData("0 0 0 x x", false)]
+    [InlineData("x x 30 x 30", true)]
+    public async Task AStandingAlert_HeldForAnUnreadDatabase_ClearsWhenItIsReadAndQuiet_OrExcluded(string then, bool excluded)
+    {
+        var h = Armed();
+        var engine = h.Build();
+        h.Adapter.WaitPileup = PerDatabase(h.Now.AddSeconds(-10), "30 30 30 30 30");
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        h.Now = h.Now.AddMinutes(6);
+        h.Adapter.WaitPileup = PerDatabase(h.Now.AddSeconds(-10), "x x 30 x 30");
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        Assert.Empty(h.Resolutions);
+
+        if (excluded)
+        {
+            h.Settings.ExcludedDatabasesList.Add("Billing");
+        }
+
+        h.Now = h.Now.AddMinutes(3);
+        h.Adapter.WaitPileup = PerDatabase(h.Now.AddSeconds(-10), then);
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        Assert.Equal(
+            "SRV-A: No wait type held the Wait Pile-up bar in every one of the last 5 collections", Assert.Single(h.Resolutions).Message);
+    }
+
+    /// <summary>#13775: a pile-up in another database fires while the first one is unread, and its end does not clear the first.</summary>
+    [Theory]
+    [InlineData(Clr)]
+    [InlineData("PAGEIOLATCH_SH")]
+    public async Task APileupElsewhere_StillFires_AndItsEndLeavesTheUnreadDatabasesAlertOpen(string crmWait)
+    {
+        var h = Armed();
+        var engine = h.Build();
+        h.Adapter.WaitPileup = PerDatabase(h.Now.AddSeconds(-10), "30 30 30 30 30");
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        h.Now = h.Now.AddMinutes(6);
+        h.Adapter.WaitPileup = PerDatabase(h.Now.AddSeconds(-10), "x x 30 x 30", 12, crmWait);
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.Equal($"12 requests on {crmWait}", h.Deliverer.Outcomes[1].CurrentValue);
+
+        h.Now = h.Now.AddMinutes(6);
+        h.Adapter.WaitPileup = PerDatabase(h.Now.AddSeconds(-10), "x x 30 x 30", 2, crmWait);
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        Assert.Empty(h.Resolutions);
+
+        h.Now = h.Now.AddMinutes(1);
+        h.Adapter.WaitPileup = PerDatabase(h.Now.AddSeconds(-10), "0 0 0 x 30", 2, crmWait);
         await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
         Assert.Single(h.Resolutions);
     }
