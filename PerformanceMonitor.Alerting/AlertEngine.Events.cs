@@ -37,6 +37,12 @@ public sealed partial class AlertEngine
         /// named from. Refreshed every pass the plan appears.</summary>
         public ForcePlanFailureInfo LastSeen { get; set; }
 
+        /// <summary>When a check last returned this plan (#13785). It stands for the collection of a row without a stamp.</summary>
+        public DateTime LastSeenAt { get; set; }
+
+        /// <summary>The first check in a row that did not return this plan (#13785), or null while it is returned.</summary>
+        public DateTime? AbsentSince { get; set; }
+
         /// <summary>The <see cref="ForcePlanFailureInfo.ObservedAtUtc"/> of the row this plan last FIRED on
         /// (#3579), or null when it has not fired since it entered the active set or the adapter supplied no
         /// stamp. Set on fire only — including a muted fire, which stamps it exactly as it stamps the
@@ -56,6 +62,12 @@ public sealed partial class AlertEngine
 
         public bool IsRepeat { get; set; }
     }
+
+    private static readonly string[] ForcePlanCollectors = ["query_store"];
+
+    /* What follows the plan's name in its clear. The restart check finds a plan's clear by it. */
+    private const string ForcePlanCleared = " no longer failing to force";
+    private const string ForcePlanClearedUnread = " resolved - ";
 
     /* ---------------- anomalous Agent jobs (Lite AlertEngine.cs:557-632) ---------------- */
 
@@ -1146,22 +1158,26 @@ public sealed partial class AlertEngine
                 /* #7068: a plan the open fire names was announced before the restart: its observation is that fire's time and its
                    cooldown clock starts there, so only an observation made after it is news. */
                 var planName = $"{failure.DatabaseName} query {failure.QueryId} plan {failure.PlanId}";
-                /* Judged by the newest open row that names THIS plan (database, query and plan id each equal): its clear names it
-                   too ("...: db query Q plan P no longer failing to force", the plan id ended by the words that follow it), so
-                   another plan's clear, plan 22's for plan 2, leaves this one's fire open. */
+                /* Judged by the newest open row that names THIS plan (database, query and plan id each equal). Its clear names it
+                   too, with or without a reason, and the words after the plan id keep plan 22's clear from closing plan 2. */
                 if (standing?.OpenFor(
                         fire => AlertContextSerializer.ContextJsonHasDetailFields(
                             fire.ContextJson,
                             ("Database", failure.DatabaseName),
                             ("Query ID", failure.QueryId.ToString(CultureInfo.InvariantCulture)),
                             ("Plan ID", failure.PlanId.ToString(CultureInfo.InvariantCulture))),
-                        clear => clear.DetailText is { } text && text.Contains($": {planName} no longer failing to force", StringComparison.Ordinal)) is { } standingFire)
+                        clear => clear.DetailText is { } text
+                            && (text.Contains($": {planName}{ForcePlanCleared}", StringComparison.Ordinal)
+                                || text.Contains($": {planName}{ForcePlanClearedUnread}", StringComparison.Ordinal))) is { } standingFire)
                 {
                     plan.LastAlertedObservedAtUtc = standingFire.FireAtUtc;
                     plan.Paged = true;
                     _lastForcePlanAlert.TryAdd(key + "|" + planKey, standingFire.FireAtUtc);
                 }
             }
+
+            plan.LastSeenAt = now;
+            plan.AbsentSince = null;
 
             /* #3579: the observation guard. The row's stamp is the collection that produced the rise; if it
                is not NEWER than the one this plan last fired on, this pass is re-reading an observation the
@@ -1321,13 +1337,31 @@ public sealed partial class AlertEngine
 
         /* Plans that were alerting and no longer are: the counter stopped rising, because the force was
            removed, the plan became reproducible again, or the query stopped running. All three mean "no
-           longer failing", which is what the recovery says — deliberately not claiming it was fixed. */
+           longer failing", which is what the recovery says — deliberately not claiming it was fixed.
+           #13785: a query_store run that stopped or missed the database also returns no row, so a paged plan needs a later read. */
         if (active.Count > 0)
         {
             var recovered = active.Where(p => !current.ContainsKey(p.Key)).ToList();
+            IReadOnlyList<CollectorReads>? reads = null;
             foreach (var (planKey, recoveredPlan) in recovered)
             {
                 var lastSeen = recoveredPlan.LastSeen;
+                string? unreadReason = null;
+                if (recoveredPlan.Paged && !DatabaseNamePattern.MatchesAny(excluded, lastSeen.DatabaseName))
+                {
+                    recoveredPlan.AbsentSince ??= now;
+                    var seenAt = DateTime.SpecifyKind(lastSeen.ObservedAtUtc ?? recoveredPlan.LastSeenAt, DateTimeKind.Unspecified);
+                    var verdict = EventAlertStanding.Judge(
+                        [new AlertEventSource([lastSeen.DatabaseName], 1, seenAt, seenAt)],
+                        reads ??= _readAdapter.GetCollectorReads(key, ForcePlanCollectors), recoveredPlan.AbsentSince.Value, now, "forced plan");
+                    if (verdict.StaysOpen)
+                    {
+                        continue;
+                    }
+
+                    unreadReason = verdict.Reason;
+                }
+
                 /* Removing the plan drops its #3579 observation memory with it, deliberately: a plan that
                    recovers and later fails again is a new episode and starts with no memory, exactly as the
                    cooldown clock beside it does. */
@@ -1341,7 +1375,7 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, ForcePlanTokens.MetricName,
                         "Forced Plan Failing Resolved",
-                        $"{serverName}: {lastSeen.DatabaseName} query {lastSeen.QueryId} plan {lastSeen.PlanId} no longer failing to force",
+                        $"{serverName}: {lastSeen.DatabaseName} query {lastSeen.QueryId} plan {lastSeen.PlanId}{(unreadReason is null ? ForcePlanCleared : ForcePlanClearedUnread + unreadReason)}",
                         Subject: planKey), ct);
                 }
             }

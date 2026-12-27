@@ -305,6 +305,9 @@ public partial class RemoteCollectorService
         long sqlMs = 0;
         long storageMs = 0;
         var rowsWritten = 0;
+        /* #13785: the databases of an enumerated run and those it read. Both stay empty when one statement reads the server. */
+        IReadOnlyList<string> itemsListed = [];
+        IReadOnlyList<string> itemsRead = [];
 
         if (definition.RunsPerDatabase(context.Target))
         {
@@ -911,6 +914,7 @@ public partial class RemoteCollectorService
                    that used to log a bare SUCCESS indistinguishable from healthy — carries it too. */
                 telemetry.HostNote = enumeration.Note;
                 LogEnumerationProbeFailures(definition, server, enumeration.ProbeFailures);
+                itemsListed = [.. items, .. enumeration.ProbeFailures.Select(f => f.Item)];
 
                 if (items.Count == 0)
                 {
@@ -918,6 +922,7 @@ public partial class RemoteCollectorService
                        records SUCCESS/0 rows (nothing failed outright), and the note above is what makes
                        that row distinguishable from a healthy collector whose databases were just quiet —
                        the silent-empty shape this codebase keeps paying for (#1837). */
+                    SnapshotPassReach.For(definition.Name)?.PassEnded(serverId, itemsListed, [], collectionTime, storedRows: false);
                     return 0;
                 }
 
@@ -1499,6 +1504,7 @@ public partial class RemoteCollectorService
                     System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(driverResult.FirstError!).Throw();
                 }
 
+                itemsRead = driverResult.ItemsRead(items);
                 rowsWritten = driverResult.Rows;
                 sqlMs += driverResult.SqlMs;
                 storageMs += driverResult.StorageMs;
@@ -1687,10 +1693,10 @@ public partial class RemoteCollectorService
            computed property here rather than a settable one. */
         telemetry.Measurements.AddRange(context.Measurements);
 
-        /* #13784: the whole server was read in one statement and stored. An abandoned or failed run does not get here. */
+        /* #13784: the whole server was read in one statement, or item by item (#13785), and stored. An abandoned or failed run does not get here. */
         if (!definition.RunsPerDatabase(context.Target))
         {
-            SnapshotPassReach.For(definition.Name)?.PassEnded(serverId, [], [], collectionTime, storedRows: rowsWritten > 0);
+            SnapshotPassReach.For(definition.Name)?.PassEnded(serverId, itemsListed, itemsRead, collectionTime, storedRows: rowsWritten > 0);
         }
 
         _logger?.LogDebug("Collected {RowCount} {Collector} rows for server '{Server}'", rowsWritten, definition.Name, server.DisplayName);

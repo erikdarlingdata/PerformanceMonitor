@@ -60,6 +60,13 @@ public readonly record struct EnumeratedRunResult(
     public string? PartialFailureNote =>
         EnumeratedCollectorDriver.BuildPartialFailureNote(
             Failed, Attempted, FailedItems ?? Array.Empty<string>(), FirstError?.Message);
+
+    /// <summary>The items of <paramref name="items"/>, the loop's own list, that were read and stored (#13785).</summary>
+    public IReadOnlyList<string> ItemsRead(IReadOnlyList<string> items)
+    {
+        var failed = new HashSet<string>(FailedItems ?? [], StringComparer.Ordinal);
+        return items.Take(Attempted).Where(item => !failed.Contains(item)).ToList();
+    }
 }
 
 /// <summary>

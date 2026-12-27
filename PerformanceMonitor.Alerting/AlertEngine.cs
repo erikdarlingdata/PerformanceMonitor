@@ -407,6 +407,9 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<string, Dictionary<string, double>> _lastAlertedPvsPercent = new();
 
+    /* #13785: per server, the databases of the open PVS alert that no later pvs_stats run read below the threshold. */
+    private readonly ConcurrentDictionary<string, List<OpenPvsDatabase>> _openPvsDatabases = new();
+
     /* Rolling-count edge-trigger watermarks (#1091) — Lite's MainWindow.xaml.cs:103-104;
        persisted through IAlertStateStore on change (#1145). */
     private readonly ConcurrentDictionary<string, int> _lastAlertedBlockingCount = new();

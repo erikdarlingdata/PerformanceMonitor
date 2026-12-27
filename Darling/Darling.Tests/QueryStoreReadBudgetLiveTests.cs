@@ -476,6 +476,36 @@ public sealed class QueryStoreReadBudgetLiveTests
     }
 
     /// <summary>
+    /// #13785: an enumerated run leaves which databases it read, for the forced plan alert's clear. One whose read failed is not read, and
+    /// a run that finds no database with Query Store on has read the server.
+    /// </summary>
+    [Fact]
+    public async Task TheEnumeratedArm_RecordsTheDatabasesItRead()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13785 test.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+
+        var target = new Target { SlowOn = Zeta, Enumerated = [Alpha, Zeta] };
+        var provider = new FakeTargetProvider(target);
+        rig.Runner.TargetProviderOverrideForTests = _ => provider;
+        await rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(azure: false), token);
+
+        var reach = SnapshotPassReach.For(QueryStoreCollector.Instance.Name);
+        Assert.NotNull(reach);
+        var reads = reach.DatabaseReads(LiveServerId);
+        Assert.NotNull(reads);
+        Assert.NotNull(reads[Alpha]);
+        Assert.Null(reads[Zeta]);
+
+        var partial = reach.NewestRead(LiveServerId);
+        target.Enumerated = [];
+        await rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(azure: false), token);
+        Assert.Null(reach.DatabaseReads(LiveServerId));
+        Assert.True(reach.NewestRead(LiveServerId) > partial);
+    }
+
+    /// <summary>
     /// #5813 review: <c>collection_log.slowest_item</c> is an identity column. The Query Store clutter reader groups by it
     /// as the database name and checks it against the server's current databases, so a timed-out database is stored under
     /// its plain name: one clutter row that counts its timed-out runs, never a phantom name omitted as dropped. The words

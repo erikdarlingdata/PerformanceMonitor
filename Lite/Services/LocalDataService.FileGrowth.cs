@@ -87,7 +87,7 @@ ORDER BY database_name, file_name";
         var lookback = Math.Max(1, lookbackMinutes);
         var reach = FileGrowthWindow.ReachMinutes(lookback);
         var now = DateTime.UtcNow;
-        var earliest = now.AddMinutes(-2 * reach);
+        var earliest = now.AddMinutes(-FileGrowthWindow.EarlierSizeReachMinutes(lookback));
         return await ReadWindowSkippingEmptyArchiveAsync("database_size_stats", "collection_time", earliest,
             view => ReadDatabaseFileGrowthAsync(DatabaseFileGrowthSql.Replace("v_database_size_stats", view, StringComparison.Ordinal),
                 serverId, earliest, now.AddMinutes(-reach), lookback),
