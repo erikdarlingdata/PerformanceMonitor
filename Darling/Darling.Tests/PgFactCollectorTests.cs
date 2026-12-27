@@ -209,6 +209,8 @@ public sealed class PgFactCollectorTests
                 Assert.True(
                     views.Contains(target) || tables.Contains(target) || ctes.Contains(target)
                         || target == QueryStoreIntervalLatest.TableName
+                        /* #13667: SnapshotSessionScope reads the server list for the engine edition. */
+                        || target == "servers"
                         /* #8570: the plan advisory reads plan content for its ten winners by digest, and tests the
                            dimension row for presence, rather than reading v_query_stats, whose join carried every
                            row's plan into the rank's sort. */
