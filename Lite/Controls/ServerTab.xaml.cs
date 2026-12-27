@@ -604,7 +604,8 @@ public partial class ServerTab : UserControl
         var tab = MainTabControl.SelectedItem;
         /* The first selection is raised while the constructor still builds the tab, before it has its server. */
         MasterFiguresNote.Visibility = _server is not null && AzureMasterFigures.AppliesTo(_engineEdition, _server.DatabaseName)
-            && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab)
+            && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab
+                || tab == DailySummaryTab || tab == LatchesTab)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
     }

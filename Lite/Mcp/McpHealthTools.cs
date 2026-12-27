@@ -118,7 +118,7 @@ public sealed class McpHealthTools
                sense — it existed and is not retrievable now — told apart from a never-collected day because
                the two send a caller to different places. Darling's twin says the same words. */
             if (row is { DataState: DailySummaryDataState.Purged })
-                return McpHelpers.Status(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, McpHelpers.Status(
                     "unavailable",
                     DailySummaryRetention.PurgedDayMessage(row.SummaryDate, resolved.DisplayName, row.RetentionHorizon),
                     new
@@ -129,20 +129,20 @@ public sealed class McpHealthTools
                         retention_horizon = row.RetentionHorizon?.ToString("yyyy-MM-dd"),
                         collection_runs = row.CollectionRuns,
                         alert_count = row.AlertCount,
-                    });
+                    }));
 
             if (row == null || !row.HasData)
             {
                 var missDate = row?.SummaryDate ?? date ?? DateTime.UtcNow.Date;
                 /* #7193: a day with no spine row is a day nothing was collected (the app was closed, or the server was
                    not yet registered), so "unavailable", not "empty": the caller is sent to collection health. */
-                return await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, missDate.Date, missDate.Date.AddDays(1), McpHelpers.Status(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, missDate.Date, missDate.Date.AddDays(1), McpHelpers.Status(
                     "unavailable",
                     $"No data collected for {resolved.DisplayName} on {missDate:yyyy-MM-dd}. Nothing was collected that day, so this is a gap in collection, not a quiet day: check get_collection_health.",
-                    new { summary_date = missDate.ToString("yyyy-MM-dd"), overall_health = row?.HealthBand.ToString() }));
+                    new { summary_date = missDate.ToString("yyyy-MM-dd"), overall_health = row?.HealthBand.ToString() })));
             }
 
-            return JsonSerializer.Serialize(new
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 summary_date = row.SummaryDate.ToString("yyyy-MM-dd"),
@@ -179,7 +179,7 @@ public sealed class McpHealthTools
                    its ReferenceUtc, so an anchored read rates against its as_of, not the process clock. */
                 collection_runs = row.CollectionRuns,
                 blocking_rate_per_hour = TrendPayloads.RoundRate(ServerHealthClassifier.BlockingRatePerHour(row.BlockingEvents, row.ToSignals().Window), 2), // #8572: 0.32255504310332606 otherwise
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions));
         }
         catch (Exception ex)
         {
@@ -246,7 +246,7 @@ public sealed class McpHealthTools
                     cannot report a healthy server as uncollected. Darling's twin uses the same words.
                 */
                 var everCollected = await dataService.HasAnyCollectionLogAsync(resolved.ServerId);
-                return await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, fromDate, toDate, everCollected
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, fromDate, toDate, everCollected
                     ? McpHelpers.Status(
                         "unavailable",
                         $"No collected days for {resolved.DisplayName} between {fromDate:yyyy-MM-dd} and {lastDay:yyyy-MM-dd}. A day with ANY collection appears here even when every signal was quiet, so this range is outside what the store holds for this server rather than a stretch of quiet days: widen days_back, or move as_of.",
@@ -254,7 +254,7 @@ public sealed class McpHealthTools
                     : McpHelpers.Status(
                         "unavailable",
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}, so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
-                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") }));
+                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") })));
             }
 
             /* #8682: the newest days that fit the response budget, as Darling's twin keeps them. A year of days is 100 KB and
@@ -318,7 +318,8 @@ public sealed class McpHealthTools
             }, McpHelpers.JsonOptions);
             }
 
-            return McpResponseBudget.FitPrefix(rows.Count, Reply, McpResponseBudget.DefaultBytes).Json;
+            var masterNote = await McpMasterFigures.NoteAsync(dataService, serverManager, resolved.ServerId);
+            return McpMasterFigures.With(McpResponseBudget.FitPrefix(rows.Count, Reply, McpMasterFigures.BudgetFor(masterNote)).Json, masterNote);
         }
         catch (Exception ex)
         {

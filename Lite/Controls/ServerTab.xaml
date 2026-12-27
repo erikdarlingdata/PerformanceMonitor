@@ -3067,7 +3067,7 @@
             </TabItem>
 
             <!-- Daily Summary Tab: a month heatmap of composite daily health; click a day for its roll-up -->
-            <TabItem Header="Daily Summary">
+            <TabItem x:Name="DailySummaryTab" Header="Daily Summary">
                 <Grid Margin="8">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -3094,7 +3094,7 @@
                  the spinlock collisions trend for the TOP 5 contenders stack vertically, each above a
                  collapsed Expander holding its per-class latest-snapshot grid. Loads on tab activation via
                  the RefreshVisibleTabAsync switch (index 13), mirroring the tempdb tab. -->
-            <TabItem Header="Latches &amp; Spinlocks">
+            <TabItem x:Name="LatchesTab" Header="Latches &amp; Spinlocks">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="8"><!-- #7385: scrolls when the charts cannot all keep their minimum height -->
                 <Grid ui:ChartGroup.IsAligned="True" MinHeight="500"><!-- The page sizes to its rows and the scroll viewer stretches it to the viewport: the charts fill a tall window, and an opened snapshot expander makes the page taller, so the page scrolls to what is under it. -->
                     <Grid.RowDefinitions>

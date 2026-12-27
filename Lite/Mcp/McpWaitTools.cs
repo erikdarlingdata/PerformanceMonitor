@@ -207,10 +207,10 @@ public sealed class McpWaitTools
                 /* #6446: the collector skips the ignored (benign) waits, so only those are never collected; a wait type it would
                    store that had no waiting in the window is empty, not not_collected. The hint stays for a typo. */
                 var watched = await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "wait_stats", trendStart, windowEnd);
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(
                     TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitTypes.Load(), collected,
                         watched.Sentence, watched.Kind == WatchKind.NotHeld),
-                    dataService, QueryWindowRelation.WaitStats, resolved.ServerId, trendStart, windowEnd, "wait_stats");
+                    dataService, QueryWindowRelation.WaitStats, resolved.ServerId, trendStart, windowEnd, "wait_stats"));
             }
 
             /* #3653 A5: wait_stats is the first identity-epoch carrier, so this is the trend whose step a restart
@@ -218,10 +218,10 @@ public sealed class McpWaitTools
                every trend tool of both SKUs — see BaselineDiscontinuities. */
             var discontinuities = await dataService.GetBaselineDiscontinuitiesAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
 
-            return await McpQueryTools.WithDataWindowNoticeAsync(TrendPayloads.WaitTrend(
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithDataWindowNoticeAsync(TrendPayloads.WaitTrend(
                 resolved.DisplayName, wait_type, hours_back, points, bucketMinutes, bucket_minutes is not null,
                 budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities)),
-                dataService, QueryWindowRelation.WaitStats, resolved.ServerId, trendStart, windowEnd, "wait_stats");
+                dataService, QueryWindowRelation.WaitStats, resolved.ServerId, trendStart, windowEnd, "wait_stats"));
         }
         catch (Exception ex)
         {

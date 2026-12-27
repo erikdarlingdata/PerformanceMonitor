@@ -131,11 +131,11 @@ public sealed class McpPerfmonTools
                    produced perfmon data yet (delta counters need two cycles). Not retrievable now. */
                 if (collected.Count == 0)
                     /* #7005: the window notice, so an empty answer says whether the store holds the window. */
-                    return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
+                    return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
                         "unavailable",
                         $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} yet " +
                         "(the collector may not have run, or delta counters need a second collection cycle)."),
-                        dataService, QueryWindowRelation.PerfmonStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "perfmon_stats");
+                        dataService, QueryWindowRelation.PerfmonStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "perfmon_stats"));
 
                 /* Other counters exist but not this one: the name is almost certainly wrong. Hand back
                    the collected names so the caller can correct it. */
@@ -155,10 +155,10 @@ public sealed class McpPerfmonTools
             /* #3653 A5: the window's baseline discontinuities as the trailing key — see BaselineDiscontinuities. */
             var discontinuities = await dataService.GetBaselineDiscontinuitiesAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
 
-            return await McpQueryTools.WithDataWindowNoticeAsync(TrendPayloads.PerfmonTrend(
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithDataWindowNoticeAsync(TrendPayloads.PerfmonTrend(
                 resolved.DisplayName, counter_name, hours_back, points, bucketMinutes, bucket_minutes is not null,
                 budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities), bucketsResult.ArtifactsSetAside),
-                dataService, QueryWindowRelation.PerfmonStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "perfmon_stats");
+                dataService, QueryWindowRelation.PerfmonStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "perfmon_stats"));
         }
         catch (Exception ex)
         {
