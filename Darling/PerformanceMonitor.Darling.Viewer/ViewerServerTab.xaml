@@ -5902,7 +5902,7 @@
                                         <DataGridTextColumn Header="Application" Binding="{Binding Application}" Width="180"/>
                                         <DataGridTextColumn Header="Address" Binding="{Binding Address}" Width="160"/>
                                         <DataGridTextColumn Header="Clients" Binding="{Binding Clients}" SortMemberPath="ClientsSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
-                                        <DataGridTextColumn Header="Longest" Binding="{Binding Longest}" SortMemberPath="LongestSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                        <DataGridTextColumn Header="Longest wait" Binding="{Binding Longest}" SortMemberPath="LongestSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <TextBlock Text="PgBouncer Console" FontWeight="SemiBold" Margin="0,12,0,2"/>

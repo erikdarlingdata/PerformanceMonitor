@@ -382,7 +382,8 @@ public sealed record PostgresPatroniRead(
     IReadOnlyList<PostgresPatroniMember> Members,
     bool RaisedElsewhere = false);
 
-/// <summary>#12844: one PgBouncer pool from the newest run in which its address answered.</summary>
+/// <summary>#12844: one PgBouncer pool from the newest run in which its address answered. With <paramref name="SharesPort"/> its figures are of one of
+/// several PgBouncer processes (so_reuseport).</summary>
 public sealed record PostgresPgBouncerPool(
     string Address,
     string Database,
@@ -391,7 +392,8 @@ public sealed record PostgresPgBouncerPool(
     long? MaxWaitUs,
     long? ServersInUse,
     long? PoolSize,
-    bool? Paused);
+    bool? Paused,
+    bool SharesPort = false);
 
 /// <summary>#12844: the waiting pools of a server's PgBouncer addresses. <paramref name="JudgedAtUtc"/> is, per address, the run its pools were judged on.</summary>
 public sealed record PostgresPgBouncerRead(
