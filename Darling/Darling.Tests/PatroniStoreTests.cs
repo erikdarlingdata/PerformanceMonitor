@@ -350,6 +350,7 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
     public Task AnUnreadableRunLog_KeepsTheMembers_AndWithNoSnapshotClaimsNoReason() => WithStoreAsync(async (postgres, connection) =>
     {
         var ct = TestContext.Current.CancellationToken;
+        await SetAddressAsync(postgres, "https://pg1:8008");
         await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collection_log RENAME COLUMN error_message TO error_gone");
 
         var none = await ReadAsync(postgres);

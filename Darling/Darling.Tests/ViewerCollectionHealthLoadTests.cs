@@ -120,6 +120,7 @@ public sealed class ViewerCollectionHealthLoadTests : IDisposable
             viewer.GetCollectionCaveatsAsync(1)!, null, "Test caveats", (_, message) => warned.Add(message));
         Assert.Null(caveats);
         Assert.Single(warned);
+        await Assert.ThrowsAnyAsync<Exception>(() => viewer.GetExtensionsNotOfferedAsync(1));
 
         var shown = new List<Visibility>();
         OnTabDispatcher(() =>

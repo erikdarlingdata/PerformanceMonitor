@@ -828,11 +828,12 @@ LIMIT 1";
 
     /// <summary>
     /// #8913: the optional extensions this server's newest census shows as absent, the fact that turns an Aurora server's kernel and
-    /// predicate collectors into an engine limit. Null when the census says none, and when the read fails (no claim).
+    /// predicate collectors into an engine limit. Null when the census says none. A failed read throws, so the caller keeps what it knew (#13660).
     /// </summary>
     public async Task<IReadOnlyCollection<string>?> GetExtensionsNotOfferedAsync(int serverId, CancellationToken cancellationToken = default)
     {
-        var byServer = await ExtensionsNotOffered.ReadAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        var byServer = await ExtensionsNotOffered.ReadAsync(
+            _dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken, throwOnFailure: true);
         return byServer.TryGetValue(serverId, out var names) ? names : null;
     }
 
