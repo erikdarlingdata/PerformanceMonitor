@@ -83,7 +83,8 @@ public sealed partial class ViewerDataService
         if (result.Status == StatusSucceeded)
         {
             return new ActiveQueriesLiveResult(
-                ActiveQueriesLiveStatus.Fetched, DeserializeActiveQueriesRows(result.ResultJson), null)
+                ActiveQueriesLiveStatus.Fetched, DeserializeActiveQueriesRows(result.ResultJson),
+                ReadStringField(result.ResultJson, "note") is { Length: > 0 } note ? note : null)
             {
                 FetchedAtUtc = DateTime.TryParse(ReadStringField(result.ResultJson, "fetchedAtUtc"), CultureInfo.InvariantCulture,
                     DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var fetchedAt) ? fetchedAt : null,
@@ -126,10 +127,11 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The rows and the status line of Current Active Queries for one finished read (#13644): the Monitor statements switch first, then
-    /// the picked databases by exact name, as the stored grid's <c>database_name = ANY</c> matches them (#13444).
+    /// the picked databases by exact name, as the stored grid's <c>database_name = ANY</c> matches them (#13444). <paramref name="notRead"/> names
+    /// the databases of an Azure SQL Database server the read has no rows of (#13661).
     /// </summary>
     public static (List<ViewerQuerySnapshotRow> Rows, string Line) CurrentActiveQueriesView(
-        IReadOnlyList<ViewerQuerySnapshotRow> rows, bool includeMonitor, IReadOnlyList<string>? databaseNames, string stamp)
+        IReadOnlyList<ViewerQuerySnapshotRow> rows, bool includeMonitor, IReadOnlyList<string>? databaseNames, string stamp, string? notRead = null)
     {
         var kept = LeaveOutMonitorRows(rows, includeMonitor);
         var monitorNote = kept.Count < rows.Count ? " The monitor's own statements are left out." : "";
@@ -140,7 +142,7 @@ public sealed partial class ViewerDataService
         var line = shown.Count > 0 ? $"{CountText.Plural(shown.Count, "running request")} as of {stamp}."
             : databaseNote.Length > 0 ? $"No user requests running in the picked databases as of {stamp}."
             : $"No user requests running as of {stamp}.";
-        return (shown, line + databaseNote + monitorNote);
+        return (shown, line + (notRead is null ? "" : " " + notRead) + databaseNote + monitorNote);
     }
 
     /// <summary>
@@ -285,7 +287,8 @@ public enum ActiveQueriesLiveStatus
     TimedOut,
 }
 
-/// <summary>A live active-queries fetch's outcome: the running-request rows on success, else a message to surface.</summary>
+/// <summary>A live active-queries fetch's outcome: the running-request rows on success, with a message when some
+/// databases were not read (#13661), else a message to surface.</summary>
 public sealed record ActiveQueriesLiveResult(ActiveQueriesLiveStatus Status, List<ViewerQuerySnapshotRow> Rows, string? Message)
 {
     /// <summary>When the service read the server (UTC, #13662). Null when its answer has no time.</summary>

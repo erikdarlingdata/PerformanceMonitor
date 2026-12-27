@@ -31,7 +31,7 @@ public partial class ViewerServerTab
         + "with a read-write store profile to fetch live active queries.";
 
     /* The last finished read, kept whole so a later change of the database filter filters it again (#13644). */
-    private (List<ViewerQuerySnapshotRow> Rows, bool IncludeMonitor, string Stamp)? _liveActiveRead;
+    private (List<ViewerQuerySnapshotRow> Rows, bool IncludeMonitor, string Stamp, string? NotRead)? _liveActiveRead;
     private string? _liveActiveLine;
 
     /// <summary>Binds the kept read under the filter of now. The status changes only while it still shows the line of that read.</summary>
@@ -51,7 +51,7 @@ public partial class ViewerServerTab
     private string DrawLiveActiveRead()
     {
         var read = _liveActiveRead!.Value;
-        var (shown, line) = ViewerDataService.CurrentActiveQueriesView(read.Rows, read.IncludeMonitor, SelectedDatabaseFilter, read.Stamp);
+        var (shown, line) = ViewerDataService.CurrentActiveQueriesView(read.Rows, read.IncludeMonitor, SelectedDatabaseFilter, read.Stamp, read.NotRead);
         PerformanceMonitor.Ui.DataGridSort.ReplaceItems(CurrentActiveQueriesGrid, shown);
         return _liveActiveLine = line;
     }
@@ -81,7 +81,7 @@ public partial class ViewerServerTab
                 case ActiveQueriesLiveStatus.Fetched:
                     /* #7573: follows the Active Queries page's Monitor statements switch (left out by default). */
                     var stamp = ViewerTimeHelper.FormatForDisplay(result.FetchedAtUtc ?? DateTime.UtcNow, "yyyy-MM-dd HH:mm:ss");
-                    _liveActiveRead = (result.Rows, ActiveQueriesIncludeMonitor, stamp);
+                    _liveActiveRead = (result.Rows, ActiveQueriesIncludeMonitor, stamp, result.Message);
                     CurrentActiveQueriesStatus.Text = DrawLiveActiveRead();
                     break;
 

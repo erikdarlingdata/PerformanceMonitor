@@ -39,7 +39,7 @@ public static class WaitDrillDownHelper
 
     /// <summary>
     /// Lightweight result from the chain walker — just the head blocker identity and blocked count.
-    /// Callers look up the original full row by (CollectionTime, SessionId). <c>HasRequest</c> is false for a head with no row in its
+    /// Callers look up the original full row by <see cref="BlockingChainRead.Key"/>. <c>HasRequest</c> is false for a head with no row in its
     /// snapshot: a session that holds its locks in an open transaction and runs nothing (#13459).
     /// </summary>
     public sealed record HeadBlockerInfo(
@@ -50,6 +50,9 @@ public static class WaitDrillDownHelper
         bool HasRequest = true
     )
     {
+        /// <summary>The database a head belongs to on Azure SQL Database, empty on every other engine (#13661).</summary>
+        public string DatabaseName { get; init; } = "";
+
         /// <summary>The status a head without a row is shown with. -2 and -3 are lock holders that are no session.</summary>
         public string StatusWithoutRequest => LockHolderName(SessionId) ?? NoRequestStatus;
     }
@@ -68,6 +71,8 @@ public static class WaitDrillDownHelper
         public long Reads { get; init; }
         public long Writes { get; init; }
         public long LogicalReads { get; init; }
+        /// <summary>What a session id is unique in beside its snapshot: the database on Azure SQL Database, else empty (#13661).</summary>
+        public string SessionScope { get; init; } = "";
         /// <summary>The stored row's collection_id, by which a caller reads the full row.</summary>
         public long RowKey { get; init; }
         /// <summary>The request waits on the drill-down's own wait type.</summary>
@@ -85,11 +90,17 @@ public static class WaitDrillDownHelper
         /// <summary>The waiting requests of the snapshots the heads come from. <c>WaiterCount</c> counts the whole range.</summary>
         public int WalkedWaiterCount => Rows.Count(r => r.IsWaiter);
 
+        private bool Scoped { get; } = Rows.Any(r => r.SessionScope.Length > 0);
+
+        /// <summary>The key of a head and of its stored rows. The database counts on Azure SQL Database only (#13661).</summary>
+        public (DateTime, int, string) Key(DateTime collectionTime, int sessionId, string? databaseName) =>
+            (collectionTime, sessionId, Scoped ? databaseName ?? "" : "");
+
         /// <summary>The stored rows of the shown heads' sessions, every request of them, with the first and last snapshot that holds one.</summary>
         public (long[] Keys, DateTime First, DateTime Last) ShownRows()
         {
-            var shown = ShownHeads.Select(h => (h.CollectionTime, h.SessionId)).ToHashSet();
-            var rows = Rows.Where(r => shown.Contains((r.CollectionTime, r.SessionId))).ToList();
+            var shown = ShownHeads.Select(h => (h.CollectionTime, h.SessionId, h.DatabaseName)).ToHashSet();
+            var rows = Rows.Where(r => shown.Contains((r.CollectionTime, r.SessionId, r.SessionScope))).ToList();
             return rows.Count == 0 ? ([], default, default)
                 : (rows.Select(r => r.RowKey).Distinct().ToArray(), rows.Min(r => r.CollectionTime), rows.Max(r => r.CollectionTime));
         }
@@ -118,14 +129,16 @@ public static class WaitDrillDownHelper
     /// <summary>
     /// The blocking rows of the snapshots with waiters, for PostgreSQL and DuckDB alike: every request that is blocked or waits on $4, and the
     /// sessions they name. $1 server, $2/$3 window, $4 wait type. <paramref name="waiterFilter"/> (<c>AND ...</c> over <c>w</c>) narrows the
-    /// waiters only, never the chain above them. Narrow columns only: the caller reads the heads' full rows by collection_id.
+    /// waiters only, never the chain above them. <paramref name="sessionScope"/> gives, for a table prefix, the text a session id is unique in
+    /// beside its snapshot (#13661). Narrow columns only: the caller reads the heads' full rows by collection_id.
     /// </summary>
-    public static string BlockingChainSql(string waiterFilter) => $"""
+    public static string BlockingChainSql(string waiterFilter, Func<string, string> sessionScope) => $"""
         WITH blocked AS MATERIALIZED (
             SELECT
                 w.collection_time,
                 w.session_id,
                 w.request_id,
+                {sessionScope("w.")} AS session_scope,
                 COALESCE(w.blocking_session_id, 0) AS blocking_session_id,
                 w.collection_id,
                 COALESCE(upper(w.wait_type) IN (upper($4), upper($4) || ' ') {waiterFilter}, FALSE) AS is_waiter
@@ -160,7 +173,8 @@ public static class WaitDrillDownHelper
             r.collection_id,
             r.is_waiter,
             (SELECT COUNT(*) FROM waiting) AS snapshot_count,
-            (SELECT COUNT(*) FROM blocked WHERE is_waiter) AS waiter_count
+            (SELECT COUNT(*) FROM blocked WHERE is_waiter) AS waiter_count,
+            r.session_scope
         FROM (
             SELECT * FROM chain
             UNION ALL
@@ -168,6 +182,7 @@ public static class WaitDrillDownHelper
                 w.collection_time,
                 w.session_id,
                 w.request_id,
+                {sessionScope("w.")} AS session_scope,
                 0 AS blocking_session_id,
                 w.collection_id,
                 FALSE AS is_waiter
@@ -177,7 +192,7 @@ public static class WaitDrillDownHelper
             AND   w.collection_time <= $3
             AND   w.collection_time >= (SELECT MIN(collection_time) FROM picked)
             AND   COALESCE(w.blocking_session_id, 0) = 0
-            AND   (w.collection_time, w.session_id) IN (SELECT collection_time, blocking_session_id FROM chain)
+            AND   (w.collection_time, w.session_id, {sessionScope("w.")}) IN (SELECT collection_time, blocking_session_id, session_scope FROM chain)
         ) AS r
         """;
 
@@ -246,24 +261,24 @@ public static class WaitDrillDownHelper
 
     /// <summary>
     /// Walks blocking chains to find head blockers. Returns lightweight HeadBlockerInfo records, so callers look up the
-    /// full rows by (CollectionTime, SessionId). A session can have several requests in one snapshot (MARS), and is blocked when one
+    /// full rows by <see cref="BlockingChainRead.Key"/>. A chain stays inside one <see cref="SnapshotInfo.SessionScope"/>. A session can have several requests in one snapshot (MARS), and is blocked when one
     /// of them is. Each snapshot in <paramref name="allSnapshots"/> has to be complete: a blocker with no row in it is taken as a session that runs nothing.
     /// </summary>
     public static List<HeadBlockerInfo> WalkBlockingChains(
         IEnumerable<SnapshotInfo> waiters,
         IEnumerable<SnapshotInfo> allSnapshots)
     {
-        var byTime = allSnapshots.ToLookup(s => s.CollectionTime);
-        var blockedByHead = new Dictionary<(DateTime Time, int SessionId), HashSet<int>>();
-        var withRequest = new HashSet<(DateTime, int)>();
+        var byTime = allSnapshots.ToLookup(s => (s.CollectionTime, s.SessionScope));
+        var blockedByHead = new Dictionary<(DateTime Time, int SessionId, string Scope), HashSet<int>>();
+        var withRequest = new HashSet<(DateTime, int, string)>();
 
-        foreach (var snapshot in waiters.GroupBy(w => w.CollectionTime))
+        foreach (var snapshot in waiters.GroupBy(w => (w.CollectionTime, w.SessionScope)))
         {
             var requests = byTime[snapshot.Key].ToList();
             if (requests.Count == 0)
                 continue;
 
-            withRequest.UnionWith(requests.Select(r => (r.CollectionTime, r.SessionId)));
+            withRequest.UnionWith(requests.Select(r => (r.CollectionTime, r.SessionId, r.SessionScope)));
             var headsBySession = HeadsBySession(requests);
             foreach (var waiter in snapshot)
             {
@@ -272,8 +287,8 @@ public static class WaitDrillDownHelper
 
                 foreach (var head in heads)
                 {
-                    if (!blockedByHead.TryGetValue((snapshot.Key, head), out var blocked))
-                        blockedByHead[(snapshot.Key, head)] = blocked = new HashSet<int>();
+                    if (!blockedByHead.TryGetValue((snapshot.Key.CollectionTime, head, snapshot.Key.SessionScope), out var blocked))
+                        blockedByHead[(snapshot.Key.CollectionTime, head, snapshot.Key.SessionScope)] = blocked = new HashSet<int>();
                     blocked.Add(waiter.SessionId);
                 }
             }
@@ -291,16 +306,17 @@ public static class WaitDrillDownHelper
                     LockHolderName(hb.Key.SessionId) is { } holder
                         ? $"{char.ToUpperInvariant(holder[0])}{holder[1..]} blocking {count}"
                         : $"Head SPID {hb.Key.SessionId} blocking {count}" + (hasRequest ? "" : $" ({NoRequestStatus})"),
-                    hasRequest);
+                    hasRequest) { DatabaseName = hb.Key.Scope };
             })
             .OrderByDescending(r => r.BlockedSessionCount)
             .ThenByDescending(r => r.CollectionTime)
             .ThenBy(r => r.SessionId)
+            .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
             .ToList();
     }
 
     /// <summary>
-    /// For each session of one snapshot, the sessions at the top of its chain, itself when nothing blocks it. More than one when two requests
+    /// For each session of one snapshot and scope, the sessions at the top of its chain, itself when nothing blocks it. More than one when two requests
     /// of a session wait on different blockers. Each head is walked down once, so a queue of any length costs one pass, and a cycle with no
     /// way out has no head: a blocked session is never one.
     /// </summary>

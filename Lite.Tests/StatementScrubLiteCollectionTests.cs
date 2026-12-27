@@ -124,6 +124,90 @@ public sealed class StatementScrubLiteCollectionTests : IClassFixture<SharedDuck
         AssertNoSecret(await WholeTableTextAsync("deadlocks"));
     }
 
+    /// <summary>
+    /// #13661: an Azure SQL Database server added without a database. Every database is asked, a database that cannot be read stops
+    /// nothing, and the rows of all of them are one capture that is stored in one write after the last read.
+    /// </summary>
+    [Fact]
+    public async Task QuerySnapshots_AnAzureServerOfSeveralDatabases_IsOneCaptureOfAllThatCouldBeRead()
+    {
+        var storedBeforeTheLast = -1L;
+        _collector.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "broken", "zeta" });
+        _collector.AzureDatabaseReaderOverrideForTests = (database, _) =>
+        {
+            if (database == "broken") throw new InvalidOperationException("cannot open");
+            if (database == "zeta")
+            {
+                using var second = _duckDb.CreateConnection();
+                second.Open();
+                using var count = second.CreateCommand();
+                count.CommandText = "SELECT count(*) FROM query_snapshots WHERE server_id = " + _serverId;
+                storedBeforeTheLast = Convert.ToInt64(count.ExecuteScalar(), CultureInfo.InvariantCulture);
+            }
+
+            return SnapshotsReader();
+        };
+
+        await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None);
+
+        var rows = await QueryAsync("SELECT database_name || '|' || session_id FROM query_snapshots WHERE server_id = " + _serverId + " ORDER BY 1");
+        Assert.Equal(new[] { "alpha|81", "alpha|82", "zeta|81", "zeta|82" }, rows);
+        Assert.Equal("1", Assert.Single(await QueryAsync("SELECT CAST(count(DISTINCT collection_time) AS VARCHAR) FROM query_snapshots WHERE server_id = " + _serverId)));
+        Assert.Equal(0L, storedBeforeTheLast);
+        Assert.Contains("broken", _collector.TelemetryFor(_serverId).Note, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13661: a pass whose budget is spent keeps what it read, and the next one goes on with the databases it did not reach.</summary>
+    [Fact]
+    public async Task QuerySnapshots_AnAzurePassOutOfTime_StoresWhatItRead_AndTheNextPassGoesOn()
+    {
+        var clock = new HandClock();
+        var asked = new List<string>();
+        _collector.PassBudgetClockForTests = clock;
+        _collector.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta", "gamma" });
+        _collector.AzureDatabaseReaderOverrideForTests = (database, _) =>
+        {
+            asked.Add(database);
+            if (database == "beta") clock.Advance(TimeSpan.FromHours(1));
+            return SnapshotsReader();
+        };
+
+        Assert.Equal(4, await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None));
+        await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None);
+
+        Assert.Equal(new[] { "alpha", "beta", "gamma", "alpha", "beta" }, asked);
+    }
+
+    /// <summary>#13661: a first database that uses up the pass and fails is not a server that failed whole: the others were not asked.</summary>
+    [Fact]
+    public async Task QuerySnapshots_AnAzurePassAFailedDatabaseUsedUp_IsNotAFailedRun()
+    {
+        var clock = new HandClock();
+        var asked = new List<string>();
+        _collector.PassBudgetClockForTests = clock;
+        _collector.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
+        _collector.AzureDatabaseReaderOverrideForTests = (database, _) =>
+        {
+            asked.Add(database);
+            if (database != "alpha") return SnapshotsReader();
+            clock.Advance(TimeSpan.FromHours(1));
+            throw new InvalidOperationException("no answer");
+        };
+
+        Assert.Equal(0, await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None));
+        Assert.Contains("alpha", _collector.TelemetryFor(_serverId).Note, StringComparison.Ordinal);
+        Assert.Equal(2, await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None));
+        Assert.Equal(new[] { "alpha", "beta", "alpha" }, asked);
+    }
+
+    private sealed class HandClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan by) => _ticks += by.Ticks;
+    }
+
     [Fact]
     public async Task QuerySnapshots_TheCanaryThroughTheDefinitionAndTheAppender_IsStoredAsTheMarker_AndBothPlansAreFiltered()
     {
@@ -172,6 +256,8 @@ public sealed class StatementScrubLiteCollectionTests : IClassFixture<SharedDuck
         /* #5320: the runner's server-wide single-query path, driven through its reader seam (the twin of the Azure
            per-database seam the two tests above use). */
         _collector.ServerReaderOverrideForTests = _ => SnapshotsReader();
+        /* #13661: a boxed server. On Azure SQL Database this collector takes the per-database path. */
+        _serverManager.GetConnectionStatus(_server.Id).SqlEngineEdition = 3;
 
         await _collector.RunCollectorDefinitionAsync(QuerySnapshotsCollector.Instance, _server, CancellationToken.None);
 

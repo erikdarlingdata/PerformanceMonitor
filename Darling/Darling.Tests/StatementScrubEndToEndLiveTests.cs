@@ -108,6 +108,162 @@ public sealed class StatementScrubEndToEndLiveTests
         }
     }
 
+    /// <summary>
+    /// #13661: an Azure SQL Database server added without a database. Every database is asked, a database that cannot be read is named
+    /// and stops nothing, and the rows of all of them are one capture that is stored in one write after the last read.
+    /// </summary>
+    [Fact]
+    public async Task QuerySnapshots_AnAzureServerOfSeveralDatabases_IsOneCaptureOfAllThatCouldBeRead()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await OpenAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var countSql = "SELECT count(*)::text FROM query_snapshots WHERE server_id = " + CollectSnapshotsId;
+        var bodySucceeded = false;
+        try
+        {
+            var storedBeforeTheLast = "";
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), null, capturePlans: () => true);
+            runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "broken", "zeta" });
+            runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(database =>
+            {
+                if (database == "broken") throw new InvalidOperationException("cannot open");
+                if (database == "zeta")
+                {
+                    using var second = new NpgsqlConnection(cs);
+                    second.Open();
+                    using var count = new NpgsqlCommand("SET search_path TO collect, public; " + countSql, second);
+                    storedBeforeTheLast = (string)count.ExecuteScalar()!;
+                }
+
+                return SnapshotsReader();
+            });
+
+            var result = await runner.RunAsync(QuerySnapshotsCollector.Instance, Server(CollectSnapshotsId, azure: true), ct);
+
+            var rows = await ScalarListAsync(connection,
+                "SELECT database_name || '|' || session_id::text FROM query_snapshots WHERE server_id = " + CollectSnapshotsId + " ORDER BY 1", ct);
+            Assert.Equal(new[] { "alpha|81", "alpha|82", "zeta|81", "zeta|82" }, rows);
+            Assert.Equal("1", Assert.Single(await ScalarListAsync(connection,
+                "SELECT count(DISTINCT collection_time)::text FROM query_snapshots WHERE server_id = " + CollectSnapshotsId, ct)));
+            Assert.Equal("0", storedBeforeTheLast);
+            Assert.Contains("broken", result.Note, StringComparison.Ordinal);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13661: a pass whose budget is spent keeps what it read, and the next one goes on with the databases it did not reach.</summary>
+    [Fact]
+    public async Task QuerySnapshots_AnAzurePassOutOfTime_StoresWhatItRead_AndTheNextPassGoesOn()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await OpenAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            var clock = new HandClock();
+            var asked = new List<string>();
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), null, capturePlans: () => true);
+            runner.PassBudgetClockForTests = clock;
+            runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta", "gamma" });
+            runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(database =>
+            {
+                asked.Add(database);
+                if (database == "beta") clock.Advance(TimeSpan.FromHours(1));
+                return SnapshotsReader();
+            });
+
+            var first = await runner.RunAsync(QuerySnapshotsCollector.Instance, Server(CollectSnapshotsId, azure: true), ct);
+            Assert.Equal(4, first.Rows);
+            Assert.NotNull(first.Note);
+            await runner.RunAsync(QuerySnapshotsCollector.Instance, Server(CollectSnapshotsId, azure: true), ct);
+
+            Assert.Equal(new[] { "alpha", "beta", "gamma", "alpha", "beta" }, asked);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13661: a first database that uses up the pass and fails is not a server that failed whole: the others were not asked.</summary>
+    [Fact]
+    public async Task QuerySnapshots_AnAzurePassAFailedDatabaseUsedUp_IsNotAFailedRun()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = await OpenAsync(cs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            var clock = new HandClock();
+            var asked = new List<string>();
+            var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), null, capturePlans: () => true);
+            runner.PassBudgetClockForTests = clock;
+            runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "beta" });
+            runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(database =>
+            {
+                asked.Add(database);
+                if (database != "alpha") return SnapshotsReader();
+                clock.Advance(TimeSpan.FromHours(1));
+                throw new InvalidOperationException("no answer");
+            });
+
+            var first = await runner.RunAsync(QuerySnapshotsCollector.Instance, Server(CollectSnapshotsId, azure: true), ct);
+            Assert.Equal(0, first.Rows);
+            Assert.Contains("alpha", first.Note, StringComparison.Ordinal);
+            var second = await runner.RunAsync(QuerySnapshotsCollector.Instance, Server(CollectSnapshotsId, azure: true), ct);
+            Assert.Equal(2, second.Rows);
+            Assert.Equal(new[] { "alpha", "beta", "alpha" }, asked);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13661: the live read asks each database too, and the Viewer is told which one has no rows in the answer.</summary>
+    [Fact]
+    public async Task FetchActiveQueries_AnAzureServerOfSeveralDatabases_ReadsEach_AndNamesTheOneItCouldNot()
+    {
+        await using var postgres = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=u;Database=d");
+        var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator(), null, capturePlans: () => true);
+        runner.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(new List<string> { "alpha", "broken", "zeta" });
+        runner.TargetProviderOverrideForTests = _ => new FakeTargetProvider(database =>
+            database == "broken" ? throw new InvalidOperationException("cannot open") : SnapshotsReader());
+
+        var answer = await runner.FetchActiveQueriesAsync(
+            Server(CollectSnapshotsId, azure: true), TimeSpan.FromMinutes(5), TestContext.Current.CancellationToken);
+        var shown = PerformanceMonitor.Darling.Viewer.ViewerDataService.ParseActiveQueriesLiveResult(new PerformanceMonitor.Darling.Viewer.CommandResult(
+            "succeeded", "active queries fetched", ActiveQueriesLivePayload.Serialize(answer.Rows, DateTime.UtcNow, answer.Note)));
+
+        Assert.Equal(
+            new[] { "alpha|81", "alpha|82", "zeta|81", "zeta|82" },
+            shown.Rows.Select(r => r.DatabaseName + "|" + r.SessionId).Order(StringComparer.Ordinal));
+        Assert.Contains("broken", shown.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class HandClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan by) => _ticks += by.Ticks;
+    }
+
     [Fact]
     public async Task QuerySnapshots_TheCanaryThroughTheRunnersServerWidePath_IsStoredAsTheMarker_AndBothPlansAreFiltered()
     {

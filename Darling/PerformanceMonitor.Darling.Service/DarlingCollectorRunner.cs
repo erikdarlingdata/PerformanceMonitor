@@ -620,6 +620,9 @@ public sealed partial class DarlingCollectorRunner
        begins at the first database, which only repeats the databases the pass before it already read. */
     private readonly ConcurrentDictionary<(int ServerId, string Collector), string> _passResumeAfter = new();
 
+    /// <summary>The clock a pass budget is measured on. Null in production: the system clock.</summary>
+    internal TimeProvider? PassBudgetClockForTests { get; set; }
+
     /// <summary>The pass budget for one run of <paramref name="definition"/> on <paramref name="server"/>, and the databases in the order it
     /// reads them (#6875). A definition with no pass budget gets a null budget and the list as it came.</summary>
     internal (PassBudget? Budget, IReadOnlyList<string> Items) BeginPass(ICollectorSchemaInfo definition, int serverId, IReadOnlyList<string> items)
@@ -630,7 +633,7 @@ public sealed partial class DarlingCollectorRunner
         }
 
         _passResumeAfter.TryGetValue((serverId, definition.Name), out var resumeAfter);
-        return (new PassBudget(span), PassBudget.ResumeOrder(items, resumeAfter));
+        return (new PassBudget(span, PassBudgetClockForTests), PassBudget.ResumeOrder(items, resumeAfter));
     }
 
     /// <summary>Keeps (or clears) the resume point after a pass and returns the stop note, null when the pass covered every database (#6875).</summary>

@@ -84,6 +84,33 @@ public sealed class LiteWaitDrillDownMcpTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(JsonValueKind.Null, head.GetProperty("blocker_not_shown").ValueKind);
     }
 
+    /// <summary>#13661: a blocker is in its victim's database on Azure SQL Database, so a head with the same id in another one is not it.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task LockWait_AHeadIsInItsVictimsDatabase_OnlyOnAzureSqlDatabase(int edition)
+    {
+        using (_duckDb.AcquireReadLock())
+        {
+            using var connection = new DuckDBConnection(_duckDb.ConnectionString);
+            await connection.OpenAsync();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) VALUES (1, $1, $2, 'x', 'E', '16.0.1000.6', 'RTM', $3, 0)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = _stamp });
+            cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = edition });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        await InsertAsync(91, null, 0, 10, 64, database: "alpha");
+        await InsertAsync(92, "LCK_M_X", 91, 20, 0, database: "alpha");
+        await InsertAsync(92, "LCK_M_X", 91, 20, 0, database: "beta");
+
+        var heads = (await ReadAsync("LCK_M_X", related: true)).GetProperty("queries").EnumerateArray()
+            .Select(q => (q.GetProperty("session_id").GetInt32(), q.GetProperty("blocked_session_count").GetInt32(), q.GetProperty("status").GetString() == "no running request")).Order();
+        Assert.Equal(edition == 5 ? new[] { (91, 1, false), (91, 1, true) } : new[] { (91, 1, false) }, heads);
+    }
+
     [Fact]
     public async Task UncapturableWait_WithRelated_ReturnsEveryRow_SortedAsTheWindowSorts()
     {

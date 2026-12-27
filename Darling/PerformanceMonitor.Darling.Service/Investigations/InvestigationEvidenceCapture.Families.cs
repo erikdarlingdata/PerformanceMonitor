@@ -796,12 +796,12 @@ LIMIT 10";
     /// <summary>Active tempdb-using queries in the window from <c>query_snapshots</c> (#10352).
     /// Filtered and ranked on tempdb columns only: <c>tran_log_used_mb</c> sums across all databases,
     /// so it is returned as informational context and never used to qualify or rank tempdb consumers.</summary>
-    internal const string TempDbActiveQueriesSql = $@"
+    internal static readonly string TempDbActiveQueriesSql = $@"
 SELECT collection_time, session_id, database_name, login_name, host_name, program_name,
        status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
        tran_log_used_mb, tran_start_time, open_transaction_count, query_text
 FROM (
-    SELECT DISTINCT ON (session_id, COALESCE(request_id, 0), login_name)
+    SELECT DISTINCT ON (session_id, {SnapshotSessionScope.Of("")}, COALESCE(request_id, 0), login_name)
            collection_time, session_id, database_name, login_name, host_name, program_name,
            status, wait_type, total_elapsed_time_ms, tempdb_current_mb, tempdb_allocations_mb,
            tran_log_used_mb, tran_start_time, open_transaction_count, query_text
@@ -814,7 +814,7 @@ FROM (
           COALESCE(tempdb_current_mb, 0) > 0
           OR COALESCE(tempdb_allocations_mb, 0) > 0
       )
-    ORDER BY session_id, COALESCE(request_id, 0), login_name,
+    ORDER BY session_id, {SnapshotSessionScope.Of("")}, COALESCE(request_id, 0), login_name,
              COALESCE(tempdb_current_mb, 0) DESC,
              COALESCE(tempdb_allocations_mb, 0) DESC,
              collection_time DESC

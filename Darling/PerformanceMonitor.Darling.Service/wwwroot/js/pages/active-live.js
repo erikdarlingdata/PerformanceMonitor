@@ -57,14 +57,16 @@ function liveView({ result, includeMonitor, server }) {
   const kept = liveRows(result, includeMonitor);
   const rows = picked ? kept.filter((row) => picked.includes(row.database_name)) : kept;
   const hidden = rows.length < kept.length;
+  /* #13661: the databases of an Azure SQL Database server the read has no rows of. */
+  const notRead = result && result.note ? " " + result.note : "";
   const text = rows.length
     ? rows.length + (rows.length === 1 ? " running request" : " running requests") + " read live, kept for about an hour."
-    : (hidden ? "No user requests running in the picked databases" : "Nothing is running on this server")
+    : (hidden ? "No user requests running in the picked databases" : notRead ? "Nothing is running in the databases that were read" : "Nothing is running on this server")
       /* A refresh or a new filter draws a kept read again, so an empty list names the time of the read. */
       + (result && result.fetchedAtUtc ? " as of " + localTime(result.fetchedAtUtc) : "") + ".";
   return {
     rows,
-    text: text + (hidden ? " Requests in other databases are left out." : "") + (rows.length === 0 && !includeMonitor ? " The monitor's own statements are left out." : ""),
+    text: text + notRead + (hidden ? " Requests in other databases are left out." : "") + (rows.length === 0 && !includeMonitor ? " The monitor's own statements are left out." : ""),
   };
 }
 
