@@ -32,11 +32,25 @@ internal static partial class DarlingDataReader
     /* ─────────────────────────── CPU ─────────────────────────── */
 
     /// <summary>
-    /// Raw per-sample CPU in naive UTC, each sample in the window it was measured in (<see cref="CpuSampleTimeSql"/>, #13535).
-    /// $1 server_id, $2/$3 window (naive UTC).
+    /// Raw per-sample CPU (the viewer's <c>CpuUtilizationSql</c>) in naive UTC: <c>sample_time_utc</c> where present (V134, #3653),
+    /// else <c>sample_time</c> de-skewed by the batch UTC offset (#1262), which can place a DST-straddling pre-V134 batch an hour
+    /// wrong. Reads the base table because the de-skew needs both columns. $1 server_id, $2/$3 window (naive UTC).
     /// </summary>
-    public static readonly string CpuUtilizationSql = $"""
-        {CpuSampleTimeSql.Samples("$2", "$3")}
+    public const string CpuUtilizationSql = """
+        SELECT
+            COALESCE(
+                sample_time_utc,
+                sample_time
+                    - INTERVAL '15 minutes'
+                      * ROUND(EXTRACT(EPOCH FROM (
+                            MAX(sample_time) OVER (PARTITION BY server_id, collection_time) - collection_time
+                        )) / 900.0)::double precision) AS sample_time,
+            sqlserver_cpu_utilization,
+            other_process_cpu_utilization
+        FROM cpu_utilization_stats
+        WHERE server_id = $1
+        AND   collection_time > $2
+        AND   collection_time <= $3
         ORDER BY sample_time
         """;
 
@@ -67,7 +81,7 @@ internal static partial class DarlingDataReader
     /// CU1) is not 0: the other, total, idle and peak-total figures skip it, so a bucket with none returns NULL for all four. Each
     /// point is stamped at its bucket start, the first clamped to the window start (#11218). $1 server_id, $2/$3 window, $4 bucket minutes.
     /// </summary>
-    public static readonly string CpuUtilizationBucketedSql = $"""
+    public const string CpuUtilizationBucketedSql = $"""
         SELECT
             GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', sample_time, {TrendBucketSql.OriginSql}), $2) AS bucket_start,
             AVG(COALESCE(sqlserver_cpu_utilization, 0)) AS sql_server_cpu,

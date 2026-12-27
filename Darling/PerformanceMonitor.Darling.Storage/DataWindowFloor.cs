@@ -537,34 +537,6 @@ public static class DataWindowFloor
         return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
     }
 
-    /// <summary>
-    /// #13575: one server's last row (or, with <paramref name="runs"/>, last good run) in [start, end] when it comes more than two collection intervals
-    /// and <paramref name="minimumGap"/> before the end, else null. Null too when the window holds none. One index descent.
-    /// </summary>
-    public static async Task<DateTime?> LastSampleBeforeGapAsync(
-        NpgsqlDataSource postgres, Source source, int serverId, DateTime startUtc, DateTime endUtc, TimeSpan minimumGap, bool runs, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(postgres);
-        ArgumentNullException.ThrowIfNull(source);
-
-        var schema = PgSchemaGenerator.CollectSchema;
-        var collector = source.CollectorName?.ToLowerInvariant() ?? throw new ArgumentException("the source names no collector.", nameof(source));
-        var minutes = CollectorScheduleDefaults.All.TryGetValue(collector, out var entry) ? entry.FrequencyMinutes : 0;
-        var time = runs ? "collection_time" : source.TimeColumn;
-        var from = runs ? $"{schema}.collection_log" : $"{schema}.{source.Relation}";
-        var only = runs ? $" AND r.collector_name = '{collector}'{GoodRunClause(true)}" : string.Empty;
-        await using var command = postgres.CreateCommand(
-            $"SELECT f.t FROM (SELECT r.{time} AS t FROM {from} AS r"
-            + $" WHERE r.server_id = $1{only} AND r.{time} >= $2 AND r.{time} <= $3 ORDER BY r.{time} DESC LIMIT 1) AS f"
-            + $" WHERE f.t < $3 - GREATEST(make_interval(mins => 2 * {IntervalSql(collector, minutes, "$1")}), $4)");
-        command.CommandTimeout = commandTimeoutSeconds;
-        command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(minimumGap);
-        return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
-    }
-
     /* #12846: firstRun (the collector's first run in the window), or NULL (which GREATEST ignores). Both log reads are bounded by
        constants around $2, so the planner prunes every other chunk. The names and intervals come from the catalog, never a caller. */
     private static string FirstRunSql(string collector, string firstRun, string goodRun)
