@@ -109,12 +109,32 @@ public partial class ServerTab : UserControl
         }
     }
 
-    /// <summary>Puts the failed read over a panel's <c>NoDataMessage</c>; <c>ShowEngineGap</c> restores its own words on the next read.</summary>
-    private static void ShowPanelReadFailed(TextBlock message, string what)
+    /// <summary>
+    /// Puts the failed read over a panel's <c>NoDataMessage</c>; <c>ShowEngineGap</c> restores its own words on the next read. A panel
+    /// this engine never fills keeps the note that says so.
+    /// </summary>
+    private void ShowPanelReadFailed(TextBlock message, string collectorName, string what)
     {
+        if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is not null) return;
         message.Tag ??= message.Text;
         EmptyState.SetMessage(message, ReadFailedText(what));
         message.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>
+    /// The read beside a tab's trend. A failure is logged and gives <c>Ok</c> false, so the trend that answered is still drawn (#13508).
+    /// </summary>
+    private static async Task<(bool Ok, T? Value)> SafeReadAsync<T>(Func<Task<T>> read)
+    {
+        try
+        {
+            return (true, await read());
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"Snapshot query failed: {ex.Message}");
+            return (false, default);
+        }
     }
 
     /// <summary>A chart whose read failed draws nothing and says so. A chart whose read answered is left as it was drawn.</summary>

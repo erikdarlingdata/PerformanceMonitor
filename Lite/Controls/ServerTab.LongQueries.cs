@@ -76,7 +76,7 @@ public partial class ServerTab
     private void ShowLongQueriesReadFailed()
     {
         BeginEmptyLoad(LongQueryCompletionsGrid);
-        var rowsStay = LongQueryCompletionsGrid.Items.Count > 0;
+        var rowsStay = _longQueryFilterMgr!.UnfilteredRows is { Count: > 0 }; // rows a column filter hides count too
         LongQueriesWindowTruncatedBanner.Text = rowsStay ? "The read of long query completions failed, so these rows are from an earlier read." : "";
         LongQueriesWindowTruncatedBanner.Visibility = rowsStay ? Visibility.Visible : Visibility.Collapsed;
         if (!rowsStay)

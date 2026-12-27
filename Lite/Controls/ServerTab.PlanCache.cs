@@ -45,14 +45,15 @@ public partial class ServerTab : UserControl
         try
         {
             var trendTask = Helpers.MethodProfiler.TimeAsync("PlanCache.Trend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetPlanCacheTrendAsync(_serverId, hoursBack, fromDate, toDate))));
-            var summaryTask = Helpers.MethodProfiler.TimeAsync("PlanCache.Summary", () => Task.Run(() => _dataService.GetPlanCacheSummaryAsync(_serverId, hoursBack, fromDate, toDate)));
+            var summaryTask = Helpers.MethodProfiler.TimeAsync("PlanCache.Summary", () => Task.Run(() => SafeReadAsync(() => _dataService.GetPlanCacheSummaryAsync(_serverId, hoursBack, fromDate, toDate))));
 
             await System.Threading.Tasks.Task.WhenAll(trendTask, summaryTask);
 
             GivePlotBack(PlanCacheChart, trendTask.Result is not null);
             UpdatePlanCacheChart(trendTask.Result ?? [], hoursBack, fromDate, toDate);
             ShowChartReadFailed(PlanCacheChart, trendTask.Result is null, "the plan cache trend");
-            RenderPlanCacheSummary(summaryTask.Result);
+            RenderPlanCacheSummary(summaryTask.Result.Value ?? new PlanCacheSummary());
+            if (!summaryTask.Result.Ok) PlanCacheRecommendationText.Text = ReadFailedText("the plan cache summary");
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

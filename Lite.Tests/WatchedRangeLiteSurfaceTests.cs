@@ -649,6 +649,56 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
             await Call(tab, "RefreshBlockingAsync", 24, from, to);
             var card = (PerformanceMonitor.Ui.ChartPanel)Find<ScottPlot.WPF.WpfPlot>("DeadlockTrendChart").Parent;
             Assert.Contains("deadlock trend failed", card.EmptyText, StringComparison.Ordinal);
+
+            /* The snapshot and summary reads beside the two trends fail with them, and say so too. */
+            foreach (var view in new[] { "v_cpu_scheduler_stats", "v_plan_cache_stats" })
+            {
+                await _seed.ExecuteAsync($"DROP VIEW {view}");
+                _seed.Flush();
+            }
+
+            await Call(tab, "RefreshCpuSchedulerAsync", 24, from, to);
+            Assert.Contains("snapshot failed", Find<System.Windows.Controls.TextBlock>("CpuSchedulerNoDataMessage").Text, StringComparison.Ordinal);
+            await Call(tab, "RefreshPlanCacheAsync", 24, from, to);
+            Assert.Contains("summary failed", Find<System.Windows.Controls.TextBlock>("PlanCacheRecommendationText").Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13508: the failed line goes away with the next read that answers.</summary>
+    [Fact]
+    public async Task ServerTab_AGoodReadAfterAFailedOne_TakesTheFailedLineAway()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(Held, 24, "long_query_completions");
+        var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+
+        WithTab(async tab =>
+        {
+            T Find<T>(string name) where T : class => tab.FindName(name) as T ?? throw new Xunit.Sdk.XunitException(name + " is not on the tab");
+            async Task RenameAsync(string view, string to_)
+            {
+                await _seed.ExecuteAsync($"ALTER VIEW {view} RENAME TO {to_}");
+                _seed.Flush();
+            }
+
+            string Said(string grid) => PerformanceMonitor.Ui.EmptyState.GetText(Find<System.Windows.Controls.DataGrid>(grid)) ?? "";
+            typeof(ServerTab).GetField("_isLongQueryTraceEnabled", Private)!.SetValue(tab, (Func<bool>)(() => true));
+
+            /* Long Queries words its own grid; the Collection Log goes through the shared grid step. */
+            foreach (var (view, grid, load) in new (string, string, Func<Task>)[]
+                     {
+                         ("v_long_query_completions", "LongQueryCompletionsGrid", () => Call(tab, "RefreshLongQueriesAsync", 24, from, to)),
+                         ("v_collection_log", "CollectionLogGrid", () => Call(tab, "RefreshCollectionHealthAsync", 24, from, to, System.Threading.CancellationToken.None)),
+                     })
+            {
+                await RenameAsync(view, view + "_off");
+                await load();
+                Assert.Contains("failed", Said(grid), StringComparison.Ordinal);
+
+                await RenameAsync(view + "_off", view);
+                await load();
+                Assert.DoesNotContain("failed", Said(grid), StringComparison.Ordinal);
+            }
         });
     }
 
@@ -656,7 +706,8 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
     [Theory]
     [InlineData("OnActiveQueriesDrillDown")]
     [InlineData("OnHeatmapDrillDown")]
-    public async Task ServerTab_AJumpToActiveQueries_KeepsThePickedDatabases(string handler)
+    [InlineData("OnBlockingDrillDown")]
+    public async Task ServerTab_AJumpFromAChart_KeepsThePickedDatabases(string handler)
     {
         await _duckDb.InitializeFromTemplateAsync();
         var at = Naive(_end.AddHours(-2));
@@ -665,19 +716,24 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
             await _seed.ExecuteAsync(
                 "INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, query_text, status, blocking_session_id, cpu_time_ms, total_elapsed_time_ms, request_id) VALUES ($1, $2, $3, $4, $5, $6, 'SELECT 1', 'running', 0, 1, 1, 0)",
                 _nextId++, at, _serverId, ServerName, session, database);
+            await _seed.ExecuteAsync(
+                "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, event_time, server_id, server_name, database_name, blocked_spid, wait_time_ms) VALUES ($1, $2, $2, $3, $4, $5, $6, 1000)",
+                _nextId++, at, _serverId, ServerName, database, session);
         }
 
         WithTab(async tab =>
         {
             ((System.Collections.Generic.ICollection<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("db_a");
-            var grid = (System.Windows.Controls.DataGrid)tab.FindName("QuerySnapshotsGrid");
+            var blocking = handler == "OnBlockingDrillDown";
+            var grid = (System.Windows.Controls.DataGrid)tab.FindName(blocking ? "BlockedProcessReportGrid" : "QuerySnapshotsGrid");
             typeof(ServerTab).GetMethod(handler, Private)!.Invoke(tab, [at]);
             for (var i = 0; i < 1500 && grid.Items.Count == 0; i++)
             {
                 await Task.Delay(20);
             }
 
-            Assert.Equal(new[] { 61 }, grid.Items.Cast<QuerySnapshotRow>().Select(r => r.SessionId).ToArray());
+            Assert.Equal(new[] { 61 }, grid.Items.Cast<object>()
+                .Select(r => r is BlockedProcessReportRow b ? b.BlockedSpid : ((QuerySnapshotRow)r).SessionId).ToArray());
         });
     }
 

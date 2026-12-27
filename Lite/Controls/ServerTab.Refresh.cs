@@ -1504,7 +1504,7 @@ public partial class ServerTab : UserControl
                         ShowChartReadFailed(DeadlockTotalWaitChart, bdsSeverity.Result is null, "total deadlock wait time");
                         if (bdsStats.Result is null) BlockingStatsEventCountText.Text = "--";
                         if (bdsCount.Result is null) BlockingStatsDeadlockCountText.Text = "--";
-                        if (bdsSeverity.Result is null) BlockingStatsDeadlockVictimsText.Text = "--";
+                        if (bdsSeverity.Result is null) BlockingStatsDeadlockVictimsText.Text = BlockingStatsDeadlockWaitText.Text = "--";
                     }
 
                     StatsFailed();
@@ -1713,12 +1713,12 @@ public partial class ServerTab : UserControl
             ShowConfigAudit(configAuditTask.Result ?? []);
             ShowEngineGap(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result?.Count ?? 0, keepsOwnEmptyText: true);
             /* #13508: after the gap notes, which speak for a read that answered. */
-            if (serverConfigTask.Result is null) ShowPanelReadFailed(ServerConfigNoDataMessage, "the server configuration");
-            if (databaseConfigTask.Result is null) ShowPanelReadFailed(DatabaseConfigNoDataMessage, "the database configuration");
-            if (databaseScopedConfigTask.Result is null) ShowPanelReadFailed(DatabaseScopedConfigNoDataMessage, "the database scoped configuration");
-            if (queryStoreHealthTask.Result is null) ShowPanelReadFailed(QueryStoreHealthNoDataMessage, "Query Store health");
-            if (traceFlagsTask.Result is null) ShowPanelReadFailed(TraceFlagsNoDataMessage, "trace flags");
-            if (configAuditTask.Result is null) ShowPanelReadFailed(ConfigAuditNoDataMessage, "the configuration audit");
+            if (serverConfigTask.Result is null) ShowPanelReadFailed(ServerConfigNoDataMessage, "server_config", "the server configuration");
+            if (databaseConfigTask.Result is null) ShowPanelReadFailed(DatabaseConfigNoDataMessage, "database_config", "the database configuration");
+            if (databaseScopedConfigTask.Result is null) ShowPanelReadFailed(DatabaseScopedConfigNoDataMessage, "database_scoped_config", "the database scoped configuration");
+            if (queryStoreHealthTask.Result is null) ShowPanelReadFailed(QueryStoreHealthNoDataMessage, "query_store_health", "Query Store health");
+            if (traceFlagsTask.Result is null) ShowPanelReadFailed(TraceFlagsNoDataMessage, "trace_flags", "trace flags");
+            if (configAuditTask.Result is null) ShowPanelReadFailed(ConfigAuditNoDataMessage, "server_config", "the configuration audit");
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
