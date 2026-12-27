@@ -117,7 +117,7 @@ public sealed class McpHealthTools
             /* #7193: a day with no spine row is a day nothing was collected, so "unavailable", not "empty": the caller is sent to collection
                health. #13756: nothing was purged for a day from before the server was added, so that is asked first. */
             var purged = row is { DataState: DailySummaryDataState.Purged };
-            if (purged || row is not { HasData: true })
+            if (row is null || purged || !row.HasData)
             {
                 var missDate = row?.SummaryDate ?? date ?? DateTime.UtcNow.Date;
                 var missing = McpHelpers.Status(
@@ -125,7 +125,7 @@ public sealed class McpHealthTools
                     $"No data collected for {resolved.DisplayName} on {missDate:yyyy-MM-dd}. Nothing was collected that day, so this is a gap in collection, not a quiet day: check get_collection_health.",
                     new { summary_date = missDate.ToString("yyyy-MM-dd"), overall_health = row?.HealthBand.ToString() });
                 var answer = await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, missDate.Date, missDate.Date.AddDays(1), missing);
-                if (!purged || answer != missing)
+                if (row is null || !purged || answer != missing)
                 {
                     return answer;
                 }
