@@ -41,18 +41,22 @@ public static class DarlingFinOpsRecommendationsReader
     /// </summary>
     public const string EditionFactsSql = @"
 SELECT
-    edition,
-    product_version,
-    cpu_count,
-    ag_replica_role,
-    is_hadr_enabled,
-    socket_count,
-    cores_per_socket,
-    virtual_machine_type
-FROM server_properties
-WHERE server_id = $1
-ORDER BY collection_time DESC
-LIMIT 1";
+    props.edition,
+    props.product_version,
+    props.cpu_count,
+    COALESCE(ag_role.ag_replica_role, props.ag_replica_role) AS ag_replica_role,
+    props.is_hadr_enabled,
+    props.socket_count,
+    props.cores_per_socket,
+    props.virtual_machine_type
+FROM (
+    SELECT server_id, collection_time, edition, product_version, cpu_count, ag_replica_role, is_hadr_enabled, socket_count, cores_per_socket, virtual_machine_type
+    FROM server_properties
+    WHERE server_id = $1
+    ORDER BY collection_time DESC
+    LIMIT 1
+) AS props
+" + DarlingFinOpsInventoryReader.NewestAgRoleJoin;
 
     /// <summary>7-day P95 of Total Server Memory (MB) + sample count, for the memory right-sizing checks. $1 server_id, $2 cutoff (naive UTC).</summary>
     public const string MemoryP95Sql = @"
@@ -175,8 +179,7 @@ AND   p.create_date > (SELECT capture_time FROM config)";
         var edition = reader.IsDBNull(0) ? "" : reader.GetString(0);
         var productVersion = reader.IsDBNull(1) ? null : reader.GetString(1);
         var cpuCount = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture);
-        /* The collected AG state: ServerPropertiesCollector resolves ag_replica_role live from
-           sys.dm_hadr_availability_replica_states, and is_hadr_enabled is SERVERPROPERTY('IsHadrEnabled').
+        /* The collected AG state: the role is the newest Availability Group snapshot's, else the properties row's (#13616), and is_hadr_enabled is SERVERPROPERTY('IsHadrEnabled').
            Absent/NULL (non-AG platforms, Azure SQL DB, nothing collected yet) => the Standalone / feature-off
            fallback — exactly Lite's own behaviour where the AG DMVs are unavailable. */
         var agReplicaRole = reader.IsDBNull(3) ? "Standalone" : reader.GetString(3);
