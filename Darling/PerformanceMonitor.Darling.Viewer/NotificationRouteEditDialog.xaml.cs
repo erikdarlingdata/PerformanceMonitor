@@ -73,6 +73,9 @@ public partial class NotificationRouteEditDialog : Window
     /// <summary>The route's signing key columns as last read (#5998). Null for a new route, a read-only seat or a failed read.</summary>
     private ViewerSigningKeyState? _signingState;
 
+    /// <summary>A key change begins here too, so a read that started before it draws nothing (#13634).</summary>
+    private readonly ReloadOrder _signingOrder = new();
+
     /// <param name="scopeInputs">The servers and tags to offer; null when they could not be read (the picker then offers All servers
     /// and the route's own scope).</param>
     /// <param name="existing">The route to edit, or null for a new one.</param>
@@ -113,6 +116,7 @@ public partial class NotificationRouteEditDialog : Window
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, ValidationText);
         MakeSigningKey = MakeSigningKeyAsync;
+        ReadSigningState = routeId => _dataService!.GetRouteSigningKeyStateAsync(routeId);
         Closing += (_, e) => e.Cancel |= _makingKey;
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
@@ -335,7 +339,8 @@ public partial class NotificationRouteEditDialog : Window
     /// previous key stops being sent: the key is never read in the clear.</summary>
     private async Task RefreshSigningKeyAsync()
     {
-        _signingState = null;
+        var load = _signingOrder.Begin();
+        ViewerSigningKeyState? state = null;
         if (_stored is null || _stored.RouteId == 0)
         {
             return;
@@ -346,7 +351,7 @@ public partial class NotificationRouteEditDialog : Window
         {
             try
             {
-                _signingState = await _dataService!.GetRouteSigningKeyStateAsync(_stored.RouteId);
+                state = await ReadSigningState(_stored.RouteId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -354,6 +359,12 @@ public partial class NotificationRouteEditDialog : Window
             }
         }
 
+        if (!_signingOrder.IsNewest(load))
+        {
+            return;
+        }
+
+        _signingState = state;
         SigningKeyButton.Content = ViewerWebhookSigningKeys.ActionText(_signingState);
         SigningKeyButton.IsEnabled = !readOnly;
         SigningKeyRemoveButton.IsEnabled = !readOnly && _signingState is { HasKey: true };
@@ -368,6 +379,9 @@ public partial class NotificationRouteEditDialog : Window
 
     /// <summary>Makes and stores the route's key, and answers it, or null when the person was told why not. Settable for tests.</summary>
     internal Func<int, Task<string?>> MakeSigningKey { get; set; }
+
+    /// <summary>Reads the route's key columns. Settable for tests.</summary>
+    internal Func<int, Task<ViewerSigningKeyState?>> ReadSigningState { get; set; }
 
     private async Task<string?> MakeSigningKeyAsync(int routeId)
     {
@@ -409,6 +423,7 @@ public partial class NotificationRouteEditDialog : Window
             return;
         }
 
+        _signingOrder.Begin();
         SigningKeyButton.IsEnabled = false;
         SaveButton.IsEnabled = false;
         SigningKeyStatusText.Text = "Making the key…";
@@ -461,6 +476,7 @@ public partial class NotificationRouteEditDialog : Window
             return;
         }
 
+        _signingOrder.Begin();
         try
         {
             await _dataService.RemoveRouteSigningKeyAsync(_stored.RouteId);
