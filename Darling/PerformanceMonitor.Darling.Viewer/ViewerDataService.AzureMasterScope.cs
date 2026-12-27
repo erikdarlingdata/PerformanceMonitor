@@ -96,7 +96,7 @@ WHERE s.is_enabled
             var registry = await ReadScopeRegistryAsync(cancellationToken);
             return SeparatelyMonitoredFrom(serverId, registry);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             ViewerLogger.Warn("ViewerDataService", $"Separately monitored lookup failed for server {serverId}; showing unscoped counts: {ex.Message}");
             return Array.Empty<string>();

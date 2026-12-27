@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -38,6 +39,12 @@ public partial class FinOpsTab : UserControl
 
     private bool _refreshInFlight;
     private bool _refreshRequested;
+    private int _refreshedSubTab;
+
+    /// <summary>Counts the loads the refresh loop began, so the shell can tell that one began while it read the server list.</summary>
+    internal int RefreshesBegun { get; private set; }
+
+    private readonly FinOpsServerLoads _serverLoads = new();
 
     /// <summary>Raised after a load (or on failure) so the shell can surface progress/errors in its status bar.</summary>
     public event Action<string>? StatusChanged;
@@ -141,19 +148,20 @@ public partial class FinOpsTab : UserControl
 
         /* The selection changed with SelectionChanged suppressed: the previously selected server is gone
            (removed elsewhere), or a load that does not keep the selection moved it. */
-        var moved = previousId is not null && servers.Count > 0 && ServerSelector.SelectedItem is DarlingServer now && now.ServerId != previousId;
-        if (moved)
+        var now = ServerSelector.SelectedItem as DarlingServer;
+        var left = previousId is not null && now?.ServerId != previousId;
+        if (left)
         {
+            LeaveTheRefreshToTheShell();
             ResetForAnotherServer();
         }
 
-        return moved;
+        return left && now is not null;
     }
 
     /// <summary>
-    /// What every switch to another server does, whichever control made it (#13510): forgets the zoomed views (#10090), closes the Storage Growth and
-    /// Locking drills, and clears the column filters (#2306). A filter set on server A hides server B's rows while the counts, taken from the
-    /// unfiltered list, stay full, and Refresh re-applies it. Every FinOps grid's manager registers in the map.
+    /// What every switch to another server does, whichever control made it (#13510, #13676). The column filters go too (#2306): one set on
+    /// server A hides server B's rows while the counts, taken from the unfiltered list, stay full.
     /// </summary>
     private void ResetForAnotherServer()
     {
@@ -164,6 +172,22 @@ public partial class FinOpsTab : UserControl
         {
             manager.ClearFilters();
         }
+
+        var anotherIsPicked = ServerSelector.SelectedItem is DarlingServer;
+        foreach (var part in ReadParts.Values)
+        {
+            part.Left(anotherIsPicked);
+        }
+
+        FinOpsRecommendationsCountIndicator.Text = anotherIsPicked ? FinOpsRecommendationsCountText.Loading : "";
+        _serverLoads.Leave();
+    }
+
+    /// <summary>The shell moved the picker and asks for the load itself, so a running refresh does not read the new server too.</summary>
+    private void LeaveTheRefreshToTheShell()
+    {
+        _refreshRequested = false;
+        _refreshedSubTab = FinOpsSubTabControl.SelectedIndex;
     }
 
     /// <summary>
@@ -190,6 +214,7 @@ public partial class FinOpsTab : UserControl
         ApplyServerGate();
         if (switched)
         {
+            LeaveTheRefreshToTheShell();
             ResetForAnotherServer();
         }
     }
@@ -243,9 +268,9 @@ public partial class FinOpsTab : UserControl
     private async void FinOpsRefresh_Click(object sender, RoutedEventArgs e) => await RefreshActiveSubTabAsync();
 
     /// <summary>
-    /// Loads the active FinOps sub-tab with an overlap guard mirroring the per-server tab's <c>RefreshActiveInnerTabAsync</c>.
-    /// A sub-tab switch or a request mid-load bounces off the guard and the running loop reloads once more. Every control that switches the
-    /// server asks for a load itself, so the loop does not watch the server: it would read the new one twice.
+    /// Loads the active FinOps sub-tab. A sub-tab switch or a request mid-load bounces off the guard and the running loop loads once more.
+    /// Every control that switches the server asks for a load itself, so the loop does not watch the server: it would read the new one twice.
+    /// A switch cancels the running load (#13676), so the next one waits only for the cancel.
     /// </summary>
     public async Task RefreshActiveSubTabAsync()
     {
@@ -261,17 +286,24 @@ public partial class FinOpsTab : UserControl
         }
 
         _refreshInFlight = true;
+        _refreshRequested = true;
         try
         {
-            int loadedTab;
-            do
+            while (ServerSelector.SelectedItem is DarlingServer
+                && (_refreshRequested || FinOpsSubTabControl.SelectedIndex != _refreshedSubTab))
             {
+                if (_serverLoads.Leaving is { } leaving)
+                {
+                    /* The pick can change during this wait, so the loop looks again. */
+                    await leaving;
+                    continue;
+                }
+
                 _refreshRequested = false;
-                loadedTab = FinOpsSubTabControl.SelectedIndex;
+                _refreshedSubTab = FinOpsSubTabControl.SelectedIndex;
+                RefreshesBegun++;
                 await LoadActiveSubTabGuardedAsync();
             }
-            while (ServerSelector.SelectedItem is DarlingServer
-                && (_refreshRequested || FinOpsSubTabControl.SelectedIndex != loadedTab));
         }
         finally
         {
@@ -302,7 +334,15 @@ public partial class FinOpsTab : UserControl
 
     /// <summary>#8549: the guarded load on a clock the caller may own (a test reads its phases). The sub-tab loads wrote no SlowLoad line at all, so a
     /// slow FinOps open names the read or panel that was slow.</summary>
-    internal async Task LoadActiveSubTabGuardedAsync(ViewerLoadTimer timer, bool logSlowLoad)
+    internal Task LoadActiveSubTabGuardedAsync(ViewerLoadTimer timer, bool logSlowLoad) =>
+        SelectedSubTabIsCrossServer
+            ? LoadActiveSubTabGuardedAsync(timer, logSlowLoad, CancellationToken.None)
+            : _serverLoads.RunAsync(left => LoadActiveSubTabGuardedAsync(timer, logSlowLoad, left));
+
+    /// <param name="timer">The load's clock.</param>
+    /// <param name="logSlowLoad">Whether a slow load writes its line.</param>
+    /// <param name="left">Cancelled when the server is left. That load ends with no status, no failure and no slow-load line.</param>
+    private async Task LoadActiveSubTabGuardedAsync(ViewerLoadTimer timer, bool logSlowLoad, CancellationToken left)
     {
         var server = _server;
         try
@@ -310,7 +350,11 @@ public partial class FinOpsTab : UserControl
             var applied = await LoadFinOpsAsync(timer);
             /* #8549: the page's grids and cards are measured and drawn after the loader's own code, so the clock waits for that pass and the line names it. */
             await timer.SettleLayoutAsync(Dispatcher);
-            ReportRefreshed(server, applied);
+            ReportRefreshed(server, applied && !left.IsCancellationRequested);
+        }
+        catch (Exception) when (left.IsCancellationRequested || !IsPicked(server))
+        {
+            /* The driver can report the cancel as a failure of its own. The new server's load owns the panels. */
         }
         catch (Exception ex)
         {
@@ -319,7 +363,11 @@ public partial class FinOpsTab : UserControl
         }
         finally
         {
-            if (logSlowLoad)
+            if (left.IsCancellationRequested)
+            {
+                timer.Finish(ActiveSubTabSurface);
+            }
+            else if (logSlowLoad)
             {
                 timer.FinishAndLog(ActiveSubTabSurface, SlowLoadSink);
             }

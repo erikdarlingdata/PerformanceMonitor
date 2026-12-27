@@ -1204,7 +1204,8 @@
                             <TextBlock x:Name="FinOpsIndexAnalysisRollupTitle" Visibility="Collapsed" Grid.Row="0" Text="Reclaimable Space (overall + per database)" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundMutedBrush}"/>
 
                             <!-- Both grids and their two section titles stay collapsed until a read returns rows (IndexAnalysisGridsHoldRows), so the page shows one empty-state message and never a bare grid. A read with rows turns the horizontal scroll bar on. -->
-                            <DataGrid x:Name="FinOpsIndexAnalysisRollupGrid" Grid.Row="1" Style="{StaticResource DarkGrid}" RowStyle="{StaticResource FinOpsRowStyle}" MaxHeight="220" HorizontalScrollBarVisibility="Hidden" Visibility="Collapsed" AutoGenerateColumns="False" IsReadOnly="True">
+                            <!-- #12805: no time window here, so the shared default empty text never shows over this grid. -->
+                            <DataGrid x:Name="FinOpsIndexAnalysisRollupGrid" ui:EmptyState.Text="" Grid.Row="1" Style="{StaticResource DarkGrid}" RowStyle="{StaticResource FinOpsRowStyle}" MaxHeight="220" HorizontalScrollBarVisibility="Hidden" Visibility="Collapsed" AutoGenerateColumns="False" IsReadOnly="True">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Binding="{Binding Scope}" Width="180"><DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Scope" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Database" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header></DataGridTextColumn>
                                     <!-- #7701: next to the database name. When this database's newest snapshot was collected; blank on the overall row, which spans databases. -->
