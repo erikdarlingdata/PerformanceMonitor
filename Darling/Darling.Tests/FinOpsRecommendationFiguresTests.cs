@@ -307,15 +307,31 @@ public sealed class FinOpsRecommendationFiguresTests
     }
 
     [Fact]
+    public void DevTest_FollowsTheEdition_AndNeverSaysProduction()
+    {
+        var names = new List<string> { "app_dev" };
+        foreach (var free in new[] { "Developer Edition (64-bit)", "Enterprise Evaluation Edition (64-bit)", "Express Edition with Advanced Services (64-bit)" })
+        {
+            Assert.Null(FinOpsRecommendationFigures.DevTest(names, free));
+        }
+
+        foreach (var edition in new[] { "Standard Edition (64-bit)", "Enterprise Edition (64-bit)", "Web Edition (64-bit)", "SQL Azure", null })
+        {
+            var row = FinOpsRecommendationFigures.DevTest(names, edition)!;
+            Assert.Equal("1 database has a dev or test name", row.Finding);
+            Assert.DoesNotContain("production", row.Finding + row.Detail, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public void DevTest_ShowsTenNames_AndTheMoreCountFromEleven()
     {
         InEnUs(() =>
         {
             var names = Enumerable.Range(1, 11).Select(i => $"dev{i}").ToList();
             var row = FinOpsRecommendationFigures.DevTest(names)!;
-            Assert.Equal("11 possible dev/test databases on production server", row.Finding);
-            Assert.Equal("Databases matching dev/test patterns: dev1, dev2, dev3, dev4, dev5, dev6, dev7, dev8, dev9, dev10 and 1 more" +
-                         ". If these are non-production workloads, consider moving to a lower-cost tier or separate server.", row.Detail);
+            Assert.Equal("11 databases have dev or test names", row.Finding);
+            Assert.Contains("dev1, dev2, dev3, dev4, dev5, dev6, dev7, dev8, dev9, dev10 and 1 more.", row.Detail, StringComparison.Ordinal);
             Assert.Equal("Environment", row.Category);
             Assert.Equal("Medium", row.Severity);
             Assert.Equal("Low", row.Confidence);
