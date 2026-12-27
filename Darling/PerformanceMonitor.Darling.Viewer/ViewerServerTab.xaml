@@ -5687,13 +5687,8 @@
                                     <DataGridTextColumn Header="Peak Memory" Binding="{Binding PeakMemory}" SortMemberPath="PeakMemorySort" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                                     <!-- #12244: the header tooltip says why a cell shows a dash on a server where no statement in the window has a WAL figure.
                                          The header stays plain text, so copy and export write it as WAL. -->
-                                    <DataGridTextColumn Header="WAL" Binding="{Binding WalWritten}" SortMemberPath="WalWrittenSort" ElementStyle="{StaticResource NumericCell}" Width="110">
-                                        <DataGridTextColumn.HeaderStyle>
-                                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource DarkGridHeader}">
-                                                <Setter Property="ToolTip" Value="The cell shows a dash when no statement in the window has a WAL figure above zero. That is how a server that does not account WAL per statement (Aurora) reads, so the figure is unknown, not zero."/>
-                                            </Style>
-                                        </DataGridTextColumn.HeaderStyle>
-                                    </DataGridTextColumn>
+                                    <DataGridTextColumn Header="WAL" Binding="{Binding WalWritten}" SortMemberPath="WalWrittenSort" ElementStyle="{StaticResource NumericCell}" Width="110"
+                                                        ui:DataGridNumberHeaders.HeaderToolTip="The cell shows a dash when no statement in the window has a WAL figure above zero. That is how a server that does not account WAL per statement (Aurora) reads, so the figure is unknown, not zero."/>
                                     <DataGridTextColumn Header="JIT (ms)" Binding="{Binding JitTimeMs}" SortMemberPath="JitTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                                     <DataGridTextColumn Header="JIT Functions" Binding="{Binding JitFunctions}" SortMemberPath="JitFunctionsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                                     <DataGridTextColumn Header="Std Dev (ms)" Binding="{Binding StddevExecTimeMs}" SortMemberPath="StddevExecTimeMsSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
@@ -6242,13 +6237,8 @@
                         <DataGridTextColumn Header="Live Tuples" Binding="{Binding LiveTuples}" SortMemberPath="LiveTuplesSort" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                         <DataGridTextColumn Header="Dead %" Binding="{Binding DeadTuplePct}" SortMemberPath="DeadTuplePctSort" ElementStyle="{StaticResource NumericCell}" Width="90"/>
                         <DataGridTextColumn Header="Vacuum Threshold" Binding="{Binding VacuumThreshold}" SortMemberPath="VacuumThresholdSort" ElementStyle="{StaticResource NumericCell}" Width="140"/>
-                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Past Threshold" Binding="{Binding ThresholdRatio}" SortMemberPath="ThresholdRatioSort" Width="120">
-                            <DataGridTextColumn.HeaderStyle>
-                                <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource DarkGridHeader}">
-                                    <Setter Property="ToolTip" Value="The higher of dead tuples / vacuum threshold and inserts / insert threshold. The cell says inserts when that one is higher."/>
-                                </Style>
-                            </DataGridTextColumn.HeaderStyle>
-                        </DataGridTextColumn>
+                        <DataGridTextColumn ElementStyle="{StaticResource NumericCell}" Header="Past Threshold" Binding="{Binding ThresholdRatio}" SortMemberPath="ThresholdRatioSort" Width="120"
+                                            ui:DataGridNumberHeaders.HeaderToolTip="The higher of dead tuples / vacuum threshold and inserts / insert threshold. The cell says inserts when that one is higher."/>
                         <DataGridTextColumn Header="Dead Trend" Binding="{Binding DeadTupleTrend}" SortMemberPath="DeadTupleTrendSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                         <DataGridTextColumn Header="Inserts Since Vacuum" Binding="{Binding InsertsSinceVacuum}" SortMemberPath="InsertsSinceVacuumSort" ElementStyle="{StaticResource NumericCell}" Width="150"/>
                         <DataGridTextColumn Header="Insert Threshold" Binding="{Binding InsertVacuumThreshold}" SortMemberPath="InsertVacuumThresholdSort" ElementStyle="{StaticResource NumericCell}" Width="130"/>

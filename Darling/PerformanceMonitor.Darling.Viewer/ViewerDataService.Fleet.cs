@@ -276,11 +276,6 @@ public sealed class FleetTotals
 /// </summary>
 public sealed class FleetRankedServer
 {
-    private static readonly SolidColorBrush s_criticalBrush = MakeBrush("#E57373");
-    private static readonly SolidColorBrush s_warningBrush = MakeBrush("#FFD54F");
-    private static readonly SolidColorBrush s_healthyBrush = MakeBrush("#81C784");
-    private static readonly SolidColorBrush s_offlineBrush = MakeBrush("#E57373"); // offline is red on every surface (#12805)
-
     public int ServerId { get; init; }
     public string DisplayName { get; init; } = "";
 
@@ -311,21 +306,13 @@ public sealed class FleetRankedServer
 
     public string BandLabel => ShowsAttention ? "Attention" : ServerHealthClassifier.BandLabel(Band);
 
-    /// <summary>The band's dot / label brush — the card's severity palette (offline = the Unknown grey).</summary>
-    public SolidColorBrush BandBrush => ShowsAttention ? s_warningBrush : Band switch
+    /// <summary>The band's dot / label brush: the card's severity palette. Offline is red on every surface (#12805).</summary>
+    public SolidColorBrush BandBrush => SeverityBrushConverter.BrushFor(ShowsAttention ? HealthSeverity.Warning : Band switch
     {
-        FleetHealthBand.Critical => s_criticalBrush,
-        FleetHealthBand.Warning => s_warningBrush,
-        FleetHealthBand.Offline => s_offlineBrush,
-        _ => s_healthyBrush,
-    };
-
-    private static SolidColorBrush MakeBrush(string hex)
-    {
-        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-        brush.Freeze();
-        return brush;
-    }
+        FleetHealthBand.Critical or FleetHealthBand.Offline => HealthSeverity.Critical,
+        FleetHealthBand.Warning => HealthSeverity.Warning,
+        _ => HealthSeverity.Healthy,
+    });
 }
 
 /// <summary>

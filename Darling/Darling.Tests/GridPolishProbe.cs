@@ -221,7 +221,7 @@ internal static class GridPolishProbe
 
     private static string Paint(Brush? brush) => brush is SolidColorBrush solid ? solid.Color.ToString(CultureInfo.InvariantCulture) : brush?.GetType().Name ?? "none";
 
-    private static List<HeaderLook> ReadHeaderLooks(DataGrid grid) =>
+    internal static List<HeaderLook> ReadHeaderLooks(DataGrid grid) =>
         ClippedTextProbe.Descendants(grid).OfType<DataGridColumnHeader>().Where(h => h.Column is not null).OrderBy(h => h.Column.DisplayIndex)
             .Select(h => new HeaderLook(
                 ClippedTextProbe.Descendants(h).OfType<TextBlock>().FirstOrDefault(b => b.Text.Length > 0 && !ClippedTextProbe.Descendants(h).OfType<Button>().Any(x => IsInside(b, x)))?.Text ?? h.Content?.ToString() ?? "",

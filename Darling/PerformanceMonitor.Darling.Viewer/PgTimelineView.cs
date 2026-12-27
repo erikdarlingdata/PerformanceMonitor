@@ -200,7 +200,11 @@ public sealed class PgTimelineView : UserControl
             {
                 foreach (var series in strip.Series.Where(s => s.Points.Count > 0))
                 {
-                    keys.Children.Add(new TextBlock { Text = series.Label, Foreground = Brush(series.Color), FontSize = 11, Margin = new Thickness(10, 0, 0, 0) });
+                    /* The line's color is on the mark only: it is too pale for text on a light theme. */
+                    keys.Children.Add(new Border { Width = 10, Height = 3, Background = Brush(series.Color), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 4, 0) });
+                    var label = new TextBlock { Text = series.Label, FontSize = 11 };
+                    label.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundBrush");
+                    keys.Children.Add(label);
                 }
             }
 
