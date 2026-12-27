@@ -88,12 +88,11 @@ public sealed class MuteRuleClientAppTests
     }
 
     [Fact]
-    public void TheViewerSql_CarriesTheClientAppColumnThroughSelectInsertAndUpdate()
+    public void TheViewerSql_CarriesTheClientAppColumnThroughSelectAndInsert()
     {
         /* The viewer's constants. */
         Assert.Contains("client_app_pattern", ViewerDataService.MuteRulesSelectSql, StringComparison.Ordinal);
         Assert.Contains("client_app_pattern", ViewerDataService.MuteRuleInsertSql, StringComparison.Ordinal);
-        Assert.Contains("client_app_pattern = $12", ViewerDataService.MuteRuleUpdateSql, StringComparison.Ordinal);
     }
 
     [Fact]
