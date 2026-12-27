@@ -136,10 +136,10 @@ public sealed class McpHealthTools
                 var missDate = row?.SummaryDate ?? date ?? DateTime.UtcNow.Date;
                 /* #7193: a day with no spine row is a day nothing was collected (the app was closed, or the server was
                    not yet registered), so "unavailable", not "empty": the caller is sent to collection health. */
-                return McpHelpers.Status(
+                return await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, missDate.Date, missDate.Date.AddDays(1), McpHelpers.Status(
                     "unavailable",
                     $"No data collected for {resolved.DisplayName} on {missDate:yyyy-MM-dd}. Nothing was collected that day, so this is a gap in collection, not a quiet day: check get_collection_health.",
-                    new { summary_date = missDate.ToString("yyyy-MM-dd"), overall_health = row?.HealthBand.ToString() });
+                    new { summary_date = missDate.ToString("yyyy-MM-dd"), overall_health = row?.HealthBand.ToString() }));
             }
 
             return JsonSerializer.Serialize(new
@@ -246,7 +246,7 @@ public sealed class McpHealthTools
                     cannot report a healthy server as uncollected. Darling's twin uses the same words.
                 */
                 var everCollected = await dataService.HasAnyCollectionLogAsync(resolved.ServerId);
-                return everCollected
+                return await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, fromDate, toDate, everCollected
                     ? McpHelpers.Status(
                         "unavailable",
                         $"No collected days for {resolved.DisplayName} between {fromDate:yyyy-MM-dd} and {lastDay:yyyy-MM-dd}. A day with ANY collection appears here even when every signal was quiet, so this range is outside what the store holds for this server rather than a stretch of quiet days: widen days_back, or move as_of.",
@@ -254,7 +254,7 @@ public sealed class McpHealthTools
                     : McpHelpers.Status(
                         "unavailable",
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}, so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
-                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") });
+                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") }));
             }
 
             /* #8682: the newest days that fit the response budget, as Darling's twin keeps them. A year of days is 100 KB and
@@ -1314,9 +1314,9 @@ public sealed class McpHealthTools
 
                 if (!everCollected)
                 {
-                    return McpHelpers.Status(
+                    return await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, windowEnd.AddHours(-hours), windowEnd, McpHelpers.Status(
                         "unavailable",
-                        $"No collector runs have EVER been recorded for {resolved.DisplayName}. This is not an empty window: collection has not run at all for this server. Check that collection is running and that the server is enabled; get_collection_health will be equally empty until it does.");
+                        $"No collector runs have EVER been recorded for {resolved.DisplayName}. This is not an empty window: collection has not run at all for this server. Check that collection is running and that the server is enabled; get_collection_health will be equally empty until it does."));
                 }
 
                 /* #12948: a window with no logged run of any collector was not watched, whatever the filters were. */
@@ -1334,12 +1334,12 @@ public sealed class McpHealthTools
 
                 var emptyNotice = await McpQueryTools.WindowNoticeAsync(
                     () => Task.FromResult<DateTime?>(null), requestedStart, windowEnd, "collection_log", emptyAnswer: true) with { WindowState = "not_held" };
-                return McpHelpers.WatchedStatus(McpHelpers.Status(
+                return await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, requestedStart, windowEnd, McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
                     emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
                         coveredClaim: "."),
-                    emptyNotice.AsHints()));
+                    emptyNotice.AsHints())));
             }
 
             var notice = await NoticeAsync(emptyAnswer: false);
@@ -1834,9 +1834,9 @@ public sealed class McpHealthTools
                             truncation_note = emptyNotice.TruncationNote,
                             windows = BlockingStatsWindows(emptyWatched),
                         }), windowEnd.AddHours(-hours))
-                    : McpHelpers.Status(
+                    : await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, windowEnd.AddHours(-hours), windowEnd, McpHelpers.Status(
                         "unavailable",
-                        $"The blocking collectors have NEVER run successfully for {resolved.DisplayName}, so this is NOT a clean bill of health: nothing looked. Blocked-process reports need the XE session running, or the DMV blocking snapshot collector enabled; check those before concluding this server does not block."),
+                        $"The blocking collectors have NEVER run successfully for {resolved.DisplayName}, so this is NOT a clean bill of health: nothing looked. Blocked-process reports need the XE session running, or the DMV blocking snapshot collector enabled; check those before concluding this server does not block.")),
                     emptyLoss);
             }
 
