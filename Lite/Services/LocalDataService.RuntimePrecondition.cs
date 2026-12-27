@@ -248,6 +248,7 @@ FROM counts";
         var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         var times = asked.Where(a => a.TakenUtc is not null).Select(a => a.TakenUtc!.Value).Distinct().ToList();
         var since = $"(CAST(${times.Count + 2} AS TIMESTAMP) - INTERVAL 15 DAY)";
+        string daysBack(string alias) => $"date_diff('second', {alias}.collection_time, CAST(${times.Count + 2} AS TIMESTAMP)) // 86400";
         using var connection = await OpenConnectionAsync();
         var agRelation = await HotFirstRelationAsync(connection, [serverId], "ag_replica_states", "v_ag_replica_states",
             "server_id, collection_time, is_local, role_desc, ag_name");
@@ -260,7 +261,8 @@ FROM counts";
         using var command = connection.CreateCommand();
         /* One row per fact. at_index 0 is now, the others are the index snapshots. The newest group snapshot at or before each time
            counts, from one hour before the properties row of that time on. 'recent' is a last secondary moment in the last 15 days, by the
-           group's own databases at that moment. It reads the archive views, because the hot tables can hold less. */
+           databases the group held on each day it was secondary: a database can leave a group that stays secondary. It reads
+           the archive views, because the hot tables can hold less. */
         string Newest(string relation) => @"(
     SELECT p.at_index, MAX(n.collection_time) AS taken
     FROM props_at AS p
@@ -276,21 +278,20 @@ props_at AS (
     LEFT JOIN v_server_properties AS sp ON sp.server_id = $1 AND sp.collection_time <= t.at_time
     GROUP BY t.at_index, t.at_time),
 secondary_groups AS (
-    SELECT upper(r.ag_name) AS group_name, MAX(r.collection_time) AS last_at
+    SELECT upper(r.ag_name) AS group_name, " + daysBack("r") + @" AS days_back, MAX(r.collection_time) AS at_time
     FROM v_ag_replica_states AS r
     WHERE r.server_id = $1 AND r.collection_time >= " + since + @" AND r.is_local AND upper(r.role_desc) = 'SECONDARY'
-    GROUP BY upper(r.ag_name)
+    GROUP BY upper(r.ag_name), " + daysBack("r") + @"
     UNION ALL
-    SELECT upper(l.member_ag_name), MAX(l.collection_time)
+    SELECT upper(l.member_ag_name), " + daysBack("l") + @", MAX(l.collection_time)
     FROM v_dag_link_states AS l
     WHERE l.server_id = $1 AND l.collection_time >= " + since + @" AND l.is_local AND upper(l.role_desc) = 'SECONDARY'
-    GROUP BY upper(l.member_ag_name)),
+    GROUP BY upper(l.member_ag_name), " + daysBack("l") + @"),
 group_members AS (
-    SELECT g.group_name, g.last_at, MAX(n.collection_time) AS taken
-    FROM secondary_groups AS g
-    JOIN v_ag_database_replica_states AS n
-      ON n.server_id = $1 AND n.collection_time <= g.last_at AND n.collection_time >= g.last_at - INTERVAL 1 HOUR
-    GROUP BY g.group_name, g.last_at)
+    SELECT upper(n.ag_name) AS group_name, " + daysBack("n") + @" AS days_back, n.database_name, MAX(n.collection_time) AS at_time
+    FROM v_ag_database_replica_states AS n
+    WHERE n.server_id = $1 AND n.collection_time >= " + since + @" AND n.is_local
+    GROUP BY upper(n.ag_name), " + daysBack("n") + @", n.database_name)
 SELECT p.at_index, 'properties' AS kind, NULL AS group_name, p.newest.role AS fact, NULL::TIMESTAMP AS last_at
 FROM props_at AS p
 UNION ALL
@@ -307,9 +308,10 @@ SELECT 0, 'standby', NULL, s.database_name, NULL
 FROM " + stateRelation + @" AS s
 WHERE s.server_id = $1 AND s.is_in_standby AND s.collection_time = (SELECT MAX(n.collection_time) FROM " + stateRelation + @" AS n WHERE n.server_id = $1)
 UNION ALL
-SELECT 0, 'recent', NULL, x.database_name, m.last_at
-FROM group_members AS m
-JOIN v_ag_database_replica_states AS x ON x.server_id = $1 AND x.collection_time = m.taken AND x.is_local AND upper(x.ag_name) = m.group_name
+SELECT 0, 'recent', NULL, m.database_name, MAX(LEAST(m.at_time, g.at_time))
+FROM secondary_groups AS g
+JOIN group_members AS m ON m.group_name = g.group_name AND m.days_back = g.days_back
+GROUP BY m.database_name
 UNION ALL
 SELECT 0, 'recent', NULL, s.database_name, MAX(s.collection_time)
 FROM v_database_states AS s

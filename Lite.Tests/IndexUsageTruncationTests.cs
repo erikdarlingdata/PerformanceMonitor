@@ -244,6 +244,7 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
     [InlineData("forwarder", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
     [InlineData("two groups", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
     [InlineData("failed over to", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.RecentNote)]
+    [InlineData("left the group", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.RecentNote)]
     [InlineData("standby", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
     [InlineData("recovered standby", ReadableSecondaryIndexUsage.RecentNote, ReadableSecondaryIndexUsage.RecentNote)]
     [InlineData("long primary", null, null)]
@@ -260,10 +261,10 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
             await SeedAsync($"INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, database_name, ag_name, replica_server_name, is_local) VALUES ($1,$2,$3,'s',$4,'{group}','one',true)", at, database);
         }
 
-        if (server == "failed over to") await Group(now.AddDays(-2), "ag", "SECONDARY", Asked);
+        if (server is "failed over to" or "left the group") await Group(now.AddDays(-2), "ag", "SECONDARY", Asked);
         if (server == "long primary") await Group(now.AddDays(-20), "ag", "SECONDARY", Asked);
         if (server == "long primary") await Group(now.AddDays(-2), "ag", "PRIMARY", Asked);
-        if (!server.EndsWith("standby", StringComparison.Ordinal)) await Group(now.AddMinutes(-2), "ag", server is "secondary" or "two groups" ? "SECONDARY" : "PRIMARY", Asked);
+        if (!server.EndsWith("standby", StringComparison.Ordinal)) await Group(now.AddMinutes(-2), "ag", server is "secondary" or "two groups" or "left the group" ? "SECONDARY" : "PRIMARY", server == "left the group" ? "Stayed" : Asked);
         if (server == "two groups") await Group(now.AddMinutes(-2), "other", "PRIMARY", Louder);
         if (server is "forwarder" or "primary")
         {

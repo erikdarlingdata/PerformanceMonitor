@@ -27,8 +27,9 @@ public static class DarlingReadableSecondaryDatabases
     /// One row per role fact. $1 server_id, $2 the index snapshot times. <c>at_index</c> 0 is now, 1 the first of $2. A server without group
     /// members also gets <see cref="DarlingQueryStoreReadableSecondary.FactsSql"/>, repeated on each row. With members that part does not run.
     /// The newest group snapshot at or before each time counts, from one hour before the properties row of that time on.
-    /// $3 is the current time. Kind <c>recent</c> is a database's last secondary moment in the 15 days before it, by the group's own databases at
-    /// that moment. Standby is read at one snapshot a day, because the table holds a row per database and minute.
+    /// $3 is the current time. Kind <c>recent</c> is a database's last secondary moment in the 15 days before it, by the databases its group held
+    /// at the group's last secondary moment of each day: a database can leave a group that stays secondary. Members and standby are read at one
+    /// snapshot a day, because both tables hold a row per database and minute.
     /// </summary>
     public const string FactsSql = @"
 WITH asof AS (
@@ -69,22 +70,23 @@ role_facts AS (
     WHERE s.server_id = $1 AND s.is_in_standby
     AND   s.collection_time = (SELECT MAX(n.collection_time) FROM database_states AS n WHERE n.server_id = $1)),
 secondary_groups AS (
-    SELECT upper(r.ag_name) AS group_name, MAX(r.collection_time) AS last_at
+    SELECT upper(r.ag_name) AS group_name, MAX(r.collection_time) AS at_time
     FROM ag_replica_states AS r
     WHERE r.server_id = $1 AND r.collection_time >= $3 - INTERVAL '15 days' AND r.is_local AND upper(r.role_desc) = 'SECONDARY'
-    GROUP BY upper(r.ag_name)
+    GROUP BY upper(r.ag_name), floor(EXTRACT(EPOCH FROM $3 - r.collection_time) / 86400)
     UNION ALL
     SELECT upper(l.member_ag_name), MAX(l.collection_time)
     FROM dag_link_states AS l
     WHERE l.server_id = $1 AND l.collection_time >= $3 - INTERVAL '15 days' AND l.is_local AND upper(l.role_desc) = 'SECONDARY'
-    GROUP BY upper(l.member_ag_name)),
+    GROUP BY upper(l.member_ag_name), floor(EXTRACT(EPOCH FROM $3 - l.collection_time) / 86400)),
 recent_facts AS (
-    SELECT x.database_name::text AS value, g.last_at
+    SELECT x.database_name::text AS value, MAX(g.at_time) AS last_at
     FROM secondary_groups AS g
     CROSS JOIN LATERAL (
         SELECT MAX(n.collection_time) AS taken FROM ag_database_replica_states AS n
-        WHERE n.server_id = $1 AND n.collection_time <= g.last_at AND n.collection_time >= g.last_at - INTERVAL '1 hour') AS m
+        WHERE n.server_id = $1 AND n.collection_time <= g.at_time AND n.collection_time >= g.at_time - INTERVAL '1 hour') AS m
     JOIN ag_database_replica_states AS x ON x.server_id = $1 AND x.collection_time = m.taken AND x.is_local AND upper(x.ag_name) = g.group_name
+    GROUP BY x.database_name
     UNION ALL
     SELECT s.database_name::text, p.taken
     FROM generate_series(0, 14) AS d (days_back)

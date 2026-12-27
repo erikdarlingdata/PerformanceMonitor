@@ -59,6 +59,7 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         await SeedAsync(connection, 1373510, "ix-long-primary", now, [Group(now.AddDays(-20), "ag1", "SECONDARY", InGroup), Group(before, "ag1", "PRIMARY", InGroup), Group(latest, "ag1", "PRIMARY", InGroup)], ct);
         await SeedAsync(connection, 1373511, "ix-just-long-enough", now, [Group(now.AddDays(-14).AddHours(-2), "ag1", "SECONDARY", InGroup), Group(before, "ag1", "PRIMARY", InGroup), Group(latest, "ag1", "PRIMARY", InGroup)], ct);
         await SeedAsync(connection, 1373512, "ix-recovered-standby", now, [], ct, standbyAt: now.AddDays(-2));
+        await SeedAsync(connection, 1373514, "ix-left-the-group", now, [Group(now.AddDays(-2), "ag1", "SECONDARY", InGroup), Group(now.AddDays(-2).AddMinutes(1), "ag1", "SECONDARY", "Stayed"), Group(latest, "ag1", "SECONDARY", "Stayed")], ct);
 
         const string secondaryNow = ReadableSecondaryIndexUsage.Note;
         const string recently = ReadableSecondaryIndexUsage.RecentNote;
@@ -67,6 +68,7 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
             ("ix-secondary", secondaryNow), ("ix-forwarder", secondaryNow), ("ix-global-primary", null), ("ix-two-groups", secondaryNow),
             ("ix-failed-over-to", secondaryNow), ("ix-standby", secondaryNow), ("ix-recent", recently), ("ix-recent-group-removed", recently),
             ("ix-long-primary", null), ("ix-just-long-enough", null), ("ix-recovered-standby", recently),
+            ("ix-left-the-group", recently),
         })
         {
             var secondary = note is not null;
