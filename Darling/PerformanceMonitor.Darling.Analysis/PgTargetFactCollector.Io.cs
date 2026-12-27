@@ -12,6 +12,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
@@ -153,8 +154,7 @@ FROM sampled";
         {
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
-            var settings = await DarlingPgIoTiming.ReadAsync(
-                connection, FactCommandTimeoutSeconds, DarlingPgIoTiming.TrackIoTiming, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, context.CancellationToken);
+            var settings = await ReadTimingHistoryAsync(context, connection, DarlingPgIoTiming.TrackIoTiming, nameof(CollectIoFactsAsync));
             var timing = settings.Over(AsNaive(context.TimeRangeStart), AsNaive(context.TimeRangeEnd));
 
             using var cmd = new NpgsqlCommand(PgTargetIoLatencySql, connection) { CommandTimeout = FactCommandTimeoutSeconds };
@@ -199,6 +199,26 @@ FROM sampled";
         }
     }
 
+    /// <summary>The settings history of a timing setting, <see cref="DarlingPgIoTiming.Unread"/> when its read fails: only the latency needs it (#13660).</summary>
+    private Task<DarlingPgIoTiming> ReadTimingHistoryAsync(AnalysisContext context, NpgsqlConnection connection, string setting, string collectMethod) =>
+        ReadOrElseAsync(context, connection, collectMethod, DarlingPgIoTiming.Unread(setting), ct => DarlingPgIoTiming.ReadAsync(
+            connection, FactCommandTimeoutSeconds, setting, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd, ct));
+
+    /// <summary>A read that only explains the facts. A failure is recorded and leaves <paramref name="connection"/> usable for the next read:
+    /// a command timeout can close it.</summary>
+    private async Task<T> ReadOrElseAsync<T>(
+        AnalysisContext context, NpgsqlConnection connection, string collectMethod, T notKnown, Func<System.Threading.CancellationToken, Task<T>> read)
+    {
+        var answer = await ExplainingRead.OrElseAsync(read, notKnown, ex => ReportCollectionFailure(ex, context, collectMethod), context.CancellationToken);
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.CloseAsync();
+            await connection.OpenAsync(context.CancellationToken);
+        }
+
+        return answer;
+    }
+
     /// <summary>One kind of operation over the window: all of it, and the part whose time counts.</summary>
     private readonly record struct IoSums(long Ops, double Ms, long TimedOps, double TimedMs);
 
@@ -212,6 +232,35 @@ FROM sampled";
     {
         var observedSeconds = context.ObservedDurationMs / 1000.0;
         var ops = sums.Ops;
+        if (timing.ReadFailed && ops > 0)
+        {
+            /* Which operations were timed is not known, so the operations are stated and no latency is. */
+            var unread = new Fact
+            {
+                Source = PgTargetSources.IoSource,
+                Key = key,
+                Value = 0.0,
+                ServerId = context.ServerId,
+                Metadata =
+                {
+                    [PgTargetScorer.IoLatencyMeasuredKey] = 0,
+                    [PgTargetScorer.IoUnavailableKey] = 1,
+                    [PgTargetScorer.IoReasonTimingUnreadKey] = 1,
+                    [PgTargetScorer.IoOpsKey] = ops,
+                    [PgTargetScorer.IoOpsPerSecKey] = ops / observedSeconds,
+                    [PgTargetScorer.IoOpsTrackedKey] = 1,
+                    [PgTargetScorer.IoResetCountKey] = resetCount,
+                    [PgTargetScorer.IoSampleCountKey] = sampleCount,
+                    [PgTargetScorer.IoIdentityCountKey] = identityCount,
+                    [PgTargetScorer.IoObservedMsKey] = context.ObservedDurationMs,
+                    [PgTargetScorer.IoServerMajorKey] = major,
+                    [PgTargetScorer.IoIsAuroraKey] = isAurora ? 1 : 0,
+                },
+            };
+            StampTimingKnob(unread, timingKnob);
+            return unread;
+        }
+
         var (timedOps, opMs) = (sums.TimedOps, sums.TimedMs);
         var timingOff = ops > 0 && opMs <= 0;
         var measured = !timingOff;
