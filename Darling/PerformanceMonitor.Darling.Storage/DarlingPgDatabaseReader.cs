@@ -71,7 +71,7 @@ public static class DarlingPgDatabaseReader
     /// <c>SUM(...) OVER ()</c> over the grouped result under the same <c>HAVING</c> (#3653), read off the last row. $1
     /// server_id, $2/$3 window (naive UTC), $4 row limit.</para>
     /// </summary>
-    public const string PgDatabaseSql = """
+    public static readonly string PgDatabaseSql = $"""
         WITH sampled AS (
             SELECT
                 database_name,
@@ -100,7 +100,8 @@ public static class DarlingPgDatabaseReader
                    of the series" - and answers it from the row's position rather than from a value that
                    means something else. Proven both directions against live PostgreSQL 17. */
                 (ROW_NUMBER() OVER series > 1
-                 AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here
+                 AND stats_reset IS DISTINCT FROM LAG(stats_reset) OVER series) AS reset_here,
+                {PostmasterRestart.OtherNodeByStampSql("stats_reset")} AS other_node
             FROM pg_database_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -117,13 +118,13 @@ public static class DarlingPgDatabaseReader
                 stats_reset,
                 numbackends,
                 reset_here,
-                GREATEST(raw_xact_commit, 0)   AS d_xact_commit,
-                GREATEST(raw_xact_rollback, 0) AS d_xact_rollback,
-                GREATEST(raw_blks_read, 0)     AS d_blks_read,
-                GREATEST(raw_blks_hit, 0)      AS d_blks_hit,
-                GREATEST(raw_temp_files, 0)    AS d_temp_files,
-                GREATEST(raw_temp_bytes, 0)    AS d_temp_bytes,
-                GREATEST(raw_deadlocks, 0)     AS d_deadlocks,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_xact_commit, 0) END   AS d_xact_commit,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_xact_rollback, 0) END AS d_xact_rollback,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_blks_read, 0) END     AS d_blks_read,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_blks_hit, 0) END      AS d_blks_hit,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_temp_files, 0) END    AS d_temp_files,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_temp_bytes, 0) END    AS d_temp_bytes,
+                CASE WHEN other_node THEN 0 ELSE GREATEST(raw_deadlocks, 0) END     AS d_deadlocks,
                 /* The implicit reset: ANY counter below its predecessor. LEAST ignores NULLs the way
                    GREATEST does, so the first sample of a series - every raw NULL - yields NULL, and
                    NULL < 0 is NULL, which the FILTER below does not count. */

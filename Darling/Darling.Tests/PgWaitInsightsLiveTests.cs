@@ -52,11 +52,34 @@ public sealed class PgWaitInsightsLiveTests
 
         public bool? PerformanceInsightsEnabled { get; set; } = true;
 
+        /// <summary>The writer of the cluster. When it is set, each instance has its own resource id, <c>db-</c> and its name.</summary>
+        public string? Writer { get; set; }
+
+        /// <summary>An instance that no longer exists.</summary>
+        public string? Deleted { get; set; }
+
+        public List<DateTime> Failovers { get; } = new();
+
+        public override Task<DescribeDBClustersResponse> DescribeDBClustersAsync(
+            DescribeDBClustersRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new DescribeDBClustersResponse
+            {
+                DBClusters = new List<DBCluster> { new() { DBClusterMembers = new List<DBClusterMember> { new() { DBInstanceIdentifier = Writer, IsClusterWriter = true } } } },
+            });
+
+        public override Task<DescribeEventsResponse> DescribeEventsAsync(DescribeEventsRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new DescribeEventsResponse
+            {
+                Events = Failovers.Select(at => new Event { Date = at, SourceIdentifier = request.SourceIdentifier, SourceType = request.SourceType, EventCategories = new List<string> { "failover" }, Message = "failover" }).ToList(),
+            });
+
         public override Task<DescribeDBInstancesResponse> DescribeDBInstancesAsync(
             DescribeDBInstancesRequest request, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new DescribeDBInstancesResponse
+            Writer is not null && request.DBInstanceIdentifier == Deleted
+            ? Task.FromException<DescribeDBInstancesResponse>(new DBInstanceNotFoundException("gone"))
+            : Task.FromResult(new DescribeDBInstancesResponse
             {
-                DBInstances = new List<DBInstance> { new() { DbiResourceId = "db-EXAMPLE", PerformanceInsightsEnabled = PerformanceInsightsEnabled } },
+                DBInstances = new List<DBInstance> { new() { DbiResourceId = Writer is null ? "db-EXAMPLE" : "db-" + request.DBInstanceIdentifier, PerformanceInsightsEnabled = PerformanceInsightsEnabled } },
             });
     }
 
@@ -250,6 +273,66 @@ public sealed class PgWaitInsightsLiveTests
         }
 
         return found.ToArray();
+    }
+
+    /// <summary>
+    /// #13408: the writer moves from <c>node-a</c> to <c>node-b</c> between two runs of two service lives. The time before the failover is
+    /// read from the old writer, the new one is never asked for a time before it was the writer, and what nobody can own is a gap.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task AFailover_IsReadFromEachWriterForItsOwnTime(bool timeKnown, bool oldWriterDeleted)
+    {
+        var cs = ConnectionString;
+        if (string.IsNullOrEmpty(cs))
+        {
+            return;
+        }
+
+        await WithStoreAsync(cs, async (postgres, connection, ct) =>
+        {
+            const string clusterHost = "duo.cluster-abc123.us-east-1.rds.amazonaws.com";
+            var first = WholeSecondsNow().AddHours(-1);
+            var failover = first.AddMinutes(4);
+            var second = first.AddMinutes(10);
+            var rds = new StubRds { Writer = "node-a" };
+            var pi = new StubPi { AlignedEnd = second };
+
+            await Ingestor(postgres, rds, pi, first).IngestAsync(ServerId, ServerName, clusterHost, cancellationToken: ct);
+            pi.Requests.Clear();
+
+            rds.Writer = "node-b";
+            rds.Deleted = oldWriterDeleted ? "node-a" : null;
+            if (timeKnown)
+            {
+                rds.Failovers.Add(failover);
+            }
+
+            var outcomes = new List<RdsIngestOutcome>();
+            foreach (var now in new[] { second, second.AddMinutes(10) })
+            {
+                outcomes.Add(await Ingestor(postgres, rds, pi, now).IngestAsync(ServerId, ServerName, clusterHost, cancellationToken: ct));
+            }
+
+            var asked = pi.Requests.Select(r => (r.Identifier, r.StartTime!.Value.ToUniversalTime(), r.EndTime!.Value.ToUniversalTime())).ToList();
+            var margin = RdsWaitInsightsIngestor.SettleMargin;
+            var expected = new List<(string, DateTime, DateTime)>();
+            if (!oldWriterDeleted)
+            {
+                expected.Add(("db-node-a", first - margin, timeKnown ? failover : first));
+            }
+
+            if (timeKnown)
+            {
+                expected.Add(("db-node-b", failover, second - margin));
+            }
+
+            expected.Add(("db-node-b", timeKnown ? second - margin : second, second.AddMinutes(10) - margin));
+            Assert.Equal(expected, asked);
+            Assert.Equal(!timeKnown || oldWriterDeleted, outcomes.Any(o => o.ReadGapNote is not null));
+        });
     }
 
     /// <summary>

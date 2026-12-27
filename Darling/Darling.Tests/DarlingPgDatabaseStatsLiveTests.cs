@@ -141,12 +141,12 @@ public sealed class DarlingPgDatabaseStatsLiveTests
             var t2 = t1.AddSeconds(60);
             var t3 = t2.AddSeconds(60);
             var resetBefore = new DateTime(2026, 5, 1, 0, 0, 0);
-            var resetAfter = new DateTime(2026, 8, 1, 0, 0, 0);
+            var resetAfter = t1.AddSeconds(30);
 
             await SeedAsync(connection, ct, t0, "spilldb", 1_000, 10, 100, 9_900, 0, 0, 0, resetBefore);
             await SeedAsync(connection, ct, t1, "spilldb", 1_100, 12, 150, 19_900, 5, 50_000_000, 1, resetBefore);
             await SeedAsync(connection, ct, t2, "spilldb", 1_300, 15, 200, 29_900, 9, 90_000_000, 2, resetBefore);
-            await SeedAsync(connection, ct, t3, "spilldb", 5, 0, 2, 8, 0, 0, 0, resetAfter);
+            await SeedAsync(connection, ct, t3, "spilldb", 5, 0, 2, 8, 0, 0, 0, t2.AddSeconds(30));
 
             /* quietreset is the case the counters CANNOT see: the reset happened, and the database was busy
                enough to climb back past its old value before the next sample, so every difference is
