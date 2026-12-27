@@ -493,26 +493,58 @@ public sealed class RdsCpuIngestor
             rds, clusterId, instanceId, storedSpan, now, _lookups is not null, _logger, cancellationToken);
         var samples = new List<PgCpuUtilizationCollector.Row>();
 
+        async Task ReadOwnedAsync(RdsWaitInsightsIngestor.OwnedTime owned)
+        {
+            var from = startTime > owned.FromUtc ? startTime : owned.FromUtc;
+
+            if (from < owned.UntilUtc)
+            {
+                var resourceId = await ResourceIdAsync(owned.Writer, new DescribedPerformanceInsights());
+                var read = await ReadMetricsAsync(pi, resourceId, from, owned.UntilUtc, cancellationToken);
+                samples.AddRange(BuildSamples(read, watermark, storedMinutes)
+                    .Where(row => row.SampleTime >= owned.FromUtc && row.SampleTime < owned.UntilUtc));
+            }
+        }
+
+        /* The last minutes of an earlier writer can be published after the failover was read. */
+        var earlier = new List<RdsWaitInsightsIngestor.OwnedTime>();
+
+        foreach (var owned in (span.Earlier ?? []).Where(owned => owned.UntilUtc > startTime))
+        {
+            try
+            {
+                await ReadOwnedAsync(owned);
+                earlier.Add(owned);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !RdsWaitInsightsIngestor.IsPassing(ex))
+            {
+                _logger?.LogDebug(
+                    "The last CPU minutes of {Instance}, an earlier writer of {Server}, could not be read: {Message}",
+                    owned.Writer, storageName, ex.Message);
+            }
+        }
+
+        span = span with { Earlier = earlier };
+
         if (span.Next is { } next)
         {
-            var unreadStart = watermark > startTime ? watermark.Value : startTime;
+            var old = new RdsWaitInsightsIngestor.OwnedTime(span.Writer, span.FromUtc, span.UntilUtc);
+            var oldAnswered = false;
+            var ownedStart = startTime > old.FromUtc ? startTime : old.FromUtc;
+            var unreadStart = watermark > ownedStart ? watermark.Value : ownedStart;
             var unreadFrom = span.UntilUtc > unreadStart ? span.UntilUtc : unreadStart;
 
-            if (startTime < span.UntilUtc)
+            try
             {
-                try
-                {
-                    var oldResourceId = await ResourceIdAsync(span.Writer, new DescribedPerformanceInsights());
-                    var old = await ReadMetricsAsync(pi, oldResourceId, startTime, span.UntilUtc, cancellationToken);
-                    samples.AddRange(BuildSamples(old, watermark, storedMinutes).Where(row => row.SampleTime < span.UntilUtc));
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException && !RdsWaitInsightsIngestor.IsPassing(ex))
-                {
-                    _logger?.LogWarning(
-                        "Performance Insights CPU of {Instance}, the writer of {Server} before the failover, could not be read: {Message}",
-                        span.Writer, storageName, ex.Message);
-                    unreadFrom = unreadStart;
-                }
+                await ReadOwnedAsync(old);
+                oldAnswered = true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !RdsWaitInsightsIngestor.IsPassing(ex))
+            {
+                _logger?.LogWarning(
+                    "Performance Insights CPU of {Instance}, the writer of {Server} before the failover, could not be read: {Message}",
+                    span.Writer, storageName, ex.Message);
+                unreadFrom = unreadStart;
             }
 
             if (span.Pending)
@@ -527,7 +559,12 @@ public sealed class RdsCpuIngestor
                 gapNote = gapNote is null ? failoverGap : gapNote + ". " + failoverGap;
             }
 
-            span = new RdsWaitInsightsIngestor.WriterSpan(next, span.NextFromUtc, now);
+            if (oldAnswered)
+            {
+                earlier.Add(old);
+            }
+
+            span = new RdsWaitInsightsIngestor.WriterSpan(next, span.NextFromUtc, now, Earlier: earlier);
         }
 
         var ownedFrom = startTime > span.FromUtc ? startTime : span.FromUtc;

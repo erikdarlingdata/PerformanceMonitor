@@ -447,10 +447,15 @@ public sealed class RdsWaitInsightsIngestor
     /// and was last seen as the writer at <paramref name="SeenUtc"/>. While a failover is being read, it owns the time up to
     /// <paramref name="UntilUtc"/> and <paramref name="Next"/> the time from <paramref name="NextFromUtc"/>. What lies between has no
     /// known owner. <paramref name="Timed"/> says that AWS reported the time of the failover. <paramref name="Pending"/> says that only its
-    /// start can be known yet, so the new writer is not read until a later run asked again.
+    /// start can be known yet, so the new writer is not read until a later run asked again. <paramref name="Earlier"/> holds the writers before
+    /// this one whose last minutes can still arrive. State saved without it reads as none.
     /// </summary>
     internal sealed record WriterSpan(
-        string Writer, DateTime FromUtc, DateTime SeenUtc, string? Next = null, DateTime UntilUtc = default, DateTime NextFromUtc = default, bool Timed = false, bool Pending = false);
+        string Writer, DateTime FromUtc, DateTime SeenUtc, string? Next = null, DateTime UntilUtc = default, DateTime NextFromUtc = default, bool Timed = false, bool Pending = false,
+        IReadOnlyList<OwnedTime>? Earlier = null);
+
+    /// <summary>The time in which an instance was the writer.</summary>
+    internal sealed record OwnedTime(string Writer, DateTime FromUtc, DateTime UntilUtc);
 
     private const string WriterStateKey = "writer";
 
