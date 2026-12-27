@@ -74,7 +74,7 @@ public partial class ViewerServerTab
             var lastError = read.Run is { } run && run.Status != "SUCCESS" ? run.Error : null;
             var status = newest.Count == 0
                 ? failure?.Message ?? lastError ?? DarlingPgBouncerReader.NoSample(_server.DisplayName)
-                    + (read.RunRead ? "" : " The newest run could not be read, so its error is not known.")
+                    + (read.RunRead ? "" : " " + DarlingPgBouncerReader.RunUnread)
                 : null;
 
             PgBouncerTab.Visibility = Visibility.Visible;
@@ -89,7 +89,7 @@ public partial class ViewerServerTab
             PgBouncerContent.Visibility = Visibility.Visible;
             var stale = PgDisplay.BouncerStaleNote(newest[0].CollectionTimeUtc, endUtc, DateTime.UtcNow);
             var shared = DarlingPgBouncerReader.SharedPorts(read.Consoles);
-            var (topNote, topDetail) = PgDisplay.BouncerTopNote(failure, stale, shared);
+            var (topNote, topDetail) = PgDisplay.BouncerTopNote(failure, stale, shared, read.RunRead);
             ShowPgBouncerNote(PgBouncerNote, topNote, topDetail);
 
             var times = Times(read.Waiting, w => w.TimeUtc);
