@@ -133,11 +133,12 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
     [InlineData("health", "SUCCESS", "SUCCESS", 3, "empty", "PERMISSIONS", true)]
     [InlineData("query_store_trend", "SUCCESS", "PERMISSIONS", 3, "empty", "PERMISSIONS", true, 2, 40)]
     [InlineData("query_store_trend", "SUCCESS", "PERMISSIONS", 3, "empty", "PERMISSIONS", true, 24, 240)]
-    [InlineData("query_store_trend", "SUCCESS", "SUCCESS", 3, "empty", "PERMISSIONS", true, 2, 40)]
+    [InlineData("query_store_unsampled", "SUCCESS", "SUCCESS", 3, "empty", "PERMISSIONS", true, 2, 40)]
     public async Task APastRange_IsExplainedByItsOwnRuns_NotByTodays_AgainstDevPostgres(
         string read, string? then, string today, int endedDaysAgo, string status, string? atItsEnd = null, bool readBackAfterIt = false, int hours = 24, int refusedMinutes = 240)
     {
         var collector = read switch { "health" => "system_health_events", "analyze_window" => "tempdb_stats", _ => "query_store" };
+        /* query_store_unsampled is the trend of a server with no stored sample, which answers from the collector's runs alone. */
         var name = $"darling-mcp-past-{read}-{then}-{today}-{endedDaysAgo}-{atItsEnd}-{readBackAfterIt}-{hours}";
         await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
         {

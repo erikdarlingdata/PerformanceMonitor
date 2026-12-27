@@ -503,7 +503,7 @@ VALUES ((SELECT COALESCE(MAX(log_id), 0) + 1 FROM collection_log), $1, $2, 'pg_p
                 ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow));
             var past = await DarlingMcpPgPlanTools.GetPgPlans(
                 postgres, ServerName, 1, 2, as_of: earlier.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
-            Assert.DoesNotContain("refused today", past, StringComparison.Ordinal);
+            Assert.True(DarlingMcpTestData.StatusOf(past) == "empty", past);
 
             bodySucceeded = true;
         }
