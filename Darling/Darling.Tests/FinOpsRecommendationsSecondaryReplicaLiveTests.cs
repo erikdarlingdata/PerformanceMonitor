@@ -83,7 +83,8 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
 
         var rows = await DarlingFinOpsRecommendationsReader.GetRecommendationsAsync(dataSource, ServerId, 1000m, TimeoutSeconds, cancellationToken: ct);
 
-        Assert.Null(Find(rows, "dev or test name"));
+        /* The dev/test row is the only one in this category. */
+        Assert.DoesNotContain(rows, r => r.Category == "Environment");
         Assert.NotNull(Find(rows, "idle database"));
     }
 
