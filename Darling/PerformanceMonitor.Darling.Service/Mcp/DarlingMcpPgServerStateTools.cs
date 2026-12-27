@@ -90,8 +90,7 @@ public sealed class DarlingMcpPgServerStateTools
                     ?? McpHelpers.Status(
                         "empty",
                         $"No buffer pool contents recorded for {resolved.DisplayName} "
-                        + $"{McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. This needs the pg_buffercache extension in the database "
-                        + "the collector connects to."), cancellationToken, windowEnd.AddHours(-hours_back));
+                        + $"{McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}."), cancellationToken, windowEnd.AddHours(-hours_back));
             }
 
             var newest = rows[0];

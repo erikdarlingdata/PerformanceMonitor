@@ -129,6 +129,7 @@ internal static class WebDataStartNote
            the event-time rule applies (EventTimeByRead) and a capped page names its oldest row (CappedByRead). get_blocking is fed
            by two tables (CompositeSourcesByRead); this entry names the first. */
         ["get_pg_deadlocks"] = "pg_deadlocks",
+        ["get_pg_deadlock_detail"] = "pg_deadlocks",
         ["get_pg_log_events"] = "pg_log_events",
         ["get_pg_log_summary"] = "pg_log_events",
         ["get_pg_instance_events"] = "pg_instance_events",
@@ -330,6 +331,7 @@ internal static class WebDataStartNote
         ["get_pg_database_stats"] = "database_activity",
         ["get_pg_database_trend"] = "database_trend",
         ["get_pg_deadlocks"] = "deadlocks",
+        ["get_pg_deadlock_detail"] = "deadlock_detail",
         ["get_pg_disk_usage"] = null,
         ["get_pg_host_stats"] = null,
         ["get_pg_index_usage"] = "index_usage",
@@ -430,6 +432,7 @@ internal static class WebDataStartNote
 
         /* The PostgreSQL event logs, Blocking and Deadlocks (#4966): the window held no event. */
         ["get_pg_deadlocks"] = "empty",
+        ["get_pg_deadlock_detail"] = "empty",
         ["get_pg_log_events"] = "empty",
         ["get_pg_log_summary"] = "empty",
         ["get_pg_instance_events"] = "empty",
@@ -547,6 +550,7 @@ internal static class WebDataStartNote
         /* PostgreSQL event logs, Blocking and Deadlocks (#4966). The PG deadlock rows carry occurred_at; the log page names its
            oldest row; get_blocking and the two deadlock tools name theirs in oldest_returned_event_time / _deadlock_time. */
         ["get_pg_deadlocks"] = new(null, "deadlocks", "occurred_at"),
+        ["get_pg_deadlock_detail"] = new(null, "deadlocks", "occurred_at"),
         ["get_pg_log_events"] = new("oldest_returned_at", null, null),
         [CloudDataStart.PostgresRead] = new("oldest_returned_at", null, null),
         [CloudDataStart.Read] = new("oldest_returned_at", null, null),
@@ -598,6 +602,7 @@ internal static class WebDataStartNote
            no oldest field and no order word; the log page says "newest first"; the three SQL Server tools carry their oldest
            field and an order word. */
         ["get_pg_deadlocks"] = new(null, null, null, "deadlocks", "occurred_at", null),
+        ["get_pg_deadlock_detail"] = new(null, null, null, "deadlocks", "occurred_at", null),
         ["get_pg_log_events"] = new(null, null, "oldest_returned_at", null, null, "newest first"),
         ["get_blocking"] = new(null, null, "oldest_returned_event_time", null, null, "event_time_desc"),
         ["get_deadlocks"] = new(null, null, "oldest_returned_deadlock_time", null, null, "deadlock_time_desc"),
