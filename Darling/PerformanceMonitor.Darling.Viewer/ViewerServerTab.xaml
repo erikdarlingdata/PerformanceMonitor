@@ -39,6 +39,10 @@
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
             <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
         </Style>
+        <!-- Free text in a narrow column: the whole text is in the tooltip. -->
+        <Style x:Key="FreeTextTipCell" TargetType="TextBlock" BasedOn="{StaticResource FreeTextCell}">
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </Style>
         <!-- A severity cell. An info or unknown row keeps the row's own colour, as on the web page. -->
         <Style x:Key="PgSeverityCell" TargetType="TextBlock" BasedOn="{StaticResource TrimmedCell}">
             <Style.Triggers>
@@ -5439,10 +5443,10 @@
                                     <DataGridTextColumn Header="PID" Binding="{Binding Pid}" Width="70"/>
                                     <!-- As PostgreSQL wrote it (#3944); the SQL in Detail and Context is normalized
                                          at the collector, literals replaced by ?. -->
-                                    <DataGridTextColumn Header="Message" Binding="{Binding Message}" ElementStyle="{StaticResource FreeTextCell}" Width="*" MinWidth="300"/>
-                                    <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" ElementStyle="{StaticResource FreeTextCell}" Width="120"/>
+                                    <DataGridTextColumn Header="Message" Binding="{Binding Message}" ElementStyle="{StaticResource FreeTextTipCell}" Width="*" MinWidth="300"/>
+                                    <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" ElementStyle="{StaticResource FreeTextTipCell}" Width="120"/>
                                     <!-- The CONTEXT companion: for a lock wait, the tuple and relation. -->
-                                    <DataGridTextColumn Header="Context" Binding="{Binding Context}" ElementStyle="{StaticResource FreeTextCell}" Width="120"/>
+                                    <DataGridTextColumn Header="Context" Binding="{Binding Context}" ElementStyle="{StaticResource FreeTextTipCell}" Width="120"/>
                                     <!-- No statement fingerprint column: no viewer returns any hash (#4004). -->
                                     <!-- Re-reads of the SAME line, not repeats - the deadlock grid's Sightings, same
                                          mechanism. -->
@@ -5858,7 +5862,7 @@
                                     </ComboBox>
                                 </StackPanel>
                                 <TextBlock Text="{Binding SelectedItem.Content, ElementName=PgConnectionGroupByCombo, StringFormat='Connections by {0}'}"
-                                           FontWeight="SemiBold" Margin="0,4,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                                           Style="{StaticResource SectionHeader}" Margin="0,4,0,2"/>
                                 <TextBlock x:Name="PgConnectionsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <DataGrid x:Name="PgConnectionsGrid" Style="{StaticResource DarkGrid}" MinHeight="150" MaxHeight="300"

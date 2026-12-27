@@ -52,6 +52,16 @@ public sealed class ViewerPostgresPageLayoutTests
     }
 
     [Fact]
+    public void ALogEventsFreeText_HasTheWholeTextAsTooltip()
+    {
+        var tips = OnReplication((tab, _) => ((DataGrid)tab.FindName("PgLogEventsGrid")!).Columns.OfType<DataGridTextColumn>()
+            .Where(c => c.Header is "Message" or "Detail" or "Context")
+            .Select(c => new TextBlock { Text = "whole text", Style = c.ElementStyle }.ToolTip as string).ToList());
+
+        Assert.Equal(["whole text", "whole text", "whole text"], tips);
+    }
+
+    [Fact]
     public void TheWalVolume_IsASize_AndTheNoteHasTheRawFigure()
     {
         var row = new DarlingPgWriteStatsReader.PgWriteStatsRow(
@@ -65,7 +75,7 @@ public sealed class ViewerPostgresPageLayoutTests
     }
 
     [Fact]
-    public void ByteTicks_AreWholeNumbersOfTheirUnit()
+    public void ByteTicks_AreMultiplesOfAPowerOfTwo()
     {
         using var plot = new ScottPlot.Plot();
         plot.Axes.Left.TickGenerator = new ByteTickGenerator(v => PgDisplay.Bytes((long)v));
