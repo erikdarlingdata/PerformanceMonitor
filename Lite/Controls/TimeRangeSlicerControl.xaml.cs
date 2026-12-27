@@ -43,7 +43,6 @@ public partial class TimeRangeSlicerControl : UserControl
 
     private const double HandleWidthPx = 8;
     private const double HandleGripWidthPx = 20;
-    private const double MinRangeNorm = 0.02; // minimum ~2% of total span
     /// <summary>The strip's height in a normal window, and in a short one (<see cref="ShortWindow"/>). 70 leaves 34 for the chart between the 16 and 20 paddings.</summary>
     internal const double FullHeight = 130;
     internal const double CompactHeight = 70;
@@ -564,12 +563,16 @@ public partial class TimeRangeSlicerControl : UserControl
         _dragOriginRangeStart = _rangeStart;
         _dragOriginRangeEnd = _rangeEnd;
 
-        if (Math.Abs(pos.X - selLeft) <= HandleGripWidthPx)
-        { _dragMode = DragMode.DragStart; SlicerCanvas.CaptureMouse(); e.Handled = true; return; }
-        if (Math.Abs(pos.X - selRight) <= HandleGripWidthPx)
-        { _dragMode = DragMode.DragEnd; SlicerCanvas.CaptureMouse(); e.Handled = true; return; }
-        if (pos.X >= selLeft && pos.X <= selRight)
-        { _dragMode = DragMode.MoveRange; SlicerCanvas.CaptureMouse(); e.Handled = true; }
+        _dragMode = StripSelection.GripAt(pos.X, selLeft, selRight, HandleGripWidthPx) switch
+        {
+            StripGrip.Start => DragMode.DragStart,
+            StripGrip.End => DragMode.DragEnd,
+            StripGrip.Middle => DragMode.MoveRange,
+            _ => DragMode.None,
+        };
+        if (_dragMode == DragMode.None) return;
+        SlicerCanvas.CaptureMouse();
+        e.Handled = true;
     }
 
     private void Canvas_MouseMove(object sender, MouseEventArgs e)
@@ -584,11 +587,12 @@ public partial class TimeRangeSlicerControl : UserControl
             var selLeft = _rangeStart * w;
             var selRight = _rangeEnd * w;
             HandleHover newHover = HandleHover.None;
-            if (Math.Abs(pos.X - selLeft) <= HandleGripWidthPx)
+            var grip = StripSelection.GripAt(pos.X, selLeft, selRight, HandleGripWidthPx);
+            if (grip == StripGrip.Start)
             { SlicerCanvas.Cursor = Cursors.SizeWE; newHover = HandleHover.Start; }
-            else if (Math.Abs(pos.X - selRight) <= HandleGripWidthPx)
+            else if (grip == StripGrip.End)
             { SlicerCanvas.Cursor = Cursors.SizeWE; newHover = HandleHover.End; }
-            else if (pos.X >= selLeft && pos.X <= selRight)
+            else if (grip == StripGrip.Middle)
                 SlicerCanvas.Cursor = Cursors.SizeAll;
             else
                 SlicerCanvas.Cursor = Cursors.Arrow;
@@ -601,10 +605,10 @@ public partial class TimeRangeSlicerControl : UserControl
         switch (_dragMode)
         {
             case DragMode.DragStart:
-                _rangeStart = Math.Clamp(_dragOriginRangeStart + deltaNorm, 0, _rangeEnd - MinRangeNorm);
+                _rangeStart = StripSelection.DragStart(_dragOriginRangeStart, _dragOriginRangeEnd, deltaNorm);
                 break;
             case DragMode.DragEnd:
-                _rangeEnd = Math.Clamp(_dragOriginRangeEnd + deltaNorm, _rangeStart + MinRangeNorm, 1);
+                _rangeEnd = StripSelection.DragEnd(_dragOriginRangeStart, _dragOriginRangeEnd, deltaNorm);
                 break;
             case DragMode.MoveRange:
                 var span = _dragOriginRangeEnd - _dragOriginRangeStart;
@@ -654,7 +658,7 @@ public partial class TimeRangeSlicerControl : UserControl
         var span = _rangeEnd - _rangeStart;
 
         var zoomFactor = e.Delta > 0 ? 0.85 : 1.0 / 0.85;
-        var newSpan = Math.Clamp(span * zoomFactor, MinRangeNorm, 1.0);
+        var newSpan = Math.Clamp(span * zoomFactor, Math.Min(StripSelection.MinRange, span), 1.0);
 
         var pivotInRange = (pivot - _rangeStart) / span;
         var newStart = pivot - pivotInRange * newSpan;
