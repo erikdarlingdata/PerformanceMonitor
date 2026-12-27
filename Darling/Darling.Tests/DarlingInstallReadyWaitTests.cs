@@ -120,7 +120,7 @@ public sealed class DarlingInstallReadyWaitTests
         Assert.Contains("state=Ready", lines);
         Assert.Contains("seconds=9", lines);
         Assert.Single(lines, line => line.Contains("darling.json read", StringComparison.Ordinal));
-        Assert.Single(lines, line => line.Contains("store created and migrated", StringComparison.Ordinal));
+        Assert.Single(lines, line => line.Contains("store ready and migrated", StringComparison.Ordinal));
     }
 
     /// <summary>A start that never gets there reports a timeout after exactly the allowed time and prints a progress line

@@ -3835,7 +3835,7 @@ function Wait-DarlingServiceReady([string]$serviceName, [string]$logDirectory, [
         $verdict = Get-DarlingStartupVerdict $entries
         foreach ($step in @(
                 @{ Pattern = '^Loaded configuration from'; Text = 'darling.json read' },
-                @{ Pattern = '^Postgres store ready'; Text = 'store created and migrated' })) {
+                @{ Pattern = '^Postgres store ready'; Text = 'store ready and migrated' })) {
             if (-not $reported.ContainsKey($step.Text) -and @($entries | Where-Object { $_.Text -match $step.Pattern }).Count -gt 0) {
                 $reported[$step.Text] = $true
                 Write-Host ("  [{0,3}s] {1}" -f $elapsed, $step.Text)
