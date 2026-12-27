@@ -31,6 +31,17 @@ namespace PerformanceMonitor.Common
             return ticked == limit ? $"{limit} of {limit}{full}" : $"{ticked} / {limit} selected";
         }
 
+        public const string NoWaitIntervalLead = "No measured interval in this range";
+        public const string NoCounterValueLead = "No measured value in this range";
+
+        /// <summary>The note under a picker that names the ticked items with no line (#13813): three names, then a count. Empty for none.</summary>
+        public static string NoLineNote(string lead, IReadOnlyList<string> names)
+        {
+            if (names.Count == 0) return "";
+            var more = names.Count > 3 ? $" and {names.Count - 3} more" : "";
+            return $"{lead}: {string.Join(", ", names.Take(3))}{more}.";
+        }
+
         /// <summary>The ticked items to draw, in their own order: at most <paramref name="limit"/>, the largest by <paramref name="largestFirst"/>.</summary>
         public static List<T> Drawn<T>(IEnumerable<T> ticked, Func<T, string> name, IReadOnlyList<string> largestFirst, int limit)
         {

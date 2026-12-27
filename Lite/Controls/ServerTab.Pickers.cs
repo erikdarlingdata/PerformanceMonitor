@@ -169,6 +169,14 @@ public partial class ServerTab : UserControl
 
     private int _waitStatsPickerGen;
 
+    /// <summary>Shows the ticked items with no line under their picker, all of them on hover, or hides the note (#13813).</summary>
+    private static void ShowNoLineNote(TextBlock note, string lead, List<string> names)
+    {
+        note.Text = PickerLimits.NoLineNote(lead, names);
+        note.ToolTip = names.Count > 0 ? string.Join("\n", names) : null;
+        note.Visibility = names.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private async System.Threading.Tasks.Task UpdateWaitStatsChartFromPickerAsync()
     {
         /* Bump a generation on entry; after each (now genuinely async) query, bail if a newer
@@ -182,6 +190,7 @@ public partial class ServerTab : UserControl
             ClearChart(WaitStatsChart);
             ApplyTheme(WaitStatsChart);
             _waitStatsHover?.Clear();
+            ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, []);
 
             if (selected.Count == 0)
             {
@@ -204,6 +213,7 @@ public partial class ServerTab : UserControl
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
             double globalMax = 0;
             var drawn = 0;
+            var noLine = new List<string>();
 
             // Batched fetch: one query for all selected wait types (was an N+1 query-per-type loop).
             var trendsByType = await Task.Run(() => _dataService.GetWaitStatsTrendsByTypesAsync(_serverId, selected.Select(s => s.DisplayName).ToList(), hoursBack, fromDate, toDate));
@@ -211,7 +221,7 @@ public partial class ServerTab : UserControl
 
             for (int i = 0; i < selected.Count; i++)
             {
-                if (!trendsByType.TryGetValue(selected[i].DisplayName, out var trend) || trend.Count == 0) continue;
+                if (!trendsByType.TryGetValue(selected[i].DisplayName, out var trend) || trend.Count == 0) { noLine.Add(selected[i].DisplayName); continue; }
 
                 var times = trend.Select(t => t.CollectionTime.ToOADate()).ToArray();
                 var values = useAvgPerWait
@@ -229,6 +239,8 @@ public partial class ServerTab : UserControl
 
                 if (values.Length > 0) globalMax = Math.Max(globalMax, values.Max());
             }
+
+            ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, noLine);
 
             /* #8644: types are ticked but none has a row in the window: the empty look, not the default axes with no legend. */
             if (drawn == 0)
@@ -498,6 +510,7 @@ public partial class ServerTab : UserControl
 
         _perfmonCounterListLoaded = true; // #8647
         var previouslySelected = new HashSet<string>(_perfmonCounterItems.Where(i => i.IsSelected).Select(i => i.DisplayName));
+        if (!_perfmonCounterItems.Select(i => i.DisplayName).ToHashSet().SetEquals(counters)) _perfmonLeftOut = default;
         _perfmonCounterItems = counters.Select(c => new SelectableItem
         {
             DisplayName = c,
@@ -549,7 +562,7 @@ public partial class ServerTab : UserControl
         _isUpdatingPerfmonSelection = false;
         _perfmonRefresh?.Invalidate();
         RefreshPerfmonListOrder();
-        UpdatePerfmonCount(notTicked);
+        SetPerfmonLeftOut(notTicked);
         _ = UpdatePerfmonChartFromPickerAsync();
     }
 
@@ -564,17 +577,24 @@ public partial class ServerTab : UserControl
         UpdatePerfmonCount();
     }
 
-    /* A later re-order of the same selection keeps the "not ticked" note */
+    /* What the last pack or Select All left unticked, for the ticks it left. A re-order keeps it, a new counter list clears it. */
     private (string Selection, int NotTicked) _perfmonLeftOut;
 
-    private void UpdatePerfmonCount(int notTicked = 0)
+    private string PerfmonSelection() => string.Join("\n",
+        _perfmonCounterItems.Where(x => x.IsSelected).Select(x => x.DisplayName).OrderBy(n => n, StringComparer.Ordinal));
+
+    /// <summary>A pack or Select All finished: its number replaces the last one, 0 included (#13813).</summary>
+    private void SetPerfmonLeftOut(int notTicked)
+    {
+        _perfmonLeftOut = (PerfmonSelection(), notTicked);
+        UpdatePerfmonCount();
+    }
+
+    private void UpdatePerfmonCount()
     {
         if (PerfmonCountText == null) return;
-        var names = _perfmonCounterItems.Where(x => x.IsSelected).Select(x => x.DisplayName).ToList();
-        var selection = string.Join("\n", names.OrderBy(n => n, StringComparer.Ordinal));
-        if (notTicked > 0) _perfmonLeftOut = (selection, notTicked);
-        PerfmonCountText.Text = PickerLimits.CountText(names.Count, PickerLimits.PerfmonCounters,
-            _perfmonLeftOut.Selection == selection ? _perfmonLeftOut.NotTicked : 0);
+        PerfmonCountText.Text = PickerLimits.CountText(_perfmonCounterItems.Count(x => x.IsSelected), PickerLimits.PerfmonCounters,
+            _perfmonLeftOut.Selection == PerfmonSelection() ? _perfmonLeftOut.NotTicked : 0);
     }
 
     private void ApplyPerfmonFilter()
@@ -605,7 +625,7 @@ public partial class ServerTab : UserControl
         _isUpdatingPerfmonSelection = false;
         _perfmonRefresh?.Invalidate();
         RefreshPerfmonListOrder();
-        UpdatePerfmonCount(notTicked);
+        SetPerfmonLeftOut(notTicked);
         _ = UpdatePerfmonChartFromPickerAsync();
     }
 
@@ -666,12 +686,14 @@ public partial class ServerTab : UserControl
             ClearChart(PerfmonChart);
             _perfmonHover?.Clear();
             ApplyTheme(PerfmonChart);
+            ShowNoLineNote(PerfmonNoteText, PickerLimits.NoCounterValueLead, []);
 
             if (selected.Count == 0) { _chartHelper.RefreshNothingToPlotChart(PerfmonChart, _perfmonCounterListLoaded, _perfmonCounterItems.Count, "Perfmon", "counters", ""); return; } // #8644, #8647
 
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
             double globalMax = 0;
             var plottedBases = new List<DeltaBasis>();
+            var noLine = new List<string>();
 
             // Batched fetch: one query for all selected counters (was an N+1 query-per-counter loop).
             var trendsByCounter = await Task.Run(() => _dataService.GetPerfmonTrendsByCountersAsync(_serverId, selected.Select(s => s.DisplayName).ToList(), hoursBack, fromDate, toDate));
@@ -679,7 +701,7 @@ public partial class ServerTab : UserControl
 
             for (int i = 0; i < selected.Count; i++)
             {
-                if (!trendsByCounter.TryGetValue(selected[i].DisplayName, out var trend) || trend.Count == 0) continue;
+                if (!trendsByCounter.TryGetValue(selected[i].DisplayName, out var trend) || trend.Count == 0) { noLine.Add(selected[i].DisplayName); continue; }
 
                 var counterName = selected[i].DisplayName;
                 /* The series' type is any point's non-null type — a counter's type does not change, and the
@@ -691,6 +713,8 @@ public partial class ServerTab : UserControl
                 var values = DeltaSeriesShaping.Shape(
                     trend.Select(t => new DeltaSample(t.CollectionTime, t.DeltaValue, t.SampleIntervalSeconds, t.Value)).ToList(),
                     basis);
+                /* A rate seen once has a point and no rate: no line and no legend entry (#13813). */
+                if (!values.Any(double.IsFinite)) { noLine.Add(counterName); continue; }
                 var label = DeltaSeriesShaping.LegendLabel(counterName, basis);
 
                 var plot = PerfmonChart.Plot.Add.TimeSeries(times, values);

@@ -681,6 +681,7 @@
                                 <Button Content="Clear All" Click="WaitTypeClearAll_Click" Padding="6,2" FontSize="11"/>
                             </StackPanel>
                             <TextBlock x:Name="WaitTypeCountText" Text="0 / 30 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="WaitTypeNoteText" Visibility="Collapsed" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                         <Grid Grid.Row="2" Margin="0,0,0,4">
                             <TextBox x:Name="WaitTypeSearchBox" TextChanged="WaitTypeSearch_TextChanged" Padding="4,2"/>
@@ -3298,6 +3299,7 @@
                                 <Button Content="Clear All" Click="PerfmonClearAll_Click" Padding="6,2" FontSize="11"/>
                             </StackPanel>
                             <TextBlock x:Name="PerfmonCountText" Text="0 / 12 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="PerfmonNoteText" Visibility="Collapsed" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                         <Grid Grid.Row="2" Margin="0,0,0,4">
                             <TextBox x:Name="PerfmonSearchBox" TextChanged="PerfmonSearch_TextChanged" Padding="4,2"/>

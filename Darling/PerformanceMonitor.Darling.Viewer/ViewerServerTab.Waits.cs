@@ -197,6 +197,14 @@ public partial class ViewerServerTab
     /* Until the list is read, an empty list says nothing about the range. */
     private bool _waitTypeListLoaded;
 
+    /// <summary>Shows the ticked items with no line under their picker, all of them on hover, or hides the note (#13813).</summary>
+    private static void ShowNoLineNote(TextBlock note, string lead, List<string> names)
+    {
+        note.Text = PickerLimits.NoLineNote(lead, names);
+        note.ToolTip = names.Count > 0 ? string.Join("\n", names) : null;
+        note.Visibility = names.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private async Task UpdateWaitStatsChartFromPickerAsync(ViewerLoadTimer? timer = null)
     {
         /* Bump a generation on entry; after each (now genuinely async) query, bail if a newer
@@ -210,6 +218,7 @@ public partial class ViewerServerTab
             ClearChart(WaitStatsChart);
             ApplyTheme(WaitStatsChart);
             _waitStatsHover?.Clear();
+            ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, []);
 
             if (selected.Count == 0)
             {
@@ -246,6 +255,9 @@ public partial class ViewerServerTab
                 unwatched = await Timed(timer, "Wait Stats watched range read", UnwatchedSentenceAsync("wait_stats", startUtc, endUtc));
                 if (gen != _waitStatsPickerGen) return;
             }
+
+            ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, selected.Select(s => s.DisplayName)
+                .Where(name => !trendsByType.TryGetValue(name, out var points) || points.Count == 0).ToList());
 
             ClientStep(timer, "Wait Stats chart draw", () =>
             {

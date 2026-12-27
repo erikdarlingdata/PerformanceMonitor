@@ -36,6 +36,9 @@ public partial class ViewerServerTab
     private int _perfmonPickerGen;
     private ChartHoverHelper? _perfmonHover;
 
+    /// <summary>A test's stand-in for the Perfmon chart's read; null in the product.</summary>
+    internal Func<List<string>, DateTime, DateTime, Task<Dictionary<string, List<PerfmonTrendPoint>>>>? PerfmonTrendsReadOverride { get; set; }
+
     /// <summary>
     /// The Perfmon tab load (Lite's <c>RefreshPerfmonAsync</c>): fetches the distinct counters over the toolbar's window,
     /// repopulates the picker keeping the current selection, and redraws. The hover helper is created on first load.
@@ -62,6 +65,7 @@ public partial class ViewerServerTab
         }
 
         var previouslySelected = new HashSet<string>(_perfmonCounterItems.Where(i => i.IsSelected).Select(i => i.DisplayName));
+        if (!_perfmonCounterItems.Select(i => i.DisplayName).ToHashSet().SetEquals(counters)) _perfmonLeftOut = default;
         _perfmonCounterItems = counters.Select(c => new SelectableItem
         {
             DisplayName = c,
@@ -113,7 +117,7 @@ public partial class ViewerServerTab
         _isUpdatingPerfmonSelection = false;
         _perfmonRefresh?.Invalidate();
         RefreshPerfmonListOrder();
-        UpdatePerfmonCount(notTicked);
+        SetPerfmonLeftOut(notTicked);
         _ = UpdatePerfmonChartFromPickerAsync();
     }
 
@@ -128,17 +132,24 @@ public partial class ViewerServerTab
         UpdatePerfmonCount();
     }
 
-    /* A later re-order of the same selection keeps the "not ticked" note */
+    /* What the last pack or Select All left unticked, for the ticks it left. A re-order keeps it, a new counter list clears it. */
     private (string Selection, int NotTicked) _perfmonLeftOut;
 
-    private void UpdatePerfmonCount(int notTicked = 0)
+    private string PerfmonSelection() => string.Join("\n",
+        _perfmonCounterItems.Where(x => x.IsSelected).Select(x => x.DisplayName).OrderBy(n => n, StringComparer.Ordinal));
+
+    /// <summary>A pack or Select All finished: its number replaces the last one, 0 included (#13813).</summary>
+    private void SetPerfmonLeftOut(int notTicked)
+    {
+        _perfmonLeftOut = (PerfmonSelection(), notTicked);
+        UpdatePerfmonCount();
+    }
+
+    private void UpdatePerfmonCount()
     {
         if (PerfmonCountText == null) return;
-        var names = _perfmonCounterItems.Where(x => x.IsSelected).Select(x => x.DisplayName).ToList();
-        var selection = string.Join("\n", names.OrderBy(n => n, StringComparer.Ordinal));
-        if (notTicked > 0) _perfmonLeftOut = (selection, notTicked);
-        PerfmonCountText.Text = PickerLimits.CountText(names.Count, PickerLimits.PerfmonCounters,
-            _perfmonLeftOut.Selection == selection ? _perfmonLeftOut.NotTicked : 0);
+        PerfmonCountText.Text = PickerLimits.CountText(_perfmonCounterItems.Count(x => x.IsSelected), PickerLimits.PerfmonCounters,
+            _perfmonLeftOut.Selection == PerfmonSelection() ? _perfmonLeftOut.NotTicked : 0);
     }
 
     private void ApplyPerfmonFilter()
@@ -169,7 +180,7 @@ public partial class ViewerServerTab
         _isUpdatingPerfmonSelection = false;
         _perfmonRefresh?.Invalidate();
         RefreshPerfmonListOrder();
-        UpdatePerfmonCount(notTicked);
+        SetPerfmonLeftOut(notTicked);
         _ = UpdatePerfmonChartFromPickerAsync();
     }
 
@@ -229,6 +240,7 @@ public partial class ViewerServerTab
             ClearChart(PerfmonChart);
             _perfmonHover?.Clear();
             ApplyTheme(PerfmonChart);
+            ShowNoLineNote(PerfmonNoteText, PickerLimits.NoCounterValueLead, []);
 
             if (selected.Count == 0) { RefreshEmptyChart(PerfmonChart, "Perfmon", ""); return; }
 
@@ -237,15 +249,17 @@ public partial class ViewerServerTab
             var (startUtc, endUtc) = GetWindowUtc();
             double globalMax = 0;
             var plottedBases = new List<DeltaBasis>();
+            var noLine = new List<string>();
 
             // Batched fetch: one query for all selected counters (mirrors Lite's batched read).
-            var trendsByCounter = await _dataService.GetPerfmonTrendsByCountersAsync(
-                _server.ServerId, selected.Select(s => s.DisplayName).ToList(), startUtc, endUtc);
+            var names = selected.Select(s => s.DisplayName).ToList();
+            var trendsByCounter = await (PerfmonTrendsReadOverride?.Invoke(names, startUtc, endUtc)
+                ?? _dataService.GetPerfmonTrendsByCountersAsync(_server.ServerId, names, startUtc, endUtc));
             if (gen != _perfmonPickerGen) return;
 
             for (int i = 0; i < selected.Count; i++)
             {
-                if (!trendsByCounter.TryGetValue(selected[i].DisplayName, out var trend) || trend.Count == 0) continue;
+                if (!trendsByCounter.TryGetValue(selected[i].DisplayName, out var trend) || trend.Count == 0) { noLine.Add(selected[i].DisplayName); continue; }
 
                 var counterName = selected[i].DisplayName;
                 /* The series' type is any point's non-null type — a counter's type does not change, and the
@@ -257,6 +271,8 @@ public partial class ViewerServerTab
                 var values = DeltaSeriesShaping.Shape(
                     trend.Select(t => new DeltaSample(t.CollectionTime, t.DeltaValue, t.SampleIntervalSeconds, t.Value)).ToList(),
                     basis);
+                /* A rate seen once has a point and no rate: no line and no legend entry (#13813). */
+                if (!values.Any(double.IsFinite)) { noLine.Add(counterName); continue; }
                 var label = DeltaSeriesShaping.LegendLabel(counterName, basis);
 
                 var plot = PerfmonChart.Plot.Add.TimeSeries(times, values);

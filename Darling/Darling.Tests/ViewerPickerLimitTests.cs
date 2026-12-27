@@ -89,6 +89,86 @@ public sealed class ViewerPickerLimitTests
         }
     });
 
+    [Fact]
+    public void Pickers_NameTheTickedItemsWithoutALine_AndDropAStaleLeftOutCount() => StaTestThread.Run(async () =>
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        var theme = new ResourceDictionary
+        {
+            Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml"),
+        };
+        app.Resources.MergedDictionaries.Add(theme);
+
+        var at = new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Unspecified);
+        var types = Enumerable.Range(0, 30).Select(i => $"PREEMPTIVE_OS_AUTHENTICATIONOPS_{i:D2}").ToList();
+        var measured = new List<string>();
+        var tab = new ViewerServerTab(
+            new ViewerDataService("Host=/no-such-socket-dir;Port=5432;Database=darling;Username=darling;Timeout=5"),
+            new DarlingServer(1, "picker-note", "picker-note", true, null));
+        tab.WaitStatsReadsOverride = new ViewerServerTab.WaitStatsTabReads(
+            (_, _) => System.Threading.Tasks.Task.FromResult(types.ToList()),
+            (_, _, _) => System.Threading.Tasks.Task.FromResult(measured.ToDictionary(
+                t => t, _ => new List<WaitStatsTrendPoint> { new(at, 1, 0, 1) })));
+        /* "Seen Once/sec" has a point and no interval, "Gone/sec" has no point. */
+        tab.PerfmonTrendsReadOverride = (_, _, _) => System.Threading.Tasks.Task.FromResult(new Dictionary<string, List<PerfmonTrendPoint>>
+        {
+            ["Steady/sec"] = new() { new(at, 100, 60, 60) },
+            ["Seen Once/sec"] = new() { new(at, 100, null, null) },
+        });
+        var window = new Window { Content = tab, Width = 1600, Height = 900 };
+        StaTestThread.ShowOffScreen(window);
+        try
+        {
+            /* The count line first: a pack of 14 ticks 12, then a Select All under a search leaves nothing out. */
+            var pack = PerfmonPacks.Packs["Memory Pressure"].ToList();
+            Invoke(tab, "PopulatePerfmonPicker", pack.ToList());
+            tab.PerfmonPackCombo.SelectedItem = "Memory Pressure";
+            Invoke(tab, "RefreshPerfmonListOrder");
+            Invoke(tab, "PopulatePerfmonPicker", pack.ToList());
+            var count = (TextBlock)tab.FindName("PerfmonCountText");
+            Assert.Contains("2 more", count.Text, StringComparison.Ordinal);
+            tab.PerfmonSearchBox.Text = ((IEnumerable<SelectableItem>)tab.PerfmonCountersList.ItemsSource).First().DisplayName;
+            Invoke(tab, "PerfmonSelectAll_Click", tab, new RoutedEventArgs());
+            Assert.DoesNotContain("more", count.Text, StringComparison.Ordinal);
+
+            /* The same ticks on a list that holds only them. */
+            tab.PerfmonSearchBox.Text = "";
+            tab.PerfmonPackCombo.SelectedItem = "General Throughput";
+            tab.PerfmonPackCombo.SelectedItem = "Memory Pressure";
+            Assert.Contains("2 more", count.Text, StringComparison.Ordinal);
+            var ticked = ((IEnumerable<SelectableItem>)tab.PerfmonCountersList.ItemsSource).Where(i => i.IsSelected).Select(i => i.DisplayName).ToList();
+            Invoke(tab, "PopulatePerfmonPicker", ticked);
+            Assert.DoesNotContain("more", count.Text, StringComparison.Ordinal);
+
+            /* 30 ticked types, none measured: three are named, all are in the hover, and the note ends inside the column. */
+            Invoke(tab, "PopulateWaitTypePicker", types.ToList());
+            foreach (var item in (IEnumerable<SelectableItem>)tab.WaitTypesList.ItemsSource) item.IsSelected = true;
+            await (System.Threading.Tasks.Task)Invoke(tab, "UpdateWaitStatsChartFromPickerAsync", new object?[] { null })!;
+            var waitNote = (TextBlock)tab.FindName("WaitTypeNoteText");
+            Assert.Equal(Visibility.Visible, waitNote.Visibility);
+            Assert.Contains("27 more", waitNote.Text, StringComparison.Ordinal);
+            Assert.Equal(30, ((string)waitNote.ToolTip).Split('\n').Length);
+            AssertCountIsWhole(tab, "WaitTypeNoteText", 220);
+
+            measured.AddRange(types);
+            await (System.Threading.Tasks.Task)Invoke(tab, "UpdateWaitStatsChartFromPickerAsync", new object?[] { null })!;
+            Assert.Equal(Visibility.Collapsed, waitNote.Visibility);
+
+            Invoke(tab, "PopulatePerfmonPicker", new List<string> { "Gone/sec", "Seen Once/sec", "Steady/sec" });
+            foreach (var item in (IEnumerable<SelectableItem>)tab.PerfmonCountersList.ItemsSource) item.IsSelected = true;
+            await (System.Threading.Tasks.Task)Invoke(tab, "UpdatePerfmonChartFromPickerAsync")!;
+            var counterNote = (TextBlock)tab.FindName("PerfmonNoteText");
+            Assert.Contains("Gone/sec", counterNote.Text, StringComparison.Ordinal);
+            Assert.Contains("Seen Once/sec", counterNote.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Steady/sec", counterNote.Text, StringComparison.Ordinal);
+        }
+        finally
+        {
+            window.Close();
+            app.Resources.MergedDictionaries.Remove(theme);
+        }
+    });
+
     /* The box as the list makes it: bound two ways, ticked by the user, then its handler. */
     private static void AssertRefused(ViewerServerTab tab, string handler, SelectableItem item)
     {
