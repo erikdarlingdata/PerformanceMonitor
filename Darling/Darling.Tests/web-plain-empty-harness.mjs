@@ -80,6 +80,13 @@ out.planCapture = describe(panelEmptyStrip({}, {
   kind: "empty", status: "precondition", message: "This server cannot capture execution plans yet. Unsatisfied precondition(s): capture_threshold = -1 | extension_available = false",
   hints: { reason: "plan_capture_not_ready", unsatisfied_count: 2 },
 }));
+/* #13641: the three plan capture answers for a range that is over, each beside the present form and the reply with no reason. */
+for (const [key, status, reason] of [["PlanNotReady", "precondition", "plan_capture_not_ready"], ["PlanNotKnown", "unavailable", "plan_capture_not_known"], ["PlanLimit", "not_collected", "plan_attribution_engine_limit"]]) {
+  const shown = (hints) => describe(panelEmptyStrip({}, { kind: "empty", status, message: longMessage, hints }));
+  out["past" + key] = shown({ reason, past_range: true });
+  out["present" + key] = shown({ reason });
+  out["plain" + key] = shown(null);
+}
 /* #8912: Aurora cannot put the query id in log_line_prefix, so the plan grid says it is an engine limit and not a setting. */
 out.planAttributionLimit = describe(panelEmptyStrip({}, {
   kind: "empty", status: "not_collected", message: "Plan attribution is an engine limit on Aurora PostgreSQL, not a setting you can change. The long text for a client.",

@@ -197,6 +197,37 @@ public partial class ServerTab : UserControl
         }
     }
 
+    /// <summary>#13522: how much of the current range was watched. Null, and nothing is asked, when neither period has a row.</summary>
+    private async Task<WatchVerdict?> JudgeCurrentAsync(
+        System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, string collectorName, (DateTime From, DateTime To) current)
+    {
+        if (items.Count == 0)
+        {
+            return null;
+        }
+
+        var zone = GetPickerZone();
+        var overRows = ComparisonBaselineNote.RangeHasRows(items);
+        return await JudgeOrUnknownAsync(() => Task.Run(async () => (WatchVerdict?)await _dataService.JudgeWatchedRangeAsync(
+            _serverId, collectorName, current.From, current.To, t => DisplayZone.Format(t, zone, BaselineTimeFormat), overRows,
+            spokenName: ComparisonBaselineNote.SpokenCollector(collectorName)))) ?? WatchVerdict.Unknown;
+    }
+
+    /// <summary>
+    /// #13522: a current range that was not watched as a whole gets its note on the banner, and the rows without executions in it are GONE only when
+    /// it was (<see cref="ComparisonBaselineNote.NoteCurrent"/>). Call it after the rows are bound, as <see cref="NoteBaseline"/>.
+    /// </summary>
+    private static void NoteCurrent(
+        WatchVerdict? watched, System.Collections.Generic.IReadOnlyCollection<ComparisonItemBase> items, string collectorName, (DateTime From, DateTime To) current,
+        DataGrid grid, TextBlock banner)
+    {
+        if (watched is { } verdict)
+        {
+            banner.Text += ComparisonBaselineNote.NoteCurrent(items, verdict, collectorName, current);
+            grid.Items.Refresh();
+        }
+    }
+
     private void SetQueryStatsComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
     {
         QueryStatsGrid.Visibility = active ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
@@ -222,9 +253,10 @@ public partial class ServerTab : UserControl
 
         SetQueryStatsComparisonMode(true, baselineRange);
 
-        var read = Task.Run(() => _dataService.GetQueryStatsComparisonAsync(
+        var (databases, tagChoice) = (SelectedDatabaseFilter, _queryTagChoice);
+        var read = Task.Run(async () => await _dataService.GetQueryStatsComparisonAsync(
             _serverId, currentStart, currentEnd,
-            baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
+            baselineRange.Value.From, baselineRange.Value.To, databases, await QueryTagGrid.ScopeAsync(_dataService, _serverId, tagChoice)));
         var dataStart = StartBaselineDataStart(QueryWindowRelation.QueryStats, baselineRange.Value);
         var items = await read;
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
@@ -251,6 +283,10 @@ public partial class ServerTab : UserControl
             if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
             ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote, emptyText, hasRows: false);
         }
+
+        var watched = await JudgeCurrentAsync(items, "query_stats", (currentStart, currentEnd));
+        if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
+        NoteCurrent(watched, items, "query_stats", (currentStart, currentEnd), QueryStatsComparisonGrid, QueryStatsComparisonBanner);
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "query_stats", QueryWindowRelation.QueryStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
@@ -282,9 +318,10 @@ public partial class ServerTab : UserControl
 
         SetProcStatsComparisonMode(true, baselineRange);
 
-        var read = Task.Run(() => _dataService.GetProcedureStatsComparisonAsync(
+        var (databases, tagChoice) = (SelectedDatabaseFilter, _queryTagChoice);
+        var read = Task.Run(async () => await _dataService.GetProcedureStatsComparisonAsync(
             _serverId, currentStart, currentEnd,
-            baselineRange.Value.From, baselineRange.Value.To, SelectedDatabaseFilter));
+            baselineRange.Value.From, baselineRange.Value.To, databases, await QueryTagGrid.ScopeAsync(_dataService, _serverId, tagChoice)));
         var dataStart = StartBaselineDataStart(QueryWindowRelation.ProcedureStats, baselineRange.Value);
         var items = await read;
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
@@ -310,6 +347,10 @@ public partial class ServerTab : UserControl
             if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
             ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote, emptyText, hasRows: false);
         }
+
+        var watched = await JudgeCurrentAsync(items, "procedure_stats", (currentStart, currentEnd));
+        if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
+        NoteCurrent(watched, items, "procedure_stats", (currentStart, currentEnd), ProcStatsComparisonGrid, ProcStatsComparisonBanner);
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "procedure_stats", QueryWindowRelation.ProcedureStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
@@ -358,8 +399,9 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        var read = Task.Run(() => _dataService.GetFinishedQueryStoreComparisonAsync(
-            _serverId, finished, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases));
+        var tagChoice = _queryTagChoice;
+        var read = Task.Run(async () => await _dataService.GetFinishedQueryStoreComparisonAsync(
+            _serverId, finished, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, await QueryTagGrid.ScopeAsync(_dataService, _serverId, tagChoice)));
         var dataStart = StartQueryStoreCountedFrom(finished, baselineRange.Value, databases);
         var items = await read;
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
@@ -380,6 +422,10 @@ public partial class ServerTab : UserControl
             await ShowEmptyTextAsync(ComparisonBaselineNote.NoRowsInEither);
             if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
         }
+
+        var watched = await JudgeCurrentAsync(items, "query_store", (currentStart, currentEnd));
+        if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
+        NoteCurrent(watched, items, "query_store", (currentStart, currentEnd), QueryStoreComparisonGrid, QueryStoreComparisonBanner);
 
         var (emptyBaseline, start) = await JudgeEmptyBaselineAsync(items, "query_store", QueryWindowRelation.QueryStoreStats, baselineRange.Value, dataStart);
         if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;

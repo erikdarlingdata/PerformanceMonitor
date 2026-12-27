@@ -60,7 +60,9 @@ SELECT COUNT(*) FILTER (WHERE good AND i),
        COALESCE(arg_min(fresh, t) FILTER (WHERE good AND t > $4), false),
        COUNT(*) FILTER (WHERE good AND fresh AND i AND hole > CAST($5 AS BIGINT) * 60000000),
        CAST(MAX(hole) FILTER (WHERE good AND fresh AND i) AS BIGINT),
-       MIN(t) FILTER (WHERE good AND fresh AND i AND hole = (SELECT MAX(hole) FROM g WHERE good AND fresh AND i))
+       MIN(t) FILTER (WHERE good AND fresh AND i AND hole = (SELECT MAX(hole) FROM g WHERE good AND fresh AND i)),
+       CAST(SUM(hole) FILTER (WHERE good AND i AND hole > CAST($5 AS BIGINT) * 60000000) AS BIGINT),
+       CAST(SUM(hole) FILTER (WHERE good AND fresh AND i AND hole > CAST($5 AS BIGINT) * 60000000) AS BIGINT)
 FROM g";
 
     /// <summary>
@@ -208,6 +210,8 @@ FROM prior";
 
         DateTime? Before(DateTime? to, long? micros) => to?.AddTicks(-(micros ?? 0) * TimeSpan.TicksPerMicrosecond);
 
+        static TimeSpan Length(long? micros) => TimeSpan.FromTicks((micros ?? 0) * TimeSpan.TicksPerMicrosecond);
+
         var holeTo = Time(9);
         var freshHoleTo = Time(18);
         return range with
@@ -231,6 +235,8 @@ FROM prior";
             FreshHoleCount = Number(16) ?? 0,
             FreshHoleFromUtc = Before(freshHoleTo, Number(17)),
             FreshHoleToUtc = freshHoleTo,
+            HoleTotal = Length(Number(19)),
+            FreshHoleTotal = Length(Number(20)),
         };
     }
 

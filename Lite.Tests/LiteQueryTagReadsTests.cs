@@ -148,4 +148,47 @@ public sealed class LiteQueryTagReadsTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal(["170"], (await TopAsync("Dec", 10)).Select(r => r.Hash).ToArray());
         Assert.Empty(await TopAsync("untagged", 10));
     }
+
+    /// <summary>#13522: Compare reads the picked tag's own first 100 of each grid. 101 busier rows without a tag keep the tagged one out of the unfiltered 100.</summary>
+    [Theory]
+    [InlineData("query_stats", "query_hash", "delta_execution_count")]
+    [InlineData("procedure_stats", "object_name, schema_name", "delta_execution_count")]
+    [InlineData("query_store_stats", "query_hash, query_id, plan_id", "execution_count")]
+    public async Task Compare_FiltersByTheTagBeforeItsCut(string table, string key, string count)
+    {
+        var parent = await _service.CreateQueryTagAsync("A", null);
+        var child = await _service.CreateQueryTagAsync("A2", parent);
+        var end = DateTime.UtcNow.AddMinutes(-5);
+        var procedures = table == "procedure_stats";
+        var keys = (string expression) => procedures ? expression + ", 'dbo'" : table == "query_stats" ? expression : expression + ", i, i";
+        foreach (var at in new[] { end.AddHours(-1), end.AddHours(-25) })
+        {
+            await ExecAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) "
+                + $"SELECT $1 + i, $2, $3, 'srv', 'db', {keys($"CASE WHEN i = 0 THEN '{TaggedHash}' ELSE 'busy' || i END")}, CASE WHEN i = 0 THEN 1 ELSE 1000 + i END FROM range(0, 102) r(i)",
+                _nextId, at, Server);
+            _nextId += 1000;
+        }
+
+        await ExecAsync("INSERT INTO query_tag_map (server_id, key_kind, key, tag_id, source) VALUES ($1, $2, $3, $4, 'hand_hash')",
+            Server, procedures ? "object" : "hash", procedures ? "db.dbo." + TaggedHash : TaggedHash, child);
+
+        async Task<string[]> ReadAsync(string? tag)
+        {
+            var scope = await _service.GetQueryTagReadScopeAsync(Server, tag);
+            var (start, from, to) = (end.AddHours(-3), end.AddHours(-27), end.AddHours(-24));
+            return table switch
+            {
+                "query_stats" => (await _service.GetQueryStatsComparisonAsync(Server, start, end, from, to, ["db"], scope)).Select(r => r.QueryHash).ToArray(),
+                "procedure_stats" => (await _service.GetProcedureStatsComparisonAsync(Server, start, end, from, to, ["db"], scope)).Select(r => r.ObjectName).ToArray(),
+                _ => (await _service.GetQueryStoreComparisonAsync(Server, start, end, from, to, ["db"], null, scope)).Select(r => r.QueryHash).ToArray(),
+            };
+        }
+
+        var all = await ReadAsync(null);
+        Assert.Equal((100, false), (all.Length, all.Contains(TaggedHash)));
+        Assert.Equal([TaggedHash], await ReadAsync("A2"));
+        Assert.Equal([TaggedHash], await ReadAsync("A"));
+        var untagged = await ReadAsync("untagged");
+        Assert.Equal((100, false), (untagged.Length, untagged.Contains(TaggedHash)));
+    }
 }
