@@ -798,6 +798,7 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task RefreshQueryStoreByDurationAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
         var mine = BeginLoad(_queryStoreGridReads, hoursBack, fromDate, toDate);
+        var (rowsStart, rowsEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         TimeRangeSlicerControl? unreadStrip = QueryStoreSlicer; // the strip's own load settles it once started
         try
         {
@@ -815,6 +816,7 @@ public partial class ServerTab : UserControl
                     if (mine.TakeGrid())
                     {
                         _queryStoreFilterMgr!.UpdateData(qsRows);
+                        KeepRowsRange(QueryStoreGrid, rowsStart, rowsEnd);
                         _queryStoreGridRows = qsRows.Count;
                     }
 
@@ -922,6 +924,7 @@ public partial class ServerTab : UserControl
                     if (statsMine.TakeGrid())
                     {
                         _queryStatsFilterMgr!.UpdateData(queryStats);
+                        KeepRowsRange(QueryStatsGrid, topQueriesStart, topQueriesEnd);
                         UpdateQueryStatsEmptyMessage(queryStats.Count);
                     }
 
@@ -943,8 +946,14 @@ public partial class ServerTab : UserControl
                 case 3: // Top Procedures by Duration
                     var procMine = BeginLoad(_procStatsReads, hoursBack, fromDate, toDate);
                     load = (procMine, ProcStatsSlicer);
+                    var (procRowsStart, procRowsEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                     var (procStats, procLeftOut) = await ReadTopProceduresAsync(hoursBack, fromDate, toDate);
-                    if (procMine.TakeGrid()) _procStatsFilterMgr!.UpdateData(procStats);
+                    if (procMine.TakeGrid())
+                    {
+                        _procStatsFilterMgr!.UpdateData(procStats);
+                        KeepRowsRange(ProcedureStatsGrid, procRowsStart, procRowsEnd);
+                    }
+
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
                     load = null;

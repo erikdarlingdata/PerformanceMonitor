@@ -73,6 +73,7 @@ public partial class ServerTab : UserControl
                 _serverId, hoursBack, RegressionsRowCap, databases, excludedDatabases: leftOut, dataStartUtc: dataStart, fromDate: fromDate, toDate: toDate)));
             EmptyState.SetText(QueryStoreRegressionsGrid, RegressionsEmptyText(hasBaseline, hasRecent));
             _regressionFilterMgr!.UpdateData(rows);
+            KeepRowsRange(QueryStoreRegressionsGrid, startUtc, endUtc);
             var shortBaseline = dataStart < startUtc && dataStart - baselineStart > QueryStoreRegressionRules.WindowFloorSlack;
             QueryStoreRegressionsCapNote.Text = RegressionsNote(
                 rows.Count, rows.Count > 0 ? rows[0].TotalCount : 0, shortBaseline ? ServerTimeHelper.FormatServerTime(dataStart) : null, leftOut);
@@ -117,9 +118,9 @@ public partial class ServerTab : UserControl
         if (!DataGridRowHit.IsOnRow(e.OriginalSource)) return;
         if (QueryStoreRegressionsGrid.SelectedItem is not QueryStoreRegressionRow item || item.QueryId == 0) return;
 
-        var (hoursBack, fromUtc, toUtc) = GetCurrentWindowUtc();
+        var (fromUtc, toUtc) = RowsRangeUtc(QueryStoreRegressionsGrid);
         var window = new Windows.QueryStoreHistoryWindow(_dataService, _serverId, _server.ServerName, item.DatabaseName, item.QueryId, 0,
-            item.QueryTextSample, hoursBack, _credentialResolver.GetConnectionString(_server), GetPickerZone, fromUtc, toUtc);
+            item.QueryTextSample, GetHoursBack(), _credentialResolver.GetConnectionString(_server), GetPickerZone, fromUtc, toUtc);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }

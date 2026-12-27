@@ -144,7 +144,7 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
                 var subTabs = (TabControl)tab.FindName("QueriesSubTabControl");
                 var compare = (ComboBox)tab.FindName("CompareToCombo");
 
-                foreach (var (subTab, grid) in new[] { (2, "QueryStatsComparisonGrid"), (3, "ProcStatsComparisonGrid"), (4, "QueryStoreComparisonGrid") })
+                foreach (var (subTab, grid, rowsGrid) in new[] { (2, "QueryStatsComparisonGrid", "QueryStatsGrid"), (3, "ProcStatsComparisonGrid", "ProcedureStatsGrid"), (4, "QueryStoreComparisonGrid", "QueryStoreGrid") })
                 {
                     subTabs.SelectedIndex = subTab;
                     compare.SelectedIndex = 1; // Yesterday
@@ -155,16 +155,20 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
                         ? Call(tab, "RefreshQueryStoreByDurationAsync", 24, from, to, CancellationToken.None)
                         : Call(tab, "RefreshQueriesAsync", 24, from, to));
                     AssertBaselineRead(comparison, grid + " after a refresh");
+                    /* #13523: the toolbar still stands on its own preset, so only the range the rows were read with answers here. */
+                    var rows = (DataGrid)tab.FindName(rowsGrid);
+                    Assert.Equal((from, to), tab.RowsRangeUtc(rows));
 
                     comparison.ItemsSource = null;
                     var handler = subTab == 2 ? "OnQueryStatsSlicerChanged" : subTab == 3 ? "OnProcStatsSlicerChanged" : "OnQueryStoreSlicerChanged";
-                    typeof(ServerTab).GetMethod(handler, Private)!.Invoke(tab, new object?[] { null, new SlicerRangeEventArgs(from, to) });
+                    typeof(ServerTab).GetMethod(handler, Private)!.Invoke(tab, new object?[] { null, new SlicerRangeEventArgs(from.AddMinutes(30), to) });
                     for (var wait = 0; wait < 300 && comparison.ItemsSource is null; wait++)
                     {
                         await Task.Delay(50);
                     }
 
                     AssertBaselineRead(comparison, grid + " after a time strip pick");
+                    Assert.Equal((from.AddMinutes(30), to), tab.RowsRangeUtc(rows));
                 }
             }
             finally

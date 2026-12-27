@@ -47,56 +47,92 @@ public sealed class HistoryWindowNewestFirstTests : IClassFixture<SharedDuckDbFi
         var older = new DateTime(recent.Year, recent.Month, recent.Day, recent.Hour, recent.Minute, 0, DateTimeKind.Unspecified);
         var newer = older.AddMinutes(10);
 
-        StaTestThread.Run(async () =>
+        RunThemed(async () =>
         {
-            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            ResourceDictionary? added = null;
-            if (!app.Resources.Contains("NumericCell"))
+            await SeedAsync(older);
+            await SeedAsync(newer);
+
+            Func<TimeZoneInfo> zone = () => TimeZoneInfo.Utc;
+            foreach (var window in new Window[]
             {
-                added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
-                app.Resources.MergedDictionaries.Add(added);
-            }
-
-            try
+                new QueryStatsHistoryWindow(_data, ServerId, "S", "Db", "0x11", 24, null, null, zone, () => ServerClock.Utc),
+                new ProcedureHistoryWindow(_data, ServerId, "S", "Db", "dbo", "usp_Order", 24, null, zone, () => ServerClock.Utc),
+                new QueryStoreHistoryWindow(_data, ServerId, "S", "Db", 11, 22, "SELECT 1", 24, null, zone),
+            })
             {
-                await _connection.OpenAsync();
-                await SeedAsync(older);
-                await SeedAsync(newer);
+                var name = window.GetType().Name;
+                var shown = await LoadedTimesAsync(window);
+                Assert.True(shown.SequenceEqual([newer, older]), $"{name}: the grid shows {string.Join(", ", shown)}");
 
-                Func<TimeZoneInfo> zone = () => TimeZoneInfo.Utc;
-                foreach (var window in new Window[]
-                {
-                    new QueryStatsHistoryWindow(_data, ServerId, "S", "Db", "0x11", 24, null, null, zone, () => ServerClock.Utc),
-                    new ProcedureHistoryWindow(_data, ServerId, "S", "Db", "dbo", "usp_Order", 24, null, zone, () => ServerClock.Utc),
-                    new QueryStoreHistoryWindow(_data, ServerId, "S", "Db", 11, 22, "SELECT 1", 24, null, zone),
-                })
-                {
-                    var name = window.GetType().Name;
-                    await (Task)window.GetType().GetMethod("LoadHistoryAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [])!;
+                var grid = (DataGrid)window.FindName("HistoryDataGrid");
+                var column = grid.Columns.Single(c => c.SortMemberPath == "CollectionTime");
+                Assert.True(column.SortDirection == ListSortDirection.Descending, $"{name}: no sort arrow");
 
-                    var grid = (DataGrid)window.FindName("HistoryDataGrid");
-                    var shown = grid.Items.Cast<object>()
-                        .Select(r => (DateTime)r.GetType().GetProperty("CollectionTime")!.GetValue(r)!).ToList();
-                    Assert.True(shown.SequenceEqual([newer, older]), $"{name}: the grid shows {string.Join(", ", shown)}");
-
-                    var column = grid.Columns.Single(c => c.SortMemberPath == "CollectionTime");
-                    Assert.True(column.SortDirection == ListSortDirection.Descending, $"{name}: no sort arrow");
-
-                    var chart = (WpfPlot)window.FindName("HistoryChart");
-                    var xs = chart.Plot.GetPlottables<ScottPlot.Plottables.Scatter>().Single().Data.GetScatterPoints().Select(p => p.X).ToList();
-                    Assert.True(xs.Count >= 2 && xs.SequenceEqual(xs.OrderBy(x => x)), $"{name}: the chart is out of time order");
-                }
-            }
-            finally
-            {
-                _connection.Dispose();
-                if (added is not null)
-                {
-                    app.Resources.MergedDictionaries.Remove(added);
-                }
+                var chart = (WpfPlot)window.FindName("HistoryChart");
+                var xs = chart.Plot.GetPlottables<ScottPlot.Plottables.Scatter>().Single().Data.GetScatterPoints().Select(p => p.X).ToList();
+                Assert.True(xs.Count >= 2 && xs.SequenceEqual(xs.OrderBy(x => x)), $"{name}: the chart is out of time order");
             }
         });
     }
+
+    [Fact]
+    public void TheHistoryWindows_ShowNoRowOutsideTheRangeTheyWereOpenedWith()
+    {
+        var now = DateTime.UtcNow;
+        var inside = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Unspecified).AddHours(-5);
+        var (from, to) = (inside.AddMinutes(-30), inside.AddMinutes(30));
+
+        RunThemed(async () =>
+        {
+            await SeedAsync(inside.AddHours(-1));
+            await SeedAsync(inside);
+            await SeedAsync(inside.AddHours(1));
+
+            Func<TimeZoneInfo> zone = () => TimeZoneInfo.Utc;
+            foreach (var window in new Window[]
+            {
+                new QueryStatsHistoryWindow(_data, ServerId, "S", "Db", "0x11", 24, null, null, zone, () => ServerClock.Utc, from, to),
+                new ProcedureHistoryWindow(_data, ServerId, "S", "Db", "dbo", "usp_Order", 24, null, zone, () => ServerClock.Utc, from, to),
+                new QueryStoreHistoryWindow(_data, ServerId, "S", "Db", 11, 22, "SELECT 1", 24, null, zone, from, to),
+            })
+            {
+                Assert.Equal([inside], await LoadedTimesAsync(window));
+            }
+        });
+    }
+
+    /// <summary>Loads a history window and gives the collection times its grid shows, from the top.</summary>
+    private static async Task<List<DateTime>> LoadedTimesAsync(Window window)
+    {
+        await (Task)window.GetType().GetMethod("LoadHistoryAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [])!;
+        return ((DataGrid)window.FindName("HistoryDataGrid")).Items.Cast<object>()
+            .Select(r => (DateTime)r.GetType().GetProperty("CollectionTime")!.GetValue(r)!).ToList();
+    }
+
+    private void RunThemed(Func<Task> body) => StaTestThread.Run(async () =>
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary? added = null;
+        if (!app.Resources.Contains("NumericCell"))
+        {
+            added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+            app.Resources.MergedDictionaries.Add(added);
+        }
+
+        try
+        {
+            await _connection.OpenAsync();
+            await body();
+        }
+        finally
+        {
+            _connection.Dispose();
+            if (added is not null)
+            {
+                app.Resources.MergedDictionaries.Remove(added);
+            }
+        }
+    });
 
     /// <summary>One query, procedure and Query Store interval collected at <paramref name="at"/> (UTC).</summary>
     private async Task SeedAsync(DateTime at)
