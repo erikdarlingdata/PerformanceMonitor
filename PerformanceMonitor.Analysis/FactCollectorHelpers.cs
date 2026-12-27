@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace PerformanceMonitor.Analysis;
@@ -123,6 +124,34 @@ public static class FactCollectorHelpers
                 }
             });
         }
+    }
+
+    /// <summary>
+    /// Aggregates over query_snapshots that place the captured PAGELATCH_UP waits by database: wait_resource is
+    /// <c>database_id:file_id:page_id</c>, and 2 is tempdb. The ids stay text, so a malformed resource cannot fail a cast.
+    /// </summary>
+    public const string PageLatchUpDatabaseColumns = @"COUNT(CASE WHEN wait_type = 'PAGELATCH_UP' AND wait_resource LIKE '2:%:%' THEN 1 END) AS pagelatch_up_tempdb_count,
+    COUNT(CASE WHEN wait_type = 'PAGELATCH_UP' AND wait_resource LIKE '%:%:%' AND wait_resource NOT LIKE '2:%' THEN 1 END) AS pagelatch_up_other_count,
+    MIN(CASE WHEN wait_type = 'PAGELATCH_UP' AND wait_resource LIKE '%:%:%' AND wait_resource NOT LIKE '2:%' THEN split_part(wait_resource, ':', 1) END) AS pagelatch_up_other_min_id,
+    MAX(CASE WHEN wait_type = 'PAGELATCH_UP' AND wait_resource LIKE '%:%:%' AND wait_resource NOT LIKE '2:%' THEN split_part(wait_resource, ':', 1) END) AS pagelatch_up_other_max_id";
+
+    /// <summary>
+    /// Reads <see cref="PageLatchUpDatabaseColumns"/> from <paramref name="firstOrdinal"/> on. Adds nothing when no capture named a page.
+    /// The database id is set only when the waits outside tempdb are all in one database.
+    /// </summary>
+    public static void AddPageLatchUpDatabases(Dictionary<string, double> metadata, System.Data.Common.DbDataReader reader, int firstOrdinal)
+    {
+        var tempdb = Convert.ToInt64(reader.GetValue(firstOrdinal), CultureInfo.InvariantCulture);
+        var other = Convert.ToInt64(reader.GetValue(firstOrdinal + 1), CultureInfo.InvariantCulture);
+        if (tempdb + other == 0) return;
+
+        metadata["pagelatch_up_tempdb_count"] = tempdb;
+        metadata["pagelatch_up_other_count"] = other;
+        if (other > 0
+            && reader.GetString(firstOrdinal + 2) is var id
+            && id == reader.GetString(firstOrdinal + 3)
+            && int.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var databaseId))
+            metadata["pagelatch_up_other_database_id"] = databaseId;
     }
 
     /// <summary>

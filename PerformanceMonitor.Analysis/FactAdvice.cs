@@ -1599,6 +1599,47 @@ public static class FactAdvice
         return _byKey[key] with { Headline = headline, Investigation = numbers + conceptBody, Remediation = remediation };
     }
 
+    private const string PageLatchUpConcept =
+        "PAGELATCH_UP is contention on allocation bitmap pages (PFS/GAM/SGAM): sessions that allocate and free pages quickly all latch the same few pages in each data file. It is an in-memory latch, not disk I/O (that is PAGEIOLATCH) and not row locks. The wait is counted for the whole instance and does not say which database it is in. Tempdb is the usual place, from temp tables and from sorts and hashes that spill.";
+
+    private const string PageLatchUpFindDatabase =
+        "First find out which database the pages are in: get_active_queries shows a wait_resource for each waiting query, and it starts with the database id (2 is tempdb).";
+
+    private const string PageLatchUpTempdbFix =
+        "If it is tempdb, add tempdb data files so allocations spread across more bitmap pages: one per logical core up to 8, all the same size, with equal autogrowth. Confirm MIXED_PAGE_ALLOCATION is OFF (the default since 2016; TF 1118 is the pre-2016 equivalent that forces uniform extents). Then cut the churn: reduce how many temp objects the hot procedures create, and right-size the queries that spill (accurate statistics give adequate grants).";
+
+    private const string PageLatchUpUserDatabaseFix =
+        "If it is a user database, add data files of equal size to the filegroup that takes the inserts, so its allocations spread the same way. More tempdb files do not help there.";
+
+    /// <summary>
+    /// The captured PAGELATCH_UP waits by database, from ACTIVE_QUERIES (<see cref="FactCollectorHelpers.AddPageLatchUpDatabases"/>).
+    /// Zeros when no capture named a page.
+    /// </summary>
+    private static (double Tempdb, double Other, double? OtherDatabaseId) PageLatchUpDatabases(IReadOnlyDictionary<string, Fact> facts) =>
+        (FactMeta(facts, "ACTIVE_QUERIES", "pagelatch_up_tempdb_count") ?? 0,
+         FactMeta(facts, "ACTIVE_QUERIES", "pagelatch_up_other_count") ?? 0,
+         FactMeta(facts, "ACTIVE_QUERIES", "pagelatch_up_other_database_id"));
+
+    private static string PageLatchUpWhere(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var (tempdb, other, databaseId) = PageLatchUpDatabases(facts);
+        if (tempdb + other <= 0) return string.Empty;
+        var otherName = databaseId is { } id ? $"database id {id:0}" : "other databases";
+        return $" Waits captured in this window: {tempdb:N0} in tempdb and {other:N0} in {otherName}.";
+    }
+
+    private static string PageLatchUpRemediation(IReadOnlyDictionary<string, Fact> facts)
+    {
+        var (tempdb, other, _) = PageLatchUpDatabases(facts);
+        return (tempdb > 0, other > 0) switch
+        {
+            (true, false) => PageLatchUpTempdbFix,
+            (false, true) => PageLatchUpUserDatabaseFix,
+            (true, true) => PageLatchUpTempdbFix + " " + PageLatchUpUserDatabaseFix,
+            _ => PageLatchUpFindDatabase + " " + PageLatchUpTempdbFix + " " + PageLatchUpUserDatabaseFix
+        };
+    }
+
     /// <summary>
     /// Clean text for the simple wait-type blocks, each through ComposeSimpleWait. Range locks apply to SERIALIZABLE
     /// only. Last-page-insert and OPTIMIZE_FOR_SEQUENTIAL_KEY guidance belongs to PAGELATCH_EX, not LATCH_EX (#4149).
@@ -1643,10 +1684,10 @@ public static class FactAdvice
             "Exclusive page-latch contention, often last-page insert hotspots (PAGELATCH_EX)",
             "PAGELATCH_EX is contention on in-memory buffer-pool pages, not row locks. The most common cause is last-page insert contention: many sessions inserting into an index with an ever-increasing key (an identity or a datetime) all fight for the latch on the final page.",
             "For last-page insert contention on SQL Server 2019 and later, enable OPTIMIZE_FOR_SEQUENTIAL_KEY on the hot index: it is purpose-built for exactly this. Otherwise spread the inserts across more pages (a hash or reversed key, or partitioning). Do NOT add a clustered index expecting it to fix this: a sequential clustered key is what CREATES the hotspot."),
-        "PAGELATCH_UP" => ComposeSimpleWait(facts, key, "Tempdb allocation page-latch waits",
-            "Tempdb allocation contention: PFS/GAM/SGAM page latches (PAGELATCH_UP)",
-            "PAGELATCH_UP is contention on tempdb's allocation bitmap pages (PFS/GAM/SGAM): sessions that rapidly create and drop temp tables, or spill sorts and hashes to tempdb, all latch the same small set of allocation pages in each data file. It is an in-memory latch, not disk I/O (that is PAGEIOLATCH) and not row locks, and it is the classic 'too few tempdb data files for the core count' signal.",
-            "Add tempdb data files so allocations spread across more bitmap pages: one per logical core up to 8, all the same size, with equal autogrowth (the source recommendation is add tempdb files / TF 1118). Confirm MIXED_PAGE_ALLOCATION is OFF (the default since 2016; TF 1118 is the pre-2016 equivalent forcing uniform extents). Then cut the churn that drives it: reduce how many temp objects the hot procedures create, and right-size the queries spilling to tempdb (accurate statistics give adequate grants) so fewer sessions hit the allocation pages at once."),
+        "PAGELATCH_UP" => ComposeSimpleWait(facts, key, "Allocation page-latch waits",
+            "Allocation page contention: PFS/GAM/SGAM page latches (PAGELATCH_UP)",
+            PageLatchUpConcept + PageLatchUpWhere(facts),
+            PageLatchUpRemediation(facts)),
         "LCK_M_S" => ComposeSimpleWait(facts, key, "Shared-lock waits",
             "Readers are blocked waiting for shared locks: LCK_M_S",
             "LCK_M_S is time spent waiting to acquire a shared (read) lock, which under the default READ COMMITTED means a reader is blocked behind a writer's exclusive lock.",
@@ -3576,11 +3617,11 @@ public static class FactAdvice
 
         t["PAGELATCH_UP"] = new AdviceBlock(
             Headline:
-                "Tempdb allocation contention: PFS/GAM/SGAM page-latch waits (PAGELATCH_UP)",
+                "Allocation page contention: PFS/GAM/SGAM page-latch waits (PAGELATCH_UP)",
             Investigation:
-                "PAGELATCH_UP waits are contention on tempdb's allocation bitmap pages (PFS/GAM/SGAM). Sessions that rapidly create and drop temp tables, or spill sorts and hashes to tempdb, all latch the same small set of allocation pages in each data file: the classic 'too few tempdb data files for the core count' signal. It is an in-memory latch, distinct from PAGEIOLATCH (disk reads) and from row locks. Open the TempDB tab and the Latch Stats sub-tab under Resource Metrics to confirm the allocation shape.",
+                PageLatchUpConcept + " The Latch Stats sub-tab under Resource Metrics shows the latches of the same window, and the TempDB tab shows how busy tempdb was.",
             Remediation:
-                "Add tempdb data files so allocations spread across more bitmap pages: one per logical core up to 8, all the same size, with equal autogrowth (the source recommendation is add tempdb files / TF 1118). Confirm MIXED_PAGE_ALLOCATION is OFF (the default since 2016; TF 1118 is the pre-2016 equivalent that forces uniform extents). Then cut the churn that drives it: reduce how many temp objects the hot procedures create, and right-size the queries spilling to tempdb (accurate statistics give adequate grants) so fewer sessions hit the allocation pages at once.");
+                PageLatchUpFindDatabase + " " + PageLatchUpTempdbFix + " " + PageLatchUpUserDatabaseFix);
 
         // ─────────────────────────────────────────────────────────────────
         // TempDB

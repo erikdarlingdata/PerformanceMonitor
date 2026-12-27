@@ -219,6 +219,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
                 await connection.OpenAsync(ct);
                 var peak = DarlingMcpTestData.Naive(end.AddMinutes(-3).AddSeconds(-30));
                 await DarlingMcpTestData.ExecAsync(connection, ct,
+                    $"UPDATE collect.query_snapshots SET wait_type = 'PAGELATCH_UP', wait_resource = CASE WHEN program_name = 'Orders.Api' THEN '2:1:1' WHEN program_name IS NULL THEN '5:1:2' ELSE '7:1:1' END WHERE server_id = {ServerId}");
+                await DarlingMcpTestData.ExecAsync(connection, ct,
                     "INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization) VALUES ($1, $2, $3, $4, $5, 95, 0)",
                     CollectionIdGenerator.Next(), peak, ServerId, ServerName, peak);
             }
@@ -235,6 +237,9 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
             var fact = Assert.Single(await new PerformanceMonitor.Darling.Analysis.PgFactCollector(postgres).CollectFactsAsync(context), f => f.Key == "ACTIVE_QUERIES");
             Assert.Equal(2, fact.Metadata["total_snapshots"]);
             Assert.Equal(2, fact.Metadata["distinct_sessions"]);
+            Assert.Equal(1, fact.Metadata["pagelatch_up_tempdb_count"]); // #13484
+            Assert.Equal(1, fact.Metadata["pagelatch_up_other_count"]);
+            Assert.Equal(5, fact.Metadata["pagelatch_up_other_database_id"]);
 
             var finding = new PerformanceMonitor.Analysis.AnalysisFinding
             {
