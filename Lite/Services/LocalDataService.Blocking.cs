@@ -693,6 +693,7 @@ LIMIT $4";
     /// </remarks>
     public async Task<(int blockingCount, int deadlockCount, DateTime? latestEventTime)> GetAlertCountsAsync(int serverId, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
@@ -703,15 +704,15 @@ LIMIT $4";
         /* #5644: the count is WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the Overview tile, the
            alert and the analysis fact share): SQL Server writes a report for a still-blocked session every threshold
            seconds, so one one-minute wait put about eleven on this badge beside a tile that said 1. */
-        command.CommandText = @"
+        command.CommandText = ApplySessionScope(@"
 WITH " + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.DuckDb, "xe_waits",
-            @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
-    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3") + @" AS ev") + "," + BlockingWaits.WaitsCteSql(
+            @"SELECT /*SCOPE:ev.*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms
+    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3") + @" AS ev", new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.DuckDb, "dmv_waits",
-            @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
+            @"SELECT /*SCOPE:*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms
     FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3") + @"
+    WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3", new[] { "session_scope" }) + @"
 SELECT
     COALESCE(NULLIF((SELECT COUNT(*) FROM xe_waits), 0), (SELECT COUNT(*) FROM dmv_waits)) AS blocking_count,
     (SELECT " + StoredEventCopies.DeadlockDistinctCount + @" FROM v_deadlocks AS dl WHERE server_id = $1 AND deadlock_time > $2 AND deadlock_time <= $3) AS deadlock_count,
@@ -722,7 +723,7 @@ SELECT
         WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3
         UNION ALL
         SELECT MAX(deadlock_time) AS t FROM v_deadlocks AS dl WHERE server_id = $1 AND deadlock_time > $2 AND deadlock_time <= $3
-    )) AS latest_event_time";
+    )) AS latest_event_time", perDatabase);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
@@ -815,6 +816,7 @@ SELECT
     /// </summary>
     public async Task<BlockedProcessReportsRead> ReadRecentBlockedProcessReportsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = BlockedProcessReportGridCap, bool xmlOnly = false, bool windowOnCollectionTime = false, bool excludeMonitorOnlyPairs = false)
     {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
@@ -938,7 +940,8 @@ LIMIT $4";
                     /* #7497: the report's own trancount for the blocking process; NULL on a row stored before v79 and on a report without the attribute. */
                     BlockingOpenTransactionCount = reader.IsDBNull(37) ? (int?)null : reader.GetInt32(37),
                     /* #10168: BlockingWaits.SelfWaitSql, the text the counting reads negate. */
-                    SelfWait = !reader.IsDBNull(38) && reader.GetBoolean(38)
+                    SelfWait = !reader.IsDBNull(38) && reader.GetBoolean(38),
+                    SessionScope = perDatabase && !reader.IsDBNull(2) ? reader.GetString(2) : ""
                 });
             }
         }
@@ -951,7 +954,7 @@ LIMIT $4";
         // Skipped under xmlOnly: a DMV snapshot never carries a report, so it has nothing to add to that page.
         DateTime? dmvFilledPageStart = null;
         if (!xmlOnly)
-            dmvFilledPageStart = await AppendDmvBlockedProcessGridRowsAsync(connection.CreateCommand, items, serverId, startTime, endTime, databaseNames, limit, excludeMonitorOnlyPairs);
+            dmvFilledPageStart = await AppendDmvBlockedProcessGridRowsAsync(connection.CreateCommand, items, serverId, startTime, endTime, databaseNames, limit, perDatabase, excludeMonitorOnlyPairs);
 
         return new BlockedProcessReportsRead(items, LaterOf(xeFilledPageStart, dmvFilledPageStart));
     }
@@ -983,12 +986,12 @@ LIMIT $4";
         first is DateTime a && second is DateTime b ? (a >= b ? a : b) : first ?? second;
 
     /// <summary>
-    /// Merges DMV blocking-snapshot rows into the XE list (XE preferred, deduped by SPID pair per minute), re-capped
+    /// Merges DMV blocking-snapshot rows into the XE list (XE preferred, deduped by SPID pair per minute and session scope), re-capped
     /// to
     /// <paramref name="cap"/>. Runs on the caller's connection because the read lock is non-recursive.
     /// </summary>
     private static async Task<DateTime?> AppendDmvBlockedProcessGridRowsAsync(
-        Func<DuckDBCommand> createCommand, List<BlockedProcessReportRow> items, int serverId, DateTime startTime, DateTime endTime, IReadOnlyList<string>? databaseNames, int cap, bool excludeMonitorOnlyPairs = false)
+        Func<DuckDBCommand> createCommand, List<BlockedProcessReportRow> items, int serverId, DateTime startTime, DateTime endTime, IReadOnlyList<string>? databaseNames, int cap, bool perDatabase, bool excludeMonitorOnlyPairs = false)
     {
         var dmvItems = new List<BlockedProcessReportRow>();
         /* The DMV read's own cap: the grid's cap plus the XE rows in hand. */
@@ -1053,6 +1056,7 @@ LIMIT $4";
                     BlockingOpenTransactionCount = reader.IsDBNull(24) ? null : reader.GetInt32(24),
                     BlockingTranLogBytesUsed = reader.IsDBNull(25) ? null : reader.GetInt64(25),
                     SelfWait = !reader.IsDBNull(26) && reader.GetBoolean(26),
+                    SessionScope = perDatabase && !reader.IsDBNull(2) ? reader.GetString(2) : "",
                     Source = BlockedProcessAlertRow.DmvSnapshotSource
                 });
             }
@@ -1123,6 +1127,7 @@ LIMIT 5000";
     public async Task<List<TimeSliceBucket>> GetBlockingSlicerDataAsync(
         int serverId, int hoursBack, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null)
     {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc: null);
@@ -1133,14 +1138,14 @@ LIMIT 5000";
 
         /* BPR buckets, falling back to the always-on DMV snapshot only when BPR has no buckets in the
            window (AWS RDS) — so a server with both sources never double-counts. */
-        command.CommandText = @"
+        command.CommandText = ApplySessionScope(@"
 WITH bpr AS (
     SELECT
         " + BucketOf("event_time") + @" AS bucket,
         COUNT(*) AS event_count,
         COALESCE(SUM(wait_time_ms), 0) / 1000.0 AS total_wait_sec,
-        COUNT(DISTINCT blocking_spid) AS distinct_blockers,
-        COUNT(DISTINCT blocked_spid) AS distinct_blocked,
+        COUNT(DISTINCT (/*SCOPE:*/, blocking_spid)) FILTER (WHERE blocking_spid IS NOT NULL) AS distinct_blockers,
+        COUNT(DISTINCT (/*SCOPE:*/, blocked_spid)) FILTER (WHERE blocked_spid IS NOT NULL) AS distinct_blocked,
         COUNT(DISTINCT database_name) AS distinct_databases
     FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause) + @" AS ev
     GROUP BY " + BucketOf("event_time") + @"
@@ -1150,8 +1155,8 @@ dmv AS (
         " + BucketOf("collection_time") + @" AS bucket,
         COUNT(*) AS event_count,
         COALESCE(SUM(wait_time_ms), 0) / 1000.0 AS total_wait_sec,
-        COUNT(DISTINCT blocking_spid) AS distinct_blockers,
-        COUNT(DISTINCT blocked_spid) AS distinct_blocked,
+        COUNT(DISTINCT (/*SCOPE:*/, blocking_spid)) FILTER (WHERE blocking_spid IS NOT NULL) AS distinct_blockers,
+        COUNT(DISTINCT (/*SCOPE:*/, blocked_spid)) FILTER (WHERE blocked_spid IS NOT NULL) AS distinct_blocked,
         COUNT(DISTINCT database_name) AS distinct_databases
     FROM v_dmv_blocking_snapshots
     WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
@@ -1161,7 +1166,7 @@ SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked,
 UNION ALL
 SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases FROM dmv
 WHERE NOT EXISTS (SELECT 1 FROM bpr)
-ORDER BY bucket";
+ORDER BY bucket", perDatabase);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });

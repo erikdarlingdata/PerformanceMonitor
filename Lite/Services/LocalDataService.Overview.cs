@@ -90,6 +90,7 @@ public partial class LocalDataService
             new ArchiveWindow("dmv_blocking_snapshots", "event_time", oneHourAgo),
             new ArchiveWindow("deadlocks", "deadlock_time", oneHourAgo));
 
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
 
         double? cpuPercent = null;
@@ -199,17 +200,17 @@ LIMIT 1";
                #5644 W1: both sides count WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the
                alert engine, the analysis fact and Darling's fleet tile share): SQL Server writes a report for a
                still-blocked session every threshold seconds, so one one-minute wait counted about eleven times. */
-            cmd.CommandText = plan.Apply(@"
+            cmd.CommandText = plan.Apply(ApplySessionScope(@"
 WITH " + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "xe_waits",
-                @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
-    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2" + eventEnd + SeparatelyMonitoredScope.BprFilter(separate, separateAt)) + @" AS ev") + "," + BlockingWaits.WaitsCteSql(
+                @"SELECT /*SCOPE:ev.*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms
+    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2" + eventEnd + SeparatelyMonitoredScope.BprFilter(separate, separateAt)) + @" AS ev", new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
                 BlockingWaits.SqlDialect.DuckDb, "dmv_waits",
-                @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
-    FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND event_time >= $2" + eventEnd + SeparatelyMonitoredScope.BprFilter(separate, separateAt)) + @"
+                @"SELECT /*SCOPE:*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms
+    FROM v_dmv_blocking_snapshots WHERE server_id = $1 AND event_time >= $2" + eventEnd + SeparatelyMonitoredScope.BprFilter(separate, separateAt), new[] { "session_scope" }) + @"
 SELECT COALESCE(NULLIF(
     (SELECT COUNT(*) FROM xe_waits), 0),
-    (SELECT COUNT(*) FROM dmv_waits))");
+    (SELECT COUNT(*) FROM dmv_waits))", perDatabase));
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
             cmd.Parameters.Add(new DuckDBParameter { Value = oneHourAgo });
             if (asOfUtc is { } blockingEnd)
