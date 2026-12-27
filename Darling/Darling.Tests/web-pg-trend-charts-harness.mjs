@@ -229,9 +229,23 @@ const scenarios = {
     const root = await build("io");
     return { titles: titles(), empties: texts(root, "strip empty") };
   },
-  /* The setting was never collected, so io_timing_tracked is only the data's answer and cannot say the setting is off. */
+  /* #13450: switched on inside the range, and not known before the first settings snapshot. */
+  ioTimingChanged: async () => {
+    const points = ioPoints(true, true).map((p, i) => (i === 0 ? { ...p, avg_read_ms: null } : p));
+    const source = "the target's own track_io_timing, as collected into pg_server_config";
+    const note = async (extra) => {
+      bodies = { get_pg_io_trend: { points, io_timing_tracked: true, io_timing_source: source, ...extra } };
+      return (await build("io")).textContent;
+    };
+    return {
+      changed: await note({ io_timing_changes: [{ switched_on: true, after: "2026-03-05T10:00:00Z", seen_at: "2026-03-05T11:00:00Z" }] }),
+      unknown: await note({ io_timing_changes: null, io_timing_unknown_before: "2026-03-05T10:00:00Z" }),
+      steady: await note({ io_timing_changes: null }),
+    };
+  },
+  /* The setting was never collected, so io_timing_tracked false cannot say the setting is off. */
   ioTimingInferred: async () => {
-    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "inferred from the data - this server's configuration has not been collected, so track_io_timing is unknown", bytes_source: "estimated_from_block_size" } };
+    bodies = { get_pg_io_trend: { points: ioPoints(false, false), io_timing_tracked: false, io_timing_source: "unknown - no settings snapshot of this server covers the window", bytes_source: "estimated_from_block_size" } };
     const root = await build("io");
     return { titles: titles(), empties: texts(root, "strip empty") };
   },

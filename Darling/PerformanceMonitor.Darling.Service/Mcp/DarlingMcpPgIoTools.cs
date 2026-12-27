@@ -83,7 +83,7 @@ public sealed class DarlingMcpPgIoTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_io_stats"), Description("Gets PostgreSQL I/O attributed to WHO, WHAT and WHY - backend_type/object/context from pg_stat_io, differenced across the window. track_io_timing is OFF by default: when untracked every *_time_ms and avg_read_ms are null, never a false 0.000; busiest_basis names the fallback ranking. Write counters are always null on Aurora, never a true zero. THE PAGE IS BOUNDED BY limit: combinations_returned/truncated. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_reads/pct_of_total_read_time divide by total_reads/total_read_time_ms; returned_reads states the page's own share. <<GUIDE>> Gets PostgreSQL I/O attributed to WHO did it, to WHAT, and WHY - the (backend_type, object, context) breakdown from pg_stat_io, differenced across the requested window. Richer than SQL Server's file-level dm_io_virtual_file_stats: instead of 'this file is busy' you get 'autovacuum workers are reading relations in the vacuum context', which names the cause. The context dimension is the one with no SQL Server equivalent and the one that changes the remedy - it separates ordinary buffer-pool misses (where more shared_buffers or a better index helps) from sequential scans that deliberately bypass the pool via a ring buffer (where it will not help at all), from vacuum's ring buffer, from a standby applying WAL. Reports whether the server tracks I/O TIMING at all: track_io_timing is OFF by default in PostgreSQL, and its zero read_time would otherwise divide out to a latency of 0.000 ms that reads as an impossibly fast disk rather than an unmeasured one - the time fields are null when untracked, and busiest_basis says what the ranking actually used. Also reports whether write counters are TRACKED at all (write_counters_tracked per row, write_counters_tracked_anywhere once), because on Amazon Aurora they are not measured - backends there do not write data files, the storage layer does, and the engine reports the write side as NULL on some majors and as 0 on others - so the flag is false there and the write fields are null, where a zero would otherwise read as 'no writes happened'. Requires PostgreSQL 16 or later; valid on a standby. THE PAGE IS BOUNDED BY limit: combinations_returned is how many combinations you got, truncated says the window held more, and the rows are the busiest so the ones past the cap did less. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_reads' denominator is total_reads and pct_of_total_read_time's is total_read_time_ms, each the WHOLE window's figure across every combination that moved, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_reads / returned_read_time_ms (what the page adds up to) and the totals is the I/O the cap left out; returned_pct_of_total_reads and returned_pct_of_total_read_time are those ratios stated once.")]
+    [McpServerTool(Name = "get_pg_io_stats"), Description("Gets PostgreSQL I/O attributed to WHO, WHAT and WHY - backend_type/object/context from pg_stat_io, differenced across the window. track_io_timing is OFF by default: when untracked every *_time_ms and avg_read_ms are null, never a false 0.000; busiest_basis names the fallback ranking. Write counters are always null on Aurora, never a true zero. THE PAGE IS BOUNDED BY limit: combinations_returned/truncated. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_reads/pct_of_total_read_time divide by total_reads/total_read_time_ms; returned_reads states the page's own share. <<GUIDE>> Gets PostgreSQL I/O attributed to WHO did it, to WHAT, and WHY - the (backend_type, object, context) breakdown from pg_stat_io, differenced across the requested window. Richer than SQL Server's file-level dm_io_virtual_file_stats: instead of 'this file is busy' you get 'autovacuum workers are reading relations in the vacuum context', which names the cause. The context dimension is the one with no SQL Server equivalent and the one that changes the remedy - it separates ordinary buffer-pool misses (where more shared_buffers or a better index helps) from sequential scans that deliberately bypass the pool via a ring buffer (where it will not help at all), from vacuum's ring buffer, from a standby applying WAL. Reports whether the server tracks I/O TIMING at all: track_io_timing is OFF by default in PostgreSQL, and its zero read_time would otherwise divide out to a latency of 0.000 ms that reads as an impossibly fast disk rather than an unmeasured one - the time fields are null when untracked, and busiest_basis says what the ranking actually used. They are null too when the setting changed inside the window (io_timing_changes says when), because each row sums the whole window. Also reports whether write counters are TRACKED at all (write_counters_tracked per row, write_counters_tracked_anywhere once), because on Amazon Aurora they are not measured - backends there do not write data files, the storage layer does, and the engine reports the write side as NULL on some majors and as 0 on others - so the flag is false there and the write fields are null, where a zero would otherwise read as 'no writes happened'. Requires PostgreSQL 16 or later; valid on a standby. THE PAGE IS BOUNDED BY limit: combinations_returned is how many combinations you got, truncated says the window held more, and the rows are the busiest so the ones past the cap did less. SHARES ARE OF THE WINDOW, NOT OF THE PAGE: pct_of_total_reads' denominator is total_reads and pct_of_total_read_time's is total_read_time_ms, each the WHOLE window's figure across every combination that moved, computed in the same statement as the rows - so a three-row page does not sum to 100%, and the gap between returned_reads / returned_read_time_ms (what the page adds up to) and the totals is the I/O the cap left out; returned_pct_of_total_reads and returned_pct_of_total_read_time are those ratios stated once.")]
     public static async Task<string> GetPgIoStats(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -155,12 +155,12 @@ public sealed class DarlingMcpPgIoTools
                trend sibling asks it (#3536): the two readings a zero latency permits — "the disk is
                instant" and "nobody is timing it" — are not distinguishable in the counters, and
                track_io_timing is OFF by default, so the zeros are the ordinary case rather than a fault. */
-            var timingSetting = await DarlingPgTrendReader.GetIoTimingTrackedAsync(
-                postgres, resolved.ServerId, windowEnd, cancellationToken);
+            var timing = (await DarlingPgIoTiming.ReadAsync(postgres, resolved.ServerId, now.AddHours(-hours_back), windowEnd, cancellationToken))
+                .Over(now.AddHours(-hours_back), windowEnd);
 
             var notice = await DarlingMcpWindowNotice.ReadForToolAsync(
                 postgres, "get_pg_io_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: false, logger, cancellationToken);
-            return BuildIoJson(resolved.DisplayName, hours_back, page, limit, timingSetting, notice);
+            return BuildIoJson(resolved.DisplayName, hours_back, page, limit, timing.OnThroughout, notice, timing);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -168,10 +168,22 @@ public sealed class DarlingMcpPgIoTools
         }
     }
 
+    /// <summary>Each change of <c>track_io_timing</c> in the window, or null when there is none.</summary>
+    internal static object? TimingChanges(DarlingPgIoTiming.Summary? timing) =>
+        timing is not { Changes.Count: > 0 }
+            ? null
+            : timing.Changes.Select(c => new
+            {
+                switched_on = c.On,
+                after = McpHelpers.FormatUtcInstant(c.AfterUtc),
+                seen_at = McpHelpers.FormatUtcInstant(c.SeenUtc),
+            }).ToList();
+
     /// <summary>
     /// The response body, split out so the wire shape can be asserted without a live store.
-    /// <para><c>timingSetting</c> is the target's <c>track_io_timing</c> from <c>pg_server_config</c>, or null when not collected:
-    /// then a non-zero time in the window is the only evidence and is stated as inference.</para>
+    /// <para><c>timingSetting</c> says whether <c>track_io_timing</c> was on for the whole window, or null when it was not collected:
+    /// then a non-zero time in the window is the only evidence and is stated as inference. A row sums the whole window, so a change inside
+    /// it (<paramref name="timing"/>) leaves every time figure without a denominator (#13450).</para>
     /// <para>Denominators are the window's, not the page's (#3541): <paramref name="page"/> carries <c>WindowTotalReads</c> and
     /// <c>WindowTotalReadTimeMs</c> from the same statement. The page's own sums are <c>returned_reads</c> and
     /// <c>returned_read_time_ms</c>.</para>
@@ -184,7 +196,8 @@ public sealed class DarlingMcpPgIoTools
         DarlingPgIoReader.PgIoPage page,
         int limit,
         bool? timingSetting,
-        McpWindowNotice? windowNotice = null)
+        McpWindowNotice? windowNotice = null,
+        DarlingPgIoTiming.Summary? timing = null)
     {
         var notice = windowNotice ?? McpWindowNotice.Unavailable;
         var truncated = page.Rows.Count > limit;
@@ -192,6 +205,12 @@ public sealed class DarlingMcpPgIoTools
 
         var timingObserved = rows.Any(r => r.ReadTimeMs > 0 || r.WriteTimeMs > 0);
         var timingTracked = timingSetting ?? timingObserved;
+        var timingChange = timing?.ChangeSentence(utc => McpHelpers.FormatUtcInstant(utc));
+        if (timingChange is not null)
+        {
+            /* The statement ranks by read time first, which a partly timed window has and does not show. */
+            rows = rows.OrderByDescending(r => r.Reads).ToList();
+        }
 
         var totalReads = page.WindowTotalReads;
         var totalReadTime = page.WindowTotalReadTimeMs;
@@ -241,14 +260,10 @@ public sealed class DarlingMcpPgIoTools
                    these are measured totals; below 18 they are reads x block size. Never both, and
                    never silently swapped: the two are different quantities, and on 18 the old estimate
                    would UNDERCOUNT because a vectored read covers several blocks. */
-                read_bytes = r.ByteCountersTracked
-                    ? r.ReadBytes
-                    : (r.OpBytes > 0 ? r.Reads * r.OpBytes : (decimal?)null),
-                write_bytes = r.ByteCountersTracked
-                    ? r.WriteBytes
-                    : (r.OpBytes > 0 && r.WriteCountersTracked ? r.Writes * r.OpBytes : (decimal?)null),
-                extend_bytes = r.ByteCountersTracked ? r.ExtendBytes : (decimal?)null,
-                bytes_source = r.ByteCountersTracked
+                read_bytes = r.ReadVolume,
+                write_bytes = r.WriteVolume,
+                extend_bytes = r.ExtendBytesTracked ? r.ExtendBytes : (decimal?)null,
+                bytes_source = r.AnyBytesTracked
                     ? "measured"
                     : (r.OpBytes > 0 ? "estimated_from_block_size" : "unavailable"),
                 stats_reset = McpHelpers.FormatUtcInstant(r.StatsReset),
@@ -260,7 +275,7 @@ public sealed class DarlingMcpPgIoTools
         /* #2655: PostgreSQL 18 replaced op_bytes with measured byte totals. Said once at the top for
            the same reason the write flag is: a caller has to know which quantity it is reading before
            it compares two servers, and the two are not comparable. */
-        var bytesMeasured = rows.Any(r => r.ByteCountersTracked);
+        var bytesMeasured = rows.Any(r => r.AnyBytesTracked);
         var bytesEstimated = !bytesMeasured && rows.Any(r => r.OpBytes > 0);
 
         /* #7409: nothing is busiest when no combination read anything. The first row of an all-zero window is only
@@ -290,7 +305,7 @@ public sealed class DarlingMcpPgIoTools
                there is no page reach to report, only a cap. */
             combinations_returned = combinations.Count,
             truncated,
-            order = "read_time_ms_desc_then_reads_desc",
+            order = timingChange is null ? "read_time_ms_desc_then_reads_desc" : "reads_desc",
             /* The WINDOW's reads and read time, across every combination that moved — the denominators of
                every pct_of_total_reads / pct_of_total_read_time above. NOT the sums of the rows; those are
                returned_reads / returned_read_time_ms. The read-time total is null under untracked timing
@@ -312,6 +327,8 @@ public sealed class DarlingMcpPgIoTools
             busiest_rank_note = busiest is not null && rankedByReads ? "(by reads)" : null,
             busiest_basis = timingTracked
                 ? "total read time (read_time_ms), then read count"
+                : timingChange is not null
+                ? "read count (reads): track_io_timing changed in this window, so read time covers only a part of it"
                 : "read count (reads): this server does not measure I/O time, so every read-time figure "
                   + "is zero in the store and cannot rank anything; the ordering falls back to the counter "
                   + "that exists",
@@ -325,6 +342,7 @@ public sealed class DarlingMcpPgIoTools
                   + "track_io_timing is unknown and the answer here is simply whether any non-zero I/O "
                   + "time appears in the window"
                 : "the target's own track_io_timing, as collected into pg_server_config",
+            io_timing_changes = TimingChanges(timing),
             bytes_source = bytesMeasured
                 ? "measured"
                 : (bytesEstimated ? "estimated_from_block_size" : "unavailable"),
@@ -342,6 +360,10 @@ public sealed class DarlingMcpPgIoTools
             timing_note = timingTracked
                 ? "read_time_ms, avg_read_ms, write_time_ms and extend_time_ms are measured I/O times: "
                   + "this server has track_io_timing on."
+                : timingChange is not null
+                ? timingChange + " Each row sums the whole window, so read_time_ms, avg_read_ms, write_time_ms, extend_time_ms and the "
+                  + "read-time shares are NULL. get_pg_io_trend gives the latency of the timed part, and a window on one side of the "
+                  + "change gives these figures."
                 : "read_time_ms, avg_read_ms, write_time_ms, extend_time_ms and the read-time shares are "
                   + "NULL throughout because this server does not measure I/O time. track_io_timing is off "
                   + "by DEFAULT in PostgreSQL, so this is the ordinary configuration rather than a fault - "

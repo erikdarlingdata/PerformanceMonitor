@@ -216,7 +216,7 @@ public partial class ViewerServerTab
     {
         var gated = PgCollectorIsGatedOff("pg_io_stats");
         var trend = gated
-            ? new ViewerDataService.PgIoTrend(null, 0, Array.Empty<DarlingPgTrendReader.PgIoTrendPoint>(), false, false)
+            ? new ViewerDataService.PgIoTrend(null, 0, Array.Empty<DarlingPgTrendReader.PgIoTrendPoint>(), DarlingPgIoTiming.Summary.Unknown, false)
             : await Timed(timer, "PostgreSQL I/O trend read", _dataService.GetPgIoTrendAsync(_server.ServerId, startUtc, endUtc));
         var p = trend.Points;
 
@@ -230,7 +230,7 @@ public partial class ViewerServerTab
             new PgTrendPanel("PgIo_Hit", "Hit %", "%", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
                 new PgTrendLine("Hit %", Times(p, x => x.CollectionTimeUtc), Values(p, x => x.CacheHitPct))).ToList()),
             new PgTrendPanel("PgIo_ReadMs", "Avg Read (ms)", "ms", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
-                new PgTrendLine("Avg Read (ms)", Times(p, x => x.CollectionTimeUtc), Values(p, x => trend.TimingTracked ? x.AvgReadMs : null))).ToList()),
+                new PgTrendLine("Avg Read (ms)", Times(p, x => x.CollectionTimeUtc), Values(p, x => x.AvgReadMs))).ToList()),
             new PgTrendPanel("PgIo_Bytes", "Read Bytes/sec", "bytes/s", p.Count == 0 ? Array.Empty<PgTrendLine>() : Measured(
                 new PgTrendLine("Read Bytes/sec", Times(p, x => x.CollectionTimeUtc), Values(p, x => trend.BytesShown ? x.ReadBytesPerSecond : null))).ToList(), v => PgDisplay.Bytes((long)v)),
         }, startUtc, endUtc);
@@ -240,7 +240,7 @@ public partial class ViewerServerTab
             ? await WatchedPanelNoteAsync("pg_io_stats", 0,
                 "No I/O samples for the busiest backend and context in this window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here.", startUtc, endUtc, timer)
             : $"I/O Trend: {trend.Subject}, the busiest backend and context in this window, per second, {BucketSentence(trend.BucketMinutes)}. "
-              + "Avg read ms is blank unless track_io_timing is on."
+              + trend.LatencyNote(t => PgDisplay.Timestamp(t))
               + (trend.WriteCountersTracked ? "" : " This server has no write counters (Amazon Aurora does not write data files), so writes are not plotted."));
     }
 }

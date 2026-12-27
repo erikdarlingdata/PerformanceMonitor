@@ -676,6 +676,36 @@ public sealed class ViewerPostgresTabsTests
         Assert.Equal("0", selfManaged.Writes);
     }
 
+    /// <summary>#13527: without timing no time is shown and the note names the setting. A change names its time, and measured rows get no note.</summary>
+    [Fact]
+    public void TheIoGrid_ShowsNoTimeWithoutTiming_AndTheMeasuredWritesOfARowThatNeverReads()
+    {
+        var at = new DateTime(2026, 3, 5, 10, 0, 0);
+        DarlingPgIoTiming.Summary Timing(params bool[] hourly) =>
+            new DarlingPgIoTiming(hourly.Select((on, i) => new DarlingPgIoTiming.Snapshot(at.AddHours(i), on)).ToArray()).Over(at, at.AddHours(3));
+        var reader = new DarlingPgIoReader.PgIoRow(
+            "client backend", "relation", "normal", Reads: 10, ReadTimeMs: 0, Hits: 5, Extends: 2, ExtendTimeMs: 0, Evictions: 0, Reuses: 0,
+            Writes: 3, WriteTimeMs: 0, OpBytes: 0, WriteCountersTracked: true, StatsReset: null, ReadBytes: 81_920, WriteBytes: 24_576, ExtendBytes: 0,
+            ByteCountersTracked: true, WriteBytesTracked: true, ExtendBytesTracked: true);
+        var checkpointer = reader with { BackendType = "checkpointer", Reads = 0, ReadBytes = 0, ByteCountersTracked = false, ExtendBytesTracked = false };
+        var rows = new[] { reader, checkpointer };
+
+        var off = PgDisplay.IoRows(rows, Timing(false));
+        Assert.All(off, r => Assert.Null(r.ReadTimeMs));
+        Assert.All(off, r => Assert.Equal(PgDisplay.NotApplicableText, r.WriteTimeMs));
+        Assert.All(off, r => Assert.Equal(PgDisplay.NotApplicableText, r.ExtendTimeMs));
+        Assert.Equal(PgDisplay.NotApplicableText, off[0].AvgReadMs);
+        Assert.Contains("track_io_timing is off", PgDisplay.IoTimingNote(rows, Timing(false)), StringComparison.Ordinal);
+        Assert.Equal(PgDisplay.Bytes(24_576), off[1].WriteVolume);
+        Assert.Equal("not measured", off[1].ReadVolume);
+
+        var timed = rows.Select(r => r with { ReadTimeMs = 5, WriteTimeMs = 6 }).ToArray();
+        Assert.Null(PgDisplay.IoTimingNote(timed, Timing(true)));
+        Assert.Equal(5, PgDisplay.IoRows(timed, Timing(true))[0].ReadTimeMs);
+        Assert.Contains("switched on between", PgDisplay.IoTimingNote(timed, Timing(false, true)), StringComparison.Ordinal);
+        Assert.All(PgDisplay.IoRows(timed, Timing(false, true)), r => Assert.Null(r.ReadTimeMs));
+    }
+
     /// <summary>
     /// #3955: across a window holding a postmaster restart, the checkpoint figures a shutdown checkpoint lands in
     /// are blank (the shared reader nulls them), and each of those rows SAYS the restart is why, rather than leaving
@@ -1097,6 +1127,9 @@ public sealed class ViewerPostgresTabsTests
             ["PgIoRow.ReadBytes"] = "ReadVolume — measured on 18, or the estimate marked '(est.)' below it",
             ["PgIoRow.WriteBytes"] = "WriteVolume — same",
             ["PgIoRow.ExtendBytes"] = "not shown: Extends carries the count, and extend VOLUME has no reading the other two do not already give",
+            ["PgIoRow.WriteBytesTracked"] = "WriteVolume — whether the server measures it for this row (#13527)",
+            ["PgIoRow.ExtendBytesTracked"] = "not shown, like ExtendBytes",
+            ["PgIoRow.AnyBytesTracked"] = "OpSize / ReadVolume / WriteVolume — a measured row has no block size and no '(est.)'",
             ["PgIoRow.ByteCountersTracked"] = "ReadVolume / WriteVolume — they read '(est.)' or 'not measured' rather than passing an estimate off as a measurement",
 
             ["PgSlotRow.FirstRetainedWalBytes"] = "RetainedWalTrend — the window's start, as a signed delta",

@@ -241,6 +241,9 @@ CREATE TABLE IF NOT EXISTS collect.pg_io_stats_hourly_state (server_id integer P
         differenced AS (
             SELECT
                 backend_type, object_type, context, stats_reset, op_bytes, writes_tracked, byte_counters_tracked,
+                /* A rollup hour carries its last row's counters, so a volume the server does not report is NULL there too (#13527). */
+                (write_bytes IS NOT NULL) AS write_bytes_tracked,
+                (extend_bytes IS NOT NULL) AS extend_bytes_tracked,
                 CASE WHEN rolled THEN coalesce(i_reads, 0) + CASE WHEN prev_ct >= $2 THEN coalesce(b_reads, 0) ELSE 0 END ELSE GREATEST(reads - LAG(reads) OVER series, 0) END AS d_reads,
                 CASE WHEN rolled THEN coalesce(i_read_time_ms, 0) + CASE WHEN prev_ct >= $2 THEN coalesce(b_read_time_ms, 0) ELSE 0 END ELSE GREATEST(read_time_ms - LAG(read_time_ms) OVER series, 0) END AS d_read_time_ms,
                 CASE WHEN rolled THEN coalesce(i_hits, 0) + CASE WHEN prev_ct >= $2 THEN coalesce(b_hits, 0) ELSE 0 END ELSE GREATEST(hits - LAG(hits) OVER series, 0) END AS d_hits,
@@ -280,7 +283,9 @@ CREATE TABLE IF NOT EXISTS collect.pg_io_stats_hourly_state (server_id integer P
             coalesce(SUM(d_extend_bytes), 0)               AS extend_bytes,
             bool_or(byte_counters_tracked)                 AS byte_counters_tracked,
             CAST(SUM(coalesce(SUM(d_reads), 0)) OVER () AS bigint) AS window_total_reads,
-            SUM(coalesce(SUM(d_read_time_ms), 0)) OVER ()          AS window_total_read_time_ms
+            SUM(coalesce(SUM(d_read_time_ms), 0)) OVER ()          AS window_total_read_time_ms,
+            bool_or(write_bytes_tracked)                   AS write_bytes_tracked,
+            bool_or(extend_bytes_tracked)                  AS extend_bytes_tracked
         FROM differenced
         GROUP BY backend_type, object_type, context
         HAVING coalesce(SUM(d_reads), 0) + coalesce(SUM(d_writes), 0)

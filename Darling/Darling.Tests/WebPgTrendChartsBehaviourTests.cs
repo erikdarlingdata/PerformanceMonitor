@@ -181,6 +181,18 @@ public sealed class WebPgTrendChartsBehaviourTests
         Assert.DoesNotContain(empties, e => e.Contains("no byte counters", StringComparison.Ordinal));
     }
 
+    /* #13450: the note says when the setting changed or is not known, and nothing when it held. */
+    [Fact]
+    public void AChangeOfTrackIoTiming_IsNamedOnThePage_AndASteadySettingIsNot()
+    {
+        var r = Run("ioTimingChanged");
+
+        Assert.Contains("track_io_timing was switched on between", r.GetProperty("changed").GetString(), StringComparison.Ordinal);
+        Assert.Contains("setting is not known before", r.GetProperty("unknown").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("switched", r.GetProperty("steady").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("not known", r.GetProperty("steady").GetString(), StringComparison.Ordinal);
+    }
+
     /* The setting was never collected: io_timing_tracked false is only what the data showed, so the page names both causes and asserts neither. */
     [Fact]
     public void WhenTheTimingSettingWasNeverCollected_TheLatencyStripNamesBothCauses_AndDoesNotStateTheSetting()

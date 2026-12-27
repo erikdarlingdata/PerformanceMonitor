@@ -2134,11 +2134,14 @@ public partial class ViewerServerTab
             : Timed(timer, "PostgreSQL I/O read", _dataService.GetPgIoAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit));
         await AwaitReadWatchingProbeAsync(rowsTask, dataStartTask, "PostgreSQL I/O Stats");
         var rows = rowsTask.Result;
+        var timing = rows.Count == 0
+            ? DarlingPgIoTiming.Summary.Unknown
+            : await Timed(timer, "PostgreSQL I/O timing setting read", _dataService.GetPgIoTimingAsync(_server.ServerId, startUtc, endUtc));
         readFanOut.Release();
 
-        ClientStep(timer, "PostgreSQL I/O stats grid build", () => PgIoStatsGrid.ItemsSource = PgDisplay.IoRows(rows));
+        ClientStep(timer, "PostgreSQL I/O stats grid build", () => PgIoStatsGrid.ItemsSource = PgDisplay.IoRows(rows, timing));
         UpdateTruncationBanner(PgIoStatsDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL I/O Stats"), startUtc);
-        ShowNote(PgIoNote, await WatchedPanelNotePartsAsync("pg_io_stats", rows.Count,
+        ShowNote(PgIoNote, PgDisplay.IoTimingNote(rows, timing) is { } timingNote ? new PanelNoteText(timingNote, null) : await WatchedPanelNotePartsAsync("pg_io_stats", rows.Count,
             "No I/O was recorded in this window.",
             "No backend / object / context combination did any I/O in this window. This view needs "
             + "PostgreSQL 16 or newer, where pg_stat_io exists; below that the collector does not run and "

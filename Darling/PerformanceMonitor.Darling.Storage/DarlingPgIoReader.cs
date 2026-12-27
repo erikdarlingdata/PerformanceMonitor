@@ -51,14 +51,27 @@ public static class DarlingPgIoReader
         long OpBytes,
         bool WriteCountersTracked,
         DateTime? StatsReset,
-        /* PG18's measured byte totals (#2655), summed over the window like every other counter here.
-           ByteCountersTracked is to these what WriteCountersTracked is to the write side: below 18 the
-           columns are NULL and GREATEST(NULL, 0) flattens them to 0, so the zero alone cannot say whether
-           nothing was read or bytes are simply not measured on this version. */
+        /* PG18's measured byte totals (#2655), summed over the window like every other counter here. A NULL
+           column (below 18, or an operation the row never does) sums to 0, so each total has a flag of its
+           own: ByteCountersTracked for the read bytes, then the write and the extend bytes. */
         decimal ReadBytes,
         decimal WriteBytes,
         decimal ExtendBytes,
-        bool ByteCountersTracked);
+        bool ByteCountersTracked,
+        bool WriteBytesTracked = false,
+        bool ExtendBytesTracked = false)
+    {
+        /// <summary>The row holds measured bytes for at least one operation, so nothing in it is an estimate from the block size.</summary>
+        public bool AnyBytesTracked => ByteCountersTracked || WriteBytesTracked || ExtendBytesTracked;
+
+        /// <summary>The bytes read, measured or from the block size. Null when the server reports neither.</summary>
+        public decimal? ReadVolume => ByteCountersTracked ? ReadBytes : Estimated(Reads);
+
+        /// <summary>The bytes written, and null too where the engine has no write counters.</summary>
+        public decimal? WriteVolume => !WriteCountersTracked ? null : WriteBytesTracked ? WriteBytes : Estimated(Writes);
+
+        private decimal? Estimated(long operations) => !AnyBytesTracked && OpBytes > 0 ? (decimal)operations * OpBytes : null;
+    }
 
     /// <summary>
     /// One page of I/O combinations plus the denominators for their shares (#3541 A7).
@@ -105,10 +118,11 @@ public static class DarlingPgIoReader
                    Aurora reports NULL or 0 here across the board, so the C# gate on the registry's engine
                    kind settles it there; a self-managed target reports numbers. */
                 (writes IS NOT NULL) AS writes_tracked,
-                /* Whether the server measures bytes at all — PG18 and above. read_bytes is the probe for
-                   all three: WAL rows legitimately report no extend_bytes, so extend_bytes IS NOT NULL
-                   would answer "not measured" for a row that simply does not extend. */
-                (read_bytes IS NOT NULL) AS byte_counters_tracked
+                /* Measured bytes, PG18 and above. Each volume has its own flag, because a row reports only the
+                   operations its backend does: the checkpointer writes and never reads (#13527). */
+                (read_bytes IS NOT NULL) AS byte_counters_tracked,
+                (write_bytes IS NOT NULL) AS write_bytes_tracked,
+                (extend_bytes IS NOT NULL) AS extend_bytes_tracked
             FROM pg_io_stats
             WHERE server_id = $1
             AND   collection_time >= $2
@@ -140,7 +154,9 @@ public static class DarlingPgIoReader
             bool_or(byte_counters_tracked)                 AS byte_counters_tracked,
             /* #3541 A7: the WINDOW's totals, not the page's - see the remarks. Same on every row. */
             CAST(SUM(coalesce(SUM(d_reads), 0)) OVER () AS bigint) AS window_total_reads,
-            SUM(coalesce(SUM(d_read_time_ms), 0)) OVER ()          AS window_total_read_time_ms
+            SUM(coalesce(SUM(d_read_time_ms), 0)) OVER ()          AS window_total_read_time_ms,
+            bool_or(write_bytes_tracked)                   AS write_bytes_tracked,
+            bool_or(extend_bytes_tracked)                  AS extend_bytes_tracked
         FROM differenced
         GROUP BY backend_type, object_type, context
         /* Anything that moved, ordered by the work that actually costs time. A combination with no
@@ -294,7 +310,9 @@ public static class DarlingPgIoReader
                 reader.GetDecimal(15),
                 reader.GetDecimal(16),
                 reader.GetDecimal(17),
-                !reader.IsDBNull(18) && reader.GetBoolean(18)));
+                !reader.IsDBNull(18) && reader.GetBoolean(18),
+                !reader.IsDBNull(21) && reader.GetBoolean(21),
+                !reader.IsDBNull(22) && reader.GetBoolean(22)));
         }
 
         return new PgIoPage(rows, windowTotalReads, windowTotalReadTimeMs);

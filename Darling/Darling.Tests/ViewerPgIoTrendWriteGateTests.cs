@@ -32,7 +32,7 @@ public sealed class ViewerPgIoTrendWriteGateTests
     public void WithoutWriteCounters_NoWriteRateIsPlotted()
     {
         var points = new[] { Point(writesTracked: false), Point(writesTracked: false) };
-        var trend = new ViewerDataService.PgIoTrend("client backend / normal", 1, points, false, false,
+        var trend = new ViewerDataService.PgIoTrend("client backend / normal", 1, points, DarlingPgIoTiming.Summary.Unknown, false,
             WriteCountersTracked: points.Any(p => p.WriteCountersTracked));
 
         Assert.False(trend.WriteCountersTracked);
@@ -43,7 +43,7 @@ public sealed class ViewerPgIoTrendWriteGateTests
     public void WithWriteCounters_TheMeasuredWriteRateIsPlotted()
     {
         var points = new[] { Point(writesTracked: true) };
-        var trend = new ViewerDataService.PgIoTrend("client backend / normal", 1, points, false, false,
+        var trend = new ViewerDataService.PgIoTrend("client backend / normal", 1, points, DarlingPgIoTiming.Summary.Unknown, false,
             WriteCountersTracked: points.Any(p => p.WriteCountersTracked));
 
         Assert.Equal(3.5, trend.WritesPerSecondOf(points[0]));

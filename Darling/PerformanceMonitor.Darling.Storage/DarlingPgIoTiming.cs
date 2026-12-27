@@ -1,0 +1,216 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Npgsql;
+
+namespace PerformanceMonitor.Darling.Storage;
+
+/// <summary>
+/// The target's <c>track_io_timing</c> over a window, from the settings snapshots <c>get_pg_server_config_changes</c> reads (#13450).
+/// <para>A snapshot proves the value at its own time only. Two equal neighbours prove it for the time between them, and two that differ leave
+/// that time undecided. The newest snapshot speaks for the time after it, up to <see cref="DarlingPgServerConfigReader.BaselineReach"/>.</para>
+/// </summary>
+public sealed class DarlingPgIoTiming
+{
+    /// <summary>A snapshot at the edge of a run of equal values.</summary>
+    public readonly record struct Snapshot(DateTime TimeUtc, bool On);
+
+    /// <summary>The value moved to <paramref name="On"/> somewhere between two snapshots.</summary>
+    public readonly record struct Change(DateTime AfterUtc, DateTime SeenUtc, bool On);
+
+    /// <summary>A stretch with timing on. <paramref name="Confirmed"/> is false where only an earlier snapshot says so.</summary>
+    public readonly record struct TimedSpan(DateTime FromUtc, DateTime ToUtc, bool Confirmed);
+
+    /// <summary>The first and last snapshot of each run of equal values, oldest first. $1 server_id, $2/$3 window, $4/$5 how far before and
+    /// after it a neighbouring snapshot is looked for (naive UTC). The row filters are <see cref="DarlingPgServerConfigReader.ConfigChangesSql"/>'s.</summary>
+    public const string SettingRunsSql = """
+        WITH seen AS (
+            SELECT
+                c.collection_time,
+                lower(c.setting) = 'on' AS is_on
+            FROM pg_server_config AS c
+            WHERE c.server_id = $1
+            AND   c.name = 'track_io_timing'
+            AND   c.setting IS NOT NULL
+            AND   c.collection_time >= $4
+            AND   c.collection_time <= $5
+            AND   c.collection_time >= coalesce((
+                      SELECT max(b.collection_time)
+                      FROM pg_server_config AS b
+                      WHERE b.server_id = $1
+                      AND   b.collection_time <= $2
+                      AND   b.collection_time >= $4), $2)
+            AND   c.collection_time <= coalesce((
+                      SELECT min(a.collection_time)
+                      FROM pg_server_config AS a
+                      WHERE a.server_id = $1
+                      AND   a.collection_time >= $3
+                      AND   a.collection_time <= $5), $3)
+            AND   coalesce(c.source, '') NOT IN ('client', 'session', 'override')
+            AND   c.database_name IS NULL
+            AND   c.role_name IS NULL
+            AND   NOT (coalesce(c.source, '') = 'database' AND c.vartype IS NULL)
+        ),
+        neighbours AS (
+            SELECT
+                collection_time,
+                is_on,
+                LAG(is_on)  OVER (ORDER BY collection_time) AS before_on,
+                LEAD(is_on) OVER (ORDER BY collection_time) AS after_on
+            FROM seen
+        )
+        SELECT collection_time, is_on
+        FROM neighbours
+        WHERE before_on IS DISTINCT FROM is_on
+        OR    after_on  IS DISTINCT FROM is_on
+        ORDER BY collection_time
+        """;
+
+    private readonly IReadOnlyList<Snapshot> _snapshots;
+
+    public DarlingPgIoTiming(IReadOnlyList<Snapshot> snapshots)
+    {
+        ArgumentNullException.ThrowIfNull(snapshots);
+        _snapshots = snapshots;
+    }
+
+    public static async Task<DarlingPgIoTiming> ReadAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var start = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified);
+        var end = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified);
+        await using var command = postgres.CreateCommand(SettingRunsSql);
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(start);
+        command.Parameters.AddWithValue(end);
+        command.Parameters.AddWithValue(start - DarlingPgServerConfigReader.BaselineReach);
+        command.Parameters.AddWithValue(end + DarlingPgServerConfigReader.BaselineReach);
+        var snapshots = new List<Snapshot>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            snapshots.Add(new Snapshot(reader.GetDateTime(0), reader.GetBoolean(1)));
+        }
+
+        return new DarlingPgIoTiming(snapshots);
+    }
+
+    private DateTime KnownToUtc => _snapshots[^1].TimeUtc + DarlingPgServerConfigReader.BaselineReach;
+
+    /// <summary>The stretches with timing on.</summary>
+    public IReadOnlyList<TimedSpan> TimedSpans()
+    {
+        var spans = new List<TimedSpan>();
+        var from = 0;
+        for (var i = 0; i < _snapshots.Count; i++)
+        {
+            var last = i == _snapshots.Count - 1;
+            if (!last && _snapshots[i + 1].On == _snapshots[i].On)
+            {
+                continue;
+            }
+
+            if (_snapshots[i].On)
+            {
+                spans.Add(new TimedSpan(_snapshots[from].TimeUtc, _snapshots[i].TimeUtc, true));
+                if (last)
+                {
+                    spans.Add(new TimedSpan(_snapshots[from].TimeUtc, KnownToUtc, false));
+                }
+            }
+
+            from = i + 1;
+        }
+
+        return spans;
+    }
+
+    /// <summary>What the history says about the time from <paramref name="fromUtc"/> to <paramref name="toUtc"/>.</summary>
+    public Summary Over(DateTime fromUtc, DateTime toUtc)
+    {
+        if (_snapshots.Count == 0 || _snapshots[0].TimeUtc >= toUtc || KnownToUtc <= fromUtc)
+        {
+            return Summary.Unknown;
+        }
+
+        var changes = new List<Change>();
+        for (var i = 1; i < _snapshots.Count; i++)
+        {
+            var (before, after) = (_snapshots[i - 1], _snapshots[i]);
+            if (before.On != after.On && before.TimeUtc < toUtc && after.TimeUtc > fromUtc)
+            {
+                changes.Add(new Change(before.TimeUtc, after.TimeUtc, after.On));
+            }
+        }
+
+        return new Summary(
+            Known: true,
+            On: _snapshots.LastOrDefault(s => s.TimeUtc <= toUtc).On,
+            EverOn: TimedSpans().Any(s => s.FromUtc < toUtc && s.ToUtc > fromUtc),
+            Changes: changes,
+            UnknownBeforeUtc: _snapshots[0].TimeUtc > fromUtc ? _snapshots[0].TimeUtc : null,
+            UnknownAfterUtc: KnownToUtc < toUtc ? KnownToUtc : null);
+    }
+
+    /// <param name="Known">False when no snapshot speaks for any part of the time asked about.</param>
+    /// <param name="On">The newest value at the end of it.</param>
+    /// <param name="EverOn">Timing was on for some part of it.</param>
+    /// <param name="Changes">Oldest first.</param>
+    /// <param name="UnknownBeforeUtc">The first snapshot, when the time asked about starts before it.</param>
+    /// <param name="UnknownAfterUtc">Where the newest snapshot stops speaking, when the time asked about ends after it.</param>
+    public sealed record Summary(
+        bool Known, bool On, bool EverOn, IReadOnlyList<Change> Changes, DateTime? UnknownBeforeUtc, DateTime? UnknownAfterUtc)
+    {
+        public static Summary Unknown { get; } = new(false, false, false, Array.Empty<Change>(), null, null);
+
+        /// <summary>For figures summed over the whole time: null when not known, and true only when timing was on without a change.</summary>
+        public bool? OnThroughout => Known ? On && Changes.Count == 0 : null;
+
+        /// <summary>When the setting changed, or null when it did not.</summary>
+        public string? ChangeSentence(Func<DateTime, string> formatTime)
+        {
+            ArgumentNullException.ThrowIfNull(formatTime);
+            if (Changes.Count == 0)
+            {
+                return null;
+            }
+
+            const int named = 3;
+            var parts = Changes.TakeLast(named)
+                .Select(c => $"switched {(c.On ? "on" : "off")} between {formatTime(c.AfterUtc)} and {formatTime(c.SeenUtc)}");
+            var earlier = Changes.Count > named ? $" It also changed {CountText(Changes.Count - named)} before that." : "";
+            return $"track_io_timing was {string.Join(", then ", parts)}.{earlier}";
+        }
+
+        /// <summary>Which part of the time has no known setting, or null when all of it has one.</summary>
+        public string? UnknownSentence(Func<DateTime, string> formatTime)
+        {
+            ArgumentNullException.ThrowIfNull(formatTime);
+            if (!Known)
+            {
+                return "No settings snapshot covers this time, so it is not known whether track_io_timing was on.";
+            }
+
+            return (UnknownBeforeUtc, UnknownAfterUtc) switch
+            {
+                ({ } before, { } after) => $"The track_io_timing setting is not known before {formatTime(before)} or after {formatTime(after)}.",
+                ({ } before, null) => $"The track_io_timing setting is not known before {formatTime(before)}.",
+                (null, { } after) => $"The track_io_timing setting is not known after {formatTime(after)}.",
+                _ => null,
+            };
+        }
+
+        private static string CountText(int times) => times == 1 ? "once" : times + " times";
+    }
+}

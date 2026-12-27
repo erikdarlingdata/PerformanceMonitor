@@ -34,13 +34,37 @@ export const PG_IO_SUMMARY_STATS = [
    and, printed as a latency, the most reassuring wrong number on the page. */
 /* The bucket's single worst interval is drawn in the ramp's light grey: beside its pooled twin in the ramp's second blue, two lines of one hue cannot be told apart in the legend. */
 const PEAK_COLOR = "#e0e0e0";
+/* #13450: when track_io_timing changed, and null when it did not. The setting is read from snapshots, so a change lies between two of them. */
+function ioTimingChangeText(data) {
+  const changes = (data && data.io_timing_changes) || [];
+  if (!changes.length) return null;
+  return "track_io_timing was " + changes.slice(-3).map((c) => "switched " + (c.switched_on ? "on" : "off") + " between " + localTime(c.after) + " and " + localTime(c.seen_at)).join(", then ") + "."
+    + (changes.length > 3 ? " It also changed before that." : "");
+}
+/* The I/O trend's note: a change, and the part of the range whose setting is not known. */
+function ioTrendTimingNote(data) {
+  const change = ioTimingChangeText(data);
+  const before = data && data.io_timing_unknown_before;
+  const after = data && data.io_timing_unknown_after;
+  const bounds = [before ? "before " + localTime(before) : null, after ? "after " + localTime(after) : null].filter(Boolean).join(" or ");
+  return [
+    change ? change + " Read latency is drawn only where it was on." : null,
+    bounds ? "The track_io_timing setting is not known " + bounds + ", so no read latency is drawn there." : null,
+  ].filter(Boolean).join(" ") || null;
+}
+/* The I/O grid's note: its rows sum the whole range, so a change inside it leaves no time to show. */
+export function pgIoTimingNote(data) {
+  const change = ioTimingChangeText(data);
+  return change ? change + " These rows cover both sides of that, so no time is shown." : null;
+}
 /* #7394: avg_read_ms is null on every point for two different reasons, and the page says only the one the payload proves. The server's
    track_io_timing setting is stated only when get_pg_io_trend reports it as the target's own collected setting (io_timing_tracked false and an
-   io_timing_source that is not "inferred"). With timing on, null means the pair did no reads. Otherwise the page cannot tell which, so it says so. */
+   io_timing_source that is not "unknown"). With timing on, null means the pair did no reads. Otherwise the page cannot tell which, so it says so. */
 function noReadLatencyText(data) {
   const prefix = "No read latency in this window: ";
+  if (data && ((data.io_timing_changes || []).length || data.io_timing_unknown_before || data.io_timing_unknown_after)) return prefix + "this backend and context did no reads while the server is known to have timed them.";
   if (data && data.io_timing_tracked === true) return prefix + "this backend and context did no reads here, so there is no read time to average.";
-  if (data && data.io_timing_tracked === false && !String(data.io_timing_source || "inferred").startsWith("inferred")) {
+  if (data && data.io_timing_tracked === false && !String(data.io_timing_source || "unknown").startsWith("unknown")) {
     return prefix + "the server has track_io_timing off (the default), so PostgreSQL does not time reads and there is no latency to chart.";
   }
   return prefix + "either this backend and context did no reads here, or the server is not timing reads (track_io_timing off, the default), and this page cannot tell which.";
@@ -89,6 +113,8 @@ export function pgIoTrendSpecs(ctx) {
       unit: "ms",
       emptyText: empty,
       noSeriesText: noReadLatencyText,
+      noteFrom: ioTrendTimingNote,
+      noteQuiet: true,
     },
     {
       ...common,
