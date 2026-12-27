@@ -100,7 +100,7 @@ public sealed class RangeBeforeServerAddedToolTests : IClassFixture<SharedDuckDb
         }
 
         /* Removed and added again: the server ran in the range. */
-        await SeedRunAsync("wait_stats", before.AddHours(-1));
+        await SeedRunsAsync(before.AddHours(-1));
         Assert.NotEqual(line, MessageOf(await AskAsync(read, before, _added)));
     }
 
@@ -149,7 +149,7 @@ public sealed class RangeBeforeServerAddedToolTests : IClassFixture<SharedDuckDb
         return JsonDocument.Parse(answer).RootElement.Clone();
     }
 
-    private async Task SeedRowsAsync(DateTime at)
+    private async Task SeedRunsAsync(DateTime at)
     {
         foreach (var collector in new[]
         {
@@ -159,7 +159,11 @@ public sealed class RangeBeforeServerAddedToolTests : IClassFixture<SharedDuckDb
         {
             await SeedRunAsync(collector, at);
         }
+    }
 
+    private async Task SeedRowsAsync(DateTime at)
+    {
+        await SeedRunsAsync(at);
         await ExecAsync("INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type) VALUES ($1, $2, $3, $4, 'SOS_SCHEDULER_YIELD')",
             _nextId++, at, _serverId, ServerName);
         await ExecAsync("INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb, "
