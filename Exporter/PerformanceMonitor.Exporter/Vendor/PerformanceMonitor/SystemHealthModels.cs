@@ -418,7 +418,7 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
     /// <summary>
     /// One potential-IO-issue row, shredded from the IO_SUBSYSTEM component of an
     /// <c>sp_server_diagnostics_component_result</c> event. Mirrors sp_HealthParser's <c>*_IOIssues</c> table.
-    /// One record per (event, file path) with durations summed, so an event with two pending files yields two records.
+    /// One record per (event, file path) with the longest duration, so an event with two pending files yields two records.
     /// </summary>
     public sealed record IoIssuesRecord
     {
