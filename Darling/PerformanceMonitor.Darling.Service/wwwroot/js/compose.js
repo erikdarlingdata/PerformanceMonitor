@@ -328,7 +328,7 @@ export async function renderComposedInto(body, panelSpec, scope, opts = {}) {
     /* The run endpoint's partial-window notice (#1665, #4953): a caveat that the panel did not cover the whole
        requested window. The chosen tier's retention could not cover it, OR the panel's own data starts after
        the window does, OR the row cap truncated the result. Good data, honestly caveated, above the chart.
-       No notice means the window was served whole. */
+       No notice means no gap. */
     /* #7668: the validator's warnings for this panel (a /sec perfmon counter charted as its running total), the same sentences a save shows (#7565). They
        are advice about the definition, drawn as a note on the panel; the stored definition is never changed. A panel with none draws nothing extra. */
     for (const warning of savedViewWarnings(data).reverse()) nodes.unshift(noticeStrip(warning));

@@ -677,7 +677,7 @@ public sealed class ConnectAfterDefinitionEditTests
 
         var install = source.IndexOf("server.Runtime = runtime;", connect, StringComparison.Ordinal);
         var upsert = source.IndexOf("DarlingObservability.UpsertServerAsync(_postgres!, runtime", connect, StringComparison.Ordinal);
-        var onLoad = source.IndexOf("var watermarks = await ReadSeedWatermarksAsync(_postgres!, serverId", connect, StringComparison.Ordinal);
+        var onLoad = source.IndexOf("var watermarks = await ReadCollectorWatermarksAsync(_postgres!, serverId", connect, StringComparison.Ordinal);
         Assert.True(install > connect && upsert > install && onLoad > upsert);
 
         var checks = new System.Collections.Generic.List<int>();

@@ -1360,7 +1360,7 @@
         <!-- Pinned action bar (#2063) — outside the tabs, visible on every tab. -->
         <Border Grid.Row="2" Background="{DynamicResource BackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
             <WrapPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="16,10,16,12">
-                <Button Content="_Save" Click="SaveButton_Click" Style="{DynamicResource AccentButton}" Margin="0,0,8,0"/>
+                <Button x:Name="SaveButton" Content="_Save" Click="SaveButton_Click" Style="{DynamicResource AccentButton}" Margin="0,0,8,0"/>
                 <Button Content="_Close" Click="CloseButton_Click" IsCancel="True"/>
             </WrapPanel>
         </Border>

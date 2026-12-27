@@ -304,6 +304,25 @@ public class BlockingWaitDuckDbTests : IClassFixture<SharedDuckDbFixture>, IDisp
         Assert.Equal(17, row.BlockingReports);
     }
 
+    /// <summary>#13588: each hour picks its own source. The 02:00 hour has a report, so its snapshot wait is left out. The 05:00 and
+    /// 23:00 hours have snapshots only, and their waits count.</summary>
+    [Fact]
+    public async Task TheDailySummary_PicksTheBlockingSourcePerHour()
+    {
+        var day = DateTime.UtcNow.Date.AddDays(-1);
+        await SeedWaitAsync(52, 51, day.AddHours(2), reports: 2);
+        await SeedWaitAsync(60, 51, day.AddHours(2).AddMinutes(10), reports: 12, dmv: true);
+        await SeedWaitAsync(53, 51, day.AddHours(5), reports: 3, dmv: true);
+        await SeedWaitAsync(54, 51, day.AddHours(23), reports: 4, dmv: true);
+
+        var row = Assert.Single(await new LocalDataService(_duckDb).GetDailySummaryRangeAsync(ServerId, day, day.AddDays(1)));
+
+        Assert.Equal(3, row.BlockingEvents);
+        Assert.Equal(9, row.BlockingReports);
+        Assert.Equal(20_000, row.MaxBlockDurationMs);
+        Assert.Equal(2, row.SignalSourcesPresent);
+    }
+
     /* ── #5644 wave-1 review: sub-millisecond starts and NULL times ── */
 
     private sealed record Edge(int Blocked, int Blocker, DateTime? Time, long? Wait);

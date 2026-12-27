@@ -514,6 +514,7 @@ ORDER BY h.collector_name";
         {
             /* The schedule is never memoized: it is a pure lookup, so a hit stamps the cadence in force now. */
             ApplyScheduledFrequencies(memoCopies, serverId, CollectorFrequencyMinutes);
+            ApplyScheduledEnabled(memoCopies, serverId, CollectorEnabled);
             return memoCopies;
         }
 
@@ -818,6 +819,7 @@ GROUP BY collector_name";
         }
 
         ApplyScheduledFrequencies(items, serverId, CollectorFrequencyMinutes);
+        ApplyScheduledEnabled(items, serverId, CollectorEnabled);
         return items;
     }
 
@@ -861,6 +863,16 @@ GROUP BY collector_name";
     /// beside <see cref="DefaultCollectorFrequencyMinutes"/>. Process-wide, so a test that sets it runs alone.
     /// </summary>
     internal static Func<int, string, bool?>? DefaultCollectorEnabled { get; set; }
+
+    /// <summary>#13511: marks each row whose collector the schedule has switched off on <paramref name="serverId"/>.</summary>
+    internal static void ApplyScheduledEnabled(
+        IEnumerable<CollectorHealthRow> rows, int serverId, Func<int, string, bool?>? collectorEnabled)
+    {
+        foreach (var row in rows)
+        {
+            row.SwitchedOff = collectorEnabled?.Invoke(serverId, row.CollectorName) == false;
+        }
+    }
 
     /// <summary>
     /// #4999: stamps each catalog row with its scheduled interval, resolved as the scheduler does, so an on-load collector
@@ -1157,9 +1169,14 @@ LIMIT $3";
     /// </summary>
     public async Task<List<CollectionLogRow>> GetCollectionLogByCollectorAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
     {
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-        command.CommandText = @"
+        /* #7256: the view opens every Parquet file of the table however short the window is, and a time strip reads this on each load. */
+        return await ReadWindowSkippingEmptyArchiveAsync("collection_log", "collection_time", startUtc, ReadAsync, System.Threading.CancellationToken.None);
+
+        async Task<List<CollectionLogRow>> ReadAsync(string relation)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            command.CommandText = $@"
 SELECT
     collector_name,
     collection_time,
@@ -1171,38 +1188,39 @@ SELECT
     error_message,
     server_name,
     read_source
-FROM v_collection_log
+FROM {relation}
 WHERE server_id = $1
 AND   collector_name = $2
 AND   collection_time > $3
 AND   collection_time <= $4
 ORDER BY collection_time DESC";
 
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = collectorName });
-        command.Parameters.Add(new DuckDBParameter { Value = startUtc });
-        command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = collectorName });
+            command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = endUtc });
 
-        var items = new List<CollectionLogRow>();
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            items.Add(new CollectionLogRow
+            var items = new List<CollectionLogRow>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
             {
-                CollectorName = reader.GetString(0),
-                CollectionTime = reader.GetDateTime(1),
-                DurationMs = reader.IsDBNull(2) ? null : (int?)Convert.ToInt32(reader.GetValue(2)),
-                SqlDurationMs = reader.IsDBNull(3) ? null : (int?)Convert.ToInt32(reader.GetValue(3)),
-                DuckDbDurationMs = reader.IsDBNull(4) ? null : (int?)Convert.ToInt32(reader.GetValue(4)),
-                RowsCollected = reader.IsDBNull(5) ? null : (int?)Convert.ToInt32(reader.GetValue(5)),
-                Status = reader.GetString(6),
-                ErrorMessage = reader.IsDBNull(7) ? null : reader.GetString(7),
-                ServerName = reader.IsDBNull(8) ? null : reader.GetString(8),
-                ReadSource = reader.IsDBNull(9) ? null : reader.GetString(9)
-            });
-        }
+                items.Add(new CollectionLogRow
+                {
+                    CollectorName = reader.GetString(0),
+                    CollectionTime = reader.GetDateTime(1),
+                    DurationMs = reader.IsDBNull(2) ? null : (int?)Convert.ToInt32(reader.GetValue(2)),
+                    SqlDurationMs = reader.IsDBNull(3) ? null : (int?)Convert.ToInt32(reader.GetValue(3)),
+                    DuckDbDurationMs = reader.IsDBNull(4) ? null : (int?)Convert.ToInt32(reader.GetValue(4)),
+                    RowsCollected = reader.IsDBNull(5) ? null : (int?)Convert.ToInt32(reader.GetValue(5)),
+                    Status = reader.GetString(6),
+                    ErrorMessage = reader.IsDBNull(7) ? null : reader.GetString(7),
+                    ServerName = reader.IsDBNull(8) ? null : reader.GetString(8),
+                    ReadSource = reader.IsDBNull(9) ? null : reader.GetString(9)
+                });
+            }
 
-        return items;
+            return items;
+        }
     }
 }
 
@@ -1670,6 +1688,9 @@ public class CollectorHealthRow
     /// <summary>#6912: this collector does not run on the server's engine, so whatever it logged before the gate existed reads as not collected.
     /// Stamped by the Collection Health tab's refresh from the same gate <c>get_collection_health</c> lists it with.</summary>
     public bool EngineGated { get; set; }
+
+    /// <summary>#13511: the schedule has this collector switched off on the server. Stamped with the scheduled interval.</summary>
+    public bool SwitchedOff { get; set; }
 
     /// <summary>#6912: the engine's own sentence for a gated collector (<see cref="CollectorEngineCapability.NotCollectedMessage"/>), shown in the Note
     /// column. Null for a collector the engine runs.</summary>

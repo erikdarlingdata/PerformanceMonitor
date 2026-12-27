@@ -672,9 +672,10 @@ public sealed partial class ViewerDataService
         List<(CollectorHealthRow Row, double Avg, double P95, double Max)> costs, int serverId,
         IReadOnlyList<CollectorScheduleRow> scheduleOverrides, IReadOnlySet<string>? engineGated)
     {
-        var running = engineGated is null || engineGated.Count == 0
-            ? costs
-            : costs.Where(c => !engineGated.Contains(c.Row.CollectorName)).ToList();
+        /* #13511: a collector switched off on this server keeps its old runs in the window and costs the next sweep nothing. */
+        var running = costs
+            .Where(c => engineGated?.Contains(c.Row.CollectorName) != true && !IsSwitchedOff(c.Row.CollectorName, serverId, scheduleOverrides))
+            .ToList();
 
         /* A name the catalog does not know is left unstamped (frequency 0), which the ranking and the roll-up both skip: the service's rule. */
         ApplyScheduledFrequencies(
@@ -683,6 +684,17 @@ public sealed partial class ViewerDataService
         /* The statement's p95 is always the upper bound of a duration bucket (P95Bucketed), as the service's reader marks it. */
         return SweepPressureReport.Build(running.Select(c =>
             new SweepCollectorCost(c.Row.CollectorName, c.Avg, c.P95, P95Bucketed: true, c.Max, c.Row.FrequencyMinutes)));
+    }
+
+    private static bool IsSwitchedOff(string collectorName, int serverId, IReadOnlyList<CollectorScheduleRow> overrides)
+    {
+        if (!CollectorScheduleDefaults.All.TryGetValue(collectorName, out var shipped))
+        {
+            return false;
+        }
+
+        var (perServer, fleet) = CollectorScheduleDefaults.SelectScheduleOverrides(collectorName, serverId, overrides);
+        return !(perServer?.Enabled ?? fleet?.Enabled ?? shipped.DefaultEnabled);
     }
 
     /// <summary>

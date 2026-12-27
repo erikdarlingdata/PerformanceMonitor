@@ -59,7 +59,7 @@ public sealed class SettingsWindowTabsTests : IDisposable
                 .Where(x => SettingsWindow.TabOf(x.Element) is null)
                 .Select(x => x.Name)
                 .OrderBy(n => n, StringComparer.Ordinal);
-            Assert.Equal(new[] { "SettingsReadOnlyBanner", "SettingsScopeText", "SettingsTabs" }, offTab);
+            Assert.Equal(new[] { "SaveButton", "SettingsReadOnlyBanner", "SettingsScopeText", "SettingsTabs" }, offTab);
 
             /* And every tab a control sits on is one the tab strip shows. */
             var tabs = window.SettingsTabs.Items.OfType<TabItem>().ToList();

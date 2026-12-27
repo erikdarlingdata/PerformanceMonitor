@@ -619,6 +619,7 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
             const string neverRan = "object_inventory";
             const string disabled = "object_dependencies";
             const string otherEngine = "pg_index_bloat";
+            const string quarterly = "pvs_stats";
             await RegisterServerAsync(connection, serverId, server, ct);
             await SetSqlServerKindAsync(connection, ct);
 
@@ -636,9 +637,22 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
             await SetRunTimeAsync(connection, serverId, disabled, runAt, ct, enabled: false);
             await SetFleetRunTimeAsync(connection, otherEngine, runAt, ct);
 
+            /* Older than the log is kept: only the collector's own row shows the run. */
+            var quarterlyRun = now.AddDays(-70);
+            await SetScheduleAsync(connection, serverId, quarterly, 90 * 1440, enabled: true, ct);
+            await SetFleetRunTimeAsync(connection, quarterly, runAt, ct);
+            await using (var row = new NpgsqlCommand(
+                "INSERT INTO collect.pvs_stats (collection_id, collection_time, server_id, server_name, database_name) VALUES (1, $1, $2, $3, 'db')", connection))
+            {
+                row.Parameters.AddWithValue(DateTime.SpecifyKind(quarterlyRun, DateTimeKind.Unspecified));
+                row.Parameters.AddWithValue(serverId);
+                row.Parameters.AddWithValue(server);
+                await row.ExecuteNonQueryAsync(ct);
+            }
+
             using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetCollectionHealth(postgres, server, cancellationToken: ct));
             var rows = doc.RootElement.GetProperty("collectors").EnumerateArray().ToDictionary(r => r.GetProperty("collector").GetString()!);
-            Assert.Equal(new[] { DailyCollector, neverRan, MinuteCollector }.Order(), rows.Keys.Order());
+            Assert.Equal(new[] { DailyCollector, neverRan, quarterly, MinuteCollector }.Order(), rows.Keys.Order());
 
             var missed = rows[DailyCollector];
             Assert.Equal("NO_RECENT_RUN", missed.GetProperty("status").GetString());
@@ -647,12 +661,16 @@ public sealed class CollectionHealthRunTimeFieldsLiveTests
             Assert.Equal(CollectorRunTime.Format(runAt), missed.GetProperty("run_at").GetString());
             Assert.True(ParseUtc(missed.GetProperty("next_run_utc")) > now);
 
+            Assert.Equal("NO_RECENT_RUN", rows[quarterly].GetProperty("status").GetString());
+            Assert.True(Math.Abs((ParseUtc(rows[quarterly].GetProperty("last_run")) - quarterlyRun).TotalSeconds) < 1);
+            Assert.True(ParseUtc(rows[quarterly].GetProperty("next_run_utc")) > now.AddDays(18));
+
             Assert.Equal("NEVER_RUN", rows[neverRan].GetProperty("status").GetString());
             Assert.Equal(JsonValueKind.Null, rows[neverRan].GetProperty("last_run").ValueKind);
             Assert.Equal(JsonValueKind.Null, rows[neverRan].GetProperty("run_time_note").ValueKind);
 
             Assert.Equal(before.RootElement.GetProperty("sweep_pressure").GetRawText(), doc.RootElement.GetProperty("sweep_pressure").GetRawText());
-            Assert.Equal(CollectorDetailNote.Build(1, 1, 0, 0, noRunCount: 2), doc.RootElement.GetProperty("collector_detail_note").GetString());
+            Assert.Equal(CollectorDetailNote.Build(1, 1, 0, 0, noRunCount: 3), doc.RootElement.GetProperty("collector_detail_note").GetString());
 
             bodySucceeded = true;
         }

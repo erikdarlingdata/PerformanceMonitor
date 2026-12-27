@@ -539,7 +539,7 @@ internal static class DiagnosticsBundle
 
         foreach (var project in config.GoogleCloud?.AllowedProjects ?? new List<string>())
         {
-            aliaser.AddName(AliasKind.Role, project?.Trim());
+            SeedGoogleProject(aliaser, project);
         }
 
         aliaser.AddName(AliasKind.Role, config.AzureMonitor?.TenantId?.Trim());
@@ -828,7 +828,7 @@ internal static class DiagnosticsBundle
     }
 
     /// <summary>
-    /// Registers an Azure resource id for the name set (#12299): the id, its subscription and its server name, so each is replaced wherever it
+    /// Registers an Azure resource id for the name set (#12299): the id, its subscription, resource group and server name, so each is replaced wherever it
     /// turns up. The id is an identifier, not a secret, but it names an account's subscription.
     /// </summary>
     internal static void SeedAzureResourceId(BundleAliaser aliaser, string? resourceId)
@@ -841,9 +841,12 @@ internal static class DiagnosticsBundle
 
         aliaser.AddName(AliasKind.Role, id);
         aliaser.AddName(AliasKind.Role, AzureResourceSettings.SubscriptionOf(id));
+        aliaser.AddName(AliasKind.Role, AzureResourceSettings.ResourceGroupOf(id));
+        aliaser.AddName(AliasKind.Host, AzureResourceSettings.ServerNameOf(id));
     }
 
-    /// <summary>Registers a Google resource name and its project for the name set (#13213), so each is replaced wherever it turns up.</summary>
+    /// <summary>Registers a Google resource name, its project, cluster and instance for the name set (#13213), so each is replaced
+    /// wherever it turns up. The region names no one and stays readable.</summary>
     internal static void SeedGoogleResourceName(BundleAliaser aliaser, string? resourceName)
     {
         var name = GoogleResourceSettings.Normalize(resourceName);
@@ -853,7 +856,26 @@ internal static class DiagnosticsBundle
         }
 
         aliaser.AddName(AliasKind.Role, name);
-        aliaser.AddName(AliasKind.Role, GoogleResourceSettings.ProjectOf(name));
+        if (GoogleResourceSettings.Parse(name) is { } parts)
+        {
+            SeedGoogleProject(aliaser, parts.Project);
+            aliaser.AddName(AliasKind.Host, parts.Cluster);
+            aliaser.AddName(AliasKind.Host, parts.Instance);
+        }
+    }
+
+    /// <summary>Registers a Google project id, and for one that carries its organization's domain (<c>example.com:my-project</c>)
+    /// the domain and the bare id too.</summary>
+    private static void SeedGoogleProject(BundleAliaser aliaser, string? project)
+    {
+        var id = project?.Trim();
+        var colon = id?.IndexOf(':', StringComparison.Ordinal) ?? -1;
+        aliaser.AddName(AliasKind.Role, id);
+        if (colon > 0)
+        {
+            aliaser.AddDomain(id![..colon]);
+            aliaser.AddName(AliasKind.Role, id[(colon + 1)..]);
+        }
     }
 
     /// <summary>Registers the host of each Patroni address (#12875), masked as a server host is.</summary>
@@ -874,7 +896,7 @@ internal static class DiagnosticsBundle
         TimeSpan.FromSeconds(1));
 
     /// <summary>
-    /// Registers an AWS role for the name set (#5452): the role ARN and its 12-digit account id, or the account id alone, and
+    /// Registers an AWS role for the name set (#5452): the role ARN, its name and its 12-digit account id, or the account id alone, and
     /// the external ID as a secret. The ID is never printed, only found and removed wherever it turns up.
     /// </summary>
     internal static void SeedAwsRole(BundleAliaser aliaser, string? roleOrAccount, string? externalId)
@@ -903,6 +925,8 @@ internal static class DiagnosticsBundle
             {
                 /* The ARN itself is already registered; an account id that could not be read adds nothing more. */
             }
+
+            aliaser.RegisterArns(role);
         }
 
         aliaser.AddSecret(externalId?.Trim());

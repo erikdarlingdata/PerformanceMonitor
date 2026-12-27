@@ -57,6 +57,33 @@ public sealed record CollectorNoRunRow(
 /// </summary>
 public static class CollectorRunTimeReads
 {
+    /// <summary>
+    /// The time of the newest row <paramref name="collectorName"/> stored for the server, within <paramref name="lookback"/> of
+    /// <paramref name="untilUtc"/> (#13428). Asked only when the look back is longer than <c>collection_log</c> is kept, else null: a
+    /// collector's own rows can be kept longer than the log. A run that stored no row leaves nothing here.
+    /// </summary>
+    public static async Task<DateTime?> ReadNewestCollectedRowAsync(
+        NpgsqlConnection connection, int serverId, string collectorName, TimeSpan lookback, DateTime untilUtc, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        if (lookback <= TimeSpan.FromDays(DarlingRetentionHorizons.CollectionLogRetentionDays)
+            || CollectorCatalog.Find(collectorName) is not { } definition)
+        {
+            return null;
+        }
+
+        /* The table and column names are the catalog's own, never input. */
+        var time = definition.PrefixTimeColumnName;
+        await using var command = new NpgsqlCommand(
+            $"SELECT t.{time} FROM collect.{definition.TargetTable} AS t WHERE t.server_id = $1 AND t.{time} >= $2 AND t.{time} < $3 ORDER BY t.{time} DESC LIMIT 1",
+            connection);
+        command.CommandTimeout = commandTimeoutSeconds;
+        AddServerId(command, serverId);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(untilUtc - lookback, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(untilUtc, DateTimeKind.Unspecified) });
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime newest ? DateTime.SpecifyKind(newest, DateTimeKind.Utc) : null;
+    }
+
     /// <summary>The fleet row and this server's row, the only two layers <see cref="CollectorScheduleResolver.ResolveSchedule"/>
     /// reads for one server. $1 server_id. The table is small (one row per override), so this is one cheap read.</summary>
     public const string ScheduleSql = """
@@ -166,6 +193,19 @@ public static class CollectorRunTimeReads
             : await ReadLastRunsAsync(
                 postgres, serverId, await WithoutGatedAsync(postgres, serverId, missing, layered, commandTimeoutSeconds, cancellationToken),
                 commandTimeoutSeconds, cancellationToken);
+
+        /* #13428: a run older than the log is kept can still show in the collector's own rows, where the service looks too. */
+        for (var i = 0; i < lastRuns.Count; i++)
+        {
+            var lookback = CollectorRunTime.LastRunFloor(timed[lastRuns[i].Name]);
+            if (lastRuns[i].LastRun is null && lookback > TimeSpan.FromDays(DarlingRetentionHorizons.CollectionLogRetentionDays))
+            {
+                await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+                var collected = await ReadNewestCollectedRowAsync(
+                    connection, serverId, lastRuns[i].Name, lookback, nowUtc, commandTimeoutSeconds, cancellationToken);
+                lastRuns[i] = (lastRuns[i].Name, collected is DateTime at ? DateTime.SpecifyKind(at, DateTimeKind.Unspecified) : null, lastRuns[i].LastSuccess);
+            }
+        }
 
         /* A run newer than the health rows is inside the window: the next read of those rows lists it. */
         var windowStart = nowUtc.AddDays(-CollectionHealthWindow.Days);

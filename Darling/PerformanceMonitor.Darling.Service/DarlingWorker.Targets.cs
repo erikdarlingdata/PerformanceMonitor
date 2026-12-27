@@ -500,7 +500,7 @@ public sealed partial class DarlingWorker
                remaining interval, an overdue / never-run one runs promptly under a small per-server jitter that
                de-clusters the fleet WITHOUT the old full-interval defer (#1553's anti-herd intent, capped). The
                steady-state advance in RunDueCollectorsAsync stays on the exact interval. */
-            var watermarks = await ReadSeedWatermarksAsync(_postgres!, serverId, _scheduleOverrides, _logger, cancellationToken);
+            var watermarks = await ReadCollectorWatermarksAsync(_postgres!, serverId, _scheduleOverrides, _logger, cancellationToken);
 
             /* #4938: the server's own clock, read once here and held on the server's state, so a collector that has a run
                time is seeded on this server's wall clock and no tick ever queries for it. A failed read keeps the clock

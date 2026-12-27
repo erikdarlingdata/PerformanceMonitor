@@ -44,6 +44,15 @@ public sealed class McpDataDetailMasker
     /// <summary>What a whole answer becomes when the masker could not read it.</summary>
     public const string Refusal = "Output withheld: the mcp.dataDetail masker could not read this result.";
 
+    /// <summary>What <c>undo_note</c> says when an answer's undo call is left out.</summary>
+    public const string UndoLeftOut = "The undo is left out because mcp.dataDetail hides a value in it.";
+
+    /// <summary>What the undo of a removed server says in place of the password, which is never read back. The product writes it,
+    /// so it is kept at every level.</summary>
+    public const string PasswordPlaceholder = "<password>";
+
+    private const string UndoKey = "undo";
+
     private readonly McpDataDetail _mode;
     private readonly Dictionary<string, string> _logins = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _hosts = new(StringComparer.Ordinal);
@@ -186,11 +195,147 @@ public sealed class McpDataDetailMasker
     /// A tool's whole JSON answer, masked (#5632). The status envelope's top-level <c>message</c> is Darling's own
     /// sentence the operator must read, so it is masked as free text and never withheld, with logins and hosts
     /// numbered under <c>metadataOnly</c> (<see cref="NumberEnvelopeNames"/>). Every other field goes through
-    /// <see cref="Json(string, bool)"/>. Returns the SAME instance when nothing changed.
+    /// <see cref="Json(string, bool)"/>. An undo call that holds a hidden value becomes null, with <see cref="UndoLeftOut"/>
+    /// beside it, so a masked value is never sent back as a write. Returns the SAME instance when nothing changed.
     /// </summary>
     public string Answer(string output)
     {
         if (_mode == McpDataDetail.Full || string.IsNullOrEmpty(output)) return output;
+        if (!output.Contains("\"" + UndoKey + "\"", StringComparison.Ordinal)) return MaskedAnswer(output);
+
+        try
+        {
+            JsonNode? original;
+            try
+            {
+                original = JsonNode.Parse(output);
+            }
+            catch (JsonException)
+            {
+                return MaskedAnswer(output);
+            }
+
+            // The masker judges a string by its key alone, so an undo's JSON arguments are opened first.
+            JsonNode? opened = original?.DeepClone();
+            if (!OpenUndos(opened)) return MaskedAnswer(output);
+
+            string openedText = opened!.ToJsonString(McpHelpers.JsonOptions);
+            string maskedText = MaskedAnswer(openedText);
+            if (string.Equals(maskedText, Refusal, StringComparison.Ordinal)) return Refusal;
+
+            JsonNode? masked = JsonNode.Parse(maskedText);
+            bool leftOut = CloseUndos(original, opened, masked);
+            return !leftOut && ReferenceEquals(maskedText, openedText) ? output : masked!.ToJsonString(McpHelpers.JsonOptions);
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        {
+            return Refusal;
+        }
+    }
+
+    /// <summary>Opens every undo call under <paramref name="node"/> in place. True when there is one.</summary>
+    private static bool OpenUndos(JsonNode? node)
+    {
+        bool any = false;
+        if (node is JsonArray items)
+        {
+            foreach (JsonNode? item in items) any |= OpenUndos(item);
+        }
+        else if (node is JsonObject obj)
+        {
+            foreach (var (key, value) in obj.ToArray())
+            {
+                if (string.Equals(key, UndoKey, StringComparison.Ordinal) && Opened(value, open: true) is { } call and not JsonValue)
+                {
+                    obj[key] = call;
+                    any = true;
+                }
+                else
+                {
+                    any |= OpenUndos(value);
+                }
+            }
+        }
+
+        return any;
+    }
+
+    /// <summary>A copy of <paramref name="node"/> with the JSON text of each <c>*_json</c> or <c>definition</c> argument replaced by what
+    /// it holds, judged key by key as in the answer's <c>previous</c>, and of the node itself when <paramref name="open"/>. Any other
+    /// text (a pattern, a message template) is one value, judged by its key.</summary>
+    private static JsonNode? Opened(JsonNode? node, bool open)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                var copy = new JsonObject();
+                foreach (var (key, value) in obj) copy[key] = Opened(value, key == "definition" || key.EndsWith("_json", StringComparison.Ordinal));
+                return copy;
+            case JsonArray items:
+                return new JsonArray(items.Select(item => Opened(item, open: false)).ToArray());
+            case JsonValue text when open && text.TryGetValue(out string? held) && held.AsSpan().TrimStart() is ['{' or '[', ..]:
+                try
+                {
+                    return Opened(JsonNode.Parse(held), open: false);
+                }
+                catch (JsonException)
+                {
+                    return node.DeepClone();
+                }
+
+            default:
+                return node?.DeepClone();
+        }
+    }
+
+    /// <summary>Puts each undo of <paramref name="original"/> back into <paramref name="masked"/> as it was written, or leaves it
+    /// out when masking changed it. True when one is left out.</summary>
+    private static bool CloseUndos(JsonNode? original, JsonNode? opened, JsonNode? masked)
+    {
+        bool leftOut = false;
+        if (original is JsonArray items && opened is JsonArray openedItems && masked is JsonArray maskedItems)
+        {
+            for (int i = 0; i < items.Count; i++) leftOut |= CloseUndos(items[i], openedItems[i], maskedItems[i]);
+        }
+        else if (original is JsonObject obj && opened is JsonObject openedObj && masked is JsonObject maskedObj)
+        {
+            foreach (var (key, value) in obj)
+            {
+                JsonNode? call = openedObj[key];
+                if (!string.Equals(key, UndoKey, StringComparison.Ordinal) || call is null or JsonValue)
+                {
+                    leftOut |= CloseUndos(value, call, maskedObj[key]);
+                }
+                else if (JsonNode.DeepEquals(call, maskedObj[key]) && !HoldsPlaceholder(call))
+                {
+                    maskedObj[key] = value!.DeepClone();
+                }
+                else
+                {
+                    maskedObj[key] = null;
+                    maskedObj["undo_note"] = maskedObj["undo_note"] is JsonValue own && own.TryGetValue(out string? note) && note.Length > 0
+                        ? note + " " + UndoLeftOut
+                        : UndoLeftOut;
+                    leftOut = true;
+                }
+            }
+        }
+
+        return leftOut;
+    }
+
+    /// <summary>True when a string under <paramref name="node"/> already is a placeholder or a pseudonym.</summary>
+    private static bool HoldsPlaceholder(JsonNode? node) => node switch
+    {
+        JsonObject obj => obj.Any(pair => HoldsPlaceholder(pair.Value)),
+        JsonArray items => items.Any(HoldsPlaceholder),
+        JsonValue text => text.TryGetValue(out string? held) && IsOwnPlaceholder(held),
+        _ => false,
+    };
+
+    /// <summary>The whole of <paramref name="output"/> masked, with an undo treated as any other field.</summary>
+    private string MaskedAnswer(string output)
+    {
         if (_selfMaskedKeys is not null) return AnswerKeepingSelfMasked(output);
         if (!TryEnvelope(output, out JsonObject? root, out string? message)) return Json(output);
 
@@ -243,9 +388,9 @@ public sealed class McpDataDetailMasker
                 }
             }
 
-            if (obj is null || held.Count == 0) return Answer(output);
+            if (obj is null || held.Count == 0) return MaskedAnswer(output);
 
-            string rest = Answer(obj.ToJsonString(McpHelpers.JsonOptions));
+            string rest = MaskedAnswer(obj.ToJsonString(McpHelpers.JsonOptions));
             if (string.Equals(rest, Refusal, StringComparison.Ordinal)) return Refusal;
             if (JsonNode.Parse(rest) is not JsonObject maskedRoot) return Refusal;
 
@@ -431,7 +576,7 @@ public sealed class McpDataDetailMasker
     /// </summary>
     private string? Xml(string? key, string? value)
     {
-        if (string.IsNullOrEmpty(value)) return value;
+        if (string.IsNullOrEmpty(value) || string.Equals(value, PasswordPlaceholder, StringComparison.Ordinal)) return value;
 
         XDocument doc;
         try
