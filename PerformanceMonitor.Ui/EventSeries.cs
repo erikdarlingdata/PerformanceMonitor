@@ -62,14 +62,26 @@ internal static class EventSeries
             .Concat(unwatched.SelectMany(g => new[] { g.From, g.To }))
             .Append(start)
             .Append(end)
-            .Where(x => x >= start && x <= end && !taken.Contains(x) && !unwatched.Any(g => x > g.From && x < g.To))
+            .Where(x => x >= start && x <= end && !taken.Contains(x))
             .Distinct()
-            .Select(x => new Coordinates(x, 0));
+            .Select(x => (X: x, Y: 0.0, Zero: true));
 
+        /* One walk: the spans are ascending. here and last are the first span that ends after this point and after the last drawn one. */
         var (xs, ys) = (new List<double>(), new List<double>());
-        foreach (var point in real.Concat(zeros).OrderBy(p => p.X))
+        var (here, last) = (0, 0);
+        foreach (var point in real.Select(e => (e.X, e.Y, Zero: false)).Concat(zeros).OrderBy(p => p.X))
         {
-            if (xs.Count > 0 && unwatched.Any(g => g.From < point.X && g.To > xs[^1]))
+            while (here < unwatched.Count && unwatched[here].To <= point.X)
+            {
+                here++;
+            }
+
+            if (point.Zero && here < unwatched.Count && unwatched[here].From < point.X)
+            {
+                continue;
+            }
+
+            if (xs.Count > 0 && last < unwatched.Count && unwatched[last].From < point.X)
             {
                 xs.Add(xs[^1] + ((point.X - xs[^1]) / 2));
                 ys.Add(double.NaN);
@@ -77,12 +89,14 @@ internal static class EventSeries
 
             xs.Add(point.X);
             ys.Add(point.Y);
+            last = here;
         }
 
         return ([.. xs], [.. ys], real);
     }
 
-    /// <summary>Adds the line over <paramref name="events"/>. With <paramref name="dots"/> every event has a dot, else only one with no line beside it.</summary>
+    /// <summary>Adds the line over <paramref name="events"/>. With <paramref name="dots"/> every event has a dot unless they are dense
+    /// (<see cref="ChartStyle.MarkerSizeForDensity"/>), else only one with no line beside it.</summary>
     internal static Scatter Add(
         Plot plot, IEnumerable<(DateTime Time, double Value)> events, DateTime start, DateTime end,
         IReadOnlyList<(double From, double To)>? unwatched, string colorHex, bool dots)
@@ -103,7 +117,7 @@ internal static class EventSeries
     {
         private const float DotSize = 5;
 
-        private readonly Coordinates[] _dots = dots ? events : [.. events.Where(e => IsAlone(xs, ys, e.X))];
+        private readonly Coordinates[] _dots = dots && ChartStyle.MarkerSizeForDensity(events.Length) > 0 ? events : [.. events.Where(e => IsAlone(xs, ys, e.X))];
 
         internal Coordinates[] Stored => stored;
 
