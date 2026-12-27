@@ -293,7 +293,10 @@ public partial class RecommendationsTab : UserControl
                     ? null
                     : (id, collector) => schedules.GetFrequencyForStorageServer(servers, id, collector),
                 /* #3941: the store's shared baseline tier, which the scheduled passes keep warm. */
-                BaselineCache.For(_duckDb));
+                BaselineCache.For(_duckDb))
+            {
+                LiveEngineEditionLookup = id => Mcp.McpEngineCapability.LiveEngineEditionOf(servers, id)
+            };
 
             var findings = await Task.Run(() => analysisService.AnalyzeAsync(serverId, serverName, hoursBack: AnalysisHours));
 

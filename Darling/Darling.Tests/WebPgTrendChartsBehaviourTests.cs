@@ -209,6 +209,8 @@ public sealed class WebPgTrendChartsBehaviourTests
         Assert.Contains("track_io_timing was switched on between", r.GetProperty("changed").GetString(), StringComparison.Ordinal);
         Assert.Contains("another node", r.GetProperty("otherNode").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("switched", r.GetProperty("otherNode").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("switched", r.GetProperty("nodeUnread").GetString(), StringComparison.Ordinal);
+        Assert.Contains("not known", r.GetProperty("nodeUnread").GetString(), StringComparison.Ordinal);
         Assert.Contains("setting is not known before", r.GetProperty("unknown").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("switched", r.GetProperty("steady").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("not known", r.GetProperty("steady").GetString(), StringComparison.Ordinal);

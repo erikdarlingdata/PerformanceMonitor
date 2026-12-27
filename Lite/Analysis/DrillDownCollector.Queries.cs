@@ -20,7 +20,7 @@ public partial class DrillDownCollector
     {
         // Find the peak CPU time, then get queries active within 2 minutes of it
         /* #13645: the peak goes by the time a sample was measured, and a sample can be stamped shortly after its own collection_time. */
-        var stampsArePlatformUtc = await new LocalDataService(_duckDb).CpuStampsArePlatformUtcAsync(context.ServerId);
+        var stampsArePlatformUtc = await new LocalDataService(_duckDb) { LiveEngineEditionLookup = LiveEngineEditionLookup }.CpuStampsArePlatformUtcAsync(context.ServerId);
         var plan = await _duckDb.PlanArchiveReadAsync(context.CancellationToken, new ArchiveWindow("cpu_utilization_stats", "collection_time", context.TimeRangeStart.AddSeconds(-LocalDataService.CpuNewestSampleToleranceSeconds - 1)), new ArchiveWindow("query_snapshots", "collection_time", context.TimeRangeStart.AddMinutes(-2)));
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();

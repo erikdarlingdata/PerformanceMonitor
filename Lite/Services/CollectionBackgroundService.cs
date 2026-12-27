@@ -1528,7 +1528,10 @@ public class CollectionBackgroundService : BackgroundService
                     collectorFrequencyMinutes: schedules is null
                         ? null
                         : (id, collector) => schedules.GetFrequencyForStorageServer(servers, id, collector),
-                    baselineCache: BaselineCache.For(_duckDb));
+                    baselineCache: BaselineCache.For(_duckDb))
+                {
+                    LiveEngineEditionLookup = servers is null ? null : id => Mcp.McpEngineCapability.LiveEngineEditionOf(servers, id)
+                };
 
                 /* #2412: the TOKEN is the timeout now; the Task.Delay below is only this loop's
                    patience. Two things had to change for the budget to mean anything.

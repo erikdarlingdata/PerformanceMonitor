@@ -156,6 +156,9 @@ public class AnalysisService
         _anomalyDetector = new AnomalyDetector(duckDb, _baselineProvider);
     }
 
+    /// <summary>The engine edition the connection check read, by storage server id, for a server with no stored edition (#13645).</summary>
+    internal Func<int, int>? LiveEngineEditionLookup { init => _drillDown.LiveEngineEditionLookup = value; }
+
     /// <summary>A test seam: the clock an unanchored read ends its window at (#9957). Null reads the system clock.</summary>
     internal Func<DateTime>? UtcNowForTests { get; set; }
 
