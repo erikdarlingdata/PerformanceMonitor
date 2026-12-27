@@ -393,7 +393,7 @@ END;", sqlConn);
                and cannot be resized on its own. util.PhysicalMemoryMb is the database's own memory limit there
                (memory_stats, filled from committed_target_kb), not the host's, so the skip is not about a wrong
                denominator: there is nothing to resize. Managed Instance (8) and SQL Server are unchanged. */
-            if (util != null && !util.IsAgSecondary && util.PhysicalMemoryMb > 8192
+            if (util != null && !util.IsAgSecondary && !util.ReplicaRoleChanged && util.PhysicalMemoryMb > 8192
                 && await GetSqlEngineEditionAsync(serverId) != CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
             {
                 int p95Mb = 0;
@@ -689,16 +689,16 @@ LIMIT 10";
         {
             var vmUtil = await ReadUtilizationAsync();
             /* #7705: an Availability Group secondary's load is only its work as a secondary, not the load it must carry after a
-               failover, so it gets one informational row in place of the CPU and memory rows below. */
-            if (vmUtil != null && vmUtil.IsAgSecondary)
+               failover, so it gets one informational row in place of the CPU and memory rows below. So does a server whose role changed (#13432). */
+            if (vmUtil != null && (vmUtil.IsAgSecondary || vmUtil.ReplicaRoleChanged))
             {
                 recommendations.Add(new RecommendationRow
                 {
                     Category = "Hardware",
                     Severity = "Low",
                     Confidence = "High",
-                    Finding = ProvisioningVerdict.NotJudgedSecondaryFinding,
-                    Detail = ProvisioningVerdict.NotJudgedSecondaryExplanation
+                    Finding = vmUtil.ReplicaRoleChanged ? ProvisioningVerdict.NotJudgedRoleChangedFinding : ProvisioningVerdict.NotJudgedSecondaryFinding,
+                    Detail = vmUtil.ReplicaRoleChanged ? ProvisioningVerdict.NotJudgedRoleChanged24HoursExplanation : ProvisioningVerdict.NotJudgedSecondaryExplanation
                 });
             }
             /* No VM to resize on Azure SQL Database (its cores and memory come with its service objective),

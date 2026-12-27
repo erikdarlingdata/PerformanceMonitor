@@ -102,7 +102,7 @@ public sealed class WebLayoutWordingBehaviourTests
         var lines = Strings(Run().GetProperty("costLinesWithACost"));
         Assert.All(lines, l => Assert.Contains("split the cost of this window (168 hours)", l, StringComparison.Ordinal));
         Assert.Contains("share of the CPU of all queries, listed or not, since ", lines[0], StringComparison.Ordinal);
-        Assert.Contains("a gap in the samples after that still counts", lines[0], StringComparison.Ordinal);
+        Assert.Contains("a gap in the collection after that still counts", lines[0], StringComparison.Ordinal);
         Assert.DoesNotContain("since", lines[1], StringComparison.Ordinal);
     }
 

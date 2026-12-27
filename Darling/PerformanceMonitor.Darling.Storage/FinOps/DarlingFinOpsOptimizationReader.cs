@@ -38,8 +38,9 @@ public sealed record ExpensiveQuery(
     /// <summary>The CPU of every query in the window, not only of the listed ones: what a cost share is a share of (#13509).</summary>
     public decimal WindowCpuMs { get; init; }
 
-    /// <summary>The first stored sample of the window (naive UTC), of any query: the budget does not start before it (#13509).</summary>
-    public DateTime? FirstSampleUtc { get; init; }
+    /// <summary>The first good run of the query collector in the window (naive UTC), or the first stored sample when no run is logged: the budget
+    /// does not start before it (#13509).</summary>
+    public DateTime? FirstCollectionUtc { get; init; }
 }
 
 /// <summary>
@@ -559,7 +560,13 @@ SELECT
     {ByteaMaxSql.Before}p.query_plan_gz{ByteaMaxSql.After} AS query_plan_gz,
     t.query_hash,
     (SELECT SUM(a.cpu) FROM resolved AS a) / 1000.0 AS window_cpu_ms,
-    (SELECT MIN(a.first_at) FROM resolved AS a) AS first_sample
+    /* #13509: the read starts at the first good run of the collector: a run that found nothing stores no row. The first row stands in for a missing log. */
+    COALESCE((SELECT MIN(l.collection_time)
+              FROM v_collection_log AS l
+              WHERE l.server_id = $1
+              AND   l.collector_name = 'query_stats'
+              AND   l.status = 'SUCCESS'
+              AND   l.collection_time >= $2), (SELECT MIN(a.first_at) FROM resolved AS a)) AS read_from
 FROM top AS t
 JOIN resolved AS r
     ON  r.database_name IS NOT DISTINCT FROM t.database_name
@@ -673,7 +680,13 @@ SELECT
     pl.query_plan_gz,
     t.query_hash,
     t.window_cpu / 1000.0 AS window_cpu_ms,
-    t.first_sample
+    /* #13509: the read starts at the first good run of the collector: a run that found nothing stores no row. The first row stands in for a missing log. */
+    COALESCE((SELECT MIN(l.collection_time)
+              FROM v_collection_log AS l
+              WHERE l.server_id = $1
+              AND   l.collector_name = 'query_stats'
+              AND   l.status = 'SUCCESS'
+              AND   l.collection_time >= $2), t.first_sample) AS read_from
 FROM top AS t
 LEFT JOIN LATERAL (
     SELECT COALESCE(q.query_text, d.query_text) AS query_text
@@ -737,7 +750,7 @@ ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_hash";
                 reader.IsDBNull(10) ? null : reader.GetString(10))
             {
                 WindowCpuMs = reader.IsDBNull(11) ? 0m : Convert.ToDecimal(reader.GetValue(11), CultureInfo.InvariantCulture),
-                FirstSampleUtc = reader.IsDBNull(12) ? null : reader.GetDateTime(12)
+                FirstCollectionUtc = reader.IsDBNull(12) ? null : reader.GetDateTime(12)
             });
         }
         return items;

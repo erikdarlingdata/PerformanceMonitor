@@ -97,7 +97,7 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
             var statements = Enumerable.Range(1, 24).Select(i => (Minutes: i * 5, Collector: "session_stats", Status: "SUCCESS"))
                 .Append((Minutes: 3, Collector: "session_stats", Status: "ERROR")).Append((Minutes: 4, Collector: "wait_stats", Status: "SUCCESS"))
                 .Select((run, i) => $@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-                   VALUES ({i + 1}, {ServerId}, 'S', '{run.Collector}', TIMESTAMP '{now.AddMinutes(-run.Minutes):yyyy-MM-dd HH:mm:ss}', 5, '{run.Status}', 0)")
+                   VALUES ({i + 1}, {ServerId}, 'S', '{run.Collector}', TIMESTAMP '{now.AddMinutes(-run.Minutes):yyyy-MM-dd HH:mm:ss}', 5, '{run.Status}', {(run.Minutes == 60 ? 1 : 0)})")
                 .Append($@"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count)
                    VALUES (1, TIMESTAMP '{now.AddMinutes(-60):yyyy-MM-dd HH:mm:ss}', {ServerId}, 'S', 'Burst', 100, 6, 84, 10)");
             foreach (var sql in statements.ToList())
@@ -112,6 +112,66 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
 
         /* 100, 6, 84 and 10 over 24 captures. */
         Assert.Equal((4.2m, 0.3m, 3.5m, 0.4m, 1L), (row.AvgConnections, row.AvgRunning, row.AvgSleeping, row.AvgDormant, row.SampleCount));
+    }
+
+    /// <summary>#13431: the run log outlives the rows of session_stats. A run that had rows and has none now is out of the average, a run that found no session is in it.</summary>
+    [Fact]
+    public async Task ApplicationConnections_LeaveOutACaptureWhoseRowsWerePurged()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        using (var connection = _fixture.DuckDb.CreateConnection())
+        {
+            await connection.OpenAsync(ct);
+            for (var hour = 1; hour <= 12; hour++)
+            {
+                /* Hours 1 to 3 are stored, hour 4 found nothing, the rows of hours 5 to 12 were purged. */
+                var at = $"TIMESTAMP '{now.AddHours(-hour):yyyy-MM-dd HH:mm:ss}'";
+                using var command = connection.CreateCommand();
+                command.CommandText = $@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                   VALUES ({hour}, {ServerId}, 'S', 'session_stats', {at}, 5, 'SUCCESS', {(hour == 4 ? 0 : 1)});"
+                    + (hour > 3 ? "" : $@"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count)
+                   VALUES ({hour}, {at}, {ServerId}, 'S', 'Steady', 10, 2, 8, 0);");
+                await command.ExecuteNonQueryAsync(ct);
+            }
+        }
+
+        var row = Assert.Single(await new LocalDataService(_fixture.DuckDb).GetApplicationConnectionsAsync(ServerId, ct));
+
+        /* 30 connections over 3 stored captures and 1 empty one. */
+        Assert.Equal((7.5m, 3L), (row.AvgConnections, row.SampleCount));
+    }
+
+    /// <summary>#13509: runs that found no query store no row. They are read hours: the budget starts at the first of them, not at the first sample.
+    /// A failed run and another collector's run read no queries.</summary>
+    [Fact]
+    public async Task ExpensiveQueries_AfterAQuietStart_ShareTheBudgetFromTheFirstRunOn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, now.Kind);
+        using (var connection = _fixture.DuckDb.CreateConnection())
+        {
+            await connection.OpenAsync(ct);
+            (int HoursBack, string Collector, string Status, int Rows)[] runs = [(23, "query_stats", "ERROR", 0), (22, "wait_stats", "SUCCESS", 3), (20, "query_stats", "SUCCESS", 0), (1, "query_stats", "SUCCESS", 1)];
+            for (var i = 0; i < runs.Length; i++)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = $@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                   VALUES ({i + 1}, {ServerId}, 'S', '{runs[i].Collector}', TIMESTAMP '{now.AddHours(-runs[i].HoursBack):yyyy-MM-dd HH:mm:ss}', 5, '{runs[i].Status}', {runs[i].Rows})";
+                await command.ExecuteNonQueryAsync(ct);
+            }
+            using var sample = connection.CreateCommand();
+            sample.CommandText = $@"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+                       delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads, query_text)
+                   VALUES (1, TIMESTAMP '{now.AddHours(-1):yyyy-MM-dd HH:mm:ss}', {ServerId}, 'S', 'Db', '0x11', '0x11', 5, 600000, 1000, 10, 'SELECT 1')";
+            await sample.ExecuteNonQueryAsync(ct);
+        }
+
+        var top = await new LocalDataService(_fixture.DuckDb).GetExpensiveQueriesAsync(ServerId, cancellationToken: ct);
+        /* $1 an hour, and the only query of the window. */
+        ExpensiveQueryRow.SetCostShares(top, 730m, 24, now);
+        Assert.Equal(20m, Math.Round(Assert.Single(top).MonthlyCostShare, 2));
     }
 
     /// <summary>#13509: the cost is a share of the CPU of the whole window, and a sample with no CPU keeps its executions and reads.</summary>

@@ -722,6 +722,7 @@ public partial class FinOpsTab : UserControl
             ProvisioningVerdict.NotEnoughData => ProvisioningVerdict.NotEnoughDataExplanation(data.CpuSamples),
             ProvisioningVerdict.NotApplicable => ProvisioningVerdict.NotApplicableExplanation,
             ProvisioningVerdict.NotJudgedSecondary => ProvisioningVerdict.NotJudgedSecondaryExplanation,
+            ProvisioningVerdict.NotJudgedRoleChanged => ProvisioningVerdict.NotJudgedRoleChanged24HoursExplanation,
             _ => ""
         };
         ClassificationExplanation.Text = ProvisioningVerdict.WithStaleMemoryNote(reason, data.MemoryIsStale ? data.MemoryCollectedUtc : null);

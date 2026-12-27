@@ -149,7 +149,22 @@ SELECT
     g.grant_utilization_pct,
     s.engine_edition,
     s.edition,
-    s.ag_replica_role,
+    /* #13432: the replica roles of the window, by the trend's rule for a day: from the Availability Group snapshots, else from the window's own
+       server_properties rows, else from the newest row before it. */
+    COALESCE(
+        (SELECT STRING_AGG(DISTINCT a.role, '|')
+         FROM (SELECT MIN(role_desc) AS role
+               FROM v_ag_replica_states
+               WHERE server_id = $1
+               AND   collection_time >= $2
+               AND   is_local
+               AND   role_desc IN ('PRIMARY', 'SECONDARY')
+               GROUP BY collection_time) AS a),
+        (SELECT STRING_AGG(DISTINCT p.ag_replica_role, '|')
+         FROM " + propertiesRelation + @" AS p
+         WHERE p.server_id = $1
+         AND   p.collection_time >= $2),
+        s.ag_replica_role) AS replica_roles,
     /* #13443: the newest memory row has no time bound, so the read says when it was taken and whether the window holds it. */
     m.collection_time AS memory_collected,
     m.collection_time >= $2 AS memory_in_window
@@ -183,7 +198,7 @@ LEFT JOIN grants g ON true";
            A window with no CPU sample at all has no verdict: its NULL average read as 0% CPU would call the
            server OVER_PROVISIONED. The row's empty status is its no-verdict value; the tab shows "No Data". */
         /* #7705: a secondary replica's own load does not size it, so it gets the not-judged verdict whatever it measured. */
-        var isAgSecondary = ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(18) ? null : reader.GetString(18));
+        var (isAgSecondary, roleChanged) = ProvisioningVerdict.DayRole(reader.IsDBNull(18) ? null : reader.GetString(18));
         var status = reader.IsDBNull(0) ? "" : ProvisioningVerdict.Evaluate(
             avgCpu, maxCpu, p95Cpu,
             maxGrantWaiters: reader.IsDBNull(12) ? 0L : ToInt64(reader.GetValue(12)),
@@ -199,7 +214,8 @@ LEFT JOIN grants g ON true";
                 reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
                 reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
                 reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7))),
-            isAgSecondary: isAgSecondary);
+            isAgSecondary: isAgSecondary,
+            replicaRoleChanged: roleChanged);
 
         return new UtilizationEfficiencyRow
         {
@@ -223,6 +239,7 @@ LEFT JOIN grants g ON true";
             CpuCount = reader.IsDBNull(11) ? 0 : Convert.ToInt32(reader.GetValue(11)),
             EngineEdition = reader.IsDBNull(16) ? 0 : Convert.ToInt32(reader.GetValue(16)),
             IsAgSecondary = isAgSecondary,
+            ReplicaRoleChanged = roleChanged,
             MemoryCollectedUtc = reader.GetDateTime(19),
             MemoryIsStale = memoryIsStale
         };

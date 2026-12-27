@@ -93,6 +93,9 @@ public class UtilizationEfficiencyRow
 {
     /// <summary>The server is an Availability Group secondary replica (#7705): its verdict is not judged from its own load, and it gets no CPU or memory right-sizing row.</summary>
     public bool IsAgSecondary { get; set; }
+
+    /// <summary>The server was a secondary replica for only a part of the 24 hours (#13432): its load sizes nothing either.</summary>
+    public bool ReplicaRoleChanged { get; set; }
     public decimal AvgCpuPct { get; set; }
     public int MaxCpuPct { get; set; }
     public decimal P95CpuPct { get; set; }
@@ -668,21 +671,22 @@ public class ExpensiveQueryRow
     /// <summary>The CPU of every query in the window, listed or not.</summary>
     internal decimal WindowCpuMs { get; set; }
 
-    /// <summary>The first stored sample of the window (naive UTC), of any query: the budget does not start before it.</summary>
-    internal DateTime? FirstSampleUtc { get; set; }
+    /// <summary>The first good run of the query collector in the window (naive UTC), or the first stored sample when no run is logged: the budget
+    /// does not start before it.</summary>
+    internal DateTime? FirstCollectionUtc { get; set; }
 
     // FinOps cost — proportional share of server monthly budget based on CPU fraction
     public decimal MonthlyCostShare { get; set; }
 
-    /// <summary>Sets each row's share of the window's budget, out of the CPU of the whole window (#13509). The budget starts at the first stored
-    /// sample when that is later than the window's start. A gap after it stays inside the budget.</summary>
+    /// <summary>Sets each row's share of the window's budget, out of the CPU of the whole window (#13509). The budget starts at the first
+    /// collection when that is later than the window's start. A gap after it stays inside the budget.</summary>
     internal static void SetCostShares(IEnumerable<ExpensiveQueryRow> rows, decimal monthlyCost, int hoursBack, DateTime nowUtc)
     {
         if (monthlyCost <= 0) return;
         foreach (var row in rows)
         {
             if (row.WindowCpuMs <= 0) continue;
-            var hours = row.FirstSampleUtc is DateTime first ? Math.Clamp((decimal)(nowUtc - first).TotalHours, 0m, hoursBack) : hoursBack;
+            var hours = row.FirstCollectionUtc is DateTime first ? Math.Clamp((decimal)(nowUtc - first).TotalHours, 0m, hoursBack) : hoursBack;
             row.MonthlyCostShare = row.TotalCpuMs / row.WindowCpuMs * (monthlyCost * (hours / 730.0m));
         }
     }

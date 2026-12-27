@@ -385,6 +385,16 @@ public static class FinOpsRecommendationFigures
         Detail = ProvisioningVerdict.NotJudgedSecondaryExplanation
     };
 
+    /// <summary>#13432: the same one row for a server that was a secondary for only a part of the last 24 hours.</summary>
+    public static FinOpsRecommendation RoleChangedSizing() => new()
+    {
+        Category = "Hardware",
+        Severity = "Low",
+        Confidence = "High",
+        Finding = ProvisioningVerdict.NotJudgedRoleChangedFinding,
+        Detail = ProvisioningVerdict.NotJudgedRoleChanged24HoursExplanation
+    };
+
     /// <summary>The VM right-sizing advice: up to two rows, one for the cores and one for the memory, each only when its own prescription qualifies.
     /// On an Availability Group secondary (<paramref name="isAgSecondary"/>, #7705) neither row is given and one informational row stands in: the
     /// replica's load is only its work as a secondary, not the load it must carry after a failover.</summary>

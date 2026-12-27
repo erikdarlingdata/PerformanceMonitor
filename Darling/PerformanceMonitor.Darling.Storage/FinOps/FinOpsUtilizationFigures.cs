@@ -101,6 +101,7 @@ public static class FinOpsUtilizationFigures
                 ProvisioningVerdict.NotEnoughData => ProvisioningVerdict.NotEnoughDataExplanation(d.CpuSamples),
                 ProvisioningVerdict.NotApplicable => ProvisioningVerdict.NotApplicableExplanation,
                 ProvisioningVerdict.NotJudgedSecondary => ProvisioningVerdict.NotJudgedSecondaryExplanation,
+                ProvisioningVerdict.NotJudgedRoleChanged => ProvisioningVerdict.NotJudgedRoleChanged24HoursExplanation,
                 _ => ""
             };
             return ProvisioningVerdict.WithStaleMemoryNote(reason, d.MemoryIsStale ? d.MemoryCollectedUtc : null);

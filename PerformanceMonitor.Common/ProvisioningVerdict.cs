@@ -175,20 +175,27 @@ public static class ProvisioningVerdict
     /// <summary>The headline of the one informational recommendation row a secondary replica gets in place of the CPU and memory right-sizing rows.</summary>
     public const string NotJudgedSecondaryFinding = "Availability Group secondary replica: not right-sized from its own load";
 
-    /// <summary>A trend day that holds the secondary role and another one (#13432): part of its load is a secondary's, so the day sizes nothing.</summary>
+    /// <summary>A trend day, or the last 24 hours, with the secondary role and another one (#13432): part of the load is a secondary's, so it sizes nothing.</summary>
     public const string NotJudgedRoleChanged = "NOT_JUDGED_ROLE_CHANGED";
 
     /// <summary>What a grid cell shows for <see cref="NotJudgedRoleChanged"/>.</summary>
     public const string NotJudgedRoleChangedLabel = "Not judged (replica role changed)";
 
-    /// <summary>The sentence shown beside <see cref="NotJudgedRoleChanged"/>.</summary>
+    /// <summary>The sentence shown beside <see cref="NotJudgedRoleChanged"/> on a trend day.</summary>
     public const string NotJudgedRoleChangedExplanation =
         "This server was a secondary replica for only a part of this day, so the day's load does not size it.";
 
-    /// <summary>What separates the roles in a trend read's roles column.</summary>
+    /// <summary>The sentence shown beside <see cref="NotJudgedRoleChanged"/> for the last 24 hours.</summary>
+    public const string NotJudgedRoleChanged24HoursExplanation =
+        "This server was a secondary replica for only a part of the last 24 hours, so their load does not size it.";
+
+    /// <summary>The headline of the one informational recommendation row such a server gets in place of the CPU and memory right-sizing rows.</summary>
+    public const string NotJudgedRoleChangedFinding = "Availability Group replica role changed in the last 24 hours: not right-sized from its load";
+
+    /// <summary>What separates the roles in a read's roles column.</summary>
     public const char RoleSeparator = '|';
 
-    /// <summary>The replica roles a trend day holds, joined by <see cref="RoleSeparator"/>, as the verdict reads them. No stored role is neither.</summary>
+    /// <summary>The replica roles a trend day or the last 24 hours hold, joined by <see cref="RoleSeparator"/>, as the verdict reads them. No stored role is neither.</summary>
     public static (bool IsSecondary, bool RoleChanged) DayRole(string? roles)
     {
         var all = (roles ?? "").Split(RoleSeparator, StringSplitOptions.RemoveEmptyEntries);

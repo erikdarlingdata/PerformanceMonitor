@@ -45,6 +45,12 @@ public sealed record UtilizationEfficiencyDto(
 
     /// <summary>The memory reading is older than the window: it is shown with its time, and neither the verdict nor the score uses it (#13443).</summary>
     public bool MemoryIsStale { get; init; }
+
+    /// <summary>The server was a secondary replica for the whole window (#7705): its own load does not size it.</summary>
+    public bool IsAgSecondary { get; init; }
+
+    /// <summary>The server was a secondary replica for only a part of the window (#13432): its load sizes nothing either.</summary>
+    public bool ReplicaRoleChanged { get; init; }
 }
 
 /// <summary>One day of the 7-day provisioning classification trend. <paramref name="Day"/> is the day the read bucketed by (<see cref="DayBucket"/>): a UTC date unless the caller gave the display's days.</summary>
@@ -165,7 +171,22 @@ SELECT
     g.grant_utilization_pct,
     s.engine_edition,
     s.edition,
-    s.ag_replica_role,
+    /* #13432: the replica roles of the window, by the trend's rule for a day: from the Availability Group snapshots, else from the window's own
+       server_properties rows, else from the newest row before it. */
+    COALESCE(
+        (SELECT STRING_AGG(DISTINCT a.role, '|')
+         FROM (SELECT MIN(role_desc) AS role
+               FROM ag_replica_states
+               WHERE server_id = $1
+               AND   collection_time >= $2
+               AND   is_local
+               AND   role_desc IN ('PRIMARY', 'SECONDARY')
+               GROUP BY collection_time) AS a),
+        (SELECT STRING_AGG(DISTINCT p.ag_replica_role, '|')
+         FROM server_properties AS p
+         WHERE p.server_id = $1
+         AND   p.collection_time >= $2),
+        s.ag_replica_role) AS replica_roles,
     /* #13443: the newest memory row has no time bound, so the read says when it was taken and whether the window holds it. */
     m.collection_time AS memory_collected,
     m.collection_time >= $2 AS memory_in_window
@@ -366,6 +387,8 @@ ORDER BY d.day";
         /* #13443: a memory row from before the window is shown with its time and decides nothing. */
         var memoryIsStale = !reader.GetBoolean(20);
 
+        var (isSecondary, roleChanged) = ProvisioningVerdict.DayRole(reader.IsDBNull(18) ? null : reader.GetString(18));
+
         /* memory_ratio is still SELECTed and still displayed — it is a real fact about the instance — but it
            is no longer part of the verdict: Total over Target Server Memory converges at 1.0 on any warmed
            server, so it reported every server as under-provisioned (#2246).
@@ -387,7 +410,8 @@ ORDER BY d.day";
                 reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
                 reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
                 reader.IsDBNull(7) ? 0 : Convert.ToInt32(reader.GetValue(7))),
-            isAgSecondary: ProvisioningVerdict.IsSecondaryReplicaRole(reader.IsDBNull(18) ? null : reader.GetString(18)));
+            isAgSecondary: isSecondary,
+            replicaRoleChanged: roleChanged);
 
         return new UtilizationEfficiencyDto(
             AvgCpuPct: avgCpu,
@@ -411,7 +435,9 @@ ORDER BY d.day";
             ProvisioningStatus: status)
         {
             MemoryCollectedUtc = reader.GetDateTime(19),
-            MemoryIsStale = memoryIsStale
+            MemoryIsStale = memoryIsStale,
+            IsAgSecondary = isSecondary,
+            ReplicaRoleChanged = roleChanged
         };
     }
 

@@ -130,6 +130,49 @@ VALUES ($1, $2, $3, 'trend-seven-days', 'ag', '{replica}', '{replicaRole}', {isL
             rows.Select(r => r.Status));
     }
 
+    /// <summary>#13432: the 24-hour verdict and the right-sizing rows take the roles of the window from the availability group rows, while the newest
+    /// server_properties row still holds the role from before the failover. Without such rows that row answers.</summary>
+    [Theory]
+    [InlineData("Primary", "PRIMARY", "SECONDARY", "NOT_JUDGED_ROLE_CHANGED", "role changed")]
+    [InlineData("Secondary", "SECONDARY", "PRIMARY", "NOT_JUDGED_ROLE_CHANGED", "role changed")]
+    [InlineData("Secondary", "PRIMARY", "PRIMARY", "RIGHT_SIZED", null)]
+    [InlineData("Secondary", null, null, "NOT_JUDGED_SECONDARY", "secondary replica")]
+    public async Task TheLast24Hours_TakeTheirRolesFromTheAvailabilityGroupRows(string storedRole, string? before, string? after, string verdict, string? finding)
+    {
+        using var duckDb = new DuckDbInitializer(Path.Combine(_dir, "roles-24.duckdb"));
+        await duckDb.InitializeFromTemplateAsync();
+        var nowUtc = DateTime.UtcNow;
+        for (var i = 1; i <= 12; i++)
+            await SeedCpuAsync(duckDb, nowUtc.AddMinutes(-i));
+        await ExecAsync(duckDb, @"
+INSERT INTO memory_stats
+    (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, total_server_memory_mb, target_server_memory_mb, buffer_pool_mb, max_workers_count, current_workers_count)
+VALUES ($1, $2, $3, 'trend-seven-days', 8192, 3000, 4000, 2000, 512, 50)", nowUtc.AddMinutes(-5));
+        await ExecAsync(duckDb, $@"
+INSERT INTO server_properties
+    (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role)
+VALUES ($1, $2, $3, 'trend-seven-days', 'Enterprise Edition', '16.0.4150.1', 'RTM', 3, 8, 1, 16384, '{storedRole}')", nowUtc.AddHours(-25));
+        foreach (var (minutesBack, role) in new[] { (180, before), (60, after) })
+        {
+            if (role is null) continue;
+            foreach (var (replica, replicaRole, isLocal) in new[] { ("one", role, "true"), ("two", role == "PRIMARY" ? "SECONDARY" : "PRIMARY", "false") })
+            {
+                await ExecAsync(duckDb, $@"
+INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local)
+VALUES ($1, $2, $3, 'trend-seven-days', 'ag', '{replica}', '{replicaRole}', {isLocal})", nowUtc.AddMinutes(-minutesBack));
+            }
+        }
+
+        var data = new LocalDataService(duckDb);
+        Assert.Equal(verdict, (await data.GetUtilizationEfficiencyAsync(ServerId))!.ProvisioningStatus);
+
+        var hardware = (await data.GetRecommendationsAsync(ServerId, "", "", 1000m)).Where(r => r.Category == "Hardware").ToList();
+        if (finding is null)
+            Assert.DoesNotContain(hardware, r => r.Finding.StartsWith("Availability Group", StringComparison.Ordinal));
+        else
+            Assert.Contains(finding, Assert.Single(hardware).Finding, StringComparison.Ordinal);
+    }
+
     /// <summary>#13443: a memory reading from before the 24 hours, with 80% of the memory stolen, decides neither the verdict nor the score.</summary>
     [Fact]
     public async Task AMemoryReadingFromBeforeTheWindow_DecidesNeitherTheVerdictNorTheScore()

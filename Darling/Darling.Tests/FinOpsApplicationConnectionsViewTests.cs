@@ -272,6 +272,35 @@ public sealed class FinOpsApplicationConnectionsViewLiveTests
         Assert.Equal((100L, 1L), (row.GetProperty("max_connections").GetInt64(), row.GetProperty("sample_count").GetInt64()));
     }
 
+    /// <summary>#13431: the run log outlives a purge of session_stats. A run that had rows and has none now is out of the average, a run that found no session is in it.</summary>
+    [Fact]
+    public async Task ACaptureWhoseRowsWerePurged_IsOutOfTheAverage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(Cs()!, ct);
+        await using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            for (var hour = 1; hour <= 12; hour++)
+            {
+                /* Hours 1 to 3 are stored, hour 4 found nothing, the rows of hours 5 to 12 were purged. */
+                if (hour <= 3)
+                    await DarlingMcpTestData.ExecAsync(c, ct,
+                        @"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count)
+                          VALUES ($1, $2, $3, $4, 'Steady', 10, 2, 8, 0)", CollectionIdGenerator.Next(), seedNow.AddHours(-hour), EmptyServerId, EmptyServerName);
+                await DarlingMcpTestData.ExecAsync(c, ct,
+                    "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, $3, 'session_stats', $4, 5, 'SUCCESS', $5)",
+                    CollectionIdGenerator.Next(), EmptyServerId, EmptyServerName, seedNow.AddHours(-hour), hour == 4 ? 0 : 1);
+            }
+        }
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        using var tool = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(ds, "application_connections", EmptyServerName, 24, 10, cancellationToken: ct));
+        var row = Assert.Single(tool.RootElement.GetProperty("rows").EnumerateArray());
+        /* 30 connections over 3 stored captures and 1 empty one. */
+        Assert.Equal((7.5m, 3L), (row.GetProperty("avg_connections").GetDecimal(), row.GetProperty("sample_count").GetInt64()));
+    }
+
     [Fact]
     public async Task HoursBack_IsHonoured_AndWidensTheWindow()
     {

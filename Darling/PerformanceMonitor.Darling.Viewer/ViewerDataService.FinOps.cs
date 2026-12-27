@@ -818,8 +818,8 @@ public sealed class ExpensiveQueryRow
     /// <summary>The CPU of every query in the window, listed or not.</summary>
     internal decimal WindowCpuMs { get; set; }
 
-    /// <summary>The first stored sample of the window (naive UTC), of any query: the budget does not start before it.</summary>
-    internal DateTime? FirstSampleUtc { get; set; }
+    /// <summary>The first collection of query statistics in the window (naive UTC): the budget does not start before it.</summary>
+    internal DateTime? FirstCollectionUtc { get; set; }
 
     /// <summary>FinOps cost — proportional share of the window's budget by CPU fraction (set by the loader).</summary>
     public decimal MonthlyCostShare { get; set; }
@@ -831,7 +831,7 @@ public sealed class ExpensiveQueryRow
         foreach (var row in rows)
             if (row.WindowCpuMs > 0)
                 row.MonthlyCostShare = FinOpsCost.Share(row.TotalCpuMs, row.WindowCpuMs,
-                    FinOpsCost.WindowBudget(monthlyCost, FinOpsCost.QueryBudgetHours(hoursBack, nowUtc, row.FirstSampleUtc)));
+                    FinOpsCost.WindowBudget(monthlyCost, FinOpsCost.QueryBudgetHours(hoursBack, nowUtc, row.FirstCollectionUtc)));
     }
 
     /// <summary>The stored statement-level plan (query_stats.query_plan_xml, captured by Darling); opens in the Plan Viewer.</summary>
@@ -850,7 +850,7 @@ public sealed class ExpensiveQueryRow
         QueryPreview = d.QueryPreview,
         FullQueryText = d.FullQueryText,
         WindowCpuMs = d.WindowCpuMs,
-        FirstSampleUtc = d.FirstSampleUtc,
+        FirstCollectionUtc = d.FirstCollectionUtc,
         QueryPlanXml = d.QueryPlanXml
     };
 }

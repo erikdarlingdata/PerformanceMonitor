@@ -336,8 +336,9 @@ ORDER BY lower(database_name), database_name";
            read (compression) applies the same set at its own read. */
         var currentDatabases = await CurrentDatabaseScope.ReadAsync(dataSource, serverId, logger: logger, cancellationToken: cancellationToken);
 
-        /* #7705: set by rule 1 from the collected role (the edition advice's own read, #980). A secondary's load is only its work as a
-           secondary, so rules 2, 3 and 12 give it one informational row in place of the CPU and memory right-sizing rows. */
+        /* #7705: a secondary's load is only its work as a secondary, so rules 2, 3 and 12 give it one informational row in place of the CPU and
+           memory right-sizing rows. They take the roles of the utilization read, as the Utilization verdict does (#13432), and this newest
+           collected role, set by rule 1, only when that read has no row. */
         var isAgSecondary = false;
 
         // 1. Enterprise feature / license audit (collected server_properties + database_config.is_encrypted).
@@ -405,12 +406,13 @@ ORDER BY lower(database_name), database_name";
         Task<UtilizationEfficiencyDto?>? utilizationRead = null;
         Task<UtilizationEfficiencyDto?> ReadUtilizationAsync() => utilizationRead ??=
             DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
+        bool SizedByItsLoad(UtilizationEfficiencyDto? util) => util is null ? !isAgSecondary : !util.IsAgSecondary && !util.ReplicaRoleChanged;
 
         // 2. CPU right-sizing (collected utilization efficiency).
         try
         {
             var util = await ReadUtilizationAsync();
-            computeCpuRow = cpu24HourWatched && !isAgSecondary ? FinOpsRecommendationFigures.CpuRightSizing(util, monthlyCost) : null;
+            computeCpuRow = cpu24HourWatched && SizedByItsLoad(util) ? FinOpsRecommendationFigures.CpuRightSizing(util, monthlyCost) : null;
             if (computeCpuRow != null)
             {
                 computeCpuTarget = FinOpsRecommendationFigures.CpuRightSizingTargetCores(util);
@@ -431,7 +433,7 @@ ORDER BY lower(database_name), database_name";
                and cannot be resized on its own. util.PhysicalMemoryMb is the database's own memory limit there
                (memory_stats, filled from committed_target_kb), not the host's, so the skip is not about a wrong
                denominator: there is nothing to resize. Managed Instance (8) and SQL Server are unchanged. */
-            if (!isAgSecondary && util != null && util.PhysicalMemoryMb > 8192
+            if (SizedByItsLoad(util) && util != null && util.PhysicalMemoryMb > 8192
                 && await GetEngineEditionAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken) != CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
             {
                 var (p95Mb, sampleCount, window) = await GetMemoryP95Async(dataSource, serverId, memoryCutoff, commandTimeoutSeconds, cancellationToken);
@@ -534,7 +536,11 @@ ORDER BY lower(database_name), database_name";
         try
         {
             var vmUtil = await ReadUtilizationAsync();
-            if (isAgSecondary)
+            if (vmUtil is { ReplicaRoleChanged: true })
+            {
+                recommendations.Add(FinOpsRecommendationFigures.RoleChangedSizing());
+            }
+            else if (!SizedByItsLoad(vmUtil))
             {
                 recommendations.AddRange(FinOpsRecommendationFigures.VmRightSizing(0m, "", 0, 0, 0, 0, "", monthlyCost, includeCpuRow: false, isAgSecondary: true));
             }

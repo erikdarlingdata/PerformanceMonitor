@@ -43,18 +43,18 @@ WITH samples AS MATERIALIZED (
     WHERE server_id = $1
     AND   collection_time >= $2
 ),
-/* #13431: a capture stores no row for a program without a session, and none at all when no program has one, so every average divides by the
-   collector's successful runs (never fewer than the stored captures) and a missing row counts as 0. A row whose figure was not collected
-   (NULL) leaves its capture out of that figure's average. */
+/* #13431: a capture stores no row for a program without a session, and none at all when no program has one. So every average divides by the
+   stored captures and the collector's good runs with no row, and a missing row counts as 0. A run whose rows were purged had rows, so it does
+   not count. A row whose figure was not collected (NULL) leaves its capture out of that figure's average. */
 captures AS (
-    SELECT GREATEST(
-        (SELECT COUNT(DISTINCT collection_time) FROM samples),
-        (SELECT COUNT(*)
-         FROM v_collection_log
-         WHERE server_id = $1
-         AND   collector_name = 'session_stats'
-         AND   status = 'SUCCESS'
-         AND   collection_time >= $2)) AS n
+    SELECT (SELECT COUNT(DISTINCT collection_time) FROM samples)
+        + (SELECT COUNT(*)
+           FROM v_collection_log
+           WHERE server_id = $1
+           AND   collector_name = 'session_stats'
+           AND   status = 'SUCCESS'
+           AND   rows_collected = 0
+           AND   collection_time >= $2) AS n
 )
 SELECT
     s.program_name,
