@@ -47,11 +47,20 @@ public partial class MuteRulesWindow : Window
         Loaded += async (_, _) => await LoadRulesAsync();
     }
 
+    private int _rulesLoad;
+
     private async System.Threading.Tasks.Task LoadRulesAsync()
     {
+        var load = ++_rulesLoad;
         try
         {
             var rules = await _dataService.GetMuteRulesAsync();
+            /* #13606: a reload that began later owns the list. */
+            if (load != _rulesLoad)
+            {
+                return;
+            }
+
             _rules.Clear();
             foreach (var rule in rules)
             {
@@ -62,7 +71,10 @@ public partial class MuteRulesWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError("Could not read mute rules", ex);
+            if (load == _rulesLoad)
+            {
+                ShowError("Could not read mute rules", ex);
+            }
         }
     }
 
