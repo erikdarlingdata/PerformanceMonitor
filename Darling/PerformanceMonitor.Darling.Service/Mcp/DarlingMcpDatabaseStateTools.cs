@@ -56,7 +56,12 @@ public sealed class DarlingMcpDatabaseStateTools
         NpgsqlDataSource postgres,
         [Description("Server name (the name list_servers shows), or a unique part of it.")] string server_name,
         [Description("Optional: only this database.")] string? database_name = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await ReadExpectationsAsync(postgres, server_name, database_name, MaxRows, cancellationToken);
+
+    /// <summary>The tool's answer with at most <paramref name="maxRows"/> databases. The web editor passes no limit, so every database can be set there.</summary>
+    internal static async Task<string> ReadExpectationsAsync(
+        NpgsqlDataSource postgres, string server_name, string? database_name, int maxRows, CancellationToken cancellationToken)
     {
         try
         {
@@ -104,8 +109,8 @@ public sealed class DarlingMcpDatabaseStateTools
                    row comes from the same snapshot, so the first row's stamp is the snapshot's. */
                 captured_at = McpHelpers.FormatUtcInstant(rows[0].CapturedAt),
                 allowed_states = AllowedStates(),
-                truncated = rows.Count > MaxRows,
-                databases = rows.Take(MaxRows).Select(r => new
+                truncated = rows.Count > maxRows,
+                databases = rows.Take(maxRows).Select(r => new
                 {
                     database_name = r.DatabaseName,
                     current_state = r.CurrentState,

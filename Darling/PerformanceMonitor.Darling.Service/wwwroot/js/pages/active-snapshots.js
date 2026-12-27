@@ -105,8 +105,10 @@ export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTa
   let list = null;
 
   const build = (snapshots, truncatedNote, signal) => {
-    /* #12805: a wait drill-down opens on the whole window, as the apps' does. A pick, or a jump to a moment, still wins. */
-    const pick = wait && !hasSnapshotPick(server) ? SNAPSHOT_ALL : snapshotPick(server);
+    /* #12805: a wait drill-down opens on the whole window, as the apps' does. A pick in the wait's own list, or a jump to a moment, still wins. */
+    const held = snapshotPick(server);
+    const unlisted = typeof held === "string" && held !== SNAPSHOT_LATEST && !snapshots.some((s) => s.collection_time === held);
+    const pick = wait && (unlisted || !hasSnapshotPick(server)) ? SNAPSHOT_ALL : held;
     const chosen = resolveSnapshotPick(pick, snapshots);
     /* A jump-to-moment pick is kept as the snapshot it resolved to, so a redraw does not drift to a newer nearest one. */
     if (pick && typeof pick === "object" && chosen.time) setSnapshotPick(server, chosen.time);

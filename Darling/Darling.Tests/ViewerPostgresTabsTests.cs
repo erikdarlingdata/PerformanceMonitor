@@ -238,6 +238,35 @@ public sealed class ViewerPostgresTabsTests
 
     /// <summary>On AURORA the same two collectors are not a gap at all — proving the row's state is derived
     /// from the engine rather than from the collector's name.</summary>
+    [Theory]
+    [InlineData(MonitoredEngineKind.CloudSqlPostgres)]
+    [InlineData(MonitoredEngineKind.AlloyDbPostgres)]
+    [InlineData(MonitoredEngineKind.AzurePostgres)]
+    public void TheOverviewGrid_CallsACloudCollectorWithoutItsResourceAGap_NotAFault(string engineKind)
+    {
+        string[] cloud = ["pg_cpu_utilization", "pg_instance_events", "pg_instance_metrics"];
+        List<ViewerDataService.PostgresCollectorHealthRow> Build(CollectorAddresses addresses) =>
+            ViewerDataService.BuildPostgresCollectorHealth(Server(engineKind), ViewerPostgresTabs.PostgresCollectors(), [], addresses: addresses)
+                .Where(r => cloud.Contains(r.Collector)).ToList();
+
+        Assert.All(Build(new CollectorAddresses(null, null)), r => Assert.True(r is { IsPermanentGap: true, IsFault: false }, r.Collector));
+        Assert.All(Build(new CollectorAddresses(null, null, GoogleResourceName: "n", AzureResourceId: "i")), r => Assert.True(r is { IsPermanentGap: false, IsFault: true }, r.Collector));
+        Assert.Superset(cloud.ToHashSet(), FleetEngineGatedCollectors.For(0, engineKind, default, addresses: new CollectorAddresses(null, null)));
+    }
+
+    [Fact]
+    public void TheOverviewGrid_CallsAnRdsCollectorThatStopped_Stopped()
+    {
+        var last = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        var row = ViewerDataService.BuildPostgresCollectorHealth(
+            Server(MonitoredEngineKind.Postgres), ViewerPostgresTabs.PostgresCollectors(), [], rdsEndpointRan: ["pg_instance_events"],
+            stoppedAt: new Dictionary<string, DateTime> { ["pg_instance_events"] = last }).Single(r => r.Collector == "pg_instance_events");
+
+        Assert.Equal("Stopped", row.Status);
+        Assert.Equal(last, row.LastRunUtc);
+        Assert.True(row.IsFault);
+    }
+
     [Fact]
     public void TheOverviewGrid_DoesNotCallAnAuroraCollectorAGap_OnAurora()
     {

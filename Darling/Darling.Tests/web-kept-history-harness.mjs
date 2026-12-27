@@ -180,6 +180,7 @@ try {
     views: alertNotebookScenario ? await load(path.join("pages", "views.js")) : null,
     timeRange: serverPageScenario ? await load("time-range.js") : null,
     pageRange: serverPageScenario ? await load("page-range.js") : null,
+    pgLogs: serverPageScenario ? await load(path.join("pages", "pg-logs-link.js")) : null,
   };
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
@@ -615,6 +616,41 @@ Object.assign(scenarios, {
     out.picked = shown();
     found = out;
     return [holder];
+  },
+  // #13394: a visited tab at the default, a bare tab link, a wider pick there, another bare link, then Back to the first two.
+  customBack: async () => {
+    answer = (url) => (url.pathname === "/api/fleet" ? data({ cards: [] }) : data({ samples: cpuRows }));
+    globalThis.location = { hash: "#/server/SRV1/cpu" };
+    globalThis.history = { replaceState: (state, title, url) => { globalThis.location.hash = url; } };
+    const open = async (hash) => {
+      globalThis.location.hash = hash;
+      await customServerPage("SRV1");
+      return { hours: modules.server.rangeContext(NOW).hours, hash: globalThis.location.hash };
+    };
+    const first = await open("#/server/SRV1/cpu");
+    await open("#/server/SRV1/waits");
+    modules.server.holdSpec("SRV1", modules.timeRange.relativeSpec(168 * 3600000), Date.now());
+    const wide = await open("#/server/SRV1/waits");
+    found = { first, wide, bareLink: await open("#/server/SRV1/io"), back: await open(first.hash), forward: await open(wide.hash) };
+    return [];
+  },
+  // #13394: the Log Events card's link carries the server page's own range, and the log page reads that range.
+  customLogLink: async () => {
+    answer = (url) => (url.pathname === "/api/fleet" ? data({ cards: [] }) : data({ samples: cpuRows }));
+    globalThis.location = { hash: "#/server/SRV1/cpu" };
+    await customServerPage("SRV1");
+    const read = (spec) => {
+      modules.server.holdSpec("SRV1", spec, NOW);
+      const card = modules.pgLogs.withPgLogsLink(new FakeNode("section"), "SRV1", modules.server.rangeContext(NOW));
+      const link = card.children[card.children.length - 1];
+      return modules.pgLogs.pgLogsReadParams(modules.pgLogs.pgLogsRoute(link.href || link.attrs.href), NOW);
+    };
+    found = {
+      live: read(modules.timeRange.relativeSpec(30 * 60000)),
+      finished: read(modules.timeRange.fixedSpec(Date.parse("2026-01-02T10:00:00.000Z"), Date.parse(T1))),
+      preset: read(modules.timeRange.relativeSpec(4 * 3600000)),
+    };
+    return [];
   },
   // #5562: a range under an hour is fetched as the whole hour that holds it and trimmed to the exact pair, and the picker's choices
   // reach the page as whole-hour presets (no trimming) or as custom ranges (trimmed).

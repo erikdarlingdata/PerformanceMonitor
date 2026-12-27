@@ -19,33 +19,54 @@ namespace PerformanceMonitor.Darling.Analysis;
 public static class PgTargetDiskForecastFinding
 {
     /// <summary>
-    /// The fact for the soonest volume dated within <see cref="PgTargetScorer.DiskForecastWarningDays"/> that is not already low, or
-    /// null. A volume that is low now has its own finding, by the same test. Azure and Google storage have none, so they keep this one to the end.
+    /// The fact for the worst volume that is dated within <see cref="PgTargetScorer.DiskForecastWarningDays"/> or low, or null. A low mount
+    /// of a self-hosted server has its own finding, by the same test. RDS, Azure and Google storage have none, so this one covers them, date or not.
     /// </summary>
     public static Fact? ToFact(PgDiskForecast disk, int serverId)
     {
-        var volume = disk.Volumes
-            .Where(v => v is { DateUtc: not null, DaysLeft: <= PgTargetScorer.DiskForecastWarningDays, Used: not null, Limit: > 0, GrowthPerDay: not null }
-                && (v.Name.StartsWith(PgTargetAdvice.AzureStorageName, StringComparison.Ordinal)
-                    || v.Name.StartsWith(PgTargetAdvice.GoogleStorageName, StringComparison.Ordinal)
-                    || !PgTargetScorer.IsLocalStorageLow(v.Limit!.Value - v.Used!.Value, v.Limit.Value)))
-            .OrderBy(v => v.DaysLeft)
+        return disk.Volumes
+            .Select(v => ToFact(v, serverId))
+            .OfType<Fact>()
+            .OrderByDescending(PgTargetScorer.ScoreBase)
+            .ThenBy(f => f.Value < 0 ? double.MaxValue : f.Value)
             .FirstOrDefault();
-        if (volume is null) return null;
+    }
+
+    private static Fact? ToFact(PgSeriesForecast volume, int serverId)
+    {
+        if (volume.Reason == PgCapacityReasons.Stale || volume is not { Used: { } used, Limit: { } limit } || limit <= 0) return null;
+
+        /* Used can pass the limit: Azure's is a line below the disk's size. */
+        var free = Math.Max(0, limit - used);
+        var low = PgTargetScorer.IsLocalStorageLow(free, limit);
+        if (low && !IsManaged(volume.Name)) return null;
+
+        var dated = volume is { DateUtc: not null, DaysLeft: not null, GrowthPerDay: not null };
+        if (!low && !(dated && volume.DaysLeft <= PgTargetScorer.DiskForecastWarningDays)) return null;
 
         var fact = new Fact
         {
             Source = PgTargetSources.KernelSource,
             Key = PgTargetFactKeys.DiskFullForecast,
-            Value = volume.DaysLeft!.Value,
+            Value = volume.DaysLeft ?? PgTargetScorer.DiskForecastNoDate,
             ServerId = serverId,
             ObjectName = volume.Name,
         };
-        fact.Metadata[PgTargetAdvice.DiskForecastDayKey] = DateOnly.FromDateTime(volume.DateUtc!.Value).DayNumber;
-        fact.Metadata[PgTargetAdvice.DiskForecastGrowthKey] = volume.GrowthPerDay!.Value;
-        fact.Metadata[PgTargetScorer.LocalStorageTotalBytesKey] = volume.Limit!.Value;
+        fact.Metadata[PgTargetScorer.LocalStorageTotalBytesKey] = limit;
+        if (low) fact.Metadata[PgTargetScorer.DiskForecastLowFreeBytesKey] = free;
+        if (dated)
+        {
+            fact.Metadata[PgTargetAdvice.DiskForecastDayKey] = DateOnly.FromDateTime(volume.DateUtc!.Value).DayNumber;
+            fact.Metadata[PgTargetAdvice.DiskForecastGrowthKey] = volume.GrowthPerDay!.Value;
+        }
+
         return fact;
     }
+
+    private static bool IsManaged(string name) =>
+        name.StartsWith(PgTargetAdvice.RdsStorageName, StringComparison.Ordinal)
+        || name.StartsWith(PgTargetAdvice.AzureStorageName, StringComparison.Ordinal)
+        || name.StartsWith(PgTargetAdvice.GoogleStorageName, StringComparison.Ordinal);
 }
 
 public sealed partial class PgTargetFactCollector

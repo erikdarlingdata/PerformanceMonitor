@@ -51,6 +51,7 @@ export const PG_INDEX_USAGE_STATS = [
 ];
 
 export const PG_INDEX_BLOAT_COLUMNS = [
+  { key: "database_name", label: "Database" },
   { key: "schema_name", label: "Schema" },
   { key: "table_name", label: "Table" },
   { key: "index_name", label: "Index" },

@@ -548,7 +548,7 @@ export const SAMPLED_WAITS = {
 /* The most hours get_pg_server_config_changes takes. */
 const CONFIG_MAX_HOURS = 168;
 
-export const CONFIG_SECTION = { id: "config", title: "Configuration changes", read: "get_pg_server_config_changes", none: "This span was not watched in full", quiet: "No setting changed", headers: ["Changed at", "Setting", "Old", "New"] };
+export const CONFIG_SECTION = { id: "config", title: "Configuration changes", read: "get_pg_server_config_changes", none: "This span was not watched in full", quiet: "No setting changed", headers: ["Changed at", "Setting", "Old", "New", "Unit"] };
 
 /* One two-sided section as drawn and as printed. A side that answered no data or an error is named and nothing is compared,
    but a watched period with nothing in it is compared as zero when the other one has rows. */
@@ -663,6 +663,7 @@ export function buildConfigSection(parts, timeText) {
     [c.database_name, c.role_name, c.name].filter(Boolean).join(" "),
     c.old_value ?? dash,
     c.new_value ?? dash,
+    c.unit || dash,
   ]);
   const whole = parts.every(({ side }) => side.whole);
   if (missing.length && !rows.length) {

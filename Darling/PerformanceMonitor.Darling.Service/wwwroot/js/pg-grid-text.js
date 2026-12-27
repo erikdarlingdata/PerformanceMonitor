@@ -187,3 +187,9 @@ export function pgOnlyCyclesText(data, where = "in a lock cycle") {
   return data && data.status === "cycles_only"
     ? "No chain with a root blocker was sampled. The blocked sessions waited on each other " + where + "." : null;
 }
+
+/** A cloud event kind or category list in words: "low_storage" reads "Low storage". Null for none. */
+export function eventWords(text) {
+  const words = String(text ?? "").replace(/_/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : null;
+}

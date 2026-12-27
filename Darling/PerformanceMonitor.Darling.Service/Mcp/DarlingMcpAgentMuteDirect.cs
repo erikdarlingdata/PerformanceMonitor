@@ -458,6 +458,7 @@ SELECT EXISTS (
             var (before, notFound) = await LockAndReadAsync(connection, transaction, rule_id, ct);
             if (before is null)
                 return (notFound!, null, null);
+            await DarlingMcpAlertTools.AddServerIdForNewNameAsync(before, body, name => DarlingMcpAlertTools.MonitoredServerIdByNameAsync(postgres, name));
             var after = DarlingMcpAlertTools.MuteRuleAfterUpdate(before, body, out var error);
             if (after is null)
                 return (DarlingMcpAlertTools.Outcome("invalid", error ?? "changes_json is invalid."), null, null);

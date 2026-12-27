@@ -315,8 +315,8 @@ public static class PgTargetFactKeys
     public const string HostDiskLow = "PG_HOST_DISK_LOW";
 
     /// <summary>
-    /// <c>PG_DISK_FULL_FORECAST</c>: the days until a volume that is not low yet, or Azure storage at any level, fills at its current growth (#12770). The value is
-    /// the days left and the object name is the volume. Source <c>pg_kernel</c>.
+    /// <c>PG_DISK_FULL_FORECAST</c>: the days until a volume fills at its current growth (#12770), or an RDS, Azure or Google volume that is low or full.
+    /// The value is the days left (-1 when a low volume has no date) and the object name is the volume. Source <c>pg_kernel</c>.
     /// </summary>
     public const string DiskFullForecast = "PG_DISK_FULL_FORECAST";
 
