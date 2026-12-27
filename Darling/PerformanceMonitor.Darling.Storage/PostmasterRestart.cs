@@ -56,4 +56,19 @@ public static class PostmasterRestart
         "coalesce(CASE WHEN postmaster_start_time IS NOT NULL AND LAG(postmaster_start_time) OVER series IS NOT NULL "
         + "THEN postmaster_start_time <> LAG(postmaster_start_time) OVER series "
         + "ELSE LAG(collection_time) OVER series < postmaster_start_time END, false)";
+
+    /// <summary>
+    /// The current row's postmaster already ran while another one answered the row before it, so the two rows are two nodes of a cluster
+    /// endpoint that failed over (#13421) and not one server that restarted. Same window as <see cref="SpansSql"/>, never NULL.
+    /// </summary>
+    public const string OtherNodeSql =
+        "coalesce(postmaster_start_time <> LAG(postmaster_start_time) OVER series "
+        + "AND postmaster_start_time < LAG(collection_time) OVER series, false)";
+
+    /// <summary>
+    /// The same from a <c>stats_reset</c> column: the stamp moved to a time before the previous sample. A reset on one server always
+    /// stamps a later time, so the counters belong to another node and their step counts nothing (#13421).
+    /// </summary>
+    public static string OtherNodeByStampSql(string stamp) =>
+        $"coalesce({stamp} <> LAG({stamp}) OVER series AND {stamp} < LAG(collection_time) OVER series, false)";
 }

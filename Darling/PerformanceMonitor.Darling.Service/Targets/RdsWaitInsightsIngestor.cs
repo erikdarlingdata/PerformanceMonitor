@@ -98,6 +98,9 @@ public sealed class RdsWaitInsightsIngestor
     /// <summary>The servers with a <see cref="ReadGapNote"/> no run has returned yet.</summary>
     private readonly ConcurrentDictionary<int, bool> _gapUnreported = new();
 
+    /// <summary>The note of a server's failover gap that no run has returned yet (#13408).</summary>
+    private readonly ConcurrentDictionary<int, string> _failoverGapUnreported = new();
+
     /// <summary>The tick source for the store time reported on <see cref="RdsIngestOutcome.StoreMs"/>. Null is the process stopwatch.</summary>
     internal Func<long>? StoreClock { get; init; }
 
@@ -175,21 +178,36 @@ public sealed class RdsWaitInsightsIngestor
                         role, parsed.Region, parsed.Identifier,
                         () => RdsCpuIngestor.ResolveWriterAsync(rds, parsed.Identifier, cancellationToken), cancellationToken);
 
+            Task<string> ResourceIdAsync(string id, RdsCpuIngestor.DescribedPerformanceInsights state) => _lookups is null
+                ? RdsCpuIngestor.ResolveDbiResourceIdAsync(rds, id, state, cancellationToken)
+                : _lookups.ResourceIdAsync(
+                    role, parsed.Region, id, () => RdsCpuIngestor.ResolveDbiResourceIdAsync(rds, id, state, cancellationToken), cancellationToken);
+
             try
             {
-                var dbiResourceId = _lookups is null
-                    ? await RdsCpuIngestor.ResolveDbiResourceIdAsync(rds, instanceId, described, cancellationToken)
-                    : await _lookups.ResourceIdAsync(
-                        role, parsed.Region, instanceId,
-                        () => RdsCpuIngestor.ResolveDbiResourceIdAsync(rds, instanceId, described, cancellationToken), cancellationToken);
-
                 var watermark = await store.TimeAsync(() => GetWatermarkAsync(serverId, cancellationToken));
-                var end = (UtcNow ?? (() => DateTime.UtcNow))() - SettleMargin;
+                var now = (UtcNow ?? (() => DateTime.UtcNow))();
+                var end = now - SettleMargin;
                 var last = _readThrough.TryGetValue(serverId, out var through) && !(watermark > through) ? through : watermark;
                 var oldest = end - MaxBackfill;
                 var start = last is not { } from ? end - LookbackWindow : from > oldest ? from : oldest;
 
-                if (end - start < MinimumWindow)
+                WriterSpan? span = null;
+
+                if (isCluster)
+                {
+                    var stored = await store.TimeAsync(() => GetWriterSpanAsync(serverId, cancellationToken));
+                    span = await FollowWriterAsync(rds, parsed.Identifier, instanceId, stored, now, cancellationToken);
+
+                    if (span.FromUtc > start)
+                    {
+                        start = span.FromUtc;
+                    }
+
+                    await store.TimeAsync(() => SaveWriterSpanAsync(serverId, span, cancellationToken));
+                }
+
+                if (end - start < MinimumWindow && !(span?.Next is not null && span.UntilUtc <= end))
                 {
                     return RdsIngestOutcome.Read(0) with { StoreMs = store.ElapsedMs };
                 }
@@ -202,10 +220,52 @@ public sealed class RdsWaitInsightsIngestor
                 using var pi = _piClientFactory(parsed.Region, role);
                 var limit = WindowLimit(scheduleMinutes);
 
-                for (var asked = 0; asked < limit && end - start >= MinimumWindow; asked++)
+                string? oldResourceId = null;
+                string? dbiResourceId = null;
+                var oldUnreadable = false;
+
+                for (var asked = 0; asked < limit; asked++)
                 {
-                    var stop = end - start > LookbackWindow ? start + LookbackWindow : end;
-                    var response = await pi.DescribeDimensionKeysAsync(BuildRequest(dbiResourceId, start, stop), cancellationToken);
+                    if (span is { Next: { } next } && (oldUnreadable || (span.UntilUtc <= end && span.UntilUtc - start < MinimumWindow)))
+                    {
+                        if (oldUnreadable || span.NextFromUtc > span.UntilUtc)
+                        {
+                            _failoverGapUnreported[serverId] = FailoverGapNote(span.Writer, next, oldUnreadable ? start : span.UntilUtc, span.NextFromUtc);
+                        }
+
+                        /* The new writer is never read for a time before it was the writer. */
+                        start = span.NextFromUtc > start ? span.NextFromUtc : start;
+                        span = new WriterSpan(next, span.NextFromUtc, now);
+                        oldUnreadable = false;
+                        await store.TimeAsync(() => SaveWriterSpanAsync(serverId, span, cancellationToken));
+                    }
+
+                    var onOldWriter = span?.Next is not null;
+                    var ownedEnd = onOldWriter && span!.UntilUtc < end ? span.UntilUtc : end;
+
+                    if (ownedEnd - start < MinimumWindow)
+                    {
+                        break;
+                    }
+
+                    var stop = ownedEnd - start > LookbackWindow ? start + LookbackWindow : ownedEnd;
+                    DescribeDimensionKeysResponse response;
+
+                    try
+                    {
+                        var resourceId = onOldWriter
+                            ? oldResourceId ??= await ResourceIdAsync(span!.Writer, new RdsCpuIngestor.DescribedPerformanceInsights())
+                            : dbiResourceId ??= await ResourceIdAsync(instanceId, described);
+                        response = await pi.DescribeDimensionKeysAsync(BuildRequest(resourceId, start, stop), cancellationToken);
+                    }
+                    catch (Exception ex) when (onOldWriter && ex is not OperationCanceledException && !IsPassing(ex))
+                    {
+                        _logger?.LogWarning("Performance Insights waits of {Instance}, the writer of {Server} before the failover, could not be read: {Message}", span!.Writer, storageName, ex.Message);
+
+                        oldUnreadable = true;
+                        continue;
+                    }
+
                     var rows = BuildRows(response, start, stop, out var own);
                     ownStatementsLeftOut += own;
 
@@ -276,6 +336,11 @@ public sealed class RdsWaitInsightsIngestor
         }
 
         var gapNote = _gapUnreported.TryRemove(serverId, out _) ? ReadGapNote : null;
+
+        if (_failoverGapUnreported.TryRemove(serverId, out var failoverGap))
+        {
+            gapNote = gapNote is null ? failoverGap : gapNote + ". " + failoverGap;
+        }
 
         return RdsIngestOutcome.Read(written) with { StoreMs = store.ElapsedMs, ReadGapNote = gapNote };
     }
@@ -368,6 +433,104 @@ public sealed class RdsWaitInsightsIngestor
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// Which instance the waits of a cluster belong to (#13408). <paramref name="Writer"/> owns the time from <paramref name="FromUtc"/>,
+    /// and was last seen as the writer at <paramref name="SeenUtc"/>. While a failover is being read, it owns the time up to
+    /// <paramref name="UntilUtc"/> and <paramref name="Next"/> the time from <paramref name="NextFromUtc"/>. What lies between has no
+    /// known owner. <paramref name="Timed"/> says that AWS reported the time of the failover.
+    /// </summary>
+    internal sealed record WriterSpan(
+        string Writer, DateTime FromUtc, DateTime SeenUtc, string? Next = null, DateTime UntilUtc = default, DateTime NextFromUtc = default, bool Timed = false);
+
+    private const string WriterStateKey = "writer";
+
+    private static string FailoverGapNote(string oldWriter, string newWriter, DateTime from, DateTime to) => FormattableString.Invariant(
+        $"Performance Insights waits from {from:yyyy-MM-dd HH:mm:ss} to {to:yyyy-MM-dd HH:mm:ss} UTC were not read: the writer moved from {oldWriter} to {newWriter} in that time");
+
+    /// <summary>A throttled call or a fault inside AWS, which the next run can ask again.</summary>
+    private static bool IsPassing(Exception ex) => ex is Amazon.Runtime.AmazonServiceException aws
+        && ((int)aws.StatusCode is 429 or >= 500 || aws.ErrorCode?.Contains("Throttl", StringComparison.OrdinalIgnoreCase) == true);
+
+    /// <summary>
+    /// The stored span brought up to <paramref name="writer"/>, the writer AWS names at <paramref name="now"/>. Without a time from AWS the
+    /// old writer owns the time up to when it was last seen, and the new one the time from when it was first seen.
+    /// </summary>
+    private async Task<WriterSpan> FollowWriterAsync(
+        IAmazonRDS rds, string clusterId, string writer, WriterSpan? stored, DateTime now, CancellationToken cancellationToken)
+    {
+        /* A shared answer about the writer can be this old. */
+        var seen = _lookups is null ? now : now - RdsLookupCache.WriterLifetime;
+
+        if (stored is null)
+        {
+            return new WriterSpan(writer, DateTime.MinValue, seen);
+        }
+
+        if (stored.Next is null && string.Equals(stored.Writer, writer, StringComparison.Ordinal))
+        {
+            return stored with { SeenUtc = seen };
+        }
+
+        var span = string.Equals(stored.Next, writer, StringComparison.Ordinal)
+            ? stored
+            : stored with { Next = writer, UntilUtc = stored.Next is null ? stored.SeenUtc : stored.UntilUtc, NextFromUtc = now, Timed = false };
+
+        if (span.Timed)
+        {
+            return span;
+        }
+
+        try
+        {
+            var events = await RdsEventsReader.ReadAsync(rds, isCluster: true, clusterId, span.SeenUtc, now, cancellationToken);
+            var failovers = events
+                .Where(e => e.Kind == RdsEventKind.Failover && e.EventTimeUtc >= span.SeenUtc && e.EventTimeUtc <= span.NextFromUtc)
+                .Select(e => e.EventTimeUtc)
+                .ToList();
+
+            /* A failover reports its start and its end. No instance is the writer for sure between the two. */
+            return failovers.Count == 0
+                ? span
+                : span with { UntilUtc = stored.Next is null || stored.Next == writer ? failovers.Min() : span.UntilUtc, NextFromUtc = failovers.Max(), Timed = true };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogDebug("The time of the failover of {Cluster} could not be read: {Message}", clusterId, ex.Message);
+            return span;
+        }
+    }
+
+    private async Task<WriterSpan?> GetWriterSpanAsync(int serverId, CancellationToken cancellationToken)
+    {
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "SELECT state_value FROM collect.collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3", connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(PgWaitInsightsCollector.Instance.Name);
+        command.Parameters.AddWithValue(WriterStateKey);
+
+        return await command.ExecuteScalarAsync(cancellationToken) is string json
+            ? System.Text.Json.JsonSerializer.Deserialize<WriterSpan>(json)
+            : null;
+    }
+
+    private async Task<int> SaveWriterSpanAsync(int serverId, WriterSpan span, CancellationToken cancellationToken)
+    {
+        await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.RdsIntake, cancellationToken);
+        await using var command = new NpgsqlCommand(
+            "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5) "
+            + "ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_at",
+            connection);
+        command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(PgWaitInsightsCollector.Instance.Name);
+        command.Parameters.AddWithValue(WriterStateKey);
+        command.Parameters.AddWithValue(System.Text.Json.JsonSerializer.Serialize(span));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified));
+        return await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private async Task<DateTime?> GetWatermarkAsync(int serverId, CancellationToken cancellationToken)
