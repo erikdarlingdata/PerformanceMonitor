@@ -64,11 +64,14 @@ public partial class FinOpsTab : UserControl
         }
     }
 
+    /// <summary>Fills the selector. A database picked while the list was read stays picked when the list has it (#13689).</summary>
     private void BindLockingDbSelector(List<string> databases)
     {
+        var picked = SelectedLockingDb();
+        var items = new List<string> { "All databases" }.Concat(databases).ToList();
         _suppressLockingDbChange = true;
-        LockingDbSelector.ItemsSource = new List<string> { "All databases" }.Concat(databases).ToList();
-        LockingDbSelector.SelectedIndex = 0;
+        LockingDbSelector.ItemsSource = items;
+        LockingDbSelector.SelectedIndex = picked is null ? 0 : Math.Max(0, items.IndexOf(picked));
         _suppressLockingDbChange = false;
     }
 

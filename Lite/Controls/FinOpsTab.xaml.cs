@@ -638,6 +638,7 @@ public partial class FinOpsTab : UserControl
         if (data == null)
         {
             ProvisioningStatusBorder.Visibility = Visibility.Visible;
+            ProvisioningTrendCard.Visibility = Visibility.Collapsed;
             ProvisioningStatusText.Text = "No Data";
             ProvisioningStatusBorder.Background = new SolidColorBrush(Colors.Gray);
             AvgCpuText.Text = P95CpuText.Text = MaxCpuText.Text = CpuSamplesText.Text = "-";
@@ -660,6 +661,7 @@ public partial class FinOpsTab : UserControl
 
         UtilizationContent.Visibility = Visibility.Visible;
         ProvisioningStatusBorder.Visibility = Visibility.Visible;
+        ProvisioningTrendCard.Visibility = Visibility.Visible;
 
         /* An empty status is "no verdict" (no CPU sample in the window), not a blank label. */
         ProvisioningStatusText.Text = ProvisioningVerdict.StatusLabel(data.ProvisioningStatus, data.CpuSamples);

@@ -83,7 +83,7 @@ public sealed class FinOpsFailedReadTests
         tab.MarkShown(summary, First, 0);
 
         var update = typeof(FinOpsTab).GetMethod("UpdateUtilizationSummary", Private)!;
-        FrameworkElement[] figures = [.. new[] { "HealthScoreBorder", "ComputeCostCard", "TotalCostCard" }.Select(n => (FrameworkElement)tab.FindName(n))];
+        FrameworkElement[] figures = [.. new[] { "HealthScoreBorder", "ComputeCostCard", "TotalCostCard", "ProvisioningTrendCard" }.Select(n => (FrameworkElement)tab.FindName(n))];
         var read = new UtilizationEfficiencyRow { MonthlyCost = 100m };
         update.Invoke(tab, [read]);
 
@@ -212,7 +212,7 @@ public sealed class FinOpsFailedReadTests
             "SummaryContent", "UtilizationContent", "ProvisioningStatusBorder", "HealthScoreBorder", "ComputeCostCard",
             "TotalCostCard", "DbSizeChartGroup", "DbSizeChartCaption", "PvsTrendCard", "PvsSecondaryNoteText",
             "RecommendationsNoCostNote", "RecommendationsSecondaryNoteText", "LockingSeparatelyMonitoredNoteText",
-            "OptimizedLockingNoteText", "LockingDetailView",
+            "OptimizedLockingNoteText", "LockingDetailView", "ProvisioningTrendCard",
         }.Select(n => (FrameworkElement)tab.FindName(n))];
         foreach (var part in parts.Concat(messages))
         {
@@ -266,6 +266,22 @@ public sealed class FinOpsFailedReadTests
         await load;
 
         Assert.NotEqual(Visibility.Visible, ((TextBlock)tab.FindName("NoIndexLockingMessage")).Visibility);
+    });
+
+    /// <summary>#13689: a database picked while the list is read stays picked when the list has it.</summary>
+    [Fact]
+    public void TheLockingList_KeepsThePickedDatabaseItStillHas() => WithTab(tab =>
+    {
+        var box = (ComboBox)tab.FindName("LockingDbSelector");
+        Call(tab, "BindLockingDbSelector", new List<string> { "a", "b" });
+        box.SelectedItem = "b";
+
+        Call(tab, "BindLockingDbSelector", new List<string> { "b", "c" });
+        Assert.Equal("b", box.SelectedItem);
+
+        Call(tab, "BindLockingDbSelector", new List<string> { "c" });
+        Assert.Equal("All databases", box.SelectedItem);
+        return Task.CompletedTask;
     });
 
     private static ComboBox PickFirstOfTwo(FinOpsTab tab)
