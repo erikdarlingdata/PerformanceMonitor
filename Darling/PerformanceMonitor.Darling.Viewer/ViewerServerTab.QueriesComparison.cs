@@ -416,6 +416,9 @@ public partial class ViewerServerTab
         /// <summary>#13800: the choice the read was started for. Null when it is not known.</summary>
         public ComparisonChoice? Choice { get; init; }
 
+        /// <summary>This read, for a <paramref name="choice"/> taken before the first await of its load or pick, so a newer choice ends it.</summary>
+        public ComparisonRead<T> For(ComparisonChoice choice) => this with { Choice = choice };
+
         /// <summary>#13201: the read of where the baseline's source starts, once <see cref="Read"/> is done. Null when none was started.</summary>
         public Func<Task<DateTime?>?>? BaselineDataStart { get; init; }
 
@@ -459,7 +462,6 @@ public partial class ViewerServerTab
                 sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly, tags: tags,
                 rangesRead: (current, before) => ranges = (current, before))), () => ranges))
         {
-            Choice = CurrentComparisonChoice,
             BaselineDataStart = () => dataStart,
             CurrentReadsRaw = () => !fromRollup,
             RangesRead = () => ranges,
@@ -488,7 +490,7 @@ public partial class ViewerServerTab
             return;
         }
 
-        PanelOf(QueryStatsComparisonGrid).SetRows(
+        PanelOf(QueryStatsComparisonGrid).UpdateData(
             items.OrderBy(x => x.SortGroup).ThenByDescending(x => x.SortableDurationDelta).ToList(),
             ComparisonBaselineNote.Bind(BaselineBannerText(comparison.BaselineRange), items));
         await WordEmptyComparisonAsync(comparison, QueryStatsComparisonGrid, items, "query_stats", readRaw: !_queryStatsSlicerReadsRollup);
@@ -546,7 +548,6 @@ public partial class ViewerServerTab
                 sourceNote: note => timer?.NotePhase("comparison read", note), baselineDataStart: read => dataStart = read, currentReadsRollup: hourly => fromRollup = hourly, tags: tags,
                 rangesRead: (current, before) => ranges = (current, before))), () => ranges))
         {
-            Choice = CurrentComparisonChoice,
             BaselineDataStart = () => dataStart,
             CurrentReadsRaw = () => !fromRollup,
             RangesRead = () => ranges,
@@ -575,7 +576,7 @@ public partial class ViewerServerTab
             return;
         }
 
-        PanelOf(ProcStatsComparisonGrid).SetRows(
+        PanelOf(ProcStatsComparisonGrid).UpdateData(
             items.OrderBy(x => x.SortGroup).ThenByDescending(x => x.SortableDurationDelta).ToList(),
             ComparisonBaselineNote.Bind(BaselineBannerText(comparison.BaselineRange), items));
         await WordEmptyComparisonAsync(comparison, ProcStatsComparisonGrid, items, "procedure_stats", readRaw: !_procStatsSlicerReadsRollup);
@@ -617,7 +618,6 @@ public partial class ViewerServerTab
                 : ReadFinishedAsync()))
         {
             RawStart = () => rawStart,
-            Choice = CurrentComparisonChoice,
             BaselineDataStart = () => dataStart,
             Finished = () => finished is { } window ? (window, ShiftComparisonRange(pick, window.Start, window.End)!.Value) : null,
         };
@@ -654,7 +654,7 @@ public partial class ViewerServerTab
             bannerText = FinishedBannerText(cut.Window, cut.Baseline, BannerTime);
             if (!cut.Window.HasInterval)
             {
-                PanelOf(QueryStoreComparisonGrid).SetRows(Array.Empty<QueryStatsComparisonItem>(), bannerText);
+                PanelOf(QueryStoreComparisonGrid).UpdateData(Array.Empty<QueryStatsComparisonItem>(), bannerText);
                 await WordEmptyComparisonAsync(picked, QueryStoreComparisonGrid, [], "query_store", readRaw, cut.Window.NoIntervalText);
                 return;
             }
@@ -670,7 +670,7 @@ public partial class ViewerServerTab
             bannerText += $" · Showing since {BannerTime(since)}";
         }
 
-        PanelOf(QueryStoreComparisonGrid).SetRows(items.OrderBy(x => x.SortGroup).ThenByDescending(x => x.SortableDurationDelta).ToList(), bannerText);
+        PanelOf(QueryStoreComparisonGrid).UpdateData(items.OrderBy(x => x.SortGroup).ThenByDescending(x => x.SortableDurationDelta).ToList(), bannerText);
         await WordEmptyComparisonAsync(picked, QueryStoreComparisonGrid, items, "query_store", readRaw);
         BaselineNoteLanded = NoteBaselineAsync(comparison, items, QueryStoreComparisonGrid, QueryStoreComparisonBanner, "query_store", mine);
     }

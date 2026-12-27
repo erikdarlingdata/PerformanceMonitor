@@ -400,6 +400,9 @@ public sealed class ViewerOlderAnswerTests
         Assert.Equal((null, item), (held.ComparisonSays, held.Compared));
         var reads = held.Reads.Count;
         held.Reads[^1].Answer(held.NewRow());
+        held.Comparisons[^1](held.NewItem()); // the whole range's, before the strip
+        await SettleAsync();
+        Assert.Equal((null, item), (held.ComparisonSays, held.Compared));
         held.StripReads[^1].Answer();
         await UntilAsync(() => held.Reads.Count > reads);
         await load;

@@ -218,11 +218,11 @@ public sealed class ViewerGridPolishTests
             foreach (var (name, row) in rows)
             {
                 var grid = ShowRow(tab, window, name, row);
-                string[] paths = name == "QueryStoreGrid" ? ["AvgLogicalReads", "AvgPhysicalReads", "AvgNumPhysicalIoReads"] : row is ComparisonItemBase ? ["MeasuredReads"] : ["AvgReads"];
+                string[] paths = name == "QueryStoreGrid" ? ["AvgLogicalReads", "AvgPhysicalReads", "AvgNumPhysicalIoReads"] : row is ComparisonItemBase ? ["KnownReads"] : ["AvgReads"];
                 found.AddRange(paths.SelectMany(path => FractionProblems(grid, row, name, path, "0.063", 0.0625)));
                 if (row is ComparisonItemBase)
                 {
-                    found.AddRange(FractionProblems(grid, row, name, "MeasuredBaselineReads", "0.13", 0.125));
+                    found.AddRange(FractionProblems(grid, row, name, "KnownBaselineReads", "0.13", 0.125));
                 }
             }
 

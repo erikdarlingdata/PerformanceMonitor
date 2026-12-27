@@ -46,22 +46,22 @@ public abstract class ComparisonItemBase
 
     /// <summary>#13800: the averages as the grids bind them. Null, drawn as a dash, for a query that did not run in that period: nothing was measured.
     /// A measured 0 stays 0.</summary>
-    public double? MeasuredDurationMs => ExecutionCount > 0 ? AvgDurationMs : null;
+    public double? KnownDurationMs => ExecutionCount > 0 ? AvgDurationMs : null;
 
-    /// <inheritdoc cref="MeasuredDurationMs"/>
-    public double? MeasuredCpuMs => ExecutionCount > 0 ? AvgCpuMs : null;
+    /// <inheritdoc cref="KnownDurationMs"/>
+    public double? KnownCpuMs => ExecutionCount > 0 ? AvgCpuMs : null;
 
-    /// <inheritdoc cref="MeasuredDurationMs"/>
-    public double? MeasuredReads => ExecutionCount > 0 ? AvgReads : null;
+    /// <inheritdoc cref="KnownDurationMs"/>
+    public double? KnownReads => ExecutionCount > 0 ? AvgReads : null;
 
-    /// <inheritdoc cref="MeasuredDurationMs"/>
-    public double? MeasuredBaselineDurationMs => BaselineExecutionCount > 0 ? BaselineAvgDurationMs : null;
+    /// <inheritdoc cref="KnownDurationMs"/>
+    public double? KnownBaselineDurationMs => BaselineExecutionCount > 0 ? BaselineAvgDurationMs : null;
 
-    /// <inheritdoc cref="MeasuredDurationMs"/>
-    public double? MeasuredBaselineCpuMs => BaselineExecutionCount > 0 ? BaselineAvgCpuMs : null;
+    /// <inheritdoc cref="KnownDurationMs"/>
+    public double? KnownBaselineCpuMs => BaselineExecutionCount > 0 ? BaselineAvgCpuMs : null;
 
-    /// <inheritdoc cref="MeasuredDurationMs"/>
-    public double? MeasuredBaselineReads => BaselineExecutionCount > 0 ? BaselineAvgReads : null;
+    /// <inheritdoc cref="KnownDurationMs"/>
+    public double? KnownBaselineReads => BaselineExecutionCount > 0 ? BaselineAvgReads : null;
 
     /// <summary>
     /// #11995: hours the current and the baseline window were really read over (the baseline after <c>ShiftComparisonRange</c>

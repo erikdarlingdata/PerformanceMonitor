@@ -229,7 +229,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         };
         string? Says() => text.Visibility == Visibility.Visible ? text.Text : null;
         bool ShowsPlainGrid() => plain.Visibility == Visibility.Visible && comparison.Visibility != Visibility.Visible;
-        void Pick(DateTime start, int hours = 1) => typeof(ServerTab).GetMethod($"On{name}SlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(start, start.AddHours(hours))]);
+        void Pick(DateTime start, int hours = 1, bool carried = false) => typeof(ServerTab).GetMethod($"On{name}SlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(start, start.AddHours(hours), carried: carried)]);
         object Rows() => queries ? new List<QueryStatsRow> { new() } : (ValueTuple<List<ProcedureStatsRow>, IReadOnlyList<string>?>)([new()], null);
         object Compared() => queries
             ? new List<PerformanceMonitor.Ui.QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }
@@ -287,7 +287,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Task Load() => (Task)typeof(ServerTab).GetMethod("RefreshQueriesAsync", Private)!.Invoke(tab, [24, Day, Day.AddDays(1)])!;
         void AnswerStrip() => strips[^1].SetResult(Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 }).ToList());
         var load = Load();
-        await UntilAsync(() => strips.Count == 1 && comparisons.Count == 4);
+        await UntilAsync(() => strips.Count == 1);
         AnswerStrip();
         await AnswerComparisonAsync(4);
         await load;
@@ -299,15 +299,23 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         var shown = comparison.ItemsSource;
         load = Load();
         Assert.Equal((null, shown), (Says(), comparison.ItemsSource));
-        await UntilAsync(() => strips.Count == 2 && comparisons.Count == 6);
+        await UntilAsync(() => strips.Count == 2);
+        await SettleAsync();
+        Assert.Equal(5, comparisons.Count); // the whole range is not compared
         var reads = gridReads.Count;
         AnswerStrip();
         await UntilAsync(() => gridReads.Count > reads);
-        comparisons[5].SetResult(Compared());
         await load;
-        Assert.Equal((null, shown), (Says(), comparison.ItemsSource));
+        Assert.Equal((5, null, shown), (comparisons.Count, Says(), comparison.ItemsSource));
         gridReads[^1].SetResult(Rows());
-        await AnswerComparisonAsync(7);
+        await AnswerComparisonAsync(6);
+
+        /* A selection carried on by a quarter of its length keeps the rows, by more it does not. */
+        shown = comparison.ItemsSource;
+        Pick(Day.AddHours(15), hours: 12, carried: true);
+        Assert.Equal((null, shown), (Says(), comparison.ItemsSource));
+        Pick(Day.AddHours(15).AddMinutes(1), hours: 12, carried: true);
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
 
         /* A range picked an hour later is another one, and its failure leaves no older rows. */
         Pick(Day.AddHours(11), hours: 12);
@@ -319,12 +327,18 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         /* So is the same range of another database. */
         Pick(Day);
         gridReads[^1].SetResult(Rows());
-        await AnswerComparisonAsync(8);
+        await AnswerComparisonAsync(7);
+        Pick(Day.AddHours(2));
         ((HashSet<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("other");
+
+        /* The pick was made for the databases before, so its answer starts no comparison. */
+        gridReads[^1].SetResult(Rows());
+        await SettleAsync();
+        Assert.Equal((7, loading, null), (comparisons.Count, Says(), comparison.ItemsSource));
         Pick(Day);
         Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
         gridReads[^1].SetResult(Rows());
-        await AnswerComparisonAsync(9);
+        await AnswerComparisonAsync(8);
 
         /* Compare is switched off with rows on screen. */
         compareTo.SelectedIndex = 0;

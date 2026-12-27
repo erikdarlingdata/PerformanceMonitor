@@ -319,7 +319,7 @@ public partial class ServerTab : UserControl
             UpdateQueryStatsEmptyMessage(queryStats.Count);
             /* #4284: the comparison reads UTC collection_time directly, with no offset conversion of its own
                (same as the banner below), so it takes e.StartUtc/e.EndUtc, the selection's own UTC bounds. */
-            await RefreshQueryStatsComparisonAsync(e.StartUtc, e.EndUtc);
+            await RefreshQueryStatsComparisonAsync(comparison, e.StartUtc, e.EndUtc);
             if (!mine.IsNewest) return;
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc, mine: mine);
         }),
@@ -480,7 +480,7 @@ public partial class ServerTab : UserControl
             KeepRowsRange(QueryStoreGrid, e.StartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
-            await RefreshQueryStoreComparisonAsync(e.StartUtc, e.EndUtc);
+            await RefreshQueryStoreComparisonAsync(comparison, e.StartUtc, e.EndUtc);
             if (!mine.IsNewest) return;
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, e.StartUtc, e.EndUtc, mine: mine);
         }),
@@ -549,7 +549,7 @@ public partial class ServerTab : UserControl
             KeepRowsRange(ProcedureStatsGrid, e.ReadStartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
-            await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);
+            await RefreshProcStatsComparisonAsync(comparison, e.StartUtc, e.EndUtc);
             if (!mine.IsNewest) return;
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc, overRows: procStats.Count > 0, mine: mine);
             if (!mine.IsNewest) return;

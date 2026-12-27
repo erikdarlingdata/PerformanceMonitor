@@ -115,7 +115,7 @@ public sealed class ComparisonPanel
     }
 
     /// <summary>
-    /// Turns the comparison on for the read of <paramref name="period"/>. Rows of the same choice stay, under their own banner, until <see cref="SetRows"/>.
+    /// Turns the comparison on for the read of <paramref name="period"/>. Rows of the same choice stay, under their own banner, until <see cref="UpdateData"/>.
     /// </summary>
     public void Show(ComparisonPeriod period, string bannerText)
     {
@@ -138,7 +138,7 @@ public sealed class ComparisonPanel
     }
 
     /// <summary>Draws the answer for the period of the last <see cref="Show"/>, with its banner.</summary>
-    public void SetRows(IEnumerable rows, string bannerText)
+    public void UpdateData(IEnumerable rows, string bannerText)
     {
         _rows = _next;
         _banner.Text = bannerText;
