@@ -107,6 +107,3 @@ public static class PvsSecondaryNote
                 : ". SQL Server returned no version store row for it in that snapshot.");
     }
 }
-
-/// <summary>#13738: one chosen database as the newest <c>database_config</c> capture has it. <paramref name="IsAdrOn"/> is null when the capture does not say.</summary>
-public sealed record PvsListedDatabase(string DatabaseName, bool? IsAdrOn, DateTime CaptureTime);
