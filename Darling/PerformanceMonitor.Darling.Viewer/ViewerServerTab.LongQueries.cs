@@ -44,6 +44,10 @@ public partial class ViewerServerTab
         {
             return await check;
         }
+        catch (Exception) when (ViewerReadScope.Current.IsCancellationRequested)
+        {
+            return null; // the reader picked another sub-tab: no failure to log
+        }
         catch (Exception ex)
         {
             (warn ?? ViewerLogger.Warn)(
