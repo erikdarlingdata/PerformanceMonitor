@@ -29,7 +29,8 @@ public sealed partial class AlertEngine
     ///
     /// <para><c>dmv_blocking_snapshot</c> writes rows only while something is blocked, so a snapshot more than
     /// <see cref="BlockingWaitEpisodeGapFactor"/> cadences after the last counted one restarts a partial streak. An open
-    /// incident holds until a fresh snapshot under the bar or a stale one resolves it.</para>
+    /// incident holds until a fresh snapshot under the bar or a stale one resolves it. On Azure SQL Database a run that did not
+    /// read the blocked databases does not count either way (<see cref="BlockingWaitStreakWaits"/>).</para>
     /// </summary>
     public const int BlockingWaitBreachSamples = 3;
 
@@ -138,6 +139,19 @@ public sealed partial class AlertEngine
             sources, _readAdapter.GetCollectorReads(key, collectors), _eventClearDueSince.GetOrAdd((key, metric), now), now, subject,
             readsEachDatabase, d => DatabaseNamePattern.MatchesAny(excludedDatabases ?? [], d));
     }
+
+    /// <summary>
+    /// True when a partial Blocking Wait Time streak waits because no run read a database of its last counted snapshot since (#13667), for at
+    /// most <see cref="EventAlertStanding.StaleIncidentMinutes"/> up to <paramref name="until"/>. <paramref name="snapshot"/> is the snapshot over
+    /// the bar that is judged now, or null for a quiet or stale one.
+    /// </summary>
+    private bool BlockingWaitStreakWaits(string key, CollectorReads? reads, DateTime? snapshot, DateTime until) =>
+        reads is not null
+        && _blockingWaitPersistence.TryGetValue(key, out var record) && !record.State.Firing && record.State.ConsecutiveBreaches > 0
+        && _lastBlockingWaitBreach.TryGetValue(key, out var last) && last.SnapshotTime == record.LastObservedSampleUtc
+        && last.Databases.Count > 0
+        && until - last.SnapshotTime <= TimeSpan.FromMinutes(EventAlertStanding.StaleIncidentMinutes)
+        && last.Databases.All(d => EventAlertStanding.NotReadSince(reads, d, last.SnapshotTime, snapshot));
 
     /* ---------------- blocking (Lite AlertEngine.cs:116-194) ---------------- */
 
@@ -450,6 +464,8 @@ public sealed partial class AlertEngine
             return;
         }
 
+        /* Taken before the snapshot is read: a run that ends in between is then in the snapshot and not in the reads, never the reverse. */
+        var snapshotReads = isAzureSqlDb ? _readAdapter.GetCollectorReads(key, BlockingWaitCollectors)[0] : null;
         CurrentBlockingWaitResult? current;
         var readClock = Stopwatch.StartNew();
         try
@@ -502,6 +518,11 @@ public sealed partial class AlertEngine
 
             unread = clear.Reason;
             judgedByDatabase = true;
+        }
+
+        if ((!current.SnapshotIsFresh || !breaching) && BlockingWaitStreakWaits(key, snapshotReads, snapshot: null, now))
+        {
+            return;
         }
 
         /* The snapshot collector writes rows only while something is blocked, so a snapshot older than three cycles ends the blocking once
@@ -561,7 +582,8 @@ public sealed partial class AlertEngine
             && !priorRecord.State.Firing
             && priorRecord.State.ConsecutiveBreaches > 0
             && priorRecord.LastObservedSampleUtc is DateTime lastCounted
-            && current.SnapshotTime - lastCounted > TimeSpan.FromMinutes(cadenceMinutes * BlockingWaitEpisodeGapFactor))
+            && current.SnapshotTime - lastCounted > TimeSpan.FromMinutes(cadenceMinutes * BlockingWaitEpisodeGapFactor)
+            && !BlockingWaitStreakWaits(key, snapshotReads, current.SnapshotTime, current.SnapshotTime))
         {
             _blockingWaitPersistence[key] = new AlertPersistenceRecord(PersistenceState.Initial, priorRecord.LastObservedSampleUtc);
         }
@@ -576,6 +598,10 @@ public sealed partial class AlertEngine
         var (outcome, incidentOpen) = await ObservePersistenceAsync(
             _blockingWaitPersistence, BlockingWaitPersistenceMetric, key, current.SnapshotTime, breaching,
             singleSnapshot ? 1 : BlockingWaitBreachSamples, BlockingWaitClearSamples);
+        if (breaching && isAzureSqlDb)
+        {
+            _lastBlockingWaitBreach[key] = (current.SnapshotTime, current.BlockedDatabases);
+        }
 
         if (incidentOpen && breaching)
         {
