@@ -21,9 +21,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #7850: the blocking and deadlock trends say which stretches of their window the collector's successful runs read (<c>covered</c>),
-/// so the web page draws a 0 only inside them. Seeded runs with a break between them give a list with the break in it; runs with no
-/// break give one range; a failed run, or another collector's run, never bridges a break.
+/// #13820: the blocking and deadlock trends name the stretches of their window that a collector watched (<c>watched_ranges</c>), by the rule of
+/// get_blocking_stats, so the web page draws a 0 only inside them. <c>covered</c> repeats the list for a page of an older version.
 /// </summary>
 [Collection("live-postgres")]
 public sealed class TrendCoveredRangesLiveTests
@@ -36,72 +35,55 @@ public sealed class TrendCoveredRangesLiveTests
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    /// <summary>Runs every 5 minutes from 170 to 100 minutes back, then none for 80 minutes, then 20, 15, 10, 5 and 2 minutes back. A failed
-    /// run and the other blocking collector's run at 60 minutes back sit in the break and must not bridge it.</summary>
+    /// <summary>Runs one minute apart with a stop of 40 minutes: the stop is not watched, and neither a failed run in it nor the snapshots, which did not
+    /// answer, change that. The deadlock collector runs every two hours, which no ring buffer is trusted for, so none of its time is watched.</summary>
     [Fact]
-    public async Task ARunBreakLongerThanTheCap_IsLeftOutOfTheCoveredRanges_AndFailedOrForeignRunsDoNotBridgeIt()
+    public async Task AStopShorterThanAnHour_AndASlowSchedule_AreNotWatched()
     {
         await RunAsync(async (postgres, now, ct) =>
         {
-            foreach (var m in Enumerable.Range(0, 15).Select(i => 170 - (5 * i)))
-            {
-                await LogRunAsync(postgres, "blocked_process_report", "SUCCESS", now.AddMinutes(-m), ct);
-            }
+            await LogRunsAsync(postgres, "blocked_process_report", now, 170, 100, 1, ct);
+            await LogRunsAsync(postgres, "blocked_process_report", now, 60, 0, 1, ct);
+            await LogRunAsync(postgres, "blocked_process_report", "ERROR", now.AddMinutes(-80), ct);
+            await LogRunsAsync(postgres, "dmv_blocking_snapshot", now, 170, 0, 1, ct);
+            await LogRunsAsync(postgres, "deadlocks", now, 610, 10, 120, ct);
+            await SeedEventsAsync(postgres, now, ct);
 
-            foreach (var m in new[] { 20, 15, 10, 5, 2 })
-            {
-                await LogRunAsync(postgres, "blocked_process_report", "SUCCESS", now.AddMinutes(-m), ct);
-            }
-
-            await LogRunAsync(postgres, "blocked_process_report", "SESSION_MISSING", now.AddMinutes(-60), ct);
-            await LogRunAsync(postgres, "blocked_process_report", "ERROR", now.AddMinutes(-61), ct);
-            await LogRunAsync(postgres, "dmv_blocking_snapshot", "SUCCESS", now.AddMinutes(-60), ct);
-            await LogRunAsync(postgres, "deadlocks", "SUCCESS", now.AddMinutes(-59), ct);
-
-            var covered = await DarlingBlockingTrendReader.GetCoveredRangesAsync(postgres, ServerId, now.AddHours(-3), now, "blocked_process_report", ct);
-            Assert.Equal(2, covered.Count);
-            Assert.Equal(now.AddMinutes(-170), covered[0].Start);
-            Assert.Equal(now.AddMinutes(-100), covered[0].End);
-            Assert.Equal(now.AddMinutes(-20), covered[1].Start);
-            Assert.Equal(now.AddMinutes(-2), covered[1].End);
-
-            /* The deadlock collector ran once: no pair, nothing covered. */
-            var deadlocks = await DarlingBlockingTrendReader.GetCoveredRangesAsync(postgres, ServerId, now.AddHours(-3), now, "deadlocks", ct);
-            Assert.Empty(deadlocks);
+            Assert.Equal("170-100 60-0", Watched(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, ServerName, 12, cancellationToken: ct), now));
+            Assert.Equal("", Watched(await DarlingMcpBlockingTools.GetDeadlockTrend(postgres, ServerName, 12, cancellationToken: ct), now));
         });
     }
 
-    /// <summary>Runs every 10 minutes from 185 to 5 minutes back: no break, so one range. The first run is before the window's start, so the
-    /// range is clipped to the start of the window and the stretch before the first in-window run is still covered.</summary>
+    /// <summary>A trend the snapshots answered was watched while either blocking collector ran, as in get_blocking_stats. An hourly deadlock schedule whose
+    /// runs come a minute late is watched up to both ends of the window.</summary>
     [Fact]
-    public async Task RunsWithNoBreak_GiveOneRange_ClippedToTheWindowStart()
+    public async Task ASnapshotTrend_WasWatchedByEitherCollector_AndALateHourlyRunIsNoGap()
     {
         await RunAsync(async (postgres, now, ct) =>
         {
-            foreach (var m in Enumerable.Range(0, 19).Select(i => 185 - (10 * i)))
-            {
-                await LogRunAsync(postgres, "blocked_process_report", "SUCCESS", now.AddMinutes(-m), ct);
-            }
+            await LogRunsAsync(postgres, "blocked_process_report", now, 300, 200, 5, ct);
+            await LogRunsAsync(postgres, "dmv_blocking_snapshot", now, 220, 60, 1, ct);
+            await LogRunsAsync(postgres, "deadlocks", now, 315, 10, 61, ct);
+            await SeedEventsAsync(postgres, now, ct, snapshot: true);
 
-            var start = now.AddHours(-3);
-            var covered = await DarlingBlockingTrendReader.GetCoveredRangesAsync(postgres, ServerId, start, now, "blocked_process_report", ct);
-            var range = Assert.Single(covered);
-            Assert.Equal(start, range.Start);
-            Assert.Equal(now.AddMinutes(-5), range.End);
-
-            /* A window the runs never reached: nothing covered. */
-            var elsewhere = await DarlingBlockingTrendReader.GetCoveredRangesAsync(postgres, ServerId, now.AddDays(-9), now.AddDays(-8), "blocked_process_report", ct);
-            Assert.Empty(elsewhere);
+            Assert.Equal("300-60", Watched(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, ServerName, 6, cancellationToken: ct), now));
+            Assert.Equal("360-0", Watched(await DarlingMcpBlockingTools.GetDeadlockTrend(postgres, ServerName, 6, cancellationToken: ct), now));
         });
     }
 
-    /// <summary>Through both tools: a trend that has events carries the <c>covered</c> list beside the existing fields.</summary>
+    /// <summary>Two runs tell nothing: <c>watched_ranges</c> is null, and <c>covered</c> is an empty list, because an older page fills the whole window with
+    /// 0 without it. Every other field stays.</summary>
     [Fact]
-    public async Task TheBlockingAndDeadlockTrends_CarryTheCoveredList_BesideTheirExistingFields()
+    public async Task TooFewRuns_AnswerNull_AndAnEmptyCoveredListForAnOlderPage()
     {
         await RunAsync(async (postgres, now, ct) =>
         {
-            await SeedRunsAndEventsAsync(postgres, now, ct);
+            foreach (var collector in new[] { "blocked_process_report", "deadlocks" })
+            {
+                await LogRunsAsync(postgres, collector, now, 20, 10, 10, ct);
+            }
+
+            await SeedEventsAsync(postgres, now, ct);
 
             foreach (var reply in new[]
             {
@@ -111,110 +93,51 @@ public sealed class TrendCoveredRangesLiveTests
             {
                 using var doc = JsonDocument.Parse(reply);
                 var root = doc.RootElement;
+                Assert.Equal(JsonValueKind.Null, root.GetProperty("watched_ranges").ValueKind);
+                Assert.Equal(0, root.GetProperty("covered").GetArrayLength());
                 Assert.Equal(1, root.GetProperty("trend").GetArrayLength());
-                Assert.Equal(ServerName, root.GetProperty("server").GetString());
-                /* #7850: the SQL buckets by minute and the reply says so; the page takes its zero-fill step from it. */
                 Assert.Equal(1, root.GetProperty("bucket_minutes").GetInt32());
-                var covered = root.GetProperty("covered");
-                var range = Assert.Single(covered.EnumerateArray());
-                Assert.Equal(now.AddMinutes(-50), TimeOf(range, "start"));
-                Assert.Equal(now.AddMinutes(-2), TimeOf(range, "end"));
-                /* #11922: the trend's points and both ends of a covered range are UTC instants, so each ends in Z. */
-                Assert.EndsWith("Z", range.GetProperty("start").GetString(), StringComparison.Ordinal);
-                Assert.EndsWith("Z", range.GetProperty("end").GetString(), StringComparison.Ordinal);
+                /* #11922: the trend's points are UTC instants, so each ends in Z. */
                 Assert.All(root.GetProperty("trend").EnumerateArray(), p => Assert.EndsWith("Z", p.GetProperty("time").GetString(), StringComparison.Ordinal));
             }
         });
     }
 
-    /// <summary>
-    /// An <c>as_of</c> window that ends between two runs less than the cap apart is covered up to its end, not up to the run before it:
-    /// the pair that crosses the window's end is kept and clipped. A pair whose gap is over the cap is still left out, however the window
-    /// ends. Runs every 10 minutes from 150 to 110 minutes back, then one 30 minutes back (80 minutes after the last).
-    /// </summary>
-    [Fact]
-    public async Task AWindowEndingBetweenTwoRuns_IsCoveredUpToItsEnd_UnlessTheGapIsOverTheCap()
+    /// <summary>The reply's watched stretches as minutes before <paramref name="now"/>. <c>covered</c> has to be the same list.</summary>
+    private static string Watched(string reply, DateTime now)
     {
-        await RunAsync(async (postgres, now, ct) =>
+        using var doc = JsonDocument.Parse(reply);
+        var ranges = doc.RootElement.GetProperty("watched_ranges");
+        Assert.Equal(ranges.GetRawText(), doc.RootElement.GetProperty("covered").GetRawText());
+        double Back(JsonElement range, string name)
         {
-            foreach (var m in new[] { 150, 140, 130, 120, 110, 30 })
-            {
-                await LogRunAsync(postgres, "blocked_process_report", "SUCCESS", now.AddMinutes(-m), ct);
-            }
-
-            var start = now.AddHours(-3);
-
-            /* Ends 5 minutes after the run at 130 back, 5 before the one at 120 back: the pair crosses the end. */
-            var crossing = await DarlingBlockingTrendReader.GetCoveredRangesAsync(postgres, ServerId, start, now.AddMinutes(-125), "blocked_process_report", ct);
-            var range = Assert.Single(crossing);
-            Assert.Equal(now.AddMinutes(-150), range.Start);
-            Assert.Equal(now.AddMinutes(-125), range.End);
-
-            /* Ends 40 minutes after the run at 110 back: the next run is 80 minutes on, over the cap, so the range stops at the run. */
-            var overCap = await DarlingBlockingTrendReader.GetCoveredRangesAsync(postgres, ServerId, start, now.AddMinutes(-70), "blocked_process_report", ct);
-            var stopped = Assert.Single(overCap);
-            Assert.Equal(now.AddMinutes(-150), stopped.Start);
-            Assert.Equal(now.AddMinutes(-110), stopped.End);
-
-            /* A window that ends now: nothing is past the newest run, so the time after it stays uncovered. */
-            var nowEnd = await DarlingBlockingTrendReader.GetCoveredRangesAsync(postgres, ServerId, now.AddMinutes(-60), now, "blocked_process_report", ct);
-            Assert.Empty(nowEnd);
-        });
-    }
-
-    /// <summary>A covered read that throws (a statement timeout, a read budget that ran out) costs the <c>covered</c> field only: both trends
-    /// answer with every existing field and no <c>covered</c>.</summary>
-    [Fact]
-    public async Task AFailingCoveredRead_LeavesTheCoveredFieldOut_AndKeepsEveryOtherField()
-    {
-        await RunAsync(async (postgres, now, ct) =>
-        {
-            await SeedRunsAndEventsAsync(postgres, now, ct);
-
-            DarlingBlockingTrendReader.TestOnlyCoveredRead = () => throw new TimeoutException("the covered read's deadline passed");
-            try
-            {
-                foreach (var reply in new[]
-                {
-                    await DarlingMcpBlockingTools.GetBlockingTrend(postgres, ServerName, 1, cancellationToken: ct),
-                    await DarlingMcpBlockingTools.GetDeadlockTrend(postgres, ServerName, 1, cancellationToken: ct),
-                })
-                {
-                    using var doc = JsonDocument.Parse(reply);
-                    var root = doc.RootElement;
-                    Assert.False(root.TryGetProperty("error", out _), reply);
-                    Assert.Equal(1, root.GetProperty("trend").GetArrayLength());
-                    Assert.Equal(ServerName, root.GetProperty("server").GetString());
-                    Assert.Equal(1, root.GetProperty("hours_back").GetInt32());
-                    Assert.Equal(1, root.GetProperty("bucket_minutes").GetInt32());
-                    Assert.True(root.TryGetProperty("effective_start", out _));
-                    Assert.True(root.TryGetProperty("window_truncated", out _));
-                    Assert.False(root.TryGetProperty("covered", out _), reply);
-                }
-            }
-            finally
-            {
-                DarlingBlockingTrendReader.TestOnlyCoveredRead = null;
-            }
-        });
-    }
-
-    /// <summary>Six runs of each collector from 50 to 2 minutes back, and one blocked-process report and one deadlock 25 minutes back.</summary>
-    private static async Task SeedRunsAndEventsAsync(NpgsqlDataSource postgres, DateTime now, CancellationToken ct)
-    {
-        foreach (var collector in new[] { "blocked_process_report", "deadlocks" })
-        {
-            foreach (var m in new[] { 50, 40, 30, 20, 10, 2 })
-            {
-                await LogRunAsync(postgres, collector, "SUCCESS", now.AddMinutes(-m), ct);
-            }
+            Assert.EndsWith("Z", range.GetProperty(name).GetString(), StringComparison.Ordinal);
+            return (now - TimeOf(range, name)).TotalMinutes;
         }
 
+        return string.Join(' ', ranges.EnumerateArray().Select(r => FormattableString.Invariant($"{Math.Abs(Back(r, "start")):0}-{Math.Abs(Back(r, "end")):0}")));
+    }
+
+    /// <summary>A good run of the collector every <paramref name="step"/> minutes, from and to in minutes before <paramref name="now"/>.</summary>
+    private static async Task LogRunsAsync(NpgsqlDataSource postgres, string collector, DateTime now, int from, int to, int step, CancellationToken ct)
+    {
+        for (var m = from; m >= to; m -= step)
+        {
+            await LogRunAsync(postgres, collector, "SUCCESS", now.AddMinutes(-m), ct);
+        }
+    }
+
+    /// <summary>One blocked-process report, or one snapshot row in its place, and one deadlock 25 minutes back.</summary>
+    private static async Task SeedEventsAsync(NpgsqlDataSource postgres, DateTime now, CancellationToken ct, bool snapshot = false)
+    {
         var eventTime = DarlingMcpTestData.Naive(now.AddMinutes(-25));
         await using (var connection = await postgres.OpenConnectionAsync(ct))
         {
             await DarlingMcpTestData.ExecAsync(connection, ct,
-                @"INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid, database_name)
+                snapshot
+                    ? @"INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, monitor_loop, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms)
+VALUES ($1,$2,$3,$4,-1,$5,'AppDb',444,60,7000)"
+                    : @"INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid, database_name)
 VALUES ($1,$2,$3,$4,$5,7000,60,444,'AppDb')",
                 CollectionIdGenerator.Next(), eventTime.AddSeconds(30), ServerId, ServerName, eventTime);
             await DarlingMcpTestData.ExecAsync(connection, ct,
@@ -282,7 +205,7 @@ VALUES ($1, $2, $3, $4, $5, 100, $6, NULL, 0, 80, 20)",
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM blocked_process_reports WHERE server_id = {ServerId}; DELETE FROM deadlocks WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};",
+            $"DELETE FROM blocked_process_reports WHERE server_id = {ServerId}; DELETE FROM dmv_blocking_snapshots WHERE server_id = {ServerId}; DELETE FROM deadlocks WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};",
             connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
