@@ -491,10 +491,11 @@ public sealed partial class DarlingMcpDataTools
         }
 
         var compared = databases.Without(window.Excluded);
-        var first = compared is null ? null : await read(compared, HoursOf(window.Start, window.End), end);
-        if (compared is not null)
+        string? first = null;
+        if (compared is { } kept)
         {
-            Add(first!, compared.Names);
+            first = await read(kept, HoursOf(window.Start, window.End), end);
+            Add(first, kept.Names);
         }
 
         foreach (var group in window.Late)
@@ -503,10 +504,10 @@ public sealed partial class DarlingMcpDataTools
         }
 
         /* The first read has no list and a later one has rows: its window's facts are still the ones the page reads. */
-        if (listRead is not null && compared is not null && !HasList(first!) && answers.Any(HasRows))
+        if (listRead is not null && compared is { } listed && first is not null && !HasList(first) && answers.Any(HasRows))
         {
-            answers.Remove(first!);
-            answers.Insert(0, await listRead(compared, HoursOf(window.Start, window.End), end));
+            answers.Remove(first);
+            answers.Insert(0, await listRead(listed, HoursOf(window.Start, window.End), end));
         }
 
         if (answers.Count == 0 && noDataAnswer is not null)
