@@ -75,7 +75,7 @@ public partial class ServerTab : UserControl
     private List<SelectableItem> _waitTypeItems = new();
     private List<SelectableItem> _perfmonCounterItems = new();
     /* #1319: per-server global database filter (display-only). Empty set = "All" (unfiltered). */
-    private readonly HashSet<string> _selectedDatabases = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _selectedDatabases = new(StringComparer.Ordinal); // As the reads compare: two databases can differ only by case (#13662).
     private List<SelectableItem> _databaseFilterItems = new();
     private bool _isUpdatingDatabaseFilterSelection;
     /// <summary>The database filter as a reader argument: null (= All, unfiltered) when nothing is selected.</summary>

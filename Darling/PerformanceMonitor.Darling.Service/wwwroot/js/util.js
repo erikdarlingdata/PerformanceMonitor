@@ -960,6 +960,8 @@ export function cappedReadNote(data, desc) {
   const noun = desc && desc.viz === "line" ? "chart" : "grid";
   const shown = Number(data.snapshots_returned);
   const total = Number(data.total_snapshots);
+  /* #13662: with every row on the page the cut is not in the rows. A lock wait's description names the snapshots its chains left out. */
+  if (shown > 0 && total > 0 && total <= shown) return null;
   const counts = shown > 0 && total > shown ? shown.toLocaleString() + " of " + total.toLocaleString() + " snapshots" : "rows";
   return {
     text: "Newest " + counts + " only, back to " + localTime(oldest),

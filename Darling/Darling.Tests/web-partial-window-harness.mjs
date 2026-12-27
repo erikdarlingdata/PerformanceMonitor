@@ -56,6 +56,10 @@ out.activeGrid = text(windowFloorStrip(active, { viz: "table" }));
 out.activeChart = text(windowFloorStrip(active, { viz: "line" }));
 out.activeStat = text(windowFloorStrip(active, { viz: "stat" }));
 out.activeNoCounts = cappedReadNote({ truncated: true, order: "collection_time_desc", oldest_returned_collection_time: OLDEST }, { viz: "table" }).text;
+/* #13662: every waiter is on the page, and the cut is in the snapshots the blocking chains were read from */
+const allWaiters = { ...active, total_snapshots: 510, snapshots_returned: 510 };
+out.allRowsShown = text(windowFloorStrip(allWaiters, { viz: "table" }));
+out.allRowsShownIsPartial = isPartialWindow(allWaiters, { viz: "table" });
 out.notCut = text(windowFloorStrip({ ...active, truncated: false }, { viz: "table" }));
 out.rankedByOther = text(windowFloorStrip({ ...active, order: "total_elapsed" }, { viz: "table" }));
 out.rankedByFigure = text(windowFloorStrip({ ...active, order: "cpu_time_ms_desc" }, { viz: "table" }));

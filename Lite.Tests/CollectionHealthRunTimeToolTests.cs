@@ -445,6 +445,20 @@ public sealed class CollectionHealthRunTimeToolTests : IClassFixture<SharedDuckD
             e => e.GetProperty("collector").GetString() == Daily);
     }
 
+    /* #13662: a run that finished after the health rows were read is no missed run, and one older than the window still is. */
+    [Fact]
+    public async Task ARunNewerThanTheHealthRows_IsNotListedAsMissing()
+    {
+        var (_, text) = RunTimeAwayFromNow();
+        await SeedLogAsync(Daily, DateTime.UtcNow, "SUCCESS", 5000, 10);
+        await SeedLogAsync(FiveMinutes, DateTime.UtcNow.AddDays(-9), "SUCCESS", 5000, 10);
+
+        var missing = await RunTimes((Daily, 10080, text, true), (FiveMinutes, 10080, text, true))
+            .MissingRowsAsync(new LocalDataService(_duckDb), _serverId, []);
+
+        Assert.Equal(FiveMinutes, Assert.Single(missing).CollectorName);
+    }
+
     /* #13491: with no run in the window at all, the reply still lists it, and a disabled one is not added. */
     [Fact]
     public async Task ACollectorThatNeverRan_IsListedAsNeverRun_AndADisabledOneIsNotAdded()

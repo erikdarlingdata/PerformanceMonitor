@@ -122,7 +122,7 @@ public partial class ViewerServerTab : UserControl
     private long _refreshQueuedAt;
 
     /* #1319: per-server global database filter (display-only). Empty set = "All" (unfiltered). */
-    private readonly HashSet<string> _selectedDatabases = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _selectedDatabases = new(StringComparer.Ordinal); // As the reads compare: two databases can differ only by case (#13662).
     private List<SelectableItem> _databaseFilterItems = new();
     private bool _isUpdatingDatabaseFilterSelection;
     private int _databaseFilterTotalCount;

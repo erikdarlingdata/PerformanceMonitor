@@ -125,6 +125,21 @@ public sealed class LiteWaitDrillDownMcpTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(JsonValueKind.Null, related.GetProperty("filters_applied").GetProperty("wait_type").ValueKind);
     }
 
+    /// <summary>#13662: a page cut to its size names wait_type only when a row left out waits on a type that opens a page of its own rows.</summary>
+    [Theory]
+    [InlineData("WRITELOG", false)]
+    [InlineData("LCK_M_S", false)]
+    [InlineData("ASYNC_NETWORK_IO", true)]
+    public async Task ACutRelatedPage_NamesWaitTypeOnlyWhereItChangesThePage(string leftOutWait, bool named)
+    {
+        await InsertCheapRowsAsync(280, waitType: "PAGEIOLATCH_SH");
+        await InsertAsync(81, leftOutWait, 0, 1, 0);
+
+        var cut = await ReadAsync("SOS_SCHEDULER_YIELD", related: true, limit: 300);
+        Assert.True(cut.GetProperty("budget_truncated").GetBoolean());
+        Assert.Equal(named, cut.GetProperty("budget_note").GetString()!.Contains("wait_type", StringComparison.Ordinal));
+    }
+
     /// <summary>#13459: two requests of one session, one of them blocked, a head that runs nothing, and more rows than the caps.</summary>
     [Fact]
     public async Task TwoRequestsOfASession_AHeadWithoutARequest_AndTheHighestRowsPastTheCap()
@@ -185,6 +200,23 @@ public sealed class LiteWaitDrillDownMcpTests : IClassFixture<SharedDuckDbFixtur
         Assert.Contains("500 snapshots with the most waiting requests of 510", description, StringComparison.Ordinal);
     }
 
+    /// <summary>#13662: two waiters that block each other have no head. The page holds both, so only the snapshots left out of the chains make it truncated.</summary>
+    [Fact]
+    public async Task LockWait_NoChain_IsTruncatedOnlyWhenSnapshotsWereLeftOut()
+    {
+        await InsertAsync(81, "LCK_M_X", 82, 5, 0, minutesEarlier: 50);
+        await InsertAsync(82, "LCK_M_X", 81, 5, 0, minutesEarlier: 50);
+        var whole = await ReadAsync("LCK_M_X", related: true, blockingOnly: true);
+        Assert.False(whole.GetProperty("truncated").GetBoolean());
+        Assert.DoesNotContain("left out", whole.GetProperty("wait_view").GetProperty("description").GetString(), StringComparison.Ordinal);
+
+        await InsertCheapRowsAsync(510, waitType: "LCK_M_X");
+        var cut = await ReadAsync("LCK_M_X", related: true, blockingOnly: true);
+        Assert.Equal((2, 2), (cut.GetProperty("snapshots_returned").GetInt32(), cut.GetProperty("total_snapshots").GetInt32()));
+        Assert.True(cut.GetProperty("truncated").GetBoolean());
+        Assert.Contains("11 were left out", cut.GetProperty("wait_view").GetProperty("description").GetString(), StringComparison.Ordinal);
+    }
+
     private async Task InsertCheapRowsAsync(int count, int blockedBy = 0, string? waitType = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
@@ -228,9 +260,9 @@ SELECT 100000 + n, $1 - to_seconds(n), $2, $3, 1000 + n, 'TestDb', 'SELECT 1', '
         Assert.Equal(expected, string.Join(' ', heads.OrderBy(h => h.SessionId).Select(h => $"{h.SessionId}:{h.BlockedSessionCount}")));
     }
 
-    private async Task<JsonElement> ReadAsync(string waitType, bool related, int limit = 25, string? database = null)
+    private async Task<JsonElement> ReadAsync(string waitType, bool related, int limit = 25, string? database = null, bool blockingOnly = false)
     {
-        var json = await McpSessionTools.GetActiveQueries(new LocalDataService(_duckDb), _serverManager, ServerName, database_name: database, wait_type: waitType, related: related, limit: limit);
+        var json = await McpSessionTools.GetActiveQueries(new LocalDataService(_duckDb), _serverManager, ServerName, database_name: database, wait_type: waitType, related: related, limit: limit, blocking_only: blockingOnly);
         return JsonDocument.Parse(json).RootElement.Clone();
     }
 

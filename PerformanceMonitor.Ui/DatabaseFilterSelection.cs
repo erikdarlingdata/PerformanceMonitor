@@ -39,7 +39,7 @@ public static class DatabaseFilterSelection
             return ticked;
         }
 
-        var tickedSet = new HashSet<string>(ticked, System.StringComparer.OrdinalIgnoreCase);
+        var tickedSet = new HashSet<string>(ticked, System.StringComparer.Ordinal);
         foreach (var name in collectedNames)
         {
             if (!tickedSet.Contains(name))

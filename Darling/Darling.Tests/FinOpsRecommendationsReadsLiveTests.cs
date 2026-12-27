@@ -437,6 +437,9 @@ VALUES ($1, $2, $3, $4, $5,
         await ProtectionAsync(now.AddHours(-2), "Sales", captured.AddHours(-1));
         await ProtectionAsync(now.AddHours(-2), "Orders", null);
         Assert.Equal(400m, (await LicensingAsync()).EstMonthlySavings);
+        /* #13662: a database can be created again since the capture, so the advice names the capture's time. */
+        var readAt = captured.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) + " UTC";
+        Assert.Contains(readAt, (await LicensingAsync()).Detail, StringComparison.Ordinal);
 
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE database_config SET is_encrypted = $2 WHERE server_id = $1 AND database_name = 'Orders'", idA, droppedOneWasEncrypted);
         await ProtectionAsync(now.AddHours(-1), "Sales", captured.AddHours(-1));
@@ -458,6 +461,7 @@ VALUES ($1, $2, $3, $4, $5,
             Assert.Equal("Low", notChecked.Severity);
             Assert.Contains("Orders", notChecked.Detail, StringComparison.Ordinal);
             Assert.DoesNotContain("Sales", notChecked.Detail, StringComparison.Ordinal);
+            Assert.Contains(readAt, notChecked.Detail, StringComparison.Ordinal);
         }
     }
 

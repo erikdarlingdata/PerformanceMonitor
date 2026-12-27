@@ -67,7 +67,7 @@ public partial class ServerTab : UserControl
         var union = new List<string>(names);
         foreach (var sel in _selectedDatabases)
         {
-            if (!union.Contains(sel, StringComparer.OrdinalIgnoreCase))
+            if (!union.Contains(sel, StringComparer.Ordinal))
             {
                 union.Add(sel);
             }
