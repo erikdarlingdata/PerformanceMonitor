@@ -134,6 +134,54 @@ public sealed class ViewerUnsavedEditsTests
         });
     }
 
+    /// <summary>#13502: while a picked view is read the old text cannot be changed or saved, and a save that ends then leaves the pick alone. A new view still saves.</summary>
+    [Fact]
+    public async Task CustomViews_ASaveLeavesTheNewerPickAlone_AndTheEditorWaitsForIt()
+    {
+        const string definition = "{\"panels\":[{\"read\":\"get_wait_stats\",\"viz\":\"table\",\"params\":{\"hours\":4}}]}";
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await MigratedStoreAsync(ct);
+        var store = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString;
+        await using var viewer = new ViewerDataService(store);
+        Assert.IsType<CustomViewResult.Ok>(await viewer.CreateCustomViewAsync("One", null, definition, null, ct));
+        Assert.IsType<CustomViewResult.Ok>(await viewer.CreateCustomViewAsync("Two", null, definition, null, ct));
+        StaTestThread.Run(async () =>
+        {
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            using var theme = new Theme();
+            var window = new CustomViewsWindow(viewer);
+            await (Task)typeof(CustomViewsWindow).GetMethod("LoadAsync", hidden)!.Invoke(window, [null])!;
+            await UntilAsync(() => window.SaveButton.IsEnabled);
+            CustomViewRow Listed(string name) => window.ViewsGrid.Items.OfType<CustomViewRow>().Single(r => r.Name == name);
+            string? Picked() => (window.ViewsGrid.SelectedItem as CustomViewRow)?.Name;
+            Assert.Equal("One", Picked());
+
+            var release = new TaskCompletionSource();
+            var read = window.ReadView;
+            window.ReadView = async id =>
+            {
+                await release.Task;
+                return await read(id);
+            };
+            var list = window.ViewsGrid.ItemsSource;
+            Click(window.SaveButton);
+            window.ViewsGrid.SelectedItem = Listed("Two");
+            Assert.Equal((false, false, true), (window.SaveButton.IsEnabled, window.ValidateButton.IsEnabled, window.DefinitionBox.IsReadOnly));
+
+            await UntilAsync(() => !ReferenceEquals(list, window.ViewsGrid.ItemsSource));
+            Assert.Equal("Two", Picked());
+            release.SetResult();
+            await UntilAsync(() => window.SaveButton.IsEnabled);
+            Assert.StartsWith("Two", window.EditorHeader.Text, StringComparison.Ordinal);
+
+            typeof(CustomViewsWindow).GetMethod("StartNew", hidden)!.Invoke(window, ["Three", null, null, definition]);
+            Assert.True(window.SaveButton.IsEnabled);
+            Click(window.SaveButton);
+            await UntilAsync(() => Picked() == "Three");
+            window.Close();
+        });
+    }
+
     private static Button ClippedButton(DependencyObject root, string start) =>
         Logical(root).OfType<Button>().Single(b => b.Content is string s && s.StartsWith(start, StringComparison.Ordinal));
 

@@ -711,6 +711,106 @@ public sealed class ViewerOlderAnswerTests
         Assert.Same(dragged, Row());
     });
 
+    /// <summary>#13502: a refresh carries the picked range over while Latest Snapshot waits, and again while its rows show. A capture that fails gives the grid back to the picked range.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACarriedRange_LeavesTheLatestSnapshotAlone(bool captureFails) => RunThemed(async () =>
+    {
+        var service = new ViewerDataService(NoStore);
+        typeof(ViewerDataService).GetProperty(nameof(ViewerDataService.IsReadOnly))!.SetValue(service, true);
+        var tab = new ViewerServerTab(service, new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var latest = new TaskCompletionSource<(DateTime? BatchTime, List<ViewerQuerySnapshotRow> Rows)>();
+        ViewerQuerySnapshotRow picked = new(), captured = new();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            ActiveQueriesPick = (_, _) => Task.FromResult((1, new List<ViewerQuerySnapshotRow> { picked })),
+            ActiveQueriesLatest = () => latest.Task,
+        };
+        var grid = (DataGrid)tab.FindName("QuerySnapshotsGrid");
+        object? Row() => grid.ItemsSource is IEnumerable rows ? rows.Cast<object>().SingleOrDefault() : null;
+        var strip = (TimeRangeSlicerControl)tab.FindName("ActiveQueriesSlicer");
+        void Reload() => strip.LoadData(Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 }).ToList(), "Sessions", Day, Day.AddDays(1));
+        Reload();
+        typeof(TimeRangeSlicerControl).GetField("_rangeStart", Private)!.SetValue(strip, 0.5);
+
+        typeof(ViewerServerTab).GetMethod("LatestSnapshot_Click", Private)!.Invoke(tab, [null, new RoutedEventArgs()]);
+        Reload();
+        await SettleAsync();
+        if (captureFails)
+        {
+            latest.SetException(new InvalidOperationException("capture"));
+            await UntilAsync(() => ReferenceEquals(Row(), picked));
+            return;
+        }
+
+        latest.SetResult((Day, [captured]));
+        await UntilAsync(() => ((Button)tab.FindName("LatestSnapshotButton")).IsEnabled);
+        Assert.Same(captured, Row());
+
+        Reload();
+        await SettleAsync();
+        Assert.Same(captured, Row());
+    });
+
+    /// <summary>#13502: an older Long Queries load learns last that the trace was off, after the newer one learned that it is on.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOlderTraceAnswer_DoesNotRaiseTheTraceOffNote(bool olderReadFails) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        TaskCompletionSource<bool>[] traces = [new(), new()];
+        int checks = 0, reads = 0;
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            LongQueryTraceEnabled = () => traces[checks++].Task,
+            LongQueriesDataStart = (_, _) => Task.FromResult<DateTime?>(null),
+            LongQueries = (_, _) => reads++ == 0 && olderReadFails
+                ? Task.FromException<List<ViewerLongQueryRow>>(new InvalidOperationException("older"))
+                : Task.FromResult(new List<ViewerLongQueryRow> { new() { EventTime = Day } }),
+        };
+        var load = typeof(ViewerServerTab).GetMethod("LoadLongQueriesAsync", Private)!;
+        var older = (Task)load.Invoke(tab, [null])!;
+        var newer = (Task)load.Invoke(tab, [null])!;
+        traces[1].SetResult(true);
+        await newer;
+
+        traces[0].SetResult(false);
+        await Task.WhenAny(older);
+        _ = older.Exception;
+        await SettleAsync();
+        Assert.Equal(Visibility.Collapsed, ((TextBlock)tab.FindName("LongQueriesDisabledWarning")).Visibility);
+    });
+
+    /// <summary>#13502: the rows are drawn while the read of where the stored data starts still runs.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheRows_DoNotWaitForTheStartOfTheStoredData(bool heatmap) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var dataStart = new TaskCompletionSource<DateTime?>();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            HeatmapDataStart = (_, _) => dataStart.Task,
+            Heatmap = (_, _, _) => Task.FromResult(new HeatmapResult { Intensities = new double[,] { { 1 } }, TimeBuckets = [Day], BucketLabels = ["0-1ms"], CellDetails = new HeatmapCell[1, 1] }),
+            LongQueryTraceEnabled = () => Task.FromResult(true),
+            LongQueriesDataStart = (_, _) => dataStart.Task,
+            LongQueries = (_, _) => Task.FromResult(new List<ViewerLongQueryRow> { new() { EventTime = Day } }),
+        };
+        var grid = (DataGrid)tab.FindName("LongQueryCompletionsGrid");
+        var loading = heatmap
+            ? (Task)typeof(ViewerServerTab).GetMethod("LoadQueryHeatmapAsync", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!
+            : (Task)typeof(ViewerServerTab).GetMethod("LoadLongQueriesAsync", Private)!.Invoke(tab, [null])!;
+        await UntilAsync(() => heatmap
+            ? typeof(ViewerServerTab).GetField("_lastHeatmapResult", Private)!.GetValue(tab) is HeatmapResult { TimeBuckets.Length: 1 }
+            : grid.ItemsSource is IEnumerable rows && rows.Cast<object>().Any());
+        Assert.False(loading.IsCompleted);
+        dataStart.SetResult(null);
+        await loading;
+    });
+
     /// <summary>#13502: a drag on the Blocked Process Reports or Deadlocks strip during a slower refresh keeps its rows.</summary>
     [Theory]
     [InlineData(false)]

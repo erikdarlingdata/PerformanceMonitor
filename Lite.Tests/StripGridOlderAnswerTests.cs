@@ -204,6 +204,32 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(2, held.GridReads);
     });
 
+    /// <summary>#13502: the live rows land after a refresh drew its grid and before its strip is in, so the range the strip carries over does not read over them.</summary>
+    [Fact]
+    public Task ACarriedRange_LeavesTheLiveSnapshotAlone() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        await SettleAsync();
+        held.PickSecondHalf(Day);
+        await held.AnswerGridAsync(1, row: 2);
+        await UntilAsync(() => held.Row == 2);
+
+        var second = held.Load(Day);
+        await held.AnswerGridAsync(2, row: 3);
+        await held.StripReadBeganAsync(1);
+        var order = typeof(ServerTab).GetField("_activeQueriesReads", Private)!.GetValue(tab)!;
+        order.GetType().GetMethod("DrawWithoutStrip", Private)!.Invoke(order, null);
+        await held.AnswerStripAsync(1, Day);
+        await second;
+        await SettleAsync();
+        Assert.True(held.Strip.IsNarrowed);
+        Assert.Equal(3, held.GridReads);
+    });
+
     [Theory]
     [InlineData("BlockedProcess")]
     [InlineData("Deadlock")]
