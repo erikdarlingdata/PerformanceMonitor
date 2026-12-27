@@ -11,6 +11,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -57,6 +58,49 @@ public sealed class PerformanceCalendarTableViewTests
             Press();
             Assert.Equal(Visibility.Collapsed, table.Visibility);
             Assert.Equal(Visibility.Visible, cells.Visibility);
+            return true;
+        });
+    }
+
+    [Fact]
+    public void ADayWhoseDataWasDeleted_CopiesNoZeros_AndSaysWhy()
+    {
+        StaTestThread.Run(() =>
+        {
+            var calendar = new PerformanceCalendar
+            {
+                DisplayMonth = new DateTime(2026, 8, 1),
+                Days = new[]
+                {
+                    new PerformanceCalendarDay
+                    {
+                        Date = new DateTime(2026, 8, 3), Purged = true, ShortDataNote = "gone",
+                        Signals = new DailyHealthSignals { AlertCount = 2 },
+                    },
+                    new PerformanceCalendarDay
+                    {
+                        Date = new DateTime(2026, 8, 4), PastHorizon = true, ShortDataNote = "partly gone",
+                        Signals = new DailyHealthSignals { BlockingEvents = 3 },
+                    },
+                    new PerformanceCalendarDay { Date = new DateTime(2026, 8, 5), UniqueQueries = 0 },
+                },
+            };
+            var table = (DataGrid)calendar.FindName("DayTable");
+            ((Button)calendar.FindName("TableButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+
+            var csv = DataGridExport.BuildCsv(table, ",").Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+                .Select(line => line.Split(',')).ToList();
+            string Of(string date, string header) => csv.Single(line => line[0] == date)[Array.IndexOf(csv[0], header)];
+            string[] counts = ["Total wait (s)", "Queries stored", "Blocking", "Peak block (ms)", "Deadlocks", "High CPU", "Mem pressure", "Collection errors"];
+
+            Assert.All(counts, header => Assert.Equal("", Of("2026-08-03", header)));
+            Assert.Equal("2", Of("2026-08-03", "Alerts"));
+            Assert.Equal("gone", Of("2026-08-03", "Note"));
+            Assert.Equal("3", Of("2026-08-04", "Blocking"));
+            Assert.Equal("", Of("2026-08-04", "Deadlocks"));
+            Assert.Equal("partly gone", Of("2026-08-04", "Note"));
+            Assert.Equal("0", Of("2026-08-05", "Deadlocks"));
+            Assert.Equal("", Of("2026-08-05", "Note"));
             return true;
         });
     }

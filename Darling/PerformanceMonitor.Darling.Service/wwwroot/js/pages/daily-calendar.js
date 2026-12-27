@@ -39,6 +39,17 @@ const ONLY_ENGINE_GAPS = /covers only the watched part\. (?:(?:Blocking and dead
 const dayLine = (row) =>
   row.data_state === "partly_watched" && ONLY_ENGINE_GAPS.test(row.data_note) ? ENGINE_GAP_LINE : DATA_STATE_LINES[row.data_state] || row.data_note;
 
+const DELETED_STATES = new Set(["purged", "past_horizon"]);
+const DAY_COUNTS = ["total_wait_time_sec", "unique_queries", "blocking_events", "max_block_duration_ms", "deadlock_count", "high_cpu_events", "memory_pressure_events", "alert_count", "collection_errors"];
+
+/** #13513: the table's rows. A 0 on a day whose data was deleted is an absence, so it has no value, and the row says why. */
+export const dailyTableRows = (rows) =>
+  rows.map((row) => {
+    const out = { ...row, note: row.data_note ? dayLine(row) : null, deleted: DELETED_STATES.has(row.data_state) };
+    if (out.deleted) for (const key of DAY_COUNTS) if (out[key] === 0) out[key] = null;
+    return out;
+  });
+
 /** The note of a day whose counts are not whole measurements, the read's own note behind "More detail", or null for a day without one. */
 export const dayNoteStrip = (row) => (row.data_note ? noticeStripWithDetail(dayLine(row), row.data_note) : null);
 

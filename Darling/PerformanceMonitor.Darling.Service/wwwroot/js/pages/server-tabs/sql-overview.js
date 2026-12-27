@@ -9,7 +9,7 @@
 import { el, readTool, mount, readErrorStrip, emptyStrip, noticeStrip, plainEmptyStrip } from "../../util.js";
 import { getPanelSignal, VIZ, newestFirst } from "../../panels.js";
 import { READ_FIELDS } from "../../read-fields.js";
-import { dailyHealthCalendar, dayNoteStrip } from "../daily-calendar.js";
+import { dailyHealthCalendar, dayNoteStrip, dailyTableRows } from "../daily-calendar.js";
 import { fillOverviewStrips } from "../overview-strips.js";
 import { panelShell, renderInto } from "./shared.js";
 
@@ -97,7 +97,7 @@ export function dailySummaryPanels(server) {
  *  unique_queries the rollup tier never carried (a server-authored LIST, so a composite rather than tablePanel()'s string `noteKey`). */
 function dailyRangeGrid(rows, missing) {
   const grid = VIZ.table(
-    { days: rows },
+    { days: dailyTableRows(rows) },
     {
       rowsKey: "days",
       columns: DAILY_RANGE_COLUMNS,
@@ -153,9 +153,9 @@ const DAILY_RANGE_COLUMNS = [
     key: "unique_queries",
     label: "Queries stored",
     render: (row) =>
-      row.unique_queries == null
+      row.unique_queries == null && !row.deleted
         ? el("span", { class: "muted", title: "The rollup tier that answers this day never materialized it for this server; the day is listed above the grid." }, ["not materialized"])
-        : document.createTextNode(Number(row.unique_queries).toLocaleString(undefined, { maximumFractionDigits: 0 })),
+        : document.createTextNode(row.unique_queries == null ? "—" : Number(row.unique_queries).toLocaleString(undefined, { maximumFractionDigits: 0 })),
   },
   { key: "blocking_events", label: "Blocking", format: "int" },
   { key: "max_block_duration_ms", label: "Peak block", format: "ms" },
@@ -164,5 +164,6 @@ const DAILY_RANGE_COLUMNS = [
   { key: "memory_pressure_events", label: "Mem pressure", format: "int" },
   { key: "alert_count", label: "Alerts", format: "int" },
   { key: "collection_errors", label: "Collection errors", format: "int" },
+  { key: "note", label: "Note" },
 ];
 
