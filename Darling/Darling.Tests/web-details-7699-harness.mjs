@@ -95,6 +95,14 @@ try {
   out.captionCollections = serverTabs.queryStoreSeamCaption(sameDay, reply(sameDay, false));
   out.captionNone = serverTabs.queryStoreSeamCaption(null);
   out.captionNoHourly = serverTabs.queryStoreSeamCaption(sameDay, { trend: reply(sameDay, true).trend.slice(1) });
+  /* #13950: hours of one day, each marked partial or not, in an answer that carries the note's words. */
+  const words = { one: "one point", many: "{count} points" };
+  const hour = (h, partial, hours = 1) => ({ time: new Date(Date.UTC(2026, 2, 10, h)).toISOString(), value: 1, interval_end: new Date(Date.UTC(2026, 2, 10, h + hours)).toISOString(), ...(partial ? { partial: true } : {}) });
+  const partialCaption = (...trend) => serverTabs.queryStorePartialCaption({ partial_note: words, trend });
+  out.partialNewestOnly = partialCaption(hour(9, false), hour(10, true));
+  out.partialBesideNewest = partialCaption(hour(0, true, 24), hour(9, false), hour(10, true));
+  out.partialOne = partialCaption(hour(8, true), hour(9, false), hour(10, true));
+  out.partialTwo = partialCaption(hour(8, true), hour(9, true), hour(10, false));
   out.captionToday7 = sameDay.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   process.stdout.write(JSON.stringify(out));
 } finally {

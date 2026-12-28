@@ -1281,6 +1281,17 @@ public partial class ServerTab : UserControl
         QueryStoreDurationTrendChart.Plot.YLabel("ms/sec");
         SetChartYLimitsWithLegendPadding(QueryStoreDurationTrendChart, 0, values.Max());
         ShowChartLegend(QueryStoreDurationTrendChart);
+        var partialNote = LocalDataService.QueryStorePartialNote(data);
+        if (partialNote.Length > 0)
+        {
+            const float fontSize = 11;
+            var chart = QueryStoreDurationTrendChart;
+            chart.Plot.Title(ChartCaption.Wrap(partialNote, chart.ActualWidth > 0 ? chart.ActualWidth : 650, fontSize));
+            chart.Plot.Axes.Title.Label.ForeColor = chart.Plot.Axes.Bottom.TickLabelStyle.ForeColor;
+            chart.Plot.Axes.Title.Label.FontSize = fontSize;
+            chart.Plot.Axes.Title.Label.Bold = false;
+        }
+
         QueryStoreDurationTrendChart.Refresh();
     }
 

@@ -945,6 +945,8 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
     bucketKey: opts.bucketKey,
     /* #7699: a function of the seam instant and the reply that returns the sentence drawn under the chart. */
     seamCaption: opts.seamCaption,
+    /* #13950: a function of the reply that returns the sentence drawn under the chart. */
+    replyCaption: opts.replyCaption,
     /* #5644 W16: wording that follows the collector that answered (see BLOCKING_BY_SOURCE); absent on every other line. */
     bySource: opts.bySource,
     /* The panel is not drawn when the server answers "not collected" (it does not apply to this kind of server). */

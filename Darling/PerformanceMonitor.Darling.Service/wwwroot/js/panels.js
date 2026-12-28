@@ -1971,6 +1971,9 @@ function vizLine(data, desc) {
   const under = [];
   if (typeof footNote === "string" && footNote) under.push(noticeStrip(footNote));
   if (typeof seamCaption === "string" && seamCaption) under.push(captionStrip(seamCaption));
+  /* #13950: `replyCaption` turns the reply into a sentence under the chart, or null for none. */
+  const replyCaption = typeof desc.replyCaption === "function" ? desc.replyCaption(data) : null;
+  if (typeof replyCaption === "string" && replyCaption) under.push(captionStrip(replyCaption));
   /* #8881: `captionKey` names a text field of the reply drawn as a plain line under the chart when it has text, and nothing when it is null or empty. */
   const lineCaption = desc.captionKey ? getPath(data, desc.captionKey) : null;
   if (typeof lineCaption === "string" && lineCaption) under.push(captionStrip(lineCaption));

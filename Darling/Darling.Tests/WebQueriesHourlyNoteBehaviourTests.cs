@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -123,6 +124,15 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
 
         Assert.Equal(3, chart.GetProperty("points").GetInt32());
         Assert.DoesNotContain(notes, n => n.Contains(Trail));
+    }
+
+    /// <summary>#13950: the panel draws the answer's words for a partial point, and nothing when only the newest point is one.</summary>
+    [Theory]
+    [InlineData("qs-partial", true)]
+    [InlineData("qs-partial-newest", false)]
+    public void QueryStoreDurationTrend_SaysThatAPointWasReadInPart_ButNotForTheNewestAlone(string reply, bool said)
+    {
+        Assert.Equal(said, Run("raw", reply, "Query Store Duration Trend").Text.Contains("1 point was read in part.", StringComparison.Ordinal));
     }
 
     [Fact]
