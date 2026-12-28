@@ -1256,6 +1256,16 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
+        if (IsStaleSweep(serverId, sweepGeneration))
+        {
+            return;
+        }
+
+        /* #13889: after a failover the old primary reports only itself, and its claims on the other replicas would keep the new
+           primary from judging them. */
+        ReleaseUnreported(
+            _agAuthority, serverId, replicas.Select(r => AgClaimKey(serverId, r.AgName, r.GroupId, r.ReplicaServerName)).ToHashSet(StringComparer.Ordinal));
+
         foreach (var replica in replicas)
         {
             /* #4795: checked per replica, not once, because the loop waits on each delivery and the removal can
@@ -1877,8 +1887,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>Gives up this server's claims on links its newest snapshot no longer has. After a failover the old global primary reports
-    /// only its own member, and its old claim on the other one would keep the new primary from judging it (#13882). Servers are judged in
-    /// parallel, so a claim goes only while it is still this server's.</summary>
+    /// only its own member, and its old claim on the other one would keep the new primary from judging it (#13882).</summary>
     private void ReleaseUnreportedDagLinks(int serverId, IReadOnlyList<DagLinkReading> links)
     {
         var reported = new HashSet<string>(StringComparer.Ordinal);
@@ -1894,11 +1903,19 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
         }
 
-        foreach (var claim in _dagAuthority)
+        ReleaseUnreported(_dagAuthority, serverId, reported);
+    }
+
+    /// <summary>Gives up this server's claims that are not among the keys its newest snapshot reports. Servers are judged in parallel, so
+    /// a claim goes only while it is still this server's.</summary>
+    private static void ReleaseUnreported(
+        ConcurrentDictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> claims, int serverId, HashSet<string> reported)
+    {
+        foreach (var claim in claims)
         {
             if (claim.Value.ServerId == serverId && !reported.Contains(claim.Key))
             {
-                _dagAuthority.TryRemove(claim);
+                claims.TryRemove(claim);
             }
         }
     }
@@ -2035,17 +2052,25 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private string AgDatabaseKey(int serverId, AgDatabaseReading database) =>
         AgGroupKey(serverId, database.AgName, database.GroupId) + AgKeySeparator + database.DatabaseName + AgKeySeparator + database.ReplicaServerName;
 
+    /// <summary>What a server claims to judge: the whole group, or each replica of it when the group's id cannot tell two groups of one name
+    /// apart (#13889). Unrelated groups have different replicas, and the servers of one group meet on the replicas they share.</summary>
+    private string AgClaimKey(int serverId, string agName, string? groupId, string replicaServerName)
+    {
+        var group = AgGroupKey(serverId, agName, groupId);
+        return AgAlertPolicy.IdSaysOnlyTheName(agName, groupId) ? group + AgKeySeparator + replicaServerName : group;
+    }
+
     /// <summary>
-    /// Whether <paramref name="serverId"/> judges the group of <paramref name="replica"/>. The first server to report claims it and a
+    /// Whether <paramref name="serverId"/> judges the group of <paramref name="replica"/> (<see cref="AgClaimKey"/>). The first server to report claims it and a
     /// STRICTLY better vantage takes over. Ties keep the incumbent, so authority does not oscillate.
     /// </summary>
     private bool IsAuthoritativeFor(int serverId, AgReplicaReading replica, IReadOnlyList<AgReplicaReading> snapshot, DateTime seenUtc) =>
-        Claim(_agAuthority, AgGroupKey(serverId, replica.AgName, replica.GroupId), serverId, AgAlertPolicy.ClassifyVantage(snapshot, replica.AgName), seenUtc);
+        Claim(_agAuthority, AgClaimKey(serverId, replica.AgName, replica.GroupId, replica.ReplicaServerName), serverId, AgAlertPolicy.ClassifyVantage(snapshot, replica.AgName), seenUtc);
 
     /// <summary>
     /// The database-grain check: defers to the incumbent the replica grain chose. When nothing has claimed the AG, the caller
     /// claims it at the weakest vantage, because judging once from a poor vantage beats silence.
     /// </summary>
     private bool IsAuthoritativeFor(int serverId, AgDatabaseReading database, DateTime seenUtc) =>
-        Claim(_agAuthority, AgGroupKey(serverId, database.AgName, database.GroupId), serverId, null, seenUtc);
+        Claim(_agAuthority, AgClaimKey(serverId, database.AgName, database.GroupId, database.ReplicaServerName), serverId, null, seenUtc);
 }
