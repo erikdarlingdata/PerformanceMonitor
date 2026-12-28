@@ -340,7 +340,7 @@ public sealed class DarlingMcpCustomViewTools
     [FrontDoorClass(FrontDoorToolClass.StoreRequired)]
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "run_custom_view_panel"), Description(
-        "Runs one composed (v2) panel and returns DATA: {sql, rows, annotations, bucket_minutes?, notice?}, with no 'status' " +
+        "Runs one composed (v2) panel and returns DATA: {sql, rows, annotations, notice?}, with no 'status' " +
         "field on success. Failures return {status, message}: \"invalid\" for a bad spec or panel, or a " +
         "failed or timed-out query; \"error\" for an internal fault. notice is a partial-window caveat: the " +
         "tier's retention could not cover the window, or the panel's own data starts after the window does, " +
