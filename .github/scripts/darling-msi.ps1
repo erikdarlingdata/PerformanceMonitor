@@ -397,6 +397,19 @@ if ($Leg -eq 'M4-M6') {
     if ((Get-FileSha $altConfig) -ne $cfgSha) { Fail-Leg 'M4: darling.json changed across the repair' }
     Write-Host 'M4: PASS (repair)'
 
+    # The folder check fails after the service was stopped, so only the package's own rollback step can start it again.
+    Say 'M4: a repair that the folder check stops rolls back and leaves the service running'
+    & icacls.exe $alt /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail-Leg "M4: icacls could not grant BUILTIN\Users Modify on $alt" }
+    $code = Invoke-Msi '/fa' $MsiNew @() 'm4-repair-refused'
+    & icacls.exe $alt /remove:g '*S-1-5-32-545' | Out-Null
+    & icacls.exe $alt /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($code -ne 1603) { Show-MsiLogErrors 'm4-repair-refused'; Fail-Leg "M4: msiexec /fa into a writable folder exited with $code, expected 1603" }
+    if (-not (Test-LogHas 'm4-repair-refused' 'Setup stopped before running install-darling.ps1')) { Show-MsiLogErrors 'm4-repair-refused'; Fail-Leg 'M4: the refused repair did not fail on the folder check' }
+    Wait-StoreUp 'M4 refused repair'
+    if ((Get-FileSha $altConfig) -ne $cfgSha) { Fail-Leg 'M4: darling.json changed across the refused repair' }
+    Write-Host 'M4: PASS (refused repair)'
+
     Say 'M5: an uninstall keeps the store and darling.json'
     $code = Invoke-Msi '/x' $MsiNew @() 'm5-uninstall'
     Assert-MsiOk $code 'M5: msiexec /x' 'm5-uninstall'
