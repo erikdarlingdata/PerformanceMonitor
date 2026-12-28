@@ -93,6 +93,7 @@ public partial class ViewerServerTab
             _pgActivityPass?.Cancel();
         }
 
+        BeginPickedComparison();
         await RefreshActiveInnerTabAsync();
     }
 

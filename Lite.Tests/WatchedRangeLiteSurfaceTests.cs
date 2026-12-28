@@ -219,6 +219,14 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, $7)", _nextId++, _serverId, ServerName, coll
     private static Task Call(ServerTab tab, string method, params object?[] args) =>
         (Task)typeof(ServerTab).GetMethod(method, Private)!.Invoke(tab, args)!;
 
+    /// <summary>Begins and reads a comparison as a load of its sub-tab does.</summary>
+    private static Task CompareAsync(ServerTab tab, int subTab, string name, DateTime from, DateTime to)
+    {
+        var begun = typeof(ServerTab).GetMethod("BeginComparison", Private, [typeof(int), typeof(DateTime), typeof(DateTime), typeof(PerformanceMonitor.Ui.ComparisonStart)])!
+            .Invoke(tab, [subTab, from, to, PerformanceMonitor.Ui.ComparisonStart.Load]);
+        return Call(tab, "Refresh" + name + "ComparisonAsync", begun, from, to);
+    }
+
     /// <summary>A real ServerTab over this store, with no live connection and no refresh of its own.</summary>
     private void WithTab(Func<ServerTab, Task> body)
     {
@@ -419,7 +427,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 ((System.Windows.Controls.TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = subTab;
                 ((System.Windows.Controls.ComboBox)tab.FindName("CompareToCombo")).SelectedIndex = 1;
                 var banner = (System.Windows.Controls.TextBlock)tab.FindName(name + "ComparisonBanner");
-                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                await CompareAsync(tab, subTab, name, from, Naive(_end));
                 Check("no longer stored", true);
                 Check(table == "query_store_stats" ? "query_store" : table, false);
                 Check(first, false);
@@ -427,7 +435,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', {value}, 1)",
                     _nextId++, from.AddHours(3), _serverId, ServerName);
                 _seed.Flush();
-                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                await CompareAsync(tab, subTab, name, from, Naive(_end));
                 Check(first, true);
 
                 void Check(string text, bool shown) => Assert.True(shown == banner.Text.Contains(text, StringComparison.Ordinal),
@@ -514,7 +522,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 Find<System.Windows.Controls.TabControl>("QueriesSubTabControl").SelectedIndex = subTab;
                 compare.SelectedIndex = 1;
                 var (message, stripMessage) = (Find<System.Windows.Controls.TextBlock>(name + "ComparisonEmptyText"), Find<System.Windows.Controls.TextBlock>(name + "EmptyMessage"));
-                await CheckAsync(name + " comparison", to => Call(tab, "Refresh" + name + "ComparisonAsync", from, to),
+                await CheckAsync(name + " comparison", to => CompareAsync(tab, subTab, name, from, to),
                     () => message.Visibility == System.Windows.Visibility.Visible && stripMessage.Opacity == 0 ? message.Text : null,
                     PerformanceMonitor.Ui.ComparisonBaselineNote.NoRowsInEither, name + "WindowTruncatedBanner");
                 Assert.Equal(System.Windows.Visibility.Visible, Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Visibility);
@@ -523,7 +531,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', {(name == "QueryStore" ? "1, 1, " : "")}'k', 1)",
                     _nextId++, from.AddHours(-18), _serverId, ServerName);
                 _seed.Flush();
-                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                await CompareAsync(tab, subTab, name, from, Naive(_end));
                 await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded); // the bindings land
                 var note = Find<System.Windows.Controls.Border>(name + "ComparisonStripNote");
                 var noteText = (System.Windows.Controls.TextBlock)note.Child;
@@ -534,7 +542,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                     Assert.Contains("no run succeeded", message.Text, StringComparison.Ordinal);
                     Assert.Equal(PerformanceMonitor.Common.QueryStoreFinishedIntervals.NoInterval, Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Text);
                     compare.SelectedIndex = 0;
-                    await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                    await CompareAsync(tab, subTab, name, from, Naive(_end));
                     Assert.Equal((System.Windows.Visibility.Collapsed, 1.0, System.Windows.Visibility.Collapsed), (message.Visibility, stripMessage.Opacity, note.Visibility));
                     continue;
                 }
@@ -551,7 +559,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 /* #13253: one row in the window only, against a day that was not watched to its start: the banner says why, and the row is not NEW. */
                 await _seed.ExecuteAsync($"UPDATE {table} SET collection_time = $1 WHERE server_id = $2", from.AddHours(1), _serverId);
                 _seed.Flush();
-                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                await CompareAsync(tab, subTab, name, from, Naive(_end));
                 var row = Assert.IsAssignableFrom<PerformanceMonitor.Ui.ComparisonItemBase>(
                     Assert.Single(Find<System.Windows.Controls.DataGrid>(name + "ComparisonGrid").ItemsSource.Cast<object>()));
                 Assert.Equal("", row.StatusBadge);
@@ -563,7 +571,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
                 _seed.Flush();
 
                 compare.SelectedIndex = 0;
-                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                await CompareAsync(tab, subTab, name, from, Naive(_end));
                 Assert.Equal((System.Windows.Visibility.Collapsed, 1.0, System.Windows.Visibility.Collapsed), (message.Visibility, stripMessage.Opacity, note.Visibility));
             }
 

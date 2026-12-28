@@ -78,7 +78,6 @@ import {
   localizeAlertDetail,
   cutWithoutWidthText,
   noValuesText,
-  SAMPLED_BLOCKING_SOURCE,
   isStateZero,
 } from "./util.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "./charts.js";
@@ -764,7 +763,9 @@ function gridTools(desc, cols, tbody) {
         const hasCopy = typeof c.copyValue === "function";
         /* A state-only row's stored zero in a stateZeroDash column exports as the dash its cell shows (util.js's isStateZero), as Alert
            History's own export does; every other value is the stored one. */
-        const raw = objs.map((r) => (r ? (hasCopy ? c.copyValue(r) : c.stateZeroDash === true && isStateZero(r, c.key) ? "—" : getPath(r, c.key)) : undefined));
+        /* nullDash (#13800): a missing value of this column exports as the dash its cell shows. */
+        const dashed = (r) => (c.stateZeroDash === true && isStateZero(r, c.key)) || (c.nullDash === true && getPath(r, c.key) == null);
+        const raw = objs.map((r) => (r ? (hasCopy ? c.copyValue(r) : dashed(r) ? "—" : getPath(r, c.key)) : undefined));
         if (raw.some(isListValue)) return null;
         const textOnly = (typeof c.render === "function" || typeof c.display === "function") && raw.every((v) => v === undefined);
         return { i, c, raw, textOnly };
@@ -1852,6 +1853,8 @@ export function groupedPoints(rows, xKey, groupKey, valueField) {
    up here and not carried by the descriptor, so a saved cell with its own series draws events too. A cell's own `watchedKey` wins. */
 const EVENT_ROWS_WATCHED = {
   get_blocking_stats: { blocking_duration: "windows.blocking.watched_ranges", deadlock_severity: "windows.deadlocks.watched_ranges" },
+  get_blocking_trend: { trend: "watched_ranges" },
+  get_deadlock_trend: { trend: "watched_ranges" },
 };
 const watchedKeyOf = (desc) => desc.watchedKey || EVENT_ROWS_WATCHED[desc.read]?.[desc.rowsKey] || null;
 
@@ -1933,26 +1936,13 @@ function vizLine(data, desc) {
   /* #7682: `footNoteKey` names a text field of the reply drawn as a notice under the chart, only when a series was left out for having no measured value
      (get_cpu_utilization's host_cpu_note: this server cannot report host CPU, so Other and Total are not drawn). */
   const footNote = desc.footNoteKey && seriesCfg.length < allSeriesCfg.length ? getPath(data, desc.footNoteKey) : null;
-  /* `zeroFill` draws the buckets an event-count read left out at 0 (zeroFilledPoints): the read records every event, so a bucket with no row is a
-     count of 0. Not when the answer's source (`sourceKey`) is the DMV snapshot, a sample taken on a schedule: a bucket it has no row for is time
-     nobody observed, so those points reach the chart as they came. */
-  const fill = desc.zeroFill && !(desc.sourceKey && getPath(data, desc.sourceKey) === SAMPLED_BLOCKING_SOURCE);
-  /* #7850: the reply's `covered` ranges are the time the collector's successful runs read; the fill is 0 only inside them. A reply without the field (an
-     older service) fills the whole window, as #7839 did. */
-  const covered = fill ? coveredRanges(getPath(data, "covered")) : null;
-  /* #7850: with a `covered` list every covered bucket has a point, so two neighbouring points more than one bucket apart have a stretch nobody
-     observed between them, and the line breaks there (a lone point is drawn as a dot). The bucket is the reply's `bucket_minutes`: get_blocking_trend
-     and get_deadlock_trend state 1, as their SQL buckets by minute. Only a reply with no such field falls back to the smallest gap between its events,
-     a guess that joins two events exactly that far apart. The chart's own spacing guess cannot see it: three events
-     hours apart are uneven steps, read as events, and were joined into one slope. Without `covered` the chart keeps its own rule, as before. */
-  const fillBucketMs = covered ? zeroFillStepMs(points, desc.xKey, getPath(data, "bucket_minutes")) : null;
   const chart = zoomableLineChart({
-    points: fill ? zeroFilledPoints(points, desc.xKey, seriesCfg, getPath(data, "bucket_minutes"), win, covered) : points,
+    points,
     xKey: desc.xKey,
     series,
     annotations,
     gapSeamMs: seam ? seam.getTime() : null,
-    bucketMs: fillBucketMs != null ? fillBucketMs : bucketMs,
+    bucketMs,
     /* #13805: a reply without the list (an older service, too few runs, a failed read) draws the events alone. */
     watched: watchedKeyOf(desc) ? coveredRanges(getPath(data, watchedKeyOf(desc))) || [] : null,
     formatValue,
@@ -1991,8 +1981,7 @@ function vizLine(data, desc) {
 }
 
 /**
- * The `covered` field of a trend reply (#7850) as [startMs, endMs] pairs, or null when the reply has none (an older service: the fill keeps #7839's
- * whole-window behaviour). An empty list is a window no run covered, so nothing is filled. A range with an unreadable time is dropped.
+ * A reply's list of watched stretches as [startMs, endMs] pairs, or null when it has none. A stretch with an unreadable time is dropped.
  */
 export function coveredRanges(raw) {
   if (!Array.isArray(raw)) return null;
@@ -2003,79 +1992,6 @@ export function coveredRanges(raw) {
     if (from instanceof Date && to instanceof Date && Number.isFinite(from.getTime()) && Number.isFinite(to.getTime()) && to > from) out.push([from.getTime(), to.getTime()]);
   }
   return out;
-}
-
-/**
- * The bucket step, in ms, of a zero-filled trend (#7850): the reply's own `bucket_minutes` when it states one, else the smallest step between the
- * points it returned, and never under a minute. zeroFilledPoints lays its grid at this step and the chart breaks the line at a jump longer than it.
- */
-export function zeroFillStepMs(points, xKey, bucketMinutes) {
-  let stepMs = Number(bucketMinutes) > 0 ? Number(bucketMinutes) * 60000 : Infinity;
-  if (!Number.isFinite(stepMs)) {
-    const times = [...new Set((Array.isArray(points) ? points : []).map((p) => { const d = p ? parseUtc(p[xKey]) : null; return d instanceof Date ? d.getTime() : NaN; }).filter(Number.isFinite))].sort((a, b) => a - b);
-    for (let i = 1; i < times.length; i++) stepMs = Math.min(stepMs, times[i] - times[i - 1]);
-    if (!Number.isFinite(stepMs)) stepMs = 60000;
-  }
-  return Math.max(60000, stepMs);
-}
-
-/**
- * The points of an event-count trend with every bucket of the window present (`zeroFill`). get_blocking_trend and get_deadlock_trend
- * return only the buckets that have events, so a bucket they leave out is a count of 0 and not a gap in collection: two reports a
- * minute apart must not read as a line floating between 1 and 4. The bucket is the reply's own (`bucket_minutes`) when it states one,
- * else the smallest step between the points it returned, and never under a minute. The window is the chart's own (windowStart and
- * windowEnd in epoch ms); without one the fill spans the points. The points the read returned are kept as they are.
- *
- * `covered` (#7850) is the reply's `covered` ranges as [startMs, endMs] pairs (coveredRanges), the time the collector's successful runs read. A
- * bucket is filled only when the whole bucket lies inside one range; a bucket outside them is time nobody observed and is left out, as it was before
- * the fill. Null (no `covered` field, an older service) fills the whole window.
- */
-export function zeroFilledPoints(points, xKey, seriesCfg, bucketMinutes, win, covered = null) {
-  const timeOf = (p) => {
-    const d = p ? parseUtc(p[xKey]) : null;
-    return d instanceof Date && Number.isFinite(d.getTime()) ? d.getTime() : null;
-  };
-  const have = new Map();
-  for (const p of points) {
-    const t = timeOf(p);
-    if (t != null && !have.has(t)) have.set(t, p);
-  }
-  const times = [...have.keys()].sort((a, b) => a - b);
-  if (!times.length) return points;
-  const stepMs = zeroFillStepMs(points, xKey, bucketMinutes);
-  const start = win && Number.isFinite(Number(win.windowStart)) ? Number(win.windowStart) : times[0];
-  const end = win && Number.isFinite(Number(win.windowEnd)) ? Number(win.windowEnd) : times[times.length - 1];
-  /* The grid is aligned on the first returned point, so every returned point sits on it. At most 50,000 buckets are drawn (a 30 day window of minute buckets is 43,200). */
-  const first = times[0] - Math.ceil((times[0] - start) / stepMs) * stepMs;
-  const out = [];
-  /* The ranges sorted by start, walked once as t rises: a range whose end the bucket has passed can never hold a later bucket. A scan of every range
-     per bucket was most of the fill's time on a 30 day window of minute buckets. */
-  const ranges = covered ? [...covered].sort((x, y) => x[0] - y[0]) : null;
-  let ri = 0;
-  for (let t = first, n = 0; t <= end && n < 50000; t += stepMs, n++) {
-    const p = have.get(t);
-    if (p) {
-      out.push(p);
-      continue;
-    }
-    if (ranges) {
-      while (ri < ranges.length && ranges[ri][1] < t + stepMs) ri++;
-      if (ri >= ranges.length || ranges[ri][0] > t) continue;
-    }
-    {
-      const zero = { [xKey]: new Date(t).toISOString() };
-      for (const s of seriesCfg) zero[s.key] = 0;
-      out.push(zero);
-    }
-  }
-  /* A returned point off the grid (a second row for one time, or one past the bucket cap) is kept too. A set, not a scan of `out` per point:
-     a week of minute buckets is 10,000 points against as many buckets, redrawn on every poll. */
-  const placed = new Set(out);
-  const gridCount = out.length;
-  for (const p of points) if (!placed.has(p) && timeOf(p) != null) out.push(p);
-  /* The grid is already in time order: sort only when an off-grid point was added. Sorting 43,200 minute buckets parsed their times twice per
-     comparison, over half of the fill's time on a 30 day window. */
-  return out.length === gridCount ? out : out.sort((a, b) => timeOf(a) - timeOf(b));
 }
 
 /* bandlist: desc = { rowsKey, primaryKey, bandKey, bandLabelKey?, reasonKey?, navKey?, navStore?, emptyText? }

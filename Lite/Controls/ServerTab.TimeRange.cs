@@ -362,6 +362,7 @@ public partial class ServerTab : UserControl
         _chartHelper.ForgetUserViews(); // #10090: a new range is not a refresh of the view the user zoomed
         PersistSelectedTimeRange(e.Spec);
 
+        BeginPickedComparison();
         await RefreshAllDataAsync(LoadStarter.RangePick);
     }
 
