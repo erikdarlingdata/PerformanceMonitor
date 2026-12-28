@@ -1895,7 +1895,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
         {
             var key = _dagLinkKeys.For(serverId, link.DagName, link.MemberAgName, link.EndpointUrl, out var replacedKey);
             reported.Add(key);
-            if (replacedKey is not null)
+            /* Another server's alert under the old key can be about a different link of the same names, so only its judge takes it along. */
+            if (replacedKey is not null && (!_dagAuthority.TryGetValue(replacedKey, out var judge) || judge.ServerId == serverId))
             {
                 MoveDagState(_activeDagDisconnected, _lastDagDisconnectAlert, DagLinkDisconnectedMetric, replacedKey, key);
                 MoveDagState(_activeDagNotHealthy, _lastDagNotHealthyAlert, DagLinkNotHealthyMetric, replacedKey, key);

@@ -273,7 +273,8 @@ public sealed class DagAlertEvaluator
         {
             var key = _keys.For(serverId, link.DagName, link.MemberAgName, link.EndpointUrl, out var replacedKey);
             reported.Add(key);
-            if (replacedKey is not null)
+            /* Another server's alert under the old key can be about a different link of the same names, so only its judge takes it along. */
+            if (replacedKey is not null && (!_authority.TryGetValue(replacedKey, out var judge) || judge.ServerId == serverId))
             {
                 MoveState(_activeDisconnected, _lastDisconnect, DagAlertPolicy.LinkDisconnectedMetric, replacedKey, key);
                 MoveState(_activeNotHealthy, _lastNotHealthy, DagAlertPolicy.LinkNotHealthyMetric, replacedKey, key);
