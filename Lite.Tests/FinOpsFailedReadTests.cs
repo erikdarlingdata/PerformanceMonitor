@@ -123,6 +123,28 @@ public sealed class FinOpsFailedReadTests
         Assert.Contains("failed", count.Text, StringComparison.Ordinal);
     });
 
+    /// <summary>#13957: another growth range takes the rows of the one before off the screen while it is read. The same range keeps them.</summary>
+    [Fact]
+    public void AnotherGrowthRange_ShowsLoading_NotTheOldRows() => WithTab(async tab =>
+    {
+        var picker = (TimeRangePicker)tab.FindName("ObjectHeatmapWindowPicker");
+        var grid = (DataGrid)tab.FindName("ObjectGrowthDetailGrid");
+        var message = (TextBlock)tab.FindName("ObjectGrowthNoDataMessage");
+        await CallAsync(tab, "LoadObjectGrowthAsync", First, "a");
+        grid.ItemsSource = new[] { new object() };
+        tab.MarkShown(grid, First, 9);
+
+        var again = CallAsync(tab, "LoadObjectGrowthAsync", First, "a");
+        Assert.NotNull(grid.ItemsSource);
+        await again;
+
+        picker.Value = TimeRangePresets.Find("1w")!;
+        var read = CallAsync(tab, "LoadObjectGrowthAsync", First, "a");
+        Assert.Null(grid.ItemsSource);
+        Assert.Equal(ReadPart.LoadingText, message.Text);
+        await read;
+    });
+
     /// <summary>Each storage level has its own count and title: Back shows the level it returns to, and a drill is named after the row it began on.</summary>
     [Fact]
     public void BackInStorageGrowth_ShowsTheCountAndTitleOfTheLevelItReturnsTo() => WithTab(async tab =>
