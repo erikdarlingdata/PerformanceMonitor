@@ -1094,7 +1094,7 @@ internal static partial class DarlingDataReader
             b.bucket_start, b.database_name
         """;
 
-    /// <summary>How many databases have blocked sessions in the window under the same filter: the blocked series' share of the series count the
+    /// <summary>How many databases have blocked sessions in the window under the same filter, sessions without a name as one: the blocked series' share of the series count the
     /// bucket width is sized for (#7904). $1 server_id, $2 start, $3 end (naive UTC), $4 the databases.</summary>
     public static readonly string BlockedSessionSeriesCountSql = $$"""
         SELECT COUNT(*)

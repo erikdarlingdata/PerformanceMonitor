@@ -107,7 +107,7 @@ ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC, session_id, rtrim(wai
 
     /// <summary>
     /// How many series <c>get_current_waits_trend</c> draws in the window (#7904): the wait types, and the databases with
-    /// blocked sessions under <paramref name="databaseNames"/>. The bucket width is sized for their sum. Same filters as
+    /// blocked sessions under <paramref name="databaseNames"/>, sessions without a name as one. The bucket width is sized for their sum. Same filters as
     /// <see cref="GetCurrentWaitsWaitPointsAsync"/> and <see cref="GetCurrentWaitsBlockedPointsAsync"/>. Darling's twin is
     /// <c>DarlingDataReader.CountWaitingTaskSeriesAsync</c> plus <c>CountBlockedSessionSeriesAsync</c>.
     /// </summary>
