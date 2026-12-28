@@ -350,6 +350,21 @@ public class DagAlertEvaluatorTests
         Assert.Equal(DagAlertPolicy.LagRecoveredMetric, lag.MetricName);
     }
 
+    /* Two unrelated links with the same names: the second server learns its URL while the first one's alert is still under the names alone. */
+    [Fact]
+    public void AnAlertOpenedBeforeTheUrlIsKnown_IsNotEndedByAnotherLinkOfTheSameNames()
+    {
+        var e = new DagAlertEvaluator();
+        Assert.False(Assert.Single(e.EvaluateLag(PrimaryServerId, Lag(900), 300, null)).IsResolution);
+        Assert.Empty(e.EvaluateLag(ForwarderServerId, Lag(1), 300, null));
+
+        Assert.Empty(Links(e, ForwarderServerId, PrimaryView(endpoint: OtherMemberUrl), null, null));
+        Assert.Empty(e.EvaluateLag(ForwarderServerId, Lag(1), 300, null));
+
+        Assert.Empty(Links(e, PrimaryServerId, PrimaryView(endpoint: MemberUrl), null, null));
+        Assert.Equal(DagAlertPolicy.LagRecoveredMetric, Assert.Single(e.EvaluateLag(PrimaryServerId, Lag(1), 300, null)).MetricName);
+    }
+
     /// <summary>The views after the distributed group failed over: the old primary has only its own row, the new one has both.</summary>
     private static (DagLinkReading[] Old, DagLinkReading[] New) AfterFailover(string disconnectedMember) =>
     (

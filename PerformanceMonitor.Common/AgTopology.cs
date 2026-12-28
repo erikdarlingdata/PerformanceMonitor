@@ -278,7 +278,7 @@ public static class AgTopology
         ArgumentNullException.ThrowIfNull(cards);
 
         return (
-            CountDistinctGroups(cards.Select(c => (c.AgName, (IEnumerable<string?>)c.Replicas.Select(r => r.ReplicaServerName), c.GroupId))),
+            CountDistinctGroups(cards.Select(c => (c.AgName, c.Replicas.Select(r => (string?)r.ReplicaServerName).Append(c.PrimaryReplica), c.GroupId))),
             cards.Select(c => c.ServerId).Distinct().Count(),
             cards.Count);
     }
@@ -300,13 +300,19 @@ public static class AgTopology
     /// <item>Members with the same Guid-shaped <c>GroupId</c> (case-insensitive) union. The engine stamps one GUID on
     /// every replica.</item>
     /// <item>Different group_ids never union, whatever the names and replica sets.</item>
+    /// <item>An id that only repeats the name (<see cref="AgAlertPolicy.IdSaysOnlyTheName"/>) counts as no id (#13889).</item>
     /// <item>Id-less members (rows from V150 or older) use name plus replica-set overlap or both empty, never bridging an
     /// empty set to a non-empty one.</item>
     /// <item>A with-id and an id-less member of one name with overlapping sets still union.</item>
     /// </list>
     /// Shared by <see cref="Counts"/> and <c>DarlingAgReader.Build</c>.
     /// </summary>
-    public static int CountDistinctGroups(IEnumerable<(string? AgName, IEnumerable<string?> ReplicaServerNames, string? GroupId)> members)
+    public static int CountDistinctGroups(IEnumerable<(string? AgName, IEnumerable<string?> ReplicaServerNames, string? GroupId)> members) =>
+        GroupOfEach(members).Distinct().Count();
+
+    /// <summary>A number per member, in order: members of one group, by the rules above,
+    /// share theirs.</summary>
+    public static int[] GroupOfEach(IEnumerable<(string? AgName, IEnumerable<string?> ReplicaServerNames, string? GroupId)> members)
     {
         ArgumentNullException.ThrowIfNull(members);
 
@@ -316,7 +322,7 @@ public static class AgTopology
                 Replicas: new HashSet<string>(
                     m.ReplicaServerNames.Select(n => (n ?? "").ToUpperInvariant()).Where(n => n.Length > 0),
                     StringComparer.Ordinal),
-                GroupId: string.IsNullOrWhiteSpace(m.GroupId) ? null : m.GroupId.Trim().ToUpperInvariant()))
+                GroupId: string.IsNullOrWhiteSpace(m.GroupId) || AgAlertPolicy.IdSaysOnlyTheName(m.AgName, m.GroupId) ? null : m.GroupId.Trim().ToUpperInvariant()))
             .ToList();
 
         var parent = new int[items.Count];
@@ -423,13 +429,7 @@ public static class AgTopology
             }
         }
 
-        var roots = new HashSet<int>();
-        for (var i = 0; i < items.Count; i++)
-        {
-            roots.Add(Find(i));
-        }
-
-        return roots.Count;
+        return Enumerable.Range(0, items.Count).Select(Find).ToArray();
     }
 
     /// <summary>The identity a card keeps across refreshes (#4238): the (reporting server, AG) pair BuildCards
