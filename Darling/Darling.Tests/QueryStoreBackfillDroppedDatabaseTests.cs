@@ -120,6 +120,27 @@ public sealed class QueryStoreBackfillDroppedDatabaseTests
     }
 
     [Fact]
+    public async Task WhenTheLostRangeCannotBeStored_TheHoleStays_AndTheNextTickTriesAgain()
+    {
+        await using var fixture = await DroppedBackfillStore.CreateAsync();
+        var ct = TestContext.Current.CancellationToken;
+        var to = DateTime.UtcNow - QueryStoreBackfill.PlainStoreHorizon - TimeSpan.FromHours(1);
+        var hole = QueryStoreBackfillState.EncodeHole(to.AddHours(-3), to);
+        await fixture.SeedStateAsync(Kept, TimeSpan.Zero, ct, hole);
+        await fixture.ExecuteAsync("ALTER TABLE collect.collector_state ADD CONSTRAINT no_lost_ranges CHECK (NOT starts_with(state_key, 'lost:'))", ct);
+
+        await fixture.RunTicksAsync(1, ct);
+
+        Assert.Equal(hole, await fixture.HoleAsync(Kept, ct));
+
+        await fixture.ExecuteAsync("ALTER TABLE collect.collector_state DROP CONSTRAINT no_lost_ranges", ct);
+        await fixture.RunTicksAsync(1, ct);
+
+        Assert.Null(await fixture.HoleAsync(Kept, ct));
+        Assert.Equal(hole, await fixture.StateAsync(QueryStoreBackfillState.LostKeyPrefix, Kept, ct));
+    }
+
+    [Fact]
     public void AbsentFromSnapshot_ReturnsOnlyTheCandidatesTheSnapshotDoesNotName_ComparedOrdinally()
     {
         var snapshot = new HashSet<string>(StringComparer.Ordinal) { "App", "Live" };
@@ -380,6 +401,12 @@ public sealed class QueryStoreBackfillDroppedDatabaseTests
                 EngineEdition = 3,
             };
             return fixture;
+        }
+
+        public async Task ExecuteAsync(string sql, CancellationToken ct)
+        {
+            await using var command = _postgres.CreateCommand(sql);
+            await command.ExecuteNonQueryAsync(ct);
         }
 
         public async Task RunTicksAsync(int ticks, CancellationToken ct)
