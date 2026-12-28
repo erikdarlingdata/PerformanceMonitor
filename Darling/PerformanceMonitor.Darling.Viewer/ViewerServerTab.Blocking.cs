@@ -214,7 +214,7 @@ public partial class ViewerServerTab
                     await ShowEventDataStartAsync(DeadlockTrendTruncationBanner, deadlockStartTask, "Deadlock Trend", startUtc, ViewerBlockingChartsDataStart.BlockingTrendTimesDrawn(deadlocks));
                 }
 
-                await ShowSeparatelyMonitoredNotesAsync(timer);
+                await ShowScopeNotesAsync(timer);
                 break;
             }
             case BlockingStatsSubTabIndex:
@@ -298,7 +298,7 @@ public partial class ViewerServerTab
                         deadlockSeverity.Select(p => (DateTime?)p.Time));
                 }
 
-                await ShowSeparatelyMonitoredNotesAsync(timer);
+                await ShowScopeNotesAsync(timer);
                 break;
             }
             case BlockingCurrentWaitsSubTabIndex:
@@ -438,7 +438,7 @@ public partial class ViewerServerTab
                 ? (await ShowEventDataStartAsync(BlockedProcessReportsTruncationBanner, dataStartTask, "Blocked Process Reports", startUtc, rows.Select(r => r.EventTime), ViewerDataService.BlockedProcessReportsRowCap, read.CappedSourceStartUtc)).Start
                 : await DataStartOrNullAsync(dataStartTask, "Blocked Process Reports");
 
-            await ShowSeparatelyMonitoredNotesAsync(timer);
+            await ShowScopeNotesAsync(timer);
             if (!mine.OwnsStrip)
             {
                 return;
@@ -464,15 +464,18 @@ public partial class ViewerServerTab
     /// <summary>
     /// A master target's blocking and deadlock lists and charts keep its server-wide rows while its counts skip the databases
     /// monitored as their own servers; one line on each of the four sub-tabs says so. Shown only when the same resolver the card
-    /// uses returns a non-empty list (<see cref="ViewerDataService.SeparatelyMonitoredListNoteFor"/>).
+    /// uses returns a non-empty list (<see cref="ViewerDataService.SeparatelyMonitoredListNoteFor"/>). With a database filter set, the
+    /// two sub-tabs that chart deadlocks also say that the filter does not limit those charts (#13967). The Deadlocks list obeys it.
     /// </summary>
-    private async Task ShowSeparatelyMonitoredNotesAsync(ViewerLoadTimer? timer = null)
+    private async Task ShowScopeNotesAsync(ViewerLoadTimer? timer = null)
     {
         var note = ViewerDataService.SeparatelyMonitoredListNoteFor(await Timed(timer, "separately monitored read", _dataService.GetSeparatelyMonitoredAsync(_server.ServerId)));
         foreach (var line in new[] { BlockingTrendsSeparatelyMonitoredNote, BlockingStatsSeparatelyMonitoredNote, BlockingSeparatelyMonitoredNote, DeadlockSeparatelyMonitoredNote })
         {
-            line.Text = note ?? "";
-            line.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+            var chartsDeadlocks = line == BlockingTrendsSeparatelyMonitoredNote || line == BlockingStatsSeparatelyMonitoredNote;
+            var text = DeadlockScopeNote.WithScreenNote(note, chartsDeadlocks && SelectedDatabaseFilter is not null);
+            line.Text = text ?? "";
+            line.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
         }
     }
 
@@ -511,7 +514,7 @@ public partial class ViewerServerTab
                 ? (await ShowEventDataStartAsync(DeadlocksTruncationBanner, dataStartTask, "Deadlocks", startUtc, rows.Select(r => r.DeadlockTime), ViewerDataService.DeadlocksRowCap)).Start
                 : await DataStartOrNullAsync(dataStartTask, "Deadlocks");
 
-            await ShowSeparatelyMonitoredNotesAsync(timer);
+            await ShowScopeNotesAsync(timer);
             if (!mine.OwnsStrip)
             {
                 return;
@@ -665,7 +668,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             DeadlockSlicer.ShowEmpty(emptyNote ?? NoDeadlocksText);
         else
-            DeadlockSlicer.LoadData(data, "Deadlocks", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs, StripStoredStart(coverageStart, startUtc));
+            DeadlockSlicer.LoadData(data, DeadlockScopeNote.StripLabel(SelectedDatabaseFilter is not null), startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs, StripStoredStart(coverageStart, startUtc));
     }
 
     /// <summary>The slicer sends UTC bounds; the viewer's reads take naive UTC directly (no clock shift).</summary>

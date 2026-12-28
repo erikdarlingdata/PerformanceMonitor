@@ -1771,8 +1771,8 @@ public sealed class McpHealthTools
         try
         {
             var hours = hours_back;
-            /* #5244: database_name appended LAST (H1). Only the BLOCKING series is limited: deadlock graphs carry no
-               database column here, so the deadlock series stays whole (Darling's twin does the same) and every text
+            /* #5244: database_name appended LAST (H1). Only the BLOCKING series is limited: the deadlock
+               series always covers every database (Darling's twin does the same), and every text
                that speaks of "blocking or deadlocks" says so. A blank is "no filter". */
             var database = string.IsNullOrWhiteSpace(database_name) ? null : database_name;
             var blocking = await dataService.GetBlockingDurationStatsAsync(
@@ -1865,6 +1865,7 @@ public sealed class McpHealthTools
                 source = BlockingWaits.Combine(blocking.Select(b => b.Source)),
                 /* Not limited to the chosen database: the deadlock series never is. */
                 separately_monitored_note = PerformanceMonitorLite.Analysis.SeparatelyMonitoredScope.ListNote(resolved.ServerId),
+                deadlock_scope_note = DeadlockScopeNote.ForAnswer(database != null, deadlocks.Count),
                 blocking_duration = blocking.Select(b => new
                 {
                     time = McpHelpers.FormatUtcInstant(b.Time),

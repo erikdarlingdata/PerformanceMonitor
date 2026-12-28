@@ -138,6 +138,24 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
             Assert.Null(Note(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Base + "-master", database_name: "master", registryState: state, cancellationToken: ct)));
             Assert.NotNull(Note(await DarlingMcpDataTools.GetBlockingStats(postgres, Base + "-master", database_name: "master", registryState: state, cancellationToken: ct)));
 
+            /* #13967: the plain server's one deadlock is in database x. An answer for another database lists it and says that the series is not limited. */
+            foreach (var (databases, expected) in new[]
+            {
+                (DatabaseFilter.One("other"), DeadlockScopeNote.Answer),
+                (DatabaseFilter.Of(["other", "another"]), DeadlockScopeNote.Answer),
+                (DatabaseFilter.All, (string?)null),
+            })
+            {
+                var stats = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, Base + "-plain", 24, databases, null, cancellationToken: ct)).RootElement;
+                Assert.Equal(1, stats.GetProperty("deadlock_severity").GetArrayLength());
+                Assert.Equal(expected, stats.GetProperty("deadlock_scope_note").GetString());
+            }
+
+            /* A chosen database with blocking and no deadlock on the server gets no sentence about deadlocks. */
+            await Exec(connection, "DELETE FROM deadlocks WHERE server_id = $1", ct, PlainId);
+            var noDeadlocks = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, Base + "-plain", database_name: "x", cancellationToken: ct)).RootElement;
+            Assert.Equal(JsonValueKind.Null, noDeadlocks.GetProperty("deadlock_scope_note").ValueKind);
+
             /* A host without the registry (the tests, the dashboard app) says nothing, and the master's rows are unchanged. */
             var bare = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlocking(postgres, Base + "-master", cancellationToken: ct)).RootElement;
             Assert.Equal(JsonValueKind.Null, bare.GetProperty("separately_monitored_note").ValueKind);
