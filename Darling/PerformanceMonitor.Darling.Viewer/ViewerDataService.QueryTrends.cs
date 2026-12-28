@@ -210,7 +210,7 @@ public sealed partial class ViewerDataService
             AND   interval_start_time_utc IS NULL
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
         ),
-        {QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)")},
+        {QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)", " AND ($4::text[] IS NULL OR database_name = ANY($4))")},
         raw AS
         (
             SELECT
@@ -306,7 +306,7 @@ public sealed partial class ViewerDataService
             AND   first_execution_time <= $4 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
         ),
-        {{QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)")}},
+        {{QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)", " AND ($5::text[] IS NULL OR database_name = ANY($5))")}},
         raw AS
         (
             SELECT

@@ -1110,7 +1110,7 @@ internal static class DarlingTrendReader
             AND   collection_time < $3
             AND   interval_start_time_utc IS NULL{armTwoFilter}
         ),
-        {QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)")},
+        {QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)", armTwoFilter)},
         raw AS
         (
             SELECT

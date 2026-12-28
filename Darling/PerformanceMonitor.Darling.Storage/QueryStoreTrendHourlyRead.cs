@@ -137,7 +137,7 @@ parts AS
         GROUP BY f.database_name, f.interval_start_time_utc, f.interval_end_time_utc
     ) AS w
 ),
-{QueryStoreTrendOpenInterval.PerDatabaseSql("parts", "SUM(p.dur_wsum) / 1000.0", "SUM(p.ec_sum)")},
+{QueryStoreTrendOpenInterval.PerDatabaseSql("parts", "SUM(p.dur_wsum) / 1000.0", "SUM(p.ec_sum)", " AND ($4::text[] IS NULL OR database_name = ANY($4))")},
 points AS
 (
     SELECT

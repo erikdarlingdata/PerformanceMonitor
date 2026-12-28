@@ -1602,14 +1602,15 @@ OPTION(RECOMPILE);',
         var reads = await ReadQueryStoreReadThroughAsync(connection, serverId, startTime, endTime);
         var readThroughSql = ReadThroughSql(reads, floorIndex + 1, out var readThroughValues);
         var nowIndex = floorIndex + 1 + readThroughValues.Count;
-        var holesSql = HolesSql(await ReadQueryStoreHolesAsync(connection, serverId, startTime, endTime), nowIndex + 1, out var holeValues);
+        var holesSql = HolesSql(await ReadQueryStoreHolesAsync(connection, serverId, startTime, endTime, databaseNames), nowIndex + 1, out var holeValues);
         /* A run leaves the running interval out when it read it less than RefreshEvery before, and stores no row for a quiet database. The database's stamp
            says when the last run that read it began. One without a stamp, such as one read from a replica, was read at most RefreshEvery before the last run. */
         var readsThroughSql = reads.Known
             ? string.Create(CultureInfo.InvariantCulture, $"GREATEST(snapshot_time, open_read, last_read - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes')")
             : "GREATEST(snapshot_time, open_read)";
         /* #13927: no run read the end of an interval in a hole, so only the last read before the hole counts. One that ended after a hole was read after its
-           end, but without the plans that last ran in the hole, so it is marked and rated over its whole length. */
+           end, but without the plans that last ran in the hole, so it is marked and rated over its whole length. So is one that holds a part of another
+           database's hole, because that database can have no row in the point. */
         var coveredThroughSql = string.Create(CultureInfo.InvariantCulture,
             $"CASE WHEN hole_from IS NOT NULL THEN GREATEST(snapshot_time, hole_from - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes') ELSE {readsThroughSql} END");
 
@@ -1745,8 +1746,7 @@ per_database AS
                     (
                         SELECT 1
                         FROM holes AS h
-                        WHERE h.name = g.database_name
-                        AND   g.point_time < h.to_time
+                        WHERE g.point_time < h.to_time
                         AND   g.interval_end_time_utc > h.from_time
                     ) AS reaches_hole
                 FROM

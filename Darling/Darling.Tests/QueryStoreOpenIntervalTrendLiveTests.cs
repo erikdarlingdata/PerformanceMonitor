@@ -273,7 +273,8 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
 
     /// <summary>
     /// #13927: a database whose last work was at 11:10 was still read by the runs until collection stopped, so the 11:00 hour is covered to half an hour before the
-    /// last of them, and whole when that one began after 12:00. A run from the first that failed on the database on does not count, also when its note leaves names out.
+    /// last of them, and whole when that one began after 12:00. A failed run, also one whose note leaves names out, shrinks how far the next good one reads back: 40
+    /// minutes after the last work it no longer reaches it, and counts only when another good run came before it.
     /// </summary>
     [Theory]
     [InlineData(Db)]
@@ -290,15 +291,49 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
 
         Task AssertHourAsync(double perSecond, double? covered) => AssertEveryStatementAsync(postgres, Newest, end, ct, (perSecond, covered, 7800));
 
+        Task LogFailedAsync(DateTime endedAt) => LogRunAsync(connection, ct, endedAt, "SUCCESS",
+            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, failed, "refused"));
+
         await AssertHourAsync(1 + 2, 600);
+        await LogFailedAsync(Newest.AddMinutes(15));
         /* Ended at 11:51:01, so it began at 11:50. */
         await LogRunAsync(connection, ct, Newest.AddMinutes(51).AddSeconds(1), "SUCCESS");
+        await AssertHourAsync(1 + 2, 600);
+        await LogRunAsync(connection, ct, Newest.AddMinutes(20), "SUCCESS");
         await AssertHourAsync(0.5 + 2, 1200);
         await LogRunAsync(connection, ct, end.AddMinutes(6), "SUCCESS");
         await AssertHourAsync(7800 / 3600d, null);
-        await LogRunAsync(connection, ct, Newest.AddMinutes(55), "SUCCESS",
-            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, failed, "refused"));
+        await LogFailedAsync(Newest.AddMinutes(55));
         await AssertHourAsync(0.5 + 2, 1200);
+    });
+
+    /// <summary>
+    /// #13927: a database with a skipped range over 11:00 to 12:00 has no row in that hour. The total of the hour is partial over its whole length while the range is
+    /// there, at an unchanged rate, and another database read alone is whole. The small range of a database that went idle marks nothing, because a run read it later.
+    /// </summary>
+    [Fact]
+    public Task ASkippedRangeOfADatabaseWithNoRowInTheHour_MarksTheTotal_AndNoOtherDatabaseReadAlone() => WithStoreAsync(async (connection, postgres, ct) =>
+    {
+        var last = Newest.AddMinutes(2);
+        await SeedAsync(connection, ct, Newest.AddMinutes(5), 98, Newest.AddHours(-1), 3600, 1000);
+        await SeedAsync(connection, ct, Newest.AddMinutes(61), 99, Newest, 7200, 1000, "Other");
+        await CopyToIntervalTableAsync(connection, ct);
+        await LogRunAsync(connection, ct, Newest.AddMinutes(10), "SUCCESS");
+        await LogRunAsync(connection, ct, Newest.AddMinutes(185), "SUCCESS");
+
+        Task AssertAsync(string[]? databases, params (double? Rate, double? Covered, long Executions)[] expected) =>
+            AssertEveryStatementAsync(postgres, Newest.AddHours(-1), Newest.AddHours(1), databases, ct, expected);
+
+        await HoleAsync(connection, ct, Db, HoleOf(last, Newest.AddHours(2)));
+        await AssertAsync(null, (1, null, 3600), (2, 3600, 7200));
+        await AssertAsync(["Other"], (2, null, 7200));
+        await AssertAsync([Db, "Other"], (1, null, 3600), (2, 3600, 7200));
+
+        foreach (var none in new[] { HoleOf(last, last.AddMinutes(2)), null })
+        {
+            await HoleAsync(connection, ct, Db, none);
+            await AssertAsync(null, (1, null, 3600), (2, null, 7200));
+        }
     });
 
     /// <summary>#13927: a stamp later than now is no read, as for the collector, so it does not close the interval that the last run left open.</summary>
@@ -376,13 +411,17 @@ ON CONFLICT DO NOTHING", ServerId);
 
     /// <summary>All five trend statements give <paramref name="expected"/>. The viewer's own two return rates only. Every seed runs for 1 ms, so the milliseconds
     /// per second are the executions per second.</summary>
+    private static Task AssertEveryStatementAsync(
+        NpgsqlDataSource postgres, DateTime start, DateTime end, CancellationToken ct, params (double? Rate, double? Covered, long Executions)[] expected) =>
+        AssertEveryStatementAsync(postgres, start, end, null, ct, expected);
+
     private static async Task AssertEveryStatementAsync(
-        NpgsqlDataSource postgres, DateTime start, DateTime end, CancellationToken ct, params (double? Rate, double? Covered, long Executions)[] expected)
+        NpgsqlDataSource postgres, DateTime start, DateTime end, string[]? databases, CancellationToken ct, params (double? Rate, double? Covered, long Executions)[] expected)
     {
         var rollup = new QueryStoreTrendRouting.QueryStoreTrendRoute(UseRollup: true, RawStartUtc: start.AddHours(-1), RollupFloorUtc: null);
         foreach (var route in new[] { QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly, rollup })
         {
-            var points = await DarlingTrendReader.GetQueryStoreDurationTrendAsync(postgres, ServerId, start, end, route, DatabaseFilter.All, ct);
+            var points = await DarlingTrendReader.GetQueryStoreDurationTrendAsync(postgres, ServerId, start, end, route, DatabaseFilter.Of(databases), ct);
             Check(points.Select(p => (p.ExecutionsPerSecond, p.PartialCoveredSeconds, p.ExecutionCount)));
             CheckDuration(points.Select(p => p.Value));
         }
@@ -390,7 +429,7 @@ ON CONFLICT DO NOTHING", ServerId);
         await using (var hourly = postgres.CreateCommand(QueryStoreTrendHourlyRead.PointsSql))
         {
             ViewerDataService.AddServerWindowParameters(hourly, ServerId, start, end);
-            hourly.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
+            hourly.Parameters.Add(ViewerDataService.DatabaseFilterParameter(databases));
             hourly.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = [] });
             hourly.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = Enumerable.Range(0, 5).Select(h => start.AddHours(h)).ToArray() });
             var points = new List<(double?, double?, long?)>();
@@ -415,7 +454,7 @@ ON CONFLICT DO NOTHING", ServerId);
                 command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = end });
             }
 
-            command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
+            command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(databases));
             var rates = new List<double?>();
             var durations = new List<double?>();
             await using var reader = await command.ExecuteReaderAsync(ct);

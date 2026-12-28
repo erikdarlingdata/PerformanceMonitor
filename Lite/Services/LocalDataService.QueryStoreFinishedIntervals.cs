@@ -219,11 +219,15 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
 
     /// <summary>
     /// #13927: per database, the ranges a run skipped after a pause and the backfill has not read yet. A hole starts at the database's last execution, and the runs
-    /// before the pause read on from there, so a range starts at the last of them. Ranges that no interval of the answer can reach are left out.
+    /// before the pause read on from there, so a range starts at the last of them. Ranges that no interval of the answer can reach are left out, and those of
+    /// databases that <paramref name="databaseNames"/> leaves out.
     /// </summary>
-    private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadQueryStoreHolesAsync(LockedConnection connection, int serverId, DateTime start, DateTime end)
+    private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadQueryStoreHolesAsync(
+        LockedConnection connection, int serverId, DateTime start, DateTime end, IReadOnlyList<string>? databaseNames)
     {
-        var holes = (await ReadStoredHolesAsync(connection, serverId)).Where(hole => hole.To > start.AddDays(-1) && hole.From < end.AddDays(1)).ToList();
+        var holes = (await ReadStoredHolesAsync(connection, serverId))
+            .Where(hole => hole.To > start.AddDays(-1) && hole.From < end.AddDays(1) && (databaseNames is not { Count: > 0 } || databaseNames.Contains(hole.Database)))
+            .ToList();
         if (holes.Count == 0)
         {
             return holes;
@@ -250,15 +254,31 @@ ORDER BY collection_time";
             }
         }
 
-        /* The last run before the first that did not read the database. A run a catch-up after the last execution makes a hole itself, so none later counts. The
-           log's time is just before the time that run reads back from, so its end is what counts. */
+        /* The newest run that read on from the hole's start. The more runs failed on the database directly before a run, the less far it reads back, and one that
+           began later than that made a hole itself. The log's time is just before the time a run reads back from, so its end is what counts. A run counts as
+           failed unless the log shows that it read the database. */
         return holes.Select(hole =>
         {
-            var read = runs.SkipWhile(run => run.Start <= hole.From)
-                .TakeWhile(run => run.End <= hole.From + WatermarkPolicy.MaxCatchup && run.Good && !PartialDatabaseFailureNote.NamedDatabases(run.Note).Contains(hole.Database))
-                .LastOrDefault();
-            return read.Start > hole.From ? (hole.Database, read.Start, hole.To) : hole;
-        }).Where(hole => hole.Item2 < hole.To).ToList();
+            var from = hole.From;
+            var failures = 0;
+            foreach (var run in runs.SkipWhile(run => run.Start <= hole.From).TakeWhile(run => run.Start <= hole.From + WatermarkPolicy.MaxCatchup))
+            {
+                if (!run.Good || PartialDatabaseFailureNote.NamedDatabases(run.Note).Contains(hole.Database))
+                {
+                    failures++;
+                    continue;
+                }
+
+                if (run.End <= hole.From + QueryStoreBackfillState.AdaptiveSpan(WatermarkPolicy.MaxCatchup, failures))
+                {
+                    from = run.Start;
+                }
+
+                failures = 0;
+            }
+
+            return (hole.Database, From: from, hole.To);
+        }).Where(hole => hole.From < hole.To).ToList();
     }
 
     private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadStoredHolesAsync(LockedConnection connection, int serverId)

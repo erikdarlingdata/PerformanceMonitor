@@ -339,7 +339,7 @@ placed AS
     AND   collection_time < $3
     AND   interval_start_time_utc IS NULL{legacyFilter}
 ),
-{QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)")},
+{QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)", legacyFilter)},
 raw_points AS
 (
     SELECT

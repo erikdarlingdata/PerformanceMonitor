@@ -1354,7 +1354,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 
     /// <summary>
     /// #13927: a database whose last work was at 11:10 was still read by the runs until collection stopped, so the 11:00 hour is covered to half an hour before the
-    /// last of them, and whole when that one began after 12:00. A run from the first that failed on the database on does not count, also when its note leaves names out.
+    /// last of them, and whole when that one began after 12:00. A failed run, also one whose note leaves names out, shrinks how far the next good one reads back: 40
+    /// minutes after the last work it no longer reaches it, and counts only when another good run came before it.
     /// The run that made the hole does not count either, though the log has it a moment before the time it read back from.
     /// </summary>
     [Theory]
@@ -1375,13 +1376,46 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await AssertHourAsync(1 + 2, 600);
         await LogQueryStoreRunAsync(stopped.AddHours(1).AddMilliseconds(-1), "SUCCESS");
         await AssertHourAsync(1 + 2, 600);
+        await LogFailedAsync(newest.AddMinutes(15));
         await LogQueryStoreRunAsync(newest.AddMinutes(50), "SUCCESS");
+        await AssertHourAsync(1 + 2, 600);
+        await LogQueryStoreRunAsync(newest.AddMinutes(20), "SUCCESS");
         await AssertHourAsync(0.5 + 2, 1200);
         await LogQueryStoreRunAsync(end.AddMinutes(5), "SUCCESS");
         await AssertHourAsync(7800 / 3600d, null);
-        await LogQueryStoreRunAsync(newest.AddMinutes(55), "SUCCESS",
-            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, failed, "refused"));
+        await LogFailedAsync(newest.AddMinutes(55));
         await AssertHourAsync(0.5 + 2, 1200);
+
+        Task LogFailedAsync(DateTime beganAt) => LogQueryStoreRunAsync(beganAt, "SUCCESS",
+            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, failed, "refused"));
+    }
+
+    /// <summary>
+    /// #13927: a database with a skipped range over 11:00 to 12:00 has no row in that hour. The total of the hour is partial over its whole length while the range is
+    /// there, at an unchanged rate, and another database read alone is whole. The small range of a database that went idle marks nothing, because a run read it later.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_ASkippedRangeOfADatabaseWithNoRowInTheHour_MarksTheTotal_AndNoOtherDatabaseReadAlone()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        var last = newest.AddMinutes(2);
+        await SeedTrendAsync(newest.AddMinutes(5), 8901, newest.AddHours(-1), 3600, Db);
+        await SeedTrendAsync(newest.AddMinutes(61), 8902, newest, 7200, "Other");
+        await LogQueryStoreRunAsync(newest.AddMinutes(10), "SUCCESS");
+        await LogQueryStoreRunAsync(newest.AddMinutes(185), "SUCCESS");
+
+        Task HoleAsync(DateTime to) =>
+            StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + Db, QueryStoreBackfillState.EncodeHole(last, to));
+        Task AssertAsync(string[]? databases, params (double? Rate, double? Covered, long Executions)[] expected) =>
+            AssertTrendAsync(newest.AddHours(-1), newest.AddHours(1), databases, expected);
+
+        await AssertAsync(null, (1, null, 3600), (2, null, 7200));
+        await HoleAsync(newest.AddHours(2));
+        await AssertAsync(null, (1, null, 3600), (2, 3600, 7200));
+        await AssertAsync(["Other"], (2, null, 7200));
+        await AssertAsync([Db, "Other"], (1, null, 3600), (2, 3600, 7200));
+        await HoleAsync(last.AddMinutes(2));
+        await AssertAsync(null, (1, null, 3600), (2, null, 7200));
     }
 
     /// <summary>#13927: a stamp later than now is no read, as for the collector, so it does not close the interval that the last run left open.</summary>
@@ -1422,10 +1456,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         SeedAsync(collected, queryId: 1, planId: 11, FirstExecA, executionCount: executions, avgCpuUs: 100, avgDurationUs: 1_000, avgReads: 0, queryHash: "0xE1",
             intervalId: intervalId, intervalStart: start, intervalEnd: start.AddHours(hours), databaseName: database);
 
-    private async Task AssertTrendAsync(DateTime start, DateTime end, params (double? Rate, double? Covered, long Executions)[] expected)
+    private Task AssertTrendAsync(DateTime start, DateTime end, params (double? Rate, double? Covered, long Executions)[] expected) =>
+        AssertTrendAsync(start, end, null, expected);
+
+    private async Task AssertTrendAsync(DateTime start, DateTime end, string[]? databases, params (double? Rate, double? Covered, long Executions)[] expected)
     {
         static double? Rounded(double? rate) => rate is { } value ? Math.Round(value, 6) : null;
-        var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, fromDate: start, toDate: end);
+        var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, fromDate: start, toDate: end, databaseNames: databases);
         Assert.Equal(expected.Select(e => (Rounded(e.Rate), e.Covered, (long?)e.Executions)),
             points.Select(p => (Rounded(p.ExecutionsPerSecond), p.PartialCoveredSeconds, (long?)p.ExecutionCount)));
     }
