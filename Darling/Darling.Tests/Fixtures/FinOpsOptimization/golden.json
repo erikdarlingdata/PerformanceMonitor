@@ -54,7 +54,7 @@
         "PctOfTotal": 31.3,
         "TopWaitType": "CXPACKET",
         "TopWaitTimeMs": 1500,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       },
       {
         "Category": "Storage",
@@ -63,7 +63,7 @@
         "PctOfTotal": 20.8,
         "TopWaitType": "PAGEIOLATCH_SH",
         "TopWaitTimeMs": 700,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       },
       {
         "Category": "CPU",
@@ -72,7 +72,7 @@
         "PctOfTotal": 16.7,
         "TopWaitType": "SOS_SCHEDULER_YIELD",
         "TopWaitTimeMs": 800,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       },
       {
         "Category": "Locks",
@@ -81,7 +81,7 @@
         "PctOfTotal": 14.6,
         "TopWaitType": "LCK_M_X",
         "TopWaitTimeMs": 700,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       },
       {
         "Category": "Memory",
@@ -90,7 +90,7 @@
         "PctOfTotal": 14.6,
         "TopWaitType": "RESOURCE_SEMAPHORE",
         "TopWaitTimeMs": 700,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       },
       {
         "Category": "Other",
@@ -99,7 +99,7 @@
         "PctOfTotal": 2.1,
         "TopWaitType": "BROKER_TASK_STOP",
         "TopWaitTimeMs": 100,
-        "MonthlyCostShare": 0
+        "MonthlyCostShare": null
       }
     ],
     "expensiveQueries": [
@@ -112,7 +112,7 @@
         "Executions": 37,
         "QueryPreview": "SELECT alpha",
         "FullQueryText": "SELECT alpha",
-        "MonthlyCostShare": 0,
+        "MonthlyCostShare": null,
         "QueryPlanXml": "<ShowPlanXML />"
       },
       {
@@ -124,7 +124,7 @@
         "Executions": 8,
         "QueryPreview": "SELECT beta",
         "FullQueryText": "SELECT beta",
-        "MonthlyCostShare": 0,
+        "MonthlyCostShare": null,
         "QueryPlanXml": null
       },
       {
@@ -136,7 +136,7 @@
         "Executions": 8,
         "QueryPreview": "SELECT gamma",
         "FullQueryText": "SELECT gamma",
-        "MonthlyCostShare": 0,
+        "MonthlyCostShare": null,
         "QueryPlanXml": null
       },
       {
@@ -148,7 +148,7 @@
         "Executions": 3,
         "QueryPreview": "SELECT ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
         "FullQueryText": "SELECT dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-        "MonthlyCostShare": 0,
+        "MonthlyCostShare": null,
         "QueryPlanXml": null
       }
     ]

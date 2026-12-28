@@ -24,6 +24,9 @@ import { focusSnapshotAt } from "./snapshot-pick.js";
 
 /* Re-exported so every existing import of the gap rule from charts.js keeps working (it moved to chart-gaps.js, #6291). */
 export { gapThresholdMs, splitAtGaps, bucketMsOf };
+
+/* How far beside an event its line is back at 0. The events are one per minute at most. */
+const EVENT_SPIKE_MS = 8640;
 /* One dash plus one gap of the overlay line's pattern (`.series-line-overlay` in app.css, 6 3), in viewBox units (#7668). */
 const OVERLAY_DASH_PERIOD = 9;
 
@@ -256,6 +259,9 @@ function watchPlotWidth(host, draw, key, drawnW) {
  *   bucketMs   — optional ms (#7572): the width of one bucket of a trend whose reply states it (`bucket_minutes`). A step longer than
  *                one bucket breaks the line, so a quiet series thinned to its buckets with readings still shows its silences, and a
  *                lone reading is a dot. Absent => the cadence the series shows for itself, as before.
+ *   watched    — optional [[fromMs, toMs], ...], ascending (#13805): the points are single events and these are the stretches somebody looked.
+ *                Each event is a dot at its value. A line runs at 0 through each stretch with a spike at every event in it, and nothing is
+ *                drawn between stretches. An empty list draws the dots alone. The hover, the menu and the CSV know only the events.
  *   tooltipOffsetMs — optional ms (#7679): how far after its bucket's start each bar is stamped. A stacked bar is centred on its stamp, so an hourly
  *                count is stamped at the middle of the hour, and the hover tooltip subtracts this to name the hour's start. Absent => the stamp, as before.
  *   windowExact— optional true (#7386): the window is exact and is never trimmed to the server's data start. A zoomed
@@ -263,7 +269,7 @@ function watchPlotWidth(host, draw, key, drawnW) {
  *                (see xStartMs), moved back to the earliest plotted row when that is older.
  */
 export function renderLineChart(spec) {
-  const { points, xKey, series: allSeries, formatValue = (v) => String(v), clampMax = null, unit = null, mode = "line", thresholds = null, annotations = null, onSelect = null, series2: series2Spec = null, onZoom = null, integerTicks = false, sizeUnit = null, windowStart = null, windowEnd = null, gapSeamMs = null, bucketMs = null, tooltipOffsetMs = 0 } = spec;
+  const { points, xKey, series: allSeries, formatValue = (v) => String(v), clampMax = null, unit = null, mode = "line", thresholds = null, annotations = null, onSelect = null, series2: series2Spec = null, onZoom = null, integerTicks = false, sizeUnit = null, windowStart = null, windowEnd = null, gapSeamMs = null, bucketMs = null, watched = null, tooltipOffsetMs = 0 } = spec;
   const { title = null, source = null, zoomed = false, onResetZoom = null, menuKey = null, exportPoints = null } = spec;
   const widthKey = menuKey || spec.widthKey || null;
   const { hiddenKeys = null, onLegend = null, atTime = null } = spec;
@@ -595,6 +601,34 @@ export function renderLineChart(spec) {
             );
           }
         }
+      }
+    } else if (Array.isArray(watched)) {
+      const at = rowTimes.map((t) => (reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin : t));
+      for (const s of series) {
+        const events = [];
+        for (let i = 0; i < rows.length; i++) {
+          const v = readVal(rows[i].r, s.key);
+          if (v != null && at[i] >= tMin && at[i] <= tMax) events.push([at[i], plotY(v)]);
+        }
+        let next = 0;
+        for (const [start, end] of watched) {
+          const from = Math.max(start, tMin);
+          const to = Math.min(end, tMax);
+          if (!(to > from)) continue;
+          const pts = [scaleX(from) + "," + baseY];
+          while (next < events.length && events[next][0] < from) next++;
+          for (let prev = from; next < events.length && events[next][0] <= to; next++) {
+            const [t, y] = events[next];
+            pts.push(scaleX(Math.max(prev, t - EVENT_SPIKE_MS)) + "," + baseY, scaleX(t) + "," + y);
+            prev = Math.min(to, t + EVENT_SPIKE_MS);
+            pts.push(scaleX(prev) + "," + baseY);
+          }
+          pts.push(scaleX(to) + "," + baseY);
+          if (dashes.has(s.key)) dashDrawn.add(s.key);
+          root.appendChild(svg("polyline", { class: "series-line", "clip-path": clipAttr, points: pts.join(" "), stroke: normalizeColor(s.color), ...(dashes.has(s.key) ? { "stroke-dasharray": dashes.get(s.key).svg } : {}) }));
+        }
+        /* One path for all dots: a busy month has tens of thousands of events. */
+        if (events.length) root.appendChild(svg("path", { class: "event-dots", d: events.map(([t, y]) => `M${scaleX(t)},${y}h.01`).join(""), stroke: normalizeColor(s.color), "stroke-width": 6, "stroke-linecap": "round", fill: "none" }));
       }
     } else {
       /* Area fill (each series to the baseline) then the line on top; or just the line. Nulls drop the gap. */
@@ -1895,9 +1929,11 @@ export function applyChartZoom(spec, zoom) {
   if (first < 0) return { spec, zoomed: false };
   let last = first;
   while (last + 1 < timed.length && timed[last + 1].ms <= zoom.to) last++;
-  /* One neighbour on each side of the span, so the line runs to both axis edges (the plot clips it there). */
-  const lo = first > 0 ? first - 1 : first;
-  const hi = last + 1 < timed.length ? last + 1 : last;
+  /* One neighbour on each side of the span, so the line runs to both axis edges (the plot clips it there). Events have no line between them, and
+     one outside the span would set the y axis (#13805). */
+  const events = Array.isArray(spec.watched);
+  const lo = first > 0 && !events ? first - 1 : first;
+  const hi = last + 1 < timed.length && !events ? last + 1 : last;
   const inside = timed.slice(lo, hi + 1).map((p) => p.r);
   return { spec: { ...spec, points: inside, windowStart: zoom.from, windowEnd: zoom.to, windowExact: true }, zoomed: true };
 }
