@@ -26,6 +26,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#13846: puts figures of an earlier range on a server tab, makes one store view fail, and reads what the tab shows.</summary>
+/* #1776 own-store: ScratchPostgres mints its own database. */
 internal static class FailedReadProbe
 {
     internal static ViewerDataService FailingStore() =>

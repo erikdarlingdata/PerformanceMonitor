@@ -93,7 +93,8 @@ public sealed class ViewerCloudInstanceLiveTests
 
                 ((DataGrid)tab.FindName("CloudEventsGrid")).ItemsSource = null;
                 await DarlingMcpTestData.ExecAsync(connection, ct, "DROP TABLE collect.server_config CASCADE");
-                await Assert.ThrowsAnyAsync<Exception>(() => LoadAsync(tab, "LoadConfigChangesAsync", [null]));
+                await LoadAsync(tab, "LoadConfigChangesAsync", [null]);
+                Assert.NotNull(tab.PartialFailureText);
                 Assert.Single(Items<PgDisplay.InstanceEventRow>(tab, "CloudEventsGrid"));
 
                 server.IsCloudSql = false;
