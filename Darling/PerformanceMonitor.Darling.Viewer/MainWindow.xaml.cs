@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -152,10 +153,12 @@ public partial class MainWindow : Window
     private ServerOverviewSortMode _overviewSortMode;
 
     /// <summary>
-    /// The full sorted Overview card set behind <c>OverviewItemsControl.ItemsSource</c>, which shows a filtered projection of it (#2424). Consumers read
+    /// The full sorted Overview card set behind <see cref="_overviewShown"/>, which is a filtered projection of it (#2424). Consumers read
     /// this, not the bound list.
     /// </summary>
     private List<ServerSummaryItem> _overviewCards = new();
+    /// <summary>#13958: the one list <c>OverviewItemsControl</c> is bound to. It is changed in place, so a card that stays on the page is not built again.</summary>
+    private readonly ObservableCollection<ServerSummaryItem> _overviewShown = new();
     /* #11954: the first Overview load's clock, the cards its progressive paint last handed over, and whether a repaint of them is waiting. */
     private readonly ViewerFirstOpen _overviewFirstOpen = new();
     private IReadOnlyList<ServerSummaryItem> _overviewProgress = Array.Empty<ServerSummaryItem>();
@@ -191,6 +194,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        OverviewItemsControl.ItemsSource = _overviewShown;
         _windowState.Attach(this);
         /* Each fleet tab's status line is kept for that tab and shown while it is the tab on screen. */
         AlertsHistoryContent.StatusChanged += StatusWriterFor(AlertsTab);
@@ -204,8 +208,15 @@ public partial class MainWindow : Window
         AvailabilityGroupsContent.StatusChanged += StatusWriterFor(AvailabilityGroupsTabItem);
         FinOpsContent.StatusChanged += StatusWriterFor(FinOpsTab);
         FinOpsContent.StoppedLoadDue += OnStoppedLoadDue;
-        /* #8221: a calm card's border is read from the theme when the card is bound, so a theme change binds the cards again. */
-        ThemeManager.ThemeChanged += _ => { if (_overviewCards.Count > 0) ApplyOverviewCardFilter(); };
+        /* #8221: a card's brushes are read from the theme when it is bound, so a theme change makes every card read them again. */
+        ThemeManager.ThemeChanged += _ =>
+        {
+            if (_overviewCards.Count > 0)
+            {
+                _overviewCards.ForEach(card => card.NotifyStamped());
+                ApplyOverviewCardFilter();
+            }
+        };
         _preferences = _preferencesStore.Load();
         NoteUnreadableSettingsFile(_preferencesStore.FilePath, _preferencesStore.LastLoadState, _preferencesStore.LastLoadProblem,
             _preferencesStore.LastLoadUnreadableMembers);
@@ -1684,14 +1695,9 @@ public partial class MainWindow : Window
     /// <summary>Attaches each server's tags as coloured pills to its Overview summary, joining the loaded tag
     /// list (<c>_tags</c> / <c>_serverTagIds</c>) — the summary carries no tag query of its own. The pills come
     /// from <see cref="OverviewCardView.TagPills"/>: ordered by tag name so a card is stable, each carrying the
-    /// names of the tags above it for the search (#7984). No tags anywhere → every card keeps its empty default.</summary>
+    /// names of the tags above it for the search (#7984). A server with no tags gets none, so the pill of a tag that was taken away goes.</summary>
     private void StampTagPills(IReadOnlyList<ServerSummaryItem> summaries)
     {
-        if (_tags.Count == 0 || _serverTagIds.Count == 0)
-        {
-            return;
-        }
-
         foreach (var summary in summaries)
         {
             summary.TagPills = _serverTagIds.TryGetValue(summary.ServerId, out var tagIds) && tagIds.Count > 0
@@ -1712,6 +1718,7 @@ public partial class MainWindow : Window
         }
 
         StampTagPills(_overviewCards);
+        _overviewCards.ForEach(card => card.NotifyStamped());
         ApplyOverviewCardFilter();
     }
 
@@ -1862,22 +1869,7 @@ public partial class MainWindow : Window
             reads,
             progressive,
             PaintOverviewProgress,
-            built =>
-            {
-                _overviewPaintPending = false;
-                StampTagPills(built);
-
-                var cards = ServerOverviewSort.Order(
-                    built,
-                    _overviewSortMode,
-                    s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId, OverviewSeverityRank, s => s.HasAdvisoryTile);
-
-                /* The full set is the authority; the grid shows whatever the needs-attention filter leaves of it. A
-                   refresh must not silently drop the filter, so this re-applies it rather than binding `cards` directly. */
-                _overviewCards = cards;
-                OverviewLoadingText.Visibility = Visibility.Collapsed;
-                ApplyOverviewCardFilter();
-            },
+            ShowOverviewCards,
             totals =>
             {
                 /* Fleet-wide NOC roll-up above the cards — the cross-server totals SQL aggregate (the read only
@@ -1903,7 +1895,8 @@ public partial class MainWindow : Window
             Dispatcher,
             service.OverviewFacts,
             parts => FleetStillReadingText.Text = FleetOverviewLoadingText.StillReading(parts),
-            parts => FleetNotReadText.Text = FleetOverviewLoadingText.NotRead(parts));
+            parts => FleetNotReadText.Text = FleetOverviewLoadingText.NotRead(parts),
+            OverviewItemsControl.UpdateLayout);
 
         SetTabStatus(OverviewTab, $"overview: refreshed {ViewerTimeHelper.RefreshedStamp()}");
     }
@@ -1931,6 +1924,22 @@ public partial class MainWindow : Window
         FleetNotReadText.Visibility = notRead ? Visibility.Visible : Visibility.Collapsed;
         FleetUnknownStatusText.Visibility = rollup.UnknownCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup, stillReading, notRead) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Shows the cards a load has read, sorted, through the filter and the search that are on.</summary>
+    internal void ShowOverviewCards(List<ServerSummaryItem> built)
+    {
+        _overviewPaintPending = false;
+        StampTagPills(built);
+
+        /* The full set is the authority; the grid shows whatever the needs-attention filter leaves of it. A
+           refresh must not silently drop the filter, so this re-applies it. */
+        _overviewCards = ServerOverviewSort.Order(
+            built,
+            _overviewSortMode,
+            s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId, OverviewSeverityRank, s => s.HasAdvisoryTile);
+        OverviewLoadingText.Visibility = Visibility.Collapsed;
+        ApplyOverviewCardFilter();
     }
 
     /// <summary>#11954: shows the cards the first load has so far. The first set (all placeholders) paints at once; each filled card after that
@@ -1980,7 +1989,7 @@ public partial class MainWindow : Window
         _overviewTotals = null;
         _overviewRegisteredCount = 0;
         OverviewLoadingText.Visibility = Visibility.Collapsed;
-        OverviewItemsControl.ItemsSource = null;
+        _overviewShown.Clear();
         FleetRollupContainer.Visibility = Visibility.Collapsed;
         FleetStillReadingText.Text = string.Empty;
         FleetNotReadText.Text = string.Empty;
@@ -1988,15 +1997,15 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Projects <see cref="_overviewCards"/> onto the grid through the needs-attention filter (#2424), the one place ItemsSource is set for a populated
-    /// Overview. The predicate is <see cref="FleetRollup.NeedsAttention"/>, so the grid holds exactly the servers the "+N more" counted. The search box
+    /// Projects <see cref="_overviewCards"/> onto the grid through the needs-attention filter (#2424), the one place the bound list is filled.
+    /// The predicate is <see cref="FleetRollup.NeedsAttention"/>, so the grid holds exactly the servers the "+N more" counted. The search box
     /// narrows the same projection (#5352, <see cref="OverviewCardView.Project"/>).
     /// </summary>
     private void ApplyOverviewCardFilter()
     {
         var shown = OverviewCardView.Project(_overviewCards, _overviewAttentionOnly, OverviewSearchBox?.Text);
 
-        OverviewItemsControl.ItemsSource = shown;
+        KeyedList.Apply(_overviewShown, shown, card => card.ServerId);
         ApplyOverviewAttentionCount(shown.Count);
 
         /* D9: the roll-up above the grid (Needs Attention rows, band counts, "Monitoring N enabled servers") follows the

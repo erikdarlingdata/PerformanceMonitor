@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Threading.Tasks;
 using System.Linq;
 using System.Xml.Linq;
@@ -256,9 +257,10 @@ public partial class MainWindow : Window
         /* #9853: the phases of this constructor, in the start-up timeline the store open reports. */
         Helpers.StartupTimeline.MarkPhase("MainWindow InitializeComponent");
         _windowState.Attach(this);
+        OverviewItemsControl.ItemsSource = _overviewShown;
         LoadOverviewSortMode();
-        /* #8221: a card's band brushes are read from the theme when it is bound, so a theme change binds the cards again. */
-        ThemeManager.ThemeChanged += _ => ApplyOverviewView();
+        /* #8221: a card's band brushes are read from the theme when it is bound, so a theme change makes every card read them again. */
+        ThemeManager.ThemeChanged += _ => _overviewSummaries.ForEach(card => card.NotifyStamped());
 
         // Initialize services (with loggers wired to AppLogger)
         _databaseInitializer = new DuckDbInitializer(App.DatabasePath, new AppLoggerAdapter<DuckDbInitializer>());
@@ -1592,6 +1594,9 @@ public partial class MainWindow : Window
     /// view off the full fleet without a store round-trip (<see cref="RefreshOverviewAsync"/> refills it).</summary>
     private List<ServerSummaryItem> _overviewSummaries = new();
 
+    /// <summary>#13958: the one list <c>OverviewItemsControl</c> is bound to. It is changed in place, so a card that stays on the page is not built again.</summary>
+    private readonly ObservableCollection<ServerSummaryItem> _overviewShown = new();
+
     /// <summary>Live name filter over the Overview cards. Re-composes the view; the search itself is a cheap
     /// in-memory pass, so running it per keystroke is fine.</summary>
     private void OverviewSearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyOverviewView();
@@ -1605,9 +1610,10 @@ public partial class MainWindow : Window
             .Where(s => ServerOverviewFilter.Matches(OverviewSearchBox?.Text, SearchFields(s)))
             .ToList();
 
-        OverviewItemsControl.ItemsSource = ServerOverviewSort.Order(
+        var sorted = ServerOverviewSort.Order(
             filtered, App.OverviewSortMode,
             s => s.ShownCpuPercentForAlert, s => s.DisplayName, s => s.ServerId, s => s.SeverityRank);
+        KeyedList.Apply(_overviewShown, sorted, card => card.ServerId);
 
         /* #5352: a search that matched nothing says so (same sentence as the viewer) rather than leaving a blank grid. */
         var noMatch = _overviewSummaries.Count > 0 && filtered.Count == 0;
@@ -1681,11 +1687,9 @@ public partial class MainWindow : Window
 
     /// <summary>Attaches each server's tags (as coloured pills) to its Overview summary, joining the loaded tag
     /// list through <see cref="ServerTagPill.ForServer"/>: ordered by tag name so a card is stable, each pill
-    /// carrying the names of the tags above it for the search (#7984). A server with no tags keeps its empty default.</summary>
+    /// carrying the names of the tags above it for the search (#7984). A server with no tags gets none, so the pill of a tag that was taken away goes.</summary>
     private void StampTagPills(IReadOnlyList<ServerSummaryItem> summaries)
     {
-        if (_tags.Count == 0 || _serverTagIds.Count == 0) return;
-
         foreach (var summary in summaries)
         {
             summary.TagPills = _serverTagIds.TryGetValue(summary.ServerId, out var tagIds) && tagIds.Count > 0

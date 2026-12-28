@@ -707,7 +707,7 @@ WHERE id = 1";
 /// adaptations (#1262): <see cref="CpuPercentForAlert"/> is always total non-idle CPU, and connection status derives from collection freshness, not a
 /// live ping (<see cref="ClassifyFreshness"/>, <see cref="ApplyFreshness"/>).
 /// </summary>
-public sealed class ServerSummaryItem
+public sealed class ServerSummaryItem : StampedItem
 {
     /// <summary>This card's own server's clock (#8645), read from the fleet's held clocks, else the viewer machine's. <see cref="LastCollectionDisplay"/>
     /// converts on it in Server Time. Null on a hand-built card, which reads on the machine's clock.</summary>

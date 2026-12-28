@@ -582,7 +582,7 @@ public static class ServerCardStatusRules
 /// <see cref="Error"/> is set when the read failed.</summary>
 public sealed record DatabaseStateCardRead(bool Collected, IReadOnlyList<DatabaseStateInfo> Deviations, string? Error = null);
 
-public class ServerSummaryItem
+public class ServerSummaryItem : StampedItem
 {
     /// <summary>#12805: null on a hand-built item, which shows no row.</summary>
     public DatabaseStateCardRead? DatabaseStates { get; set; }
@@ -647,6 +647,7 @@ public class ServerSummaryItem
             if (card.IsCardFor(server) && card.IsSilenced != silenced)
             {
                 card.IsSilenced = silenced;
+                card.NotifyStamped();
                 changed = true;
             }
         }

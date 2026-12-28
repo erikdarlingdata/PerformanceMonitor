@@ -113,6 +113,64 @@ public sealed class LiteSidebarAndCardButtonTests
         }
     }
 
+    /// <summary>#13958: a tag that was put on a server or taken away shows on the Overview card that is there, the fleet's last tag too.</summary>
+    [Fact]
+    public void ATagChange_ShowsOnTheOverviewCardThatIsThere()
+    {
+        var dir = Directory.CreateTempSubdirectory("OverviewTag_").FullName;
+        try
+        {
+            StaTestThread.Run(() => WithTheme("DarkTheme", () =>
+            {
+                using var paths = new AppPathsScope(dir);
+                var main = new MainWindow();
+                try
+                {
+                    var list = (ItemsControl)main.FindName("OverviewItemsControl");
+                    Set("_overviewSummaries", new List<ServerSummaryItem> { new() { ServerId = 1, ServerName = "alpha", DisplayName = "alpha", IsOnline = true } });
+                    Call("ApplyOverviewView");
+                    var card = Shown();
+                    Assert.DoesNotContain("PROD", Texts(card));
+
+                    Set("_tags", new List<ServerTag> { new(5, "PROD", null, 0, null) });
+                    Set("_serverTagIds", new Dictionary<int, HashSet<int>> { [1] = [5] });
+                    Call("RestampOverviewTagPills");
+                    Assert.Same(card, Shown());
+                    Assert.Contains("PROD", Texts(card));
+
+                    Set("_tags", new List<ServerTag>());
+                    Set("_serverTagIds", new Dictionary<int, HashSet<int>>());
+                    Call("RestampOverviewTagPills");
+                    Assert.Same(card, Shown());
+                    Assert.DoesNotContain("PROD", Texts(card));
+
+                    DependencyObject Shown()
+                    {
+                        System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(static () => { }, System.Windows.Threading.DispatcherPriority.DataBind);
+                        list.Measure(new Size(1000, 900));
+                        list.Arrange(new Rect(0, 0, 1000, 900));
+                        list.UpdateLayout();
+                        return list.ItemContainerGenerator.ContainerFromIndex(0);
+                    }
+                }
+                finally
+                {
+                    main.Close();
+                }
+
+                return true;
+
+                void Set(string field, object value) => typeof(MainWindow).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(main, value);
+                void Call(string method) => typeof(MainWindow).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(main, null);
+                List<string> Texts(DependencyObject card) => Visual<TextBlock>(card).Select(t => t.Text).ToList();
+            }));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
     /// <summary>A sidebar item the way the list builds one: the server row over a server whose connection carries the names.</summary>
     private static object Item(string serverName, string displayName) =>
         new PerformanceMonitorLite.FleetServerRow(
