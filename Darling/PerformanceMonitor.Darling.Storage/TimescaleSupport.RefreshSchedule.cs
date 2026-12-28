@@ -89,7 +89,8 @@ public static partial class TimescaleSupport
     public static TimeSpan DailyRefreshStartSpanFor(string view)
         => IsDailyParentedDaily(view) ? DailyChildRefreshStartSpan : DailyRefreshStartSpan;
 
-    /// <summary>The daily refresh cadence, and also the daily <c>end_offset</c>.</summary>
+    /// <summary>The daily refresh cadence, and also the <c>end_offset</c> of every daily but the two io dailies
+    /// (<see cref="DailyRefreshEndOffsetFor"/>).</summary>
     public const string DailyRefreshScheduleInterval = "1 day";
 
     /// <summary>The <c>end_offset</c> of the two io dailies (#13613). With <see cref="DailyRefreshStartTimeFor"/> it puts a finished
@@ -107,6 +108,10 @@ public static partial class TimescaleSupport
         ProcedureStatsIoDailyView => new TimeSpan(1, 44, 0),
         _ => null,
     };
+
+    /// <summary>The <c>end_offset</c> text a daily's refresh policy carries.</summary>
+    public static string DailyRefreshEndOffsetFor(string view)
+        => DailyRefreshStartTimeFor(view) is null ? DailyRefreshScheduleInterval : IoDailyRefreshEndOffset;
 
     /// <summary>
     /// One bucket per transaction for daily refreshes (#3745). In a single transaction a run overruns <c>max_wal_size</c>
@@ -1066,17 +1071,18 @@ public static partial class TimescaleSupport
             RefreshPhaseMinutesFor(view));
 
     /// <summary>
-    /// A daily aggregate's refresh policy, with no <c>initial_start</c> so it stays finish-to-start. The window comes from
-    /// <see cref="DailyRefreshStartOffsetFor"/> (#6070).
+    /// A daily aggregate's refresh policy: finish-to-start, or at <see cref="DailyRefreshStartTimeFor"/> when the view has a fixed
+    /// time. The window comes from <see cref="DailyRefreshStartOffsetFor"/> and <see cref="DailyRefreshEndOffsetFor"/>.
     /// </summary>
     public static string AddDailyRefreshPolicySql(string view)
         => AddContinuousAggregatePolicySql(
             view,
             DailyRefreshStartOffsetFor(view),
-            DailyRefreshScheduleInterval,
+            DailyRefreshEndOffsetFor(view),
             DailyRefreshScheduleInterval,
             phaseMinutes: null,
-            bucketsPerBatch: DailyRefreshBucketsPerBatch);
+            bucketsPerBatch: DailyRefreshBucketsPerBatch,
+            dailyStartTime: DailyRefreshStartTimeFor(view));
 
     /// <summary>The TimescaleDB policy proc behind a continuous-aggregate refresh job — what
     /// <c>timescaledb_information.jobs.proc_name</c> reports, and the leading token of the job label both
@@ -1087,11 +1093,11 @@ public static partial class TimescaleSupport
     /// <summary>
     /// Whether a job's <c>schedule_interval</c> is also its <c>end_offset</c>, from its telemetry label
     /// (<see cref="JobCadenceReadSql"/>). True for refresh policies except those with their own
-    /// (<see cref="HasOwnRefreshEndOffset"/>). Widening such an interval narrows what the refresh materializes and
+    /// (<see cref="OwnRefreshEndOffsetOfLabel"/>). Widening such an interval narrows what the refresh materializes and
     /// shortens <c>QueryStoreBackfill.RollupStoreHorizon</c> (#3060). Keyed on <c>proc_name</c>, never a substring.
     /// </summary>
     public static bool ScheduleIntervalDoublesAsEndOffset(string? jobLabel)
-        => IsRefreshPolicyLabel(jobLabel) && !HasOwnRefreshEndOffset(ViewOfRefreshPolicyLabel(jobLabel));
+        => IsRefreshPolicyLabel(jobLabel) && OwnRefreshEndOffsetOfLabel(jobLabel) is null;
 
     /// <summary>Whether <paramref name="jobLabel"/> is a continuous-aggregate refresh policy's label: the policy proc,
     /// alone or followed by a space and the view.</summary>
@@ -1119,11 +1125,18 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>The <c>end_offset</c> text of the refresh policy <paramref name="jobLabel"/> names when that policy has one of its own
-    /// (<see cref="HasOwnRefreshEndOffset"/>), otherwise null: the label of every other policy, and of a policy that names no view.</summary>
+    /// (<see cref="HasOwnRefreshEndOffset"/> or an io daily), otherwise null: the label of every other policy, and of a policy that names no view.</summary>
     public static string? OwnRefreshEndOffsetOfLabel(string? jobLabel)
     {
         var view = ViewOfRefreshPolicyLabel(jobLabel);
-        return view is not null && HasOwnRefreshEndOffset(view) ? HourlyRefreshEndOffsetFor(view) : null;
+        if (view is null)
+        {
+            return null;
+        }
+
+        return HasOwnRefreshEndOffset(view) ? HourlyRefreshEndOffsetFor(view)
+            : DailyRefreshStartTimeFor(view) is not null ? DailyRefreshEndOffsetFor(view)
+            : null;
     }
 
     /// <summary>
@@ -1131,6 +1144,8 @@ public static partial class TimescaleSupport
     /// <para><paramref name="phaseMinutes"/> also fixes the schedule, since finish-to-start let jobs phase-lock (#3012). The anchor is
     /// UTC: session-zone <c>date_trunc</c> lands off-grid on half-hour zones. <paramref name="bucketsPerBatch"/>: see
     /// <see cref="DailyRefreshBucketsPerBatch"/>.</para>
+    /// <para><paramref name="dailyStartTime"/> fixes a daily schedule at that UTC time. Its <c>initial_start</c> is the newest one
+    /// already past, so a new policy runs at once and then keeps the time.</para>
     /// </summary>
     public static string AddContinuousAggregatePolicySql(
         string view,
@@ -1138,9 +1153,12 @@ public static partial class TimescaleSupport
         string endOffset,
         string scheduleInterval,
         int? phaseMinutes,
-        int? bucketsPerBatch = null)
+        int? bucketsPerBatch = null,
+        TimeSpan? dailyStartTime = null)
     {
-        var initialStart = phaseMinutes is int phase
+        var initialStart = dailyStartTime is TimeSpan start
+            ? $", initial_start => {NewestDailyStartSql($"INTERVAL '{((int)start.TotalMinutes).ToString(CultureInfo.InvariantCulture)} minutes'")}"
+            : phaseMinutes is int phase
             ? $", initial_start => date_trunc('hour', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + INTERVAL '1 hour' + INTERVAL '{phase.ToString(CultureInfo.InvariantCulture)} minutes'"
             : string.Empty;
 
@@ -1155,6 +1173,11 @@ public static partial class TimescaleSupport
 
         return $"SELECT add_continuous_aggregate_policy('collect.{view}', start_offset => INTERVAL '{startOffset}', end_offset => INTERVAL '{endOffset}', schedule_interval => INTERVAL '{scheduleInterval}'{batching}, if_not_exists => true{initialStart})";
     }
+
+    /// <summary>The newest UTC moment, not in the future, that lies <paramref name="sinceMidnight"/> (an interval expression) after a
+    /// UTC midnight.</summary>
+    private static string NewestDailyStartSql(string sinceMidnight)
+        => $"date_trunc('day', now() AT TIME ZONE 'UTC' - {sinceMidnight}) AT TIME ZONE 'UTC' + {sinceMidnight}";
 
     /// <summary>
     /// Drops a continuous aggregate of an outdated shape, which <c>IF NOT EXISTS</c> cannot alter. CASCADE takes its daily
@@ -1563,9 +1586,9 @@ public static partial class TimescaleSupport
     }
 
     /// <summary>
-    /// Every refresh job in <c>collect</c>: window, fixed-schedule flag and start minute (#3012). The join matches either
+    /// Every refresh job in <c>collect</c>: window, fixed-schedule flag, start minute and start time of day (#3012). The join matches either
     /// identity because <c>jobs</c> reports a continuous-aggregate job under its user view. Offsets are in seconds so
-    /// <c>1 day</c> and <c>24:00:00</c> compare equal. The minute is UTC, not the session time zone.
+    /// <c>1 day</c> and <c>24:00:00</c> compare equal. Both start times are UTC, not the session time zone.
     /// </summary>
     public const string ContinuousAggregateRefreshStateSql = @"
 SELECT
@@ -1577,7 +1600,8 @@ SELECT
         WHEN j.initial_start IS NULL THEN NULL
         ELSE EXTRACT(MINUTE FROM j.initial_start AT TIME ZONE 'UTC')::int
     END AS phase_minutes,
-    EXTRACT(EPOCH FROM (j.config->>'end_offset')::interval)::bigint AS end_offset_seconds
+    EXTRACT(EPOCH FROM (j.config->>'end_offset')::interval)::bigint AS end_offset_seconds,
+    EXTRACT(EPOCH FROM (j.initial_start AT TIME ZONE 'UTC')::time)::bigint AS start_time_of_day_seconds
 FROM timescaledb_information.jobs AS j
 JOIN timescaledb_information.continuous_aggregates AS ca
   ON  (ca.view_schema = j.hypertable_schema AND ca.view_name = j.hypertable_name)
@@ -1794,14 +1818,28 @@ AND   ca.view_schema = 'collect'";
 
     /// <summary>
     /// Sets <c>start_offset</c> on one refresh policy (<c>$1</c> job id, #1586, <c>$2</c> interval) (#6070). It names no
-    /// schedule parameter, so the daily tier keeps finish-to-start and a paused job stays paused.
+    /// schedule parameter, so the job keeps finish-to-start and a paused job stays paused. The io dailies use
+    /// <see cref="SetDailyRefreshSlotSql"/>.
     /// </summary>
     public const string SetDailyRefreshWindowSql = "SELECT alter_job(j.job_id, config => jsonb_set(j.config, '{start_offset}', to_jsonb($2::text))) FROM timescaledb_information.jobs AS j WHERE j.job_id = $1::integer";
 
     /// <summary>
-    /// Converges each daily's refresh window onto <see cref="DailyRefreshStartOffsetFor"/> (#6070, #8302). Runs before the
-    /// aggregate ensure, because <c>if_not_exists</c> raises 22023 against a different window. Failure-isolated per job,
-    /// never arms or re-schedules a job. Returns how many it changed.
+    /// Moves one io daily's policy onto its window and fixed UTC start (#13613): <c>$1</c> job id, <c>$2</c> <c>start_offset</c>,
+    /// <c>$3</c> <c>end_offset</c>, <c>$4</c> start in minutes after midnight. <c>scheduled</c> is unnamed, so a paused job stays paused.
+    /// </summary>
+    public static readonly string SetDailyRefreshSlotSql = $@"
+SELECT alter_job(
+    j.job_id,
+    config => jsonb_set(jsonb_set(j.config, '{{start_offset}}', to_jsonb($2::text)), '{{end_offset}}', to_jsonb($3::text)),
+    fixed_schedule => true,
+    initial_start => {NewestDailyStartSql("$4::int * INTERVAL '1 minute'")})
+FROM timescaledb_information.jobs AS j
+WHERE j.job_id = $1::integer";
+
+    /// <summary>
+    /// Converges each daily's refresh window onto <see cref="DailyRefreshStartOffsetFor"/> (#6070, #8302), and the io dailies' end
+    /// offset and fixed start too (#13613). Runs before the aggregate ensure, because <c>if_not_exists</c> raises 22023 against a
+    /// different window. Failure-isolated per job, never arms a job. Returns how many it changed.
     /// </summary>
     public static async Task<int> ConvergeDailyChildRefreshWindowAsync(
         NpgsqlConnection connection, ILogger? logger, CancellationToken cancellationToken = default)
@@ -1825,7 +1863,11 @@ AND   ca.view_schema = 'collect'";
                 }
 
                 var seconds = reader.IsDBNull(2) ? (long?)null : reader.GetInt64(2);
-                if (seconds == (long)DailyRefreshStartSpanFor(view).TotalSeconds)
+                var slotCurrent = DailyRefreshStartTimeFor(view) is not TimeSpan startTime
+                    || (!reader.IsDBNull(3) && reader.GetBoolean(3)
+                        && !reader.IsDBNull(5) && reader.GetInt64(5) == (long)IoDailyRefreshEndSpan.TotalSeconds
+                        && !reader.IsDBNull(6) && reader.GetInt64(6) == (long)startTime.TotalSeconds);
+                if (seconds == (long)DailyRefreshStartSpanFor(view).TotalSeconds && slotCurrent)
                 {
                     continue;
                 }
@@ -1844,11 +1886,26 @@ AND   ca.view_schema = 'collect'";
         {
             try
             {
-                using var alter = new NpgsqlCommand(SetDailyRefreshWindowSql, connection) { CommandTimeout = SetupTimeoutSeconds };
+                var startTime = DailyRefreshStartTimeFor(view);
+                using var alter = new NpgsqlCommand(startTime is null ? SetDailyRefreshWindowSql : SetDailyRefreshSlotSql, connection) { CommandTimeout = SetupTimeoutSeconds };
                 alter.Parameters.AddWithValue(jobId);
                 alter.Parameters.AddWithValue(DailyRefreshStartOffsetFor(view));
+                if (startTime is TimeSpan slot)
+                {
+                    alter.Parameters.AddWithValue(IoDailyRefreshEndOffset);
+                    alter.Parameters.AddWithValue((int)slot.TotalMinutes);
+                }
+
                 await alter.ExecuteNonQueryAsync(cancellationToken);
                 converged++;
+
+                if (startTime is not null)
+                {
+                    logger?.LogInformation(
+                        "TimescaleDB: {View}'s daily refresh policy (job {JobId}) now runs at {StartTime} UTC with a {EndOffset} end offset, so a finished day is in the summary the same night (#13613)",
+                        view, jobId, startTime, IoDailyRefreshEndOffset);
+                    continue;
+                }
 
                 logger?.LogInformation(
                     "TimescaleDB: {View}'s daily refresh policy (job {JobId}) now refreshes a {Window} window (was {WasSeconds}s) - every day is inside the window on two consecutive daily runs, so a run the store misses loses no day, and a daily-parented daily keeps one bucket more for the day its parent writes after it (#6070, #8302).",
@@ -1857,7 +1914,7 @@ AND   ca.view_schema = 'collect'";
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger?.LogWarning(
-                    "Could not widen {View}'s daily refresh policy (job {JobId}) to a {Window} window - it keeps a window in which a missed daily run loses a day for good (often a permission issue: the store login must own the job): {Message}",
+                    "Could not move {View}'s daily refresh policy (job {JobId}) to its shipped schedule and {Window} window - it keeps the old ones, so a finished day can be late or, after a missed run, lost (often a permission issue: the store login must own the job): {Message}",
                     view, jobId, DailyRefreshStartOffsetFor(view), ex.Message);
             }
         }

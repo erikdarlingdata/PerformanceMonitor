@@ -391,14 +391,15 @@ public sealed partial class DarlingWorker : BackgroundService
 
         /* #3745: directly after the window converge, because both are alter_job passes over the same policy
            jobs and this one reaches the tier that one deliberately passes over (daily). It only writes the
-           buckets_per_batch key — no initial_start, so the daily tier keeps its finish-to-start scheduling —
+           buckets_per_batch key — no initial_start, so each daily keeps the schedule it has —
            and it selects only policies whose stored value differs, so a converged store issues no DDL. */
         new("aggregate batching converge", StoreObjectConvergenceStage.Timescale, StoreObjectChangeSignal.Delta,
             (connection, logger, ct) => TimescaleSupport.ConvergeContinuousAggregateBatchingAsync(connection, logger, ct)),
 
         /* #6070: a daily whose parent is another daily keeps a window one bucket wider than the 4-day one, so the
            day its parent writes after it ran is still in its window the next run. config only (start_offset),
-           no schedule, so the daily tier keeps finish-to-start. Before the ensure for the same 22023 reason as
+           so those dailies keep finish-to-start. The two io dailies also get their one-hour end offset and fixed
+           UTC start here (#13613). Before the ensure for the same 22023 reason as
            the window converge above. */
         new("daily child window converge", StoreObjectConvergenceStage.Timescale, StoreObjectChangeSignal.Delta,
             (connection, logger, ct) => TimescaleSupport.ConvergeDailyChildRefreshWindowAsync(connection, logger, ct)),
