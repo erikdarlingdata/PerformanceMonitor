@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -96,6 +97,14 @@ public class SeparatelyMonitoredListNoteTests : IClassFixture<SharedDuckDbFixtur
                 Assert.Null(Note(await McpBlockingTools.GetBlockingTrend(service, serverManager, serverName, database_name: "master")));
                 Assert.Equal(expected, Note(await McpHealthTools.GetBlockingStats(service, serverManager, serverName, database_name: "master")));
             }
+
+            /* The snapshots skip the separate database, so a trend that they alone answer has no such note. The deadlocks still have it. */
+            AnalysisService.SeparatelyMonitoredDatabasesProvider = id => id == serverId ? new[] { "GP" } : null;
+            SwapReportsForASnapshot(serverId, serverName);
+            var snapshots = await McpBlockingTools.GetBlockingTrend(service, serverManager, serverName);
+            Assert.Equal(BlockingWaits.SnapshotSource, JsonDocument.Parse(snapshots).RootElement.GetProperty("source").GetString());
+            Assert.Null(Note(snapshots));
+            Assert.NotNull(Note(await McpBlockingTools.GetDeadlockTrend(service, serverManager, serverName)));
         }
         finally
         {
@@ -121,6 +130,18 @@ VALUES ($1, $2, $3, $4, $5, $6, 70, 90, 8000)", id, at, serverId, serverName, at
 INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, deadlock_graph_xml)
 VALUES ($1, $2, $3, $4, $5, 'p0', $6)", 3L, at, serverId, serverName, at,
             "<deadlock><victim-list><victimProcess id=\"p0\"/></victim-list><process-list><process id=\"p0\" currentdbname=\"GP\"/></process-list></deadlock>");
+    }
+
+    private void SwapReportsForASnapshot(int serverId, string serverName)
+    {
+        var at = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-20), DateTimeKind.Unspecified);
+        using var readLock = _fixture.DuckDb.AcquireReadLock();
+        using var connection = _fixture.DuckDb.CreateConnection();
+        connection.Open();
+        Exec(connection, "DELETE FROM blocked_process_reports WHERE server_id = $1", serverId);
+        Exec(connection, @"
+INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status)
+VALUES ($1, $2, $3, $4, $5, 'HS', 70, 60, 12000, 'suspended')", 4L, at, serverId, serverName, at);
     }
 
     private static void Exec(DuckDBConnection connection, string sql, params object[] values)

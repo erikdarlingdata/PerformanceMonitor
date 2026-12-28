@@ -156,6 +156,14 @@ public sealed class AlertResolutionDeliveryTests
             Assert.Equal(!notRechecked, sent.Contains(resolution.Title, StringComparison.Ordinal));
         }
 
+        /* A value of "resolved" is a claim that a run looked again. */
+        foreach (var sent in new[] { slack.Bodies[1], teams.Bodies[1] })
+        {
+            Assert.Equal(!notRechecked, sent.Contains("resolved", StringComparison.Ordinal));
+        }
+
+        Assert.Equal(!notRechecked, smtp.Messages[1].Contains("Alert Resolved", StringComparison.Ordinal));
+
         Assert.Equal("resolve", JsonDocument.Parse(pagerDuty[1]).RootElement.GetProperty("event_action").GetString());
         Assert.Equal(resolution.Title, rig.History.Records[^1].MetricName);
     }

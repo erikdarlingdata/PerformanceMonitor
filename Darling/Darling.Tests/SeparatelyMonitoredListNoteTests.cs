@@ -142,6 +142,15 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
             var bare = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlocking(postgres, Base + "-master", cancellationToken: ct)).RootElement;
             Assert.Equal(JsonValueKind.Null, bare.GetProperty("separately_monitored_note").ValueKind);
             Assert.Equal(2, bare.GetProperty("events").GetArrayLength());
+
+            /* The snapshots skip the separate database, so a trend that they alone answer has no such note. The deadlocks still have it. */
+            await Exec(connection, "DELETE FROM blocked_process_reports WHERE server_id = $1", ct, MasterId);
+            await Exec(connection, "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status) VALUES ($1,$2,$3,$4,$2,'HS',70,60,12000,'suspended')",
+                ct, CollectionIdGenerator.Next(), at, MasterId, Base + "-master");
+            var snapshots = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Base + "-master", registryState: state, cancellationToken: ct)).RootElement;
+            Assert.Equal(BlockingWaits.SnapshotSource, snapshots.GetProperty("source").GetString());
+            Assert.Equal(JsonValueKind.Null, snapshots.GetProperty("separately_monitored_note").ValueKind);
+            Assert.NotNull(Note(await DarlingMcpBlockingTools.GetDeadlockTrend(postgres, Base + "-master", registryState: state, cancellationToken: ct)));
             bodySucceeded = true;
         }
         finally
@@ -237,6 +246,7 @@ VALUES ($1,$2,$3,$4,'GP','dbo',1000,'Orders',1,'PK_Orders','CLUSTERED',100,100,1
         var ids = string.Join(", ", AllIds);
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM blocked_process_reports WHERE server_id IN ({ids}); " +
+            $"DELETE FROM dmv_blocking_snapshots WHERE server_id IN ({ids}); " +
             $"DELETE FROM deadlocks WHERE server_id IN ({ids}); " +
             $"DELETE FROM server_properties WHERE server_id IN ({ids}); " +
             $"DELETE FROM servers WHERE server_id IN ({ids});", connection);

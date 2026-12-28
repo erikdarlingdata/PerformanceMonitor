@@ -105,6 +105,14 @@ const BODIES = {
   xe: bodiesFor("blocked-process-report"),
   dmv: bodiesFor("DMV snapshot"),
   both: bodiesFor("blocked-process-report and DMV snapshot"),
+  /* #13839: the lists are narrowed to a time without events, and the trends still count a separately monitored database. */
+  separate: {
+    trend: { source: "blocked-process-report", separately_monitored_note: "SEPARATE", trend: ROWS },
+    stats: { source: "blocked-process-report", blocking_duration: STAT_ROWS, deadlock_severity: [] },
+    deadlockTrend: { separately_monitored_note: "SEPARATE", trend: ROWS },
+    blocking: { status: "empty", message: "No blocking." },
+    deadlocks: { status: "empty", message: "No deadlocks." },
+  },
   /* Rows, but no source on the answer: nothing to name. */
   noSource: bodiesFor(null),
   /* A value that is neither tag is not drawn, and is never read as markup. */
