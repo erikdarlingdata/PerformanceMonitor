@@ -424,6 +424,39 @@ public sealed class DatabaseExclusionPatternLiveTests
         }
     }
 
+    /* #13835: the File I/O read takes the name from sys.databases, then from DB_NAME(). A row without either stays, and a row
+       with either is filtered by it. ISNULL and DB_NAME() are put into PostgreSQL's words. */
+    [Fact]
+    public async Task FileIoKeepsADatabaseWithoutANameAndDropsTheExcludedOnes()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live pattern test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+
+        var query = FileIoStatsCollector.Instance.BuildQuery(new CollectorContext
+        {
+            ServerId = 1,
+            ServerName = "unnamed-files",
+            CollectionTime = DateTime.UtcNow,
+            Deltas = null!,
+            ExcludedDatabases = new[] { "sales", "archive_*" },
+        });
+        var clause = query.Text.Split('\n').Single(l => l.Contains("@excl_db_0", StringComparison.Ordinal)).Trim()
+            .Replace("ISNULL(", "coalesce(", StringComparison.Ordinal)
+            .Replace("DB_NAME(vfs.database_id)", "d.function_name", StringComparison.Ordinal);
+        await using var command = new NpgsqlCommand(
+            "SELECT coalesce(d.name, d.function_name, '<null>') FROM (VALUES (NULL::text, NULL::text), (NULL, 'sales'), ('sales', 'sales'), "
+            + $"('archive_1', 'archive_1'), ('keep', 'keep')) AS d(name, function_name) WHERE true {clause}", connection);
+        foreach (var p in query.Parameters)
+        {
+            command.Parameters.Add(new NpgsqlParameter(p.Name, NpgsqlDbType.Text) { Value = p.Value });
+        }
+
+        Assert.Equal(new[] { "<null>", "keep" }, await ReadAsync(command, ct));
+    }
+
     private static async Task<string[]> ReadAsync(NpgsqlCommand command, System.Threading.CancellationToken ct)
     {
         var rows = new List<string>();
