@@ -925,11 +925,9 @@ public static class DailySummarySql
     }
 
     /// <summary>
-    /// The daily that the hourly <paramref name="hourly"/> counts its closed days from (#10226), stitched at the io daily's
-    /// <see cref="RollupCoverage.StitchFloor"/> where it starts after the window. <paramref name="ioDailyCut"/> splits an
-    /// interval hourly read at its cut (<see cref="RollupCoverage.DailyStitchIoLegOf"/>). The io daily's newest days that are not
-    /// whole (<see cref="RollupCoverage.IoDailyNotWholeFrom"/>) are left out, so they are counted from the hourly: inside the
-    /// stitched relation, or with <c>Before</c> for the plain io daily, whose name selects the stored counts.
+    /// The daily that <paramref name="hourly"/> counts its closed days from (#10226), stitched where the io daily starts after the window
+    /// or at <paramref name="ioDailyCut"/>. Days from <see cref="RollupCoverage.IoDailyNotWholeFrom"/> on stay with the hourly: cut inside
+    /// the stitched relation, or through <c>Before</c> for the plain io daily, whose name selects the stored counts.
     /// </summary>
     private static (string From, string? Before) HeldDailyFor(RollupCoverage coverage, string hourly, DateTime windowStartUtc, DateTime? ioDailyCut = null)
     {

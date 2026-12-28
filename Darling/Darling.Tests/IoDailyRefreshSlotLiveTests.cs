@@ -211,7 +211,9 @@ VALUES (1361300100, $1, $2, $3, 'db', 'LAST_HOUR_ONLY', '0x02', 10, 10, 1, 120)"
             await RefreshAsync(connection, QueryDaily, day.AddDays(-1), next, ct);
             await QueryStatsIoDailyCountPerDayReadLiveTests.InsertStoredAsync(connection, ServerId, day.AddDays(-1), 7, ct);
             await QueryStatsIoDailyCountPerDayReadLiveTests.InsertStoredAsync(connection, ServerId, day, 1, ct);
-            Assert.Equal(day, (await CoverageAsync(scratch, ct)).WholeThrough(QueryDaily));
+            var early = await CoverageAsync(scratch, ct);
+            Assert.Equal(day, early.WholeThrough(QueryDaily));
+            Assert.Equal(2L, await UniqueQueriesAsync(connection, early, day, next, ct));
 
             await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, next.AddHours(-1), next, ct);
             var behind = await CoverageAsync(scratch, ct);
