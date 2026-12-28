@@ -557,6 +557,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             executionCount: 36, avgCpuUs: 100, avgDurationUs: 2_000, avgReads: 0, queryHash: "0xR2",
             intervalId: 7402, intervalStart: h2, intervalEnd: h2.AddHours(1));
 
+        /* A later run that found nothing new: both intervals are whole. */
+        await LogQueryStoreRunAsync(h2.AddMinutes(65), "SUCCESS");
+
         var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, hoursBack: 24);
 
         Assert.Equal(2, points.Count);
@@ -1189,6 +1192,173 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal(4_000L, brief[2].ExecutionCount);
         Assert.Equal(30d, brief[2].PartialCoveredSeconds!.Value, 6);
         Assert.Equal(4_412_812d / 3600d, brief[0].ExecutionsPerSecond!.Value, 9);
+    }
+
+    /// <summary>
+    /// #13895: an interval that has ended is rated over the 3,064 seconds its last capture covers until a good run began after its end and read its
+    /// database. That run closes it, also when it stored no row and lies outside the range.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_KeepsAnEndedIntervalOpen_UntilAGoodRunHasReadItsDatabaseAfterItsEnd()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        await SeedAsync(newest.AddMinutes(5), queryId: 1, planId: 11, FirstExecA,
+            executionCount: 27_048, avgCpuUs: 100, avgDurationUs: 1_000, avgReads: 0, queryHash: "0xE1",
+            intervalId: 8201, intervalStart: newest.AddHours(-1), intervalEnd: newest);
+        await SeedAsync(newest.AddSeconds(3064), queryId: 1, planId: 11, FirstExecA,
+            executionCount: 22_549, avgCpuUs: 100, avgDurationUs: 1_000, avgReads: 0, queryHash: "0xE1",
+            intervalId: 8202, intervalStart: newest, intervalEnd: newest.AddHours(1));
+        string database;
+        using (_duckDb.AcquireReadLock())
+        {
+            using var name = (await SeedConnectionAsync()).CreateCommand();
+            name.CommandText = "SELECT MAX(database_name) FROM query_store_stats";
+            database = (string)(await name.ExecuteScalarAsync())!;
+        }
+
+        async Task AssertNewestAsync(double seconds)
+        {
+            var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, fromDate: newest.AddHours(-1), toDate: newest.AddMinutes(61));
+            Assert.Equal(2, points.Count);
+            Assert.Equal(27_048 / 3600d, points[0].ExecutionsPerSecond!.Value, 6);
+            Assert.Null(points[0].PartialCoveredSeconds);
+            Assert.Equal(22_549 / seconds, points[1].ExecutionsPerSecond!.Value, 6);
+            Assert.Equal(seconds < 3600 ? seconds : null, points[1].PartialCoveredSeconds);
+        }
+
+        /* No run in the log: the newest stored collection is the last read that is known. */
+        await AssertNewestAsync(3064);
+
+        await LogQueryStoreRunAsync(newest.AddSeconds(3064), "SUCCESS");
+        await LogQueryStoreRunAsync(newest.AddMinutes(62), "ERROR");
+        await AssertNewestAsync(3064);
+
+        await LogQueryStoreRunAsync(newest.AddMinutes(65), "SUCCESS",
+            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, database, "refused"));
+        await AssertNewestAsync(3064);
+
+        await LogQueryStoreRunAsync(newest.AddMinutes(70), "SUCCESS");
+        await AssertNewestAsync(3600);
+    }
+
+    /// <summary>
+    /// #13895: the newest run failed on one of three databases. That one is rated over its own covered time, the others over their own whole intervals,
+    /// and the point is the sum. Where the failed one covers 30 seconds the point has no rate, so its work is not left out without a word.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_ADatabaseTheNewestRunFailedToRead_IsRatedOverItsOwnCoveredTime_BesideDatabasesReadToTheEnd()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        var next = newest.AddHours(1);
+        await SeedTrendAsync(newest.AddMinutes(51), 8301, newest, 2 * 3060, Db);
+        await SeedTrendAsync(next.AddMinutes(1), 8302, newest, 3 * 3600, "Other");
+        await SeedTrendAsync(next.AddMinutes(61), 8303, newest, 7200, "TwoHours", hours: 2);
+        await SeedTrendAsync(next.AddSeconds(30), 8304, next, 50, Db);
+        await SeedTrendAsync(next.AddMinutes(61), 8305, next, 3600, "Other");
+        await LogQueryStoreRunAsync(next.AddSeconds(-26), "SUCCESS");
+        await LogQueryStoreRunAsync(next.AddMinutes(65), "SUCCESS",
+            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 3, Db, "refused"));
+
+        const long firstTotal = 2 * 3060 + 3 * 3600 + 7200;
+        await AssertTrendAsync(newest, next.AddHours(1), (2 + 3 + 1, 3060, firstTotal), (null, 30, 3650));
+
+        await LogQueryStoreRunAsync(next.AddMinutes(70), "SUCCESS");
+        await AssertTrendAsync(newest, next.AddHours(1), (2 * 3060 / 3600d + 3 + 1, null, firstTotal), (3650 / 3600d, null, 3650));
+    }
+
+    /// <summary>
+    /// #13895: a database with nothing new stores no row, though the runs read it. Without a stamp its covered time goes on to 30 minutes before the last run
+    /// began, the longest a run leaves the running interval out, and with one to the stamp. A busy database beside it is covered to its newest row.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_AQuietDatabasesCoveredTime_GoesOnWithTheRunsThatFoundNothingNew()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        await SeedTrendAsync(newest.AddMinutes(5), 8401, newest, 100, Db);
+        await SeedTrendAsync(newest.AddMinutes(51), 8402, newest, 10 * 3060, "Other");
+        await LogQueryStoreRunAsync(newest.AddMinutes(55), "SUCCESS");
+        await AssertTrendAsync(newest, newest.AddHours(1), (10 + 100 / 1500d, 1500, 30_700));
+
+        await StampAsync(Db, StampOf(newest.AddMinutes(51)));
+        await AssertTrendAsync(newest, newest.AddHours(1), (10 + 100 / 3060d, 3060, 30_700));
+    }
+
+    /// <summary>
+    /// #13895: a database that worked in the first minute of the hour and is quiet since is rated up to the last run that read the running interval, which its
+    /// stamp names, as the busy database beside it is. A stamp that is no time, or of an hour before, leaves the 30 minute rule. One after the interval's end closes it.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_AQuietDatabase_IsRatedUpToTheRunThatReadTheRunningIntervalAgain()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        var reread = newest.AddSeconds(1870);
+        await SeedTrendAsync(newest.AddSeconds(70), 8501, newest, 6000, Db);
+        await SeedTrendAsync(reread, 8502, newest, 10 * 1870, "Other");
+        await LogQueryStoreRunAsync(reread, "SUCCESS");
+
+        foreach (var stamp in new[] { null, "900000:1786449600", "9999999999999999999999", "9000000000000000000", StampOf(newest.AddMinutes(-20)) })
+        {
+            await StampAsync(Db, stamp);
+            await AssertTrendAsync(newest, newest.AddHours(1), (10 + 6000 / 70d, 70, 24_700));
+        }
+
+        await StampAsync(Db, StampOf(reread));
+        await AssertTrendAsync(newest, newest.AddHours(1), (10 + 6000 / 1870d, 1870, 24_700));
+
+        /* The run itself is not in the log yet. */
+        await StampAsync(Db, StampOf(newest.AddMinutes(61)));
+        await StampAsync("Other", StampOf(newest.AddMinutes(61)));
+        await AssertTrendAsync(newest, newest.AddHours(1), (24_700 / 3600d, null, 24_700));
+    }
+
+    private static string StampOf(DateTime utc) => PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.Format(utc);
+
+    /// <summary>Stores a database's stamp of the last read of its running interval. Nothing for null.</summary>
+    private async Task StampAsync(string database, string? value)
+    {
+        if (value is null)
+        {
+            return;
+        }
+
+        using var readLock = _duckDb.AcquireReadLock();
+        using var command = (await SeedConnectionAsync()).CreateCommand();
+        command.CommandText = "INSERT OR REPLACE INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5)";
+        foreach (var parameter in new object[]
+        {
+            ServerId, PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.StateCollectorName,
+            PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.KeyFor(database), value, new DateTime(2026, 3, 10, 11, 0, 0),
+        })
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = parameter });
+        }
+
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private Task SeedTrendAsync(DateTime collected, long intervalId, DateTime start, long executions, string database, int hours = 1) =>
+        SeedAsync(collected, queryId: 1, planId: 11, FirstExecA, executionCount: executions, avgCpuUs: 100, avgDurationUs: 1_000, avgReads: 0, queryHash: "0xE1",
+            intervalId: intervalId, intervalStart: start, intervalEnd: start.AddHours(hours), databaseName: database);
+
+    private async Task AssertTrendAsync(DateTime start, DateTime end, params (double? Rate, double? Covered, long Executions)[] expected)
+    {
+        static double? Rounded(double? rate) => rate is { } value ? Math.Round(value, 6) : null;
+        var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, fromDate: start, toDate: end);
+        Assert.Equal(expected.Select(e => (Rounded(e.Rate), e.Covered, (long?)e.Executions)),
+            points.Select(p => (Rounded(p.ExecutionsPerSecond), p.PartialCoveredSeconds, (long?)p.ExecutionCount)));
+    }
+
+    private async Task LogQueryStoreRunAsync(DateTime beganAt, string status, string? note = null)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var command = (await SeedConnectionAsync()).CreateCommand();
+        command.CommandText = "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) VALUES ($1, $2, 'S', 'query_store', $3, 1000, $4, $5)";
+        foreach (var value in new object?[] { _nextId++, ServerId, beganAt, status, note })
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = value });
+        }
+
+        await command.ExecuteNonQueryAsync();
     }
 
     /// <summary>
