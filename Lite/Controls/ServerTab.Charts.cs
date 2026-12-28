@@ -191,7 +191,7 @@ public partial class ServerTab : UserControl
         CpuChart.Refresh();
     }
 
-    private void UpdateMemoryChart(List<MemoryTrendPoint> data, List<MemoryTrendPoint> grantData, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private void UpdateMemoryChart(List<MemoryTrendPoint> data, List<MemoryTrendPoint>? grantData, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         ClearChart(MemoryChart);
         _memoryHover?.Clear();
@@ -235,9 +235,13 @@ public partial class ServerTab : UserControl
         ChartStyle.StyleScatter(planCachePlot);
         _memoryHover?.Add(planCachePlot, "Plan Cache");
 
-        /* Memory grants trend line — show zero line when no grant data */
+        /* Memory grants trend line — show zero line when no grant data, and no line when its read failed (null) */
         double[] grantTimes, grantMb;
-        if (grantData.Count > 0)
+        if (grantData is null)
+        {
+            grantTimes = grantMb = [];
+        }
+        else if (grantData.Count > 0)
         {
             grantTimes = grantData.Select(d => d.CollectionTime.ToOADate()).ToArray();
             grantMb = grantData.Select(d => d.TotalGrantedMb / 1024.0).ToArray();
@@ -248,11 +252,14 @@ public partial class ServerTab : UserControl
             grantMb = new[] { 0.0, 0.0 };
         }
 
-        var grantPlot = MemoryChart.Plot.Add.TimeSeries(grantTimes, grantMb);
-        grantPlot.LegendText = "Memory Grants";
-        grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
-        ChartStyle.StyleScatter(grantPlot);
-        _memoryHover?.Add(grantPlot, "Memory Grants");
+        if (grantData is not null)
+        {
+            var grantPlot = MemoryChart.Plot.Add.TimeSeries(grantTimes, grantMb);
+            grantPlot.LegendText = "Memory Grants";
+            grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
+            ChartStyle.StyleScatter(grantPlot);
+            _memoryHover?.Add(grantPlot, "Memory Grants");
+        }
 
         MemoryChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
         MemoryChart.Plot.Axes.SetLimitsX(ChartXStart(MemoryChart.Plot, xMin, xMax), xMax);

@@ -140,22 +140,6 @@ public partial class ServerTab : UserControl
         message.Visibility = Visibility.Visible;
     }
 
-    /// <summary>
-    /// The read beside a tab's trend. A failure is logged and gives <c>Ok</c> false, so the trend that answered is still drawn (#13508).
-    /// </summary>
-    private static async Task<(bool Ok, T? Value)> SafeReadAsync<T>(Func<Task<T>> read)
-    {
-        try
-        {
-            return (true, await read());
-        }
-        catch (Exception ex) when (!ReadScope.IsCancelled)
-        {
-            AppLogger.Info("ServerTab", $"Snapshot query failed: {ex.Message}");
-            return (false, default);
-        }
-    }
-
     /// <summary>A chart whose read failed draws nothing and says so. A chart whose read answered is left as it was drawn.</summary>
     private static void ShowChartReadFailed(ScottPlot.WPF.WpfPlot chart, bool failed, string what)
     {
