@@ -85,6 +85,29 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal((50, (int?)99), (saved.Priority, saved.ServerId));
     }
 
+    /* A tool can write rules while the window is open. */
+    [Fact]
+    public async Task AReload_KeepsWhatWasTyped_TakesOverTheOtherFields_AndNeverOpensAnotherRuleWithTheSameId()
+    {
+        var tag = await _data.CreateQueryTagAsync("Outside", null);
+        var id = await _data.AddQueryTagRuleAsync(new QueryTagRuleInput(QueryTagRuleField.Login, "svc*", tag, Priority: 100));
+
+        WithWindow(async window =>
+        {
+            window.RuleGrid.SelectedItem = window.RuleGrid.Items.Cast<QueryTagRuleView>().Single(v => v.Row.Id == id);
+            window.PatternBox.Text = "typed*";
+            await _data.UpdateQueryTagRuleAsync(id, new QueryTagRuleInput(QueryTagRuleField.Login, "svc*", tag, Priority: 7, Enabled: false));
+            await window.ReloadAsync();
+            Assert.Equal((id, "typed*", "7", (bool?)false),
+                (((QueryTagRuleView)window.RuleGrid.SelectedItem).Row.Id, window.PatternBox.Text, window.PriorityBox.Text, window.EnabledBox.IsChecked));
+
+            await _data.DeleteQueryTagRuleAsync(id);
+            Assert.Equal(id, await _data.AddQueryTagRuleAsync(new QueryTagRuleInput(QueryTagRuleField.Login, "other*", tag)));
+            await window.ReloadAsync();
+            Assert.Null(window.RuleGrid.SelectedItem);
+        });
+    }
+
     [Fact]
     public async Task AReload_KeepsTheChosenRuleTag_AndChoosesNoneOnceItIsDeleted()
     {
