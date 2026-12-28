@@ -92,6 +92,22 @@ public static partial class TimescaleSupport
     /// <summary>The daily refresh cadence, and also the daily <c>end_offset</c>.</summary>
     public const string DailyRefreshScheduleInterval = "1 day";
 
+    /// <summary>The <c>end_offset</c> of the two io dailies (#13613). With <see cref="DailyRefreshStartTimeFor"/> it puts a finished
+    /// day in the summary the same night.</summary>
+    public const string IoDailyRefreshEndOffset = "1 hour";
+
+    /// <summary><see cref="TimeSpan"/> twin of <see cref="IoDailyRefreshEndOffset"/>.</summary>
+    public static readonly TimeSpan IoDailyRefreshEndSpan = TimeSpan.FromHours(1);
+
+    /// <summary>The fixed UTC start time of an io daily's refresh, null for every other view. Both hourly parents hold hour 23
+    /// of the day before by then (#13613).</summary>
+    public static TimeSpan? DailyRefreshStartTimeFor(string? view) => view switch
+    {
+        QueryStatsIoDailyView => new TimeSpan(1, 34, 0),
+        ProcedureStatsIoDailyView => new TimeSpan(1, 44, 0),
+        _ => null,
+    };
+
     /// <summary>
     /// One bucket per transaction for daily refreshes (#3745). In a single transaction a run overruns <c>max_wal_size</c>
     /// and forces a checkpoint. Daily only, since the hourly window is already one bucket per run (#3012).

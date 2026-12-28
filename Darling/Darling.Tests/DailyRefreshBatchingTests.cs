@@ -71,8 +71,11 @@ public sealed class DailyRefreshBatchingTests
                     : "start_offset => INTERVAL '4 days'",
                 sql, StringComparison.Ordinal);
 
-            /* And no initial_start: a batching change must not also re-schedule the tier. */
-            Assert.DoesNotContain("initial_start", sql, StringComparison.Ordinal);
+            /* Only the two io dailies have a fixed start and an end offset of their own (#13613). */
+            var ownSlot = view is TimescaleSupport.QueryStatsIoDailyView or TimescaleSupport.ProcedureStatsIoDailyView;
+            Assert.Equal(ownSlot, sql.Contains("initial_start", StringComparison.Ordinal));
+            Assert.Contains(ownSlot ? "end_offset => INTERVAL '1 hour'" : "end_offset => INTERVAL '1 day'", sql, StringComparison.Ordinal);
+            Assert.Contains("schedule_interval => INTERVAL '1 day'", sql, StringComparison.Ordinal);
         }
 
         foreach (var view in TimescaleSupport.HourlyRefreshPhaseOrder)
