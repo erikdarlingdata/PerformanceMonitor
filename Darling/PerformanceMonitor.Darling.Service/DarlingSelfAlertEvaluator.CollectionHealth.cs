@@ -2026,10 +2026,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private static AlertContext AgDatabaseContext(AgDatabaseReading database, params (string, string)[] extras)
         => AgAlertContexts.ForDatabase(database.DatabaseName, database.AgName, database.ReplicaServerName, extras);
 
-    /// <summary>What tells one Availability Group from another: its id, because two groups can share a name (#13872). A row stored
-    /// before the id column existed has only the name. The prefix keeps an id and a name apart. A group name is unique on one
-    /// server, so when a server reports its name with a new id, the group was created again: the new id keeps the old key, and an
-    /// alert that is open for it still ends. The first report of an id settles its key for every server.</summary>
+    /// <summary>What tells one Availability Group from another: its id, because two groups can share a name (#13872), or its name when the
+    /// row has no id. A name is unique on one server, so a new id for it is the group created again: it keeps the old key, and an open
+    /// alert still ends. The first report of an id settles its key for every server.</summary>
     private string AgGroupKey(int serverId, string agName, string? groupId)
     {
         if (string.IsNullOrEmpty(groupId))

@@ -153,7 +153,7 @@ public static class AgAlertPolicy
     /// CLUSTER_TYPE = NONE, so two unrelated groups that share their name share the id.</summary>
     public static bool IdSaysOnlyTheName(string? agName, string? groupId)
     {
-        if (!agName is not null && Guid.TryParse(groupId, out var id))
+        if (agName is null || !Guid.TryParse(groupId, out var id))
         {
             return false;
         }
