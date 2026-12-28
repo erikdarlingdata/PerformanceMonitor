@@ -182,6 +182,7 @@ public partial class FinOpsTab
     {
         var server = _server;
         var token = _finopsUtilizationLoads.Begin();
+        ReadParts[FinOpsSummaryContent].Loading(server.ServerId);
         bool Picked() => IsPicked(server);
 
         UtilizationEfficiencyRow? data = null;
