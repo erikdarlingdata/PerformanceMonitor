@@ -420,7 +420,7 @@ public sealed class McpPageContractTests
     /// rows and bind its cap as a parameter.</summary>
     private static readonly (string Name, string Sql)[] PercentReads =
     [
-        (nameof(DarlingPgStatementReader.PgTopQueriesSql), DarlingPgStatementReader.PgTopQueriesSql),
+        (nameof(DarlingPgStatementReader.PgTopQueriesRankSql), DarlingPgStatementReader.PgTopQueriesRankSql),
         (nameof(DarlingPgWaitReader.PgWaitStatsSql), DarlingPgWaitReader.PgWaitStatsSql),
         (nameof(DarlingPgWaitSamplingReader.PgWaitSamplingSql), DarlingPgWaitSamplingReader.PgWaitSamplingSql),
         (nameof(DarlingPgKernelStatsReader.PgKernelStatsSql), DarlingPgKernelStatsReader.PgKernelStatsSql),

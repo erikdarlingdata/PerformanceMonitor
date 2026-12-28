@@ -74,13 +74,13 @@ public partial class ServerTab : UserControl
     private int _slicerPickGeneration;
 
     /// <summary>#13019: the order of each grid's loads and strip picks, so an older one that ends late draws nothing.
-    /// The four of the Queries tab hold <see cref="QueriesChoice"/> per read, which the constructor hands them.</summary>
+    /// All but the heatmap's hold <see cref="QueriesChoice"/> per read, which the constructor hands them.</summary>
     private readonly StripGridReads _activeQueriesReads;
     private readonly StripGridReads _queryStatsReads;
     private readonly StripGridReads _procStatsReads;
     private readonly StripGridReads _queryStoreGridReads;
-    private readonly StripGridReads _blockedProcessReads = new();
-    private readonly StripGridReads _deadlockReads = new();
+    private readonly StripGridReads _blockedProcessReads;
+    private readonly StripGridReads _deadlockReads;
     /// <summary>#13502: the order of the heatmap's loads and metric picks. It has no strip.</summary>
     private readonly StripGridReads _heatmapReads = new();
 
@@ -179,8 +179,8 @@ public partial class ServerTab : UserControl
         return reads.BeginLoad(startUtc, endUtc, choice);
     }
 
-    /// <summary>#13019: after a failed load or strip read, the strip raises its pick again or says it did not load (<see cref="StripGridReads.Ticket.StripAfterFailure"/>).</summary>
-    private void SettleFailedStrip(StripGridReads.Ticket? mine, Controls.TimeRangeSlicerControl? strip)
+    /// <summary>#13019: after a failed load or strip read, the strip raises its pick again or says it did not load (<see cref="StripGridReads.Ticket.StripAfterFailure"/>), with <paramref name="failure"/> when the caller has the reason.</summary>
+    private void SettleFailedStrip(StripGridReads.Ticket? mine, Controls.TimeRangeSlicerControl? strip, string? failure = null)
     {
         if (mine is null || strip is null) return;
         switch (mine.StripAfterFailure(strip.IsNarrowed ? strip.SelectionStartUtc : null, strip.IsNarrowed ? strip.SelectionEndUtc : null))
@@ -189,7 +189,7 @@ public partial class ServerTab : UserControl
                 strip.RaiseSelection();
                 break;
             case StripGridReads.AfterFailure.EmptyStrip:
-                EmptyStrip(strip, PerformanceMonitor.Ui.ComparisonBaselineNote.StripNotLoaded);
+                EmptyStrip(strip, failure ?? PerformanceMonitor.Ui.ComparisonBaselineNote.StripNotLoaded);
                 break;
         }
     }
@@ -215,38 +215,40 @@ public partial class ServerTab : UserControl
 
     private async void OnBlockingSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _blockedProcessReads.BeginPick();
+        if (!_blockedProcessReads.TryBeginPick(e.Carried, out var mine)) return;
         /* #11847: a selection the strip carries across its reload raises this inside the refresh pass, so the read runs in the pass's
            scope and is cancelled when the pass is superseded. A cancel must not leave an async void method (the dispatcher shows the
            error dialog), so RunHandlerAsync ends it quietly: the replay reloads the carried selection. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
             var bprRead = await StripReadAsync("BlockedProcess", e.StartUtc, () => Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc, SelectedDatabaseFilter)));
-            if (!mine.IsNewest) return;
+            if (!mine.TakeGrid()) return;
+            EndBlockingFailure(BlockedProcessReportsSubTabIndex, bprRead.Rows.Count, NoBlockedProcessReportsText);
             _blockedProcessFilterMgr!.UpdateData(bprRead.Rows);
             TabFirstLoad.RowsHanded();
             /* A slicer drag re-reads the grid over a narrower window, which can itself start after the stored coverage does
                (#4966): the banner follows the SAME UTC pair the read took, as the Queries grids' slicer handlers do. */
             await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, e.StartUtc, e.EndUtc, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: mine);
         }),
-            ex => AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnBlockingSlicerChanged failed: {ex.Message}"));
+            ex => FailBlockingPick(BlockedProcessReportsSubTabIndex, mine, ex));
     }
 
     private async void OnDeadlockSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _deadlockReads.BeginPick();
+        if (!_deadlockReads.TryBeginPick(e.Carried, out var mine)) return;
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
             var dlr = await StripReadAsync("Deadlock", e.StartUtc, () => Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc)));
-            var details = await ParseDeadlocksOffUiThreadAsync(dlr);
-            if (!mine.IsNewest) return;
+            var (details, ownText) = await ParseDeadlocksOffUiThreadAsync(dlr);
+            if (!mine.TakeGrid()) return;
+            EndBlockingFailure(DeadlocksSubTabIndex, details.Count, ownText);
             _deadlockFilterMgr!.UpdateData(details);
             TabFirstLoad.RowsHanded();
             /* Same as OnBlockingSlicerChanged (#4966): the banner follows the UTC pair this read took. */
             await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, e.StartUtc, e.EndUtc, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: mine);
         }),
-            ex => AppLogger.Info("ServerTab", $"[{_server.DisplayName}] OnDeadlockSlicerChanged failed: {ex.Message}"));
+            ex => FailBlockingPick(DeadlocksSubTabIndex, mine, ex));
     }
 
     // ── Active Queries Slicer ──
@@ -279,7 +281,7 @@ public partial class ServerTab : UserControl
                 await ShowEmptyStripWatchedAsync(ActiveQueriesSlicer, load, ActiveQueriesWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.QuerySnapshots, windowStart, windowEnd, overRows: false),
                     async () => (await SnapshotRangeReachAsync(windowStart, windowEnd, SelectedDatabaseFilter ?? [])).EmptyText(null, ownText));
-                mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
+                if (!ReadScope.IsCancelled) mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
             }
             else
             {
@@ -377,7 +379,7 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(0, startUtc, endUtc);
                 await ShowEmptyStripWatchedAsync(QueryStatsSlicer, load, QueryStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeCollectorAsync("query_stats", windowStart, windowEnd));
-                mine?.TakeStrip();
+                if (!ReadScope.IsCancelled) mine?.TakeStrip();
             }
             else
             {
@@ -468,7 +470,7 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 await ShowEmptyStripWatchedAsync(QueryStoreSlicer, load, QueryStoreWindowTruncatedBanner, QueryStoreEmptyWindowText, outranks: null,
                     () => JudgeCollectorAsync("query_store", windowStart, windowEnd));
-                mine?.TakeStrip();
+                if (!ReadScope.IsCancelled) mine?.TakeStrip();
                 if (ct.IsCancellationRequested || !IsNewestLoad(QueryStoreSlicer, load))
                 {
                     return;
@@ -626,7 +628,7 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 await ShowEmptyStripWatchedAsync(ProcStatsSlicer, load, ProcStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, windowStart, windowEnd, overRows: false));
-                mine?.TakeStrip();
+                if (!ReadScope.IsCancelled) mine?.TakeStrip();
             }
             else
             {

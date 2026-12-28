@@ -21,13 +21,13 @@ namespace PerformanceMonitorLite.Controls;
 public partial class ServerTab : UserControl
 {
     /// <summary>The Sweep Pressure and Heaviest Collectors grids, from the health rows the tab already read (#12805).</summary>
-    internal void ShowSweepPressure(IReadOnlyList<CollectorHealthRow> health, bool readFailed = false)
+    internal void ShowSweepPressure(IReadOnlyList<CollectorHealthRow> health, bool readFailed = false, string? failure = null)
     {
         if (readFailed || health.All(r => r.NoRunInWindow))
         {
             SweepPressureStatsGrid.ItemsSource = null;
             HeaviestCollectorsGrid.ItemsSource = null;
-            SweepPressureNoDataMessage.Text = readFailed ? SweepPressurePanel.Unreadable : SweepPressurePanel.NoLogRows;
+            SweepPressureNoDataMessage.Text = readFailed ? failure ?? SweepPressurePanel.Unreadable : SweepPressurePanel.NoLogRows;
             SweepPressureNoDataMessage.Visibility = Visibility.Visible;
             return;
         }

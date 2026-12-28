@@ -62,6 +62,38 @@ public sealed class PerformanceCalendarTableViewTests
         });
     }
 
+    /// <summary>#13806: both months fail, and the second hands over the same empty list as the first.</summary>
+    [Fact]
+    public void ASecondFailedMonth_SaysSoInTheTableToo()
+    {
+        StaTestThread.Run(() =>
+        {
+            var calendar = new PerformanceCalendar
+            {
+                DisplayMonth = new DateTime(2026, 8, 1),
+                Days = new[] { new PerformanceCalendarDay { Date = new DateTime(2026, 8, 3) } },
+            };
+            calendar.MonthChanged += (_, _) =>
+            {
+                Assert.Null(calendar.ReadFailure); // the month before does not speak for this one
+                calendar.IsLoading = true;
+                calendar.Days = [];
+                calendar.ReadFailure = "no answer";
+                calendar.IsLoading = false;
+            };
+            var cell = (Grid)((DataGrid)calendar.FindName("DayTable")).Parent;
+            void Press(string name) => ((Button)calendar.FindName(name)).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            string[] Shown() => [.. cell.Children.OfType<TextBlock>().Where(t => t.Visibility == Visibility.Visible).Select(t => t.Text)];
+
+            Press("TableButton");
+            Press("PrevMonthButton");
+            Assert.Contains("no answer", Shown());
+            Press("PrevMonthButton");
+            Assert.Contains("no answer", Shown());
+            return true;
+        });
+    }
+
     [Fact]
     public void ADayWhoseDataWasDeleted_CopiesNoZeros_AndSaysWhy()
     {

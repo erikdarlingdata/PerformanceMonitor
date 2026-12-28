@@ -108,6 +108,30 @@ public sealed class ComposeMeasureTotalsLiveTests
             ("clerk_a", 100, null), ("clerk_b", 50, null));
     }
 
+    /// <summary>#13860: the availability group health check waits as long as the server runs, so its wait would hide every real one.</summary>
+    [Fact]
+    public async Task CurrentWaitDuration_LeavesOutTheHealthChecksWait()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13860 current waits test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var connection = await OpenAsync(scratch.ConnectionString);
+
+        foreach (var (waitType, duration) in new[]
+        {
+            ("PREEMPTIVE_SP_SERVER_DIAGNOSTICS", 900_000_000L), ("SP_SERVER_DIAGNOSTICS_SLEEP", 800_000_000L), ("LCK_M_X", 5000L), ("WRITELOG", 20L),
+        })
+        {
+            await InsertAsync(connection, "waiting_tasks", C1, ("session_id", 77), ("wait_type", waitType), ("wait_duration_ms", duration));
+        }
+
+        await AssertAsync(connection, "waiting_tasks", "\"measure\":\"waiting_task_duration_ms\",\"aggregate\":\"max\"", ("", 5000, null));
+        await AssertAsync(connection, "waiting_tasks", "\"measure\":\"waiting_task_duration_ms\",\"aggregate\":\"max\",\"groupBy\":[\"wait_type\"]",
+            ("LCK_M_X", 5000, null), ("WRITELOG", 20, null));
+    }
+
     [Fact]
     public async Task AStoredMinusOne_IsNoData_OrZeroOnASlotThatHoldsNothing()
     {

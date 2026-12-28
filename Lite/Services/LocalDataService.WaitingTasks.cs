@@ -167,14 +167,24 @@ FROM
     /// <c>get_current_waits_trend</c>'s waiting-task series (#7877), per wait type and bucket: per-collection totals averaged over every
     /// collection that ran (#7974, absent counts 0), and the largest as the peak. The run count is the bucket's SUCCESS
     /// <c>waiting_tasks</c> runs in <c>v_collection_log</c> (a run that found nothing writes no row), floored at the series' row count.
-    /// Not <see cref="GetWaitingTaskTrendAsync"/>, which sums. Darling's twin is <c>DarlingDataReader.GetWaitingTaskTrendAsync</c>.
+    /// Darling's twin is <c>DarlingDataReader.GetWaitingTaskTrendAsync</c>.
     /// </summary>
     internal async Task<List<CurrentWaitsWaitPoint>> GetCurrentWaitsWaitPointsAsync(int serverId, int hoursBack, DateTime? asOfUtc, int bucketMinutes)
+    {
+        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
+        return (await ReadWaitingTaskAveragesAsync(serverId, startTime, endTime, bucketMinutes)).Select(p => p.Point).ToList();
+    }
+
+    /// <summary>
+    /// The one waiting-task duration statement, for the tool and the desktop chart (#13852). Each point comes with the first
+    /// collection that held the wait, for a chart that stamps a bucket of one collection at its own time.
+    /// </summary>
+    private async Task<List<(CurrentWaitsWaitPoint Point, DateTime FirstCollectionTime)>> ReadWaitingTaskAveragesAsync(
+        int serverId, DateTime startTime, DateTime endTime, int bucketMinutes)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
-        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
         var exclude = IgnoredWaitTypes.BuildExclusionClause(_ignoredWaitTypes.Value);
         command.CommandText = $@"
 WITH per_collection AS
@@ -201,7 +211,8 @@ bucketed AS
         wait_type,
         SUM(total_wait_ms) AS sum_wait_ms,
         MAX(total_wait_ms) AS peak_wait_ms,
-        COUNT(*) AS present_count
+        COUNT(*) AS present_count,
+        MIN(collection_time) AS first_collection_time
     FROM per_collection
     GROUP BY
         1, wait_type
@@ -225,7 +236,8 @@ SELECT
     b.wait_type,
     ROUND(CAST(b.sum_wait_ms AS DOUBLE) / GREATEST(COALESCE(r.run_count, 0), b.present_count)) AS avg_wait_ms,
     b.peak_wait_ms,
-    GREATEST(COALESCE(r.run_count, 0), b.present_count) AS collection_count
+    GREATEST(COALESCE(r.run_count, 0), b.present_count) AS collection_count,
+    b.first_collection_time
 FROM bucketed AS b
 LEFT JOIN runs AS r
     ON r.bucket_start = b.bucket_start
@@ -237,16 +249,16 @@ ORDER BY
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
         command.Parameters.Add(new DuckDBParameter { Value = bucketMinutes });
 
-        var items = new List<CurrentWaitsWaitPoint>();
+        var items = new List<(CurrentWaitsWaitPoint, DateTime)>();
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            items.Add(new CurrentWaitsWaitPoint(
+            items.Add((new CurrentWaitsWaitPoint(
                 reader.GetDateTime(0),
                 reader.IsDBNull(1) ? "" : reader.GetString(1),
                 reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2)),
                 reader.IsDBNull(3) ? 0 : ToInt64(reader.GetValue(3)),
-                Convert.ToInt64(reader.GetValue(4))));
+                Convert.ToInt64(reader.GetValue(4))), reader.GetDateTime(5)));
         }
 
         return items;
@@ -367,77 +379,30 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Waiting task duration trend grouped by wait type for charting (#4349). A waiting-task snapshot carries no delta or
-    /// sample interval, so every row is "rated": a bucket's total is the SUM of its rows' durations and <c>collection_count</c>
-    /// is a plain <c>COUNT(*)</c>. Buckets to <see cref="TrendBudget.Chart"/>'s point budget per wait type. When every bucket
-    /// holds exactly one collection, points are stamped at the raw collection time instead of the <c>time_bucket</c> grid line.
+    /// Waiting task duration trend grouped by wait type for charting (#4349): <see cref="GetCurrentWaitsWaitPointsAsync"/>'s average per
+    /// collection (#13852), bucketed to <see cref="TrendBudget.Chart"/>'s point budget per wait type. When every bucket holds exactly one
+    /// collection, points are stamped at the raw collection time instead of the <c>time_bucket</c> grid line.
     /// </summary>
     public async Task<List<WaitingTaskTrendPoint>> GetWaitingTaskTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
 
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endTime - startTime).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        /* #1240 parity: exclude the user's ignored (benign) wait types at DISPLAY time (mirrors the
-           wait-stats reads) so the Current Waits duration chart matches the Wait Stats tab. Keyed on
-           rtrim(wait_type), so a name stored with the DMV's trailing space is the same series. */
-        var exclude = IgnoredWaitTypes.BuildExclusionClause(_ignoredWaitTypes.Value);
-        command.CommandText = $@"
-SELECT
-    rtrim(wait_type) AS wait_type,
-    GREATEST(time_bucket(to_minutes(CAST($4 AS INTEGER)), collection_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
-    SUM(wait_duration_ms) AS total_wait_ms,
-    MIN(collection_time) AS first_collection_time,
-    COUNT(*) AS collection_count
-FROM v_waiting_tasks
-WHERE server_id = $1
-AND   collection_time > $2
-AND   collection_time <= $3
-AND   wait_type IS NOT NULL
-{exclude}
-GROUP BY
-    rtrim(wait_type), 2
-ORDER BY
-    rtrim(wait_type), 2";
+        var rows = await ReadWaitingTaskAveragesAsync(serverId, startTime, endTime, bucketMinutes);
+        var everyBucketSingleton = rows.All(r => r.Point.CollectionCount == 1);
 
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = startTime });
-        command.Parameters.Add(new DuckDBParameter { Value = endTime });
-        command.Parameters.Add(new DuckDBParameter { Value = bucketMinutes });
-
-        var rows = new List<(string WaitType, DateTime BucketStart, DateTime FirstCollectionTime, long TotalWaitMs)>();
-        var everyBucketSingleton = true;
-
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            if (Convert.ToInt64(reader.GetValue(4)) != 1)
+        return rows
+            .OrderBy(r => r.Point.WaitType, StringComparer.Ordinal)
+            .ThenBy(r => r.Point.BucketStart)
+            .Select(r => new WaitingTaskTrendPoint
             {
-                everyBucketSingleton = false;
-            }
-
-            rows.Add((
-                reader.IsDBNull(0) ? "" : reader.GetString(0),
-                reader.GetDateTime(1),
-                reader.GetDateTime(3),
-                reader.IsDBNull(2) ? 0 : ToInt64(reader.GetValue(2))));
-        }
-
-        var items = new List<WaitingTaskTrendPoint>();
-        foreach (var row in rows)
-        {
-            items.Add(new WaitingTaskTrendPoint
-            {
-                CollectionTime = everyBucketSingleton ? row.FirstCollectionTime : row.BucketStart,
-                WaitType = row.WaitType,
-                TotalWaitMs = row.TotalWaitMs
-            });
-        }
-        return items;
+                CollectionTime = everyBucketSingleton ? r.FirstCollectionTime : r.Point.BucketStart,
+                WaitType = r.Point.WaitType,
+                TotalWaitMs = r.Point.AvgWaitMs
+            })
+            .ToList();
     }
 
     /// <summary>

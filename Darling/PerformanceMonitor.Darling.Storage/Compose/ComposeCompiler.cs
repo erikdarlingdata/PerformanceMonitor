@@ -356,6 +356,12 @@ public static class ComposeCompiler
                     + $"WHERE {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats(sourceTable)})";
             }
 
+            if (string.Equals(sourceTable, "waiting_tasks", StringComparison.Ordinal))
+            {
+                /* #13860: the availability group health check waits as long as the server runs. The Current Waits charts leave it out too. */
+                return $"(SELECT * FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} WHERE wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%')";
+            }
+
             return string.Equals(sourceTable, "memory_grant_stats", StringComparison.Ordinal)
                 ? $"(SELECT * FROM {PgSchemaGenerator.CollectSchema}.{sourceTable} WHERE COALESCE(resource_semaphore_id, 0) = 0)"
                 : $"{PgSchemaGenerator.CollectSchema}.{sourceTable}";
