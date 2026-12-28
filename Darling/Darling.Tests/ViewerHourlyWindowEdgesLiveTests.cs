@@ -344,10 +344,15 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var asOf = DateTime.SpecifyKind(H1, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
-        using var tool = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(dataSource, ServerName, hours_back: 1, as_of: asOf, cancellationToken: ct));
-        var toolRow = Assert.Single(tool.RootElement.GetProperty("queries").EnumerateArray());
-        Assert.Equal(SharedSentence, toolRow.GetProperty("query_text").GetString());
-        Assert.Equal(JsonValueKind.Null, toolRow.GetProperty("sql_handle").ValueKind);
+        foreach (var groupBy in new[] { "query_hash", "host_object" })
+        {
+            using var tool = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(dataSource, ServerName, hours_back: 1, group_by: groupBy, as_of: asOf, cancellationToken: ct));
+            var toolRow = Assert.Single(tool.RootElement.GetProperty("queries").EnumerateArray());
+            Assert.Equal(SharedSentence, toolRow.GetProperty("query_text").GetString());
+            Assert.Equal(JsonValueKind.Null, toolRow.GetProperty("sql_handle").ValueKind);
+            Assert.Equal(JsonValueKind.Null, toolRow.GetProperty("text_note").ValueKind);
+        }
+
         foreach (var refused in new[]
         {
             await DarlingMcpPlanTools.AnalyzeQueryPlan(dataSource, Zero, ServerName, cancellationToken: ct),

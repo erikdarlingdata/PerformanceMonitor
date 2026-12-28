@@ -214,7 +214,9 @@ public partial class QueryStatsHistoryWindow : Window
 
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show("No plan stored for this query, and none in the live plan cache.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(QueryHashIdentity.IsUnknown(_queryHash)
+                    ? "Several statements without a query hash share this row, so no plan is looked up for it."
+                    : "No plan stored for this query, and none in the live plan cache.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 

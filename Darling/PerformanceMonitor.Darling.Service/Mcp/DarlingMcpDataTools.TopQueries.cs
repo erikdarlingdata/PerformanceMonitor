@@ -395,13 +395,16 @@ public sealed partial class DarlingMcpDataTools
                 : null;
             var cpuAttribution = attributionOf?.Invoke(rows.Sum(r => r.TotalCpuUs));
 
+            /* #13865: under host_object only the rows without a host object are grouped by their own hash. */
+            bool Shared(DarlingDataReader.TopQueryRow r) => QueryHashIdentity.IsUnknown(r.QueryHash) && (!rollUp || r.HostObjectName is null);
+
             var result = rows.Select(r => (object)WithDetail(new
             {
                 database_name = r.DatabaseName,
                 query_hash = r.QueryHash,
-                query_plan_hash = hourly ? null : rollUp ? r.QueryPlanHash : QueryHashIdentity.OwnValue(r.QueryHash, r.QueryPlanHash),
-                sql_handle = rollUp ? r.SqlHandle : QueryHashIdentity.OwnValue(r.QueryHash, r.SqlHandle),
-                plan_handle = hourly ? null : rollUp ? r.PlanHandle : QueryHashIdentity.OwnValue(r.QueryHash, r.PlanHandle),
+                query_plan_hash = hourly || Shared(r) ? null : r.QueryPlanHash,
+                sql_handle = Shared(r) ? null : r.SqlHandle,
+                plan_handle = hourly || Shared(r) ? null : r.PlanHandle,
                 execution_count = r.TotalExecutions,
                 total_cpu_ms = r.TotalCpuUs / 1000.0,
                 total_elapsed_ms = r.TotalElapsedUs / 1000.0,
@@ -429,17 +432,17 @@ public sealed partial class DarlingMcpDataTools
                 // null = ad-hoc/prepared text (literal-collapse behavior unchanged). History rows
                 // predating the column read as null and age out with raw retention.
                 host_object = r.HostObjectName,
-                query_text = !rollUp && QueryHashIdentity.IsUnknown(r.QueryHash) ? QueryHashIdentity.SharedText
+                query_text = Shared(r) ? QueryHashIdentity.SharedText
                     : r.QueryText is null ? null : McpHelpers.TruncateStatement(r.QueryText, queryTextLength),
                 /* #8568: the row's own cut flag, measured on the text as it is printed (a statement judged sensitive
                    prints as its placeholder, which is never cut). */
-                query_text_truncated = (rollUp || !QueryHashIdentity.IsUnknown(r.QueryHash)) && (SensitiveStatements.Text(r.QueryText)?.Length ?? 0) > queryTextLength,
+                query_text_truncated = !Shared(r) && (SensitiveStatements.Text(r.QueryText)?.Length ?? 0) > queryTextLength,
                 // #2012 stage 1's disclosure, now the residual: with proc-hosted callers split by
                 // host_object, distinct_texts > 1 marks ad-hoc literal blends (or pre-stage-2
                 // history where the split can't apply yet).
                 distinct_texts = hourly ? (long?)null : r.DistinctTexts,
                 /* #13865: a hashless row's query_text already says what it is. */
-                text_note = !rollUp && QueryHashIdentity.IsUnknown(r.QueryHash) ? null
+                text_note = Shared(r) ? null
                     : hourly && r.QueryText is null
                     ? "no raw query_stats row still holds this query_hash's text (raw keeps about 4 days); query_text is null, not empty: try get_query_store_top or get_query_trend for this hash. On the hourly tier this row may be a WAITFOR shell, which raw query_stats filters out."
                     : r.DistinctTexts > 1
