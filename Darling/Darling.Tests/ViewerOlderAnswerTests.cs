@@ -657,6 +657,9 @@ public sealed class ViewerOlderAnswerTests
     public void AnIncidentLink_ToTheGridOnScreen_HidesItsOlderRows() => RunThemed(async () =>
     {
         var tab = PostgresTab(engineKind: null);
+        /* A read of NoStore can fail before the link's first wait, so the deadlock read is held. */
+        var read = new TaskCompletionSource<List<ViewerDeadlockRow>>();
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads { DeadlockLoad = (_, _) => read.Task };
         tab.InnerTabs.SelectedIndex = ViewerServerTab.BlockingInnerTabIndex;
         var grid = (DataGrid)tab.FindName("DeadlockGrid");
         tab.SetToolbarWindowUtc(Day, Day.AddHours(3));
@@ -667,6 +670,7 @@ public sealed class ViewerOlderAnswerTests
         var link = tab.DeepLinkToIncidentAsync(AlertChainView.Deadlocks, Day.AddHours(3), Day.AddHours(6));
         Assert.True(SaysLoading(grid));
         Assert.Empty(grid.Items);
+        read.SetException(new InvalidOperationException("ended"));
         await Record.ExceptionAsync(() => link);
     });
 
