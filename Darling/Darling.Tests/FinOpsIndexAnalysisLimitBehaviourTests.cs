@@ -76,6 +76,20 @@ public sealed class FinOpsIndexAnalysisLimitBehaviourTests
         Assert.Equal("Alpha", run.GetProperty("filtered").GetProperty("reads")[0].GetProperty("database_name").GetString());
     }
 
+    /// <summary>#13901: a script of several lines, or a long note, takes one line of its row until it is opened.</summary>
+    [Fact]
+    public void ALongTextTakesOneLineOfItsRow_AndOpensOnAClick()
+    {
+        var cells = Run().GetProperty("longCells").EnumerateArray().ToArray();
+        Assert.Equal(4, cells.Length);
+        Assert.All(cells, cell =>
+        {
+            Assert.True(cell.GetProperty("oneLine").GetBoolean());
+            Assert.True(cell.GetProperty("opens").GetBoolean());
+            Assert.Equal(cell.GetProperty("text").GetString(), cell.GetProperty("title").GetString());
+        });
+    }
+
     [Fact]
     public void ACutListSaysItStopsAtTheLimit_HowManyAreNotShown_AndWhereToNarrowIt()
     {

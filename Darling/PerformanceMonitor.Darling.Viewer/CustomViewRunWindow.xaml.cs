@@ -189,6 +189,11 @@ public partial class CustomViewRunWindow : Window
             host.Children.Add(Muted(text));
         }
 
+        if (run.Payload["partial_bucket_note"] is JsonValue partial && partial.TryGetValue<string>(out var partialText))
+        {
+            host.Children.Add(Muted(partialText));
+        }
+
         /* #7668: the run's warnings for a panel that will not draw what its author meant (a /sec counter charted as its running total). */
         if (run.Payload["warnings"] is JsonArray warnings)
         {

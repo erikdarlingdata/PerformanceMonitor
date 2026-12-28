@@ -121,6 +121,24 @@ public sealed class ComposeRollupEdgesLiveTests
             Assert.Contains("hourly", (string?)answer["notice"] ?? string.Empty, StringComparison.Ordinal);
         });
 
+    /// <summary>#13901: a series of sums says when its window starts or ends inside a bucket. An average is not lower for a shorter bucket.</summary>
+    [Theory]
+    [InlineData("sum", "2026-01-03T20:40:00Z", "2026-01-05T12:37:21Z", "The first and last points count only part of an hour.")]
+    [InlineData("sum", "2026-01-03T20:40:00Z", "2026-01-04T06:00:00Z", "The first point counts only part of an hour.")]
+    [InlineData("sum", "2026-01-03T20:00:00Z", "2026-01-05T12:37:21Z", "The last point counts only part of an hour.")]
+    [InlineData("sum", "2026-01-03T20:00:00Z", "2026-01-04T06:00:00Z", null)]
+    [InlineData("avg", "2026-01-03T20:40:00Z", "2026-01-05T12:37:21Z", null)]
+    public async Task AnHourlySeries_SaysWhichPointsAreNotWhole(string aggregate, string start, string end, string? note) =>
+        await RunAsync(async (source, ct) =>
+        {
+            var answer = await PanelJsonAsync(source, "\"aggregate\":\"" + aggregate + "\",\"timeBucket\":\"hour\",\"viz\":\"line\"",
+                DateTime.Parse(start, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal),
+                DateTime.Parse(end, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal), ct);
+
+            Assert.True(answer["rows"]!.AsArray().Count > 2);
+            Assert.Equal(note, (string?)answer["partial_bucket_note"]);
+        });
+
     private static double? Value(JsonObject answer) => answer["rows"]!.AsArray().SingleOrDefault()?["value"]?.GetValue<double>();
 
     private static Task<JsonObject> PanelAsync(NpgsqlDataSource source, string aggregate, DateTime start, DateTime end, CancellationToken ct) =>

@@ -77,6 +77,9 @@ public sealed record ComposeCompiled(string Sql, IReadOnlyList<NpgsqlParameter> 
 
     /// <summary>#10279: the scoped server names the <see cref="ServerIdsParameter"/> resolves; null when it is null.</summary>
     public IReadOnlyList<string>? ServerScopeNames { get; init; }
+
+    /// <summary>The width a time series is drawn at, with <see cref="ComposeTimeBucket.Auto"/> resolved. None for any other panel.</summary>
+    public ComposeTimeBucket Bucket { get; init; }
 }
 
 /// <summary>
@@ -1355,6 +1358,7 @@ public static class ComposeCompiler
         return (new ComposeCompiled(sql.ToString(), p.Parameters, route)
         {
             FoldsAdHocHandles = adHocFold,
+            Bucket = effectiveBucket,
             ServerIdsParameter = p.ServerIds,
             ServerScopeNames = p.ServerIds is null ? null : context.Servers,
         }, null);
