@@ -234,6 +234,9 @@ public partial class QueryStoreHistoryWindow : Window
         try
         {
             var plan = await _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, rowPlanId);
+            /* A closed window shows no dialog (#13503, #13834). */
+            if (this.IsGone()) return;
+
             if (string.IsNullOrEmpty(plan))
             {
                 MessageBox.Show(this, "No plan stored for this plan ID.",
@@ -246,6 +249,8 @@ public partial class QueryStoreHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"Could not read this Query Store plan from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally

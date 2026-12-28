@@ -196,6 +196,9 @@ public partial class ProcedureHistoryWindow : Window
         try
         {
             var read = await _dataService.GetProcedureStatsPlanAsync(_serverId, _databaseName, _schemaName, _objectName, row?.PlanHandle);
+            /* A closed window shows no dialog (#13503, #13834). */
+            if (this.IsGone()) return;
+
             var plan = read?.PlanXml;
             if (string.IsNullOrEmpty(plan))
             {
@@ -219,6 +222,8 @@ public partial class ProcedureHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"Could not read the plan for this procedure from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally

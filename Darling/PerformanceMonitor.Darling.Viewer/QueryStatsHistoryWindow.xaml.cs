@@ -192,6 +192,9 @@ public partial class QueryStatsHistoryWindow : Window
         try
         {
             var read = await _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, row?.QueryPlanHash, row?.PlanHandle);
+            /* A closed window shows no dialog (#13503, #13834). */
+            if (this.IsGone()) return;
+
             var plan = read?.PlanXml;
             /* The file is named for the plan inside it, which on a fallback is not the clicked row's plan. */
             var planHash = read?.PlanId;
@@ -216,6 +219,8 @@ public partial class QueryStatsHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"Could not read the plan for this query from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally

@@ -206,6 +206,9 @@ public partial class QueryStatsHistoryWindow : Window
         {
             var source = "collected data";
             var read = await FetchRowPlanAsync(RowOf(sender), () => source = "live server");
+            /* A closed window shows no dialog (#13503, #13834). */
+            if (this.IsGone()) return;
+
             var plan = read.PlanXml;
 
             if (string.IsNullOrEmpty(plan))
@@ -227,6 +230,8 @@ public partial class QueryStatsHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show($"Could not download the plan: {DuckDbMemoryLimitSetting.Describe(ex)}. If this repeats, check the Lite log.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
