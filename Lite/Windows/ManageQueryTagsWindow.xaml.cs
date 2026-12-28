@@ -244,6 +244,9 @@ public partial class ManageQueryTagsWindow : Window
     /// <summary>Runs one write and reloads. Null when it was saved, otherwise what to show.</summary>
     private async Task<(string Text, MessageBoxImage Icon)?> TryWriteAsync(string doing, string logAction, Func<Task<QueryTagWriteOutcome>> write)
     {
+        /* The disabled work area loses the keyboard, and the reload replaces the rows of the tag tree and both lists. */
+        var focused = System.Windows.Input.FocusManager.GetFocusedElement(this) as UIElement;
+        var list = focused is null ? null : new UIElement[] { TagTree, RuleGrid, AssignGrid }.FirstOrDefault(c => c.IsAncestorOf(focused));
         WorkArea.IsEnabled = false;
         StatusText.Text = StoreBusyReport.WaitingText(doing);
         try
@@ -280,6 +283,7 @@ public partial class ManageQueryTagsWindow : Window
         finally
         {
             WorkArea.IsEnabled = true;
+            PerformanceMonitor.Ui.ServerListKeyboard.RestoreFocus(this, focused is { IsVisible: false } ? list : focused);
         }
     }
 

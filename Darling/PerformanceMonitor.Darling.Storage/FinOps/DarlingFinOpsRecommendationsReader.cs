@@ -89,6 +89,15 @@ LEFT JOIN LATERAL (
         WHERE n.server_id = props.server_id
         AND   n.collection_time >= COALESCE(ag_role.taken, props.collection_time) - INTERVAL '1 hour'
     )
+    AND   NOT EXISTS
+    (
+        SELECT 1
+        FROM collection_log AS g
+        WHERE g.server_id = props.server_id
+        AND   g.collection_time > d.collection_time
+        AND   g.collector_name = 'dag_link_states'
+        AND   " + DistributedGroupRole.EmptyRunSql + @"
+    )
 ) AS dag ON true";
 
     /// <summary>7-day P95 of Total Server Memory (MB) + sample count, for the memory right-sizing checks. $1 server_id, $2 cutoff (naive UTC).</summary>
