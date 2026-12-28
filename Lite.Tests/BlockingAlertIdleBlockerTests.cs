@@ -113,8 +113,9 @@ public sealed class BlockingAlertIdleBlockerTests : IClassFixture<SharedDuckDbFi
         string table, DateTime at, int blocked, int blocking, string? status, int? openTransactions, int serverId = ServerId) =>
         ExecAsync($"INSERT INTO {table} ({(table == Report ? "blocked_report_id" : "collection_id")}, collection_time, server_id, server_name, event_time, database_name, "
             + "blocked_spid, blocking_spid, wait_time_ms, lock_mode, contentious_object, blocked_sql_text, blocking_sql_text, blocking_status, blocking_open_transaction_count, "
-            + (table == Report ? "blocking_last_batch_completed" : "blocking_last_request_end_time")
-            + ") VALUES ($1, $2, $3, 'TestSrv', $2, 'Shop', $4, $5, 20000, 'X', 'Shop.dbo.Orders', 'UPDATE dbo.Orders SET a = 1', 'SELECT DB_NAME()', $6, $7, $8)",
+            + (table == Report ? "blocking_last_batch_completed" : "blocking_last_request_end_time, monitor_loop")
+            + ") VALUES ($1, $2, $3, 'TestSrv', $2, 'Shop', $4, $5, 20000, 'X', 'Shop.dbo.Orders', 'UPDATE dbo.Orders SET a = 1', 'SELECT DB_NAME()', $6, $7, $8"
+            + (table == Report ? ")" : ", 1)"),
             _nextId++, at, serverId, blocked, blocking, status, openTransactions, status is null ? (DateTime?)null : at.AddMinutes(-301));
 
     private async Task ExecAsync(string sql, params object?[] values)
