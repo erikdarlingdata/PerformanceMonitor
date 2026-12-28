@@ -203,6 +203,40 @@ public sealed class StorageGrowthNewTableCutLiveTests
         Assert.Equal(("dbo.Returns", day2, 90d), (sample.ObjectKey, sample.Day, sample.ReservedMb));
     }
 
+    /// <summary>#13954: the objects level counts the tables ranked, not the rows its own cap let through. A table missing from the newest snapshot is not ranked.</summary>
+    [Fact]
+    public async Task TheObjectsLevel_CountsEveryRankedTable_AndIsTruncatedOnlyWhenOneIsLeftOut()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live storage growth test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var c = new NpgsqlConnection(scratch.ConnectionString);
+        await c.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(c, ct);
+        await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var newest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-1);
+        await SeedAsync(c, "Dropped", newest.AddDays(-5), 10m, ct);
+        for (var i = 1; i <= 20; i++) await SeedAsync(c, "T" + i, newest, i, ct);
+
+        async Task<(int Count, bool Truncated, int Rows)> ReadAsync(int hoursBack, int limit)
+        {
+            using var answer = System.Text.Json.JsonDocument.Parse(await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpFinOpsTools.ReadStorageGrowthAsync(
+                ds, (ServerId, ServerName, ServerName), hoursBack, limit, "cutdb", null, ct));
+            var objects = answer.RootElement.GetProperty("objects");
+            return (objects.GetProperty("object_count").GetInt32(), objects.GetProperty("truncated").GetBoolean(), objects.GetProperty("rows").GetArrayLength());
+        }
+
+        Assert.Equal((20, false, 20), await ReadAsync(24, 20));
+        await SeedAsync(c, "T21", newest, 21m, ct);
+        Assert.Equal((21, true, 20), await ReadAsync(24, 20));
+        Assert.Equal((21, true, 3), await ReadAsync(24, 3));
+        Assert.Equal((21, true, 12), await ReadAsync(2160, 20));
+    }
+
     /// <summary>#13831: databases of equal growth are listed by current size, largest first.</summary>
     [Fact]
     public async Task DatabasesOfEqualGrowth_AreListedByCurrentSize()

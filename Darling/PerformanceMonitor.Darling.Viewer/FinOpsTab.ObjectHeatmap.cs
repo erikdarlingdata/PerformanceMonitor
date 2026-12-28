@@ -258,7 +258,7 @@ public partial class FinOpsTab
             {
                 var (objects, samples) = answer.Heatmap;
                 ViewerServerTab.ClientStep(timer, "object growth grid and heatmap", () => BindFinOpsObjectGrowth(databaseName, objects, samples));
-                FinOpsStorageCount(FinOpsStorageDrillLevel.Objects).Text = ObjectGrowthText.Count(objects.Count);
+                FinOpsStorageCount(FinOpsStorageDrillLevel.Objects).Text = ObjectGrowthText.Count(objects.Count, answer.Heatmap.ObjectCount);
                 FinOpsObjectGrowthSpan.Text = ObjectGrowthText.Span(answer.Heatmap.GrowthFrom, answer.Heatmap.GrowthTo,
                     at => ViewerTimeHelper.FormatForDisplay(at, answer.Zone, "yyyy-MM-dd HH:mm"));
                 FinOpsObjectGrowthSpan.Visibility = FinOpsObjectGrowthSpan.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

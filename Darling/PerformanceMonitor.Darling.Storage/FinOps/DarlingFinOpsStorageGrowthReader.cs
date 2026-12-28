@@ -400,7 +400,7 @@ WHERE server_id = $1 AND database_name = $2 AND collection_time >= $4 AND collec
 ORDER BY GREATEST(collection_time - $3, $3 - collection_time), collection_time DESC
 LIMIT 1";
 
-    /// <summary>Ranked top-N object growth summary for the object drill (#1138 §3A). $1 server_id, $2 database, $3 latest instant, $4 baseline instant, $5 topN. The baseline comes from <see cref="ObjectGrowthBaselineSql"/>, else <see cref="ObjectGrowthBoundsSql"/>.</summary>
+    /// <summary>Ranked top-N object growth summary for the object drill (#1138 §3A). $1 server_id, $2 database, $3 latest instant, $4 baseline instant, $5 topN. The baseline comes from <see cref="ObjectGrowthBaselineSql"/>, else <see cref="ObjectGrowthBoundsSql"/>. Every row's object_count is the number of tables ranked, before the LIMIT (#13954).</summary>
     public const string ObjectGrowthSummarySql = @"
 WITH latest AS (
     SELECT schema_name, table_name,
@@ -425,7 +425,8 @@ SELECT
     l.cur_used_mb,
     l.cur_rows,
     l.index_count,
-    l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0) AS growth_mb
+    l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0) AS growth_mb,
+    COUNT(*) OVER () AS object_count
 FROM latest l
 LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table_name
 ORDER BY growth_mb DESC NULLS LAST, l.cur_reserved_mb DESC NULLS LAST, l.schema_name, l.table_name
@@ -507,6 +508,7 @@ ORDER BY schema_name, table_name, the_day";
     {
         var objects = new List<ObjectSizeGrowthDto>();
         var samples = new List<FinOpsObjectDaySample>();
+        var objectCount = 0;
 
         /* #4227: bounds computed once, then handed to both statements below as exact instants instead of
            each re-deriving them via its own `bounds` CTE. */
@@ -531,7 +533,7 @@ ORDER BY schema_name, table_name, the_day";
            that case, so this is the same empty result without issuing either statement. */
         if (latestTime is not DateTime latest || earliestTime is not DateTime baseline)
         {
-            return new(objects, samples, null, null);
+            return new(objects, samples, null, null, objectCount);
         }
 
         var mark = latest.AddDays(-daysBack);
@@ -561,6 +563,7 @@ ORDER BY schema_name, table_name, the_day";
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
+                objectCount = Convert.ToInt32(reader.GetValue(7), CultureInfo.InvariantCulture);
                 var current = reader.IsDBNull(2) ? 0m : Convert.ToDecimal(reader.GetValue(2));
                 /* One snapshot only: null, not 0. A table missing from the baseline snapshot was created since and counts its whole size (its percent stays null: it grew from nothing); an existing table whose baseline size is NULL also counts its whole current size, because COALESCE treats it like a new table, and that is rare. */
                 decimal? growth = reader.IsDBNull(6) || latest == baseline ? null : Convert.ToDecimal(reader.GetValue(6));
@@ -599,7 +602,7 @@ ORDER BY schema_name, table_name, the_day";
             }
         }
 
-        return new(objects, samples, baseline == latest ? null : baseline, latest);
+        return new(objects, samples, baseline == latest ? null : baseline, latest, objectCount);
     }
 
     /// <summary>Per-index size + usage for one object at its database's latest snapshot (Storage Growth index drill).

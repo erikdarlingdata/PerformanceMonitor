@@ -435,6 +435,7 @@ ORDER BY lower(database_name), database_name";
 
         var objects = new List<ObjectSizeGrowthRow>();
         var samples = new List<FinOpsObjectDaySample>();
+        var objectCount = 0;
 
         /* One row per snapshot and table. Each use of the view opens every archive file again (#13831), so one read covers the window and
            the baseline of a database collected in the last day. Only a database whose newest snapshot is older needs a second one. */
@@ -479,7 +480,7 @@ GROUP BY collection_time, schema_name, table_name";
         /* No row in the window: both reads below would match nothing. */
         if (latestTime is not DateTime newest || earliestTime is not DateTime baseline)
         {
-            return new(objects, samples, null, null);
+            return new(objects, samples, null, null, objectCount);
         }
 
         /* The rule of the table sizes read: the snapshot nearest the mark, the later one on a tie. */
@@ -529,7 +530,8 @@ SELECT
     CASE
         WHEN $1 = $2 THEN NULL
         ELSE l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0)
-    END AS growth_mb
+    END AS growth_mb,
+    COUNT(*) OVER () AS object_count
 FROM latest l
 LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table_name
 ORDER BY growth_mb DESC NULLS LAST, l.cur_reserved_mb DESC NULLS LAST, l.schema_name, l.table_name
@@ -540,6 +542,7 @@ LIMIT {topN}";
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
+                objectCount = Convert.ToInt32(reader.GetValue(7));
                 var current = reader.IsDBNull(2) ? 0m : Convert.ToDecimal(reader.GetValue(2));
                 /* One snapshot only: null, not 0. A table missing from the baseline snapshot was created since and counts its whole size (its percent stays null: it grew from nothing); an existing table whose baseline size is NULL also counts its whole current size, because COALESCE treats it like a new table, and that is rare. */
                 decimal? growth = reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6));
@@ -561,7 +564,7 @@ LIMIT {topN}";
 
         if (objects.Count == 0)
         {
-            return new(objects, samples, growthFrom, newest);
+            return new(objects, samples, growthFrom, newest, objectCount);
         }
 
         // Query 2: the daily reserved-MB series of the tables Query 1 found.
@@ -618,7 +621,7 @@ ORDER BY schema_name, table_name, the_day";
             }
         }
 
-        return new(objects, samples, growthFrom, newest);
+        return new(objects, samples, growthFrom, newest, objectCount);
     }
 
     /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here and was not recently (#13735, #13760).
