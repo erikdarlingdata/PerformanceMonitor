@@ -708,7 +708,7 @@ sc create "PerformanceMonitor Darling" binPath= "\"C:\Program Files\PerformanceM
 
 The installer script does not set failure actions, so this path does not set them either.
 
-`install-darling.ps1` (which the MSI also runs) and `upgrade-darling.ps1` set the service's preshutdown time-out to 315 seconds (#11703). The service stops the bundled PostgreSQL when Windows asks it to prepare for a shutdown, and Windows waits only 10 seconds for that by default. The service gives its own stop up to 300 seconds, which is its web, MCP, metrics and Slack parts (up to 40 seconds), the worker's drains and flushes (up to 50 seconds) and the store's stop (up to 210 seconds), and the extra 15 seconds are for the process to exit. `sc.exe` has no switch for the time-out. A hand install adds the registry value below, which Windows reads at its next restart, and `upgrade-darling.ps1` later sets it at once.
+`install-darling.ps1` (which the MSI also runs) and `upgrade-darling.ps1` set the service's preshutdown time-out to 315 seconds (#11703). The service stops the bundled PostgreSQL when Windows asks it to prepare for a shutdown, and Windows waits only 10 seconds for that by default. The service gives its own stop up to 300 seconds. Its web, MCP, metrics and Slack parts take up to 40 seconds. The worker's drains and flushes take up to 50 seconds, and the store's stop takes up to 210 seconds. The extra 15 seconds are for the process to exit. `sc.exe` has no switch for the time-out. A hand install adds the registry value below, which Windows reads at its next restart, and `upgrade-darling.ps1` later sets it at once.
 
 ```
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\PerformanceMonitor Darling" /v PreshutdownTimeout /t REG_DWORD /d 315000 /f
