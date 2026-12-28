@@ -2753,11 +2753,11 @@ function Invoke-ScWithQuotedBinPath([string]$verb, [string]$restOfLine) {
 # Windows signals the store's hidden console (a PostgreSQL 18 shutdown checkpoint under live writers is the PANIC and the crash
 # recovery on the next start). SCM waits at most the service's preshutdown timeout for it to report STOPPED, and the default is
 # 10 seconds since Windows 10 1703 (3 minutes before that), which the worker's stop (its drains and flushes, up to 50 seconds,
-# and the store's pg_ctl stop, up to 90) can outlast. 155 seconds is the service's host shutdown timeout of 140 seconds
+# and the store's pg_ctl stop, up to 210) can outlast. 275 seconds is the service's host shutdown timeout of 260 seconds
 # (DarlingWindowsServiceLifetime.ServiceShutdownTimeout, set only for a service) plus 15 for the process to exit. Keep it equal to
 # DarlingWindowsServiceLifetime.PreshutdownTimeout, upgrade-darling.ps1 and docs/darling/install.md. ChangeServiceConfig2 reaches SCM
 # at once, where a direct write of the PreshutdownTimeout registry value is read only at the next boot, and sc.exe has no switch for it.
-$preshutdownTimeoutMilliseconds = 155000
+$preshutdownTimeoutMilliseconds = 275000
 function Set-DarlingPreshutdownTimeout([string]$name, [int]$milliseconds) {
     if (-not ('DarlingScmPreshutdown' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -2862,7 +2862,7 @@ elseif ($existing) {
     Write-Host "Service already exists - upgrading its binPath in place (config, store data, and credentials untouched)."
     if ($existing.Status -ne 'Stopped') {
         Stop-Service -Name $serviceName -Force
-        (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+        (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(5))
     }
 
     $scExit = Invoke-ScWithQuotedBinPath 'config' ''

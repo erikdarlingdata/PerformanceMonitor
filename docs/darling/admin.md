@@ -516,7 +516,7 @@ Before you start, know that the uninstall does not touch the monitored servers. 
 Without `-PurgeData`:
 
 1. Run `.\uninstall-darling.ps1`.
-2. The script stops the service and waits up to 90 seconds. Then it deletes the service. It removes the scoped Windows Firewall rules that the installer made and the **Darling Viewer** shortcuts. It also removes any direct grant that the installer gave an account on `darling.json` and the store.
+2. The script stops the service and waits up to 5 minutes. Then it deletes the service. It removes the scoped Windows Firewall rules that the installer made and the **Darling Viewer** shortcuts. It also removes any direct grant that the installer gave an account on `darling.json` and the store.
 3. It leaves the program folder, `darling.json` and `C:\ProgramData\PerformanceMonitorDarling` in place. That folder holds the store with all collected history, the credential files and the logs.
 
 Running `install-darling.ps1` again restores the install.
