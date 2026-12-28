@@ -212,6 +212,58 @@ public sealed class ViewerSubTabPickCancelTests
         Assert.True(loads > loadsWhileAway, "the return loaded nothing");
     }
 
+    /* #13891: the page is back on screen before its stopped load has ended. The load that follows fills the page, so until then it says that it is
+       loading and not that there is nothing. */
+    [Fact]
+    public void AReturnBeforeTheStoppedLoadHasEnded_KeepsLoading()
+    {
+        var stoppedByLeaving = false;
+        var loadingBefore = false;
+        var loadingAfter = false;
+        RunThemed(async () =>
+        {
+            var heldStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tab = NewTab(16, "leave-return-alias", [], []);
+            tab.LoadStartHook = async (_, token) =>
+            {
+                heldStarted.TrySetResult(token);
+                await release.Task;
+                token.ThrowIfCancellationRequested();
+            };
+            ((TabControl)tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.RunningJobsInnerTabIndex;
+            var grid = (DataGrid)tab.FindName("RunningJobsGrid");
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var first = tab.RefreshActiveInnerTabAsync();
+                Assert.Same(heldStarted.Task, await Task.WhenAny(heldStarted.Task, Task.Delay(Bound)));
+                loadingBefore = PerformanceMonitor.Ui.EmptyState.IsShowingLoading(grid);
+
+                window.Hide();
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
+                stoppedByLeaving = (await heldStarted.Task).IsCancellationRequested;
+                StaTestThread.ShowOffScreen(window);
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
+
+                release.SetResult();
+                await Task.WhenAny(first, Task.Delay(Bound));
+                Assert.True(first.IsCompleted, "the stopped refresh did not end");
+                loadingAfter = PerformanceMonitor.Ui.EmptyState.IsShowingLoading(grid);
+            }
+            finally
+            {
+                release.TrySetResult();
+                window.Close();
+            }
+        });
+
+        Assert.True(loadingBefore, "the page did not say that it was loading");
+        Assert.True(stoppedByLeaving, "leaving did not stop the load");
+        Assert.True(loadingAfter, "the page stopped saying that it was loading before the next load");
+    }
+
     /* The cancel reaches a store read the tab's loaders start without a token. The store here accepts the connection, finishes the startup
        and then never answers the query, and the connection's command timeout is thirty seconds away, so the read ends inside the bound only
        because the scope's token cancelled it. */

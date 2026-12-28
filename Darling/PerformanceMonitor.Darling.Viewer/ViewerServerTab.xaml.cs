@@ -565,6 +565,7 @@ public partial class ViewerServerTab : UserControl
                     await Timed(timer, "collection interval read", UpdateSampleIntervalAsync());
                     /* The first pass hands this refresh's clock on, so the sub-tab's reads land in the same line; a second pass
                        (the reader switched tabs mid-load) is an ordinary load on its own clock. */
+                    bool stopped;
                     using (var pass = new CancellationTokenSource())
                     {
                         if (_left)
@@ -587,12 +588,15 @@ public partial class ViewerServerTab : UserControl
                             _loadPassName = null;
                             _loadPassSurface = null;
                         }
+
+                        stopped = pass.IsCancellationRequested;
                     }
 
                     timer = null;
                     /* #8647: whatever on the sub-tab still says "Loading..." after its read was never filled; it must not outlive the read. */
-                    /* #13885: a load that is asked for already answers for the newer pick, so its "Loading..." stays. */
-                    if (InnerTabs.SelectedIndex == loadedTab && !_refreshRequested) FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+                    /* #13885: a load that is asked for already answers for the newer pick, so its "Loading..." stays. #13891: so does a stopped load's, for the
+                       load of the return. */
+                    if (InnerTabs.SelectedIndex == loadedTab && !_refreshRequested && !stopped) FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
                 }
                 while (InnerTabs.SelectedIndex != loadedTab);
 

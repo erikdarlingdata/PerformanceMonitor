@@ -30,6 +30,9 @@ public partial class FinOpsTab : UserControl
 
     private bool _suppressLockingDbChange;
 
+    /* #13891: the database list's newest read has not ended, was stopped or failed. */
+    private bool _lockingDbListDue;
+
     /// <summary>Entry point (refresh / server change): reset to the grid, repopulate the DB selector, load.</summary>
     private async Task LoadIndexLockingAsync(int serverId)
     {
@@ -46,6 +49,7 @@ public partial class FinOpsTab : UserControl
         if (_dataService == null) return;
 
         var gen = _loads.Claim(nameof(PopulateLockingDbSelectorAsync));
+        _lockingDbListDue = true;
 
         try
         {
@@ -53,6 +57,7 @@ public partial class FinOpsTab : UserControl
             var lockingFilter = SelectedDatabaseFilter();
             var dbs = await Task.Run(() => _dataService.GetIndexLockingDatabasesAsync(serverId, lockingFilter));
             if (_loads.Superseded(nameof(PopulateLockingDbSelectorAsync), gen)) return;
+            _lockingDbListDue = false;
             BindLockingDbSelector(dbs);
             MarkShown(LockingDbSelector, serverId, gen);
         }
@@ -157,8 +162,9 @@ public partial class FinOpsTab : UserControl
         if (_suppressLockingDbChange || !IsLoaded || _dataService == null) return;
         if (GetSelectedServerId() == 0) return;
         ShowLockingView(LockingLevel.Parent);
-        /* The same key as the whole panel: a pick takes the place of a load that still reads the grid for the pick before. */
-        await LoadShownAsync(nameof(LoadIndexLockingAsync), LoadIndexLockingGridAsync);
+        /* The same key as the whole panel: a pick takes the place of a load that still reads the grid for the pick before, and of the list read when
+           that has not ended. */
+        await LoadShownAsync(nameof(LoadIndexLockingAsync), _lockingDbListDue ? LoadIndexLockingAsync : LoadIndexLockingGridAsync);
     }
 
     private void IndexLockingGrid_DoubleClick(object sender, MouseButtonEventArgs e)

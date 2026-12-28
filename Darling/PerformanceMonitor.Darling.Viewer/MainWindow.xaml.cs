@@ -1164,7 +1164,8 @@ public partial class MainWindow : Window
 
             /* The read succeeded, so a message put up by an earlier failed reload no longer describes the store. */
             _serverListReadFailed = false;
-            if (_storeUnavailable)
+            var storeIsBack = _storeUnavailable;
+            if (storeIsBack)
             {
                 ClearStoreUnavailable();
             }
@@ -1220,9 +1221,10 @@ public partial class MainWindow : Window
                 RestoreSidebarSelection(sidebarRow);
 
                 /* With no sidebar row the restore loads nothing, so a FinOps or Recommendations tab on screen that moved to another server asks
-                   for its load here. */
+                   for its load here, and so does any tab when the store is back. */
                 if (sidebarRow is null
-                    && ((finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
+                    && (storeIsBack
+                        || (finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
                         || (recommendationsMoved && ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))))
                 {
                     _ = RefreshVisibleAsync();
@@ -1384,7 +1386,8 @@ public partial class MainWindow : Window
                     }
                     /* #13676: a pick made during the list read has its own load: a sidebar click asked for another pass of this lane, and the
                        tab's picker has begun one. A load here would read that server twice. */
-                    if (!_refreshLanes.FleetPassRequested && (moved || FinOpsContent.RefreshesBegun == begunBefore))
+                    /* #13891: a tab left during the list read loads on the return. */
+                    if (ReferenceEquals(MainTabs.SelectedItem, FinOpsTab) && !_refreshLanes.FleetPassRequested && (moved || FinOpsContent.RefreshesBegun == begunBefore))
                     {
                         await FinOpsContent.RefreshActiveSubTabAsync();
                     }
