@@ -189,6 +189,12 @@ public partial class FinOpsTab
             FinOpsProvisioningStatusBorder.Visibility = Visibility.Collapsed;
         }
 
+        /* #13957: the panels below the figures say so too. They bind after the summary shows. */
+        foreach (var panel in new FrameworkElement[] { FinOpsTopTotalGrid, FinOpsTopAvgGrid, FinOpsProvisioningTrendGrid })
+        {
+            ReadParts[panel].Loading(server.ServerId);
+        }
+
         bool Picked() => IsPicked(server);
 
         UtilizationEfficiencyRow? data = null;
@@ -202,7 +208,7 @@ public partial class FinOpsTab
                     ViewerServerTab.ClientStep(timer, "utilization summary", () => ShowNoUtilization(server));
                 }
             },
-            Picked, () => ShowFailedRead(server, FinOpsSummaryContent, FinOpsTopTotalGrid, FinOpsDbSizeChart, FinOpsProvisioningTrendGrid));
+            Picked, () => ShowFailedRead(server, FinOpsSummaryContent, FinOpsTopTotalGrid, FinOpsTopAvgGrid, FinOpsDbSizeChart, FinOpsProvisioningTrendGrid));
         if (!answered || data is null || ViewerReadScope.Current.IsCancellationRequested)
         {
             return answered;
@@ -237,8 +243,10 @@ public partial class FinOpsTab
             {
                 FinOpsTopTotalGrid.ItemsSource = topConsumers.ByTotal;
                 FinOpsTopAvgGrid.ItemsSource = topConsumers.ByAvg;
+                FinOpsTopTotalMessage.Visibility = FinOpsTopAvgMessage.Visibility = Visibility.Collapsed;
                 MarkShown(FinOpsTopTotalGrid, server);
-            }), Picked, () => ShowFailedRead(server, FinOpsTopTotalGrid)),
+                MarkShown(FinOpsTopAvgGrid, server);
+            }), Picked, () => ShowFailedRead(server, FinOpsTopTotalGrid, FinOpsTopAvgGrid)),
             _finopsUtilizationLoads.ApplyAsync(token, async () =>
             {
                 await Task.WhenAll(sizesRead, summaryRead);
@@ -258,6 +266,7 @@ public partial class FinOpsTab
             _finopsUtilizationLoads.ApplyAsync(token, () => trendRead, trend => ViewerServerTab.ClientStep(timer, "provisioning trend bind", () =>
             {
                 FinOpsProvisioningTrendGrid.ItemsSource = trend;
+                FinOpsProvisioningTrendMessage.Visibility = Visibility.Collapsed;
                 MarkShown(FinOpsProvisioningTrendGrid, server);
             }), Picked, () => ShowFailedRead(server, FinOpsProvisioningTrendGrid)));
         return applied.Contains(true);
@@ -272,8 +281,10 @@ public partial class FinOpsTab
         EmptyTopConsumers();
         EmptyDatabaseSizeChart();
         FinOpsProvisioningTrendGrid.ItemsSource = null;
+        FinOpsTopTotalMessage.Visibility = FinOpsTopAvgMessage.Visibility = FinOpsProvisioningTrendMessage.Visibility = Visibility.Collapsed;
         MarkShown(FinOpsSummaryContent, server);
         MarkShown(FinOpsTopTotalGrid, server);
+        MarkShown(FinOpsTopAvgGrid, server);
         MarkShown(FinOpsDbSizeChart, server);
         MarkShown(FinOpsProvisioningTrendGrid, server);
     }

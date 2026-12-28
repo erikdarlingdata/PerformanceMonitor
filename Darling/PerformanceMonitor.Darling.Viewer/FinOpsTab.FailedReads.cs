@@ -85,9 +85,10 @@ public partial class FinOpsTab
             UpdateUtilizationSummary(null);
             FinOpsSummaryContent.Visibility = Visibility.Collapsed;
         }),
-        [FinOpsTopTotalGrid] = new(FinOpsUtilizationSubTabIndex, null, null, EmptyTopConsumers),
+        [FinOpsTopTotalGrid] = new(FinOpsUtilizationSubTabIndex, FinOpsTopTotalMessage, null, () => FinOpsTopTotalGrid.ItemsSource = null),
+        [FinOpsTopAvgGrid] = new(FinOpsUtilizationSubTabIndex, FinOpsTopAvgMessage, null, () => FinOpsTopAvgGrid.ItemsSource = null),
         [FinOpsDbSizeChart] = new(FinOpsUtilizationSubTabIndex, null, null, EmptyDatabaseSizeChart),
-        [FinOpsProvisioningTrendGrid] = new(FinOpsUtilizationSubTabIndex, null, null, () => FinOpsProvisioningTrendGrid.ItemsSource = null),
+        [FinOpsProvisioningTrendGrid] = new(FinOpsUtilizationSubTabIndex, FinOpsProvisioningTrendMessage, null, () => FinOpsProvisioningTrendGrid.ItemsSource = null),
         [FinOpsDatabaseResourcesDataGrid] = new(FinOpsDatabaseResourcesSubTabIndex, FinOpsNoDatabaseResourcesMessage, FinOpsDbResourcesCountIndicator, () =>
         {
             FinOpsDbResourcesNote.Text = "";

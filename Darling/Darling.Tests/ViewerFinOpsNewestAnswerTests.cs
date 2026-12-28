@@ -16,6 +16,7 @@ using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -110,6 +111,29 @@ public sealed class ViewerFinOpsNewestAnswerTests
 
             /* Only a load that showed something says that the tab was refreshed. */
             Assert.Equal(meanwhile == Meanwhile.AnotherServer ? 0 : 1, status.Count);
+        });
+    }
+
+    /// <summary>#13957: the first load of Utilization says "Loading" in the panels it has not bound.</summary>
+    [Fact]
+    public void AFirstUtilizationLoad_SaysLoadingInItsListsAndTrend()
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var store = new HeldStore();
+            var tab = NewTab(store, 0);
+            var held = store.Hold();
+            var load = Load(tab);
+            await held.Reached;
+
+            foreach (var name in new[] { "FinOpsTopTotalMessage", "FinOpsTopAvgMessage", "FinOpsProvisioningTrendMessage" })
+            {
+                var message = (TextBlock)tab.FindName(name);
+                Assert.Equal((Visibility.Visible, ReadPart.LoadingText), (message.Visibility, message.Text));
+            }
+
+            held.Open();
+            await load;
         });
     }
 
