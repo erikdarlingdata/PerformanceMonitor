@@ -221,7 +221,7 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
     }
 
     /// <summary>
-    /// #13836: WAITFOR hashes that lead duration and executions, more of them than the first read ranks, change nothing: the list, the
+    /// #13836: WAITFOR hashes that lead duration and executions, more of them than the first read ranks, and one just below the places, change nothing: the list, the
     /// shares and the scores are those of the window without them. A hash with no stored text keeps its place.
     /// </summary>
     [Fact]
@@ -239,6 +239,9 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
             {
                 await Plant(connection, ct, DarlingMcpTestData.Naive(At), "0xWAIT" + i.ToString("D2"), "Db1", 5_000 + i, 10L, 900_000_000L + i, 1L, 1L, 1_024L);
             }
+
+            /* The first place on duration that is not shown. */
+            await Plant(connection, ct, DarlingMcpTestData.Naive(At), "0xWAITLOW", "Db1", 1L, 10L, 8_500_000L, 1L, 1L, 1_024L);
 
             await DarlingMcpTestData.ExecAsync(connection, ct,
                 "UPDATE query_stats SET query_text = CASE WHEN query_hash = '0xWAIT03' THEN 'waitfor (receive 1)' ELSE 'WAITFOR (RECEIVE 1)' END WHERE server_id = $1 AND query_hash LIKE '0xWAIT%'", ServerId);

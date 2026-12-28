@@ -2702,7 +2702,7 @@
                             <DataGridTextColumn.Header>
                                 <StackPanel Orientation="Horizontal">
                                     <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="CpuShare" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="CPU %" ToolTip="Share of all queries collected in the window, not only the listed ones." FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <TextBlock Text="CPU %" ToolTip="Share of all queries collected in the window other than WAITFOR statements, not only the listed ones." FontWeight="Bold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </DataGridTextColumn.Header>
                             <DataGridTextColumn.ElementStyle>
@@ -2724,7 +2724,7 @@
                             <DataGridTextColumn.Header>
                                 <StackPanel Orientation="Horizontal">
                                     <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DurationShare" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="Duration %" ToolTip="Share of all queries collected in the window, not only the listed ones." FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Duration %" ToolTip="Share of all queries collected in the window other than WAITFOR statements, not only the listed ones." FontWeight="Bold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </DataGridTextColumn.Header>
                             <DataGridTextColumn.ElementStyle>
@@ -2746,7 +2746,7 @@
                             <DataGridTextColumn.Header>
                                 <StackPanel Orientation="Horizontal">
                                     <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ReadsShare" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                    <TextBlock Text="Reads %" ToolTip="Share of all queries collected in the window, not only the listed ones." FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Reads %" ToolTip="Share of all queries collected in the window other than WAITFOR statements, not only the listed ones." FontWeight="Bold" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </DataGridTextColumn.Header>
                             <DataGridTextColumn.ElementStyle>

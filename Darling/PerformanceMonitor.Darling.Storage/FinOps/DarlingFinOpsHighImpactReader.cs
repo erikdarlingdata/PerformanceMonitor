@@ -765,6 +765,7 @@ ORDER BY d.position";
         DateTime? pickCeiling = null;
         var ceilingResolved = false;
         var limit = TopFill.FirstCandidates(topN);
+        var lookedUp = topN;
         for (var round = 1; ; round++)
         {
             var rows = await ReadRoutedCandidatesAsync(dataSource, serverId, cutoff, limit, commandTimeoutSeconds, route, nowUtc, cancellationToken);
@@ -773,11 +774,11 @@ ORDER BY d.position";
             while (true)
             {
                 (kept, fewest) = HighImpactPlaces.Cut(rows, s_measures, IsWaitFor, limit, topN);
-                var unread = kept.Where(r => !samples.ContainsKey(r.QueryHash)).ToList();
+                var unread = HighImpactPlaces.Cut(rows, s_measures, IsWaitFor, limit, lookedUp).Kept.Where(r => !samples.ContainsKey(r.QueryHash)).ToList();
                 if (unread.Count == 0) break;
 
                 /* The text and plan lookups run for rows with a place only (#6803), over the sample span (#10095). #13836: a WAITFOR among them
-                   gives its places away, so the next pass looks up the few hashes that moved up. */
+                   gives its places away. Each pass that finds one looks up twice as many places, so a run of them costs a few lookups, not one each. */
                 if (!ceilingResolved)
                 {
                     pickCeiling = await ResolvePickRollupCeilingAsync(dataSource, route, SpanStart(cutoff, nowUtc), commandTimeoutSeconds, cancellationToken);
@@ -787,6 +788,7 @@ ORDER BY d.position";
                 await ReadSamplesAsync(dataSource, serverId, cutoff, nowUtc, unread, pickCeiling, commandTimeoutSeconds, cancellationToken);
                 foreach (var row in unread) samples[row.QueryHash] = row;
                 if (!unread.Exists(IsWaitFor)) break;
+                lookedUp = Math.Max(lookedUp * 2, TopFill.FirstCandidates(topN));
             }
 
             if (TopFill.NextCandidates(topN, round, limit, fewest, rows.Count) is int next)
