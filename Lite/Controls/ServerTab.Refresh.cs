@@ -1419,8 +1419,7 @@ public partial class ServerTab : UserControl
         if (truncated && watched.ToUtc is { } to && to >= endUtc)
         {
             /* #12948: a late start with a hole after it: the start keeps its words and the hole is named too. */
-            var hole = sentence.IndexOf(" The longest gap", StringComparison.Ordinal);
-            banner.Text += hole < 0 ? "" : "." + sentence[hole..];
+            banner.Text += watched.GapSentence is { } hole ? ". " + hole : "";
         }
         else
         {
