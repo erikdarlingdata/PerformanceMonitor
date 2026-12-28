@@ -12,7 +12,8 @@ namespace PerformanceMonitor.Darling.Storage;
 internal static class WaitingTaskRunSql
 {
     /// <summary>
-    /// The CTEs up to <c>run_samples</c> (<c>sample_time</c>), one row per SUCCESS run. The log is stamped when a run ENDS, its rows when it
+    /// The CTEs up to <c>run_marks</c> (<c>sample_time</c>, <c>is_logged</c>): one row per SUCCESS run and one per stored sample, for a
+    /// bucket that divides by the larger count. A sample whose log row is missing is a run all the same. The log is stamped when a run ENDS, its rows when it
     /// starts, so a log row takes the sample stored since the log row before it. A run that stored none takes its log time minus
     /// <c>duration_ms</c>, which leaves out the wait for a connection. The minute keeps a run from taking a sample whose own log row is missing.
     /// The hour on both sides holds the runs that cross an edge of the window. $1 server_id, $2/$3 window (naive UTC).
@@ -63,6 +64,19 @@ internal static class WaitingTaskRunSql
             FROM ordered_events
             WHERE is_log = 1
             AND   succeeded
+        ),
+        run_marks AS
+        (
+            SELECT
+                sample_time,
+                TRUE AS is_logged
+            FROM run_samples
+            UNION ALL
+            SELECT
+                event_time,
+                FALSE
+            FROM run_events
+            WHERE is_log = 0
         )
         """;
 }

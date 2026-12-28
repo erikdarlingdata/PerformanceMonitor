@@ -283,14 +283,15 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
     public async Task BothTrends_TwoCollectionsOfOneBucketWithDifferentSeries_ShareTheBucketsTime()
     {
         var minute = new DateTime(2026, 3, 12, 9, 0, 0);
+        await SeedWaitingTaskRunAsync(minute.AddMilliseconds(9_900), durationMs: 500); // the log row of the second collection is missing
         await SeedWaitingTaskAsync(minute.AddSeconds(10), "LCK_M_X", waitDurationMs: 100, blockingSessionId: 60, databaseName: "AppDb", sessionId: 71);
         await SeedWaitingTaskAsync(minute.AddSeconds(40), "LCK_M_S", waitDurationMs: 100, blockingSessionId: 60, databaseName: "ReportDb", sessionId: 72);
 
         var waits = await _dataService.GetWaitingTaskTrendAsync(ServerId, fromDate: minute.AddMinutes(-30), toDate: minute.AddMinutes(30));
         var blocked = await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: minute.AddMinutes(-30), toDate: minute.AddMinutes(30));
 
-        Assert.Equal(new[] { (minute, "LCK_M_S"), (minute, "LCK_M_X") }, waits.Select(r => (r.CollectionTime, r.WaitType)).ToArray());
-        Assert.Equal(new[] { (minute, "AppDb"), (minute, "ReportDb") }, blocked.Select(r => (r.CollectionTime, r.DatabaseName)).ToArray());
+        Assert.Equal(new[] { (minute, "LCK_M_S", 50L), (minute, "LCK_M_X", 50L) }, waits.Select(r => (r.CollectionTime, r.WaitType, r.TotalWaitMs)).ToArray());
+        Assert.Equal(new[] { (minute, "AppDb", 0.5), (minute, "ReportDb", 0.5) }, blocked.Select(r => (r.CollectionTime, r.DatabaseName, r.BlockedCount)).ToArray());
     }
 
     /// <summary>#13858: Lite logs a run at its start, before it takes the sample. A run that starts just before a minute mark and samples just

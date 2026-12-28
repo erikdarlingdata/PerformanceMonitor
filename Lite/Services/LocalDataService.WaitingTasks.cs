@@ -164,7 +164,8 @@ FROM
     }
 
     /// <summary>
-    /// The CTEs up to <c>run_samples</c> (<c>sample_time</c>), one row per SUCCESS run of the waiting-task collector (#13858). The log is
+    /// The CTEs up to <c>run_marks</c> (<c>sample_time</c>, <c>is_logged</c>): one row per SUCCESS run of the waiting-task collector and one
+    /// per stored sample (#13858), for a bucket that divides by the larger count: a sample without a log row is a run all the same. The log is
     /// stamped when a run STARTS, its rows a moment later, so a log row takes the sample stored before its run ended, and a run that
     /// stored none takes its own start. The hour before the window holds a run that crosses its start. $1 server_id, $2/$3 window.
     /// </summary>
@@ -211,12 +212,25 @@ run_samples AS
     FROM ordered_events
     WHERE is_sample = 0
     AND   succeeded
+),
+run_marks AS
+(
+    SELECT
+        sample_time,
+        TRUE AS is_logged
+    FROM run_samples
+    UNION ALL
+    SELECT
+        event_time,
+        FALSE
+    FROM run_events
+    WHERE is_sample = 1
 )";
 
     /// <summary>
     /// <c>get_current_waits_trend</c>'s waiting-task series (#7877), per wait type and bucket: per-collection totals averaged over every
     /// collection that ran (#7974, absent counts 0), and the largest as the peak. The run count is the bucket's SUCCESS
-    /// <c>waiting_tasks</c> runs in <c>v_collection_log</c> (a run that found nothing writes no row), floored at the series' row count.
+    /// <c>waiting_tasks</c> runs in <c>v_collection_log</c> (a run that found nothing writes no row), or the bucket's stored samples if they are more.
     /// Darling's twin is <c>DarlingDataReader.GetWaitingTaskTrendAsync</c>.
     /// </summary>
     internal async Task<List<CurrentWaitsWaitPoint>> GetCurrentWaitsWaitPointsAsync(int serverId, int hoursBack, DateTime? asOfUtc, int bucketMinutes)
@@ -261,7 +275,6 @@ bucketed AS
         wait_type,
         SUM(total_wait_ms) AS sum_wait_ms,
         MAX(total_wait_ms) AS peak_wait_ms,
-        COUNT(*) AS present_count,
         MIN(collection_time) AS first_collection_time
     FROM per_collection
     GROUP BY
@@ -272,8 +285,8 @@ runs AS
 (
     SELECT
         GREATEST(time_bucket(to_minutes(CAST($4 AS INTEGER)), sample_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
-        COUNT(*) AS run_count
-    FROM run_samples
+        GREATEST(COUNT(*) FILTER (WHERE is_logged), COUNT(*) FILTER (WHERE NOT is_logged)) AS run_count
+    FROM run_marks
     WHERE sample_time > $2
     AND   sample_time <= $3
     GROUP BY
@@ -282,12 +295,12 @@ runs AS
 SELECT
     b.bucket_start,
     b.wait_type,
-    ROUND(CAST(b.sum_wait_ms AS DOUBLE) / GREATEST(COALESCE(r.run_count, 0), b.present_count)) AS avg_wait_ms,
+    ROUND(CAST(b.sum_wait_ms AS DOUBLE) / r.run_count) AS avg_wait_ms,
     b.peak_wait_ms,
-    GREATEST(COALESCE(r.run_count, 0), b.present_count) AS collection_count,
+    r.run_count AS collection_count,
     b.first_collection_time
 FROM bucketed AS b
-LEFT JOIN runs AS r
+JOIN runs AS r
     ON r.bucket_start = b.bucket_start
 ORDER BY
     b.bucket_start, b.wait_type";
@@ -362,7 +375,6 @@ bucketed AS
         database_name,
         SUM(blocked_count) AS sum_blocked_count,
         MAX(blocked_count) AS peak_blocked_count,
-        COUNT(*) AS present_count,
         MIN(collection_time) AS first_collection_time
     FROM per_collection
     GROUP BY
@@ -373,8 +385,8 @@ runs AS
 (
     SELECT
         GREATEST(time_bucket(to_minutes(CAST(${widthParam} AS INTEGER)), sample_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
-        COUNT(*) AS run_count
-    FROM run_samples
+        GREATEST(COUNT(*) FILTER (WHERE is_logged), COUNT(*) FILTER (WHERE NOT is_logged)) AS run_count
+    FROM run_marks
     WHERE sample_time > $2
     AND   sample_time <= $3
     GROUP BY
@@ -383,12 +395,12 @@ runs AS
 SELECT
     b.bucket_start,
     b.database_name,
-    CAST(b.sum_blocked_count AS DOUBLE) / GREATEST(COALESCE(r.run_count, 0), b.present_count) AS avg_blocked_count,
+    CAST(b.sum_blocked_count AS DOUBLE) / r.run_count AS avg_blocked_count,
     b.peak_blocked_count,
-    GREATEST(COALESCE(r.run_count, 0), b.present_count) AS collection_count,
+    r.run_count AS collection_count,
     b.first_collection_time
 FROM bucketed AS b
-LEFT JOIN runs AS r
+JOIN runs AS r
     ON r.bucket_start = b.bucket_start
 ORDER BY
     b.bucket_start, b.database_name";

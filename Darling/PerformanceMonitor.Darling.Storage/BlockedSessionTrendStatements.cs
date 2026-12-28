@@ -47,7 +47,6 @@ public static class BlockedSessionTrendStatements
                 database_name,
                 SUM(blocked_count) AS sum_blocked_count,
                 MAX(blocked_count) AS peak_blocked_count,
-                COUNT(*) AS present_count,
                 MIN(collection_time) AS first_collection_time
             FROM per_collection
             GROUP BY
@@ -58,8 +57,8 @@ public static class BlockedSessionTrendStatements
         (
             SELECT
                 GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', sample_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-                COUNT(*) AS run_count
-            FROM run_samples
+                GREATEST(COUNT(*) FILTER (WHERE is_logged), COUNT(*) FILTER (WHERE NOT is_logged)) AS run_count
+            FROM run_marks
             WHERE sample_time > $2
             AND   sample_time <= $3
             GROUP BY
@@ -68,12 +67,12 @@ public static class BlockedSessionTrendStatements
         SELECT
             b.bucket_start,
             b.database_name,
-            CAST(b.sum_blocked_count AS double precision) / GREATEST(COALESCE(r.run_count, 0), b.present_count) AS avg_blocked_count,
+            CAST(b.sum_blocked_count AS double precision) / r.run_count AS avg_blocked_count,
             b.peak_blocked_count,
-            CAST(GREATEST(COALESCE(r.run_count, 0), b.present_count) AS bigint) AS collection_count,
+            r.run_count AS collection_count,
             b.first_collection_time
         FROM bucketed AS b
-        LEFT JOIN runs AS r
+        JOIN runs AS r
             ON r.bucket_start = b.bucket_start
         ORDER BY
             b.bucket_start, b.database_name

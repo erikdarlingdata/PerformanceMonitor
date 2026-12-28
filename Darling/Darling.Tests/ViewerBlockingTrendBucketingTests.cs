@@ -544,8 +544,8 @@ VALUES ($1,$2,$3,'waiting_tasks',$4,150,'SUCCESS',$5)",
         }
     }
 
-    /// <summary>#13858: two collections of one minute that hold different series, with no run log to count them, draw one bar in each chart,
-    /// not two beside each other.</summary>
+    /// <summary>#13858: two collections of one minute that hold different series, and the log row of one is missing. They draw one bar in each
+    /// chart, not two beside each other, and each series is divided by both collections, so the bar is not twice what each one saw.</summary>
     [Fact]
     public async Task BothTrends_TwoCollectionsOfOneBucketWithDifferentSeries_ShareTheBucketsTime_AgainstDevPostgres()
     {
@@ -566,6 +566,10 @@ VALUES ($1,$2,$3,'waiting_tasks',$4,150,'SUCCESS',$5)",
         try
         {
             var minute = new DateTime(2026, 3, 12, 9, 0, 0);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'waiting_tasks',$4,150,'SUCCESS',1)",
+                CollectionIdGenerator.Next(), TwoSeriesOneMinuteServerId, ServerName, DarlingMcpTestData.Naive(minute.AddMilliseconds(10_200)));
             await InsertWaitingTaskAsync(connection, TwoSeriesOneMinuteServerId, minute.AddSeconds(10),
                 sessionId: 71, waitType: "LCK_M_X", waitDurationMs: 100, blockingSessionId: 60, databaseName: "AppDb");
             await InsertWaitingTaskAsync(connection, TwoSeriesOneMinuteServerId, minute.AddSeconds(40),
@@ -574,8 +578,8 @@ VALUES ($1,$2,$3,'waiting_tasks',$4,150,'SUCCESS',$5)",
             var waits = await viewer.GetWaitingTaskTrendAsync(TwoSeriesOneMinuteServerId, minute.AddMinutes(-5), minute.AddMinutes(5), ct);
             var blocked = await viewer.GetBlockedSessionTrendAsync(TwoSeriesOneMinuteServerId, minute.AddMinutes(-5), minute.AddMinutes(5), cancellationToken: ct);
 
-            Assert.Equal(new[] { (minute, "LCK_M_S"), (minute, "LCK_M_X") }, waits.Select(r => (r.CollectionTime, r.WaitType)).ToArray());
-            Assert.Equal(new[] { (minute, "AppDb"), (minute, "ReportDb") }, blocked.Select(r => (r.CollectionTime, r.DatabaseName)).ToArray());
+            Assert.Equal(new[] { (minute, "LCK_M_S", 50L), (minute, "LCK_M_X", 50L) }, waits.Select(r => (r.CollectionTime, r.WaitType, r.TotalWaitMs)).ToArray());
+            Assert.Equal(new[] { (minute, "AppDb", 0.5), (minute, "ReportDb", 0.5) }, blocked.Select(r => (r.CollectionTime, r.DatabaseName, r.BlockedCount)).ToArray());
 
             bodySucceeded = true;
         }
