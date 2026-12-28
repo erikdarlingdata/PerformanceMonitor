@@ -39,6 +39,18 @@ namespace PerformanceMonitor.Common
     public static class FinOpsHeatmapBuilder
     {
         /// <summary>
+        /// The key and label of a table: <c>schema.table</c>. A name that holds a dot or a bracket stands in brackets, so two
+        /// different pairs never give one key (#13856).
+        /// </summary>
+        public static string ObjectKey(string schemaName, string tableName)
+        {
+            return Part(schemaName) + "." + Part(tableName);
+
+            static string Part(string name) =>
+                name.AsSpan().IndexOfAny('.', '[', ']') < 0 ? name : "[" + name.Replace("]", "]]") + "]";
+        }
+
+        /// <summary>
         /// Ranks objects by growth descending and returns the top-N keys. Objects of equal growth keep the order they came in: the
         /// reads return them by current reserved size, largest first, then by schema and name (#13831).
         /// The heatmap reverses it for bottom-to-top row order.

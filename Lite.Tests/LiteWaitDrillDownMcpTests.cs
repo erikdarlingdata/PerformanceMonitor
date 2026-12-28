@@ -70,6 +70,11 @@ public sealed class LiteWaitDrillDownMcpTests : IClassFixture<SharedDuckDbFixtur
         var waiter = Assert.Single(plain.GetProperty("queries").EnumerateArray());
         Assert.Equal(92, waiter.GetProperty("session_id").GetInt32());
         Assert.False(waiter.TryGetProperty("requested_memory_mb", out _));
+
+        /* #13856: a lock wait that no session blocks has no head, and the view says that its rows are the waiters. */
+        await InsertAsync(93, "LCK_M_IX", 0, 5, 0);
+        var unchained = await ReadAsync("LCK_M_IX", related: true);
+        Assert.Equal("waiters", unchained.GetProperty("wait_view").GetProperty("kind").GetString());
     }
 
     /// <summary>#13459: SQL Server reports a session as its own blocker for some waits, and such a head misses no blocker.</summary>

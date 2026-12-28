@@ -280,6 +280,43 @@ public sealed class QueryHeatmapRollupLiveTests
         }
     }
 
+    /// <summary>#13856: a zero hash is shared by statements that have nothing in common, so its rollup cell shows the text of none of them.</summary>
+    [Fact]
+    public async Task RollupRoute_ShowsNoStatementOfAZeroHash()
+    {
+        const string Zero = "0x0000000000000000";
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            await InsertAsync(connection, t.End.AddHours(-4).AddMinutes(10), Zero, 100, 500_000, ct);
+            await InsertAsync(connection, t.End.AddHours(-3).AddMinutes(10), "0xREAL", 100, 500_000, ct);
+            await InsertAsync(connection, t.End.AddHours(-2).AddMinutes(10), Zero, 50, 250_000, ct);
+            await Exec(connection, "UPDATE collect.query_stats SET query_text = 'SELECT newest' WHERE delta_execution_count = 50", ct);
+            await RefreshAsync(connection, t.End.AddHours(-7), t.End, ct);
+            var (pg, coverage) = await OpenAsync(scratch, ct);
+            await using var _ = pg;
+
+            var routed = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                pg, coverage, ServerId, HeatmapMetric.Duration, t.End.AddHours(-6), t.End, DatabaseFilter.One(null), 60, 5000, 80, ct);
+
+            Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, routed.Source);
+            Assert.Equal([Zero, "0xREAL", Zero], routed.Rows.OrderBy(r => r.TimeBucket).Select(r => r.TopQueryHash));
+            Assert.Equal("SELECT 0xREAL", routed.Rows.Single(r => r.TopQueryHash == "0xREAL").TopQueryText);
+            Assert.All(routed.Rows.Where(r => r.TopQueryHash == Zero), r => Assert.DoesNotContain("SELECT", r.TopQueryText, StringComparison.Ordinal));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
     /// <summary>The hour that starts at the rollup's ceiling is closed but not built, and the hour the window ends in is still open: both come from the raw rows, and
     /// the rollup serves no hour from its ceiling on.</summary>
     [Fact]

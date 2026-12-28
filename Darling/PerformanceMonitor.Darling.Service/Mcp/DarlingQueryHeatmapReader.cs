@@ -395,8 +395,9 @@ internal static class DarlingQueryHeatmapReader
     /// <summary>How many of a cell's ranked hashes the rollup read carries, so a cell topped by WAITFOR shells is named without a second ranking (#13812).</summary>
     internal const int HashesPerCell = 5;
 
-    /// <summary>The magnitude buckets, so the most cells a bin has.</summary>
-    private const int MagnitudeBuckets = 7;
+    /// <summary>What a rollup cell says in place of a text when its hash is zero or missing: statements that have nothing in common share it,
+    /// and the rollup keeps no text of its own (#13856).</summary>
+    internal const string SharedHashText = "-- no text: statements without a query hash of their own share this one";
 
     /// <summary>One microsecond, the resolution of a PostgreSQL timestamp.</summary>
     private const long MicrosecondTicks = 10;
@@ -805,7 +806,7 @@ internal static class DarlingQueryHeatmapReader
             namesFailed?.Invoke(ex);
         }
 
-        var rows = cells.Select(c => CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", c.Preview ?? "", previewLength)).ToList();
+        var rows = cells.Select(c => CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", QueryHashIdentity.IsUnknown(c.Hash) ? SharedHashText : c.Preview ?? "", previewLength)).ToList();
         return new StepRead(rows, rows.Count, 0, 0, 0);
     }
 
@@ -833,7 +834,7 @@ internal static class DarlingQueryHeatmapReader
             var last = next.AddTicks(-MicrosecondTicks);
             var before = bin.Key.AddTicks(-MicrosecondTicks);
             var ranked = await ReadRollupCellsAsync(
-                postgres, serverId, metric, before > readFromUtc ? before : readFromUtc, last < endUtc ? last : endUtc, databases, bucketMinutes, MagnitudeBuckets,
+                postgres, serverId, metric, before > readFromUtc ? before : readFromUtc, last < endUtc ? last : endUtc, databases, bucketMinutes, BucketCount,
                 plan with { FromUtc = plan.FromUtc > bin.Key ? plan.FromUtc : bin.Key, ToUtc = plan.ToUtc < next ? plan.ToUtc : next },
                 fullStepsOnly: false, hashesPerCell: int.MaxValue, cancellationToken);
             foreach (var i in bin)

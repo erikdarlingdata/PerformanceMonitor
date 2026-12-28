@@ -361,6 +361,30 @@ public sealed class FinOpsFailedReadTests
         return Task.CompletedTask;
     });
 
+    /// <summary>#13856: a pick of another database takes the rows of the one before off the Locking grid while its read runs.</summary>
+    [Fact]
+    public void APickOfAnotherLockingDatabase_SaysLoading_WhileItReads() => WithTab(async tab =>
+    {
+        var box = (ComboBox)tab.FindName("LockingDbSelector");
+        var grid = (DataGrid)tab.FindName("IndexLockingDataGrid");
+        Call(tab, "BindLockingDbSelector", new List<string> { "a", "b" });
+        box.SelectedItem = "a";
+        await LoadAsync(tab, "LoadIndexLockingGridAsync", First);
+        ShowOneRow(tab, "_indexLockingFilterMgr");
+        tab.MarkShown(grid, First, 9);
+
+        /* The read needs this thread to resume, so what it shows before its answer is seen here. */
+        var again = LoadAsync(tab, "LoadIndexLockingGridAsync", First);
+        Assert.Single(grid.Items);
+        await again;
+
+        box.SelectedItem = "b";
+        var read = LoadAsync(tab, "LoadIndexLockingGridAsync", First);
+        Assert.Empty(grid.Items);
+        Assert.Equal(ReadPart.LoadingText, ((TextBlock)tab.FindName("NoIndexLockingMessage")).Text);
+        await read;
+    });
+
     /// <summary>#13689: a pick of another server cancels the analysis that runs on the server before.</summary>
     [Fact]
     public void APickOfAnotherServer_CancelsTheRunningIndexAnalysis() => WithTab(async tab =>

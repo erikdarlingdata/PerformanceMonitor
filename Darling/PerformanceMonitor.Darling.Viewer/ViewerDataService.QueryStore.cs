@@ -1710,9 +1710,6 @@ public sealed partial class ViewerDataService
           AND COALESCE(c.query_hash, '') = COALESCE(b.query_hash, '')
           AND (c.database_name IS NULL) = (b.database_name IS NULL)
           AND (c.query_hash IS NULL) = (b.query_hash IS NULL)
-        /* #6665: the monitor's own statement is left out of the comparison by the shared read-side predicate. It is applied to the
-           text the comparison resolved, after the top-100 cut, so a statement that ranks in the top 100 costs the grid one row. */
-        WHERE {{QueryStoreSelfStatement.NotSelfOfText("COALESCE(c.query_text, b.query_text)")}}
         """;
 
     /// <summary>
@@ -2060,7 +2057,7 @@ public sealed partial class ViewerDataService
     /// </summary>
     internal string? LastComparisonTableReadFailure { get; private set; }
 
-    /// <summary>#13812: the rows a comparison shows, WAITFOR shells left out (<see cref="ComparisonTop"/>). A second read runs in the command's own transaction.</summary>
+    /// <summary>#13812: the rows a comparison shows, WAITFOR shells and the monitor's own statement (#6665) left out (<see cref="ComparisonTop"/>). A second read runs in the command's own transaction.</summary>
     private static Task<List<QueryStatsComparisonItem>> ReadTopComparisonRowsAsync(Npgsql.NpgsqlCommand command, CancellationToken cancellationToken)
     {
         var sql = command.CommandText;
@@ -2068,7 +2065,7 @@ public sealed partial class ViewerDataService
         {
             command.CommandText = ComparisonTop.WithCandidates(sql, candidates);
             return ReadComparisonRowsAsync(command, cancellationToken);
-        });
+        }, row => row.QueryText.Contains(QueryStoreSelfStatement.Marker, StringComparison.Ordinal));
     }
 
     internal static async Task<List<QueryStatsComparisonItem>> ReadComparisonRowsAsync(Npgsql.NpgsqlCommand command, CancellationToken cancellationToken)
