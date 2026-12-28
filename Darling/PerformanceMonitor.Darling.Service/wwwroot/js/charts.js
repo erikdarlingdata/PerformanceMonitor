@@ -432,6 +432,8 @@ export function renderLineChart(spec) {
     /* A dual-axis overlay reserves a right gutter for its own tick labels + unit caption (#1606); without
        one the geometry is byte-for-byte the original. All right-edge math below uses these, never M.r. */
     const plotRight = series2 ? W - rightGutter : W - M.r;
+    /* A zoom's off-plot neighbour points exist only to carry the line to the edge; they get no hover and no ring. */
+    const onPlot = (x) => x >= M.l - 0.5 && x <= plotRight + 0.5;
     const plotW = plotRight - M.l;
     /* A single bucket spans no time (spanMs === 0), so every point shares tMin; center it rather than pinning
        it to the left axis, where a lone dot reads as a glitch. */
@@ -686,7 +688,7 @@ export function renderLineChart(spec) {
         /* #13975: a ring around each drawn point that `marks` picks. */
         if (marks) {
           for (const i of plottable) {
-            if (!marks.test(rows[i].r)) continue;
+            if (!onPlot(xs[i]) || !marks.test(rows[i].r)) continue;
             root.appendChild(svg("circle", { class: "partial-dot", "clip-path": clipAttr, cx: xs[i], cy: plotY(readVal(rows[i].r, s.key)), r: 5, stroke: normalizeColor(s.color), fill: "none" }));
           }
         }
@@ -822,8 +824,7 @@ export function renderLineChart(spec) {
       let idx = -1;
       let best = Infinity;
       for (let i = 0; i < xs.length; i++) {
-        /* A zoom's off-plot neighbour points exist only to carry the line to the edge; they are not hoverable. */
-        if (xs[i] < M.l - 0.5 || xs[i] > plotRight + 0.5) continue;
+        if (!onPlot(xs[i])) continue;
         const d = Math.abs(xs[i] - vbX);
         if (d < best) {
           best = d;
