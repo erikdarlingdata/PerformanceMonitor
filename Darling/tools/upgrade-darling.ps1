@@ -186,7 +186,7 @@ $operatorGroupName = 'PerformanceMonitor Darling Operators'
 # before it refuses. Get-Service reporting Stopped means the SCM's own state machine reached that state,
 # not that every process the service spawned has finished unwinding - a postmaster or a child process can
 # still be a few seconds from actually exiting. A bound this generous is still bounded: it never turns into
-# an indefinite hang, and it is far short of the two minutes already spent waiting for the service itself.
+# an indefinite hang, and it is far short of the five minutes allowed for the service's own stop.
 $script:InstallTreeClearWaitSeconds = 120
 $script:InstallTreeClearPollSeconds = 2
 $manifestName = 'darling-install-manifest.txt'
@@ -3367,8 +3367,8 @@ function Stop-DarlingLeftoverStore([string]$RuntimeFolder, [string]$DataDirector
 }
 
 # #11703: SCM waits this long after SERVICE_CONTROL_PRESHUTDOWN for the service to report STOPPED, and the service stops the
-# managed store on it, ahead of the console shutdown event that makes a PostgreSQL 18 store PANIC. The value is 155000 ms: the
-# service's host shutdown timeout of 140 seconds (the worker's drains and flushes, up to 50, and the store's pg_ctl stop, up to 90;
+# managed store on it, ahead of the console shutdown event that makes a PostgreSQL 18 store PANIC. The value is 275000 ms: the
+# service's host shutdown timeout of 260 seconds (the worker's drains and flushes, up to 50, and the store's pg_ctl stop, up to 210;
 # DarlingWindowsServiceLifetime.ServiceShutdownTimeout) plus 15 for the process to exit. ChangeServiceConfig2 reaches SCM at once,
 # where a direct registry write is read only at the next boot, and sc.exe has no switch for it. A failure is a warning, not a stop.
 function Set-DarlingPreshutdownTimeout([string]$name, [int]$milliseconds) {
@@ -5064,8 +5064,8 @@ $previousManifest = Read-DarlingInstallManifest $manifestPath
 if ((Get-Service -Name $serviceName).Status -ne 'Stopped') {
     Note "Stopping '$serviceName'..."
     Stop-Service -Name $serviceName -Force
-    try { (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(2)) }
-    catch { Fail "'$serviceName' did not reach Stopped within two minutes. Nothing has been copied. Check what it is waiting on and re-run." }
+    try { (Get-Service -Name $serviceName).WaitForStatus('Stopped', [TimeSpan]::FromMinutes(5)) }
+    catch { Fail "'$serviceName' did not reach Stopped within five minutes. Nothing has been copied. Check what it is waiting on and re-run." }
 }
 Good "Service is stopped."
 
@@ -5498,8 +5498,8 @@ if (Set-DarlingServiceQuotedPath $serviceName (Join-Path $InstallRoot $serviceEx
 # #11703: a service registered before this release has the default preshutdown time-out (10 seconds on Windows 10 1703 and
 # later), too short for the stop of the store that the service runs on SERVICE_CONTROL_PRESHUTDOWN. Same value and same call as
 # install-darling.ps1 (see Set-DarlingPreshutdownTimeout there).
-if (Set-DarlingPreshutdownTimeout $serviceName 155000) {
-    Good "Set the preshutdown time-out of '$serviceName' to 155000 ms."
+if (Set-DarlingPreshutdownTimeout $serviceName 275000) {
+    Good "Set the preshutdown time-out of '$serviceName' to 275000 ms."
 }
 
 # #12009: a service registered before this release has no recovery actions. Same call as install-darling.ps1. A service that has

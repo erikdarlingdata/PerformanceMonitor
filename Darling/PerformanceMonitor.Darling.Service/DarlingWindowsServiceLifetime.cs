@@ -58,7 +58,7 @@ internal sealed class DarlingWindowsServiceLifetime : WindowsServiceLifetime
 
     /// <summary>
     /// How long SCM waits after SERVICE_CONTROL_PRESHUTDOWN for STOPPED: <see cref="ServiceShutdownTimeout"/> plus a margin. The install and
-    /// upgrade scripts set the same milliseconds (155000), and docs/darling/install.md gives it for a hand install.
+    /// upgrade scripts set the same milliseconds (275000), and docs/darling/install.md gives it for a hand install.
     /// </summary>
     internal static TimeSpan PreshutdownTimeout => ServiceShutdownTimeout + TimeSpan.FromSeconds(15);
 
