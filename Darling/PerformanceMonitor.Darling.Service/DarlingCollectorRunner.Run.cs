@@ -242,6 +242,68 @@ public sealed partial class DarlingCollectorRunner
         return value;
     }
 
+    /// <summary>
+    /// The watermark a Query Store read starts from. When the bounded one is NULL and time was skipped (#13932), it is the start of the
+    /// skipped range, so the clamp records the hole. That older value never enters the cache.
+    /// </summary>
+    private async Task<DateTime?> ResolveQueryStoreWatermarkOrSkippedAsync(
+        ServerRuntime server, string table, string column, string dbColumn, string database,
+        DateTime readFloor, DateTime collectionTime, NewestQueryStoreRun newestRun, CancellationToken ct, NpgsqlConnection? lentConnection = null)
+    {
+        var bounded = await ResolveQueryStoreDatabaseWatermarkAsync(
+            server, table, column, dbColumn, database, readFloor, collectionTime, ct, lentConnection);
+        if (bounded is not null)
+        {
+            return bounded;
+        }
+
+        var weekAgo = collectionTime - WatermarkPolicy.WidenedWatermarkWindow;
+        var (start, notRead) = newestRun.Value ??= await ReadNewestQueryStoreRunAsync(server.ServerId, weekAgo, lentConnection, ct);
+        var databaseNotRead = notRead.Contains(database, StringComparer.Ordinal)
+            || ConsecutiveQueryStoreItemFailures(server.ServerId, database) > 0;
+        if (!WatermarkPolicy.MayHaveSkipped(collectionTime, start, databaseNotRead))
+        {
+            return null;
+        }
+
+        var (stored, _, _) = await ReadLastCollectedTimeAndWitnessForDatabaseAsync(
+            server.ServerId, table, column, dbColumn, database, weekAgo, ct, lentConnection);
+        if (stored is null)
+        {
+            (stored, _, _) = await ReadLastCollectedTimeAndWitnessForDatabaseAsync(
+                server.ServerId, table, column, dbColumn, database, DateTime.UnixEpoch, ct, lentConnection);
+        }
+
+        return WatermarkPolicy.SkippedFrom(stored, start, databaseNotRead);
+    }
+
+    /// <summary>The newest good Query Store run after <paramref name="floor"/>. A failed read counts as no run.</summary>
+    private async Task<(DateTime? Start, IReadOnlyList<string> NotRead)> ReadNewestQueryStoreRunAsync(
+        int serverId, DateTime floor, NpgsqlConnection? lentConnection, CancellationToken ct)
+    {
+        try
+        {
+            return await OnStoreConnectionAsync<(DateTime? Start, IReadOnlyList<string> NotRead)>(lentConnection, async connection =>
+            {
+                await using var command = new NpgsqlCommand(QueryStoreFinishedIntervalReader.NewestRunSql, connection);
+                command.CommandTimeout = CommandTimeoutSeconds;
+                command.Parameters.AddWithValue(serverId);
+                command.Parameters.AddWithValue(DateTime.SpecifyKind(floor, DateTimeKind.Unspecified));
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                return await reader.ReadAsync(ct)
+                    ? (reader.GetDateTime(0), PartialDatabaseFailureNote.NamedDatabases(reader.IsDBNull(1) ? null : reader.GetString(1)))
+                    : (null, []);
+            }, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogWarning(
+                "The newest Query Store run of server {ServerId} could not be read, so a database with an old watermark may record a longer hole: {Message}",
+                serverId, ex.Message);
+            return (null, []);
+        }
+    }
+
     /// <summary>What a Query Store item's batch contributes to the cache, computed at read time.</summary>
     internal static StagedDatabaseWatermark StageQueryStoreDatabaseWatermark<TRow>(
         List<TRow> batch, string database, DateTime collectionTime)
@@ -745,6 +807,7 @@ public sealed partial class DarlingCollectorRunner
 
             /* #9359: the stored clamp entry changes the landed databases call for, written once after the loop. */
             var azureLandedChanges = new List<QueryStoreLandedChange>();
+            var newestQueryStoreRun = new NewestQueryStoreRun();
 
             foreach (var databaseName in databases)
             {
@@ -836,7 +899,7 @@ public sealed partial class DarlingCollectorRunner
                     var dbPlan = plan;
                     if (dbPlan is null)
                     {
-                        /* Null (no rows for this database yet) falls back to the definition's first-run window, per database. No
+                        /* Null (no rows for this database yet, or for query_store no skipped range) falls back to the definition's first-run window, per database. No
                            clamp is applied here because this branch also serves the XE ring-buffer collectors (deadlocks / BPR),
                            where flooring a stale watermark would wrongly truncate legitimate catch-up. query_store also runs on
                            this branch on Azure SQL DB (#1836) and applies WatermarkPolicy.ClampCatchup in its own cutoff
@@ -860,9 +923,10 @@ public sealed partial class DarlingCollectorRunner
                            own read. */
                         if (azureReadFloor is DateTime azureCacheFloor)
                         {
-                            context.Watermark = await ResolveQueryStoreDatabaseWatermarkAsync(
+                            context.Watermark = await ResolveQueryStoreWatermarkOrSkippedAsync(
                                 server, definition.TargetTable, definition.WatermarkColumn!,
-                                definition.PerDatabaseWatermarkColumn!, databaseName, azureCacheFloor, collectionTime, dbToken, pgConnection);
+                                definition.PerDatabaseWatermarkColumn!, databaseName, azureCacheFloor, collectionTime,
+                                newestQueryStoreRun, dbToken, pgConnection);
                         }
                         else
                         {
@@ -1823,6 +1887,7 @@ public sealed partial class DarlingCollectorRunner
 
                 }
 
+                var newestQueryStoreRun = new NewestQueryStoreRun();
                 var driverResult = await EnumeratedCollectorDriver.RunAsync<TRow>(
                     items,
                     /* Per-database watermark refresh + the catch-up clamp, computed INSIDE the loop —
@@ -1852,9 +1917,10 @@ public sealed partial class DarlingCollectorRunner
                             DateTime? raw;
                             if (readFloor is DateTime cacheFloor)
                             {
-                                raw = await ResolveQueryStoreDatabaseWatermarkAsync(
+                                raw = await ResolveQueryStoreWatermarkOrSkippedAsync(
                                     server, definition.TargetTable, definition.WatermarkColumn!,
-                                    definition.PerDatabaseWatermarkColumn!, item, cacheFloor, collectionTime, ct, pgConnection);
+                                    definition.PerDatabaseWatermarkColumn!, item, cacheFloor, collectionTime,
+                                    newestQueryStoreRun, ct, pgConnection);
                             }
                             else if (string.Equals(definition.Name, SsrsExecutionLogCollector.Instance.Name, StringComparison.Ordinal))
                             {

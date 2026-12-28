@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -52,13 +53,35 @@ public static class WatermarkPolicy
 
     /// <summary>
     /// The oldest <c>collection_time</c> a clamped watermark read must consider (#2344), null when <paramref name="now"/> is default.
-    /// <para>It changes no answer: a NULL falls back to query_store's first-run window, the same instant. The bound is on the
-    /// partitioning column, since a predicate on the watermark column prunes nothing, and a watermark never exceeds its own
-    /// <c>collection_time</c>.</para>
+    /// <para>It does not change the read window: a NULL falls back to query_store's first-run window, the same instant. A NULL also
+    /// hides a skipped range, which <see cref="MayHaveSkipped"/> and <see cref="SkippedFrom"/> answer. The bound is on the partitioning
+    /// column, since a watermark never exceeds its own <c>collection_time</c>.</para>
     /// <para>Only for clamped readers. A collector whose catch-up spans days adopts <see cref="ClampCatchup"/> first.</para>
     /// </summary>
     public static DateTime? ReadFloor(DateTime now) =>
         now == default ? null : now - MaxCatchup - ReadFloorMargin;
+
+    /// <summary>
+    /// True when a NULL from the <see cref="ReadFloor"/> read can hide a range no run read (#13932): the newest good run is missing or
+    /// older than <see cref="MaxCatchup"/>, or <paramref name="databaseNotRead"/> says that it did not read this database.
+    /// </summary>
+    public static bool MayHaveSkipped(DateTime now, DateTime? newestRunStart, bool databaseNotRead) =>
+        databaseNotRead || newestRunStart is not DateTime start || start < now - MaxCatchup;
+
+    /// <summary>
+    /// Where the skipped range starts (#13932), null when the database was never read. A run that read the database covers all up to
+    /// its start except the interval still open then, so the range starts at most <see cref="MaxCatchup"/> before that run.
+    /// </summary>
+    public static DateTime? SkippedFrom(DateTime? stored, DateTime? newestRunStart, bool databaseNotRead)
+    {
+        if (stored is null || databaseNotRead || newestRunStart is not DateTime start)
+        {
+            return stored;
+        }
+
+        var covered = start - MaxCatchup;
+        return stored.Value < covered ? covered : stored;
+    }
 
     /// <summary>
     /// Probe-then-confirm for the unclamped server-scoped watermark reads (#4197), whose catch-up can span days.
@@ -75,4 +98,11 @@ public static class WatermarkPolicy
     /// so a windowed MAX can be older. That only widens the re-read, and the natural-key dedupe drops repeats.</para>
     /// </summary>
     public static readonly TimeSpan WidenedWatermarkWindow = TimeSpan.FromDays(7);
+}
+
+/// <summary>The newest good Query Store run before this one, read at most once per collector run (#13932).</summary>
+public sealed class NewestQueryStoreRun
+{
+    /// <summary>The run's start (null when there is none) and the databases its note says it failed to read. Null until read.</summary>
+    public (DateTime? Start, IReadOnlyList<string> NotRead)? Value { get; set; }
 }

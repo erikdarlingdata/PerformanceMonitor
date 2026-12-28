@@ -410,6 +410,7 @@ public partial class RemoteCollectorService
                 : null;
             var passStarted = new List<string>();
 
+            var newestQueryStoreRun = new NewestQueryStoreRun();
             foreach (var databaseName in databases)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -473,7 +474,7 @@ public partial class RemoteCollectorService
                     var dbPlan = plan;
                     if (dbPlan is null)
                     {
-                        /* Null (no rows for this database yet) falls back to the definition's
+                        /* Null (no rows for this database yet, or for query_store no skipped range) falls back to the definition's
                            documented first-run window, per database. No clamp is applied HERE because
                            this branch also serves the XE ring-buffer collectors (deadlocks / BPR),
                            where flooring a stale watermark would WRONGLY truncate legitimate catch-up
@@ -495,9 +496,13 @@ public partial class RemoteCollectorService
                         var azureReadFloor = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
                             ? WatermarkPolicy.ReadFloor(collectionTime)
                             : null;
-                        context.Watermark = await GetLastCollectedTimeForDatabaseAsync(
-                            serverId, definition.TargetTable, definition.WatermarkColumn!,
-                            definition.PerDatabaseWatermarkColumn!, databaseName, dbToken, azureReadFloor);
+                        context.Watermark = azureReadFloor is DateTime azureFloor
+                            ? await GetQueryStoreWatermarkOrSkippedAsync(
+                                serverId, definition.TargetTable, definition.WatermarkColumn!,
+                                definition.PerDatabaseWatermarkColumn!, databaseName, azureFloor, collectionTime, newestQueryStoreRun, dbToken)
+                            : await GetLastCollectedTimeForDatabaseAsync(
+                                serverId, definition.TargetTable, definition.WatermarkColumn!,
+                                definition.PerDatabaseWatermarkColumn!, databaseName, dbToken);
 
                         /* #2111 adaptive shrink, Azure arm — tighten BEFORE BuildQuery: the
                            definition's own clamp only floors OLDER watermarks, so a tighter one
@@ -1086,6 +1091,8 @@ public partial class RemoteCollectorService
                    driver returns. */
                 var landedClampChanges = new List<QueryStoreLandedChange>();
 
+                var newestQueryStoreRun = new NewestQueryStoreRun();
+
                 /* One database's cutoff, hole records and open-interval decision for the given routing decision (null for every
                    collector but query_store). Also the retry on the primary after a replica read fails (#6254). */
                 async Task PrepareItemAsync(string item, QueryStoreRouteDecision? decision, CancellationToken ct)
@@ -1097,9 +1104,13 @@ public partial class RemoteCollectorService
                     var readFloor = string.Equals(definition.Name, QueryStoreCollector.Instance.Name, StringComparison.Ordinal)
                         ? WatermarkPolicy.ReadFloor(collectionTime)
                         : null;
-                    var raw = await GetLastCollectedTimeForDatabaseAsync(
-                        serverId, definition.TargetTable, definition.WatermarkColumn!,
-                        definition.PerDatabaseWatermarkColumn!, item, ct, readFloor);
+                    var raw = readFloor is DateTime floor
+                        ? await GetQueryStoreWatermarkOrSkippedAsync(
+                            serverId, definition.TargetTable, definition.WatermarkColumn!,
+                            definition.PerDatabaseWatermarkColumn!, item, floor, collectionTime, newestQueryStoreRun, ct)
+                        : await GetLastCollectedTimeForDatabaseAsync(
+                            serverId, definition.TargetTable, definition.WatermarkColumn!,
+                            definition.PerDatabaseWatermarkColumn!, item, ct);
                     /* #6254: the cutoff is decided on the RAW watermark. With no look-back (every read but a replica read, a
                        primary fallback in an availability group of a server with a replica set, and a database a capturing
                        secondary feeds) this is ClampCatchup and its hole exactly as before. */

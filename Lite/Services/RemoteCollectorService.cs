@@ -11,6 +11,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -2046,11 +2047,73 @@ public partial class RemoteCollectorService
     }
 
     /// <summary>
+    /// The watermark a Query Store read starts from. When the bounded one is NULL and time was skipped (#13932), it is the start of the
+    /// skipped range, so the clamp records the hole.
+    /// </summary>
+    private async Task<DateTime?> GetQueryStoreWatermarkOrSkippedAsync(
+        int serverId, string tableName, string columnName, string databaseColumnName, string databaseName,
+        DateTime readFloor, DateTime collectionTime, NewestQueryStoreRun newestRun, CancellationToken cancellationToken)
+    {
+        var bounded = await GetLastCollectedTimeForDatabaseAsync(
+            serverId, tableName, columnName, databaseColumnName, databaseName, cancellationToken, readFloor);
+        if (bounded is not null)
+        {
+            return bounded;
+        }
+
+        var (start, notRead) = newestRun.Value ??= await ReadNewestQueryStoreRunAsync(
+            serverId, collectionTime - WatermarkPolicy.WidenedWatermarkWindow, cancellationToken);
+        var databaseNotRead = notRead.Contains(databaseName, StringComparer.Ordinal)
+            || ConsecutiveQueryStoreItemFailures(serverId, databaseName) > 0;
+        if (!WatermarkPolicy.MayHaveSkipped(collectionTime, start, databaseNotRead))
+        {
+            return null;
+        }
+
+        var stored = await GetLastCollectedTimeForDatabaseAsync(
+            serverId, tableName, columnName, databaseColumnName, databaseName, cancellationToken, collectedSince: null);
+        return WatermarkPolicy.SkippedFrom(stored, start, databaseNotRead);
+    }
+
+    /// <summary>The newest good Query Store run after <paramref name="floor"/>. The log holds a run's start. A failed read counts as no run.</summary>
+    private async Task<(DateTime? Start, IReadOnlyList<string> NotRead)> ReadNewestQueryStoreRunAsync(
+        int serverId, DateTime floor, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var readLock = _duckDb.AcquireReadLock(cancellationToken);
+            using var conn = _duckDb.CreateConnection();
+            await conn.OpenAsync(cancellationToken);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $@"
+SELECT collection_time, error_message
+FROM collection_log
+WHERE server_id = $1
+AND   collector_name = 'query_store'
+AND   collection_time > $2
+AND   {CollectorWatchRules.GoodRunPredicateSql}
+ORDER BY collection_time DESC
+LIMIT 1";
+            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
+            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = floor });
+            using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            return await reader.ReadAsync(cancellationToken)
+                ? (reader.GetDateTime(0), PartialDatabaseFailureNote.NamedDatabases(reader.IsDBNull(1) ? null : reader.GetString(1)))
+                : (null, []);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogWatermarkReadFailure("Newest Query Store run read", "collection_log", serverId, ex);
+            return (null, []);
+        }
+    }
+
+    /// <summary>
     /// The per-database twin of <see cref="GetLastCollectedTimeAsync"/> for definitions with a
     /// <see cref="PerformanceMonitor.Collectors.ICollectorDefinition{TRow}.PerDatabaseWatermarkColumn"/>. Null on first run
     /// or failure.
     /// <para><paramref name="collectedSince"/> bounds on <c>collection_time</c> (#2344). Pass
-    /// <see cref="WatermarkPolicy.ReadFloor"/> only when the value is clamped. An idle database then reads NULL.</para>
+    /// <see cref="WatermarkPolicy.ReadFloor"/> only when the value is clamped. A database with no newer row then reads NULL.</para>
     /// <para>Archive side (#5377): one grouped read per column set and generation, cached as a map. When the map's max is at
     /// or below the floor, a row collected just after the floor can still carry an older value, so the view is read from
     /// the floor rounded down to the hour, cached, and the exact floor applied in memory.</para>
