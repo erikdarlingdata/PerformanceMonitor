@@ -47,7 +47,8 @@ public partial class ViewerServerTab
     {
         _perfmonHover ??= new ChartHoverHelper(PerfmonChart, "", displayZone: ViewerTimeHelper.CurrentDisplayZone);
 
-        /* The old note names another read's range, also when this list read fails (#13813). */
+        /* The old note names another read's range, also when this list read fails (#13813). A chart read still running is of that range too. */
+        _perfmonPickerGen++;
         ShowNoLineNote(PerfmonNoteText, PickerLimits.NoCounterValueLead, []);
         var (startUtc, endUtc) = GetWindowUtc();
         /* #8549: the counter list read, the picker build and the chart's own read are each named, so a slow Perfmon says which step it was. */

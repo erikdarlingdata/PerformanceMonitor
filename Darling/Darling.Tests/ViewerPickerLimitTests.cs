@@ -169,8 +169,14 @@ public sealed class ViewerPickerLimitTests
             Assert.NotEmpty(said);
             Assert.DoesNotContain("data", said, StringComparison.Ordinal);
 
-            /* A list read that fails leaves no note from the range before it. */
+            /* A list read that fails leaves no note from the range before it, also when that range's chart read ends after it. */
+            var held = new System.Threading.Tasks.TaskCompletionSource<Dictionary<string, List<PerfmonTrendPoint>>>();
+            tab.PerfmonTrendsReadOverride = (_, _, _) => held.Task;
+            var older = (System.Threading.Tasks.Task)Invoke(tab, "UpdatePerfmonChartFromPickerAsync")!;
             await Assert.ThrowsAnyAsync<Exception>(() => (System.Threading.Tasks.Task)Invoke(tab, "LoadPerfmonAsync", new object?[] { null })!);
+            Assert.Equal(Visibility.Collapsed, counterNote.Visibility);
+            held.SetResult(new Dictionary<string, List<PerfmonTrendPoint>>());
+            await older;
             Assert.Equal(Visibility.Collapsed, counterNote.Visibility);
         }
         finally
