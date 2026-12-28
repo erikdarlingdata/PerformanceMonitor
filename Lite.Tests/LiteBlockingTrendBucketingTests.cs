@@ -184,7 +184,7 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
         var rows = await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: t1.AddMinutes(-1), toDate: t2.AddMinutes(1));
 
         Assert.Equal(new[] { t1, t2 }, rows.Select(r => r.CollectionTime).ToArray());
-        Assert.Equal(new[] { 2, 1 }, rows.Select(r => r.BlockedCount).ToArray());
+        Assert.Equal(new[] { 2.0, 1.0 }, rows.Select(r => r.BlockedCount).ToArray());
     }
 
     /// <summary>#7577: a parallel query's exchange threads wait on their OWN session (blocking_session_id = session_id), which is
@@ -212,7 +212,7 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
         var rows = await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: t1.AddMinutes(-1), toDate: t2.AddMinutes(1));
 
         Assert.Equal(new[] { t1 }, rows.Select(r => r.CollectionTime).ToArray());
-        Assert.Equal(new[] { 1 }, rows.Select(r => r.BlockedCount).ToArray());
+        Assert.Equal(new[] { 1.0 }, rows.Select(r => r.BlockedCount).ToArray());
     }
 
     /// <summary>#13802: a blocked session without a database name is a series with a name the legend can show, so the chart is not empty.
@@ -225,7 +225,7 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
 
         var row = Assert.Single(await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: at.AddMinutes(-1), toDate: at.AddMinutes(1)));
 
-        Assert.Equal((at, 1), (row.CollectionTime, row.BlockedCount));
+        Assert.Equal((at, 1.0), (row.CollectionTime, row.BlockedCount));
         Assert.False(string.IsNullOrWhiteSpace(row.DatabaseName));
         Assert.Empty(await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: at.AddMinutes(-1), toDate: at.AddMinutes(1), databaseNames: new[] { "AppDb" }));
     }
@@ -248,6 +248,72 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
 
         Assert.NotEmpty(rows);
         Assert.All(rows, r => Assert.Equal(4, r.BlockedCount));
+    }
+
+    /// <summary>#13858, the Viewer's twin: ten sessions in one of a minute's five runs are 2, and one session in one of five is 0.2, the
+    /// figures <c>get_current_waits_trend</c> gives for the same rows.</summary>
+    [Fact]
+    public async Task BlockedSessionTrend_CountsTheRunsThatFoundNobodyBlocked_LikeTheTool()
+    {
+        var minute = new DateTime(2026, 3, 12, 9, 0, 0);
+        foreach (var (at, blocked) in new[] { (minute, 10), (minute.AddMinutes(1), 1) })
+        {
+            for (var run = 0; run < 5; run++)
+            {
+                await SeedWaitingTaskRunAsync(at.AddSeconds(5 + (run * 10)));
+            }
+
+            for (var session = 0; session < blocked; session++)
+            {
+                await SeedWaitingTaskAsync(at.AddSeconds(25), "LCK_M_X", waitDurationMs: 100, blockingSessionId: 60, databaseName: "AppDb", sessionId: 71 + session);
+            }
+        }
+
+        var rows = await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: minute.AddMinutes(-30), toDate: minute.AddMinutes(30));
+        var tool = await _dataService.GetCurrentWaitsBlockedPointsAsync(ServerId, 1, minute.AddMinutes(30), null, 1);
+
+        var expected = new[] { (minute, "AppDb", 2.0), (minute.AddMinutes(1), "AppDb", 0.2) };
+        Assert.Equal(expected, rows.Select(r => (r.CollectionTime, r.DatabaseName, r.BlockedCount)).ToArray());
+        Assert.Equal(expected, tool.Select(p => (p.BucketStart, p.DatabaseName, p.AvgBlockedCount)).ToArray());
+    }
+
+    /// <summary>#13858: two collections of one minute that hold different series, with no run log to count them, draw one bar in each
+    /// chart, not two beside each other.</summary>
+    [Fact]
+    public async Task BothTrends_TwoCollectionsOfOneBucketWithDifferentSeries_ShareTheBucketsTime()
+    {
+        var minute = new DateTime(2026, 3, 12, 9, 0, 0);
+        await SeedWaitingTaskRunAsync(minute.AddMilliseconds(9_900), durationMs: 500); // the log row of the second collection is missing
+        await SeedWaitingTaskAsync(minute.AddSeconds(10), "LCK_M_X", waitDurationMs: 100, blockingSessionId: 60, databaseName: "AppDb", sessionId: 71);
+        await SeedWaitingTaskAsync(minute.AddSeconds(40), "LCK_M_S", waitDurationMs: 100, blockingSessionId: 60, databaseName: "ReportDb", sessionId: 72);
+
+        var waits = await _dataService.GetWaitingTaskTrendAsync(ServerId, fromDate: minute.AddMinutes(-30), toDate: minute.AddMinutes(30));
+        var blocked = await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: minute.AddMinutes(-30), toDate: minute.AddMinutes(30));
+
+        Assert.Equal(new[] { (minute, "LCK_M_S", 50L), (minute, "LCK_M_X", 50L) }, waits.Select(r => (r.CollectionTime, r.WaitType, r.TotalWaitMs)).ToArray());
+        Assert.Equal(new[] { (minute, "AppDb", 0.5), (minute, "ReportDb", 0.5) }, blocked.Select(r => (r.CollectionTime, r.DatabaseName, r.BlockedCount)).ToArray());
+    }
+
+    /// <summary>#13858: Lite logs a run at its start, before it takes the sample. A run that starts just before a minute mark and samples just
+    /// after it counts in the minute of its rows, so that minute is the average of two runs and the one before it of one.</summary>
+    [Fact]
+    public async Task BothTrends_ARunLoggedBeforeTheMinuteMark_CountsInTheMinuteOfItsRows()
+    {
+        var minute = new DateTime(2026, 3, 12, 9, 0, 0);
+        foreach (var (loggedMs, sampleMs, waits) in new[] { (20_000, 20_200, true), (59_900, 60_100, true), (90_000, 90_200, false) })
+        {
+            await SeedWaitingTaskRunAsync(minute.AddMilliseconds(loggedMs), durationMs: 500);
+            foreach (var session in waits ? new[] { 71, 72 } : Array.Empty<int>())
+            {
+                await SeedWaitingTaskAsync(minute.AddMilliseconds(sampleMs), "LCK_M_X", waitDurationMs: 450, blockingSessionId: 60, databaseName: "AppDb", sessionId: session);
+            }
+        }
+
+        var waitRows = await _dataService.GetWaitingTaskTrendAsync(ServerId, fromDate: minute.AddMinutes(-30), toDate: minute.AddMinutes(30));
+        var blockedRows = await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: minute.AddMinutes(-30), toDate: minute.AddMinutes(30));
+
+        Assert.Equal(new[] { (minute, 900L), (minute.AddMinutes(1), 450L) }, waitRows.Select(r => (r.CollectionTime, r.TotalWaitMs)).ToArray());
+        Assert.Equal(new[] { (minute, 2.0), (minute.AddMinutes(1), 1.0) }, blockedRows.Select(r => (r.CollectionTime, r.BlockedCount)).ToArray());
     }
 
     /* ---- seeding ---------------------------------------------------------------------------------------- */
@@ -294,6 +360,22 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
         }
         await cmd.ExecuteNonQueryAsync();
         _nextId -= (long)(end - start).TotalMinutes + 2;
+    }
+
+    /// <summary>One logged run of the waiting-task collector, which writes no row of its own when nothing waits.</summary>
+    private async Task SeedWaitingTaskRunAsync(DateTime at, int durationMs = 100)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var conn = await SeedConnectionAsync();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"INSERT INTO collection_log
+            (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
+            VALUES ($1, $2, $3, 'waiting_tasks', $4, $5, 'SUCCESS')";
+        foreach (var v in new object[] { _nextId--, ServerId, ServerName, at, durationMs })
+        {
+            cmd.Parameters.Add(new DuckDBParameter { Value = v });
+        }
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private async Task SeedWaitingTaskAsync(DateTime at, string waitType, long waitDurationMs, int blockingSessionId, string? databaseName, int sessionId = 55)

@@ -52,12 +52,12 @@ public sealed class WaitsDatabaseFilterLiveTests
     public void ReaderSql_IsTheListForm_WithNoNameSplicedIn()
     {
         Assert.Contains("($5::text[] IS NULL OR database_name = ANY($5))", DarlingSessionReader.WaitingTasksSql, StringComparison.Ordinal);
-        Assert.Contains("($4::text[] IS NULL OR database_name = ANY($4))", DarlingDataReader.BlockedSessionTrendSql, StringComparison.Ordinal);
+        Assert.Contains("($4::text[] IS NULL OR database_name = ANY($4))", BlockedSessionTrendStatements.TrendSql, StringComparison.Ordinal);
         /* Both arms of the blocking series carry it. */
         var stats = DarlingDataReader.BlockingDurationStatsSql;
         Assert.Equal(2, CountOf(stats, "($5::text[] IS NULL OR database_name = ANY($5))"));
         Assert.DoesNotContain("xe_any", stats, StringComparison.Ordinal);
-        foreach (var sql in new[] { DarlingSessionReader.WaitingTasksSql, DarlingDataReader.BlockedSessionTrendSql, stats })
+        foreach (var sql in new[] { DarlingSessionReader.WaitingTasksSql, BlockedSessionTrendStatements.TrendSql, stats })
         {
             Assert.DoesNotContain("{{", sql, StringComparison.Ordinal);
             Assert.DoesNotContain("::text IS NULL", sql, StringComparison.Ordinal);

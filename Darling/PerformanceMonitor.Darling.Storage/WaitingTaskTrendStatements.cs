@@ -21,8 +21,9 @@ public static class WaitingTaskTrendStatements
 {
     /// <summary>Waiting-task wait duration per wait type, bucketed (#7877, #7904, #7974), averaged over EVERY collection
     /// run in the bucket, an absent type counting 0. M is the SUCCESS runs in <c>v_collection_log</c> (an empty run writes no
-    /// row), or the rows' own count if larger. Grouped on <c>rtrim(wait_type)</c> (#4884). $1 server_id, $2/$3 window (naive
+    /// row), or the samples stored in the bucket if they are more. Grouped on <c>rtrim(wait_type)</c> (#4884). $1 server_id, $2/$3 window (naive
     /// UTC), $4 bucket minutes, $5 ignored types (<c>text[]</c>). The first bucket is clamped to $2.
+    /// A run counts in the bucket of its sample time (<see cref="WaitingTaskRunSql.SampleTimeCtes"/>).
     /// <c>first_collection_time</c> is the first collection with the wait, for a chart that stamps a bucket of one collection at its own time.</summary>
     public const string TrendSql = $$"""
         WITH per_collection AS
@@ -49,35 +50,32 @@ public static class WaitingTaskTrendStatements
                 wait_type,
                 SUM(total_wait_ms) AS sum_wait_ms,
                 MAX(total_wait_ms) AS peak_wait_ms,
-                COUNT(*) AS present_count,
                 MIN(collection_time) AS first_collection_time
             FROM per_collection
             GROUP BY
                 1, wait_type
         ),
+        {{WaitingTaskRunSql.SampleTimeCtes}},
         runs AS
         (
             SELECT
-                GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-                COUNT(*) AS run_count
-            FROM v_collection_log
-            WHERE server_id = $1
-            AND   collector_name = 'waiting_tasks'
-            AND   status = 'SUCCESS'
-            AND   collection_time > $2
-            AND   collection_time <= $3
+                GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', sample_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
+                GREATEST(COUNT(*) FILTER (WHERE is_logged), COUNT(*) FILTER (WHERE NOT is_logged)) AS run_count
+            FROM run_marks
+            WHERE sample_time > $2
+            AND   sample_time <= $3
             GROUP BY
                 1
         )
         SELECT
             b.bucket_start,
             b.wait_type,
-            CAST(ROUND(b.sum_wait_ms / GREATEST(COALESCE(r.run_count, 0), b.present_count)) AS bigint) AS avg_wait_ms,
+            CAST(ROUND(b.sum_wait_ms / r.run_count) AS bigint) AS avg_wait_ms,
             b.peak_wait_ms,
-            CAST(GREATEST(COALESCE(r.run_count, 0), b.present_count) AS bigint) AS collection_count,
+            r.run_count AS collection_count,
             b.first_collection_time
         FROM bucketed AS b
-        LEFT JOIN runs AS r
+        JOIN runs AS r
             ON r.bucket_start = b.bucket_start
         ORDER BY
             b.bucket_start, b.wait_type
