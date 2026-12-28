@@ -655,11 +655,13 @@ public sealed class ViewerOlderAnswerTests
     /// <summary>#13855: the comparison's note names the start in the grid's banner when the oldest row lies just after it, and the row's own
     /// time when it lies far from it.</summary>
     [Theory]
-    [InlineData(12, 0)]
-    [InlineData(1440, 1440)]
-    public void TheStoredStartOfAComparison_IsTheOneInTheGridsBanner(int oldestRowMinutes, int namedMinutes) => RunThemed(async () =>
+    [InlineData(24, 4320, "it starts", 12, 0)]
+    [InlineData(24, 4320, "it starts", 1440, 1440)]
+    [InlineData(1, 65, "it starts", 12, 0)]
+    [InlineData(24, 600, "Showing since", 12, 0)]
+    public void TheStoredStartOfAComparison_IsTheOneInTheGridsBanner(int rangeHours, int startMinutes, string words, int oldestRowMinutes, int namedMinutes) => RunThemed(async () =>
     {
-        var shown = Day.AddDays(3);
+        var shown = Day.AddMinutes(startMinutes);
         var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
         tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
         {
@@ -672,10 +674,10 @@ public sealed class ViewerOlderAnswerTests
             QueryStoreStops = (_, _) => Task.FromResult<IReadOnlyList<QueryStoreStop>?>([]),
         };
         tab.SetCompareSelectionWithoutReload(1);
-        await (Task)typeof(ViewerServerTab).GetMethod("LoadQueryStoreAsync", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!;
+        await (Task)typeof(ViewerServerTab).GetMethod("LoadQueryStoreAsync", Private)!.Invoke(tab, [Day, Day.AddHours(rangeHours), null])!;
         await tab.BaselineNoteLanded;
 
-        Assert.Contains($"it starts {ViewerServerTab.BannerTime(shown)}", ((TextBlock)tab.FindName("QueryStoreTruncationBanner")).Text, StringComparison.Ordinal);
+        Assert.Contains($"{words} {ViewerServerTab.BannerTime(shown)}", ((TextBlock)tab.FindName("QueryStoreTruncationBanner")).Text, StringComparison.Ordinal);
         Assert.Contains($"Stored rows start at {ViewerServerTab.BannerTime(shown.AddMinutes(namedMinutes))}.", ((TextBlock)tab.FindName("QueryStoreComparisonBanner")).Text, StringComparison.Ordinal);
     });
 

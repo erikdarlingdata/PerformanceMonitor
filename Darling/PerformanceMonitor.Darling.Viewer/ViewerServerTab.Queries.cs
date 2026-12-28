@@ -791,7 +791,7 @@ public partial class ViewerServerTab
     {
         UpdateTruncationBanner(QueryStoreTruncationBanner, floor, startUtc, widePlan: widePlan, slicerPlan: slicerPlan, rangeEndUtc: endUtc);
         var start = widePlan?.EffectiveStart ?? floor;
-        _queryStoreShownStart = RawWindowFloor.IsTruncated(start, startUtc) ? start : null;
+        _queryStoreShownStart = start >= endUtc || RawWindowFloor.IsTruncated(start, startUtc) ? start : null;
     }
 
     /// <summary>
