@@ -1358,6 +1358,26 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
                 await CheckAsync(from.AddHours(12), watched: true);
             }
 
+            /* #13950: a point without a rate is no empty window, and the next range gets its own look. */
+            var queryStore = (ScottPlot.WPF.WpfPlot)tab.FindName("QueryStoreDurationTrendChart");
+            foreach (var partial in new[] { 1, 0 })
+            {
+                var points = new System.Collections.Generic.List<QueryTrendPoint>();
+                if (partial > 0)
+                {
+                    points.Add(new QueryTrendPoint { CollectionTime = from, IntervalEnd = from.AddHours(1), PartialCoveredSeconds = 30 });
+                }
+
+                typeof(ServerTab).GetMethod("UpdateQueryStoreDurationTrendChart", Private)!.Invoke(
+                    tab, [points, 24, from, Naive(_end), Array.Empty<PerformanceMonitor.Collectors.BaselineDiscontinuity>()]);
+                var middle = string.Join(" | ", queryStore.Plot.GetPlottables<ScottPlot.Plottables.Text>().Select(t => t.LabelText.Replace('\n', ' ')));
+                var note = ((PerformanceMonitor.Ui.ChartPanel)queryStore.Parent).Subtitle;
+                if (middle != (partial > 0 ? "No point has a rate in this window" : "No Query Store Duration data in this window") || note != QueryStorePartialPoints.ShortNote(partial))
+                {
+                    problems.Add($"Query Store trend with {partial} partial said: '{middle}', note '{note}'");
+                }
+            }
+
             Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
         });
     }

@@ -109,4 +109,15 @@ public sealed class WebDetails7699HarnessTests
         // Every point is an interval: there is no hourly part to name.
         Assert.Equal(JsonValueKind.Null, run.GetProperty("captionNoHourly").ValueKind);
     }
+
+    /// <summary>#13950: an hour that is open or just ended says nothing, and neither does a day-long interval that runs beside it.</summary>
+    [Fact]
+    public void QueryStoreDurationTrend_CountsThePartialPoints_AndSaysNothingForAnHourThatJustEnded()
+    {
+        var run = Result.Value;
+        Assert.Equal(JsonValueKind.Null, run.GetProperty("partialJustEnded").ValueKind);
+        Assert.Equal(JsonValueKind.Null, run.GetProperty("partialDayLong").ValueKind);
+        Assert.Equal("one point", run.GetProperty("partialOne").GetString());
+        Assert.Equal("2 points", run.GetProperty("partialTwo").GetString());
+    }
 }

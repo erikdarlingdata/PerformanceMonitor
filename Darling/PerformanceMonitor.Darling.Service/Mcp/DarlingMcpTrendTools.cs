@@ -1087,7 +1087,7 @@ public sealed class DarlingMcpTrendTools
 
             var trendReply = SerializeTrend(resolved.DisplayName, hours_back, points, disclosure,
                 await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases, queryStoreIntervals: true,
-                rollupBeforeUtc: usesRollup ? route.RawStartUtc : null);
+                rollupBeforeUtc: usesRollup ? route.RawStartUtc : null, withPartialNote: responseByteBudget is null);
 
             /* #11223: a week of hourly points ran past the 32,768-byte response budget with no word of it. The MCP tool keeps the NEWEST points that
                fit, whole points only, and says so (budget_truncated, budget_note with how many of how many fit and the first point returned),
@@ -1339,7 +1339,7 @@ public sealed class DarlingMcpTrendTools
     internal static string SerializeTrend(
         string serverName, int hours_back, List<DarlingTrendReader.QueryDurationTrendPoint> points,
         TrendDisclosure disclosure, IReadOnlyList<BaselineDiscontinuity> discontinuities, DatabaseFilter databases,
-        bool queryStoreIntervals = false, DateTime? rollupBeforeUtc = null, bool withAvgCpu = false, bool roundAverages = true)
+        bool queryStoreIntervals = false, DateTime? rollupBeforeUtc = null, bool withAvgCpu = false, bool roundAverages = true, bool withPartialNote = false)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -1408,6 +1408,13 @@ public sealed class DarlingMcpTrendTools
         });
         /* #3653 A5: trailing, after the points, on the data envelope only — the class remarks. */
         envelope[BaselineDiscontinuities.PayloadKey] = BaselineDiscontinuities.ToPayload(discontinuities);
+        /* #13950: the words of the web chart's note. The page puts the number in, because it cuts the points to the picked range. The MCP answer has
+           partial on each point and does not get them. */
+        var endedBy = QueryStorePartialPoints.EndedBy();
+        if (withPartialNote && QueryStorePartialPoints.Count(points.Select(p => (p.CollectionTime, p.IntervalEnd, p.PartialCoveredSeconds)), endedBy) > 0)
+        {
+            envelope["partial_note"] = new { one = QueryStorePartialPoints.OneText, many = QueryStorePartialPoints.ManyText, ended_by = McpHelpers.FormatUtcInstant(endedBy) };
+        }
 
         return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
     }

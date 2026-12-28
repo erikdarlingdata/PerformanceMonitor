@@ -225,18 +225,28 @@ public partial class ViewerServerTab
     /// mid-series (#2736): per hour before the raw start, per Query Store interval from it. "Data begins" appears on
     /// <see cref="QueryStoreTrendSeries.HeadUnserved"/>: the rollup has not MATERIALIZED the head, so the remedy is named (#3666). It also
     /// appears where raw or the interval table answered and starts inside the window (#13010). A drawn rollup hour adds
-    /// <see cref="StraddlingIntervalNote"/>.
+    /// <see cref="StraddlingIntervalNote"/>, and points read only in part add <see cref="QueryStorePartialPoints.Note"/> (#13950).
     /// </summary>
     internal static string DescribeQueryStoreTrendCoverage(QueryStoreTrendSeries series)
-        => ComposeTrendCoverage(
+        => WithQueryStoreNotes(series, QueryStorePartialPoints.Note(series.PartialPoints), ComposeTrendCoverage(
             series.Route.UseRollup
                 ? $"{series.Source} (one point per hour before {ViewerTimeHelper.FormatForDisplay(series.Route.RawStartUtc, "yyyy-MM-dd HH:mm")}, one per Query Store interval from it)"
                 : $"{series.Source} (one point per Query Store interval)",
             series.HeadUnserved ? series.EffectiveStartUtc : series.RawStartUtc,
             series.HeadUnserved
                 ? "the corrected Query Store rollup has not materialized the rest of this window (--backfill-rollups reaches it)"
-                : "the store holds nothing earlier in this window that this chart can show exactly")
-            + (series.CountsStraddlingIntervalsTwice ? (series.HeadUnserved ? " " : ". ") + StraddlingIntervalNote : string.Empty);
+                : "the store holds nothing earlier in this window that this chart can show exactly"));
+
+    /// <summary>The coverage words, each note of the series after them as a sentence of its own.</summary>
+    private static string WithQueryStoreNotes(QueryStoreTrendSeries series, string partialNote, string words)
+    {
+        foreach (var note in new[] { series.CountsStraddlingIntervalsTwice ? StraddlingIntervalNote : string.Empty, partialNote })
+        {
+            words = note.Length == 0 ? words : words.TrimEnd('.') + ". " + note;
+        }
+
+        return words;
+    }
 
     /// <summary>#13062: what a drawn rollup hour can get wrong, on the Query Store chart's title and in its tooltip.</summary>
     internal const string StraddlingIntervalNote =
@@ -281,12 +291,9 @@ public partial class ViewerServerTab
                 ? series.EffectiveStartUtc : null);
 
     internal static string ShortTrendCoverage(QueryStoreTrendSeries series, DateTime? serverDataStartUtc)
-    {
-        var words = ComposeShortTrendCoverage(
+        => WithQueryStoreNotes(series, QueryStorePartialPoints.ShortNote(series.PartialPoints), ComposeShortTrendCoverage(
             series.Route.UseRollup ? "Hourly averages, then one point per Query Store interval" : "One point per Query Store interval",
-            series.HeadUnserved && !NoteShows(serverDataStartUtc, series.EffectiveStartUtc) ? series.EffectiveStartUtc : null);
-        return series.CountsStraddlingIntervalsTwice ? words.TrimEnd('.') + ". " + StraddlingIntervalNote : words;
-    }
+            series.HeadUnserved && !NoteShows(serverDataStartUtc, series.EffectiveStartUtc) ? series.EffectiveStartUtc : null));
 
     /// <summary>The note names the server's data start, so it shows a series head within an hour of it.</summary>
     private static bool NoteShows(DateTime? serverDataStartUtc, DateTime? head)
@@ -395,7 +402,21 @@ public partial class ViewerServerTab
         ClearChart(QueryStoreDurationTrendChart);
         ApplyTheme(QueryStoreDurationTrendChart);
 
-        if (data.Count == 0) { RefreshEmptyTrendChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec"); return; }
+        if (data.Count == 0)
+        {
+            if (series.PartialPoints > 0)
+            {
+                /* #13950: rows were read, but too little of each interval for a rate. No coverage words: with nothing drawn, where the data begins is not known. */
+                _chartHelper.RefreshSentenceChart(QueryStoreDurationTrendChart, QueryStorePartialPoints.NoRateText, "ms/sec");
+                ShowTrendCoverageTitle(QueryStoreDurationTrendChart, QueryStorePartialPoints.ShortNote(series.PartialPoints), QueryStorePartialPoints.Note(series.PartialPoints));
+                QueryStoreDurationTrendChart.Refresh();
+                return;
+            }
+
+            RefreshEmptyTrendChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec");
+            return;
+        }
+
         ShowTrendCoverage(QueryStoreDurationTrendChart, series);
 
         var rangeStart = startUtc.ToOADate();

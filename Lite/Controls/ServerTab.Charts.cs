@@ -1258,7 +1258,16 @@ public partial class ServerTab : UserControl
            the point left unrated is the window's first one when it stored no end (nothing to difference
            against). */
         var rated = data.Where(d => d.HasRate).ToList();
-        if (rated.Count == 0) { RefreshEmptyChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec"); return; }
+        /* #13950: in the card and not as the plot's title, which would take its height from all four trend plots. */
+        var partial = LocalDataService.QueryStorePartialCount(data);
+        SetCardNote(QueryStoreDurationTrendChart, QueryStorePartialPoints.ShortNote(partial), QueryStorePartialPoints.Note(partial));
+        if (rated.Count == 0)
+        {
+            if (partial > 0) _chartHelper.RefreshSentenceChart(QueryStoreDurationTrendChart, QueryStorePartialPoints.NoRateText, "ms/sec");
+            else RefreshEmptyChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec");
+            return;
+        }
+
 
         var (rangeStart, rangeEnd) = GetChartWindow(hoursBack, fromDate, toDate);
         double xMin = rangeStart.ToOADate();

@@ -141,6 +141,23 @@ public sealed class ViewerUnwatchedChartsLiveTests
             Check(chart, "no rows", id == Failed);
         }
 
+        /* #13950: a point without a rate is no empty window. The chart names no start of the data, because it draws none, and the next range gets its own look. */
+        var queryStore = (WpfPlot)tab.FindName("QueryStoreDurationTrendChart");
+        foreach (var partial in new[] { 1, 0 })
+        {
+            var series = new QueryStoreTrendSeries([], PerformanceMonitor.Darling.Storage.QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly, end.AddHours(-24), end.AddHours(-20), PartialPoints: partial);
+            Call(tab, "UpdateQueryStoreDurationTrendChart", series, end.AddHours(-24), end, Array.Empty<PerformanceMonitor.Collectors.BaselineDiscontinuity>());
+            var middle = string.Join(" | ", queryStore.Plot.GetPlottables<ScottPlot.Plottables.Text>().Select(t => t.LabelText.Replace('\n', ' ')));
+            var title = queryStore.Plot.Axes.Title;
+            var shown = title.IsVisible ? title.Label.Text.Replace('\n', ' ') : "";
+            var tip = (queryStore.ToolTip as System.Windows.Controls.TextBlock)?.Text ?? "";
+            if (middle != (partial > 0 ? "No point has a rate in this window" : "No Query Store Duration data in this window")
+                || shown != PerformanceMonitor.Common.QueryStorePartialPoints.ShortNote(partial) || tip != PerformanceMonitor.Common.QueryStorePartialPoints.Note(partial))
+            {
+                problems.Add($"{id} Query Store trend with {partial} partial said: '{middle}', title '{shown}', tooltip '{tip}'");
+            }
+        }
+
         await (Task)Call(tab, "LoadWaitStatsAsync", [null])!;
         Check("WaitStatsChart", "no type to pick", id == Failed);
 

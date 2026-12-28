@@ -317,6 +317,31 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         Assert.Equal(before, await ReadAsync());
     }
 
+    /// <summary>#13950: the range's one interval was read only at its start, so it has no rate. The chart still counts it after raw drops the range.</summary>
+    [Fact]
+    public async Task Trend_KeepsTheCountOfPartlyReadPoints_AfterRawDropsTheRange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        var (start, end) = (S.AddHours(3), S.AddHours(4));
+        await WriteAsync(rig, 7, start, ct, collectedAfterMinutes: 0, lastRunAfterMinutes: 0);
+        /* No run was logged in the pause: one that began in it would have read on from there. */
+        await ExecAsync(rig, $"DELETE FROM collect.collection_log WHERE server_id = @server_id AND collection_time > '{start:s}'::timestamp AND collection_time <= @at", end.AddHours(3), ct);
+        var hole = PerformanceMonitor.Collectors.QueryStoreBackfillState.EncodeHole(start.AddSeconds(30), end.AddHours(1));
+        await ExecAsync(rig, $"INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES (@server_id, '{PerformanceMonitor.Collectors.QueryStoreBackfillState.StateCollectorName}', '{PerformanceMonitor.Collectors.QueryStoreBackfillState.HoleKeyPrefix}qsA', '{hole}', @at)", end, ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        async Task<(int Drawn, int Partial)> ReadAsync()
+        {
+            var trend = await viewer.GetQueryStoreDurationTrendAsync(ServerId, start, end, literalEndUtc: end, cancellationToken: ct);
+            return (trend.Points.Count, trend.PartialPoints);
+        }
+
+        Assert.Equal((0, 1), await ReadAsync());
+        await DropDaySFromRawAsync(rig, ct);
+
+        Assert.Equal((0, 1), await ReadAsync());
+    }
+
     /// <summary>#13062: a table row with no interval start has no place in the trend, so where raw no longer holds the range the table does not answer.</summary>
     [Theory]
     [InlineData("")]

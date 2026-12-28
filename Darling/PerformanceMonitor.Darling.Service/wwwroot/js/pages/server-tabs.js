@@ -691,6 +691,7 @@ export const SERVER_TABS = [
           span: 2,
           seamKey: "routing.raw_from",
           seamCaption: queryStoreSeamCaption,
+          replyCaption: queryStorePartialCaption,
           emptyText:
             "No Query Store activity in this window.",
           holdHeight: true,
@@ -2597,6 +2598,16 @@ export function queryStoreSeamCaption(seam, data) {
   const later = points.filter((p) => parseUtc(p.time) >= seam);
   const grain = later.every((p) => p.interval_end) ? "Query Store interval" : "collection";
   return "Hourly averages until " + at + ", then one point per " + grain + ". A Query Store interval that was collected in more than one hour counts in each of them, so the hourly points can be too high.";
+}
+
+/** #13950: the sentence that counts the points of the Query Store Duration Trend that were read only in part, or null. The words are the answer's
+ *  `partial_note`. An interval that ended after its `ended_by` can still be read whole, so it is not counted (QueryStorePartialPoints.Count). */
+export function queryStorePartialCaption(data) {
+  const words = data && data.partial_note;
+  if (!words) return null;
+  const endedBy = parseUtc(words.ended_by);
+  const count = (Array.isArray(data.trend) ? data.trend : []).filter((p) => p && p.partial === true && parseUtc(p.interval_end || p.time) <= endedBy).length;
+  return count === 0 ? null : count === 1 ? words.one : words.many.replace("{count}", String(count));
 }
 
 /** The tab's note as a rendered strip, or null. Kept here so the shell has no opinion about its wording. A note can be

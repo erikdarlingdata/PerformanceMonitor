@@ -1572,6 +1572,10 @@ OPTION(RECOMPILE);',
         return await CutPlanReadException.ReadRowsAsync(command, cancellationToken);
     }
 
+    /// <summary>#13950: how many points the chart's note counts as read only in part, unrated ones included.</summary>
+    internal static int QueryStorePartialCount(IEnumerable<QueryTrendPoint> points) =>
+        QueryStorePartialPoints.Count(points.Select(p => (p.CollectionTime, p.IntervalEnd, p.PartialCoveredSeconds)), QueryStorePartialPoints.EndedBy());
+
     /// <summary>
     /// Query Store duration trend, each interval's work placed when it ran (#1841).
     /// <para>Rows are cumulative per-interval snapshots, deduped per interval and placed at

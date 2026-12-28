@@ -378,6 +378,44 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         await AssertEveryStatementAsync(postgres, Newest, Newest.AddHours(1), ct, (1, 600, 600));
     });
 
+    /// <summary>
+    /// #13950: the web answer and the Viewer's chart count an hour that no run read after its end, then none once a run did, then the hours that a pause
+    /// left partial, one of them without a rate. The MCP answer never carries the words.
+    /// </summary>
+    [Fact]
+    public Task TheChartNote_CountsTheHoursThatWereReadOnlyInPart() => WithStoreAsync(async (connection, postgres, ct) =>
+    {
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        var asOf = Newest.AddHours(3);
+        await SeedAsync(connection, ct, Newest.AddMinutes(5), 101, Newest.AddHours(-1), 3600, 1000);
+        await SeedAsync(connection, ct, Newest.AddSeconds(30), 102, Newest, 60, 1000);
+        await SeedAsync(connection, ct, Newest.AddMinutes(125), 103, Newest.AddHours(1), 3600, 1000);
+        await SeedAsync(connection, ct, Newest.AddMinutes(150), 104, Newest.AddHours(2), 1800, 1000);
+        await LogRunAsync(connection, ct, Newest.AddMinutes(151), "SUCCESS");
+        await using var viewer = new ViewerDataService(new NpgsqlConnectionStringBuilder(ConnectionString) { Database = connection.Database }.ConnectionString);
+
+        async Task AssertNoteAsync(int counted)
+        {
+            var series = await viewer.GetQueryStoreDurationTrendAsync(ServerId, asOf.AddHours(-6), asOf, cancellationToken: ct);
+            Assert.Equal(counted, series.PartialPoints);
+            var shown = Math.Max(counted, 1);
+            Assert.Equal(counted > 0, ViewerServerTab.DescribeQueryStoreTrendCoverage(series).EndsWith(PerformanceMonitor.Common.QueryStorePartialPoints.Note(shown), StringComparison.Ordinal));
+            Assert.Equal(counted > 0, ViewerServerTab.ShortTrendCoverage(series, null).EndsWith(PerformanceMonitor.Common.QueryStorePartialPoints.ShortNote(shown), StringComparison.Ordinal));
+
+            var web = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, ServerName, 6, asOf.ToString("s") + "Z", DatabaseFilter.All, ct)).RootElement;
+            Assert.Equal(counted, web.GetProperty("trend").EnumerateArray().Count(p => p.TryGetProperty("partial", out var partial) && partial.GetBoolean()));
+            Assert.Equal(counted > 0, web.TryGetProperty("partial_note", out _));
+            var mcp = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, ServerName, 6, asOf.ToString("s") + "Z", cancellationToken: ct)).RootElement;
+            Assert.False(mcp.TryGetProperty("partial_note", out _));
+        }
+
+        await AssertNoteAsync(1);
+        await LogRunAsync(connection, ct, Newest.AddMinutes(185), "SUCCESS");
+        await AssertNoteAsync(0);
+        await HoleAsync(connection, ct, Db, HoleOf(Newest.AddSeconds(30), Newest.AddMinutes(90)));
+        await AssertNoteAsync(2);
+    });
+
     private static string HoleOf(DateTime from, DateTime to) => PerformanceMonitor.Collectors.QueryStoreBackfillState.EncodeHole(from, to);
 
     /// <summary>Stores the ranges a run skipped for a database, or removes them for null.</summary>
@@ -440,7 +478,7 @@ FROM query_store_stats
 WHERE server_id = $1
 ON CONFLICT DO NOTHING", ServerId);
 
-    /// <summary>All five trend statements give <paramref name="expected"/>. The viewer's own two return rates only. Every seed runs for 1 ms, so the milliseconds
+    /// <summary>All five trend statements give <paramref name="expected"/>. The viewer's own two return no count. Every seed runs for 1 ms, so the milliseconds
     /// per second are the executions per second.</summary>
     private static Task AssertEveryStatementAsync(
         NpgsqlDataSource postgres, DateTime start, DateTime end, CancellationToken ct, params (double? Rate, double? Covered, long Executions)[] expected) =>
@@ -488,14 +526,19 @@ ON CONFLICT DO NOTHING", ServerId);
             command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(databases));
             var rates = new List<double?>();
             var durations = new List<double?>();
+            var covered = new List<double?>();
             await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
                 rates.Add(reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2)));
                 durations.Add(reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1)));
+                var ordinal = reader.GetOrdinal("covered_seconds");
+                covered.Add(reader.IsDBNull(ordinal) ? null : Convert.ToDouble(reader.GetValue(ordinal)));
+                Assert.True(reader.GetDateTime(reader.GetOrdinal("interval_end")) > reader.GetDateTime(0));
             }
 
             Assert.Equal(expected.Select(e => Rounded(e.Rate)), rates.Select(Rounded));
+            Assert.Equal(expected.Select(e => e.Covered), covered);
             CheckDuration(durations);
         }
 

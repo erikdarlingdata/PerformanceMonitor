@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -66,8 +67,9 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
             var notes = panels[0].GetProperty("notes").EnumerateArray().Select(n => n.GetString()!).ToArray();
             var charts = doc.RootElement.GetProperty("charts").EnumerateArray()
                 .Where(c => c.GetProperty("title").GetString() == title).ToArray();
-            Assert.Single(charts);
-            return (notes, charts[0].Clone(), panels[0].GetProperty("text").GetString()!);
+            /* A reply without a rate draws its words in place of the chart. */
+            Assert.Equal(queryStoreReply == "qs-partial-unrated" ? 0 : 1, charts.Length);
+            return (notes, charts.Length == 0 ? default : charts[0].Clone(), panels[0].GetProperty("text").GetString()!);
         }
     }
 
@@ -123,6 +125,16 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
 
         Assert.Equal(3, chart.GetProperty("points").GetInt32());
         Assert.DoesNotContain(notes, n => n.Contains(Trail));
+    }
+
+    /// <summary>#13950: the panel draws the answer's words for a partial point, also when no point has a rate, and nothing when only the hour that just ended is one.</summary>
+    [Theory]
+    [InlineData("qs-partial", true)]
+    [InlineData("qs-partial-unrated", true)]
+    [InlineData("qs-partial-newest", false)]
+    public void QueryStoreDurationTrend_SaysThatAPointWasReadInPart_ButNotForAnHourThatJustEnded(string reply, bool said)
+    {
+        Assert.Equal(said, Run("raw", reply, "Query Store Duration Trend").Text.Contains("1 point was read in part.", StringComparison.Ordinal));
     }
 
     [Fact]
