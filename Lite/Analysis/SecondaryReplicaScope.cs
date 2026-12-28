@@ -42,6 +42,7 @@ internal static class SecondaryReplicaScope
     internal static async Task<IReadOnlySet<string>> ReadAsync(
         DuckDbInitializer duckDb, int serverId, DateTime asOfUtc, bool withForwarders, CancellationToken cancellationToken)
     {
+        cancellationToken = ReadScope.Effective(cancellationToken);
         try
         {
             using var readLock = duckDb.AcquireReadLock(cancellationToken);

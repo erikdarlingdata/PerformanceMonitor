@@ -226,8 +226,7 @@ public class FindingStore
     }
 
     /// <summary>
-    /// The most recent findings for a server within the time range.
-    /// <para>#2443 exempt: viewer, MCP and retention sweep have no per-pass budget.</para>
+    /// The most recent findings for a server within the time range. The caller's <see cref="ReadScope"/> can stop the read.
     /// </summary>
     public async Task<List<AnalysisFinding>> GetRecentFindingsAsync(
         int serverId, int hoursBack = 24, int limit = 100, DateTime? asOfUtc = null)
@@ -238,9 +237,10 @@ public class FindingStore
            read exactly. */
         var windowEnd = asOfUtc ?? DateTime.UtcNow;
 
-        using var readLock = _duckDb.AcquireReadLock();
+        var stop = ReadScope.Current;
+        using var readLock = _duckDb.AcquireReadLock(stop);
         using var connection = _duckDb.CreateConnection();
-        await connection.OpenAsync();
+        await connection.OpenAsync(stop);
 
         using var cmd = connection.CreateCommand();
 
@@ -272,8 +272,8 @@ LIMIT $4";
         cmd.Parameters.Add(new DuckDBParameter { Value = asOfUtc is null ? NoUpperBound : windowEnd });
         cmd.Parameters.Add(new DuckDBParameter { Value = limit });
 
-        using var reader = await cmd.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
+        using var reader = await cmd.ExecuteReaderAsync(stop);
+        while (await reader.ReadAsync(stop))
         {
             findings.Add(new AnalysisFinding
             {

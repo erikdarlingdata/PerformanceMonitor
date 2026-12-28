@@ -113,6 +113,41 @@ public partial class ViewerServerTab
            that thread for the life of the process. Unloaded cannot tell that apart from a tab switch (a TabControl unloads the
            tab it switches away from, and the tab stays in its window), so the window's own Closed event is what stops it. */
         Loaded += HookHostWindowClosed;
+        /* A rebuild of the layout hides the tab for a moment, so the check waits until that has ended. */
+        IsVisibleChanged += (_, _) => _ = Dispatcher.InvokeAsync(OnShownOrHidden);
+    }
+
+    /* #13891: the tab was left and nothing has asked for a load since. A refresh that is between two reads then starts no load. */
+    private bool _left;
+    private bool _stoppedLoad;
+
+    /// <summary>The page went to the tray between its trigger and its load. The load is then due on the return, and none starts now.</summary>
+    internal bool OweWhileLeft() => _left && (_stoppedLoad = true);
+
+    /// <summary>#13891: the tab is on screen again and hiding it stopped a load. A selection of the tab does not raise this, since the shell loads the
+    /// tab then. A window that comes back from the tray does.</summary>
+    internal event Action? StoppedLoadDue;
+
+    private void OnShownOrHidden()
+    {
+        if (IsVisible)
+        {
+            _left = false;
+            if (_stoppedLoad)
+            {
+                _stoppedLoad = false;
+                StoppedLoadDue?.Invoke();
+            }
+
+            return;
+        }
+
+        _left = true;
+        _stoppedLoad |= _refreshRequested || _loadPass is not null || _pgActivityPass is not null;
+        _refreshRequested = false;
+        /* The driver opens a connection for each cancel request, so the cancel stays off the UI thread. */
+        _ = _loadPass?.CancelAsync();
+        _ = _pgActivityPass?.CancelAsync();
     }
 
     /* #8367: Loaded fires again on every switch back to this tab, so the window is hooked once; a tab that moves to another

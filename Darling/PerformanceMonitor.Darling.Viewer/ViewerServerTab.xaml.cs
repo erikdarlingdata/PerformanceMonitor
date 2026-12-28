@@ -308,6 +308,7 @@ public partial class ViewerServerTab : UserControl
     /// the first load has begun. The tab's construction time is carried in as the clock's starting stretch.</summary>
     internal void BeginFirstOpen()
     {
+        _left = _stoppedLoad = false; // the selection that calls this loads the tab
         if (_firstOpenTaken)
         {
             return;
@@ -482,6 +483,8 @@ public partial class ViewerServerTab : UserControl
     /// <summary>The body of <see cref="RefreshActiveInnerTabAsync"/>, entered with the dispatcher's synchronization context current.</summary>
     private async Task RefreshActiveInnerTabUnderDispatcherContextAsync()
     {
+        _left = false;
+        _stoppedLoad = false;
         if (_refreshInFlight)
         {
             /* The pick is served by the load queued below, which has its own clock. */
@@ -562,8 +565,15 @@ public partial class ViewerServerTab : UserControl
                     await Timed(timer, "collection interval read", UpdateSampleIntervalAsync());
                     /* The first pass hands this refresh's clock on, so the sub-tab's reads land in the same line; a second pass
                        (the reader switched tabs mid-load) is an ordinary load on its own clock. */
+                    bool stopped;
                     using (var pass = new CancellationTokenSource())
                     {
+                        if (_left)
+                        {
+                            _stoppedLoad = true;
+                            pass.Cancel();
+                        }
+
                         _loadPass = pass;
                         _loadPassSurface = SubTabSurface();
                         _loadPassName = InnerTabLoadName(loadedTab, InnerTabHeaderAt(loadedTab));
@@ -578,12 +588,15 @@ public partial class ViewerServerTab : UserControl
                             _loadPassName = null;
                             _loadPassSurface = null;
                         }
+
+                        stopped = pass.IsCancellationRequested;
                     }
 
                     timer = null;
                     /* #8647: whatever on the sub-tab still says "Loading..." after its read was never filled; it must not outlive the read. */
-                    /* #13885: a load that is asked for already answers for the newer pick, so its "Loading..." stays. */
-                    if (InnerTabs.SelectedIndex == loadedTab && !_refreshRequested) FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+                    /* #13885: a load that is asked for already answers for the newer pick, so its "Loading..." stays. #13891: so does a stopped load's, for the
+                       load of the return. */
+                    if (InnerTabs.SelectedIndex == loadedTab && !_refreshRequested && !stopped) FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
                 }
                 while (InnerTabs.SelectedIndex != loadedTab);
 
@@ -712,7 +725,7 @@ public partial class ViewerServerTab : UserControl
 
     /// <param name="tabIndex">The inner tab to load.</param>
     /// <param name="loadTimer">The load's phase clock; null starts a new one. A test hands in its own to read the phases the load booked (#8549).</param>
-    /// <param name="cancel">#9194: cancelled when the reader picks another sub-tab. The store reads the load starts take it (<see cref="ViewerReadScope"/>),
+    /// <param name="cancel">#9194: cancelled when the reader picks another sub-tab or leaves the tab (#13891). The store reads the load starts take it (<see cref="ViewerReadScope"/>),
     /// and a load it cancels ends with no status, no slow-load line and no draw after the cancel.</param>
     internal async Task LoadInnerTabAsync(int tabIndex, ViewerLoadTimer? loadTimer = null, CancellationToken cancel = default)
     {
@@ -860,7 +873,7 @@ public partial class ViewerServerTab : UserControl
         }
         catch (Exception) when (cancel.IsCancellationRequested)
         {
-            /* #9194: the reader picked another sub-tab. Not an error, and the half-read tab is read again when they come back. */
+            /* #9194: the reader picked another sub-tab or left the tab. Not an error, and the half-read tab is read again when they come back. */
             cancelled = true;
         }
         catch (Exception ex)

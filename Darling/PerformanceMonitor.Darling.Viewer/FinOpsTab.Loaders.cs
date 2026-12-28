@@ -904,13 +904,13 @@ public partial class FinOpsTab
 
     private async Task<List<ServerPropertyRow>> ReadServerInventoryAsync(bool includeRemoved, ViewerLoadTimer? timer)
     {
-        var servers = await ViewerServerTab.Timed(timer, "server inventory read", _dataService.GetServerInventoryAsync(includeRemoved));
+        var servers = await ViewerServerTab.Timed(timer, "server inventory read", _dataService.GetServerInventoryAsync(includeRemoved, ViewerReadScope.Current));
 
         /* Overlay each server's collected metrics + health score (mirrors Lite's LoadServerInventoryAsync minus the live query).
            #4227: ONE fleet round trip for every server's metrics, not one per server — the fan-out lanes
            this loop used to need (#3016) existed only to bound how many PER-SERVER reads ran concurrently,
            and there is now exactly one read total. */
-        var metrics = await ViewerServerTab.Timed(timer, "server metrics read", _dataService.GetServerMetricsAsync());
+        var metrics = await ViewerServerTab.Timed(timer, "server metrics read", _dataService.GetServerMetricsAsync(ViewerReadScope.Current));
         foreach (var item in servers)
         {
             if (metrics.TryGetValue(item.ServerId, out var row))
@@ -1044,7 +1044,7 @@ public partial class FinOpsTab
             return;
         }
 
-        await (wholeFleet ? RunFinOpsLoad(loader, server, CancellationToken.None) : _serverLoads.RunAsync(left => RunFinOpsLoad(loader, server, left)));
+        await (wholeFleet ? _fleetLoads : _serverLoads).RunAsync(left => RunFinOpsLoad(loader, server, left));
     }
 
     private async Task RunFinOpsLoad(Func<Task<bool>> loader, DarlingServer server, CancellationToken left)

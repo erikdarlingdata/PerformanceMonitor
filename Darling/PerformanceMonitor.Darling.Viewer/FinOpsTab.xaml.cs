@@ -46,6 +46,9 @@ public partial class FinOpsTab : UserControl
 
     private readonly PickedServerLoads _serverLoads = new();
 
+    /// <summary>The loads that read every server. A switch of the server leaves them running, leaving the page stops them.</summary>
+    private readonly PickedServerLoads _fleetLoads = new();
+
     /// <summary>Raised after a load (or on failure) so the shell can surface progress/errors in its status bar.</summary>
     public event Action<string>? StatusChanged;
 
@@ -107,6 +110,34 @@ public partial class FinOpsTab : UserControl
             OnThemeChanged(ThemeManager.CurrentTheme); // the theme can change while the tab is not shown
         };
         Unloaded += (_, _) => ThemeManager.ThemeChanged -= OnThemeChanged;
+        /* A rebuild of the layout hides the tab for a moment, so the check waits until that has ended. */
+        IsVisibleChanged += (_, _) => _ = Dispatcher.InvokeAsync(OnShownOrHidden);
+    }
+
+    /// <summary>#13891: the page is on screen again and hiding it stopped a load. A selection of the tab does not raise this, since the shell loads the
+    /// tab then. A window that comes back from the tray does.</summary>
+    internal event Action? StoppedLoadDue;
+
+    /* The page was left and no selection has asked for a load since. */
+    private bool _left;
+    private bool _stoppedLoad;
+
+    /// <summary>The page went to the tray between its trigger and its load. The load is then due on the return, and none starts now.</summary>
+    internal bool OweWhileLeft() => _left && (_stoppedLoad = true);
+
+    private void OnShownOrHidden()
+    {
+        _left = !IsVisible;
+        if (_left)
+        {
+            _stoppedLoad |= _refreshInFlight | _serverLoads.Leave() | _fleetLoads.Leave();
+            LeaveTheRefreshToTheShell();
+        }
+        else if (_stoppedLoad)
+        {
+            _stoppedLoad = false;
+            StoppedLoadDue?.Invoke();
+        }
     }
 
     /// <summary>#13798: the version store chart takes the colours of the theme in force. Its data, limits and ticks stay.</summary>
@@ -197,7 +228,7 @@ public partial class FinOpsTab : UserControl
         _serverLoads.Leave();
     }
 
-    /// <summary>The shell moved the picker and asks for the load itself, so a running refresh does not read the new server too.</summary>
+    /// <summary>The shell asks for the next load itself, so a running refresh starts no other one.</summary>
     private void LeaveTheRefreshToTheShell()
     {
         _refreshRequested = false;
@@ -293,6 +324,7 @@ public partial class FinOpsTab : UserControl
             return;
         }
 
+        _stoppedLoad = false;
         if (_refreshInFlight)
         {
             _refreshRequested = true;
@@ -306,7 +338,7 @@ public partial class FinOpsTab : UserControl
             while (ServerSelector.SelectedItem is DarlingServer
                 && (_refreshRequested || FinOpsSubTabControl.SelectedIndex != _refreshedSubTab))
             {
-                if (_serverLoads.Leaving is { } leaving)
+                if ((_serverLoads.Leaving ?? _fleetLoads.Leaving) is { } leaving)
                 {
                     /* The pick can change during this wait, so the loop looks again. */
                     await leaving;
@@ -338,7 +370,11 @@ public partial class FinOpsTab : UserControl
     internal int FirstOpenSlowThresholdMs { get => _firstOpen.SlowThresholdMs; set => _firstOpen.SlowThresholdMs = value; }
 
     /// <summary>#8549: the shell calls this when it makes the tab visible, so a wait behind another tab's refresh counts in a slow first open's line.</summary>
-    internal void BeginFirstOpen() => _firstOpen.Begin();
+    internal void BeginFirstOpen()
+    {
+        _left = _stoppedLoad = false; // the selection that calls this loads the tab
+        _firstOpen.Begin();
+    }
 
     /// <summary>#8549: the shell calls this when the fleet lane starts the tab's refresh.</summary>
     internal void FirstOpenRefreshStarted() => _firstOpen.RefreshStarted();
@@ -349,13 +385,11 @@ public partial class FinOpsTab : UserControl
     /// <summary>#8549: the guarded load on a clock the caller may own (a test reads its phases). The sub-tab loads wrote no SlowLoad line at all, so a
     /// slow FinOps open names the read or panel that was slow.</summary>
     internal Task LoadActiveSubTabGuardedAsync(ViewerLoadTimer timer, bool logSlowLoad) =>
-        SelectedSubTabIsCrossServer
-            ? LoadActiveSubTabGuardedAsync(timer, logSlowLoad, CancellationToken.None)
-            : _serverLoads.RunAsync(left => LoadActiveSubTabGuardedAsync(timer, logSlowLoad, left));
+        (SelectedSubTabIsCrossServer ? _fleetLoads : _serverLoads).RunAsync(left => LoadActiveSubTabGuardedAsync(timer, logSlowLoad, left));
 
     /// <param name="timer">The load's clock.</param>
     /// <param name="logSlowLoad">Whether a slow load writes its line.</param>
-    /// <param name="left">Cancelled when the server is left. That load ends with no status, no failure and no slow-load line.</param>
+    /// <param name="left">Cancelled when the server or the page is left. That load ends with no status, no failure and no slow-load line.</param>
     private async Task LoadActiveSubTabGuardedAsync(ViewerLoadTimer timer, bool logSlowLoad, CancellationToken left)
     {
         var server = _server;

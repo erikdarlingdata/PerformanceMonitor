@@ -116,6 +116,19 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
         return true;
     }
 
+    /// <summary>#13891: the page was left and its reads stopped: the loading text gives way to the panel's own message, hidden.</summary>
+    public void Stopped()
+    {
+        if (message is null || _ownMessage is null || message.Text != LoadingText)
+        {
+            return;
+        }
+
+        message.Text = _ownMessage;
+        _ownMessage = null;
+        message.Visibility = Visibility.Collapsed;
+    }
+
     /// <summary>
     /// A read of <paramref name="serverId"/> failed. Figures of another server or pick are emptied, the same one's stay with a note.
     /// A bind after <paramref name="boundBefore"/> belongs to the load that failed.
