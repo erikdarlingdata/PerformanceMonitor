@@ -391,11 +391,16 @@ public sealed partial class ViewerDataService
     /// <summary>#12055: the top-queries rows, and the sampler read behind their Top Waits (null when it was not made), which also says whether Performance Insights holds the window's waits.</summary>
     public sealed record PgTopQueriesRead(List<DarlingPgStatementReader.PgStatementRow> Rows, DarlingPgWaitSamplingReader.StatementWaitsRead? Waits);
 
-    /// <summary>Activity tab, panel 4 — top statement shapes by total execution time.</summary>
+    /// <summary>The two reads of <see cref="GetPgTopQueriesAsync"/> as the slow-load line names them (#13854).</summary>
+    internal const string PgTopQueriesPhase = "PostgreSQL top queries read";
+    internal const string PgTopQueriesWaitsPhase = "PostgreSQL top queries waits read";
+
+    /// <summary>Activity tab, panel 4 — top statement shapes by total execution time. <paramref name="timer"/> times the statements and their waits apart.</summary>
     public async Task<PgTopQueriesRead> GetPgTopQueriesAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, bool withWaits = true, CancellationToken cancellationToken = default)
+        int serverId, DateTime startUtc, DateTime endUtc, bool withWaits = true, ViewerLoadTimer? timer = null, CancellationToken cancellationToken = default)
     {
-        var rows = await DarlingPgStatementReader.GetPgTopQueriesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var statementsTask = DarlingPgStatementReader.GetPgTopQueriesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var rows = await (timer?.Track(PgTopQueriesPhase, statementsTask) ?? statementsTask);
         /* A caller whose grid is hidden (the "By statement" view shows the grouped grid instead) skips the waits read: its rows keep no waits, which the cell words as the dash. */
         if (rows.Count == 0 || !withWaits)
         {
@@ -404,8 +409,9 @@ public sealed partial class ViewerDataService
 
         /* #12201: the grid's Top Waits column reads the statements' sampled waits through the read the get_pg_top_queries tool uses (#12055), so the two cannot disagree.
            A failed read marks every row unreadable and the statements still return. */
-        var waits = await DarlingPgWaitSamplingReader.ReadStatementWaitsAsync(
+        var waitsTask = DarlingPgWaitSamplingReader.ReadStatementWaitsAsync(
             _dataSource, serverId, startUtc, endUtc, rows.Select(r => r.QueryId).Distinct().ToList(), logger: null, cancellationToken);
+        var waits = await (timer?.Track(PgTopQueriesWaitsPhase, waitsTask) ?? waitsTask);
         return new PgTopQueriesRead(rows.Select(r => r with { TopWaits = waits.For(r.QueryId) }).ToList(), waits);
     }
 

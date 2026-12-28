@@ -44,18 +44,20 @@ public partial class ServerTab : UserControl
 
     /// <summary>Loads the Session Stats tab over the toolbar's settable window: the session-summary
     /// snapshots, then renders the status-count chart and the top-app / top-host / databases summary.</summary>
-    private async System.Threading.Tasks.Task RefreshSessionStatsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshSessionStatsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
         {
-            var data = await Helpers.MethodProfiler.TimeAsync("SessionStats.Trend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetSessionStatsAsync(_serverId, hoursBack, fromDate, toDate))));
+            var failed = new TabReadFailures();
+            var data = await Helpers.MethodProfiler.TimeAsync("SessionStats.Trend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetSessionStatsAsync(_serverId, hoursBack, fromDate, toDate), failed.Of("session counts"))));
             GivePlotBack(SessionStatsChart, data is not null);
             UpdateSessionStatsChart(data ?? [], hoursBack, fromDate, toDate);
-            ShowChartReadFailed(SessionStatsChart, data is null, "session counts");
+            if (data is null) ChartPanel.ShowUnwatched(SessionStatsChart, failed.Text("session counts"));
+            return failed.First;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshSessionStatsAsync failed: {ex.Message}");
+            return LogReadFailure("session counts", ex);
         }
     }
 

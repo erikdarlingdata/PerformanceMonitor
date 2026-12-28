@@ -30,6 +30,9 @@ public partial class ViewerServerTab
         await LoadCalendarMonthAsync(DailyCalendar.DisplayMonth, timer);
     }
 
+    /// <summary>What the calendar says when the read of its month failed.</summary>
+    internal const string MonthNotLoadedText = "This month did not load. The status bar says why.";
+
     /// <summary>
     /// Loads a month's daily summaries into the Performance Calendar. Days with no collection are absent, and the
     /// calendar renders them No-Data grey.
@@ -45,6 +48,13 @@ public partial class ViewerServerTab
         catch (Exception ex) when (_loads.Superseded(nameof(LoadCalendarMonthAsync), gen))
         {
             _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Daily Summary", null, clock.ElapsedMilliseconds, ex);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ViewerReadScope.Current.IsCancellationRequested)
+        {
+            /* #13806: the days on screen are of the month before. */
+            DailyCalendar.Days = [];
+            DailyCalendar.ReadFailure = MonthNotLoadedText;
+            throw;
         }
         finally
         {
@@ -90,6 +100,7 @@ public partial class ViewerServerTab
             ShortDataNote = DailySummaryRetention.ShortNote(r.DataState, r.Watch),
             WatchSentence = r.Watch?.Sentence,
         }).ToList());
+        DailyCalendar.ReadFailure = null;
     }
 
     private async void DailyCalendar_MonthChanged(object? sender, PerformanceCalendarMonthEventArgs e)

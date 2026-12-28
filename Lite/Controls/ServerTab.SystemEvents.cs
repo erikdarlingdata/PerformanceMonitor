@@ -40,11 +40,12 @@ public partial class ServerTab : UserControl
     private const int SystemEventsEntriesSubTabIndex = 11;
 
     /// <summary>Tab 18, System Events. Loads the active sub-tab only. The two chart sub-tabs share one SYSTEM feed, so one load renders both.</summary>
-    private async System.Threading.Tasks.Task RefreshSystemEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshSystemEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
+        var subTab = SystemEventsSubTabControl.SelectedIndex;
         try
         {
-            switch (SystemEventsSubTabControl.SelectedIndex)
+            switch (subTab)
             {
                 case SystemEventsSchedulerIssuesSubTabIndex:
                     await LoadSchedulerIssuesAsync(hoursBack, fromDate, toDate);
@@ -81,13 +82,14 @@ public partial class ServerTab : UserControl
                 case SystemEventsCorruptionSubTabIndex:
                 case SystemEventsContentionSubTabIndex:
                 default:
-                    await RefreshSystemHealthChartsAsync(hoursBack, fromDate, toDate);
-                    break;
+                    return await RefreshSystemHealthChartsAsync(hoursBack, fromDate, toDate);
             }
+
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshSystemEventsAsync failed: {ex.Message}");
+            return FailSystemEvents(subTab, ex);
         }
     }
 
@@ -157,22 +159,11 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task LoadSystemHealthEntriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        int rowCount;
-        try
-        {
-            var data = await Task.Run(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate));
-            var rows = SystemHealthEntryRow.NewestFirst(data);
-            rowCount = rows.Count;
-            ShowSystemHealthEntries(rows);
-        }
-        catch (Exception) when (!ReadScope.IsCancelled)
-        {
-            ShowSystemHealthEntriesReadFailed();
-            throw;
-        }
-
-        await ShowEmptyPanelWatchedAsync(SystemHealthEntriesNoDataMessage, SystemHealthEntriesWindowTruncatedBanner,
-            () => RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SystemHealthEntriesWindowTruncatedBanner, hoursBack, fromDate, toDate, rowCount));
+        var data = await Task.Run(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate));
+        var rows = SystemHealthEntryRow.NewestFirst(data);
+        ShowSystemHealthEntries(rows);
+        await ShowPanelNoteAsync(SystemHealthEntriesNoDataMessage, SystemHealthEntriesWindowTruncatedBanner,
+            () => RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SystemHealthEntriesWindowTruncatedBanner, hoursBack, fromDate, toDate, rows.Count));
     }
 
     internal const string SystemHealthEntriesEmptyText = "No system_health entries in this window.";
@@ -186,10 +177,10 @@ public partial class ServerTab : UserControl
         SystemHealthEntriesCountIndicator.Text = rows.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(rows.Count, "entry", "entries") : "";
     }
 
-    internal void ShowSystemHealthEntriesReadFailed()
+    internal void ShowSystemHealthEntriesReadFailed(string failure = SystemHealthEntriesFailedText)
     {
         _seEntriesFilterMgr!.UpdateData(new List<SystemHealthEntryRow>());
-        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesFailedText);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, failure);
         SystemHealthEntriesNoDataMessage.Visibility = Visibility.Visible;
         SystemHealthEntriesCountIndicator.Text = "";
     }
@@ -254,7 +245,7 @@ public partial class ServerTab : UserControl
         message.Visibility = Visibility.Collapsed;
         await ShowSkipNoteAsync(message, collectorName, rowCount, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
         ShowEventEmptyState(message, rowCount, collectorName);
-        await ShowEmptyPanelWatchedAsync(message, banner, () => RefreshStoredWindowBannerAsync(relation, banner, hoursBack, fromDate, toDate, rowCount));
+        await ShowPanelNoteAsync(message, banner, () => RefreshStoredWindowBannerAsync(relation, banner, hoursBack, fromDate, toDate, rowCount));
     }
 
     /// <summary>An event grid's text for no rows. Where its collector does not run on this engine it says that.</summary>

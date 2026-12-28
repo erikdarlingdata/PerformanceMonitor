@@ -574,6 +574,21 @@ public sealed class DarlingPgTopQueriesLiveTests
         }
     }
 
+    /// <summary>#13854: the wide columns leave the table for the kept statements only: the scans emit the page's samples, not the window's.</summary>
+    [Fact]
+    public async Task TheFigures_AreReadForTheKeptStatementsOnly()
+    {
+        const int Statements = 120;
+        const int Samples = 24;
+        const int Limit = 20;
+
+        using var plan = await ReadOverAsync(
+            (connection, ct) => SeedStatsSeriesAsync(connection, ct, MinutesAgo(30), Statements, Samples),
+            async (dataSource, ct) => await ExplainTopQueriesAsync(dataSource, SeedNow().AddHours(-4), SeedNow(), Limit, ct));
+
+        Assert.Equal(Limit * Samples, RowsReadFromStats(plan.RootElement[0].GetProperty("Plan")), 0.5);
+    }
+
     /// <summary>
     /// #8054: the PG temp-spill drill-down's offender list (<c>PgTargetDrillDownCollector.PgTargetTempSpillStatementsSql</c>)
     /// reads the statement text once per returned offender, after its ranking and its cap, never once per sample. The same
@@ -641,10 +656,27 @@ public sealed class DarlingPgTopQueriesLiveTests
         }
     }
 
-    /// <summary>The executed plan of the top-queries read the page came from, bound the way the reader binds it.</summary>
-    private static Task<JsonDocument> ExplainTopQueriesAsync(NpgsqlDataSource dataSource, DateTime startUtc, DateTime endUtc, int limit, CancellationToken ct) =>
-        ExplainAsync(dataSource, DarlingPgStatementReader.PgTopQueriesSql, ct,
-            ServerId, DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified), DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified), limit, true);
+    /// <summary>The executed plan of the statement that reads the page's figures, over the keys the rank statement keeps.</summary>
+    private static async Task<JsonDocument> ExplainTopQueriesAsync(NpgsqlDataSource dataSource, DateTime startUtc, DateTime endUtc, int limit, CancellationToken ct)
+    {
+        DarlingPgStatementReader.KeptKeys kept;
+        await using (var connection = await dataSource.OpenConnectionAsync(ct))
+        await using (var transaction = await connection.BeginTransactionAsync(ct))
+        {
+            kept = await DarlingPgStatementReader.ReadKeptKeysAsync(
+                connection, transaction, DarlingPgStatementReader.PgTopQueriesRankSql, 30, ServerId, startUtc, endUtc, true, [limit], ct);
+        }
+
+        return await ExplainAsync(dataSource, DarlingPgStatementReader.PgTopQueriesSql, ct,
+            ServerId, DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified), DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified), limit,
+            kept.QueryIds, kept.DatabaseIds, kept.WindowTotalExecTimeMs, kept.WindowReportsWal);
+    }
+
+    private static double RowsReadFromStats(JsonElement node) =>
+        (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == "pg_statement_stats"
+            ? node.GetProperty("Actual Rows").GetDouble() * node.GetProperty("Actual Loops").GetDouble()
+            : 0)
+        + (node.TryGetProperty("Plans", out var children) ? children.EnumerateArray().Sum(RowsReadFromStats) : 0);
 
     /// <summary>The executed plan of <paramref name="sql"/> with <paramref name="parameters"/> bound in order. One process, so each node's row
     /// count is exact rather than a per-worker average; the setting is local to a transaction that is rolled back.</summary>

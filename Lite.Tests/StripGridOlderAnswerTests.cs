@@ -200,6 +200,8 @@ public sealed class StripGridOlderAnswerTests : IDisposable
     [InlineData("BlockedProcess", false)]
     [InlineData("Deadlock", false)]
     [InlineData("ActiveQueries", false)]
+    [InlineData("BlockedProcess", true)]
+    [InlineData("Deadlock", true)]
     [InlineData("ActiveQueries", true)]
     public Task APickDraws_WhenTheNewerLoadFails(string grid, bool loadEndsFirst) => WithTabAsync(async tab =>
     {
