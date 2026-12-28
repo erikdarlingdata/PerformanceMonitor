@@ -90,6 +90,7 @@ public partial class ManageQueryTagsWindow : Window
     private string ServerName(int? id) => id is null ? "All servers" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"Server {id}";
 
     private int _reload;
+    private bool _reselecting;
     private bool _closed;
     private int _assignmentsLoad;
     private int? _shownAssignmentsTag;
@@ -214,9 +215,67 @@ public partial class ManageQueryTagsWindow : Window
         AssignGrid.ItemsSource = rows.Select(r => new QueryTagAssignmentView(r, ServerName(r.ServerId))).ToList();
     }
 
-    private void ReloadRules() =>
-        RuleGrid.ItemsSource = _rules.Select(r => new QueryTagRuleView(
+    /* New rows clear the grid's selection. The open rule is selected again over what was typed. A deleted rule's id can be used again. */
+    private void ReloadRules()
+    {
+        var opened = (RuleGrid.SelectedItem as QueryTagRuleView)?.Row;
+        var rows = _rules.Select(r => new QueryTagRuleView(
             r, r.TagId is int t ? _tags.FirstOrDefault(x => x.Id == t)?.Name ?? $"#{t}" : "(from comment)", ServerName(r.ServerId))).ToList();
+        _reselecting = true;
+        try
+        {
+            RuleGrid.ItemsSource = rows;
+            RuleGrid.SelectedItem = rows.FirstOrDefault(v => v.Row.Id == opened?.Id && v.Row.CreatedAt == opened.CreatedAt);
+        }
+        finally
+        {
+            _reselecting = false;
+        }
+
+        if (opened is not null && RuleGrid.SelectedItem is QueryTagRuleView again)
+        {
+            RefreshForm(opened, again.Row);
+        }
+    }
+
+    /// <summary>Shows the stored values of <paramref name="now"/> in the fields still as <paramref name="opened"/> had them, and
+    /// keeps what was typed in the others.</summary>
+    private void RefreshForm(QueryTagRuleRow opened, QueryTagRuleRow now)
+    {
+        if (FieldBox.SelectedItem as string == opened.MatchField)
+        {
+            FieldBox.SelectedItem = now.MatchField;
+        }
+
+        if (PatternBox.Text == ShownPattern(opened))
+        {
+            PatternBox.Text = ShownPattern(now);
+        }
+
+        if ((RuleTagBox.SelectedItem as QueryTagRow)?.Id == opened.TagId)
+        {
+            RuleTagBox.SelectedItem = _tags.FirstOrDefault(t => t.Id == now.TagId);
+        }
+
+        if (PriorityBox.Text == ShownPriority(opened))
+        {
+            PriorityBox.Text = ShownPriority(now);
+        }
+
+        if (EnabledBox.IsChecked == opened.Enabled)
+        {
+            EnabledBox.IsChecked = now.Enabled;
+        }
+
+        if ((RuleServerBox.SelectedItem as QueryTagServerChoice)?.Id == opened.ServerId)
+        {
+            ChooseRuleServer(now.ServerId);
+        }
+    }
+
+    private static string ShownPattern(QueryTagRuleRow r) => r.MatchField == "text_tag" ? string.Empty : r.Pattern;
+
+    private static string ShownPriority(QueryTagRuleRow r) => r.Priority.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private async void TagTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
@@ -244,6 +303,9 @@ public partial class ManageQueryTagsWindow : Window
     /// <summary>Runs one write and reloads. Null when it was saved, otherwise what to show.</summary>
     private async Task<(string Text, MessageBoxImage Icon)?> TryWriteAsync(string doing, string logAction, Func<Task<QueryTagWriteOutcome>> write)
     {
+        /* The disabled work area loses the keyboard, and the reload replaces the rows of the tag tree and both lists. */
+        var focused = System.Windows.Input.FocusManager.GetFocusedElement(this) as UIElement;
+        var list = focused is null ? null : new UIElement[] { TagTree, RuleGrid, AssignGrid }.FirstOrDefault(c => c.IsAncestorOf(focused));
         WorkArea.IsEnabled = false;
         StatusText.Text = StoreBusyReport.WaitingText(doing);
         try
@@ -256,6 +318,7 @@ public partial class ManageQueryTagsWindow : Window
                 {
                     ChangedAny = true;
                     await ReloadAsync();
+                    focused = list ?? focused;
                     StatusText.Text = outcome.Message;
                 }
 
@@ -264,6 +327,7 @@ public partial class ManageQueryTagsWindow : Window
 
             ChangedAny = true;
             await ReloadAsync();
+            focused = list ?? focused;
             return null;
         }
         catch (StoreLockTimeoutException ex)
@@ -280,6 +344,7 @@ public partial class ManageQueryTagsWindow : Window
         finally
         {
             WorkArea.IsEnabled = true;
+            PerformanceMonitor.Ui.ServerListKeyboard.RestoreFocus(this, focused);
         }
     }
 
@@ -446,20 +511,25 @@ public partial class ManageQueryTagsWindow : Window
 
     private void RuleGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (RuleGrid.SelectedItem is not QueryTagRuleView view)
+        if (_reselecting || RuleGrid.SelectedItem is not QueryTagRuleView view)
         {
             return;
         }
 
         var r = view.Row;
         FieldBox.SelectedItem = r.MatchField;
-        PatternBox.Text = r.MatchField == "text_tag" ? string.Empty : r.Pattern;
+        PatternBox.Text = ShownPattern(r);
         RuleTagBox.SelectedItem = _tags.FirstOrDefault(t => t.Id == r.TagId);
-        PriorityBox.Text = r.Priority.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        PriorityBox.Text = ShownPriority(r);
         EnabledBox.IsChecked = r.Enabled;
-        /* A server that is not in the list gets its own choice: with nothing chosen the rule would be saved for all servers. */
-        var server = _serverChoices.FirstOrDefault(c => c.Id == r.ServerId);
-        var removed = server is null ? new QueryTagServerChoice(r.ServerId, $"server {r.ServerId} (removed)") : null;
+        ChooseRuleServer(r.ServerId);
+    }
+
+    /* A server that is not in the list gets its own choice: with nothing chosen the rule would be saved for all servers. */
+    private void ChooseRuleServer(int? id)
+    {
+        var server = _serverChoices.FirstOrDefault(c => c.Id == id);
+        var removed = server is null ? new QueryTagServerChoice(id, $"server {id} (removed)") : null;
         RuleServerBox.ItemsSource = removed is null ? _serverChoices : _serverChoices.Append(removed).ToList();
         RuleServerBox.SelectedItem = server ?? removed;
     }
@@ -474,13 +544,23 @@ public partial class ManageQueryTagsWindow : Window
                 return;
             }
 
-            await WriteAsync("adding the rule", "Add rule", () => Task.Run(() => _model.AddRuleAsync(form)));
+            if (await WriteAsync("adding the rule", "Add rule", () => Task.Run(() => _model.AddRuleAsync(form))))
+            {
+                /* The form holds the new rule's values: a save must not write them to the rule that was selected before. */
+                RuleGrid.SelectedItem = null;
+            }
         }
     }
 
     private async void SaveRule_Click(object sender, RoutedEventArgs e)
     {
-        if (RuleGrid.SelectedItem is QueryTagRuleView view && ReadForm() is { } form)
+        if (RuleGrid.SelectedItem is not QueryTagRuleView view)
+        {
+            StatusText.Text = "Select a rule to save.";
+            return;
+        }
+
+        if (ReadForm() is { } form)
         {
             var opened = view.Row;
             await WriteAsync("saving the rule", "Save rule", () => Task.Run(() => _model.UpdateRuleAsync(opened, form)));
