@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -37,18 +38,18 @@ public sealed class ViewerFailedReadPartsEventsTrendsTests
         private Task _answer = Task.CompletedTask;
         private TaskCompletionSource _reported = new();
 
-        internal EventPage(bool deadlocks)
+        internal EventPage(bool deadlocks, ViewerDataService? store = null, DarlingServer? server = null)
         {
             _deadlocks = deadlocks;
-            Tab = OpenTab(FailingStore(), new DarlingServer(13846310, "events", "events", true, null), ViewerServerTab.BlockingInnerTabIndex, "BlockingSubTabs", deadlocks ? 4 : 3);
+            Tab = OpenTab(store ?? FailingStore(), server ?? new DarlingServer(13846310, "events", "events", true, null), ViewerServerTab.BlockingInnerTabIndex, "BlockingSubTabs", deadlocks ? 4 : 3);
             Tab.SlowLoadSink = _ => { };
             Tab.StatusChanged += _ => _reported.TrySetResult();
             Tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
             {
                 BlockedProcessLoad = (_, _) => BlockedAsync(_answer),
-                BlockedProcessPick = (_, _) => BlockedAsync(_answer),
+                BlockedProcessPick = (_, _) => BlockedAsync(CountPick()),
                 DeadlockLoad = (_, _) => DeadlocksAsync(_answer),
-                DeadlockPick = (_, _) => DeadlocksAsync(_answer),
+                DeadlockPick = (_, _) => DeadlocksAsync(CountPick()),
             };
             GridName = deadlocks ? "DeadlockGrid" : "BlockedProcessReportGrid";
             Grid = (DataGrid)Tab.FindName(GridName);
@@ -59,6 +60,15 @@ public sealed class ViewerFailedReadPartsEventsTrendsTests
         internal string GridName { get; }
         internal DataGrid Grid { get; }
         internal TimeRangeSlicerControl Strip { get; }
+        internal int PickReads { get; private set; }
+
+        private Task CountPick()
+        {
+            PickReads++;
+            return _answer;
+        }
+
+        internal void Choose(string preset) => ((TimeRangePicker)Tab.FindName("RangePicker")).Value = TimeRangePresets.Find(preset)!;
 
         internal void DrawStrip() =>
             Strip.LoadData([.. Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 })], "Events", Day, Day.AddDays(1));
@@ -166,6 +176,66 @@ public sealed class ViewerFailedReadPartsEventsTrendsTests
         Assert.Single(page.Grid.Items);
         page.Tab.Dispose();
     });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APickOfTheEarlierRange_DrawsNothing_OnceTheLoadOfTheNewRangeFailed(bool deadlocks) => RunThemed(async () =>
+    {
+        var page = new EventPage(deadlocks);
+        page.Choose("4h");
+        page.DrawStrip();
+        var held = new TaskCompletionSource();
+        page.NextReadIs(held.Task);
+        page.Pick();
+
+        page.Choose("1w");
+        page.NextReadIs(Task.FromException(new InvalidOperationException("no store")));
+        await page.LoadAsync();
+        Assert.False(page.Strip.HasData);
+
+        held.SetResult();
+        /* A pick that begins after the held one ends when that one's answer is through. */
+        await page.FailedPickAsync();
+        Assert.Empty(page.Grid.Items);
+        page.Tab.Dispose();
+    });
+
+    [Theory]
+    [InlineData(13846320, false)]
+    [InlineData(13846321, true)]
+    public async Task AStripOfTheEarlierRange_TakesNoPick(int serverId, bool deadlocks)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live strip test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await SeedAsync(connection, serverId, ct, "blocked_process_report", "deadlocks");
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var server = (await viewer.GetServersAsync(ct)).Single(s => s.ServerId == serverId);
+
+        RunThemed(async () =>
+        {
+            var page = new EventPage(deadlocks, viewer, server);
+            page.Choose("4h");
+            await page.LoadAsync();
+            page.Pick();
+            Assert.Equal(1, page.PickReads);
+
+            page.Choose("1w");
+            page.Pick();
+            Assert.Equal(1, page.PickReads);
+
+            await page.LoadAsync();
+            var before = page.PickReads;
+            page.Pick();
+            Assert.Equal(before + 1, page.PickReads);
+            page.Tab.Dispose();
+        });
+    }
 
     [Theory]
     [InlineData(13846300, "query_stats", "QueryDurationTrendChart,ExecutionCountTrendChart", "ProcDurationTrendChart,QueryStoreDurationTrendChart")]

@@ -8,12 +8,14 @@
 
 using System;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 using static Darling.Tests.FailedReadProbe;
 
@@ -72,6 +74,18 @@ public sealed class ViewerFailedReadPartsBTests
             Assert.NotEmpty(((DataGrid)health.FindName("CollectionLogGrid")).Items);
             Assert.Empty(((DataGrid)health.FindName("CollectionHealthGrid")).Items);
             Assert.DoesNotContain(failures.Text, char.IsDigit);
+
+            /* A purge or a finished collector run reloads without the tab's own refresh. */
+            var log = (DataGrid)health.FindName("CollectionLogGrid");
+            await ExecAsync(connection, "ALTER TABLE collection_log RENAME TO collection_log_away", ct);
+            await health.LoadInnerTabAsync(ViewerServerTab.HealthInnerTabIndex, new ViewerLoadTimer(0));
+            var failedText = EmptyState.GetText(log);
+            Assert.Empty(log.Items);
+            Assert.NotNull(failedText);
+            await ExecAsync(connection, "ALTER TABLE collection_log_away RENAME TO collection_log; DELETE FROM collection_log", ct);
+            await (Task)typeof(ViewerServerTab).GetMethod("LoadHealthAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(health, [null])!;
+            Assert.Empty(log.Items);
+            Assert.NotEqual(failedText, EmptyState.GetText(log));
             health.Dispose();
 
             var events = OpenTab(FailingStore(), server, ViewerServerTab.SystemEventsInnerTabIndex, "SystemEventsSubTabControl", 0);

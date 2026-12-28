@@ -41,14 +41,56 @@ public sealed class ViewerFailedReadPartsCpuMemoryTests
     [InlineData(13846107, "v_plan_cache_stats", ViewerServerTab.MemoryInnerTabIndex, "PlanCacheChart,PlanCacheByTypeGrid",
         "MemoryChart,MemoryClerksChart,MemoryGrantSizingChart,ResourceSemaphorePressureGrid,ResourceSemaphoreGrid")]
     [InlineData(13846108, "v_memory_grant_stats", ViewerServerTab.MemoryInnerTabIndex,
-        "MemoryChart,MemoryGrantSizingChart,MemoryGrantActivityChart,ResourceSemaphorePressureGrid,ResourceSemaphoreGrid",
-        "MemoryClerksChart,MemoryPressureEventsChart,PlanCacheChart,PlanCacheByTypeGrid")]
+        "MemoryGrantSizingChart,MemoryGrantActivityChart,ResourceSemaphorePressureGrid,ResourceSemaphoreGrid",
+        "MemoryChart,MemoryClerksChart,MemoryPressureEventsChart,PlanCacheChart,PlanCacheByTypeGrid")]
     [InlineData(13846109, "v_session_summary_stats", ViewerServerTab.SessionStatsInnerTabIndex, "SessionStatsChart", "SessionsByApplicationGrid")]
     [InlineData(13846110, "v_session_stats", ViewerServerTab.SessionStatsInnerTabIndex, "SessionsByApplicationGrid", "SessionStatsChart")]
     public Task AFailedRead_CostsOnlyItsOwnParts(int serverId, string view, int tabIndex, string failed, string drawn) =>
         OneFailedReadAsync(serverId, view, tabIndex, strip: null, subTab: 0, failed, drawn,
             "cpu_utilization", "cpu_scheduler_stats", "tempdb_stats", "file_io_stats", "memory_stats", "memory_clerks", "memory_grant_stats",
             "memory_pressure_events", "plan_cache_stats", "session_stats", "session_summary_stats");
+
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 4)]
+    public void TheMemoryChart_DrawsTheTrendThatAnswered_AndItsCardNamesTheOther(bool memoryFails, int lines) => RunThemed(async () =>
+    {
+        var fails = true;
+        var time = DateTime.UtcNow.AddHours(-1);
+        var tab = OpenTab(FailingStore(), new DarlingServer(13846121, "failed-read", "failed-read", true, null), ViewerServerTab.MemoryInnerTabIndex, strip: null, subTab: 0);
+        tab.MemoryReadsOverride = new ViewerServerTab.MemoryTabReads(
+            () => Task.FromResult<MemoryStatsRow?>(null),
+            (_, _) => fails && memoryFails
+                ? Task.FromException<List<MemoryTrendPoint>>(new TimeoutException("memory"))
+                : Task.FromResult(new List<MemoryTrendPoint> { new(time, 4096, 8192, 2048, 512), new(time.AddMinutes(1), 4096, 8192, 2048, 512) }),
+            (_, _) => fails && !memoryFails
+                ? Task.FromException<List<MemoryGrantTrendPoint>>(new TimeoutException("grants"))
+                : Task.FromResult(new List<MemoryGrantTrendPoint> { new(time, 100), new(time.AddMinutes(1), 200) }),
+            (_, _) => Task.FromResult(new List<string>()),
+            (_, _) => Task.FromResult(new List<MemoryGrantChartPoint>()),
+            (_, _) => Task.FromResult((DateTime?)null),
+            (_, _) => Task.FromResult(new List<MemoryPressureEventRow>()),
+            (_, _, _) => Task.FromResult(new Dictionary<string, List<MemoryClerkTrendPoint>>()),
+            (_, _) => Task.FromResult(new List<PlanCacheTrendPoint>()),
+            (_, _) => Task.FromResult(new List<PlanCacheGroupRow>()),
+            (_, _) => Task.FromResult(new PlanCacheSummary(0, 0, null)),
+            (_, _) => Task.FromResult(new List<MemoryGrantWindowRow>()),
+            (_, _) => Task.FromResult(new List<ResourceSemaphoreRow>()));
+        var chart = Chart(tab, "MemoryChart");
+        int Lines() => chart.Plot.PlottableList.OfType<ScottPlot.Plottables.Scatter>().Count();
+
+        await tab.LoadInnerTabAsync(ViewerServerTab.MemoryInnerTabIndex, new ViewerLoadTimer(0));
+        Assert.Equal(lines, Lines());
+        Assert.False(Card(chart).IsEmpty);
+        Assert.NotEmpty(Card(chart).Subtitle);
+        Assert.NotNull(tab.PartialFailureText);
+
+        fails = false;
+        await tab.LoadInnerTabAsync(ViewerServerTab.MemoryInnerTabIndex, new ViewerLoadTimer(0));
+        Assert.Equal(5, Lines());
+        Assert.Empty(Card(chart).Subtitle);
+        tab.Dispose();
+    });
 
     [Theory]
     [InlineData(ViewerServerTab.CpuInnerTabIndex, "", "CpuChart")]
