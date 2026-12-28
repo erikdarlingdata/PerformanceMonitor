@@ -156,8 +156,6 @@ const trendFor = (name) => data({
   discontinuities: [],
 });
 let failing = new Set();
-let unmeasured = new Set();
-let steps = [];
 let emptyTrends = false;
 let statNames = NAMES;
 answer = (url) => {
@@ -166,7 +164,6 @@ answer = (url) => {
   if (t === "get_wait_trend") {
     const w = url.searchParams.get("wait_type");
     if (emptyTrends) return data({ status: "no_data", message: "No trend rows for " + w + "." });
-    if (unmeasured.has(w)) return data({ server: "SRV1", wait_type: w, trend: [{ time: ago(5), wait_time_ms_per_second: null, signal_wait_time_ms_per_second: null }], discontinuities: steps });
     return failing.has(w) ? { status: 500, body: { error: "boom" } } : trendFor(w);
   }
   return data({});
@@ -400,14 +397,6 @@ const scenarios = {
     const metric = all(rebuilt, (n) => n.tag === "select")[0].value;
     const other = await build("SRV2");
     return { rebuilt: checkedNames(rebuilt), search, metric, listedRebuilt: listed(rebuilt), other: checkedNames(other), otherMetric: all(other, (n) => n.tag === "select")[0].value };
-  },
-  noLine: async () => {
-    unmeasured = new Set(["WRITELOG"]);
-    const root = await build("SRV1");
-    const out = { chart: chartInfo(), notes: notes(root) };
-    unmeasured = new Set(NAMES);
-    steps = [{ at: ago(6), reason: "restart" }];
-    return { ...out, noneNotes: notes(await build("SRV2")) };
   },
   oneFailed: async () => {
     failing = new Set(["WRITELOG"]);

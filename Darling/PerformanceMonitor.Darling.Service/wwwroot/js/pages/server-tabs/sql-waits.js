@@ -12,7 +12,7 @@ import { getPanelSignal, setPanelSignal, drawController, VIZ } from "../../panel
 import { panelSlot } from "../../refresh-in-place.js";
 import { zoomableLineChart, chartZoomScope, CATEGORICAL_COLORS } from "../../charts.js";
 import { multiPicker, mergeSeriesRows } from "../../multi-picker.js";
-import { panelShell, discontinuityStrip, withWaitLink, withPanelSignal, pickerControl, tablePanelPlain, splitByLine } from "./shared.js";
+import { panelShell, discontinuityStrip, withWaitLink, withPanelSignal, pickerControl, tablePanelPlain, firstNames } from "./shared.js";
 
 /** The most waits the Wait Stats chart draws at once: one read each, and the palette has ten colors. */
 const MAX_WAITS_CHARTED = 10;
@@ -113,7 +113,7 @@ export async function drawWaitTrends(slot, server, ctx, checked, metric) {
 
   const failures = notes.map((n) => noticeStrip(n));
   if (!drawn.length && !failed) {
-    mount(slot, emptyStrip("None of the " + waitTypes.length + " checked waits has trend data in this window."));
+    mount(slot, emptyStrip("None of the " + waitTypes.length + " checked waits has trend data in this window: " + firstNames(waitTypes) + "."));
     return;
   }
   if (!drawn.length) {
@@ -121,21 +121,15 @@ export async function drawWaitTrends(slot, server, ctx, checked, metric) {
     return;
   }
   const metricLabel = (WAIT_METRICS.find((m) => m.value === metric) || WAIT_METRICS[0]).label;
-  const { lined, note } = splitByLine(drawn, metric, "No measured interval in this range");
-  if (!lined.length) {
-    mount(slot, [kept.length ? keptWindowStrip(kept[0]) : null, discontinuityStrip({ discontinuities: [...seenSteps.values()] }), ...failures, note, emptyStrip("No line to draw in this range")]);
-    return;
-  }
   mount(slot, [
     kept.length ? keptWindowStrip(kept[0]) : null,
     discontinuityStrip({ discontinuities: [...seenSteps.values()] }),
     ...failures,
-    note,
     zoomableLineChart({
       atTime: { server, item: "wait" },
-      points: mergeSeriesRows(lined, "time", metric),
+      points: mergeSeriesRows(drawn, "time", metric),
       xKey: "time",
-      series: lined.map((d) => ({ key: d.key, label: d.label, color: d.color })),
+      series: drawn.map((d) => ({ key: d.key, label: d.label, color: d.color })),
       formatValue: (v, o) => fmtInt(v, o),
       unit: "ms/sec",
       /* #2802: axis spans the requested window (ctx.hours ending now), not the data's own extent. A narrowed

@@ -28,7 +28,7 @@ public sealed class WebWaitStatsMultiSelectBehaviourTests
     private static readonly NodeScenarios Scenarios = new(
         "web-waits-harness.mjs",
         "defaults", "checkUncheck", "search", "cap", "survives", "oneFailed", "allFailed", "zoom", "allEmpty", "fastClicks",
-        "changedParameter", "soleWaiterUnchecks", "joinedAbort", "focusKept", "noFocusStolen", "capInDraw", "droppedOut", "noLine");
+        "changedParameter", "soleWaiterUnchecks", "joinedAbort", "focusKept", "noFocusStolen", "capInDraw", "droppedOut");
 
     private static JsonElement Run(string scenario)
     {
@@ -99,15 +99,6 @@ public sealed class WebWaitStatsMultiSelectBehaviourTests
     }
 
     [Fact]
-    public void AWaitWithNoMeasuredInterval_HasNoLegendEntry_AndTheNoteNamesIt()
-    {
-        var r = Run("noLine");
-        Assert.Equal(9, r.GetProperty("chart").GetProperty("labels").GetArrayLength());
-        Assert.Contains(Strings(r.GetProperty("notes")), n => n.EndsWith(": WRITELOG."));
-        Assert.Contains(Strings(r.GetProperty("noneNotes")), n => n.Contains("restarted"));
-    }
-
-    [Fact]
     public void OneFailedSeries_GetsANote_AndTheRestStillChart()
     {
         var r = Run("oneFailed");
@@ -143,7 +134,7 @@ public sealed class WebWaitStatsMultiSelectBehaviourTests
         var r = Run("allEmpty");
         Assert.Equal(JsonValueKind.Null, r.GetProperty("chart").ValueKind);
         Assert.Empty(r.GetProperty("errors").EnumerateArray());
-        Assert.Single(Strings(r.GetProperty("empties")), e => e.Contains("trend data"));
+        Assert.Single(Strings(r.GetProperty("empties")), e => e.Contains("trend data") && e.EndsWith(" and 7 more."));
     }
 
     [Fact]

@@ -308,6 +308,11 @@ export function discontinuityStrip(data, opts) {
   return strip;
 }
 
+/** Three names, then a count of the rest. */
+export function firstNames(names) {
+  return names.slice(0, 3).join(", ") + (names.length > 3 ? " and " + (names.length - 3) + " more" : "");
+}
+
 /**
  * #13821: parts the picker's series that have a line from those with no value to draw, which get no legend entry. The note names
  * three of them and then a count, with every name in its hover, in the desktop apps' words.
@@ -316,8 +321,7 @@ export function splitByLine(drawn, valueKey, lead) {
   const lined = drawn.filter((d) => d.rows.some((r) => Number.isFinite(r[valueKey])));
   const names = drawn.filter((d) => !lined.includes(d)).map((d) => d.label);
   if (!names.length) return { lined, note: null };
-  const more = names.length > 3 ? " and " + (names.length - 3) + " more" : "";
-  const note = el("div", { class: "strip notice", role: "status", title: names.join("\n"), text: lead + ": " + names.slice(0, 3).join(", ") + more + "." });
+  const note = el("div", { class: "strip notice", role: "status", title: names.join("\n"), text: lead + ": " + firstNames(names) + "." });
   return { lined, note };
 }
 

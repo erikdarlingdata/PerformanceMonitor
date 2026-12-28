@@ -297,6 +297,7 @@ public partial class ViewerServerTab
         grantPlot.LegendText = "Memory Grants";
         grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
         ChartStyle.StyleScatter(grantPlot);
+        if (grantData.Count == 0) PerformanceMonitor.Ui.ChartAxisStart.Baseline(grantPlot);
         _memoryHover?.Add(grantPlot, "Memory Grants");
 
         MemoryChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
