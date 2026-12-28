@@ -78,7 +78,7 @@ public sealed class ViewerFailedReadPartsBTests
             /* A purge or a finished collector run reloads without the tab's own refresh. */
             var log = (DataGrid)health.FindName("CollectionLogGrid");
             await ExecAsync(connection, "ALTER VIEW v_collection_log RENAME TO v_collection_log_away", ct);
-            await Assert.ThrowsAnyAsync<Exception>(() => health.LoadInnerTabAsync(ViewerServerTab.HealthInnerTabIndex, new ViewerLoadTimer(0)));
+            await health.LoadInnerTabAsync(ViewerServerTab.HealthInnerTabIndex, new ViewerLoadTimer(0));
             var failedText = EmptyState.GetText(log);
             Assert.Empty(log.Items);
             Assert.NotNull(failedText);
