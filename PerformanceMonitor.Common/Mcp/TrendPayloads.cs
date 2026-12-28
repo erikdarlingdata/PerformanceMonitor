@@ -329,7 +329,7 @@ internal static class TrendPayloads
         }
 
         /* A first sample, and the one after a restart, has nothing before it to measure from (#13821). */
-        if (unwatched is null && collectedWaitTypes.Contains(waitType.Trim()))
+        if (unwatched is null && collectedWaitTypes.Contains(waitType))
         {
             return McpHelpers.Status(
                 "empty",

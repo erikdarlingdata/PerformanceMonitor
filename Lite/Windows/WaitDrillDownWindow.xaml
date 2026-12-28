@@ -10,7 +10,7 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="pack://application:,,,/PerformanceMonitor.Ui;component/Themes/SharedStyles.xaml"/>
             </ResourceDictionary.MergedDictionaries>
-            <ContextMenu x:Key="DataGridContextMenu">
+            <ContextMenu x:Key="DataGridContextMenu" Opened="ContextMenu_Opened">
                 <MenuItem Header="Copy _Cell" Click="CopyCell_Click">
                     <MenuItem.Icon><TextBlock Text="&#x1F4CB;"/></MenuItem.Icon>
                 </MenuItem>
@@ -19,6 +19,10 @@
                 </MenuItem>
                 <MenuItem Header="Copy _All Rows" Click="CopyAllRows_Click">
                     <MenuItem.Icon><TextBlock Text="&#x1F4D1;"/></MenuItem.Icon>
+                </MenuItem>
+                <Separator/>
+                <MenuItem Header="Copy Repro _Script" Tag="ReproScript" Click="CopyReproScript_Click">
+                    <MenuItem.Icon><TextBlock Text="&#x1F4DC;"/></MenuItem.Icon>
                 </MenuItem>
                 <Separator/>
                 <MenuItem Header="_Export to CSV..." Click="ExportToCsv_Click">

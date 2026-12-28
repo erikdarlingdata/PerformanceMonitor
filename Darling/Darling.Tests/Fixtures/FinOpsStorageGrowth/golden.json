@@ -62,18 +62,6 @@
         "HasLogServiceFile": true
       },
       {
-        "DatabaseName": "NewGamma",
-        "CurrentSizeMb": 40.25,
-        "Size7dAgoMb": null,
-        "Size30dAgoMb": null,
-        "Growth7dMb": null,
-        "Growth30dMb": null,
-        "DailyGrowthRateMb": null,
-        "GrowthPct30d": null,
-        "HasSiblingRow": false,
-        "HasLogServiceFile": false
-      },
-      {
         "DatabaseName": "SiblingOmega",
         "CurrentSizeMb": 600.00,
         "Size7dAgoMb": null,
@@ -88,6 +76,18 @@
       {
         "DatabaseName": "SiblingZeta",
         "CurrentSizeMb": 500.00,
+        "Size7dAgoMb": null,
+        "Size30dAgoMb": null,
+        "Growth7dMb": null,
+        "Growth30dMb": null,
+        "DailyGrowthRateMb": null,
+        "GrowthPct30d": null,
+        "HasSiblingRow": false,
+        "HasLogServiceFile": false
+      },
+      {
+        "DatabaseName": "NewGamma",
+        "CurrentSizeMb": 40.25,
         "Size7dAgoMb": null,
         "Size30dAgoMb": null,
         "Growth7dMb": null,
@@ -141,15 +141,15 @@
       {
         "DatabaseName": "HeatDb",
         "SchemaName": "dbo",
-        "TableName": "TiedOne",
-        "CurrentReservedMb": 20.00,
-        "CurrentUsedMb": 18.00,
+        "TableName": "TiedTwo",
+        "CurrentReservedMb": 30.00,
+        "CurrentUsedMb": 27.00,
         "TotalRows": 1000,
         "IndexCount": 1,
         "Growth7dMb": 0,
         "Growth30dMb": 10.00,
         "DailyGrowthRateMb": 0.3333333333333333333333333333,
-        "GrowthPct30d": 100
+        "GrowthPct30d": 50
       }
     ],
     "heatmapSamples": [
@@ -189,19 +189,19 @@
         "ReservedMb": 167
       },
       {
-        "ObjectKey": "dbo.TiedOne",
+        "ObjectKey": "dbo.TiedTwo",
         "Day": "anchor-5d",
-        "ReservedMb": 10
-      },
-      {
-        "ObjectKey": "dbo.TiedOne",
-        "Day": "anchor-3d",
-        "ReservedMb": 15
-      },
-      {
-        "ObjectKey": "dbo.TiedOne",
-        "Day": "anchor-1d",
         "ReservedMb": 20
+      },
+      {
+        "ObjectKey": "dbo.TiedTwo",
+        "Day": "anchor-3d",
+        "ReservedMb": 25
+      },
+      {
+        "ObjectKey": "dbo.TiedTwo",
+        "Day": "anchor-1d",
+        "ReservedMb": 30
       }
     ],
     "indexDetailOrders": [

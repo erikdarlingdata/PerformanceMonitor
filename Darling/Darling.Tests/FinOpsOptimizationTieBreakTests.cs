@@ -99,7 +99,48 @@ public sealed class FinOpsOptimizationTieBreakTests
         Assert.Equal(("dbA", 5000L, 8L, 200L, 625m), (row.DatabaseName, row.TotalCpuMs, row.Executions, row.TotalReads, row.AvgCpuMsPerExec));
     }
 
-    private static Task Query(NpgsqlConnection c, CancellationToken ct, DateTime at, string db, string handle, string text, long cpuUs = 5_000_000L) =>
+    /// <summary>
+    /// #13812: WAITFOR shells take no place in the list, the next statements fill it, one with no text keeps its rank, and the shells' CPU stays in
+    /// the window's. Read from raw rows first, then from the hourly rollup.
+    /// </summary>
+    [Fact]
+    public Task WaitforShells_TakeNoPlace_AndTheirCpuStaysInTheWindow() =>
+        QueryStatsComparisonRollupLiveTests.WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            var now = LiveClock.NowNotAfterReal();
+            var hour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Unspecified);
+            (string Handle, string? Text, long CpuUs)[] statements =
+            [
+                ("0xW1", "WaitFor Delay '00:00:01'", 9_000_000), ("0xW2", "WAITFOR DELAY '00:00:02'", 8_000_000), ("0xNOTEXT", null, 7_000_000),
+                ("0xW3", "waitfor delay '00:00:03'", 6_000_000), ("0xA", "SELECT a", 5_000_000), ("0xB", "SELECT b", 4_000_000), ("0xC", "SELECT c", 3_000_000),
+            ];
+            for (var h = 1; h <= 7; h++)
+            {
+                foreach (var (handle, text, cpuUs) in statements)
+                {
+                    await Query(connection, ct, hour.AddHours(-h).AddMinutes(5), "dbA", handle, text, cpuUs);
+                }
+            }
+
+            /* The rows of the last four whole hours are in the window. */
+            var cutoff = hour.AddHours(-5).AddMinutes(10);
+            async Task AssertFilledAsync(bool fromRollup)
+            {
+                await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+                Assert.Equal(fromRollup, await DarlingFinOpsOptimizationReader.ResolveExpensiveQueriesRouteAsync(dataSource, cutoff, 60, ct) is not null);
+                var rows = await DarlingFinOpsOptimizationReader.GetExpensiveQueriesAsync(dataSource, ServerId, cutoff, 3, 60, ct);
+                Assert.Equal([("", 28_000L), ("SELECT a", 20_000L), ("SELECT b", 16_000L)], rows.Select(r => (r.FullQueryText, r.TotalCpuMs)));
+                Assert.All(rows, r => Assert.Equal(168_000m, r.WindowCpuMs));
+            }
+
+            await AssertFilledAsync(fromRollup: false);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "CREATE INDEX IF NOT EXISTS idx_query_stats_server_hash_time ON collect.query_stats (server_id, query_hash, collection_time DESC)");
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                $"CALL refresh_continuous_aggregate('collect.{TimescaleSupport.QueryStatsIoHourlyView}'::regclass, $1::timestamp, $2::timestamp)", hour.AddHours(-10), hour);
+            await AssertFilledAsync(fromRollup: true);
+        });
+
+    private static Task Query(NpgsqlConnection c, CancellationToken ct, DateTime at, string db, string handle, string? text, long cpuUs = 5_000_000L) =>
         DarlingMcpTestData.ExecAsync(c, ct,
             @"INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
                 query_text, delta_worker_time, delta_execution_count, delta_logical_reads, sample_interval_seconds)

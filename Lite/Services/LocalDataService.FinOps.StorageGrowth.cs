@@ -155,7 +155,7 @@ SELECT
 FROM latest l
 LEFT JOIN past_7d p7 ON p7.database_name = l.database_name
 LEFT JOIN past_30d p30 ON p30.database_name = l.database_name
-ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.database_name";
+ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_size_mb DESC NULLS LAST, l.database_name";
 
     /// <summary>
     /// Gets per-database storage growth trends comparing current size to 7d and 30d ago. #5312: <paramref name="databaseNames"/> is the saved

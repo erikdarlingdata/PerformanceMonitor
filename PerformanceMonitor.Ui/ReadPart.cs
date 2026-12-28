@@ -29,6 +29,8 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     private int _boundAt;
     private object? _readingPick;
     private object? _shownPick;
+    private object? _readingDrill;
+    private object? _shownDrill;
 
     /// <summary>A panel of a tab that loads each panel by itself, so no sub-tab is needed to find it.</summary>
     public ReadPart(TextBlock? message, TextBlock? count, Action empty) : this(-1, message, count, empty)
@@ -41,12 +43,27 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     /// <summary>A read of <paramref name="pick"/> begins: the range, database or object chosen inside the server. A failed read keeps only rows of the same pick.</summary>
     public void Reading(object pick) => _readingPick = pick;
 
+    /// <summary>
+    /// A read of <paramref name="pick"/> begins on a panel that is named after <paramref name="drill"/>, the database or table drilled into.
+    /// The panel says that it is loading unless it holds that drill already (#13830): a refresh or another range keeps its rows.
+    /// </summary>
+    public void Reading(object pick, object drill)
+    {
+        Reading(pick);
+        _readingDrill = drill;
+        if (!_shown.Any || (_shownDrill is not null && !_shownDrill.Equals(drill)))
+        {
+            Left(anotherIsPicked: true);
+        }
+    }
+
     /// <summary>The panel holds a read of <paramref name="serverId"/>. <paramref name="at"/> grows with every bind.</summary>
     public void Bound(int serverId, int at)
     {
         _shown.Read(serverId);
         _boundAt = at;
         _shownPick = _readingPick;
+        _shownDrill = _readingDrill;
         if (_ownMessage is not null && message!.Text is (ShownServer.EmptiedText or LoadingText or NoServerText))
         {
             message.Text = _ownMessage;
@@ -80,11 +97,23 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
         }
     }
 
-    /// <summary>The server was left: the panel holds nothing and says that it is loading, or that no server is picked, until a read binds or fails (#13676).</summary>
+    /// <summary>The server or the drill was left: the panel holds nothing and says that it is loading, or that no server is picked, until a read binds or fails (#13676).</summary>
     public void Left(bool anotherIsPicked)
     {
         _shown.Forget();
         Empty(anotherIsPicked ? LoadingText : NoServerText);
+    }
+
+    /// <summary>The first read of <paramref name="serverId"/> begins: a panel without that server's figures says that it is loading (#13834). True when it does.</summary>
+    public bool Loading(int serverId)
+    {
+        if (!_shown.MustEmpty(serverId))
+        {
+            return false;
+        }
+
+        Empty(LoadingText);
+        return true;
     }
 
     /// <summary>
