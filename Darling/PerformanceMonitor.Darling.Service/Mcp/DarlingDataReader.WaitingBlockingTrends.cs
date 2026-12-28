@@ -202,7 +202,7 @@ internal static partial class DarlingDataReader
         {
             rows.Add(new CurrentWaitsBlockedPoint(
                 reader.GetDateTime(0),
-                reader.IsDBNull(1) ? "" : reader.GetString(1),
+                reader.IsDBNull(1) ? PerformanceMonitor.Common.BlockedSessionDatabase.Unknown : reader.GetString(1),
                 reader.IsDBNull(2) ? 0 : reader.GetDouble(2),
                 reader.IsDBNull(3) ? 0 : reader.GetInt64(3),
                 reader.GetInt64(4)));

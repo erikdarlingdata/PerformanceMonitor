@@ -41,6 +41,16 @@ public static class EmptyState
 
     public static void SetText(DependencyObject element, string? value) => element.SetValue(TextProperty, value);
 
+    /// <summary>#13800: the clip of the texts this class draws for a surface, on the surface. A clip hides a text from the mouse too.</summary>
+    private static readonly DependencyProperty TextClipProperty = DependencyProperty.RegisterAttached(
+        "TextClip", typeof(Geometry), typeof(EmptyState), new PropertyMetadata(null));
+
+    /// <summary>#13800: hides or gives back every text of <paramref name="surface"/>, also one made later: another grid stands in its cell.</summary>
+    public static void SetTextsHidden(DependencyObject surface, bool hidden) => surface.SetValue(TextClipProperty, hidden ? Geometry.Empty : null);
+
+    private static void FollowTextClip(TextBlock text, FrameworkElement surface) =>
+        text.SetBinding(UIElement.ClipProperty, new Binding { Source = surface, Path = new PropertyPath(TextClipProperty) });
+
     /// <summary>
     /// Shows the empty-state text over <paramref name="surface"/> when <paramref name="isEmpty"/>, hides it otherwise.
     /// <paramref name="text"/> wins over the surface's attached <see cref="TextProperty"/>, which wins over the default.
@@ -88,6 +98,7 @@ public static class EmptyState
                 .Where(t => t.Name.EndsWith("Message", System.StringComparison.Ordinal)
                     && Grid.GetRow(t) == row && Grid.GetColumn(t) == column)
                 .ToList();
+            FollowTextClip(existing, surface);
             parent.Children.Add(existing);
             if (messages.Count > 0)
             {
@@ -253,6 +264,7 @@ public static class EmptyState
             Grid.SetRowSpan(existing, Grid.GetRowSpan(anchor));
             Grid.SetColumnSpan(existing, Grid.GetColumnSpan(anchor));
             Panel.SetZIndex(existing, 5);
+            FollowTextClip(existing, surface);
             parent.Children.Add(existing);
         }
 
@@ -373,6 +385,7 @@ public static class EmptyState
             Grid.SetColumn(existing, Grid.GetColumn(anchor));
             Grid.SetRowSpan(existing, Grid.GetRowSpan(anchor));
             Grid.SetColumnSpan(existing, Grid.GetColumnSpan(anchor));
+            FollowTextClip(existing, surface);
             parent.Children.Add(existing);
         }
 
