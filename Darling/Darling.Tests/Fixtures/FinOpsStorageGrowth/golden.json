@@ -62,18 +62,6 @@
         "HasLogServiceFile": true
       },
       {
-        "DatabaseName": "NewGamma",
-        "CurrentSizeMb": 40.25,
-        "Size7dAgoMb": null,
-        "Size30dAgoMb": null,
-        "Growth7dMb": null,
-        "Growth30dMb": null,
-        "DailyGrowthRateMb": null,
-        "GrowthPct30d": null,
-        "HasSiblingRow": false,
-        "HasLogServiceFile": false
-      },
-      {
         "DatabaseName": "SiblingOmega",
         "CurrentSizeMb": 600.00,
         "Size7dAgoMb": null,
@@ -88,6 +76,18 @@
       {
         "DatabaseName": "SiblingZeta",
         "CurrentSizeMb": 500.00,
+        "Size7dAgoMb": null,
+        "Size30dAgoMb": null,
+        "Growth7dMb": null,
+        "Growth30dMb": null,
+        "DailyGrowthRateMb": null,
+        "GrowthPct30d": null,
+        "HasSiblingRow": false,
+        "HasLogServiceFile": false
+      },
+      {
+        "DatabaseName": "NewGamma",
+        "CurrentSizeMb": 40.25,
         "Size7dAgoMb": null,
         "Size30dAgoMb": null,
         "Growth7dMb": null,

@@ -36,12 +36,12 @@ public class FinOpsHeatmapBuilderTests
     }
 
     [Fact]
-    public void RankTopGrowers_TieBreaksOnKeyOrdinal_ForDeterminism()
+    public void RankTopGrowers_EqualGrowth_KeepsTheOrderOfTheRead()
     {
         var ranked = FinOpsHeatmapBuilder.RankTopGrowers(
             new[] { ("z", 10.0), ("a", 10.0), ("m", 10.0) }, topN: 2);
 
-        Assert.Equal(new[] { "a", "m" }, ranked);
+        Assert.Equal(new[] { "z", "a" }, ranked);
     }
 
     [Fact]

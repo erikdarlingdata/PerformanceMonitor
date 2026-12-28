@@ -78,12 +78,13 @@ public sealed partial class DarlingMcpFinOpsTools
     /// <summary>How many discrete bands the heatmap cells fall into.</summary>
     internal const int StorageGrowthBandCount = 8;
 
-    /// <summary>The database ordering: 30-day growth descending (null last), then 7-day growth the same way, then name, so the order is total.</summary>
+    /// <summary>The database ordering: 30-day growth descending (null last), then 7-day growth the same way, then current size, largest first, then name, so the order is total.</summary>
     internal static List<StorageGrowthDto> OrderStorageGrowthDatabases(IEnumerable<StorageGrowthDto> rows) =>
         rows.OrderBy(r => r.Growth30dMb is null)
             .ThenByDescending(r => r.Growth30dMb ?? 0m)
             .ThenBy(r => r.Growth7dMb is null)
             .ThenByDescending(r => r.Growth7dMb ?? 0m)
+            .ThenByDescending(r => r.CurrentSizeMb)
             .ThenBy(r => r.DatabaseName, StringComparer.Ordinal)
             .ToList();
 
@@ -315,7 +316,7 @@ public sealed partial class DarlingMcpFinOpsTools
 
         var windowStart = DateTime.SpecifyKind(now.AddDays(-windowDays), DateTimeKind.Unspecified);
         /* Always the desktop's 20: the summary read and RankTopGrowers agree except when growth is null, which happens in two cases:
-           the database has a single snapshot (every row is null and the order is by key), or a table's current size is unknown (the SQL sorts that row last,
+           the database has a single snapshot (every row is null and the order is by size), or a table's current size is unknown (the SQL sorts that row last,
            the desktop's order counts it as 0); the re-rank keeps the desktop's order in both.
            limit and object_name are applied to that re-ranked set. */
         var topN = MaxStorageGrowthObjects;
