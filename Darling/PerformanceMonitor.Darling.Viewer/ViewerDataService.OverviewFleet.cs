@@ -355,7 +355,7 @@ CROSS JOIN LATERAL
             DarlingAgReplicaBands.ReadAsync(_dataSource, null, nowUtc, ViewerReadScope.Effective(cancellationToken)));
         var clocksTask = BookFleetPartAsync(timer, "server clocks", _alertClocks.GetAsync(cancellationToken));
         /* #12862: the collector health read needs none of the twelve's answers, so it starts with them. The loop below takes its
-           rows from the same single-flight cache. */
+           rows from this answer: the cache can have expired by then, when the whole cards took longer. */
         var (healthRead, healthSource) = FleetHealthReadOverride is { } replaced
             ? (replaced(cancellationToken), static () => "replaced")
             : StartFleetCollectionHealthRead(cancellationToken);
@@ -377,6 +377,7 @@ CROSS JOIN LATERAL
         var pgBlocking = await pgBlockingTask;
         var agProblems = await agTask;
         var clocks = await clocksTask;
+        var health = await healthTask;
 
         foreach (var server in servers.Where(s => !whole.Contains(s.ServerId)))
         {
@@ -413,7 +414,7 @@ CROSS JOIN LATERAL
             }
 
             var (healthy, warning, failing, notCollected, noPermission, total, deadlockBand, pgDeadlockBand, cpuBand) =
-                await GetCollectorHealthCountsAsync(id, cancellationToken);
+                CollectorHealthCounts(health, id);
 
             cards[id] = new ServerSummaryItem
             {

@@ -840,23 +840,27 @@ LIMIT 1";
     /// <see cref="_fleetHealthByServerCache"/> and single-flighted (#4477).
     /// </summary>
     public Task<Dictionary<int, List<CollectorHealthRow>>> GetFleetCollectionHealthByServerAsync(CancellationToken cancellationToken = default)
-        => _fleetHealthByServerCache.GetOrStartAsync(() => FetchFleetCollectionHealthByServerAsync(), cancellationToken);
+        => _fleetHealthByServerCache.GetOrStartAsync(FetchFleetCollectionHealthByServerAsync, cancellationToken);
+
+    /// <summary>Whether the batch of the newest fleet health read failed. A load that joined the read reports it too.</summary>
+    private volatile bool _fleetHealthReadOneByOne;
 
     /// <summary><see cref="GetFleetCollectionHealthByServerAsync(CancellationToken)"/> for a load that books its reads (#13938). <c>Source</c>, asked once
     /// the read has ended, says whether this call started the read, joined a running one or got the cached answer, and whether its batch failed.</summary>
     internal (Task<Dictionary<int, List<CollectorHealthRow>>> Read, Func<string> Source) StartFleetCollectionHealthRead(CancellationToken cancellationToken)
     {
         var startedHere = false;
-        var oneByOne = false;
         var read = _fleetHealthByServerCache.GetOrStartAsync(
             () =>
             {
                 Volatile.Write(ref startedHere, true);
-                return FetchFleetCollectionHealthByServerAsync(() => Volatile.Write(ref oneByOne, true));
+                return FetchFleetCollectionHealthByServerAsync();
             },
             cancellationToken);
         var answeredAtOnce = read.IsCompletedSuccessfully;
-        return (read, () => Volatile.Read(ref startedHere) ? Volatile.Read(ref oneByOne) ? "started here one by one" : "started here" : answeredAtOnce ? "cached" : "joined");
+        return (read, () => answeredAtOnce && !Volatile.Read(ref startedHere)
+            ? "cached"
+            : (Volatile.Read(ref startedHere) ? "started here" : "joined") + (_fleetHealthReadOneByOne ? " one by one" : ""));
     }
 
     /// <summary>What the fleet health read needs before its main statement. A null <paramref name="RollupExists"/> is not read yet.</summary>
@@ -864,9 +868,10 @@ LIMIT 1";
         IReadOnlyList<CollectorScheduleRow> Schedules, HashSet<int> AlwaysOnOff, Dictionary<int, HashSet<string>> EngineGated, bool? RollupExists);
 
     /// <summary>#13938: the six statements that need no other's answer, sent as one batch on one connection, so they cost one trip to the store. When one
-    /// fails, the batch gives no answer and each is read alone, because each has its own answer for a failure. <paramref name="onBatchFailed"/> hears of it.</summary>
-    private async Task<FleetHealthInputs> ReadFleetHealthInputsAsync(Action? onBatchFailed)
+    /// fails, the batch gives no answer and each is read alone, because each has its own answer for a failure.</summary>
+    private async Task<FleetHealthInputs> ReadFleetHealthInputsAsync()
     {
+        _fleetHealthReadOneByOne = false;
         var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         try
         {
@@ -898,7 +903,7 @@ LIMIT 1";
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ViewerLogger.Warn("CollectionHealth", $"#13938 the fleet health read's first statements failed as one batch and are read one by one: {ex.GetType().Name}: {ex.Message}");
-            onBatchFailed?.Invoke();
+            _fleetHealthReadOneByOne = true;
         }
 
         return new FleetHealthInputs(
@@ -911,14 +916,14 @@ LIMIT 1";
     /// <summary>The fleet-wide fetch behind <see cref="GetFleetCollectionHealthByServerAsync"/>'s single-flight gate.
     /// Runs with <see cref="CancellationToken.None"/> (via <see cref="SingleFlightTtlCache{T}"/>) because it is shared
     /// work, so one caller cancelling its wait must not cancel the read for the others.</summary>
-    private async Task<Dictionary<int, List<CollectorHealthRow>>> FetchFleetCollectionHealthByServerAsync(Action? onBatchFailed = null)
+    private async Task<Dictionary<int, List<CollectorHealthRow>>> FetchFleetCollectionHealthByServerAsync()
     {
         /* #9194: shared work, so it does not take the ambient token of whichever tab load started it. */
         ViewerReadScope.Clear();
         /* Read before the health statement's reader opens, so this read holds one connection at a time.
            #4999: the schedule rows give each server's collectors the interval they are scheduled at on THAT server.
            #6828, #6912: Always On collectors on a server with it off, and collectors the engine does not run, count as not collected. */
-        var (scheduleOverrides, alwaysOnOffServers, engineGatedServers, rollupExists) = await ReadFleetHealthInputsAsync(onBatchFailed);
+        var (scheduleOverrides, alwaysOnOffServers, engineGatedServers, rollupExists) = await ReadFleetHealthInputsAsync();
         var now = DateTime.UtcNow;
         /* #8533: the Collection Health window, so this covers the same days as the rows beside it. */
         var windowStart = DateTime.SpecifyKind(now.AddDays(-CollectionHealthWindow.Days), DateTimeKind.Unspecified);
