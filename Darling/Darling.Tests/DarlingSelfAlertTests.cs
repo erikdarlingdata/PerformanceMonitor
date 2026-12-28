@@ -7851,6 +7851,22 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, 0, 0, 0)", connection);
         Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(null));
     }
 
+    /// <summary>#13613: the two io dailies have an end offset of their own, every other daily's is still its schedule interval,
+    /// and the hourly converge does not pick the io dailies up.</summary>
+    [Fact]
+    public void TheIoDailies_NameTheirOwnEndOffset_AndEveryOtherDailyKeepsTheInterval()
+    {
+        foreach (var (_, view) in TimescaleSupport.DailyAggregates)
+        {
+            var label = TimescaleSupport.RefreshPolicyProcName + " " + view + " [1060]";
+            var ownSlot = view is TimescaleSupport.QueryStatsIoDailyView or TimescaleSupport.ProcedureStatsIoDailyView;
+
+            Assert.Equal(!ownSlot, TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(label));
+            Assert.Equal(ownSlot ? "1 hour" : null, TimescaleSupport.OwnRefreshEndOffsetOfLabel(label));
+            Assert.False(TimescaleSupport.HasOwnRefreshEndOffset(view));
+        }
+    }
+
     private static void AssertEndOffsetEqualsScheduleInterval(string policySql)
     {
         var endOffset = Regex.Match(policySql, @"end_offset => INTERVAL '([^']+)'");

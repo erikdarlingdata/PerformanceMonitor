@@ -216,7 +216,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                                 ? "either reduce raw volume or scale the store host. Do NOT widen this job's " +
                                   "schedule_interval: this continuous-aggregate refresh policy has its own " +
                                   $"end_offset ({ownEndOffset}), so widening the interval does not move it, it " +
-                                  "only delays when each hour lands. Narrow the refresh window or re-phase the " +
+                                  "only delays when each bucket lands. Narrow the refresh window or re-phase the " +
                                   "grid instead."
                             : TimescaleSupport.ScheduleIntervalDoublesAsEndOffset(job.JobName)
                                 ? "either reduce raw volume or scale the store host. Do NOT widen this job's " +

@@ -2010,7 +2010,7 @@ public sealed class RollupCoverage
             return intervalDaily;
         }
 
-        /* Both dailies refresh once a day, finish-to-start, so one can end a day short of the other. The interval daily keeps the window until the io
+        /* Both dailies refresh once a day, each at its own time, so one can end a day short of the other. The interval daily keeps the window until the io
            daily's ceiling is in the interval daily's day, as IoHourlyFor does by the hour. */
         return CeilingOf(io) is DateTime ioCeiling
             && CeilingOf(intervalDaily) is DateTime intervalCeiling
