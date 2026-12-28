@@ -36,11 +36,9 @@ public sealed class TableSizeGrowthBaselineNearestLiveTests
     private const string Db = "Hist";
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
-    /* The collector runs at 06:00 each day; the read happens at 14:00 on the latest snapshot's day. */
+    /* The collector runs at 06:00 each day. */
     private static readonly DateTime Latest = new(2026, 11, 9, 6, 0, 0, DateTimeKind.Unspecified);
-    private static readonly DateTime Read = new(2026, 11, 9, 14, 0, 0, DateTimeKind.Unspecified);
-    private static readonly DateTime Cutoff7d = Read.AddDays(-7);
-    private static readonly DateTime Cutoff30d = Read.AddDays(-30);
+    private static readonly DateTime Mark7d = Latest.AddDays(-7);
 
     [Fact]
     public async Task EachBaseline_IsTheSnapshotNearestItsCutoffWithinADay()
@@ -60,13 +58,13 @@ public sealed class TableSizeGrowthBaselineNearestLiveTests
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
-            /* One missed run at each mark: the 7-day cutoff (2 November 14:00) has the 3 November snapshot 16 hours after it
-               and the 1 November snapshot 32 hours before, so the nearer, six days before the latest, is the baseline; the
-               same a day inside the 30-day mark. The newest snapshot at or before either cutoff would be a day outside it. */
-            await SeedAsync(connection, ct, Enumerable.Range(0, 41).Where(age => age != 7 && age != 30).Select(age => (age, Latest.AddDays(-age))));
+            /* One missed run at each mark, and runs that drift by 5 s: the snapshots six and eight days before the latest are each 5 s more than a
+               day from the 7-day mark, and the later one is the baseline; the same at the 30-day mark. */
+            await SeedAsync(connection, ct, Enumerable.Range(0, 41).Where(age => age != 7 && age != 30)
+                .Select(age => (age, Latest.AddDays(-age).AddSeconds(age is 6 or 29 ? 5 : age is 8 or 31 ? -5 : 0))));
             var row = await ReadAsync(postgres, ct);
-            Assert.Equal(Latest.AddDays(-6), row.Snapshot7dTime);
-            Assert.Equal(Latest.AddDays(-29), row.Snapshot30dTime);
+            Assert.Equal(Latest.AddDays(-6).AddSeconds(5), row.Snapshot7dTime);
+            Assert.Equal(Latest.AddDays(-29).AddSeconds(5), row.Snapshot30dTime);
             Assert.True(row.Covers7d);
             Assert.True(row.Covers30d);
             Assert.Equal(18, row.Growth7dMb);
@@ -74,22 +72,22 @@ public sealed class TableSizeGrowthBaselineNearestLiveTests
             Assert.Null(DarlingMcpObjectStatsTools.GrowthNote(row));
             Assert.Null(DarlingMcpObjectStatsTools.HistoryNote(row));
 
-            /* The run at the 7-day mark started a minute late, a minute after the cutoff: it is still the 7-day baseline, as it
+            /* The run at the 7-day mark started a minute late, a minute after the mark: it is still the 7-day baseline, as it
                is when it started a minute early. */
             foreach (var jitter in new[] { TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(-1) })
             {
                 await DeleteRowsAsync(connection, ct, keepServer: true);
-                await SeedAsync(connection, ct, Enumerable.Range(0, 41).Select(age => (age, age == 7 ? Cutoff7d + jitter : Latest.AddDays(-age))));
+                await SeedAsync(connection, ct, Enumerable.Range(0, 41).Select(age => (age, age == 7 ? Mark7d + jitter : Latest.AddDays(-age))));
                 row = await ReadAsync(postgres, ct);
-                Assert.Equal(Cutoff7d + jitter, row.Snapshot7dTime);
+                Assert.Equal(Mark7d + jitter, row.Snapshot7dTime);
                 Assert.True(row.Covers7d);
                 Assert.Equal(21, row.Growth7dMb);
                 Assert.Equal(Latest.AddDays(-30), row.Snapshot30dTime);
                 Assert.Equal(90, row.Growth30dMb);
             }
 
-            /* Nothing within a day of the 7-day cutoff on either side (snapshots up to 4 days old, then from 10 days back):
-               the 7-day baseline is null and the note says why. The 30-day baseline is 8 hours before its cutoff and stands. */
+            /* Nothing within a day of the 7-day mark on either side (snapshots up to 4 days old, then from 10 days back):
+               the 7-day baseline is null and the note says why. The 30-day baseline stands. */
             await DeleteRowsAsync(connection, ct, keepServer: true);
             await SeedAsync(connection, ct, Enumerable.Range(0, 41).Where(age => age <= 4 || age >= 10).Select(age => (age, Latest.AddDays(-age))));
             row = await ReadAsync(postgres, ct);
@@ -101,9 +99,9 @@ public sealed class TableSizeGrowthBaselineNearestLiveTests
             Assert.Equal(40, row.DaysOfData);
             var note = DarlingMcpObjectStatsTools.HistoryNote(row)!;
             Assert.Contains("40 days of index snapshots", note, StringComparison.Ordinal);
-            Assert.Contains("no snapshot lies within a day of 7 days ago", note, StringComparison.Ordinal);
+            Assert.Contains("no snapshot lies within a day of 7 days before the newest", note, StringComparison.Ordinal);
             Assert.Contains("growth_7d_mb is null", note, StringComparison.Ordinal);
-            Assert.Contains("no snapshot lies within a day of 7 days ago", DarlingMcpObjectStatsTools.GrowthNote(row), StringComparison.Ordinal);
+            Assert.Contains("no snapshot lies within a day of 7 days before the newest", DarlingMcpObjectStatsTools.GrowthNote(row), StringComparison.Ordinal);
 
             bodySucceeded = true;
         }
@@ -117,7 +115,7 @@ public sealed class TableSizeGrowthBaselineNearestLiveTests
     private static async Task<TableSizeGrowthRow> ReadAsync(NpgsqlDataSource postgres, CancellationToken ct)
     {
         var rows = await DarlingTableSizeGrowthReader.GetAsync(
-            postgres, ServerId, Cutoff7d, Cutoff30d, DarlingTableSizeGrowthReader.TopTables + 1, DatabaseFilter.All, commandTimeoutSeconds: 30, ct);
+            postgres, ServerId, DarlingTableSizeGrowthReader.TopTables + 1, DatabaseFilter.All, commandTimeoutSeconds: 30, ct);
         return Assert.Single(rows);
     }
 

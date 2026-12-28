@@ -95,15 +95,18 @@ public partial class ViewerServerTab
         }
     }
 
-    /// <summary>#13606: a failed read is no quiet range. Rows of an earlier read stay, under a line that says so.</summary>
+    /// <summary>#13606: a failed read is no quiet range. Rows of an earlier read of the picked choice stay, under a line that says so.
+    /// Rows of another choice go (#13885).</summary>
     private void ShowLongQueriesReadFailed()
     {
-        var rowsStay = _longQueryFilterMgr!.UnfilteredRows is { Count: > 0 }; // rows a column filter hides count too
+        var ofAnotherChoice = PerformanceMonitor.Ui.EmptyState.HidesOlderRows(LongQueryCompletionsGrid);
+        var rowsStay = !ofAnotherChoice && _longQueryFilterMgr!.UnfilteredRows is { Count: > 0 }; // rows a column filter hides count too
         LongQueriesTruncationBanner.Text = rowsStay ? ViewerReadFailure.EarlierRows(LongQueriesWhat) : string.Empty;
         LongQueriesTruncationBanner.Visibility = rowsStay ? Visibility.Visible : Visibility.Collapsed;
         if (!rowsStay)
         {
             PerformanceMonitor.Ui.EmptyState.SetText(LongQueryCompletionsGrid, ViewerReadFailure.Text(LongQueriesWhat));
+            if (ofAnotherChoice) _longQueryFilterMgr!.UpdateData([]);
             PerformanceMonitor.Ui.EmptyState.Show(LongQueryCompletionsGrid, isEmpty: true);
         }
     }

@@ -155,6 +155,7 @@ public partial class ViewerServerTab
             return;
         }
 
+        EnterPickedRead();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {

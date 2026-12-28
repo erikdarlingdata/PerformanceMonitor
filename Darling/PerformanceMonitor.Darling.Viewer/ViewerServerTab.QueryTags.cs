@@ -68,7 +68,7 @@ public partial class ViewerServerTab
         }
 
         _queryTagChoice = next;
-        BeginPickedComparison();
+        ShowPickedChoice();
         await RefreshActiveInnerTabAsync();
     }
 }

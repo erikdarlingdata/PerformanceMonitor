@@ -328,7 +328,7 @@ VALUES ($1, $2, $3, 'HsSrv', $4, 7, $5, $6, $7, $8, $9, $10, $11, $12)";
         }
 
         var files = Squash(CteBody(sql, "log_service_files"));
-        Assert.Contains("collection_time = ( SELECT MAX(collection_time) FROM v_database_size_stats WHERE server_id = $1 )", files, StringComparison.Ordinal);
+        Assert.Contains("collection_time = CAST($2 AS TIMESTAMP)", files, StringComparison.Ordinal); // $2 is the newest snapshot
         Assert.Contains("AND total_size_mb IS NULL", files, StringComparison.Ordinal);
     }
 

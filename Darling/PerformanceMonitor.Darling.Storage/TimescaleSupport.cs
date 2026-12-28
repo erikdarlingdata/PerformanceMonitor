@@ -2020,6 +2020,54 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
+    /// #13613: the ranges [From, To) each io daily has still to build or rebuild (<see cref="RollupMaterializationWatermark.UnsettledAsync"/>), by view.
+    /// A view with no entry was not measured, and <see cref="IoWholeDays"/> takes no day from it.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<(DateTime From, DateTime To)>> IoDailyUnsettled { get; init; } =
+        new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The longest run of whole UTC days [From, To) inside the io hourly's hours [<paramref name="hoursFrom"/>, <paramref name="hoursTo"/>) that the
+    /// io daily of <paramref name="intervalDaily"/> holds as the io hourly does (#11206, #13613): between its measured floor and ceiling, where
+    /// <see cref="IoDailyFor"/> names it, with no day in <see cref="IoDailyUnsettled"/>. Null when there is no such day.
+    /// </summary>
+    public (DateTime From, DateTime To)? IoWholeDays(string intervalDaily, DateTime hoursFrom, DateTime hoursTo)
+    {
+        static DateTime CeilingDay(DateTime t) => t == t.Date ? t : t.Date.AddDays(1);
+
+        var from = CeilingDay(hoursFrom);
+        if (TimescaleSupport.IoDailyOf(intervalDaily) is not string io
+            || !string.Equals(IoDailyFor(intervalDaily, from), io, StringComparison.Ordinal)
+            || FloorOf(io) is not DateTime floor
+            || CeilingOf(io) is not DateTime ceiling
+            || !IoDailyUnsettled.TryGetValue(io, out var unsettled))
+        {
+            return null;
+        }
+
+        var floorDay = CeilingDay(floor);
+        from = floorDay > from ? floorDay : from;
+        var to = hoursTo.Date < ceiling.Date ? hoursTo.Date : ceiling.Date;
+        (DateTime From, DateTime To) longest = (from, from);
+        for (DateTime day = from, runFrom = from; day < to; day = day.AddDays(1))
+        {
+            var next = day.AddDays(1);
+            if (unsettled.Any(u => u.From < next && u.To > day))
+            {
+                runFrom = next;
+            }
+            else if (next - runFrom > longest.To - longest.From)
+            {
+                longest = (runFrom, next);
+            }
+        }
+
+        return longest.To > longest.From
+            ? (DateTime.SpecifyKind(longest.From, DateTimeKind.Unspecified), DateTime.SpecifyKind(longest.To, DateTimeKind.Unspecified))
+            : null;
+    }
+
+    /// <summary>
     /// The name a reader of <paramref name="legacyDaily"/> passes to <see cref="StitchedRelationSql"/> for a window
     /// starting at <paramref name="windowStartUtc"/> (#10226): the io daily when the interval daily alone serves it and
     /// <see cref="IoDailyFor"/> prefers it, otherwise <paramref name="legacyDaily"/>.
@@ -3013,6 +3061,79 @@ FROM (SELECT user_view_name, _timescaledb_functions.to_timestamp_without_timezon
         }
 
         return watermarks;
+    }
+
+    /// <summary>TimescaleDB's table of the ranges a running or failed refresh took off the log and has not committed. Older versions have none.</summary>
+    internal const string PendingRangesTable = "_timescaledb_catalog.continuous_aggs_materialization_ranges";
+
+    /// <summary>
+    /// #13613: the ranges, in microseconds since the Unix epoch, that each continuous aggregate of <c>$1</c> has still to build or rebuild. The first
+    /// arm holds what was never built, the second what changed in its source since. <c>own</c> marks the first arm, which is never empty for a
+    /// readable aggregate: the time after its newest refresh is always in it.
+    /// </summary>
+    internal static string UnsettledSql(bool pendingRanges) => @"
+SELECT ca.user_view_name, l.lo, l.hi, l.own
+FROM _timescaledb_catalog.continuous_agg AS ca
+CROSS JOIN LATERAL (
+    SELECT g.lowest_modified_value AS lo, g.greatest_modified_value AS hi, true AS own
+    FROM _timescaledb_catalog.continuous_aggs_materialization_invalidation_log AS g
+    WHERE g.materialization_id = ca.mat_hypertable_id
+    UNION ALL
+    SELECT g.lowest_modified_value, g.greatest_modified_value, false
+    FROM _timescaledb_catalog.continuous_aggs_hypertable_invalidation_log AS g
+    WHERE g.hypertable_id = ca.raw_hypertable_id" + (pendingRanges ? $@"
+    UNION ALL
+    SELECT g.lowest_modified_value, g.greatest_modified_value, false
+    FROM {PendingRangesTable} AS g
+    WHERE g.materialization_id = ca.mat_hypertable_id" : "") + @"
+) AS l
+WHERE ca.user_view_schema = 'collect'
+AND   ca.user_view_name = ANY($1)";
+
+    /// <summary>#13613: <see cref="UnsettledSql"/> as UTC ranges [From, To) by view. A view whose own log has no row is absent, which reads as
+    /// unknown. Throws on a failed statement.</summary>
+    public static async Task<Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>> UnsettledAsync(
+        NpgsqlDataSource dataSource, IReadOnlyCollection<string> views, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        ArgumentNullException.ThrowIfNull(views);
+
+        await using var probe = dataSource.CreateCommand($"SELECT to_regclass('{PendingRangesTable}') IS NOT NULL");
+        probe.CommandTimeout = commandTimeoutSeconds;
+        var pendingRanges = await probe.ExecuteScalarAsync(cancellationToken) is true;
+
+        var ranges = new Dictionary<string, List<(DateTime From, DateTime To)>>(StringComparer.Ordinal);
+        var measured = new HashSet<string>(StringComparer.Ordinal);
+        await using var command = dataSource.CreateCommand(UnsettledSql(pendingRanges));
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter { Value = views.ToArray(), NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var view = reader.GetString(0);
+            if (!ranges.TryGetValue(view, out var held))
+            {
+                ranges[view] = held = [];
+            }
+
+            /* The log's upper value is the last one inside the range. */
+            held.Add((FromMicros(reader.GetInt64(1), 0), FromMicros(reader.GetInt64(2), 1)));
+            if (reader.GetBoolean(3))
+            {
+                measured.Add(view);
+            }
+        }
+
+        return measured.ToDictionary(v => v, v => (IReadOnlyList<(DateTime From, DateTime To)>)ranges[v], StringComparer.Ordinal);
+    }
+
+    /// <summary>The instant <paramref name="micros"/> plus <paramref name="add"/> microseconds after the Unix epoch, kept inside what a
+    /// <see cref="DateTime"/> can hold: the log's open ends are the smallest and the largest bigint.</summary>
+    private static DateTime FromMicros(long micros, long add)
+    {
+        const long lowest = -62_135_596_800_000_000;
+        const long highest = 253_402_300_799_999_998;
+        return new DateTime(DateTime.UnixEpoch.Ticks + ((Math.Clamp(micros, lowest, highest) + add) * 10), DateTimeKind.Unspecified);
     }
 
     /// <summary>The fallback: the newest bucket <paramref name="view"/> actually holds a row for. Ordinary

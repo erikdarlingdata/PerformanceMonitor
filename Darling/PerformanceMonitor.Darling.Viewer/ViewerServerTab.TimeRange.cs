@@ -83,8 +83,8 @@ public partial class ViewerServerTab
 
         _chartHelper.ForgetUserViews(); // #10090: a new range is not a refresh of the view the user zoomed
 
-        /* #8549: the picker already names the new range, but the grid and the slicer keep the old range's rows until the read returns
-           (half a minute on Query Store by Duration over 30 days), and a pick made while a refresh is reading is only queued. Say so. */
+        /* #8549: a read can take half a minute (Query Store by Duration over 30 days), and a pick made while a refresh is reading is only
+           queued. The status line names the range that loads. */
         StatusChanged?.Invoke(ViewerRangeRefreshStatus.Loading(_server.DisplayName, e.Spec));
         /* A PostgreSQL tab draws section by section, so a load for the old range is cancelled and draws nothing more. */
         if (_server.IsPostgres)
@@ -93,7 +93,7 @@ public partial class ViewerServerTab
             _pgActivityPass?.Cancel();
         }
 
-        BeginPickedComparison();
+        ShowPickedChoice();
         await RefreshActiveInnerTabAsync();
     }
 
@@ -578,6 +578,7 @@ public partial class ViewerServerTab
            OnAutoRefreshTick (#4766). */
         if (IsVisible)
         {
+            ShowPickedChoice();
             _ = RefreshActiveInnerTabAsync();
         }
     }
@@ -586,7 +587,8 @@ public partial class ViewerServerTab
     /// Scopes the toolbar to an explicit naive-UTC <c>[from, to)</c> window for the Performance Calendar day drill. Holds
     /// it as a fixed range drawn in the display zone, so <see cref="GetWindowUtc"/> returns exactly that window.
     /// Runs under <see cref="_suppressRangeEvents"/>: no reload, the caller loads the target tab. Like
-    /// <see cref="ApplyExternalTimeRange"/> without the reload.
+    /// <see cref="ApplyExternalTimeRange"/> without the reload. The caller selects its tab and then calls <see cref="ShowPickedChoice"/>,
+    /// because the tab can be on screen already (#13885).
     /// </summary>
     internal void SetToolbarWindowUtc(DateTime fromUtc, DateTime toUtc)
     {

@@ -150,14 +150,14 @@ try {
       status: "ok", database_count: 1, truncated: false,
       rows: [{
         database_name: "Sales", current_size_mb: 648, size_7d_ago_mb: 256, size_7d_ago_note: null,
-        size_30d_ago_mb: null, size_30d_ago_note: "No sample from 30 days ago",
+        size_30d_ago_mb: null, size_30d_ago_note: "No sample from 30 days before the newest",
         growth_7d_mb: 392, growth_30d_mb: null, daily_growth_rate_mb: 0.5, growth_pct_30d: null,
       }],
     },
   });
   const nodes = all(sg);
   out.cells = nodes.filter((n) => n.tag === "td").map((n) => n.textContent);
-  const dash = nodes.find((n) => n.tag === "span" && n.attrs.title === "No sample from 30 days ago");
+  const dash = nodes.find((n) => n.tag === "span" && n.attrs.title === "No sample from 30 days before the newest");
   out.dashHint = dash ? dash.textContent : null;
   // A sortable header carries the sort arrow span (sort-ind); the button column's header must not.
   out.headers = nodes.filter((n) => n.tag === "th").map((n) => [n.textContent, n.children.some((c) => /\bsort-ind\b/.test(c.className))]);

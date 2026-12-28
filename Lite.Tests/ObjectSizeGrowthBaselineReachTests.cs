@@ -73,10 +73,10 @@ public sealed class ObjectSizeGrowthBaselineReachTests
         Assert.NotNull(note);
         Assert.Contains("growth_7d_mb is null", note, StringComparison.Ordinal);
         Assert.DoesNotContain("created since", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("no snapshot 7+ days old exists", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("no snapshot is 7+ days older than the newest", note, StringComparison.Ordinal);
 
         var history = McpObjectStatsTools.HistoryNote(row)!;
-        Assert.Contains($"the snapshot nearest 7 days ago is from {gap:o}", history, StringComparison.Ordinal);
+        Assert.Contains($"the snapshot nearest 7 days before the newest is from {gap:o}", history, StringComparison.Ordinal);
         Assert.Contains("outside the 6 to 8 days a 7-day figure may span", history, StringComparison.Ordinal);
     }
 
@@ -89,13 +89,13 @@ public sealed class ObjectSizeGrowthBaselineReachTests
         Assert.Equal(90m, row.Growth30dMb);
 
         var note = McpObjectStatsTools.GrowthNote(row)!;
-        Assert.Contains("no snapshot lies within a day of 7 days ago", note, StringComparison.Ordinal);
+        Assert.Contains("no snapshot lies within a day of 7 days before the newest", note, StringComparison.Ordinal);
         Assert.Contains("so growth_7d_mb is null", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("7+ days old", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("7+ days older", note, StringComparison.Ordinal);
 
         var history = McpObjectStatsTools.HistoryNote(row)!;
         Assert.Contains("40 days of index snapshots", history, StringComparison.Ordinal);
-        Assert.Contains("no snapshot lies within a day of 7 days ago", history, StringComparison.Ordinal);
+        Assert.Contains("no snapshot lies within a day of 7 days before the newest", history, StringComparison.Ordinal);
         Assert.DoesNotContain("do not exist", history, StringComparison.Ordinal);
     }
 
@@ -105,9 +105,16 @@ public sealed class ObjectSizeGrowthBaselineReachTests
         var row = Row(current: 160, at7d: null, at30d: null, snapshot7d: null, snapshot30d: null, daysOfData: 3);
 
         var note = McpObjectStatsTools.GrowthNote(row)!;
-        Assert.Contains("no snapshot 7+ days old exists, so growth_7d_mb is null", note, StringComparison.Ordinal);
-        Assert.Contains("no snapshot 30+ days old exists, so growth_30d_mb and growth_pct_30d are null", note, StringComparison.Ordinal);
+        Assert.Contains("no snapshot is 7+ days older than the newest, so growth_7d_mb is null", note, StringComparison.Ordinal);
+        Assert.Contains("no snapshot is 30+ days older than the newest, so growth_30d_mb and growth_pct_30d are null", note, StringComparison.Ordinal);
         Assert.Contains("3 days of index snapshots", McpObjectStatsTools.HistoryNote(row), StringComparison.Ordinal);
+
+        /* #13890: the rate is over the measured time, not over the dates, and under half a day there is none. */
+        row.EarliestSnapshotTime = Latest.AddHours(-60);
+        Assert.Equal(24m, row.DailyGrowthRateMb);
+        row.EarliestSnapshotTime = Latest.AddHours(-7);
+        Assert.Null(row.DailyGrowthRateMb);
+        Assert.Contains("daily_growth_rate_mb is null", McpObjectStatsTools.GrowthNote(row)!, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -161,7 +168,7 @@ public sealed class ObjectSizeGrowthBaselineReachTests
         var row = Row(current: 30, at7d: null, at30d: null, snapshot7d: gap, snapshot30d: gap, oldest: null);
 
         var note = McpObjectStatsTools.GrowthNote(row)!;
-        Assert.DoesNotContain("newer than 7 days", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("newer than that snapshot", note, StringComparison.Ordinal);
         Assert.Contains("growth_7d_mb is null", note, StringComparison.Ordinal);
         Assert.Contains($"this table was not in the {gap:o} snapshot (created since), so growth_30d_mb and growth_pct_30d are null", note, StringComparison.Ordinal);
     }

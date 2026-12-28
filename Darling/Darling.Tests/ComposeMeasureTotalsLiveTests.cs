@@ -64,6 +64,15 @@ public sealed class ComposeMeasureTotalsLiveTests
             "\"measure\":\"session_connection_count\",\"aggregate\":\"avg\",\"filters\":[{\"dimension\":\"program_name\",\"op\":\"neq\",\"value\":\"app_a\"}]",
             ("", 2, null));
 
+        /* #13897: a time series reply states its bucket, with Auto resolved, so a chart can size a bar. */
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var series = await DarlingWebEndpoints.RunComposedPanelAsync(
+            dataSource,
+            (JsonObject)JsonNode.Parse("{\"panel\":{\"source\":\"session_stats\",\"measure\":\"session_running_count\",\"aggregate\":\"max\",\"timeBucket\":\"auto\",\"viz\":\"stacked-bar\",\"groupBy\":[\"program_name\"]},\"hours\":72}")!,
+            ct, nowUtc: DateTime.SpecifyKind(WindowEnd, DateTimeKind.Utc));
+        Assert.True(series.Payload is not null, series.Error);
+        Assert.Equal(60, series.Payload!["bucket_minutes"]!.GetValue<int>());
+
         foreach (var (database, file, used, free) in new[] { ("db1", "f1", 60m, 1000m), ("db1", "f2", 30m, 1000m), ("db2", "f3", 5m, 500m) })
         {
             await InsertAsync(connection, "database_size_stats", C1, ("database_name", database), ("file_name", file), ("used_size_mb", used), ("volume_free_mb", free));

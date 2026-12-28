@@ -277,6 +277,42 @@ public sealed class StripSelectionTests
         Assert.Null(ViewerServerTab.StripStoredStart(DayStart.AddDays(-3), DayStart));
     }
 
+    /// <summary>#13905: a strip whose rows sit at their interval's start has no point before the window or after the last good run.</summary>
+    [Fact]
+    public void AStripByIntervalStart_HasNoPointForABucketItsReadCannotFill()
+    {
+        System.Collections.Generic.List<(int, int)> Drawn(int fromMinute, int lastRunMinute, int[] bucketHours, int[] rowHours, bool byStart = true)
+        {
+            var ran = new[] { DayStart.AddMinutes(lastRunMinute) };
+            return StripGaps.RunsOverFilledBuckets([.. bucketHours.Select(h => DayStart.AddHours(h))], [.. rowHours.Select(h => DayStart.AddHours(h))], 60, ran, ran,
+                intervalStartWindowUtc: byStart ? DayStart.AddMinutes(fromMinute) : null);
+        }
+
+        Assert.Equal(new[] { (1, 2) }, Drawn(426, 570, [7, 8, 9], [8, 9]));
+        Assert.Equal(new[] { (0, 3) }, Drawn(426, 570, [7, 8, 9], [8, 9], byStart: false));
+        Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 8, 9]));
+        Assert.Equal(new[] { (0, 1) }, Drawn(360, 418, [6, 7], [6]));
+        Assert.Equal(new[] { (0, 2) }, Drawn(360, 425, [6, 7], [6])); // collected and idle
+        Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 9]));
+        Assert.Equal(new[] { (0, 3) }, Drawn(420, 430, [7, 8, 9], [7, 9])); // the last run in the range was before an idle hour that a later run read
+
+        /* No run is known: its read failed, or the store holds none. The last row ends the strip. */
+        foreach (var none in new DateTime[]?[] { null, [] })
+        {
+            Assert.Equal(new[] { (0, 1) }, StripGaps.RunsOverFilledBuckets([DayStart.AddHours(9), DayStart.AddHours(10)], [DayStart.AddHours(9)], 60, none, none, intervalStartWindowUtc: DayStart.AddHours(9)));
+        }
+
+        /* A strip of minutes over intervals of 5 minutes, with a run each minute: a point at each interval's start and none between. */
+        var minutes = Enumerable.Range(0, 11).Select(i => DayStart.AddMinutes(i)).ToList();
+        System.Collections.Generic.List<(int, int)> Minutes(DateTime? window) =>
+            StripGaps.RunsOverFilledBuckets(minutes, [DayStart.AddMinutes(5), DayStart.AddMinutes(10)], 1, minutes, minutes, intervalStartWindowUtc: window);
+        Assert.Equal(new[] { (5, 1), (10, 1) }, Minutes(DayStart.AddSeconds(30)));
+        Assert.Equal(new[] { (0, 11) }, Minutes(null));
+
+        /* The selection handles lie over the ends of the strip, so the stem of a lone point there stands beside them. */
+        Assert.Equal(new[] { 9.0, 500.0, 991.0, 3.0 }, new[] { StripGaps.StemX(0, 1000, 8), StripGaps.StemX(500, 1000, 8), StripGaps.StemX(1000, 1000, 8), StripGaps.StemX(3, 10, 8) });
+    }
+
     /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>
     [Fact]
     public void AZoom_StaysAnOrderedPartOfTheStrip()

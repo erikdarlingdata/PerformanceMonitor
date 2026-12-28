@@ -13,6 +13,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using Xunit;
 
@@ -63,6 +64,7 @@ public sealed class TopQueriesSlicerWindowTests
             const string detail = "The collector was off.";
             var host = new TextBlock { Visibility = Visibility.Collapsed };
             var slicer = new TimeRangeSlicerControl();
+            slicer.ShowLoadingUntilRead("first range");
             slicer.ShowEmpty(sentence, detail);
 
             slicer.EmptyMessage = host;
@@ -70,6 +72,10 @@ public sealed class TopQueriesSlicerWindowTests
             Assert.Equal((sentence, Visibility.Visible), (host.Text, host.Visibility));
             Assert.Equal(detail, System.Windows.Automation.AutomationProperties.GetHelpText(host));
             Assert.Equal(Visibility.Collapsed, slicer.Visibility);
+
+            slicer.ShowLoadingUntilRead("second range"); // #13885: the strip itself says "Loading..."
+            Assert.Equal((Visibility.Collapsed, Visibility.Visible, true), (host.Visibility, slicer.Visibility, slicer.IsShowingLoading));
+            ReadChoice.Enter(slicer, _ => true);
 
             slicer.LoadData(Hourly(new DateTime(2026, 10, 22, 11, 0, 0, DateTimeKind.Utc), 23), "Total CPU (ms)", WindowStart, WindowEnd);
 
