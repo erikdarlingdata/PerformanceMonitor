@@ -38,7 +38,7 @@ WITH asof AS (
         CASE WHEN NOT EXISTS (
             SELECT 1 FROM collection_log AS g
             WHERE g.server_id = $1 AND g.collection_time > l.taken AND g.collection_time <= t.at
-            AND   " + DistributedGroupRole.EmptyLinkRunSql + @") THEN l.taken END AS links_at
+            AND   g.collector_name = 'dag_link_states' AND " + DistributedGroupRole.EmptyRunSql + @") THEN l.taken END AS links_at
     FROM (
         SELECT 0 AS at_index, 'infinity'::timestamp AS at
         UNION ALL

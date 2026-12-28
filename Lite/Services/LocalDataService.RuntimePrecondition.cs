@@ -309,7 +309,7 @@ FROM " + Newest(linkRelation) + @" AS a JOIN " + linkRelation + @" AS l ON l.ser
 JOIN times AS t ON t.at_index = a.at_index
 WHERE NOT EXISTS (
     SELECT 1 FROM " + logRelation + @" AS g
-    WHERE g.server_id = $1 AND g.collection_time > a.taken AND g.collection_time <= t.at_time AND " + DistributedGroupRole.EmptyLinkRunSql + @")
+    WHERE g.server_id = $1 AND g.collection_time > a.taken AND g.collection_time <= t.at_time AND g.collector_name = 'dag_link_states' AND " + DistributedGroupRole.EmptyRunSql + @")
 UNION ALL
 SELECT 0, 'standby', NULL, s.database_name, NULL
 FROM " + stateRelation + @" AS s

@@ -220,7 +220,7 @@ AND   upper(l.role_desc) = 'SECONDARY'
 AND   NOT EXISTS (
     SELECT 1 FROM v_collection_log AS g
     WHERE g.server_id = $1 AND g.collection_time > l.collection_time AND g.collection_time <= $2 AND g.collection_time >= $3
-    AND   " + DistributedGroupRole.EmptyLinkRunSql + @")
+    AND   g.collector_name = 'dag_link_states' AND " + DistributedGroupRole.EmptyRunSql + @")
 AND   d.server_id = $1
 AND   d.collection_time <= $2 AND d.collection_time >= $3
 AND   d.collection_time = (SELECT MAX(x.collection_time) FROM v_ag_database_replica_states AS x WHERE x.server_id = $1 AND x.collection_time <= $2 AND x.collection_time >= $3)
