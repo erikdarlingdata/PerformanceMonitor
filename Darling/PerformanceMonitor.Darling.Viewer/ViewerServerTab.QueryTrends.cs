@@ -228,7 +228,7 @@ public partial class ViewerServerTab
     /// <see cref="StraddlingIntervalNote"/>, and points read only in part add <see cref="QueryStorePartialPoints.Note"/> (#13950).
     /// </summary>
     internal static string DescribeQueryStoreTrendCoverage(QueryStoreTrendSeries series)
-        => WithQueryStoreNotes(series, QueryStorePartialPoints.Note(series.PartialPoints), ComposeTrendCoverage(
+        => WithQueryStoreNotes(series, QueryStorePartialPoints.Note(series.PartialPoints, series.HasMarkedPoint), ComposeTrendCoverage(
             series.Route.UseRollup
                 ? $"{series.Source} (one point per hour before {ViewerTimeHelper.FormatForDisplay(series.Route.RawStartUtc, "yyyy-MM-dd HH:mm")}, one per Query Store interval from it)"
                 : $"{series.Source} (one point per Query Store interval)",
@@ -291,7 +291,7 @@ public partial class ViewerServerTab
                 ? series.EffectiveStartUtc : null);
 
     internal static string ShortTrendCoverage(QueryStoreTrendSeries series, DateTime? serverDataStartUtc)
-        => WithQueryStoreNotes(series, QueryStorePartialPoints.ShortNote(series.PartialPoints), ComposeShortTrendCoverage(
+        => WithQueryStoreNotes(series, QueryStorePartialPoints.ShortNote(series.PartialPoints, series.HasMarkedPoint), ComposeShortTrendCoverage(
             series.Route.UseRollup ? "Hourly averages, then one point per Query Store interval" : "One point per Query Store interval",
             series.HeadUnserved && !NoteShows(serverDataStartUtc, series.EffectiveStartUtc) ? series.EffectiveStartUtc : null));
 
@@ -425,13 +425,15 @@ public partial class ViewerServerTab
         var values = data.Select(d => d.Value).ToArray();
 
         _queryStoreDurationTrendHover?.Clear();
+        var marked = Enumerable.Range(0, data.Count).Where(i => data[i].Partial).ToList();
         /* #7508: a rollup+raw series is one point per hour before the raw start and one per interval from it, so the gap rule judges each side by its own spacing. */
         var seamX = series.Route.UseRollup ? series.Route.RawStartUtc.ToOADate() : (double?)null;
         var plot = QueryStoreDurationTrendChart.Plot.Add.TimeSeries(times, values, seamX);
         plot.LegendText = "Query Store Duration";
         plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("QueryStoreDuration"));
         ChartStyle.StyleScatter(plot);
-        _queryStoreDurationTrendHover?.Add(plot, "Query Store Duration");
+        _queryStoreDurationTrendHover?.Add(plot, "Query Store Duration", PartialPointMarks.Details(times, marked));
+        PartialPointMarks.Add(QueryStoreDurationTrendChart.Plot, times, values, marked, ChartPalette.SeriesColor("QueryStoreDuration"));
         MarkDiscontinuities(QueryStoreDurationTrendChart, discontinuities);
 
         QueryStoreDurationTrendChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);

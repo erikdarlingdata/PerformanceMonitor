@@ -7,6 +7,7 @@
  */
 
 using System.Collections.Generic;
+using System.Linq;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
@@ -17,13 +18,24 @@ public static class PartialPointMarks
     /// <summary>Draws a ring at each of <paramref name="indices"/>. Call it after the line is added, because ScottPlot paints in add order.</summary>
     public static void Add(ScottPlot.Plot plot, double[] xs, double[] ys, IReadOnlyList<int> indices, string hexColor)
     {
-        _ = (plot, xs, ys, indices, hexColor);
+        if (indices.Count == 0) return;
+
+        // Plain scatter: TimeSeries would put a point into every gap between the rings.
+        var rings = plot.Add.Scatter(indices.Select(i => xs[i]).ToArray(), indices.Select(i => ys[i]).ToArray());
+        rings.Color = ScottPlot.Color.FromHex(hexColor);
+        rings.LineWidth = 0;
+        rings.MarkerShape = ScottPlot.MarkerShape.OpenCircle;
+        rings.MarkerSize = 11;
+        rings.MarkerLineWidth = 2;
     }
 
     /// <summary>The hover's extra line for the ringed points, keyed by X as <see cref="ChartHoverHelper"/> takes it. Null when there is none.</summary>
     public static Dictionary<double, string>? Details(double[] xs, IReadOnlyList<int> indices)
     {
-        _ = (xs, indices);
-        return null;
+        if (indices.Count == 0) return null;
+
+        var details = new Dictionary<double, string>();
+        foreach (var i in indices) details[xs[i]] = QueryStorePartialPoints.PointText;
+        return details;
     }
 }

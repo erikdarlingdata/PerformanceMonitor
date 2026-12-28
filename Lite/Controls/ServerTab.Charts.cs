@@ -1258,9 +1258,12 @@ public partial class ServerTab : UserControl
            the point left unrated is the window's first one when it stored no end (nothing to difference
            against). */
         var rated = data.Where(d => d.HasRate).ToList();
+        var endedBy = QueryStorePartialPoints.EndedBy();
+        var partial = LocalDataService.QueryStorePartialCount(data, endedBy);
+        var marked = Enumerable.Range(0, rated.Count)
+            .Where(i => QueryStorePartialPoints.IsPartial(rated[i].CollectionTime, rated[i].IntervalEnd, rated[i].PartialCoveredSeconds, endedBy)).ToList();
         /* #13950: in the card and not as the plot's title, which would take its height from all four trend plots. */
-        var partial = LocalDataService.QueryStorePartialCount(data);
-        SetCardNote(QueryStoreDurationTrendChart, QueryStorePartialPoints.ShortNote(partial), QueryStorePartialPoints.Note(partial));
+        SetCardNote(QueryStoreDurationTrendChart, QueryStorePartialPoints.ShortNote(partial, marked.Count > 0), QueryStorePartialPoints.Note(partial, marked.Count > 0));
         if (rated.Count == 0)
         {
             if (partial > 0) _chartHelper.RefreshSentenceChart(QueryStoreDurationTrendChart, QueryStorePartialPoints.NoRateText, "ms/sec");
@@ -1281,7 +1284,8 @@ public partial class ServerTab : UserControl
         plot.LegendText = "Query Store Duration";
         plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("QueryStoreDuration"));
         ChartStyle.StyleScatter(plot);
-        _queryStoreDurationTrendHover?.Add(plot, "Query Store Duration");
+        _queryStoreDurationTrendHover?.Add(plot, "Query Store Duration", PartialPointMarks.Details(times, marked));
+        PartialPointMarks.Add(QueryStoreDurationTrendChart.Plot, times, values, marked, ChartPalette.SeriesColor("QueryStoreDuration"));
         MarkDiscontinuities(QueryStoreDurationTrendChart, discontinuities);
 
         QueryStoreDurationTrendChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
