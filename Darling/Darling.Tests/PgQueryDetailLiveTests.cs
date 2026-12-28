@@ -131,6 +131,40 @@ public sealed class PgQueryDetailLiveTests
         });
     }
 
+    /// <summary>#13879: a statement whose calls all rounded to 0 ms still shows that the server reports WAL, for itself and for the others.</summary>
+    [Fact]
+    public async Task WalOfAStatementWithNoMeasuredTime_MakesTheOthersZeroAMeasuredZero()
+    {
+        await RunAsync(async (connection, postgres, ct) =>
+        {
+            var now = DateTime.UtcNow;
+            await SeedAsync(connection, ct, now);
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-15), 3003, 7, 0);
+
+            var before = await ReadAsync(postgres, 3003, now, NoGate, ct);
+            Assert.NotEmpty(before.Series.Value.Resources);
+            Assert.All(before.Series.Value.Resources, b => Assert.Null(b.WalBytes));
+
+            await InsertStatementAsync(connection, ct, now.AddMinutes(-15), 3004, 7, 0, walBytes: 4096);
+
+            var steady = await ReadAsync(postgres, Steady, now, NoGate, ct);
+            Assert.Equal(0L, steady.Totals!.WalBytes);
+            Assert.NotEmpty(steady.Series.Value.Resources);
+            Assert.All(steady.Series.Value.Resources, b => Assert.Equal(0L, b.WalBytes));
+
+            /* It has no statistics row of its own either. */
+            var unmeasured = await ReadAsync(postgres, 3003, now, NoGate, ct);
+            Assert.NotEmpty(unmeasured.Series.Value.Resources);
+            Assert.All(unmeasured.Series.Value.Resources, b => Assert.Equal(0L, b.WalBytes));
+
+            var page = await DarlingPgStatementReader.GetPgTopQueriesPageAsync(postgres, ServerId, now.AddHours(-2), now, 10, includeServiceStatements: true, ct);
+            Assert.True(page.WindowReportsWal);
+            Assert.DoesNotContain(page.Rows, r => r.QueryId is 3003 or 3004);
+            Assert.Equal(0L, Assert.Single(page.Rows, r => r.QueryId == Steady).WalBytes);
+            Assert.Equal(8000L, page.WindowTotalExecTimeMs);
+        });
+    }
+
     [Fact]
     public async Task KcacheNotInstalled_IsPrecondition_AndTheOtherPartsStayOk()
     {

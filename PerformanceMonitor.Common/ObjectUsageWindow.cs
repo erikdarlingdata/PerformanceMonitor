@@ -247,7 +247,7 @@ public sealed class ObjectUsageWindow
            builder and window replay. This fold only adds up what each step says. */
         var step = _stepper.Step(time, _snapshot);
         var node = step.Node;
-        _ledger.Record(node, step.Reasons, step.BlindFrom);
+        _ledger.Record(node, step.Reasons, step.BlindFrom, step.IndexResets);
 
         if (!node.IsBaseline)
         {

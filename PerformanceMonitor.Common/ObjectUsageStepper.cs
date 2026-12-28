@@ -455,7 +455,7 @@ internal static class ObjectUsageCounterStep
 /// <summary>
 /// The window's resets and the time it could not see. The full fold and the replay both record each step here, so their answers agree.
 /// When another instance starts to answer, the one before it still holds use no snapshot has read (#13739): that time is blind until the
-/// instance answers again on the same start with no clear. It is worked out per window and never stored in the chain.
+/// instance answers again on the same start with no clear, of one index or of all. It is worked out per window and never stored in the chain.
 /// </summary>
 internal sealed class ObjectUsageResetLedger
 {
@@ -475,13 +475,15 @@ internal sealed class ObjectUsageResetLedger
     /// <param name="step">The node layer's step.</param>
     /// <param name="reasons">Every reset reason of the snapshot, the evidence from the rows included.</param>
     /// <param name="blindFrom">For a clear: the same instance's last snapshot before it.</param>
-    public void Record(ObjectUsageNodeStep step, ObjectUsageResetReasons reasons, DateTime? blindFrom)
+    /// <param name="indexResets">How many indexes were cleared on their own in the snapshot.</param>
+    public void Record(ObjectUsageNodeStep step, ObjectUsageResetReasons reasons, DateTime? blindFrom, int indexResets)
     {
         var clear = IsClear(reasons);
         if (_unread.TryGetValue(step.NodeKey, out var unread))
         {
-            /* An unknown start proves neither, so the time stays blind and a later snapshot can still settle it. */
-            if (!clear && step.SameStart)
+            /* An index cleared on its own lost the use that the instance held, so the time stays blind for good.
+               An unknown start proves neither, so the time stays blind and a later snapshot can still settle it. */
+            if (!clear && step.SameStart && indexResets == 0)
             {
                 foreach (var i in unread)
                 {
