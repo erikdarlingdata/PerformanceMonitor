@@ -43,6 +43,7 @@ public partial class ServerTab : UserControl
         string? planXml = null;
         string? isolationLevel = null;
         string source = "Query";
+        Exception? planNotRead = null;
 
         switch (grid.CurrentItem)
         {
@@ -59,7 +60,7 @@ public partial class ServerTab : UserControl
                     {
                         planXml = await Task.Run(() => _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, snapshot));
                     }
-                    catch { /* Plan fetch failed — continue without plan */ }
+                    catch (Exception ex) when (!ReadScope.IsCancelled) { planNotRead = ex; }
                 }
                 break;
 
@@ -75,7 +76,7 @@ public partial class ServerTab : UserControl
                         var connStr = LivePlanConnectionString(stats.DatabaseName);
                         planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, stats.QueryHash));
                     }
-                    catch { /* Plan fetch failed — continue without plan */ }
+                    catch (Exception ex) when (!ReadScope.IsCancelled) { planNotRead = ex; }
                 }
                 break;
 
@@ -91,7 +92,7 @@ public partial class ServerTab : UserControl
                         var connStr = LivePlanConnectionString(qs.DatabaseName);
                         planXml = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(connStr, qs.DatabaseName, qs.PlanId));
                     }
-                    catch { /* Plan fetch failed — continue without plan */ }
+                    catch (Exception ex) when (!ReadScope.IsCancelled) { planNotRead = ex; }
                 }
                 break;
 
@@ -118,6 +119,8 @@ public partial class ServerTab : UserControl
         /* Use SetDataObject with copy=false to avoid WPF's problematic Clipboard.Flush() operation.
            See: https://github.com/dotnet/wpf/issues/9901 */
         ClipboardText.TrySetDataObject(script);
+        if (planNotRead is not null)
+            ShowPlanNotRead(planNotRead, "The script was built without the plan of this row, which could not be read");
     }
 
     private void ExportToCsv_Click(object sender, RoutedEventArgs e) =>

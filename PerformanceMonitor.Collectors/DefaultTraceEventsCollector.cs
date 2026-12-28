@@ -551,22 +551,12 @@ SELECT /* PerformanceMonitorLite */
 
     /// <summary>
     /// The NULL-safe excluded-database predicate for the trace's nullable <c>DatabaseName</c>: server-level events carry
-    /// NULL, which a bare <c>NOT IN</c> would drop. Reuses only the <see cref="DatabaseExclusionFilter"/> terms (#9050),
-    /// since its other callers filter a non-nullable column.
+    /// NULL, which <see cref="DatabaseExclusionFilter.BuildKeepingUnnamed"/> keeps.
     /// </summary>
     internal static (string Clause, List<CollectorParameter> Parameters) BuildNullSafeDatabaseExclusion(
         IReadOnlyList<string> excludedDatabaseNames)
     {
-        /* The shared builder's terms (exact names and #9050 patterns), wrapped in the NULL arm. A list with no
-           pattern is one term, so its text is what it was before patterns existed. */
-        var (terms, parameters) = DatabaseExclusionFilter.BuildTerms(excludedDatabaseNames, "ft.DatabaseName");
-        if (terms.Count == 0)
-        {
-            return (string.Empty, parameters);
-        }
-
-        var kept = terms.Count == 1 ? terms[0] : "(" + string.Join(" AND ", terms) + ")";
-        return ($"AND (ft.DatabaseName IS NULL OR {kept})", parameters);
+        return DatabaseExclusionFilter.BuildKeepingUnnamed(excludedDatabaseNames, "ft.DatabaseName");
     }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]

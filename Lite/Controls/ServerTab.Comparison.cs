@@ -323,11 +323,11 @@ public partial class ServerTab : UserControl
         token.ThrowIfCancellationRequested();
     }
 
-    private void FailComparison(BegunComparison? begun)
+    private void FailComparison(BegunComparison? begun, string failure)
     {
         if (begun is { Waiting: { } generation } mine && mine.Panel.IsWaiting && !_loads.Superseded(mine.Surface, generation))
         {
-            mine.Panel.Fail(ReadFailedText("the comparison"));
+            mine.Panel.Fail(failure);
         }
     }
 
@@ -338,9 +338,9 @@ public partial class ServerTab : UserControl
         {
             return await read;
         }
-        catch (Exception) when (!ReadScope.IsCancelled && !_loads.Superseded(surface, generation))
+        catch (Exception ex) when (!ReadScope.IsCancelled && !_loads.Superseded(surface, generation))
         {
-            panel.Fail(ReadFailedText("the comparison"));
+            panel.Fail(ReadFailedText("the comparison", ex));
             throw;
         }
     }

@@ -883,7 +883,7 @@ try {
       };
       const marked = { master_figures: true, master_figures_line: "LINE", master_figures_note: "WHOLE" };
       const result = { marked: {}, plain: {} };
-      for (const id of ["overview", "waits", "cpu", "memory", "queries"]) {
+      for (const id of ["overview", "waits", "cpu", "memory", "blocking", "io", "queries"]) {
         result.marked[id] = await drawn("srv-master", id, marked);
         result.plain[id] = await drawn("srv-plain", id, {});
       }

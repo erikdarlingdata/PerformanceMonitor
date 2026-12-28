@@ -13,7 +13,9 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -25,6 +27,39 @@ namespace Darling.Tests;
 public sealed class SessionStatsAzureLoopLiveTests
 {
     private const int LiveServerId = -1366711;
+
+    private string _connectionString = "Server=azure;Database=alpha";
+
+    /// <summary>#13667: rows from before the server's sessions were counted over all its databases are no part of the normal range.</summary>
+    [Fact]
+    public async Task TheBaseline_StartsAtTheFirstRunOverAllDatabases()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string to run this live test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await TimescaleSupport.EnsureBaselineFallbackViewsAsync(connection, null, ct);
+
+        var hour = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddHours(DateTime.UtcNow.Hour), DateTimeKind.Unspecified);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            """
+            INSERT INTO collect.session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count)
+            SELECT w * 100 + i, $1 - make_interval(days => 7 * w, mins => -5 * i), $2, 's', 'App', CASE WHEN w = 4 THEN 2 ELSE 200 END, 0, 0, 0
+            FROM generate_series(1, 4) AS w, generate_series(0, 11) AS i
+            """, hour, LiveServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.collector_state VALUES ($1, 'session_stats', 'all_databases_since', $2, $3)",
+            LiveServerId, hour.AddDays(-21).ToString("yyyy-MM-ddTHH:mm:ss.ffffff", CultureInfo.InvariantCulture), hour);
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var baseline = await new PgBaselineProvider(postgres).GetBaselineAsync(LiveServerId, MetricNames.SessionCount, hour, ct);
+
+        Assert.Equal(200, baseline.Mean);
+    }
 
     [Fact]
     public async Task OneRun_StoresTheTotalsOfEveryDatabase_AndNothingWhenNoneCouldBeRead()
@@ -152,9 +187,34 @@ public sealed class SessionStatsAzureLoopLiveTests
         }, "closed");
     }
 
+    /// <summary>The baseline leaves out rows from before this time, so it is the first run's own time and no later run moves it.</summary>
+    [Theory]
+    [InlineData("Server=azure", true)]
+    [InlineData("Server=azure;Database=alpha", false)]
+    public async Task TheFirstRunOverAllDatabases_IsRemembered_OnlyForAServerWithoutADatabaseName(string registration, bool remembered)
+    {
+        _connectionString = registration;
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 100, ["beta"] = 5 };
+        await RunAsync(counts, TimeSpan.Zero, summary: false, async (run, stored) =>
+        {
+            await run();
+            await run();
+            Assert.Equal(2, (await stored()).Count);
+            using var connection = new NpgsqlConnection(Environment.GetEnvironmentVariable("DARLING_TEST_PG"));
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            var since = await ReadAsync(connection, """
+                SELECT CASE WHEN state_value = (SELECT to_char(MIN(collection_time), 'YYYY-MM-DD"T"HH24:MI:SS.US') FROM collect.session_stats WHERE server_id = $1)
+                    THEN 'first' ELSE state_value END
+                FROM collect.collector_state WHERE server_id = $1 AND collector_name = 'session_stats' AND state_key = 'all_databases_since'
+                """, TestContext.Current.CancellationToken);
+            Assert.Equal(remembered ? 1 : 0, since.Count);
+            Assert.All(since, line => Assert.Equal("first", line));
+        });
+    }
+
     /* Runs session_stats, or session_summary_stats, over alpha, beta and the extra databases. A database without a count does not open, and each open takes
        perDatabase of the pass budget. */
-    private static async Task RunAsync(
+    private async Task RunAsync(
         Dictionary<string, int> counts,
         TimeSpan perDatabase,
         bool summary,
@@ -192,7 +252,7 @@ public sealed class SessionStatsAzureLoopLiveTests
             var server = new ServerRuntime
             {
                 Config = new MonitoredServer { Name = "t", Host = "h" },
-                ConnectionString = "Server=azure;Database=alpha",
+                ConnectionString = _connectionString,
                 Target = new CollectorTargetInfo { IsAzureSqlDb = true, Engine = CollectorTargetEngine.SqlServer },
                 StorageName = "h",
                 ServerId = LiveServerId,

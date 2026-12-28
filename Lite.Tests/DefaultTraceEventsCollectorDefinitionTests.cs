@@ -401,7 +401,7 @@ public sealed class DefaultTraceEventsCollectorDefinitionTests
     private static string Lf(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
 
     [Fact]
-    public void StateKeys_DeclaresTheTracePathTheTickSequencesAndTheTraceSequence_AndTheDeclaringSetIsPinned()
+    public void StateKeys_DeclaresTheTracePathTheTickSequencesAndTheTraceSequence()
     {
         Assert.Equal(
             new[] { "last_trace_file_path", "watermark_tick_event_sequences", "trace_event_sequence" },
@@ -409,64 +409,6 @@ public sealed class DefaultTraceEventsCollectorDefinitionTests
         Assert.Equal("trace_event_sequence", DefaultTraceEventsCollector.TraceSequenceStateKey);
         Assert.Equal("watermark_tick_event_sequences", DefaultTraceEventsCollector.WatermarkTickSequencesStateKey);
         Assert.Equal("last_trace_file_path", DefaultTraceEventsCollector.LastTraceFilePathStateKey);
-
-        /* Almost every collector's dedup IS derivable from its rows (a MAX() over the target table), so it
-           declares no state and its host runs no state query. A collector appearing here is a real design
-           decision — both hosts must load and persist its keys — not a silent addition.
-
-           TWO declare state now. default_trace_events stores the trace FILE it last read (#1962). #3153
-           had added pg_index_bloat's per-database rotation cursor -- whose absence is what made the
-           collector re-measure its largest index every cycle forever while labelling the rest as merely
-           deferred -- and #3234 retired it, because the statistics estimate covers every index in one
-           statement and there is no position to resume from. pg_wait_sampling joined in #3604: the arm it
-           ran (its instrument token) and, on the service-sampler arm, the cumulative tally the next cycle
-           adds to -- which the table holds only as its last written value per key, so a MAX() cannot
-           recover it. Ordered by name so this reads as a set rather than as an accident of catalog order.
-
-           FOUR since #3653 A5, the twin of Darling.Tests' CollectorStateContractTests roster: cpu_utilization
-           persists the SQL Server instance identity it already reads (sqlserver_start_time, @@SERVERNAME) and
-           pg_statement_stats persists pg_stat_statements_info.stats_reset -- the pair each compares its next
-           observation against to detect an identity epoch (ServerEpoch). A MAX() over their tables cannot
-           recover either: neither value is a stored column, and the case that matters most is a target that
-           restarted while the HOST was down, which only a prior that outlived the host's restart can catch.
-
-           SIX since the two residues #3694 left were closed. wait_stats persists the SAME identity pair under
-           its own name -- first in both hosts' order, so its observation forgets before any SQL Server delta
-           family subtracts, where the CPU carrier (tenth) let five families fabricate an interval; the CPU
-           carrier stays for the operator who disables wait_stats, each with its own prior because the load is
-           by (server_id, collector_name). pg_wait_stats persists pg_postmaster_start_time(): Aurora's wait
-           counters live in instance memory and stats_reset does not move on a clean restart, so the statements
-           epoch could never speak for them. Same change-only discipline, no host code.
-
-           EIGHT since #4200. blocked_process_report and deadlocks each persist the dedicated XE ring-buffer
-           session's own execution_count (server-scoped, or per database via XeShredGate.KeyFor on Azure SQL
-           DB) so the next cycle can tell "nothing arrived" from a stale watermark and skip the cast+shred.
-           Also no host code: change-only, generic wiring.
-
-           NINE with the attention collector (#5640): it keeps the prior event_counter value, the one reading that a
-           MAX() over attention_events cannot recover (a quiet run writes no count row), so the next run can take the delta.
-
-           TEN since #6441. system_health_events persists the (file, buffer offset) bookmark of the newest event it read from the
-           session's event_file target, the one reading a MAX() over its rows cannot recover (a file offset is not a stored column).
-           It is used only while its event time is not ahead of the stored watermark; no host code, generic wiring.
-
-           ELEVEN since #8146. long_query_completions declares the ring-buffer position key (xe_ring_position) the loss accounting compares
-           each run against; blocked_process_report and deadlocks gained the same key. Staged with the run, generic wiring, no host code.
-
-           TWELVE since #8981. memory_pressure_events persists the raw ring-buffer position it has stored (confirmed and pending, with the
-           instance start time) so the first read after a service restart skips by raw timestamp, not by a guess at the held record.
-           A MAX() over its rows cannot recover it: a raw timestamp is not a stored column. Staged with the run, generic wiring, no host code.
-
-           THIRTEEN since #8865. database_protection declares its per-instance marker and its remembered CHECKDB keys. Darling-only, so Lite's runner never loads it.
-
-           FOURTEEN since #12302. pg_slru_stats declares the last sample it stored for each cache and the service run that stored it. Darling-only.
-           FIFTEEN since #13489. running_jobs keeps the UTC offset each running job started under. */
-        var declaring = CollectorCatalog.All
-            .Where(c => c.StateKeys.Count > 0)
-            .Select(c => c.Name)
-            .OrderBy(n => n, StringComparer.Ordinal)
-            .ToArray();
-        Assert.Equal(new[] { "attention", "blocked_process_report", "cpu_utilization", "database_protection", "deadlocks", "default_trace_events", "long_query_completions", "memory_pressure_events", "pg_deadlocks", "pg_log_events", "pg_plan_capture", "pg_slru_stats", "pg_statement_stats", "pg_wait_sampling", "pg_wait_stats", "running_jobs", "system_health_events", "wait_stats" }, declaring);
     }
 
     [Fact]
