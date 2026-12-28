@@ -548,6 +548,27 @@ public sealed class FinOpsFailedReadTests
         await read;
     });
 
+    /// <summary>#13957: a list that a database filter leaves empty names the database, and does not say "yet".</summary>
+    [Fact]
+    public async Task AnEmptyLockingListUnderAFilter_NamesTheDatabase()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            var server = (ServerConnection)PickFirstOfTwo(tab).SelectedItem;
+            server.ViewFilterDatabases = ["sales"];
+            var serverId = (int)typeof(FinOpsTab).GetMethod("GetSelectedServerId", Private)!.Invoke(tab, null)!;
+
+            await LoadAsync(tab, "LoadIndexLockingGridAsync", serverId);
+
+            var message = (TextBlock)tab.FindName("NoIndexLockingMessage");
+            Assert.Equal(Visibility.Visible, message.Visibility);
+            Assert.Contains("'sales'", message.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("yet", message.Text, StringComparison.Ordinal);
+        }, db.DuckDb);
+    }
+
     /// <summary>#13934: a grid read of the old filter that ends while the new filter's database list is read binds nothing.</summary>
     [Fact]
     public async Task ALockingReadOfTheOldFilter_DoesNotAnswerForTheNewOne()
