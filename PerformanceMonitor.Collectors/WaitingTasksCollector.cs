@@ -63,7 +63,7 @@ OPTION(RECOMPILE);";
 
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
-        var (exclusionClause, exclusionParameters) = DatabaseExclusionFilter.Build(context.ExcludedDatabases, "d.name");
+        var (exclusionClause, exclusionParameters) = DatabaseExclusionFilter.BuildKeepingUnnamed(context.ExcludedDatabases, "d.name");
         return new CollectorQuery(
             QueryText.Replace("/*EXCLUSION_FILTER*/", exclusionClause, StringComparison.Ordinal),
             exclusionParameters);

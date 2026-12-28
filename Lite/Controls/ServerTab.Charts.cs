@@ -252,6 +252,7 @@ public partial class ServerTab : UserControl
         grantPlot.LegendText = "Memory Grants";
         grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
         ChartStyle.StyleScatter(grantPlot);
+        if (grantData.Count == 0) PerformanceMonitor.Ui.ChartAxisStart.Baseline(grantPlot);
         _memoryHover?.Add(grantPlot, "Memory Grants");
 
         MemoryChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
@@ -405,7 +406,6 @@ public partial class ServerTab : UserControl
 
         /* Settled before the bars are placed, because an hour's slot is its part of the axis (#13512). */
         var axisStart = ChartAxisStart.XStartWith(xMin, xMax, ServerDataStartUtc, pressureRows.Count > 0 ? pressureRows[0].SampleTime : null);
-        var hoverTimes = new Dictionary<double, double>();
 
         bool hasData = false;
         int maxBarCount = 0;
@@ -418,6 +418,7 @@ public partial class ServerTab : UserControl
                 GetPickerZone(),
                 DateTime.FromOADate(axisStart),
                 rangeEnd);
+            var hoverTimes = MemoryPressureBars.HourByPosition(hours);
 
             var sqlMediumColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureMedium"));
             var sqlSevereColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureSevere"));
@@ -438,8 +439,6 @@ public partial class ServerTab : UserControl
                 double sqlX = h.SqlStackPosition;
                 double osX = h.OsStackPosition;
                 double barSize = h.BarSize;
-                hoverTimes[sqlX] = h.HoverTime(sqlX);
-                hoverTimes[osX] = h.HoverTime(osX);
 
                 if (sqlMedium > 0)
                     sqlMediumBars.Add(new ScottPlot.Bar { Position = sqlX, ValueBase = 0, Value = sqlMedium, Size = barSize, FillColor = sqlMediumColor, LineWidth = 0 });
@@ -1484,7 +1483,7 @@ public partial class ServerTab : UserControl
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
-            await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate);
+            if (await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate) is { } failure) ShowReadError(failure);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -1492,20 +1491,41 @@ public partial class ServerTab : UserControl
         }
     }
 
-    /// <summary>Reads and draws the heatmap of the picked metric. Only the newest load draws (#13502).</summary>
-    private async System.Threading.Tasks.Task LoadQueryHeatmapAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    /// <summary>Reads and draws the heatmap of the picked metric. Only the newest load draws (#13502) and clears the failure of an earlier one from the status line.
+    /// Returns its own failure for that line, null when it drew and when a newer load answers.</summary>
+    private async System.Threading.Tasks.Task<string?> LoadQueryHeatmapAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var mine = BeginLoad(_heatmapReads, hoursBack, fromDate, toDate);
         var metric = (HeatmapMetric)HeatmapMetricCombo.SelectedIndex;
-        var result = await StripReadAsync("QueryHeatmap", fromDate, () => System.Threading.Tasks.Task.Run(() => _dataService.GetQueryHeatmapAsync(_serverId, metric, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
+        HeatmapResult result;
+        try
+        {
+            result = await StripReadAsync("QueryHeatmap", fromDate, () => System.Threading.Tasks.Task.Run(() => _dataService.GetQueryHeatmapAsync(_serverId, metric, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of the query heatmap failed: {ex.Message}");
+            if (!mine.IsNewest) return null;
+            var failure = ReadFailedText("the query heatmap", ex);
+            (_lastHeatmapResult, _heatmapPlottable) = (null, null); // the hover and the drill read these
+            QueryHeatmapWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+            ClearChart(QueryHeatmapChart);
+            ApplyTheme(QueryHeatmapChart);
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryHeatmapChart, failure);
+            return SubTabNotRead(QueryHeatmapSubTabIndex);
+        }
+
         AppLogger.Info("ServerTab", $"[{_server.DisplayName}] Heatmap: {result.TimeBuckets.Length} time buckets, {result.Intensities.GetLength(0)}x{result.Intensities.GetLength(1)} grid");
         /* #11264: the read ends here, so the "First load of ..." line does not count the chart build or the banner probe as read time. */
         TabFirstLoad.RowsHanded();
-        if (!mine.IsNewest) return;
+        if (!mine.IsNewest) return null;
+        PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryHeatmapChart, null);
         UpdateQueryHeatmapChart(result);
+        ClearReadError();
         /* #4966: where the stored query_stats rows start, over the SAME UTC window the heatmap read, worded from the
            first column of the chart just drawn. */
         await RefreshQueryHeatmapBannerAsync(result, hoursBack, fromDate, toDate, mine);
+        return null;
     }
 
     /// <summary>

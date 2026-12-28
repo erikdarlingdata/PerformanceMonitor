@@ -613,8 +613,6 @@ SELECT
     q.transaction_isolation_level,
     q.dop,
     q.parallel_worker_count,
-    q.query_plan IS NOT NULL AS has_query_plan,
-    q.live_query_plan IS NOT NULL AS has_live_query_plan,
     q.collection_time,
     q.login_name,
     q.host_name,
@@ -631,7 +629,8 @@ SELECT
     q.tran_log_used_mb,
     q.tran_start_time,
     q.request_id,
-    (SELECT COUNT(*) FROM v_query_snapshots AS q {headsJoin} WHERE {matches}) AS matched_row_count
+    (SELECT COUNT(*) FROM v_query_snapshots AS q {headsJoin} WHERE {matches}) AS matched_row_count,
+    q.collection_id
 FROM v_query_snapshots q
 {headsJoin}
 LEFT JOIN blocked_counts bc
@@ -672,25 +671,26 @@ LIMIT 500";
                 TransactionIsolationLevel = reader.IsDBNull(15) ? "" : reader.GetString(15),
                 Dop = reader.IsDBNull(16) ? 0 : reader.GetInt32(16),
                 ParallelWorkerCount = reader.IsDBNull(17) ? 0 : reader.GetInt32(17),
-                HasQueryPlan = reader.IsDBNull(18) ? false : reader.GetBoolean(18),
-                HasLiveQueryPlan = reader.IsDBNull(19) ? false : reader.GetBoolean(19),
-                CollectionTime = reader.IsDBNull(20) ? DateTime.MinValue : reader.GetDateTime(20),
-                LoginName = reader.IsDBNull(21) ? "" : reader.GetString(21),
-                HostName = reader.IsDBNull(22) ? "" : reader.GetString(22),
-                ProgramName = reader.IsDBNull(23) ? "" : reader.GetString(23),
-                OpenTransactionCount = reader.IsDBNull(24) ? 0 : reader.GetInt32(24),
-                PercentComplete = reader.IsDBNull(25) ? 0m : Convert.ToDecimal(reader.GetValue(25)),
-                QueryHash = reader.IsDBNull(26) ? "" : reader.GetString(26),
-                BlockedSessionCount = reader.IsDBNull(27) ? 0 : Convert.ToInt32(reader.GetValue(27)),
-                RequestedMemoryMb = reader.IsDBNull(28) ? 0 : ToDouble(reader.GetValue(28)),
-                UsedMemoryMb = reader.IsDBNull(29) ? 0 : ToDouble(reader.GetValue(29)),
-                MaxUsedMemoryMb = reader.IsDBNull(30) ? 0 : ToDouble(reader.GetValue(30)),
-                TempdbCurrentMb = reader.IsDBNull(31) ? 0 : ToDouble(reader.GetValue(31)),
-                TempdbAllocationsMb = reader.IsDBNull(32) ? 0 : ToDouble(reader.GetValue(32)),
-                TranLogUsedMb = reader.IsDBNull(33) ? 0 : ToDouble(reader.GetValue(33)),
-                TranStartTime = reader.IsDBNull(34) ? (DateTime?)null : reader.GetDateTime(34),
-                RequestId = reader.IsDBNull(35) ? 0 : reader.GetInt32(35),
-                MatchedRowCount = reader.GetInt64(36)
+                HasQueryPlan = true, // not asked: see QuerySnapshotRow.HasQueryPlan
+                HasLiveQueryPlan = true,
+                CollectionTime = reader.IsDBNull(18) ? DateTime.MinValue : reader.GetDateTime(18),
+                LoginName = reader.IsDBNull(19) ? "" : reader.GetString(19),
+                HostName = reader.IsDBNull(20) ? "" : reader.GetString(20),
+                ProgramName = reader.IsDBNull(21) ? "" : reader.GetString(21),
+                OpenTransactionCount = reader.IsDBNull(22) ? 0 : reader.GetInt32(22),
+                PercentComplete = reader.IsDBNull(23) ? 0m : Convert.ToDecimal(reader.GetValue(23)),
+                QueryHash = reader.IsDBNull(24) ? "" : reader.GetString(24),
+                BlockedSessionCount = reader.IsDBNull(25) ? 0 : Convert.ToInt32(reader.GetValue(25)),
+                RequestedMemoryMb = reader.IsDBNull(26) ? 0 : ToDouble(reader.GetValue(26)),
+                UsedMemoryMb = reader.IsDBNull(27) ? 0 : ToDouble(reader.GetValue(27)),
+                MaxUsedMemoryMb = reader.IsDBNull(28) ? 0 : ToDouble(reader.GetValue(28)),
+                TempdbCurrentMb = reader.IsDBNull(29) ? 0 : ToDouble(reader.GetValue(29)),
+                TempdbAllocationsMb = reader.IsDBNull(30) ? 0 : ToDouble(reader.GetValue(30)),
+                TranLogUsedMb = reader.IsDBNull(31) ? 0 : ToDouble(reader.GetValue(31)),
+                TranStartTime = reader.IsDBNull(32) ? (DateTime?)null : reader.GetDateTime(32),
+                RequestId = reader.IsDBNull(33) ? 0 : reader.GetInt32(33),
+                MatchedRowCount = reader.GetInt64(34),
+                CollectionId = reader.IsDBNull(35) ? null : reader.GetInt64(35)
             });
         }
 
@@ -857,8 +857,6 @@ SELECT
     q.transaction_isolation_level,
     q.dop,
     q.parallel_worker_count,
-    q.query_plan IS NOT NULL AS has_query_plan,
-    q.live_query_plan IS NOT NULL AS has_live_query_plan,
     q.collection_time,
     q.login_name,
     q.host_name,
@@ -875,7 +873,8 @@ SELECT
     q.tran_log_used_mb,
     q.tran_start_time,
     q.request_id,
-    {(rowKeys != null ? "CAST(0 AS BIGINT)" : $"(SELECT COUNT(*) FROM v_query_snapshots AS q {headsJoin} WHERE {matches})")} AS matched_row_count
+    {(rowKeys != null ? "CAST(0 AS BIGINT)" : $"(SELECT COUNT(*) FROM v_query_snapshots AS q {headsJoin} WHERE {matches})")} AS matched_row_count,
+    q.collection_id
 FROM v_query_snapshots q{blockedJoin}
 WHERE {matches}
 ORDER BY {order}
@@ -910,25 +909,26 @@ ORDER BY {order}
                 TransactionIsolationLevel = reader.IsDBNull(15) ? "" : reader.GetString(15),
                 Dop = reader.IsDBNull(16) ? 0 : reader.GetInt32(16),
                 ParallelWorkerCount = reader.IsDBNull(17) ? 0 : reader.GetInt32(17),
-                HasQueryPlan = reader.IsDBNull(18) ? false : reader.GetBoolean(18),
-                HasLiveQueryPlan = reader.IsDBNull(19) ? false : reader.GetBoolean(19),
-                CollectionTime = reader.IsDBNull(20) ? DateTime.MinValue : reader.GetDateTime(20),
-                LoginName = reader.IsDBNull(21) ? "" : reader.GetString(21),
-                HostName = reader.IsDBNull(22) ? "" : reader.GetString(22),
-                ProgramName = reader.IsDBNull(23) ? "" : reader.GetString(23),
-                OpenTransactionCount = reader.IsDBNull(24) ? 0 : reader.GetInt32(24),
-                PercentComplete = reader.IsDBNull(25) ? 0m : Convert.ToDecimal(reader.GetValue(25)),
-                QueryHash = reader.IsDBNull(26) ? "" : reader.GetString(26),
-                BlockedSessionCount = reader.IsDBNull(27) ? 0 : Convert.ToInt32(reader.GetValue(27)),
-                RequestedMemoryMb = reader.IsDBNull(28) ? 0 : ToDouble(reader.GetValue(28)),
-                UsedMemoryMb = reader.IsDBNull(29) ? 0 : ToDouble(reader.GetValue(29)),
-                MaxUsedMemoryMb = reader.IsDBNull(30) ? 0 : ToDouble(reader.GetValue(30)),
-                TempdbCurrentMb = reader.IsDBNull(31) ? 0 : ToDouble(reader.GetValue(31)),
-                TempdbAllocationsMb = reader.IsDBNull(32) ? 0 : ToDouble(reader.GetValue(32)),
-                TranLogUsedMb = reader.IsDBNull(33) ? 0 : ToDouble(reader.GetValue(33)),
-                TranStartTime = reader.IsDBNull(34) ? (DateTime?)null : reader.GetDateTime(34),
-                RequestId = reader.IsDBNull(35) ? 0 : reader.GetInt32(35),
-                MatchedRowCount = reader.GetInt64(36)
+                HasQueryPlan = true, // not asked: see QuerySnapshotRow.HasQueryPlan
+                HasLiveQueryPlan = true,
+                CollectionTime = reader.IsDBNull(18) ? DateTime.MinValue : reader.GetDateTime(18),
+                LoginName = reader.IsDBNull(19) ? "" : reader.GetString(19),
+                HostName = reader.IsDBNull(20) ? "" : reader.GetString(20),
+                ProgramName = reader.IsDBNull(21) ? "" : reader.GetString(21),
+                OpenTransactionCount = reader.IsDBNull(22) ? 0 : reader.GetInt32(22),
+                PercentComplete = reader.IsDBNull(23) ? 0m : Convert.ToDecimal(reader.GetValue(23)),
+                QueryHash = reader.IsDBNull(24) ? "" : reader.GetString(24),
+                BlockedSessionCount = reader.IsDBNull(25) ? 0 : Convert.ToInt32(reader.GetValue(25)),
+                RequestedMemoryMb = reader.IsDBNull(26) ? 0 : ToDouble(reader.GetValue(26)),
+                UsedMemoryMb = reader.IsDBNull(27) ? 0 : ToDouble(reader.GetValue(27)),
+                MaxUsedMemoryMb = reader.IsDBNull(28) ? 0 : ToDouble(reader.GetValue(28)),
+                TempdbCurrentMb = reader.IsDBNull(29) ? 0 : ToDouble(reader.GetValue(29)),
+                TempdbAllocationsMb = reader.IsDBNull(30) ? 0 : ToDouble(reader.GetValue(30)),
+                TranLogUsedMb = reader.IsDBNull(31) ? 0 : ToDouble(reader.GetValue(31)),
+                TranStartTime = reader.IsDBNull(32) ? (DateTime?)null : reader.GetDateTime(32),
+                RequestId = reader.IsDBNull(33) ? 0 : reader.GetInt32(33),
+                MatchedRowCount = reader.GetInt64(34),
+                CollectionId = reader.IsDBNull(35) ? null : reader.GetInt64(35)
             });
         }
 

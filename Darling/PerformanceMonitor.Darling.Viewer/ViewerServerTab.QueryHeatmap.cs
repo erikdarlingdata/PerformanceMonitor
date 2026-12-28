@@ -75,7 +75,8 @@ public partial class ViewerServerTab
     /// </summary>
     private void WireHeatmapDrillDownMenu()
     {
-        var menu = BuildChartContextMenu(QueryHeatmapChart, "Query_Heatmap");
+        var menu = BuildChartContextMenu(QueryHeatmapChart, "Query_Heatmap",
+            exportRows: () => _lastHeatmapResult is { } shown ? ChartExportRows.OfHeatmap(shown.TimeBuckets, shown.BucketLabels, shown.Intensities) : []);
         var drillItem = new MenuItem { Header = "Show _Active Queries at This Time" };
         menu.Items.Insert(0, drillItem);
         menu.Items.Insert(1, new Separator());

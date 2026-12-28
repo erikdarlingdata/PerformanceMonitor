@@ -48,6 +48,19 @@ public sealed class WaitTrendMissStatusLiveTests
         Assert.Contains(CollectedWait, hint.EnumerateArray().Select(e => e.GetString()));
     });
 
+    /// <summary>#13821: a wait whose only sample has nothing before it was collected, so the answer does not say that nothing waited.</summary>
+    [Fact]
+    public Task AWaitTypeWithOnlyAFirstSample_IsNotCalledUnwaited() => RunAsync(async (connection, postgres, ct) =>
+    {
+        await InsertWaitStatAsync(connection, ct, CollectedWait, intervalSeconds: 0);
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "wait_stats", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow.AddMinutes(-1), ct);
+
+        using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetWaitTrend(postgres, CollectedWait, ServerName, cancellationToken: ct));
+
+        Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
+        Assert.DoesNotContain("no waiting", doc.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+    });
+
     [Fact]
     public Task AnIgnoredWaitType_IsNotCollected_AndSaysItIsOnTheIgnoredList() => RunAsync(async (connection, postgres, ct) =>
     {
@@ -73,14 +86,14 @@ public sealed class WaitTrendMissStatusLiveTests
         Assert.Equal("unavailable", doc.RootElement.GetProperty("status").GetString());
     });
 
-    private static Task InsertWaitStatAsync(NpgsqlConnection connection, CancellationToken ct, string waitType) =>
+    private static Task InsertWaitStatAsync(NpgsqlConnection connection, CancellationToken ct, string waitType, int intervalSeconds = 60) =>
         DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO collect.wait_stats
     (collection_id, collection_time, server_id, server_name, wait_type,
      waiting_tasks_count, wait_time_ms, signal_wait_time_ms,
      delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms, sample_interval_seconds)
-VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 50, 1000, 0, 60)",
-            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-30)), ServerId, ServerName, waitType);
+VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 50, 1000, 0, $6)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-30)), ServerId, ServerName, waitType, intervalSeconds);
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {

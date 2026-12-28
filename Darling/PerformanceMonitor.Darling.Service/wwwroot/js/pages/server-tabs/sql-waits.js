@@ -12,7 +12,7 @@ import { getPanelSignal, setPanelSignal, drawController, VIZ } from "../../panel
 import { panelSlot } from "../../refresh-in-place.js";
 import { zoomableLineChart, chartZoomScope, CATEGORICAL_COLORS } from "../../charts.js";
 import { multiPicker, mergeSeriesRows } from "../../multi-picker.js";
-import { panelShell, discontinuityStrip, withWaitLink, withPanelSignal, pickerControl, tablePanelPlain } from "./shared.js";
+import { panelShell, discontinuityStrip, withWaitLink, withPanelSignal, pickerControl, tablePanelPlain, firstNames } from "./shared.js";
 
 /** The most waits the Wait Stats chart draws at once: one read each, and the palette has ten colors. */
 const MAX_WAITS_CHARTED = 10;
@@ -113,7 +113,7 @@ export async function drawWaitTrends(slot, server, ctx, checked, metric) {
 
   const failures = notes.map((n) => noticeStrip(n));
   if (!drawn.length && !failed) {
-    mount(slot, emptyStrip("None of the " + waitTypes.length + " checked waits has trend data in this window."));
+    mount(slot, emptyStrip("None of the " + waitTypes.length + " checked waits has trend data in this window: " + firstNames(waitTypes) + "."));
     return;
   }
   if (!drawn.length) {
