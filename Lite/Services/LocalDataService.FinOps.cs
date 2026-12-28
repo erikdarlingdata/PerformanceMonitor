@@ -676,6 +676,9 @@ public class ExpensiveQueryRow
     public string QueryPreview { get; set; } = "";
     public string FullQueryText { get; set; } = "";
 
+    /// <summary>What the preview cell says in place of a text the store does not hold, else null.</summary>
+    public string? MissingTextNote => PerformanceMonitor.Common.MissingStatementText.Note(QueryPreview);
+
     /// <summary>The CPU of every query in the window, listed or not.</summary>
     internal decimal WindowCpuMs { get; set; }
 
@@ -966,6 +969,9 @@ public class HighImpactQueryRow
     public int ImpactScore { get; set; }
     public string SampleQueryText { get; set; } = "";
     public string FullQueryText { get; set; } = "";
+
+    /// <summary>What the preview cell says in place of a text the store does not hold, else null.</summary>
+    public string? MissingTextNote => PerformanceMonitor.Common.MissingStatementText.Note(SampleQueryText, QueryHash);
 
     public string ImpactScoreColor => ImpactScore switch
     {

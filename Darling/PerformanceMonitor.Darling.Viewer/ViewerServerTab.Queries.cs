@@ -365,7 +365,7 @@ public partial class ViewerServerTab
             var floor = await DataStartOrNullAsync(floorTask, "Query Stats");
             if (mine.IsNewest)
             {
-                UpdateTruncationBanner(QueryStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), served);
+                UpdateTruncationBanner(QueryStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdges), served);
             }
 
             /* #13865: read once, after the rows and the banner are up, and used by the banner and the strip. */
@@ -373,7 +373,7 @@ public partial class ViewerServerTab
             if (reachesBack == true && mine.IsNewest)
             {
                 var quiet = read.AsQuietStart();
-                UpdateTruncationBanner(QueryStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdgesNote),
+                UpdateTruncationBanner(QueryStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdges),
                     QueryStatsHourlyServedOnLoad(quiet, startUtc, endUtc, out _));
             }
 
@@ -419,10 +419,10 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// #5329: the banner suffix an hourly-routed grid carries: <see cref="HourlyTierSuffix"/> plus the window's real edges
-    /// (<see cref="ViewerDataService.HourlyEdgesNote"/>, the MCP tools' own text). Null for a raw read. An hourly read whose
+    /// (<see cref="ViewerDataService.HourlyEdges"/>) in the display clock. Null for a raw read. An hourly read whose
     /// edges did not move carries the tier suffix alone.
     /// </summary>
-    internal static string? HourlyBannerSuffix(string tier, bool ioRoute, string? edgesNote)
+    internal static string? HourlyBannerSuffix(string tier, bool ioRoute, HourlyWindowEdges.Edges? edges)
     {
         if (tier != "hourly")
         {
@@ -430,7 +430,7 @@ public partial class ViewerServerTab
         }
 
         var suffix = ioRoute ? HourlyIoTierSuffix : HourlyTierSuffix;
-        return string.IsNullOrEmpty(edgesNote) ? suffix : $"{suffix}. Window edges: {edgesNote}";
+        return edges is { } moved ? $"{suffix}. {QueryTagUsageNotes.Hourly(moved, QueryTagUsageNotes.Stamper(1))}" : suffix;
     }
 
     /// <summary>
@@ -535,7 +535,7 @@ public partial class ViewerServerTab
             var floor = await DataStartOrNullAsync(floorTask, "Procedure Stats");
             if (mine.IsNewest)
             {
-                UpdateTruncationBanner(ProcStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), served);
+                UpdateTruncationBanner(ProcStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdges), served);
                 await UpdateProcStatsLeftOutBannerAsync(read, startUtc, endUtc, mine, timer);
             }
 
@@ -544,7 +544,7 @@ public partial class ViewerServerTab
             if (reachesBack == true && mine.IsNewest)
             {
                 var quiet = read.AsQuietStart();
-                UpdateTruncationBanner(ProcStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdgesNote),
+                UpdateTruncationBanner(ProcStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdges),
                     ProcStatsHourlyServedOnLoad(quiet, startUtc, endUtc, out _));
             }
 
@@ -1408,13 +1408,13 @@ public partial class ViewerServerTab
             }
 
             /* #10111: the strip in view was read for the tab's window, so its source is the one that load recorded. */
-            UpdateTruncationBanner(QueryStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote),
+            UpdateTruncationBanner(QueryStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdges),
                 QueryStatsHourlyServedOnSlicerChange(read, _queryStatsSlicerReadsRollup));
             /* #13865: the same quiet-start answer as the load's. */
             if (read.Tier == "hourly" && await read.RollupReachesBack() == true && mine.IsNewest)
             {
                 var quiet = read.AsQuietStart();
-                UpdateTruncationBanner(QueryStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdgesNote),
+                UpdateTruncationBanner(QueryStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdges),
                     QueryStatsHourlyServedOnSlicerChange(quiet, _queryStatsSlicerReadsRollup));
             }
 
@@ -1524,14 +1524,14 @@ public partial class ViewerServerTab
             }
 
             /* #10111: the strip in view was read for the tab's window, so its source is the one that load recorded. */
-            UpdateTruncationBanner(ProcStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote),
+            UpdateTruncationBanner(ProcStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdges),
                 ProcStatsHourlyServedOnSlicerChange(read, _procStatsSlicerReadsRollup));
             await UpdateProcStatsLeftOutBannerAsync(read, e.StartUtc, e.EndUtc, mine);
             /* #13865: the same quiet-start answer as the load's. */
             if (read.Tier == "hourly" && await read.RollupReachesBack() == true && mine.IsNewest)
             {
                 var quiet = read.AsQuietStart();
-                UpdateTruncationBanner(ProcStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdgesNote),
+                UpdateTruncationBanner(ProcStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdges),
                     ProcStatsHourlyServedOnSlicerChange(quiet, _procStatsSlicerReadsRollup));
             }
 

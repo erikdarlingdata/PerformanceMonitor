@@ -1643,6 +1643,8 @@ function cell(row, c) {
   /* nullKey names another field of the same row that says why this one is empty (get_file_io_stats' size_note:
      "n/a (log service)" for the log file of a Hyperscale database). The server wrote the sentence; the page only
      shows it in place of the bare em dash. `nullText` is a short text to show while that field has a value, for a sentence too long for a cell. */
+  /* `blankNote` words a cell whose text is not stored. The row's value stays empty, so Copy, the filter and the CSV carry no words. */
+  if (c.blankNote && (raw == null || String(raw).trim() === "")) return el("td", { class: "muted", text: c.blankNote(row) });
   const why = raw == null && c.nullKey ? getPath(row, c.nullKey) : null;
   /* stateZeroDash: an alert-history value column whose stored 0 on a state-only row is not a reading (util.js's isStateZero, the
      rule the Alert History page applies) shows the dash instead of a formatted 0. */

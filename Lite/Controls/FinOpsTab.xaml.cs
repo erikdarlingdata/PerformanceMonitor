@@ -1195,6 +1195,7 @@ public partial class FinOpsTab : UserControl
         /* Claimed after the cached repaint: a repaint reads nothing, so it must not supersede a load in flight. */
         var gen = _loads.Claim(nameof(LoadServerInventoryAsync));
         _inventoryOverlayReadStartedUtc = DateTime.UtcNow;
+        if (_serverInventoryCache == null) ShowServerInventoryMessage(ReadPart.LoadingText);
 
         try
         {
@@ -1250,7 +1251,17 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load server inventory: {ex.Message}", ex);
+            if (_serverInventoryCache == null && !_loads.Superseded(nameof(LoadServerInventoryAsync), gen))
+            {
+                ShowServerInventoryMessage(FinOpsServerInventoryText.ReadFailed);
+            }
         }
+    }
+
+    private void ShowServerInventoryMessage(string text)
+    {
+        NoServerInventoryMessage.Text = text;
+        NoServerInventoryMessage.Visibility = Visibility.Visible;
     }
 
     private async System.Threading.Tasks.Task LoadStorageGrowthAsync(int serverId)

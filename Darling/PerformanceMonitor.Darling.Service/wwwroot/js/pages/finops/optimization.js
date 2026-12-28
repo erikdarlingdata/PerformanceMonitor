@@ -54,7 +54,7 @@ export const WAIT_COLUMNS = [
 
 export const QUERY_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
-  { key: "query_preview", label: "Query preview", valueList: false },
+  { key: "query_preview", label: "Query preview", valueList: false, blankNote: () => "Text not stored" },
   { key: "total_cpu_ms", label: "Total CPU", format: "ms" },
   { key: "avg_cpu_ms_per_exec", label: "CPU/exec (ms)", format: "num2" },
   { key: "total_reads", label: "Total reads", format: "int" },

@@ -295,7 +295,10 @@ public sealed class FinOpsServerInventoryLastKnownTests : IDisposable
                     Reveal(grid);
                     Settle(window);
 
-                    await (Task)typeof(FinOpsTab).GetMethod("LoadServerInventoryAsync", Instance)!.Invoke(tab, new object[] { true })!;
+                    var load = (Task)typeof(FinOpsTab).GetMethod("LoadServerInventoryAsync", Instance)!.Invoke(tab, new object[] { true })!;
+                    /* #13906: a grid that was never filled says it is loading. The checks below see what replaced that. */
+                    if (!load.IsCompleted) Assert.Equal(PerformanceMonitor.Ui.ReadPart.LoadingText, Find<TextBlock>(tab, "NoServerInventoryMessage").Text);
+                    await load;
                     Settle(window);
 
                     problems.AddRange(check(grid, Find<TextBlock>(tab, "NoServerInventoryMessage"), Find<TextBlock>(tab, "ServerInventoryCountIndicator")));

@@ -113,9 +113,7 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
             var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
             var coverage = await TimescaleSupport.DetectRollupCoverageAsync(dataSource, rollups, ct);
             Assert.Equal(H2, coverage.HourlyEndCeiling(TimescaleSupport.QueryStatsIoHourlyView, H0));
-            var ceilingText = "materialized only to " + DateTime.SpecifyKind(H2, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
-            var floorText = "served from " + DateTime.SpecifyKind(H0, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
-
+            var builtTo = H2;
             /* ── io relation: the window starts AT the io view's first bucket, so the start edge did not move. ── */
             await using (var viewer = new ViewerDataService(scratch.ConnectionString))
             {
@@ -123,8 +121,7 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", queries.Tier);
                 Assert.Equal(11L, queries.Rows.Sum(r => r.TotalExecutions));
                 Assert.Equal(1_100L, queries.Rows.Sum(r => r.TotalLogicalReads));
-                Assert.Contains(ceilingText, queries.HourlyEdgesNote, StringComparison.Ordinal);
-                Assert.Contains("nothing after it was read", queries.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, queries.HourlyEdges?.MaterializedTo);
                 /* The banner's inputs: the io route (reads and writes are filled) and this server's first bucket. */
                 Assert.True(queries.IoRoute);
                 Assert.Equal(H0, queries.HourlyFirstBucket);
@@ -133,7 +130,7 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", procedures.Tier);
                 Assert.Equal(11L, procedures.Rows.Sum(r => r.TotalExecutions));
                 Assert.Equal(1_100L, procedures.Rows.Sum(r => r.TotalLogicalReads));
-                Assert.Contains(ceilingText, procedures.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, procedures.HourlyEdges?.MaterializedTo);
                 Assert.True(procedures.IoRoute);
                 Assert.Equal(H0, procedures.HourlyFirstBucket);
             }
@@ -146,8 +143,8 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", queries.Tier);
                 Assert.Null(queries.Rows.Single().TotalLogicalReads);
                 Assert.Equal(11L, queries.Rows.Sum(r => r.TotalExecutions));
-                Assert.Contains(ceilingText, queries.HourlyEdgesNote, StringComparison.Ordinal);
-                Assert.Contains(floorText, queries.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, queries.HourlyEdges?.MaterializedTo);
+                Assert.Equal(H0, queries.HourlyEdges?.ServedStart);
                 Assert.False(queries.IoRoute);
                 Assert.Equal(H0, queries.HourlyFirstBucket);
 
@@ -155,8 +152,8 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", procedures.Tier);
                 Assert.Null(procedures.Rows.Single().TotalLogicalReads);
                 Assert.Equal(11L, procedures.Rows.Sum(r => r.TotalExecutions));
-                Assert.Contains(ceilingText, procedures.HourlyEdgesNote, StringComparison.Ordinal);
-                Assert.Contains(floorText, procedures.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, procedures.HourlyEdges?.MaterializedTo);
+                Assert.Equal(H0, procedures.HourlyEdges?.ServedStart);
                 Assert.False(procedures.IoRoute);
                 Assert.Equal(H0, procedures.HourlyFirstBucket);
             }
@@ -188,14 +185,12 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", later.Tier);
                 Assert.Equal(4L, later.Rows.Sum(r => r.TotalExecutions));
                 Assert.Equal(H1, later.HourlyFirstBucket);
-                Assert.Contains("served from " + DateTime.SpecifyKind(H1, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture),
-                    later.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(H1, later.HourlyEdges?.ServedStart);
 
                 var laterProcedures = await viewer.GetTopProceduresByCpuRoutedAsync(OtherServerId, WindowStart, end, cancellationToken: ct);
                 Assert.Equal(4L, laterProcedures.Rows.Sum(r => r.TotalExecutions));
                 Assert.Equal(H1, laterProcedures.HourlyFirstBucket);
-                Assert.Contains("served from " + DateTime.SpecifyKind(H1, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture),
-                    laterProcedures.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(H1, laterProcedures.HourlyEdges?.ServedStart);
 
                 /* Server A, in the same store and the same viewer, still starts at its own first bucket. */
                 var first = await viewer.GetTopQueriesByCpuRoutedAsync(ServerId, WindowStart, end, cancellationToken: ct);
@@ -216,7 +211,7 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 Assert.Equal("hourly", emptyEnd.Tier);
                 Assert.Empty(emptyEnd.Rows);
                 Assert.Null(emptyEnd.HourlyFirstBucket);
-                Assert.DoesNotContain("served from", emptyEnd.HourlyEdgesNote ?? string.Empty, StringComparison.Ordinal);
+                Assert.Equal(WindowStart, emptyEnd.HourlyEdges?.ServedStart ?? WindowStart);
 
                 var emptyEndProcedures = await viewer.GetTopProceduresByCpuRoutedAsync(OtherServerId, WindowStart, H1, cancellationToken: ct);
                 Assert.Empty(emptyEndProcedures.Rows);
@@ -251,10 +246,10 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
 
                 var queries = await viewer.GetTopQueriesByCpuRoutedAsync(ServerId, H0, end, cancellationToken: ct);
                 Assert.Equal(11L, queries.Rows.Sum(r => r.TotalExecutions));
-                Assert.Contains(ceilingText, queries.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, queries.HourlyEdges?.MaterializedTo);
                 var procedures = await viewer.GetTopProceduresByCpuRoutedAsync(ServerId, H0, end, cancellationToken: ct);
                 Assert.Equal(11L, procedures.Rows.Sum(r => r.TotalExecutions));
-                Assert.Contains(ceilingText, procedures.HourlyEdgesNote, StringComparison.Ordinal);
+                Assert.Equal(builtTo, procedures.HourlyEdges?.MaterializedTo);
             }
 
             bodySucceeded = true;

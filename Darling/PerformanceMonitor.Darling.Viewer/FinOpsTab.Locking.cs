@@ -121,7 +121,7 @@ public partial class FinOpsTab
         var token = _finopsLockingGridLoads.Begin();
         _finopsLockingGridDb = db;
         ReadParts[FinOpsIndexLockingDataGrid].Reading(db ?? "", (server.ServerId, db));
-        var gridRead = ViewerServerTab.Timed(timer, "index locking read", _dataService.GetIndexLockingAsync(server.ServerId, 200, db, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
+        var gridRead = ViewerServerTab.Timed(timer, "index locking read", _dataService.GetIndexLockingAsync(server.ServerId, IndexLockingListText.Top, db, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
         /* Writers on an optimized-locking database wait on transaction-ID locks the grid's counters do not count. */
         var noteRead = ViewerServerTab.Timed(timer, "optimized locking note read", _dataService.GetOptimizedLockingNoteAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
         /* #4925: a master target keeps its separately monitored databases' rows here; one line says why. */
@@ -136,7 +136,7 @@ public partial class FinOpsTab
                    over nothing: the bar shows only while there are rows to scroll. */
                 FinOpsIndexLockingDataGrid.HorizontalScrollBarVisibility = data.Count > 0 ? System.Windows.Controls.ScrollBarVisibility.Auto : System.Windows.Controls.ScrollBarVisibility.Hidden;
                 FinOpsNoIndexLockingMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                FinOpsIndexLockingCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "index", "indexes") : "";
+                FinOpsIndexLockingCountIndicator.Text = IndexLockingListText.Count(data.Count);
                 MarkShown(FinOpsIndexLockingDataGrid, server);
             }), () => IsPicked(server) && SelectedFinOpsLockingDb() == db, () => ShowFailedRead(server, FinOpsIndexLockingDataGrid)),
             _finopsLockingGridLoads.ApplyAsync(token, () => noteRead, note => ShowLockingNote(FinOpsOptimizedLockingNote, note, server),

@@ -150,7 +150,7 @@ try {
   const { tab: highImpact } = await import(pathToFileURL(path.join(scratch, "pages", "finops", "high-impact.js")).href);
   const titles = (node) => [node.attrs.title, ...node.children.flatMap(titles)].filter(Boolean);
   const hiRow = (name, count) => ({ query_hash: "0xAA", database_name: name, database_count: count, total_executions: 5, sample_query_text: "select 1" });
-  body = JSON.stringify({ rows: [hiRow("Zeta", 2), { ...hiRow("Solo", 1), query_hash: "0xBB" }, { ...hiRow("Old", undefined), query_hash: "0xCC" }], hours_back: 24 });
+  body = JSON.stringify({ rows: [hiRow("Zeta", 2), { ...hiRow("Solo", 1), query_hash: "0xBB" }, { ...hiRow("Old", undefined), query_hash: "0xCC", sample_query_text: "" }], hours_back: 24 });
   const rootHi = highImpact.build("srv-hi", {});
   await new Promise((r) => setTimeout(r, 20));
   out.highImpactDatabases = { text: rootHi.textContent, titles: titles(rootHi) };
