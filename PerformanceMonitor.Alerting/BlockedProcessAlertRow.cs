@@ -86,7 +86,7 @@ public class BlockedProcessAlertRow
     public BlockingIncidentGrouper.BlockerFacts BlockerForCard()
     {
         var (row, count, _) = LatestKnownBlocker();
-        return new(row.EventTime, BlockedSpid, BlockingSpid, row.BlockingStatus, count, BlockerLastBatchEndUtc);
+        return new(row.EventTime, BlockedSpid, BlockingSpid, row.BlockingStatus, count, BlockerLastBatchEndUtc, row.BlockingSqlText);
     }
 
     /// <summary>A count or an end that one row lacks comes from the other only when both saw the same status, so a status never gets the
@@ -108,7 +108,14 @@ public class BlockedProcessAlertRow
 
         if (!BlockingIncidentGrouper.IsKnown(snapshot.BlockingStatus, other.OpenTransactionCount))
             return own;
-        return snapshot.EventTime > EventTime || !BlockingIncidentGrouper.IsKnown(BlockingStatus, own.OpenTransactionCount) ? other : own;
+        if (!BlockingIncidentGrouper.IsKnown(BlockingStatus, own.OpenTransactionCount))
+            return other;
+        if (snapshot.EventTime == EventTime)
+            return IsIdle(other) && !IsIdle(own) ? other : own;
+        return snapshot.EventTime > EventTime ? other : own;
+
+        static bool IsIdle((BlockedProcessAlertRow Row, int? OpenTransactionCount, DateTime? LastBatchEndServerLocal) sample) =>
+            BlockingIncidentGrouper.IsIdleInTransaction(sample.Row.BlockingStatus, sample.OpenTransactionCount);
     }
 
     /// <summary>

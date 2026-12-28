@@ -194,9 +194,11 @@ public static class BlockingIncidentGrouper
         AlertIncidentAttachment? Attachment = null,
         BlockerFacts? Blocker = null);
 
-    /// <summary>The blocking session as one sample saw it. Both times are UTC.</summary>
+    /// <summary>The blocking session as one sample saw it. Both times are UTC. <c>BlockingQuery</c> is that sample's own text, which can
+    /// differ from the event's.</summary>
     public sealed record BlockerFacts(
-        DateTime? EventTime, int BlockedSpid, int BlockingSpid, string? Status, int? OpenTransactionCount, DateTime? LastBatchEndUtc);
+        DateTime? EventTime, int BlockedSpid, int BlockingSpid, string? Status, int? OpenTransactionCount, DateTime? LastBatchEndUtc,
+        string? BlockingQuery);
 
     /// <summary>The card field that says the head blocker was asleep with an open transaction (#13880).</summary>
     public const string BlockerStateLabel = "Blocker State";
@@ -395,7 +397,7 @@ public static class BlockingIncidentGrouper
 
         /* The card shows the representative's statement, which can be another session's. */
         return !string.IsNullOrWhiteSpace(representative.BlockingQuery)
-            && string.Equals(newest.BlockingQuery, representative.BlockingQuery, StringComparison.Ordinal)
+            && string.Equals(blocker.BlockingQuery, representative.BlockingQuery, StringComparison.Ordinal)
                 ? text + QueryIsFromItsLastBatch
                 : text;
     }
