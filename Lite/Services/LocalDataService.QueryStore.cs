@@ -1601,10 +1601,11 @@ OPTION(RECOMPILE);',
         var floorIndex = 4 + dbValues.Count;
         var reads = await ReadQueryStoreReadThroughAsync(connection, serverId, startTime, endTime);
         var readThroughSql = ReadThroughSql(reads, floorIndex + 1, out var readThroughValues);
-        /* A run leaves the running interval out when it read it less than RefreshEvery before, and stores no row for a quiet database. */
+        /* A run leaves the running interval out when it read it less than RefreshEvery before, and stores no row for a quiet database. The database's stamp
+           says when the last run that read it began. One without a stamp, such as one read from a replica, was read at most RefreshEvery before the last run. */
         var coveredThroughSql = reads.Known
-            ? string.Create(CultureInfo.InvariantCulture, $"GREATEST(MAX(snapshot_time), {readThroughSql} - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes')")
-            : "MAX(snapshot_time)";
+            ? string.Create(CultureInfo.InvariantCulture, $"GREATEST(snapshot_time, open_read, last_read - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes')")
+            : "GREATEST(snapshot_time, open_read)";
 
         command.CommandText = @"
 WITH placed AS
@@ -1674,6 +1675,18 @@ WITH placed AS
     AND   collection_time < $3
     AND   interval_start_time_utc IS NULL" + dbClause + @"
 ),
+open_reads AS MATERIALIZED
+(
+    -- Per database, the start of the last run that read its running interval, on the clock of collection_time. The collector reads a value that is
+    -- no unix time as no stamp, and so does this.
+    SELECT
+        substr(state_key, " + (QueryStoreOpenIntervalState.WatermarkKeyPrefix.Length + 1).ToString(CultureInfo.InvariantCulture) + @") AS name,
+        CASE WHEN TRY_CAST(state_value AS BIGINT) BETWEEN 1 AND 9999999999 THEN make_timestamp(TRY_CAST(state_value AS BIGINT) * 1000000) END AS began
+    FROM collector_state
+    WHERE server_id = $1
+    AND   collector_name = '" + QueryStoreOpenIntervalState.StateCollectorName + @"'
+    AND   starts_with(state_key, '" + QueryStoreOpenIntervalState.WatermarkKeyPrefix + @"')
+),
 per_database AS
 (
     -- #13895: one row per point, database and interval length. Each database is rated over its own time: the covered time when open, its
@@ -1697,15 +1710,33 @@ per_database AS
             SELECT
                 point_time,
                 interval_end_time_utc,
-                SUM(execution_count * avg_duration_us / 1000.0) AS duration_ms,
-                SUM(execution_count) AS executions,
+                duration_ms,
+                executions,
                 extract(epoch FROM (date_trunc('second', interval_end_time_utc) - date_trunc('second', point_time))) AS own_seconds,
                 -- NULL for an interval that was read after its end.
-                CASE WHEN interval_end_time_utc > " + readThroughSql + @"
+                CASE WHEN interval_end_time_utc > GREATEST(last_read, open_read)
                      THEN extract(epoch FROM (date_trunc('second', " + coveredThroughSql + @") - date_trunc('second', point_time)))
                 END AS covered_seconds
-            FROM placed
-            GROUP BY point_time, database_name, interval_end_time_utc
+            FROM
+            (
+                SELECT
+                    g.*,
+                    " + readThroughSql + @" AS last_read,
+                    COALESCE(o.began, TIMESTAMP '1970-01-01') AS open_read
+                FROM
+                (
+                    SELECT
+                        point_time,
+                        database_name,
+                        interval_end_time_utc,
+                        MAX(snapshot_time) AS snapshot_time,
+                        SUM(execution_count * avg_duration_us / 1000.0) AS duration_ms,
+                        SUM(execution_count) AS executions
+                    FROM placed
+                    GROUP BY point_time, database_name, interval_end_time_utc
+                ) AS g
+                LEFT JOIN open_reads AS o ON o.name = g.database_name
+            ) AS r
         ) AS d
     ) AS w
 ),

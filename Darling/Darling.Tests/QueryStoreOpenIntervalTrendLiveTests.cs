@@ -164,8 +164,8 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
     });
 
     /// <summary>
-    /// #13895: a database with nothing new stores no row, though the runs read it. Its covered time goes on to 30 minutes before the last run began, the longest
-    /// a run leaves the running interval out. A busy database beside it is covered to its newest row.
+    /// #13895: a database with nothing new stores no row, though the runs read it. Without a stamp its covered time goes on to 30 minutes before the last run
+    /// began, the longest a run leaves the running interval out, and with one to the stamp. A busy database beside it is covered to its newest row.
     /// </summary>
     [Fact]
     public Task AQuietDatabasesCoveredTime_GoesOnWithTheRunsThatFoundNothingNew() => WithStoreAsync(async (connection, postgres, ct) =>
@@ -177,7 +177,56 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         /* A one second run, with the minute off that the log's start can be late: read at 55 minutes, so covered to 25. */
         await LogRunAsync(connection, ct, Newest.AddMinutes(56).AddSeconds(1), "SUCCESS");
         await AssertEveryStatementAsync(postgres, Newest, Newest.AddHours(1), ct, (10 + 100 / 1500d, 1500, 30_700));
+
+        await StampAsync(connection, ct, Db, StampOf(Newest.AddMinutes(51)));
+        await AssertEveryStatementAsync(postgres, Newest, Newest.AddHours(1), ct, (10 + 100 / 3060d, 3060, 30_700));
     });
+
+    /// <summary>
+    /// #13895: a database that worked in the first minute of the hour and is quiet since is rated up to the last run that read the running interval, which its
+    /// stamp names, as the busy database beside it is. A stamp that is no time, or of an hour before, leaves the 30 minute rule. One after the interval's end closes it.
+    /// </summary>
+    [Fact]
+    public Task AQuietDatabase_IsRatedUpToTheRunThatReadTheRunningIntervalAgain() => WithStoreAsync(async (connection, postgres, ct) =>
+    {
+        var reread = Newest.AddSeconds(1870);
+        await SeedAsync(connection, ct, Newest.AddSeconds(70), 71, Newest, 6000, 1000);
+        await SeedAsync(connection, ct, reread, 72, Newest, 10 * 1870, 1000, "Other");
+        await CopyToIntervalTableAsync(connection, ct);
+        await LogRunAsync(connection, ct, reread.AddSeconds(10), "SUCCESS", durationMs: 10_000);
+
+        foreach (var stamp in new[] { null, "900000:1786449600", "9999999999999999999999", StampOf(Newest.AddMinutes(-20)) })
+        {
+            await StampAsync(connection, ct, Db, stamp);
+            await AssertEveryStatementAsync(postgres, Newest, Newest.AddHours(1), ct, (10 + 6000 / 70d, 70, 24_700));
+        }
+
+        await StampAsync(connection, ct, Db, StampOf(reread));
+        await AssertEveryStatementAsync(postgres, Newest, Newest.AddHours(1), ct, (10 + 6000 / 1870d, 1870, 24_700));
+
+        /* The log puts this run's start a minute early, before the interval's end. The stamps have it exactly. */
+        var next = Newest.AddMinutes(60).AddSeconds(40);
+        await LogRunAsync(connection, ct, next.AddSeconds(10), "SUCCESS", durationMs: 10_000);
+        await StampAsync(connection, ct, Db, StampOf(next));
+        await StampAsync(connection, ct, "Other", StampOf(next));
+        await AssertEveryStatementAsync(postgres, Newest, Newest.AddHours(1), ct, (24_700 / 3600d, null, 24_700));
+    });
+
+    private static string StampOf(DateTime utc) => PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.Format(utc);
+
+    /// <summary>Stores a database's stamp of the last read of its running interval. Nothing for null.</summary>
+    private static async Task StampAsync(NpgsqlConnection connection, CancellationToken ct, string database, string? value)
+    {
+        if (value is not null)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = excluded.state_value",
+                ServerId, PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.StateCollectorName,
+                PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.KeyFor(database), value, DarlingMcpTestData.Naive(Newest));
+        }
+    }
 
     private static readonly DateTime Newest = new(2026, 3, 10, 11, 0, 0);
 

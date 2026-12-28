@@ -16,7 +16,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// #13895: when a database's Query Store interval is open in the duration trend, and the time its totals then cover. It is open until a good Query Store
 /// run that read the database began after its end. Every trend statement takes the rule from here: $1 the server, $2 and $3 the range.
 /// <para>A run stores no row for a database with nothing new, and leaves the running interval out when it read it less than
-/// <see cref="QueryStoreOpenIntervalState.RefreshEvery"/> before. So a good run shows that the totals were read at most that long before it began.</para>
+/// <see cref="QueryStoreOpenIntervalState.RefreshEvery"/> before. The stamp of <see cref="QueryStoreOpenIntervalState"/> says when the last run that read it
+/// began. A database without a stamp, such as one read from a replica, was read at most that long before the last good run began.</para>
 /// </summary>
 public static class QueryStoreTrendOpenInterval
 {
@@ -95,6 +96,20 @@ failed_reads AS MATERIALIZED
     ) AS n
     LEFT JOIN good_runs AS g ON {PartialDatabaseFailureNote.DoesNotNameSql("n.name")}
     GROUP BY n.name
+),
+open_reads AS MATERIALIZED
+(
+    /* Per database, the start of the last run that read its running interval, on the clock of query_store_stats.collection_time. The collector reads a
+       value that is no unix time as no stamp, and so does this. */
+    SELECT
+        substr(c.state_key, {QueryStoreOpenIntervalState.WatermarkKeyPrefix.Length + 1}) AS name,
+        timezone('UTC', to_timestamp(c.state_value::bigint)) AS began
+    FROM collect.collector_state AS c
+    WHERE c.server_id = $1
+    AND   c.collector_name = '{QueryStoreOpenIntervalState.StateCollectorName}'
+    AND   starts_with(c.state_key, '{QueryStoreOpenIntervalState.WatermarkKeyPrefix}')
+    AND   c.state_value ~ '^[0-9]+$'
+    AND   length(c.state_value) <= 10
 )
 """;
 
@@ -118,30 +133,45 @@ per_database AS
     FROM
     (
         SELECT
-            d.*,
-            CASE WHEN d.covered_seconds < d.own_seconds THEN d.covered_seconds ELSE d.own_seconds END AS rated_seconds,
-            MAX(d.own_seconds) OVER (PARTITION BY d.point_time) AS longest_seconds
+            c.*,
+            CASE WHEN c.covered_seconds < c.own_seconds THEN c.covered_seconds ELSE c.own_seconds END AS rated_seconds,
+            MAX(c.own_seconds) OVER (PARTITION BY c.point_time) AS longest_seconds
         FROM
         (
             SELECT
-                p.point_time,
-                p.interval_end_time_utc,
-                MAX(p.snapshot_time) AS snapshot_time,
-                {durationMs} AS duration_ms,
-                {executions} AS executions,
-                extract(epoch FROM (date_trunc('second', p.interval_end_time_utc) - date_trunc('second', p.point_time))) AS own_seconds,
-                /* NULL for an interval that was read after its end. With no known read an interval is over at its end. */
-                CASE WHEN p.interval_end_time_utc > COALESCE(f.began, (SELECT began FROM read_through), timezone('UTC', now()))
+                d.*,
+                extract(epoch FROM (date_trunc('second', d.interval_end_time_utc) - date_trunc('second', d.point_time))) AS own_seconds,
+                /* NULL for an interval that was read after its end. With no known read an interval is over at its end. GREATEST leaves a NULL out. */
+                CASE WHEN d.interval_end_time_utc > GREATEST(COALESCE(d.last_read, timezone('UTC', now())), d.open_read)
                      THEN extract(epoch FROM
                      (
-                         date_trunc('second', GREATEST(MAX(p.snapshot_time), COALESCE(f.began, (SELECT began FROM read_through)) - interval '{RefreshMinutes} minutes'))
-                         - date_trunc('second', p.point_time)
+                         date_trunc('second', GREATEST(d.snapshot_time, d.open_read, d.last_read - interval '{RefreshMinutes} minutes'))
+                         - date_trunc('second', d.point_time)
                      ))
                 END AS covered_seconds
-            FROM {source} AS p
-            LEFT JOIN failed_reads AS f ON f.name = p.database_name
-            GROUP BY p.point_time, p.database_name, p.interval_end_time_utc, p.snapshot_time IS NULL, f.began
-        ) AS d
+            FROM
+            (
+                /* The reads are joined to the grouped rows, so they are looked up per database and point and not per stored row. */
+                SELECT
+                    g.*,
+                    COALESCE(f.began, (SELECT began FROM read_through)) AS last_read,
+                    o.began AS open_read
+                FROM
+                (
+                    SELECT
+                        p.point_time,
+                        p.database_name,
+                        p.interval_end_time_utc,
+                        MAX(p.snapshot_time) AS snapshot_time,
+                        {durationMs} AS duration_ms,
+                        {executions} AS executions
+                    FROM {source} AS p
+                    GROUP BY p.point_time, p.database_name, p.interval_end_time_utc, p.snapshot_time IS NULL
+                ) AS g
+                LEFT JOIN failed_reads AS f ON f.name = g.database_name
+                LEFT JOIN open_reads AS o ON o.name = g.database_name
+            ) AS d
+        ) AS c
     ) AS w
 )
 """;

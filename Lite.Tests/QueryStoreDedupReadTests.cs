@@ -1267,8 +1267,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     }
 
     /// <summary>
-    /// #13895: a database with nothing new stores no row, though the runs read it. Its covered time goes on to 30 minutes before the last run began, the longest
-    /// a run leaves the running interval out. A busy database beside it is covered to its newest row.
+    /// #13895: a database with nothing new stores no row, though the runs read it. Without a stamp its covered time goes on to 30 minutes before the last run
+    /// began, the longest a run leaves the running interval out, and with one to the stamp. A busy database beside it is covered to its newest row.
     /// </summary>
     [Fact]
     public async Task QueryStoreDurationTrend_AQuietDatabasesCoveredTime_GoesOnWithTheRunsThatFoundNothingNew()
@@ -1278,6 +1278,62 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await SeedTrendAsync(newest.AddMinutes(51), 8402, newest, 10 * 3060, "Other");
         await LogQueryStoreRunAsync(newest.AddMinutes(55), "SUCCESS");
         await AssertTrendAsync(newest, newest.AddHours(1), (10 + 100 / 1500d, 1500, 30_700));
+
+        await StampAsync(Db, StampOf(newest.AddMinutes(51)));
+        await AssertTrendAsync(newest, newest.AddHours(1), (10 + 100 / 3060d, 3060, 30_700));
+    }
+
+    /// <summary>
+    /// #13895: a database that worked in the first minute of the hour and is quiet since is rated up to the last run that read the running interval, which its
+    /// stamp names, as the busy database beside it is. A stamp that is no time, or of an hour before, leaves the 30 minute rule. One after the interval's end closes it.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_AQuietDatabase_IsRatedUpToTheRunThatReadTheRunningIntervalAgain()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        var reread = newest.AddSeconds(1870);
+        await SeedTrendAsync(newest.AddSeconds(70), 8501, newest, 6000, Db);
+        await SeedTrendAsync(reread, 8502, newest, 10 * 1870, "Other");
+        await LogQueryStoreRunAsync(reread, "SUCCESS");
+
+        foreach (var stamp in new[] { null, "900000:1786449600", "9999999999999999999999", "9000000000000000000", StampOf(newest.AddMinutes(-20)) })
+        {
+            await StampAsync(Db, stamp);
+            await AssertTrendAsync(newest, newest.AddHours(1), (10 + 6000 / 70d, 70, 24_700));
+        }
+
+        await StampAsync(Db, StampOf(reread));
+        await AssertTrendAsync(newest, newest.AddHours(1), (10 + 6000 / 1870d, 1870, 24_700));
+
+        /* The run itself is not in the log yet. */
+        await StampAsync(Db, StampOf(newest.AddMinutes(61)));
+        await StampAsync("Other", StampOf(newest.AddMinutes(61)));
+        await AssertTrendAsync(newest, newest.AddHours(1), (24_700 / 3600d, null, 24_700));
+    }
+
+    private static string StampOf(DateTime utc) => PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.Format(utc);
+
+    /// <summary>Stores a database's stamp of the last read of its running interval. Nothing for null.</summary>
+    private async Task StampAsync(string database, string? value)
+    {
+        if (value is null)
+        {
+            return;
+        }
+
+        using var readLock = _duckDb.AcquireReadLock();
+        using var command = (await SeedConnectionAsync()).CreateCommand();
+        command.CommandText = "INSERT OR REPLACE INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5)";
+        foreach (var parameter in new object[]
+        {
+            ServerId, PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.StateCollectorName,
+            PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.KeyFor(database), value, new DateTime(2026, 3, 10, 11, 0, 0),
+        })
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = parameter });
+        }
+
+        await command.ExecuteNonQueryAsync();
     }
 
     private Task SeedTrendAsync(DateTime collected, long intervalId, DateTime start, long executions, string database, int hours = 1) =>

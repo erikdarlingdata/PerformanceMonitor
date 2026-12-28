@@ -74,9 +74,9 @@ internal static class DarlingTrendReader
         /// (#3897): at most one on an unbucketed point (the point itself), any number in a bucket.</summary>
         public long UnratedCollections { get; init; }
 
-        /// <summary>#8575: set only on a Query Store point whose interval no good run has read after its end (#13895): the seconds
-        /// its totals cover (the newest snapshot that stored one of its rows, less the interval's start), shorter than the interval's
-        /// length. The rates are over this, not over the whole interval, and are null when it is under
+        /// <summary>#8575: set only on a Query Store point whose interval no good run has read after its end (#13895): the shortest time,
+        /// in seconds, that an open database's totals cover: from the interval's start to the newest stored row or the last read of the running
+        /// interval, whichever is later. Each database is rated over its own time, and the rates are null when this is under
         /// <see cref="DarlingMcpTrendTools.PartialIntervalMinSeconds"/>. Null on a closed interval, a rollup point and every plan-cache point.</summary>
         public double? PartialCoveredSeconds { get; init; }
 
