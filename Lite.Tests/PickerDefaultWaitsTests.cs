@@ -19,4 +19,18 @@ public sealed class PickerDefaultWaitsTests
         Assert.Contains("THREADPOOL", defaults);
         Assert.Contains("WRITELOG", defaults);
     }
+
+    [Theory]
+    [InlineData(1, "W0", null)]
+    [InlineData(3, "W0, W1, W2", null)]
+    [InlineData(30, "W0, W1, W2", "27 more")]
+    public void TheNoLineNote_NamesThreeAndCountsTheRest(int items, string named, string? rest)
+    {
+        var note = PerformanceMonitor.Common.PickerLimits.NoLineNote("Lead", Enumerable.Range(0, items).Select(i => $"W{i}").ToList());
+
+        Assert.Contains(named, note);
+        Assert.DoesNotContain("W3", note);
+        Assert.Equal(rest is not null, note.Contains(" more", System.StringComparison.Ordinal));
+        if (rest is not null) Assert.Contains(rest, note);
+    }
 }
