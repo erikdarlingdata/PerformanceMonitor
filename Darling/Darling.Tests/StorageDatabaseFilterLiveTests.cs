@@ -344,10 +344,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         const string Predicate = "{0}::text[] IS NULL OR database_name = ANY({0})";
 
         var growth = DarlingObjectStatsReader.ObjectSizeGrowthSql;
-        var predicate3 = string.Format(System.Globalization.CultureInfo.InvariantCulture, Predicate, "$3");
-        Assert.Equal(4, growth.Split(predicate3).Length - 1);
+        var predicate5 = string.Format(System.Globalization.CultureInfo.InvariantCulture, Predicate, "$5");
+        Assert.Equal(4, growth.Split(predicate5).Length - 1);
         var boundaries = growth[growth.IndexOf("boundaries AS (", StringComparison.Ordinal)..growth.IndexOf("latest AS (", StringComparison.Ordinal)];
-        Assert.DoesNotContain("$3", boundaries, StringComparison.Ordinal);
+        Assert.DoesNotContain("$5", boundaries, StringComparison.Ordinal);
 
         Assert.Contains(string.Format(System.Globalization.CultureInfo.InvariantCulture, Predicate, "$3"), DarlingObjectStatsReader.DatabaseSizeLatestSql, StringComparison.Ordinal);
         Assert.Contains(string.Format(System.Globalization.CultureInfo.InvariantCulture, Predicate, "$2"), DarlingPvsReader.PvsStatsLatestSql, StringComparison.Ordinal);
@@ -358,6 +358,6 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         Assert.Contains("LIMIT 5", topDbs, StringComparison.Ordinal);
 
         /* Byte-for-byte the predicate DatabaseFilter.Clause spells. */
-        Assert.Contains(DatabaseFilter.All.Clause("database_name", 3).TrimStart().Substring("AND ".Length), growth, StringComparison.Ordinal);
+        Assert.Contains(DatabaseFilter.All.Clause("database_name", 5).TrimStart().Substring("AND ".Length), growth, StringComparison.Ordinal);
     }
 }
