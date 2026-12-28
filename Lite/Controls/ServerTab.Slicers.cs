@@ -44,7 +44,8 @@ public partial class ServerTab : UserControl
     {
         if (e.Carried)
         {
-            await ReadToEndAsync();
+            /* The strip raises it as its load ends, so hiding the tab stops it too (#13886). */
+            await ReadToEndAsync(() => ReadWhileShownAsync(read, ReadScope.Current));
             return;
         }
 
@@ -53,15 +54,15 @@ public partial class ServerTab : UserControl
         FirstLoad.Pick(key, LoadStarter.RangePick);
         await FirstLoad.RunAsync(key, label, async () =>
         {
-            await ReadToEndAsync();
+            await ReadToEndAsync(read);
             return 0;
         }, () => pick != _slicerPickGeneration || !mine.IsNewest);
 
-        async System.Threading.Tasks.Task ReadToEndAsync()
+        async System.Threading.Tasks.Task ReadToEndAsync(Func<System.Threading.Tasks.Task> run)
         {
             try
             {
-                await read();
+                await run();
             }
             finally
             {
@@ -69,6 +70,17 @@ public partial class ServerTab : UserControl
             }
         }
     }
+
+    /// <summary>
+    /// #11847: a strip load outlives the refresh pass that starts it, so a newer request does not interrupt it. #13886: hiding or
+    /// closing the server tab does, and the read owed then loads the strip again.
+    /// </summary>
+    private System.Threading.Tasks.Task ReadWhileShownAsync(Func<System.Threading.Tasks.Task> read, CancellationToken within = default) =>
+        Refresher.ReadBesideAsync(async token =>
+        {
+            ReadScope.Enter(token);
+            await read();
+        }, within);
 
     /// <summary>The newest range pick on any strip of this tab, so a pick that finishes after a newer one writes no line (#11757).</summary>
     private int _slicerPickGeneration;
@@ -255,13 +267,13 @@ public partial class ServerTab : UserControl
 
     // ── Active Queries Slicer ──
 
-    private async System.Threading.Tasks.Task LoadActiveQueriesSlicerAsync(StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null)
+    private System.Threading.Tasks.Task LoadActiveQueriesSlicerAsync(StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null) =>
+        ReadWhileShownAsync(() => ReadActiveQueriesSlicerAsync(mine, storedStartRead));
+
+    private async System.Threading.Tasks.Task ReadActiveQueriesSlicerAsync(StripGridReads.Ticket? mine, System.Threading.Tasks.Task<DateTime?>? storedStartRead)
     {
         if (mine is { OwnsStrip: false }) return;
         var load = BeginStripLoad(ActiveQueriesSlicer);
-        /* #11847: started without being awaited from a refresh pass, so it outlives the pass and the pass being superseded must not
-           interrupt it: it runs with no scope. The change stays inside this async method. */
-        ReadScope.Clear();
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
@@ -272,6 +284,7 @@ public partial class ServerTab : UserControl
             var runs = await StripRunsAsync("query_snapshots", hoursBack, fromDate, toDate, data.Count);
             var storedStart = await StripStoredStartAsync(storedStartRead, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate).Item1);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
+            ReadScope.Current.ThrowIfCancellationRequested();
             _activeQueriesSlicerData = data;
             _activeQueriesSlicerMetric = "Sessions";
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
@@ -355,13 +368,13 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>Loads the strip over the two instants the grid read took, so its window is the grid's window.</summary>
-    private async System.Threading.Tasks.Task LoadQueryStatsSlicerAsync(DateTime startUtc, DateTime endUtc, StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null)
+    private System.Threading.Tasks.Task LoadQueryStatsSlicerAsync(DateTime startUtc, DateTime endUtc, StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null) =>
+        ReadWhileShownAsync(() => ReadQueryStatsSlicerAsync(startUtc, endUtc, mine, storedStartRead));
+
+    private async System.Threading.Tasks.Task ReadQueryStatsSlicerAsync(DateTime startUtc, DateTime endUtc, StripGridReads.Ticket? mine, System.Threading.Tasks.Task<DateTime?>? storedStartRead)
     {
         if (mine is { OwnsStrip: false }) return;
         var load = BeginStripLoad(QueryStatsSlicer);
-        /* #11847: started without being awaited from a refresh pass, so it outlives the pass and the pass being superseded must not
-           interrupt it: it runs with no scope. The change stays inside this async method. */
-        ReadScope.Clear();
         try
         {
             var data = await StripReadAsync("QueryStatsSlicer", startUtc, () => Task.Run(() => _dataService.GetQueryStatsSlicerDataAsync(_serverId, 0, startUtc, endUtc, SelectedDatabaseFilter)));
@@ -369,6 +382,7 @@ public partial class ServerTab : UserControl
             var runs = await StripRunsAsync("query_stats", 0, startUtc, endUtc, data.Count);
             var storedStart = await StripStoredStartAsync(storedStartRead, startUtc);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
+            ReadScope.Current.ThrowIfCancellationRequested();
             _queryStatsSlicerData = data;
             /* #12805: the grid under the strip opens sorted by total duration, so the strip does too. */
             _queryStatsSlicerMetric = "TotalElapsed";
@@ -381,7 +395,8 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(0, startUtc, endUtc);
                 await ShowEmptyStripWatchedAsync(QueryStatsSlicer, load, QueryStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeCollectorAsync("query_stats", windowStart, windowEnd));
-                if (!ReadScope.IsCancelled) mine?.TakeStrip();
+                ReadScope.Current.ThrowIfCancellationRequested(); // the grid's sentence below reads the strip
+                mine?.TakeStrip();
             }
             else
             {
@@ -603,13 +618,13 @@ public partial class ServerTab : UserControl
     private string _procStatsSlicerMetric = "TotalCpu";
     private List<TimeSliceBucket>? _procStatsSlicerData;
 
-    private async System.Threading.Tasks.Task LoadProcStatsSlicerAsync(StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null)
+    private System.Threading.Tasks.Task LoadProcStatsSlicerAsync(StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null) =>
+        ReadWhileShownAsync(() => ReadProcStatsSlicerAsync(mine, storedStartRead));
+
+    private async System.Threading.Tasks.Task ReadProcStatsSlicerAsync(StripGridReads.Ticket? mine, System.Threading.Tasks.Task<DateTime?>? storedStartRead)
     {
         if (mine is { OwnsStrip: false }) return;
         var load = BeginStripLoad(ProcStatsSlicer);
-        /* #11847: started without being awaited from a refresh pass, so it outlives the pass and the pass being superseded must not
-           interrupt it: it runs with no scope. The change stays inside this async method. */
-        ReadScope.Clear();
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
@@ -619,6 +634,7 @@ public partial class ServerTab : UserControl
             var runs = await StripRunsAsync("procedure_stats", hoursBack, fromDate, toDate, data.Count);
             var storedStart = await StripStoredStartAsync(storedStartRead, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate).Item1);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
+            ReadScope.Current.ThrowIfCancellationRequested();
             _procStatsSlicerData = data;
             _procStatsSlicerMetric = "TotalElapsed";
             foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;

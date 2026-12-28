@@ -119,7 +119,7 @@ internal sealed class TabFirstLoad
     /// (<see cref="OperationCanceledException"/>) with no draw time (#11847). Other throws write nothing.
     /// <paramref name="passStartedAt"/> is the refresh pass's <see cref="Timestamp"/>. <paramref name="timerPass"/> (#11757) neither
     /// takes nor clears the user's stamp and writes only the key's first load. <paramref name="left"/> true at the end of an unpainted
-    /// load means its server tab was hidden: no line (#13886).
+    /// load means its server tab was hidden or closed: no line (#13886).
     /// </summary>
     public async Task<T> RunAsync<T>(string? key, string label, Func<Task<T>> load, Func<bool>? abandoned = null, long? passStartedAt = null, bool timerPass = false, Func<bool>? left = null)
     {

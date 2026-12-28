@@ -1198,6 +1198,18 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(2, reads.Count);
     });
 
+    /// <summary>#13886: on screen, the Blocking tab's own read raises the count. A hidden tab does not make that read.</summary>
+    [Fact]
+    public Task AHiddenServerTabOnBlocking_StillRaisesItsAlertCount() => WithTabAsync(async tab =>
+    {
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = 8;
+        var raised = 0;
+        tab.AlertCountsChanged += (_, _, _) => raised++;
+        tab.IsShown = () => false;
+        await (Task)Call(tab, "RunRefreshPassAsync", RefreshScope.Full, CancellationToken.None)!;
+        Assert.Equal(1, raised);
+    });
+
     [Fact]
     public Task AnOlderRowsLine_DoesNotDrawOverTheNewerRowsLine() => WithTabAsync(async tab =>
     {

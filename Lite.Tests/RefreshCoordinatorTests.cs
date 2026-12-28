@@ -687,6 +687,38 @@ public sealed class RefreshCoordinatorTests
         Assert.Single(tab.Reads);
     }
 
+    /// <summary>#13886: a strip's read, still running after the pass that started it.</summary>
+    [Fact]
+    public async Task AStripRead_OutlivesANewerRequest_AndIsStoppedByHiding_WhichOwesOneLoad()
+    {
+        var tab = new HideableTab();
+        var (gate, token) = (new TaskCompletionSource(), CancellationToken.None);
+        var strip = tab.Coordinator.ReadBesideAsync(t =>
+        {
+            token = t;
+            return gate.Task;
+        });
+        var run = tab.Coordinator.RequestAsync(RefreshScope.VisibleTab);
+        _ = tab.Coordinator.RequestAsync(RefreshScope.VisibleTab);
+        tab.Reads[0].Gate.SetCanceled(TestContext.Current.CancellationToken);
+        for (var turn = 0; tab.Reads.Count < 2 && turn < 1000; turn++) await Task.Yield();
+        tab.Reads[1].Gate.SetResult();
+        await Completes(run);
+        Assert.False(token.IsCancellationRequested, "a newer request leaves the strip's read alone");
+
+        tab.Hide();
+        Assert.True(token.IsCancellationRequested, "hiding stops it");
+        gate.SetException(new InvalidOperationException("INTERRUPT Error: Interrupted!"));
+        await Completes(strip);
+
+        var back = tab.Show();
+        tab.Reads[2].Gate.SetResult();
+        await Completes(back);
+        tab.Hide();
+        await Completes(tab.Show());
+        Assert.Equal(3, tab.Reads.Count);
+    }
+
     [Fact]
     public async Task AStoppedCoordinator_EndsItsRead_AndStartsNothing()
     {
@@ -698,6 +730,7 @@ public sealed class RefreshCoordinatorTests
         Assert.True(tab.Reads[0].Token.IsCancellationRequested);
         tab.Reads[0].Gate.SetCanceled(TestContext.Current.CancellationToken);
         await Completes(run);
+        Assert.Empty(tab.LoadLines);
 
         await Completes(tab.Show());
         await Completes(tab.Coordinator.RequestAsync(RefreshScope.Full));

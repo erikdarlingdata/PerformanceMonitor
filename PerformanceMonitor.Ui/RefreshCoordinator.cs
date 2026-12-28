@@ -37,7 +37,8 @@ internal enum RefreshScope
 /// <para><b>The picked tab goes first (#8647).</b> A tab switch during a pass replays as <see cref="RefreshScope.VisibleTab"/>
 /// then <see cref="RefreshScope.Surround"/>. A request during either cancels it and merges in the chrome still owed.</para>
 /// <para><b>The tab's own read runs only while it is on screen (#13886).</b> A pass reads its tab through <see cref="ReadTabAsync"/>.
-/// Hiding the tab stops that read and not the pass, so its badges still run, and one read is owed until the tab is shown.</para>
+/// Hiding the tab stops that read and not the pass, so its badges still run, and one read is owed until the tab is shown.
+/// A read that outlives its pass runs through <see cref="ReadBesideAsync"/> and is stopped the same way.</para>
 /// <para><b>A poll does not queue.</b> <see cref="PollAsync"/> starts nothing while a pass runs or is pending.</para>
 /// <para>The flag clears in a <c>finally</c> and a throwing pass goes to the fault callback. Nothing throws to the caller, an
 /// <c>async void</c> handler. <b>Not thread-safe:</b> every caller is on the UI dispatcher.</para>
@@ -52,6 +53,8 @@ internal sealed class RefreshCoordinator
     private bool _stopped;
     private bool _tabReadOwed;
     private CancellationTokenSource? _tabRead;
+    private CancellationTokenSource? _besideStop;
+    private int _besideRunning;
     private RefreshScope? _pending;
     private bool _pendingHasSwitch;
     private bool _currentOwesSurround;
@@ -78,7 +81,7 @@ internal sealed class RefreshCoordinator
     /// <summary>True when a request arrived during the running pass and will run when it ends.</summary>
     internal bool HasPending => _pending is not null;
 
-    /// <summary>#13886: true when the newest tab read was stopped because the tab was hidden.</summary>
+    /// <summary>#13886: true when the newest tab read was stopped because the tab was hidden or closed.</summary>
     internal bool TabReadStopped { get; private set; }
 
     /// <summary>
@@ -112,17 +115,64 @@ internal sealed class RefreshCoordinator
         }
     }
 
-    /// <summary>#13886: the tab may have been hidden. Stops its running read and owes one. No read running: nothing to stop or owe.</summary>
+    /// <summary>
+    /// #13886: runs a read of the tab that can outlive the pass that starts it, such as a strip's. Only hiding or closing the tab
+    /// stops it, a newer request does not (#11847), and so does <paramref name="within"/> when given. A stopped read ends quietly.
+    /// </summary>
+    internal async Task ReadBesideAsync(Func<CancellationToken, Task> read, CancellationToken within = default)
+    {
+        /* The tab read that starts this one was stopped, so a read is owed already. */
+        if (_stopped || (_tabRead is not null && TabReadStopped))
+        {
+            return;
+        }
+
+        var stop = _besideStop ??= new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, within);
+        _besideRunning++;
+        try
+        {
+            await read(cts.Token);
+        }
+        catch (Exception) when (cts.IsCancellationRequested)
+        {
+            /* The store can surface the interrupt as its own exception type, as in RunAsync. */
+        }
+        finally
+        {
+            /* A stop starts a new count, which the reads it stopped are not part of. */
+            if (ReferenceEquals(stop, _besideStop))
+            {
+                _besideRunning--;
+            }
+        }
+    }
+
+    /// <summary>#13886: the tab may have been hidden. Stops its running reads and owes one. No read running: nothing to stop or owe.</summary>
     internal void StopTabReadIfHidden()
     {
-        if (_tabRead is null || _isShown())
+        if ((_tabRead is null && _besideRunning == 0) || _isShown())
         {
             return;
         }
 
         _tabReadOwed = true;
-        TabReadStopped = true;
-        _tabRead.Cancel();
+        StopReads();
+    }
+
+    private void StopReads()
+    {
+        var beside = _besideStop;
+        _besideStop = null;
+        _besideRunning = 0;
+        if (_tabRead is { } tabRead)
+        {
+            TabReadStopped = true;
+            tabRead.Cancel();
+        }
+
+        beside?.Cancel();
+        beside?.Dispose();
     }
 
     /// <summary>#13886: the hidden tab's rows are out of date, so it reads when it is shown.</summary>
@@ -140,11 +190,12 @@ internal sealed class RefreshCoordinator
         return true;
     }
 
-    /// <summary>#13886: the tab or its window closed. Cancels the running pass, and nothing starts after it.</summary>
+    /// <summary>#13886: the tab or its window closed. Stops the running pass and reads, and nothing starts after it.</summary>
     internal void Stop()
     {
         _stopped = true;
         _pending = null;
+        StopReads();
         _current?.Cancel();
     }
 
