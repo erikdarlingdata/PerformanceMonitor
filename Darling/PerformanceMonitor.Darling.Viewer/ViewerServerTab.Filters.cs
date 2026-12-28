@@ -130,24 +130,50 @@ public partial class ViewerServerTab : UserControl
         var traceFlagsTask = Timed(timer, "Trace Flags read", _dataService.GetLatestTraceFlagsAsync(_server.ServerId));
         var configAuditTask = Timed(timer, "Configuration Audit read", ReadConfigAuditAsync());
 
-        await Task.WhenAll(serverConfigTask, databaseConfigTask, databaseScopedConfigTask, queryStoreHealthTask, automaticTuningTask, traceFlagsTask, configAuditTask);
+        await LoadParts.SettleAsync(Task.WhenAll(
+            serverConfigTask, databaseConfigTask, databaseScopedConfigTask, queryStoreHealthTask, automaticTuningTask, traceFlagsTask, configAuditTask));
 
         /* The seven are done, and the not-collected note below may read the store once more. Release here so that read is not priced
            against contention that has already finished. */
         readFanOut.Release();
 
+        var parts = new LoadParts(this, timer, "Configuration", hasRange: false);
+        var serverConfig = parts.Answered(serverConfigTask, "Server Configuration read", ServerConfigGrid) ? serverConfigTask.Result : null;
+        var databaseConfig = parts.Answered(databaseConfigTask, "Database Configuration read", DatabaseConfigGrid) ? databaseConfigTask.Result : null;
+        var databaseScopedConfig = parts.Answered(databaseScopedConfigTask, "Database Scoped Configuration read", DatabaseScopedConfigGrid) ? databaseScopedConfigTask.Result : null;
+        var queryStoreHealth = parts.Answered(queryStoreHealthTask, "Query Store Health read", QueryStoreHealthGrid) ? queryStoreHealthTask.Result : null;
+        var automaticTuning = parts.Answered(automaticTuningTask, "Automatic Tuning read", AutomaticTuningGrid) ? automaticTuningTask.Result : null;
+        var traceFlags = parts.Answered(traceFlagsTask, "Trace Flags read", TraceFlagsGrid) ? traceFlagsTask.Result : null;
+        /* A null audit is a failed read that its own message names, so it does not count as an answer. */
+        var configAudit = configAuditTask.Result;
+        if (configAudit is not null)
+        {
+            _ = parts.Answered(configAuditTask, "Configuration Audit read", ConfigAuditGrid);
+        }
+
         ClientStep(timer, "Configuration grid build", () =>
         {
-            _serverConfigFilterMgr!.UpdateData(serverConfigTask.Result);
-            _databaseConfigFilterMgr!.UpdateData(databaseConfigTask.Result);
-            _dbScopedConfigFilterMgr!.UpdateData(databaseScopedConfigTask.Result);
+            if (serverConfig is not null)
+            {
+                _serverConfigFilterMgr!.UpdateData(serverConfig);
+            }
+
+            if (databaseConfig is not null)
+            {
+                _databaseConfigFilterMgr!.UpdateData(databaseConfig);
+            }
+
+            if (databaseScopedConfig is not null)
+            {
+                _dbScopedConfigFilterMgr!.UpdateData(databaseScopedConfig);
+            }
         });
         /* #8576: each Query Store row says how old it is once it is older than its collector's cadence. The interval read follows the
            fan-out and is skipped when no row exists to carry it. */
-        if (queryStoreHealthTask.Result.Count > 0)
+        if (queryStoreHealth is { Count: > 0 })
         {
             var healthInterval = await Timed(timer, "Query Store Health interval read", _dataService.GetQueryStoreHealthIntervalMinutesAsync(_server.ServerId));
-            foreach (var healthRow in queryStoreHealthTask.Result)
+            foreach (var healthRow in queryStoreHealth)
             {
                 healthRow.CollectorIntervalMinutes = healthInterval;
             }
@@ -155,32 +181,66 @@ public partial class ViewerServerTab : UserControl
 
         ClientStep(timer, "Query Store, Automatic Tuning and Trace Flags grid build", () =>
         {
-            _queryStoreHealthFilterMgr!.UpdateData(queryStoreHealthTask.Result);
-            _automaticTuningFilterMgr!.UpdateData(automaticTuningTask.Result);
-            _traceFlagsFilterMgr!.UpdateData(traceFlagsTask.Result);
-            ShowConfigAudit(configAuditTask.Result);
+            if (queryStoreHealth is not null)
+            {
+                _queryStoreHealthFilterMgr!.UpdateData(queryStoreHealth);
+            }
+
+            if (automaticTuning is not null)
+            {
+                _automaticTuningFilterMgr!.UpdateData(automaticTuning);
+            }
+
+            if (traceFlags is not null)
+            {
+                _traceFlagsFilterMgr!.UpdateData(traceFlags);
+            }
+
+            ShowConfigAudit(configAudit);
         });
+        parts.Finish();
 
         /* Where the collector cannot run (Azure SQL Database) or has never run for this server, an empty grid says so. Keyed on the
            unfiltered row count. */
-        await Timed(timer, "Server Configuration engine gap read", ShowEngineGapAsync(ServerConfigNoDataMessage, "server_config", serverConfigTask.Result.Count));
-        await Timed(timer, "Database Configuration engine gap read", ShowEngineGapAsync(DatabaseConfigNoDataMessage, "database_config", databaseConfigTask.Result.Count));
-        await Timed(timer, "Scoped Configuration engine gap read", ShowEngineGapAsync(DatabaseScopedConfigNoDataMessage, "database_scoped_config", databaseScopedConfigTask.Result.Count));
-        await Timed(timer, "Query Store health engine gap read", ShowEngineGapAsync(QueryStoreHealthNoDataMessage, "query_store_health", queryStoreHealthTask.Result.Count));
-        await Timed(timer, "Trace Flags engine gap read", ShowEngineGapAsync(TraceFlagsNoDataMessage, "trace_flags", traceFlagsTask.Result.Count, keepsOwnEmptyText: true));
-        if (configAuditTask.Result is { } audit)
+        if (serverConfig is not null)
         {
-            await Timed(timer, "Configuration Audit engine gap read", ShowEngineGapAsync(ConfigAuditNoDataMessage, "server_config", audit.Count, keepsOwnEmptyText: true));
+            await Timed(timer, "Server Configuration engine gap read", ShowEngineGapAsync(ServerConfigNoDataMessage, "server_config", serverConfig.Count));
         }
+
+        if (databaseConfig is not null)
+        {
+            await Timed(timer, "Database Configuration engine gap read", ShowEngineGapAsync(DatabaseConfigNoDataMessage, "database_config", databaseConfig.Count));
+        }
+
+        if (databaseScopedConfig is not null)
+        {
+            await Timed(timer, "Scoped Configuration engine gap read", ShowEngineGapAsync(DatabaseScopedConfigNoDataMessage, "database_scoped_config", databaseScopedConfig.Count));
+        }
+
+        if (queryStoreHealth is not null)
+        {
+            await Timed(timer, "Query Store health engine gap read", ShowEngineGapAsync(QueryStoreHealthNoDataMessage, "query_store_health", queryStoreHealth.Count));
+        }
+
+        if (traceFlags is not null)
+        {
+            await Timed(timer, "Trace Flags engine gap read", ShowEngineGapAsync(TraceFlagsNoDataMessage, "trace_flags", traceFlags.Count, keepsOwnEmptyText: true));
+        }
+
+        if (configAudit is not null)
+        {
+            await Timed(timer, "Configuration Audit engine gap read", ShowEngineGapAsync(ConfigAuditNoDataMessage, "server_config", configAudit.Count, keepsOwnEmptyText: true));
+        }
+
         /* #12948: "none enabled" needs a successful run that found none. An engine gap's note goes first. */
-        if (traceFlagsTask.Result.Count == 0 && TraceFlagsNoDataMessage.Text == EmptyState.ShownText(_ownNoDataText[TraceFlagsNoDataMessage])
+        if (traceFlags is { Count: 0 } && TraceFlagsNoDataMessage.Text == EmptyState.ShownText(_ownNoDataText[TraceFlagsNoDataMessage])
             && await Timed(timer, "Trace Flags run read", _dataService.TraceFlagsEmptyClaimAsync(_server.ServerId)) is { } unread)
         {
             EmptyState.SetMessage(TraceFlagsNoDataMessage, unread);
         }
     }
 
-    /// <summary>The audit's rows, or null when the read failed. The tab awaits its reads together, so one that throws would empty them all.</summary>
+    /// <summary>The audit's rows, or null when the read failed. <see cref="ShowConfigAudit"/> then says so.</summary>
     private async Task<List<ConfigAuditGridRow>?> ReadConfigAuditAsync()
     {
         try

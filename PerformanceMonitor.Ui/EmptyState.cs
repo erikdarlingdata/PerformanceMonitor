@@ -392,6 +392,11 @@ public static class EmptyState
         existing.Visibility = allHidden ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    /// <summary>#13846: whether the text made for <paramref name="surface"/>, shown or not, is <paramref name="text"/>.</summary>
+    public static bool HoldsText(FrameworkElement surface, string text) =>
+        Anchor(surface).Parent is Grid parent
+        && parent.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == ElementName + "_" + SurfaceKey(surface))?.Text == ShownText(text);
+
     /// <summary>A chart is often wrapped in a Border for its margin; the text then sits in the Border's cell. In a card it sits in the
     /// plot's cell, under the card's title.</summary>
     private static FrameworkElement Anchor(FrameworkElement surface)

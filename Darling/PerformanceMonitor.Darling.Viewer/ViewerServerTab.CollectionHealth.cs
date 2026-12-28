@@ -64,9 +64,8 @@ public partial class ViewerServerTab
         var dataStartTask = _dataService.GetCollectionLogDataStartAsync(_server.ServerId, startUtc, endUtc);
         var logTask = _dataService.GetRecentCollectionLogAsync(_server.ServerId, startUtc, endUtc);
         /* The chart's own read (#4966): the grid's page ends at the 500th newest run, and this chart's axis spans the range. It has no
-           row cap, so over a wide range on a busy store it is the read likeliest to time out, and it feeds the chart alone: wrapped as
-           Lite wraps a read (SafeQueryAsync), its failure is logged and said on the chart, where a bare one would fail the join below
-           and leave both grids, the note and the caveats undrawn. */
+           row cap, so over a wide range on a busy store it is the read likeliest to time out. It feeds the chart alone, so its failure
+           is logged and said on the chart. */
         var durationTask = ReadOrNullAsync(() => _dataService.GetCollectorDurationTrendAsync(_server.ServerId, startUtc, endUtc), "Collection Health duration chart");
         var caveatsTask = ExplainOrAsync<List<CollectionCaveatRow>?>(_dataService.GetCollectionCaveatsAsync(_server.ServerId)!, null, "Collection Health analysis caveats");
         /* #8913: the extensions this Aurora engine does not offer ride the same width as the other reads, so the gate below never waits on a read of its own. Other engines have nothing to ask. */
@@ -79,7 +78,7 @@ public partial class ViewerServerTab
         _ = timer?.Track("collection log read", logTask);
         _ = timer?.Track("duration trend read", durationTask);
         _ = timer?.Track("caveats read", caveatsTask);
-        await AwaitReadWatchingProbeAsync(Task.WhenAll(healthTask, logTask, durationTask, caveatsTask, notOfferedTask), dataStartTask, "Collection Log");
+        await LoadParts.SettleAsync(AwaitReadWatchingProbeAsync(Task.WhenAll(healthTask, logTask, durationTask, caveatsTask, notOfferedTask), dataStartTask, "Collection Log"));
 
         /* The reads are done: end the declared width here, before the data-start note below awaits its probe (#4966), so that
            await is not priced against contention that has already finished. */
@@ -101,13 +100,21 @@ public partial class ViewerServerTab
         }
 
         (_postgresIsInRecovery, _collectorAddresses) = role;
-        ApplyEngineGate(
-            healthTask.Result, _server.DisplayName, _server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0,
-            _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery, _collectorAddresses);
-        /* #13585: the last load's rows with no run stay until the run time read below replaces them, so they do not blink. */
-        healthTask.Result.AddRange(_noRunRows.Where(r => healthTask.Result.All(h => h.CollectorName != r.CollectorName)).ToList());
+        var parts = new LoadParts(this, timer, "Collection Health");
+        var health = parts.Answered(healthTask, "health summary read", CollectionHealthGrid) ? healthTask.Result : null;
+        var log = parts.Answered(logTask, "collection log read", CollectionLogGrid, CollectionLogTruncationBanner) ? logTask.Result : null;
+        if (health is not null)
+        {
+            ApplyEngineGate(
+                health, _server.DisplayName, _server.EngineEdition, _server.EngineKind, _server.AwsRdsKind, _extensionsNotOffered, _server.SqlMajorVersion ?? 0,
+                _server.PostgresMajorVersion ?? 0, _postgresIsInRecovery, _collectorAddresses);
+            /* #13585: the last load's rows with no run stay until the run time read below replaces them, so they do not blink. */
+            health.AddRange(_noRunRows.Where(r => health.All(h => h.CollectorName != r.CollectorName)).ToList());
+        }
+
+        /* ReadOrNullAsync lets a cancelled read through, and one of a load that still runs is a timeout: the chart says it failed. */
         await ShowCollectionHealthAsync(
-            healthTask.Result, logTask.Result, durationTask.Result, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
+            health, log, durationTask.IsCompletedSuccessfully ? durationTask.Result : null, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
             _collectionHealthFilterMgr!.UpdateData, _collectionLogFilterMgr!.UpdateData, RenderCollectorDurationChart, ShowCollectionCaveats,
             superseded: () => _loads.Superseded(nameof(LoadHealthAsync), gen));
         if (_loads.Superseded(nameof(LoadHealthAsync), gen))
@@ -115,22 +122,27 @@ public partial class ViewerServerTab
             return;
         }
 
-        CollapseEmptyCollectorColumns(healthTask.Result, runTimesRead: false);
-
+        /* A failed health read knows no connection failures, so the earlier line goes. */
+        ShowConnectionFailures(health ?? []);
+        parts.Finish();
         ShowServerConnectionState();
-        ShowConnectionFailures(healthTask.Result);
         AskAlertReadsOnce();
-        /* #12805: the columns the grid shows beside its first rows, read once those are drawn. A failed read leaves them blank. */
-        await Timed(timer, "collector cost read", _dataService.ApplyCollectorCostAsync(_server.ServerId, healthTask.Result));
-        await Timed(timer, "collector run time read", _dataService.ApplyCollectorRunTimesAsync(_server.ServerId, healthTask.Result));
-        if (_loads.Superseded(nameof(LoadHealthAsync), gen))
+        if (health is not null)
         {
-            return;
+            CollapseEmptyCollectorColumns(health, runTimesRead: false);
+            /* #12805: the columns the grid shows beside its first rows, read once those are drawn. A failed read leaves them blank. */
+            await Timed(timer, "collector cost read", _dataService.ApplyCollectorCostAsync(_server.ServerId, health));
+            await Timed(timer, "collector run time read", _dataService.ApplyCollectorRunTimesAsync(_server.ServerId, health));
+            if (_loads.Superseded(nameof(LoadHealthAsync), gen))
+            {
+                return;
+            }
+
+            _noRunRows = health.Where(r => r.NoRunInWindow).ToList();
+            _collectionHealthFilterMgr!.UpdateData(health);
+            CollapseEmptyCollectorColumns(health, runTimesRead: true);
         }
 
-        _noRunRows = healthTask.Result.Where(r => r.NoRunInWindow).ToList();
-        _collectionHealthFilterMgr!.UpdateData(healthTask.Result);
-        CollapseEmptyCollectorColumns(healthTask.Result, runTimesRead: true);
         /* #8549: the two reads that follow the join are store reads too, so they are named rather than counted as client work. */
         await Timed(timer, "skipped slots read", ShowSkippedCyclesAsync(gen));
         await Timed(timer, "sweep pressure read", ShowSweepPressureAsync(gen));
@@ -327,8 +339,8 @@ public partial class ViewerServerTab
     /// Draws the reads (#4966): grids, chart and caveats, then the "Showing since" note LAST, since it awaits the data-start
     /// probe. The drawing is handed in so a test can drive the order.
     /// </summary>
-    /// <param name="health">The Health Summary rows.</param>
-    /// <param name="log">The Collection Log grid's page.</param>
+    /// <param name="health">The Health Summary rows (null when their read failed: the grid is not filled).</param>
+    /// <param name="log">The Collection Log grid's page (null when its read failed: neither the grid nor the banner is filled).</param>
     /// <param name="trend">The Duration Trends buckets (null when its read failed).</param>
     /// <param name="caveats">The analysis caveats, null when their read failed.</param>
     /// <param name="probe">The data-start probe.</param>
@@ -341,16 +353,27 @@ public partial class ViewerServerTab
     /// <param name="warn">Takes a failed probe's log source and message; <see cref="ViewerLogger.Warn"/> by default.</param>
     /// <param name="superseded">True once a newer load began, whose banner then stays.</param>
     internal static async Task ShowCollectionHealthAsync(
-        List<CollectorHealthRow> health, List<CollectionLogRow> log, List<CollectorDurationBucket>? trend, List<CollectionCaveatRow>? caveats,
+        List<CollectorHealthRow>? health, List<CollectionLogRow>? log, List<CollectorDurationBucket>? trend, List<CollectionCaveatRow>? caveats,
         Task<DateTime?> probe, DateTime startUtc, TextBlock banner,
         Action<List<CollectorHealthRow>> showHealth, Action<List<CollectionLogRow>> showLog, Action<List<CollectorDurationBucket>?> drawChart,
         Action<List<CollectionCaveatRow>?> showCaveats, Action<string, string>? warn = null, Func<bool>? superseded = null)
     {
-        showHealth(health);
-        showLog(log);
+        if (health is not null)
+        {
+            showHealth(health);
+        }
+
+        if (log is not null)
+        {
+            showLog(log);
+        }
+
         drawChart(trend);
         showCaveats(caveats);
-        await ShowCollectionLogDataStartAsync(banner, probe, startUtc, log, warn, superseded);
+        if (log is not null)
+        {
+            await ShowCollectionLogDataStartAsync(banner, probe, startUtc, log, warn, superseded);
+        }
     }
 
     /// <summary>

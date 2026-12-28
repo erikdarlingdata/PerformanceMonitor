@@ -147,46 +147,73 @@ public partial class ViewerServerTab
 
                 /* #5022: a join that throws skips the banner steps below, so the probes would go unawaited. Each call watches one probe and
                    passes the join on, so all three are watched, and a probe that fails later is a warning and not an unobserved Error. */
-                await AwaitReadWatchingProbeAsync(
+                await LoadParts.SettleAsync(AwaitReadWatchingProbeAsync(
                     AwaitReadWatchingProbeAsync(
                         AwaitReadWatchingProbeAsync(Task.WhenAll(lockWaitTask, blockingTask, deadlockTask), lockWaitStartTask, "Lock Wait Trend"),
                         blockingStartTask, "Blocking Trend"),
-                    deadlockStartTask, "Deadlock Trend");
+                    deadlockStartTask, "Deadlock Trend"));
 
                 /* The six are done: the banner steps below only await probes already running. */
                 readFanOut.Release();
 
-                var lockWaits = lockWaitTask.Result;
-                var blocking = blockingTask.Result;
-                var deadlocks = deadlockTask.Result;
+                /* #13846: null is a read that failed. Nothing more is asked about it and its chart is marked, not drawn. */
+                var parts = new LoadParts(this, timer, "Blocking Trends");
+                var lockWaits = parts.Answered(lockWaitTask, "Lock Wait trend", LockWaitTrendChart, LockWaitTrendTruncationBanner) ? lockWaitTask.Result : null;
+                var blocking = parts.Answered(blockingTask, "Blocking trend", BlockingTrendChart, BlockingTrendTruncationBanner) ? blockingTask.Result : null;
+                var deadlocks = parts.Answered(deadlockTask, "Deadlock trend", DeadlockTrendChart, DeadlockTrendTruncationBanner) ? deadlockTask.Result : null;
                 /* #12948: read before the draw, because an empty chart's flat zero line is a claim that the range was watched. */
-                var lockWaitsUnwatched = lockWaits.Count > 0 ? null
+                var lockWaitsUnwatched = lockWaits is not { Count: 0 } ? null
                     : await Timed(timer, "Lock Wait trend watched range read", UnwatchedSentenceAsync("wait_stats", startUtc, endUtc));
-                var blockingUnwatched = blocking.Count > 0 ? null
+                var blockingUnwatched = blocking is not { Count: 0 } ? null
                     : await Timed(timer, "Blocking trend watched range read", UnwatchedOrLossAsync("blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, "dmv_blocking_snapshot"));
-                var deadlocksUnwatched = deadlocks.Count > 0 ? null
+                var deadlocksUnwatched = deadlocks is not { Count: 0 } ? null
                     : await Timed(timer, "Deadlock trend watched range read", UnwatchedOrLossAsync("deadlocks", NoDeadlocksText, startUtc, endUtc));
-                var (blockingSpans, deadlockSpans) = await UnwatchedSpansAsync([.. blocking.Select(b => b.Source)], deadlocks.Count > 0, startUtc, endUtc, timer);
-                ClientStep(timer, "Lock Wait trend chart draw", () =>
+                var (blockingSpans, deadlockSpans) = await UnwatchedSpansAsync([.. (blocking ?? []).Select(b => b.Source)], deadlocks is { Count: > 0 }, startUtc, endUtc, timer);
+                if (lockWaits is not null)
                 {
-                    RenderLockWaitTrendChart(lockWaits);
-                    ChartPanel.ShowUnwatched(LockWaitTrendChart, lockWaitsUnwatched);
-                });
-                ClientStep(timer, "Blocking trend chart draw", () =>
+                    ClientStep(timer, "Lock Wait trend chart draw", () =>
+                    {
+                        RenderLockWaitTrendChart(lockWaits);
+                        ChartPanel.ShowUnwatched(LockWaitTrendChart, lockWaitsUnwatched);
+                    });
+                }
+
+                if (blocking is not null)
                 {
-                    RenderBlockingTrendChart(blocking, blockingSpans);
-                    ChartPanel.ShowUnwatched(BlockingTrendChart, blockingUnwatched);
-                });
-                ClientStep(timer, "Deadlock trend chart draw", () =>
+                    ClientStep(timer, "Blocking trend chart draw", () =>
+                    {
+                        RenderBlockingTrendChart(blocking, blockingSpans);
+                        ChartPanel.ShowUnwatched(BlockingTrendChart, blockingUnwatched);
+                    });
+                }
+
+                if (deadlocks is not null)
                 {
-                    RenderDeadlockTrendChart(deadlocks, deadlockSpans);
-                    ChartPanel.ShowUnwatched(DeadlockTrendChart, deadlocksUnwatched);
-                });
+                    ClientStep(timer, "Deadlock trend chart draw", () =>
+                    {
+                        RenderDeadlockTrendChart(deadlocks, deadlockSpans);
+                        ChartPanel.ShowUnwatched(DeadlockTrendChart, deadlocksUnwatched);
+                    });
+                }
+
+                parts.Finish();
                 /* Lock Wait is a rate series: its points are date_bin bucket starts clamped to the window start, not events, so a point
                    can sit before the real first collection. Its note names the coverage start alone (the Current Waits pattern). */
-                UpdateTruncationBanner(LockWaitTrendTruncationBanner, await DataStartOrNullAsync(lockWaitStartTask, "Lock Wait Trend"), startUtc);
-                await ShowEventDataStartAsync(BlockingTrendTruncationBanner, blockingStartTask, "Blocking Trend", startUtc, ViewerBlockingChartsDataStart.BlockingTrendTimesDrawn(blocking));
-                await ShowEventDataStartAsync(DeadlockTrendTruncationBanner, deadlockStartTask, "Deadlock Trend", startUtc, ViewerBlockingChartsDataStart.BlockingTrendTimesDrawn(deadlocks));
+                if (lockWaits is not null)
+                {
+                    UpdateTruncationBanner(LockWaitTrendTruncationBanner, await DataStartOrNullAsync(lockWaitStartTask, "Lock Wait Trend"), startUtc);
+                }
+
+                if (blocking is not null)
+                {
+                    await ShowEventDataStartAsync(BlockingTrendTruncationBanner, blockingStartTask, "Blocking Trend", startUtc, ViewerBlockingChartsDataStart.BlockingTrendTimesDrawn(blocking));
+                }
+
+                if (deadlocks is not null)
+                {
+                    await ShowEventDataStartAsync(DeadlockTrendTruncationBanner, deadlockStartTask, "Deadlock Trend", startUtc, ViewerBlockingChartsDataStart.BlockingTrendTimesDrawn(deadlocks));
+                }
+
                 await ShowSeparatelyMonitoredNotesAsync(timer);
                 break;
             }
@@ -210,43 +237,67 @@ public partial class ViewerServerTab
                 var deadlockStartTask = Timed(timer, "Deadlock data start read", _dataService.GetDeadlocksDataStartAsync(_server.ServerId, startUtc, endUtc));
 
                 /* #5022: as in Trends, each call watches one probe and passes the join on. */
-                await AwaitReadWatchingProbeAsync(
+                await LoadParts.SettleAsync(AwaitReadWatchingProbeAsync(
                     AwaitReadWatchingProbeAsync(Task.WhenAll(durationStatsTask, deadlockCountTask, deadlockSeverityTask), blockingStartTask, "Blocking Stats (blocking)"),
-                    deadlockStartTask, "Blocking Stats (deadlocks)");
+                    deadlockStartTask, "Blocking Stats (deadlocks)"));
 
                 /* The five are done: the banner steps below only await probes already running. */
                 readFanOut.Release();
 
-                var durationStats = durationStatsTask.Result;
-                var deadlockCounts = deadlockCountTask.Result;
-                var deadlockSeverity = deadlockSeverityTask.Result;
+                /* #13846: null is a read that failed, as in Trends. The count feeds the strip alone. */
+                var parts = new LoadParts(this, timer, "Blocking Stats");
+                var durationStats = parts.Answered(durationStatsTask, "Blocking duration", BlockingDurationChart, BlockingTotalDurationChart, BlockingStatsBlockingTruncationBanner)
+                    ? durationStatsTask.Result : null;
+                var deadlockCounts = parts.Answered(deadlockCountTask, "Deadlock count") ? deadlockCountTask.Result : null;
+                var deadlockSeverity = parts.Answered(deadlockSeverityTask, "Deadlock severity", DeadlockWaitChart, DeadlockTotalWaitChart, BlockingStatsDeadlockTruncationBanner)
+                    ? deadlockSeverityTask.Result : null;
+                var noBlocking = durationStats is { Count: 0 };
+                var noDeadlocks = (deadlockCounts is not null || deadlockSeverity is not null)
+                    && deadlockCounts is not { Count: > 0 } && deadlockSeverity is not { Count: > 0 };
                 /* #12948: read before the draw, because a flat zero line and a 0 in the strip claim that the range was watched. */
                 var statsUnwatched = await Timed(timer, "Blocking stats watched range read", _dataService.BlockingStatsUnwatchedAsync(
-                    _server.ServerId, durationStats.Count > 0, deadlockCounts.Count > 0 || deadlockSeverity.Count > 0, startUtc, endUtc, BannerTime));
+                    _server.ServerId, hasBlocking: !noBlocking, hasDeadlocks: !noDeadlocks, startUtc, endUtc, BannerTime));
                 /* #13066: the charts only, because the strip turns its zeros into "--" for an unwatched range and lost events leave them as they are. */
-                var blockingNote = statsUnwatched.Blocking ?? (durationStats.Count > 0 ? null
+                var blockingNote = statsUnwatched.Blocking ?? (!noBlocking ? null
                     : await Timed(timer, "Blocking stats lost events read", _dataService.LossSentenceAsync(_server.ServerId, "blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, BannerTime)));
-                var deadlocksNote = statsUnwatched.Deadlocks ?? (deadlockCounts.Count > 0 || deadlockSeverity.Count > 0 ? null
+                var deadlocksNote = statsUnwatched.Deadlocks ?? (!noDeadlocks || deadlockSeverity is null ? null
                     : await Timed(timer, "Deadlock stats lost events read", _dataService.LossSentenceAsync(_server.ServerId, "deadlocks", NoDeadlocksText, startUtc, endUtc, BannerTime)));
-                var (blockingSpans, deadlockSpans) = await UnwatchedSpansAsync([.. durationStats.Select(b => b.Source)], deadlockSeverity.Count > 0, startUtc, endUtc, timer);
+                var (blockingSpans, deadlockSpans) = await UnwatchedSpansAsync([.. (durationStats ?? []).Select(b => b.Source)], deadlockSeverity is { Count: > 0 }, startUtc, endUtc, timer);
                 ClientStep(timer, "Blocking stats chart draw", () =>
                 {
-                    RenderBlockingDurationChart(durationStats, blockingSpans);
-                    RenderBlockingTotalDurationChart(durationStats, blockingSpans);
-                    RenderDeadlockWaitChart(deadlockSeverity, deadlockSpans);
-                    RenderDeadlockTotalWaitChart(deadlockSeverity, deadlockSpans);
-                    ChartPanel.ShowUnwatched(BlockingDurationChart, blockingNote);
-                    ChartPanel.ShowUnwatched(BlockingTotalDurationChart, blockingNote);
-                    ChartPanel.ShowUnwatched(DeadlockWaitChart, deadlocksNote);
-                    ChartPanel.ShowUnwatched(DeadlockTotalWaitChart, deadlocksNote);
+                    if (durationStats is not null)
+                    {
+                        RenderBlockingDurationChart(durationStats, blockingSpans);
+                        RenderBlockingTotalDurationChart(durationStats, blockingSpans);
+                        ChartPanel.ShowUnwatched(BlockingDurationChart, blockingNote);
+                        ChartPanel.ShowUnwatched(BlockingTotalDurationChart, blockingNote);
+                    }
+
+                    if (deadlockSeverity is not null)
+                    {
+                        RenderDeadlockWaitChart(deadlockSeverity, deadlockSpans);
+                        RenderDeadlockTotalWaitChart(deadlockSeverity, deadlockSpans);
+                        ChartPanel.ShowUnwatched(DeadlockWaitChart, deadlocksNote);
+                        ChartPanel.ShowUnwatched(DeadlockTotalWaitChart, deadlocksNote);
+                    }
+
                     UpdateBlockingStatsSummary(durationStats, deadlockCounts, deadlockSeverity, statsUnwatched);
                 });
-                await ShowEventDataStartAsync(
-                    BlockingStatsBlockingTruncationBanner, blockingStartTask, "Blocking Stats (blocking)", startUtc,
-                    durationStats.Where(p => p.EventCount > 0).Select(p => (DateTime?)p.Time));
-                await ShowEventDataStartAsync(
-                    BlockingStatsDeadlockTruncationBanner, deadlockStartTask, "Blocking Stats (deadlocks)", startUtc,
-                    deadlockSeverity.Select(p => (DateTime?)p.Time));
+                parts.Finish();
+                if (durationStats is not null)
+                {
+                    await ShowEventDataStartAsync(
+                        BlockingStatsBlockingTruncationBanner, blockingStartTask, "Blocking Stats (blocking)", startUtc,
+                        durationStats.Where(p => p.EventCount > 0).Select(p => (DateTime?)p.Time));
+                }
+
+                if (deadlockSeverity is not null)
+                {
+                    await ShowEventDataStartAsync(
+                        BlockingStatsDeadlockTruncationBanner, deadlockStartTask, "Blocking Stats (deadlocks)", startUtc,
+                        deadlockSeverity.Select(p => (DateTime?)p.Time));
+                }
+
                 await ShowSeparatelyMonitoredNotesAsync(timer);
                 break;
             }
@@ -261,22 +312,32 @@ public partial class ViewerServerTab
                 var dataStartTask = Timed(timer, "Current Waits data start read", _dataService.GetWaitingTasksDataStartAsync(_server.ServerId, startUtc, endUtc));
                 var durationTask = Timed(timer, "Current Waits duration read", _dataService.GetWaitingTaskTrendAsync(_server.ServerId, startUtc, endUtc));
                 var blockedTask = Timed(timer, "Current Waits blocked sessions read", _dataService.GetBlockedSessionTrendAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
-                await AwaitReadWatchingProbeAsync(Task.WhenAll(durationTask, blockedTask), dataStartTask, "Current Waits");
+                await LoadParts.SettleAsync(AwaitReadWatchingProbeAsync(Task.WhenAll(durationTask, blockedTask), dataStartTask, "Current Waits"));
 
                 /* The three are done; the banner step below awaits the probe alone, so it is not priced against the width of reads that finished. */
                 readFanOut.Release();
 
-                var duration = await durationTask;
-                var blocked = await blockedTask;
+                /* #13846: null is a read that failed, as in Trends. The banner covers both charts, so it stays while one is drawn. */
+                var parts = new LoadParts(this, timer, "Current Waits");
+                var duration = parts.Answered(durationTask, "Current Waits duration", CurrentWaitsDurationChart) ? durationTask.Result : null;
+                var blocked = parts.Answered(blockedTask, "Current Waits blocked sessions", CurrentWaitsBlockedChart) ? blockedTask.Result : null;
                 var waitsUnwatched = await Timed(timer, "Current Waits watched range read", _dataService.CurrentWaitsUnwatchedAsync(
-                    _server.ServerId, duration.Count > 0, blocked.Count > 0, startUtc, endUtc, BannerTime, SelectedDatabaseFilter is { Count: > 0 }));
+                    _server.ServerId, hasDuration: duration is not { Count: 0 }, hasBlocked: blocked is not { Count: 0 }, startUtc, endUtc, BannerTime, SelectedDatabaseFilter is { Count: > 0 }));
                 ClientStep(timer, "Current Waits chart draw", () =>
                 {
-                    RenderCurrentWaitsDurationChart(duration);
-                    RenderCurrentWaitsBlockedChart(blocked);
-                    ChartPanel.ShowUnwatched(CurrentWaitsDurationChart, waitsUnwatched.Duration);
-                    ChartPanel.ShowUnwatched(CurrentWaitsBlockedChart, waitsUnwatched.Blocked);
+                    if (duration is not null)
+                    {
+                        RenderCurrentWaitsDurationChart(duration);
+                        ChartPanel.ShowUnwatched(CurrentWaitsDurationChart, waitsUnwatched.Duration);
+                    }
+
+                    if (blocked is not null)
+                    {
+                        RenderCurrentWaitsBlockedChart(blocked);
+                        ChartPanel.ShowUnwatched(CurrentWaitsBlockedChart, waitsUnwatched.Blocked);
+                    }
                 });
+                parts.Finish();
                 UpdateTruncationBanner(CurrentWaitsTruncationBanner, await DataStartOrNullAsync(dataStartTask, "Current Waits"), startUtc);
                 break;
             }
@@ -309,10 +370,21 @@ public partial class ViewerServerTab
     /// </summary>
     private static async Task SetGridEmptyTextAsync(DataGrid grid, int rowCount, Lazy<Task<string?>> note, string ownText)
     {
-        if (rowCount == 0)
-        {
-            EmptyState.SetText(grid, await note.Value ?? ownText);
-        }
+        EmptyState.SetText(grid, rowCount == 0 ? await note.Value ?? ownText : ownText);
+    }
+
+    private void EmptyFailedBlockedProcessGrid()
+    {
+        EmptyState.SetText(BlockedProcessReportGrid, GridNotLoadedText);
+        _blockedProcessFilterMgr!.UpdateData([]);
+        BlockedProcessReportsTruncationBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void EmptyFailedDeadlockGrid()
+    {
+        EmptyState.SetText(DeadlockGrid, GridNotLoadedText);
+        _deadlockFilterMgr!.UpdateData([]);
+        DeadlocksTruncationBanner.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>
@@ -335,7 +407,7 @@ public partial class ViewerServerTab
             var note = BlockedProcessReportsNote(startUtc, endUtc, timer);
             if (rows.Count == 0)
             {
-                await note.Value;
+                await AwaitReadWatchingProbeAsync(note.Value, dataStartTask, "Blocked Process Reports");
             }
 
             /* #13502: a drag or a load that began later keeps its rows. */
@@ -363,9 +435,13 @@ public partial class ViewerServerTab
                 OnBlockingSlicerChanged(null, new SlicerRangeEventArgs(startUtc, endUtc));
             }
         }
-        catch
+        catch (Exception ex)
         {
-            SettleFailedStrip(mine, BlockingSlicer);
+            if (!EmptyAfterFailedRead(mine, ex, isLoad: true, BlockingSlicer, EmptyFailedBlockedProcessGrid))
+            {
+                SettleFailedStrip(mine, BlockingSlicer);
+            }
+
             throw;
         }
     }
@@ -403,7 +479,7 @@ public partial class ViewerServerTab
             var note = DeadlocksNote(startUtc, endUtc, timer);
             if (rows.Count == 0)
             {
-                await note.Value;
+                await AwaitReadWatchingProbeAsync(note.Value, dataStartTask, "Deadlocks");
             }
 
             /* #13502: a drag or a load that began later keeps its rows. */
@@ -432,9 +508,13 @@ public partial class ViewerServerTab
                 OnDeadlockSlicerChanged(null, new SlicerRangeEventArgs(startUtc, endUtc));
             }
         }
-        catch
+        catch (Exception ex)
         {
-            SettleFailedStrip(mine, DeadlockSlicer);
+            if (!EmptyAfterFailedRead(mine, ex, isLoad: true, DeadlockSlicer, EmptyFailedDeadlockGrid))
+            {
+                SettleFailedStrip(mine, DeadlockSlicer);
+            }
+
             throw;
         }
     }
@@ -532,8 +612,8 @@ public partial class ViewerServerTab
     private List<TimeSliceBucket>? _blockingSlicerData;
 
     /// <summary>The loads and drags of each grid: an older one that finishes late writes nothing (#12948, #13502).</summary>
-    private readonly StripGridReads _blockedProcessReads = new();
-    private readonly StripGridReads _deadlockReads = new();
+    private readonly StripGridReads _blockedProcessReads;
+    private readonly StripGridReads _deadlockReads;
 
     private async Task LoadBlockingSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, DateTime? coverageStart, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
@@ -541,7 +621,7 @@ public partial class ViewerServerTab
         var emptyNote = data.Count == 0 ? await note.Value : null;
         var runs = await EventStripRunsAsync(EventSeries.BlockingCollectors(data.Exists(b => b.FromSnapshots)), startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
-        if (!mine.OwnsStrip)
+        if (!mine.TakeStrip())
         {
             return;
         }
@@ -560,7 +640,7 @@ public partial class ViewerServerTab
         var emptyNote = data.Count == 0 ? await note.Value : null;
         var runs = await EventStripRunsAsync(["deadlocks"], startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
-        if (!mine.OwnsStrip)
+        if (!mine.TakeStrip())
         {
             return;
         }
@@ -574,8 +654,12 @@ public partial class ViewerServerTab
     /// <summary>The slicer sends UTC bounds; the viewer's reads take naive UTC directly (no clock shift).</summary>
     private async void OnBlockingSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
+        if (!_blockedProcessReads.TryBeginPick(e.Carried, out var mine))
+        {
+            return;
+        }
+
         var timer = new ViewerLoadTimer();
-        var mine = _blockedProcessReads.BeginPick();
         try
         {
             var dataStartTask = _dataService.GetBlockedProcessReportsDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
@@ -586,7 +670,7 @@ public partial class ViewerServerTab
             var note = BlockedProcessReportsNote(e.StartUtc, e.EndUtc, timer);
             if (rows.Count == 0)
             {
-                await note.Value;
+                await AwaitReadWatchingProbeAsync(note.Value, dataStartTask, "Blocked Process Reports");
             }
 
             /* #12948: a newer drag, or a newer load that has drawn, owns the grid, so this one's rows and words are dropped. */
@@ -607,6 +691,7 @@ public partial class ViewerServerTab
         }
         catch (Exception ex)
         {
+            EmptyAfterFailedRead(mine, ex, isLoad: false, BlockingSlicer, EmptyFailedBlockedProcessGrid);
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Blocking > Blocked Process Reports", timer, ex, hasRange: true);
             /* #13019: an older drag's failure is logged only, a newer read owns the grid. */
@@ -615,12 +700,20 @@ public partial class ViewerServerTab
                 StatusChanged?.Invoke(failure);
             }
         }
+        finally
+        {
+            mine.EndPick();
+        }
     }
 
     private async void OnDeadlockSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
+        if (!_deadlockReads.TryBeginPick(e.Carried, out var mine))
+        {
+            return;
+        }
+
         var timer = new ViewerLoadTimer();
-        var mine = _deadlockReads.BeginPick();
         try
         {
             var dataStartTask = _dataService.GetDeadlocksDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
@@ -631,7 +724,7 @@ public partial class ViewerServerTab
             var note = DeadlocksNote(e.StartUtc, e.EndUtc, timer);
             if (details.Count == 0)
             {
-                await note.Value;
+                await AwaitReadWatchingProbeAsync(note.Value, dataStartTask, "Deadlocks");
             }
 
             /* #12948: a newer drag, or a newer load that has drawn, owns the grid, so this one's rows and words are dropped. */
@@ -653,6 +746,7 @@ public partial class ViewerServerTab
         }
         catch (Exception ex)
         {
+            EmptyAfterFailedRead(mine, ex, isLoad: false, DeadlockSlicer, EmptyFailedDeadlockGrid);
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Blocking > Deadlocks", timer, ex, hasRange: true);
             /* #13019: an older drag's failure is logged only, a newer read owns the grid. */
@@ -660,6 +754,10 @@ public partial class ViewerServerTab
             {
                 StatusChanged?.Invoke(failure);
             }
+        }
+        finally
+        {
+            mine.EndPick();
         }
     }
 
@@ -1103,29 +1201,29 @@ public partial class ViewerServerTab
     /// Window rollup strip for the Blocking Stats sub-tab: blocking events, total, max and avg block duration (the avg is
     /// event-weighted, total / events, not a mean of per-minute averages), the deadlock count, and the severity rollup
     /// (victim processes and total deadlock wait). The severity values are parsed from <c>deadlock_graph_xml</c> over the same
-    /// v_deadlocks window so they reconcile with the count. Durations use the viewer's blocking wait-time format.
+    /// v_deadlocks window so they reconcile with the count. A null list is a read that failed, and its values show "--". Durations use the viewer's blocking wait-time format.
     /// </summary>
     private void UpdateBlockingStatsSummary(
-        List<BlockingDurationStatsPoint> stats,
-        List<BlockingTrendPoint> deadlocks,
-        List<DeadlockSeverityStatsPoint> deadlockSeverity,
+        List<BlockingDurationStatsPoint>? stats,
+        List<BlockingTrendPoint>? deadlocks,
+        List<DeadlockSeverityStatsPoint>? deadlockSeverity,
         (string? Blocking, string? Deadlocks) unwatched)
     {
-        long totalEvents = stats.Sum(s => (long)s.EventCount);
-        long totalDuration = stats.Sum(s => s.TotalDurationMs);
-        long maxDuration = stats.Count > 0 ? stats.Max(s => s.MaxDurationMs) : 0;
-        long totalDeadlocks = deadlocks.Sum(d => (long)d.Count);
+        long totalEvents = stats?.Sum(s => (long)s.EventCount) ?? 0;
+        long totalDuration = stats?.Sum(s => s.TotalDurationMs) ?? 0;
+        long maxDuration = stats is { Count: > 0 } ? stats.Max(s => s.MaxDurationMs) : 0;
+        long totalDeadlocks = deadlocks?.Sum(d => (long)d.Count) ?? 0;
         long avgDuration = totalEvents > 0 ? (long)Math.Round((double)totalDuration / totalEvents) : 0;
-        long totalVictims = deadlockSeverity.Sum(d => (long)d.VictimCount);
-        long totalDeadlockWait = deadlockSeverity.Sum(d => d.TotalWaitMs);
+        long totalVictims = deadlockSeverity?.Sum(d => (long)d.VictimCount) ?? 0;
+        long totalDeadlockWait = deadlockSeverity?.Sum(d => d.TotalWaitMs) ?? 0;
 
-        BlockingStatsEventCountText.Text = CountOrUnwatched(totalEvents, unwatched.Blocking);
+        BlockingStatsEventCountText.Text = stats is null ? "--" : CountOrUnwatched(totalEvents, unwatched.Blocking);
         BlockingStatsTotalDurationText.Text = totalEvents > 0 ? ViewerDataService.FormatWaitTime(totalDuration) : "--";
         BlockingStatsMaxDurationText.Text = totalEvents > 0 ? ViewerDataService.FormatWaitTime(maxDuration) : "--";
         BlockingStatsAvgDurationText.Text = totalEvents > 0 ? ViewerDataService.FormatWaitTime(avgDuration) : "--";
-        BlockingStatsDeadlockCountText.Text = CountOrUnwatched(totalDeadlocks, unwatched.Deadlocks);
-        BlockingStatsDeadlockVictimsText.Text = CountOrUnwatched(totalVictims, unwatched.Deadlocks);
-        BlockingStatsDeadlockWaitText.Text = totalDeadlocks > 0 ? ViewerDataService.FormatWaitTime(totalDeadlockWait) : "--";
+        BlockingStatsDeadlockCountText.Text = deadlocks is null ? "--" : CountOrUnwatched(totalDeadlocks, unwatched.Deadlocks);
+        BlockingStatsDeadlockVictimsText.Text = deadlockSeverity is null ? "--" : CountOrUnwatched(totalVictims, unwatched.Deadlocks);
+        BlockingStatsDeadlockWaitText.Text = deadlockSeverity is { Count: > 0 } && (deadlocks is null || totalDeadlocks > 0) ? ViewerDataService.FormatWaitTime(totalDeadlockWait) : "--";
     }
 
     /// <summary>A strip count, or "--" when the range behind a count of none was not watched to its end (#12948).</summary>

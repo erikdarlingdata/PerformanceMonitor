@@ -29,6 +29,7 @@ public partial class ViewerServerTab
 
     private void ClearChart(ScottPlot.WPF.WpfPlot chart)
     {
+        NoteDrawn(chart);
         _chartHelper.ClearChart(chart);
         ViewerChartCards.AttachChart(chart); // #8151: the clear swapped in a new plot
     }
@@ -36,7 +37,10 @@ public partial class ViewerServerTab
     private void ShowChartLegend(ScottPlot.WPF.WpfPlot chart, bool oneRow = false) => _chartHelper.ShowChartLegend(chart, oneRow);
 
     private void RefreshEmptyChart(ScottPlot.WPF.WpfPlot chart, string legendText, string yAxisLabel)
-        => _chartHelper.RefreshEmptyChart(chart, legendText, yAxisLabel);
+    {
+        NoteDrawn(chart);
+        _chartHelper.RefreshEmptyChart(chart, legendText, yAxisLabel);
+    }
 
     private static void ApplyTheme(ScottPlot.WPF.WpfPlot chart) => ChartStyle.ApplyThemeToChart(chart);
 

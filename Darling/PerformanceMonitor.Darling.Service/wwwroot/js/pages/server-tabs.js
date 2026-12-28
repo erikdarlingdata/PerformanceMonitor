@@ -471,8 +471,8 @@ export const SERVER_TABS = [
           windowKey: "windows.blocking",
           xKey: "time",
           series: BLOCKING_SEVERITY_SERIES,
-          /* DMV snapshots hold no event of a separately monitored database. */
-          noteFrom: (data) => (data.source === "DMV snapshot" ? null : data.separately_monitored_note),
+          /* DMV snapshots hold no event of a separately monitored database, and a picked database shows its own events alone. */
+          noteFrom: (data) => (data.source === "DMV snapshot" || data.database_name ? null : data.separately_monitored_note),
           emptyText:
             "No blocking in this window.",
         },

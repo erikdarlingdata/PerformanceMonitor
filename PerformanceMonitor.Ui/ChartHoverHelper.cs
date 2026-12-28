@@ -162,6 +162,16 @@ internal sealed class ChartHoverHelper
         _needsReanchor = true;
     }
 
+    /// <summary>#13846: <see cref="Clear"/> for the helper that hovers <paramref name="chart"/>, if it has one.</summary>
+    public static void ClearFor(ScottPlot.WPF.WpfPlot chart)
+    {
+        if (_registry.TryGetValue(chart, out var hover))
+        {
+            hover.Clear();
+            hover._popup.IsOpen = false;
+        }
+    }
+
     public void Clear()
     {
         // A re-render resets isolate.

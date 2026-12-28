@@ -93,35 +93,97 @@ public partial class ViewerServerTab
 
         /* #5022: a join that throws skips the banner step below, so the probe would go unawaited. The helper watches it then, and a probe
            that fails later is a warning and not an unobserved-exception Error. */
-        await AwaitReadWatchingProbeAsync(
-            Task.WhenAll(latestTask, trendTask, grantTrendTask, clerkTypesTask, grantChartTask, pressureTask), pressureDataStartTask, "Memory Pressure Events");
+        await LoadParts.SettleAsync(AwaitReadWatchingProbeAsync(
+            Task.WhenAll(latestTask, trendTask, grantTrendTask, clerkTypesTask, grantChartTask, pressureTask), pressureDataStartTask, "Memory Pressure Events"));
 
         /* The six are done, and this method reads the store twice more below — the clerk chart and the
            whole Plan Cache sub-tab, which declares its own fan-out. Release here or those inherit this
            width and the nested one multiplies against a contention count that no longer exists. */
         readFanOut.Release();
 
-        ClientStep(timer, "Memory summary build", () => RenderMemorySummary(latestTask.Result));
-        ClientStep(timer, "Memory chart draw", () => RenderMemoryChart(trendTask.Result, grantTrendTask.Result, startUtc, endUtc));
-        ClientStep(timer, "Memory grant charts draw", () => RenderMemoryGrantCharts(grantChartTask.Result, startUtc, endUtc));
-        ClientStep(timer, "Memory pressure events chart draw", () => RenderMemoryPressureEventsChart(pressureTask.Result, startUtc, endUtc));
-        await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressureTask.Result);
-        await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureTask.Result.Count, range: (startUtc, endUtc)));
-        await ShowMemoryPressureWatchedAsync(pressureTask.Result, startUtc, endUtc, timer);
-        ClientStep(timer, "Memory clerk picker build", () => PopulateMemoryClerkPicker(clerkTypesTask.Result));
+        var parts = new LoadParts(this, timer, "Memory");
+        var latest = parts.Answered(latestTask, "Memory summary read") ? latestTask.Result : null;
+        ClientStep(timer, "Memory summary build", () => RenderMemorySummary(latest));
+        /* One chart draws both trends: the one that answered is drawn and the card names the other. A failed memory trend without grants leaves nothing to draw. */
+        var grants = parts.Answered(grantTrendTask, "Memory grant trend read") ? grantTrendTask.Result : null;
+        var grantsAlone = !trendTask.IsCompletedSuccessfully && grants is { Count: > 0 };
+        var trend = parts.Answered(trendTask, "Memory trend read", grantsAlone ? [] : [MemoryChart]) ? trendTask.Result : null;
+        if (trend is not null || grantsAlone)
+        {
+            ClientStep(timer, "Memory chart draw", () => RenderMemoryChart(trend, grants, startUtc, endUtc));
+        }
+
+        NoteFailedTrend();
+
+        if (parts.Answered(grantChartTask, "Memory grant chart read", MemoryGrantSizingChart, MemoryGrantActivityChart))
+        {
+            ClientStep(timer, "Memory grant charts draw", () => RenderMemoryGrantCharts(grantChartTask.Result, startUtc, endUtc));
+        }
+
+        var pressure = parts.Answered(pressureTask, "Memory pressure events read", MemoryPressureEventsChart, MemoryPressureEventsTruncationBanner)
+            ? pressureTask.Result : null;
+        if (pressure is not null)
+        {
+            ClientStep(timer, "Memory pressure events chart draw", () => RenderMemoryPressureEventsChart(pressure, startUtc, endUtc));
+            await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressure);
+            var notesTask = ShowPressureNotesAsync(pressure);
+            await LoadParts.SettleAsync(notesTask);
+            parts.Answered(notesTask, "Memory pressure events note read");
+        }
+
+        var clerksListed = parts.Answered(clerkTypesTask, "Memory clerk list read", MemoryClerksChart);
+        if (clerksListed)
+        {
+            ClientStep(timer, "Memory clerk picker build", () => PopulateMemoryClerkPicker(clerkTypesTask.Result));
+        }
+        else
+        {
+            _memoryClerksPickerGen++; // a picker redraw still under way does not draw over the mark
+            ShowNoMemoryClerkTotals();
+        }
 
         /* #11847: the clerk chart (one read, from the picker just built), the Plan Cache sub-tab (under Memory, matching the Dashboard's
            Memory > Plan Cache) and the Resource Semaphore sub-tab (#6388) take nothing from each other, so their six reads start together
            and the tail costs its slowest read, not their sum. The clerk chart's read is created inside a scope of its own that names
            all six; the two sub-tabs name them as their own width plus the reads beside them. WhenAll awaits all three, so a failed one
            leaves no other unobserved. */
-        Task clerksChartTask;
-        using (ViewerReadFanOut.Of(6))
+        var clerksChartTask = Task.CompletedTask;
+        if (clerksListed)
         {
-            clerksChartTask = UpdateMemoryClerksChartFromPickerAsync(timer);
+            using (ViewerReadFanOut.Of(6))
+            {
+                clerksChartTask = UpdateMemoryClerksChartFromPickerAsync(timer);
+            }
         }
 
-        await Task.WhenAll(clerksChartTask, LoadPlanCacheAsync(timer, readsBeside: 3), LoadResourceSemaphoreAsync(timer, readsBeside: 4));
+        /* Each of the three marks what its own failed reads feed. */
+        var planCacheTask = LoadPlanCacheAsync(timer, readsBeside: 3);
+        var semaphoreTask = LoadResourceSemaphoreAsync(timer, readsBeside: 4);
+        await LoadParts.SettleAsync(Task.WhenAll(clerksChartTask, planCacheTask, semaphoreTask));
+        parts.Answered(planCacheTask, "Plan Cache read");
+        parts.Answered(semaphoreTask, "Resource Semaphore read");
+        parts.Finish();
+
+        void NoteFailedTrend()
+        {
+            var (failed, read) = grantsAlone ? ((Task)trendTask, "Memory trend read") : (grantTrendTask, "Memory grant trend read");
+            var noted = !failed.IsCompletedSuccessfully && (trend is not null || grantsAlone);
+            ViewerChartCards.SetSubtitle(MemoryChart,
+                noted ? ViewerRefreshFailure.PlainText("Memory", read) : null,
+                noted ? ViewerRefreshFailure.PlainText("Memory", read, failure: failed.Exception?.InnerException, hasRange: true) : null);
+        }
+
+        async Task ShowPressureNotesAsync(List<MemoryPressureEventRow> rows)
+        {
+            await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", rows.Count, range: (startUtc, endUtc)));
+            await ShowMemoryPressureWatchedAsync(rows, startUtc, endUtc, timer);
+        }
+    }
+
+    private void ShowNoMemoryClerkTotals()
+    {
+        MemoryClerksTotalText.Text = "--";
+        MemoryClerksTopText.Text = "--";
     }
 
     /// <summary>#9112: the Memory tab's store reads, its nested Plan Cache and Resource Semaphore sub-tabs' included, so a test can hand the tab
@@ -231,7 +293,7 @@ public partial class ViewerServerTab
     /// The Overview memory trend (Lite's <c>UpdateMemoryChart</c>): Total Server Memory, Target Memory (dashed), Buffer Pool
     /// and the Memory Grants overlay, in GB. The grant overlay draws a flat zero line when no grant data exists.
     /// </summary>
-    private void RenderMemoryChart(List<MemoryTrendPoint> data, List<MemoryGrantTrendPoint> grantData, DateTime startUtc, DateTime endUtc)
+    private void RenderMemoryChart(List<MemoryTrendPoint>? data, List<MemoryGrantTrendPoint>? grantData, DateTime startUtc, DateTime endUtc)
     {
         ClearChart(MemoryChart);
         _memoryHover?.Clear();
@@ -240,7 +302,7 @@ public partial class ViewerServerTab
         var rangeStart = startUtc.ToOADate();
         var rangeEnd = endUtc.ToOADate();
 
-        if (data.Count == 0)
+        if (data is { Count: 0 })
         {
             MemoryChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
             MemoryChart.Plot.Axes.SetLimitsX(ChartXStart(MemoryChart.Plot, rangeStart, rangeEnd), rangeEnd);
@@ -249,56 +311,55 @@ public partial class ViewerServerTab
             return;
         }
 
-        var times = data.Select(d => d.CollectionTime.ToOADate()).ToArray();
-        var totalMem = data.Select(d => d.TotalServerMemoryMb / 1024.0).ToArray();
-        var targetMem = data.Select(d => d.TargetServerMemoryMb / 1024.0).ToArray();
-        var bufferPool = data.Select(d => d.BufferPoolMb / 1024.0).ToArray();
-
-        var totalPlot = MemoryChart.Plot.Add.TimeSeries(times, totalMem);
-        totalPlot.LegendText = "Total Server Memory";
-        totalPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TotalServerMemory"));
-        ChartStyle.StyleScatter(totalPlot);
-        _memoryHover?.Add(totalPlot, "Total Server Memory");
-
-        var targetPlot = MemoryChart.Plot.Add.TimeSeries(times, targetMem);
-        targetPlot.LegendText = "Target Memory";
-        targetPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TargetMemory"));
-        ChartStyle.StyleScatter(targetPlot);
-        targetPlot.LineStyle.Pattern = ScottPlot.LinePattern.Dashed;
-        _memoryHover?.Add(targetPlot, "Target Memory");
-
-        var bpPlot = MemoryChart.Plot.Add.TimeSeries(times, bufferPool);
-        bpPlot.LegendText = "Buffer Pool";
-        bpPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("BufferPool"));
-        ChartStyle.StyleScatter(bpPlot);
-        _memoryHover?.Add(bpPlot, "Buffer Pool");
-
-        var planCache = data.Select(d => d.PlanCacheMb / 1024.0).ToArray();
-        var planCachePlot = MemoryChart.Plot.Add.TimeSeries(times, planCache);
-        planCachePlot.LegendText = "Plan Cache";
-        planCachePlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("PlanCache"));
-        ChartStyle.StyleScatter(planCachePlot);
-        _memoryHover?.Add(planCachePlot, "Plan Cache");
-
-        /* Memory grants trend line — show zero line when no grant data */
-        double[] grantTimes, grantMb;
-        if (grantData.Count > 0)
+        double[] times = [], totalMem = [], targetMem = [], bufferPool = [], planCache = [], grantMb = [];
+        if (data is not null)
         {
-            grantTimes = grantData.Select(d => d.CollectionTime.ToOADate()).ToArray();
-            grantMb = grantData.Select(d => d.TotalGrantedMb / 1024.0).ToArray();
-        }
-        else
-        {
-            grantTimes = new[] { times.First(), times.Last() };
-            grantMb = new[] { 0.0, 0.0 };
+            times = data.Select(d => d.CollectionTime.ToOADate()).ToArray();
+            totalMem = data.Select(d => d.TotalServerMemoryMb / 1024.0).ToArray();
+            targetMem = data.Select(d => d.TargetServerMemoryMb / 1024.0).ToArray();
+            bufferPool = data.Select(d => d.BufferPoolMb / 1024.0).ToArray();
+            planCache = data.Select(d => d.PlanCacheMb / 1024.0).ToArray();
+
+            var totalPlot = MemoryChart.Plot.Add.TimeSeries(times, totalMem);
+            totalPlot.LegendText = "Total Server Memory";
+            totalPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TotalServerMemory"));
+            ChartStyle.StyleScatter(totalPlot);
+            _memoryHover?.Add(totalPlot, "Total Server Memory");
+
+            var targetPlot = MemoryChart.Plot.Add.TimeSeries(times, targetMem);
+            targetPlot.LegendText = "Target Memory";
+            targetPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TargetMemory"));
+            ChartStyle.StyleScatter(targetPlot);
+            targetPlot.LineStyle.Pattern = ScottPlot.LinePattern.Dashed;
+            _memoryHover?.Add(targetPlot, "Target Memory");
+
+            var bpPlot = MemoryChart.Plot.Add.TimeSeries(times, bufferPool);
+            bpPlot.LegendText = "Buffer Pool";
+            bpPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("BufferPool"));
+            ChartStyle.StyleScatter(bpPlot);
+            _memoryHover?.Add(bpPlot, "Buffer Pool");
+
+            var planCachePlot = MemoryChart.Plot.Add.TimeSeries(times, planCache);
+            planCachePlot.LegendText = "Plan Cache";
+            planCachePlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("PlanCache"));
+            ChartStyle.StyleScatter(planCachePlot);
+            _memoryHover?.Add(planCachePlot, "Plan Cache");
         }
 
-        var grantPlot = MemoryChart.Plot.Add.TimeSeries(grantTimes, grantMb);
-        grantPlot.LegendText = "Memory Grants";
-        grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
-        ChartStyle.StyleScatter(grantPlot);
-        if (grantData.Count == 0) PerformanceMonitor.Ui.ChartAxisStart.Baseline(grantPlot);
-        _memoryHover?.Add(grantPlot, "Memory Grants");
+        /* Memory grants trend line: a zero line when the read found no grants, no line when it failed. */
+        if (grantData is not null)
+        {
+            var noGrants = grantData.Count == 0;
+            var grantTimes = noGrants ? [times.First(), times.Last()] : grantData.Select(d => d.CollectionTime.ToOADate()).ToArray();
+            grantMb = noGrants ? [0.0, 0.0] : grantData.Select(d => d.TotalGrantedMb / 1024.0).ToArray();
+
+            var grantPlot = MemoryChart.Plot.Add.TimeSeries(grantTimes, grantMb);
+            grantPlot.LegendText = "Memory Grants";
+            grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
+            ChartStyle.StyleScatter(grantPlot);
+            if (noGrants) PerformanceMonitor.Ui.ChartAxisStart.Baseline(grantPlot);
+            _memoryHover?.Add(grantPlot, "Memory Grants");
+        }
 
         MemoryChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
         MemoryChart.Plot.Axes.SetLimitsX(ChartXStart(MemoryChart.Plot, rangeStart, rangeEnd), rangeEnd);
@@ -811,8 +872,18 @@ public partial class ViewerServerTab
         {
             /* The chart was cleared above, so a failed read reaches the status line, as a slicer's does; a superseded run says nothing. */
             var status = PickerChartReadFailure.StatusText("memory-clerks", ex, gen, _memoryClerksPickerGen);
-            if (status is not null)
+            if (status is not null && !ViewerReadScope.Current.IsCancellationRequested)
+            {
+                ShowNoMemoryClerkTotals();
+                MarkNotLoaded(MemoryClerksChart, NotLoadedText("Memory Clerks", "Memory clerk trend read", ex));
+                if (timer is not null)
+                {
+                    _partialFailureText ??= ViewerRefreshFailure.Report(
+                        $"{_server.DisplayName}: Memory Clerks", "Memory clerk trend read", timer.FailedRead(ex)?.Ms ?? 0, ex, hasRange: true);
+                }
+
                 StatusChanged?.Invoke(status);
+            }
         }
     }
 

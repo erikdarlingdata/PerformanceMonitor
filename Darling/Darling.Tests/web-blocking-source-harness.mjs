@@ -116,6 +116,14 @@ const BODIES = {
     blocking: { status: "empty", message: "No blocking." },
     deadlocks: { status: "empty", message: "No deadlocks." },
   },
+  /* The tab is filtered to one database: its blocking counts hold no other database, and its deadlocks are the server's. */
+  separateFiltered: {
+    trend: { source: "blocked-process-report", separately_monitored_note: null, trend: ROWS },
+    stats: {
+      source: "blocked-process-report", database_name: "Sales", separately_monitored_note: "Separate databases are included here.", blocking_duration: STAT_ROWS,
+      deadlock_severity: [{ time: "2026-01-01T00:00:00.0000000Z", total_wait_ms: 500, max_wait_ms: 300 }],
+    },
+  },
   /* Rows, but no source on the answer: nothing to name. */
   noSource: bodiesFor(null),
   /* A value that is neither tag is not drawn, and is never read as markup. */

@@ -51,44 +51,58 @@ public partial class ViewerServerTab : UserControl
         var traceFlagTask = Timed(timer, "Trace Flag Changes read", _dataService.GetTraceFlagChangesAsync(_server.ServerId, startUtc, endUtc));
 
         /* One probe per grid: each wraps the read so a failing read watches all three. */
-        await AwaitReadWatchingProbeAsync(
+        await LoadParts.SettleAsync(AwaitReadWatchingProbeAsync(
             AwaitReadWatchingProbeAsync(
                 AwaitReadWatchingProbeAsync(Task.WhenAll(serverTask, databaseTask, traceFlagTask), serverStartTask, "Server Config Changes"),
                 databaseStartTask, "Database Config Changes"),
-            traceFlagStartTask, "Trace Flag Changes");
+            traceFlagStartTask, "Trace Flag Changes"));
 
         /* The three are done, and the not-collected notes below may read the store again. Release here so those reads are not
            priced against contention that has already finished. */
         readFanOut.Release();
 
-        var serverChanges = serverTask.Result;
-        var databaseChanges = databaseTask.Result;
-        var traceFlagChanges = traceFlagTask.Result;
+        var parts = new LoadParts(this, timer, "Config Changes");
+        var serverChanges = parts.Answered(serverTask, "Server Config Changes read", ServerConfigChangesGrid, ServerConfigChangesTruncationBanner) ? serverTask.Result : null;
+        var databaseChanges = parts.Answered(databaseTask, "Database Config Changes read", DatabaseConfigChangesGrid, DatabaseConfigChangesTruncationBanner) ? databaseTask.Result : null;
+        var traceFlagChanges = parts.Answered(traceFlagTask, "Trace Flag Changes read", TraceFlagChangesGrid, TraceFlagChangesTruncationBanner) ? traceFlagTask.Result : null;
 
         ClientStep(timer, "Config Changes grid build", () =>
         {
-            _serverConfigChangesFilterMgr!.UpdateData(serverChanges);
-            _databaseConfigChangesFilterMgr!.UpdateData(databaseChanges);
-            _traceFlagChangesFilterMgr!.UpdateData(traceFlagChanges);
+            if (serverChanges is not null)
+            {
+                _serverConfigChangesFilterMgr!.UpdateData(serverChanges);
+            }
+
+            if (databaseChanges is not null)
+            {
+                _databaseConfigChangesFilterMgr!.UpdateData(databaseChanges);
+            }
+
+            if (traceFlagChanges is not null)
+            {
+                _traceFlagChangesFilterMgr!.UpdateData(traceFlagChanges);
+            }
         });
+        parts.Finish();
 
-        /* Where the collector behind a grid cannot run (Azure SQL Database) or has never run for this server, its empty state says
-           so in place of the "no changes in this window" text, and so does a range that was not watched to its end (#12948). */
-        await Timed(timer, "Server Config Changes engine gap read", SetOwnNoDataTextAsync(ServerConfigChangesNoDataMessage, "server_config", serverChanges.Count, (startUtc, endUtc)));
-        await Timed(timer, "Database Config Changes engine gap read", SetOwnNoDataTextAsync(DatabaseConfigChangesNoDataMessage, "database_config", databaseChanges.Count, (startUtc, endUtc)));
-        await Timed(timer, "Trace Flag Changes engine gap read", SetOwnNoDataTextAsync(TraceFlagChangesNoDataMessage, "trace_flags", traceFlagChanges.Count, (startUtc, endUtc)));
+        /* An empty grid says why (#12948), keyed on the unfiltered count. #4966: a change's time is a snapshot's capture time, so the banner
+           names the earlier of the probe's answer and the earliest change shown. No history is capped, so none passes a row cap. */
+        if (serverChanges is not null)
+        {
+            await Timed(timer, "Server Config Changes engine gap read", ShowEmptyRangeAsync(ServerConfigChangesNoDataMessage, "server_config", serverChanges.Count, startUtc, endUtc));
+            await ShowEventDataStartAsync(ServerConfigChangesTruncationBanner, serverStartTask, "Server Config Changes", startUtc, serverChanges.Select(r => (DateTime?)r.ChangeTime));
+        }
 
-        /* Empty state keyed on the unfiltered change count (a real "no drift in this window" signal), matching
-           the Dashboard's data.Count == 0 check — independent of any active column filter. */
-        ServerConfigChangesNoDataMessage.Visibility = serverChanges.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        DatabaseConfigChangesNoDataMessage.Visibility = databaseChanges.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        TraceFlagChangesNoDataMessage.Visibility = traceFlagChanges.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (databaseChanges is not null)
+        {
+            await Timed(timer, "Database Config Changes engine gap read", ShowEmptyRangeAsync(DatabaseConfigChangesNoDataMessage, "database_config", databaseChanges.Count, startUtc, endUtc));
+            await ShowEventDataStartAsync(DatabaseConfigChangesTruncationBanner, databaseStartTask, "Database Config Changes", startUtc, databaseChanges.Select(r => (DateTime?)r.ChangeTime));
+        }
 
-        /* #4966: a change's time is a snapshot's capture time, so the rows can never come before the table's coverage, and the
-           notice names the earlier of the probe's answer and the earliest change shown. None of the three reads is capped (each
-           diffs every snapshot up to the window's end), so none passes a row cap. */
-        await ShowEventDataStartAsync(ServerConfigChangesTruncationBanner, serverStartTask, "Server Config Changes", startUtc, serverChanges.Select(r => (DateTime?)r.ChangeTime));
-        await ShowEventDataStartAsync(DatabaseConfigChangesTruncationBanner, databaseStartTask, "Database Config Changes", startUtc, databaseChanges.Select(r => (DateTime?)r.ChangeTime));
-        await ShowEventDataStartAsync(TraceFlagChangesTruncationBanner, traceFlagStartTask, "Trace Flag Changes", startUtc, traceFlagChanges.Select(r => (DateTime?)r.ChangeTime));
+        if (traceFlagChanges is not null)
+        {
+            await Timed(timer, "Trace Flag Changes engine gap read", ShowEmptyRangeAsync(TraceFlagChangesNoDataMessage, "trace_flags", traceFlagChanges.Count, startUtc, endUtc));
+            await ShowEventDataStartAsync(TraceFlagChangesTruncationBanner, traceFlagStartTask, "Trace Flag Changes", startUtc, traceFlagChanges.Select(r => (DateTime?)r.ChangeTime));
+        }
     }
 }
