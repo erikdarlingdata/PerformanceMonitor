@@ -5676,6 +5676,26 @@ public sealed class DarlingSelfAlertTests
         Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("AG Failover", o.MetricName));
     }
 
+    /* A group dropped and created again under its name gets a new id. Its open alerts still end. */
+    [Fact]
+    public async Task AGroupCreatedAgainUnderItsName_StillEndsTheAlertsOpenForIt()
+    {
+        var h = new Harness();
+        var e = h.Build();
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: GroupA) }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(connected: "DISCONNECTED", groupId: GroupA) }, Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", new[] { DatabaseRow(lagSeconds: 900, groupId: GroupA) }, Ct);
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", new[] { DatabaseRow(groupId: GroupB) }, Ct);
+
+        Assert.Equal(3, h.Deliverer.Outcomes.Count);
+        Assert.Equal("AG Replica Reconnected", h.Deliverer.Outcomes[2].MetricName);
+        Assert.Equal(h.Deliverer.Outcomes[0].Context?.AgReplicaIdentity, h.Deliverer.Outcomes[2].Context?.AgReplicaIdentity);
+        Assert.Equal("AG Sync Recovered", Assert.Single(h.History.Records).MetricName);
+    }
+
     /// <summary>One group's connected-then-disconnected replica, read off a real fire.</summary>
     private static async Task<AlertOutcome> DisconnectOfAsync(string groupId)
     {
