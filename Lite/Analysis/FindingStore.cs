@@ -226,8 +226,7 @@ public class FindingStore
     }
 
     /// <summary>
-    /// The most recent findings for a server within the time range.
-    /// <para>#2443 exempt: viewer, MCP and retention sweep have no per-pass budget.</para>
+    /// The most recent findings for a server within the time range. The caller's <see cref="ReadScope"/> can stop the read.
     /// </summary>
     public async Task<List<AnalysisFinding>> GetRecentFindingsAsync(
         int serverId, int hoursBack = 24, int limit = 100, DateTime? asOfUtc = null)

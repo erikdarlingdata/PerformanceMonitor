@@ -555,6 +555,8 @@ public sealed class FinOpsFailedReadTests
                 System.ComponentModel.DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))
                     .AddValueChanged(objects, (_, _) => binds.TrySetResult());
                 if (objects.ItemsSource is null) await binds.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                /* The rows bind before the read has ended, and a page left in between owes it. */
+                await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
 
                 /* The drill has its rows, so another round trip reads nothing. */
                 var read = Volatile.Read(ref opened);
