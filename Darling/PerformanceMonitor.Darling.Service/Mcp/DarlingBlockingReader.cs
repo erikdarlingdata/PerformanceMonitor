@@ -59,7 +59,6 @@ internal static class DarlingBlockingReader
         public string? BlockedClientApp { get; set; }
         public string? BlockedHostName { get; set; }
         public string? BlockedLoginName { get; set; }
-        public string? BlockingStatus { get; set; }
         public string? BlockingIsolationLevel { get; set; }
         public string? BlockingClientApp { get; set; }
         public string? BlockingHostName { get; set; }
@@ -85,11 +84,6 @@ internal static class DarlingBlockingReader
 
         /// <summary>#5632: when the head blocker's last request ended, in UTC. For an idle (<c>sleeping</c>) head it is how long it has been idle.</summary>
         public DateTime? BlockingLastRequestEndTimeUtc { get; set; }
-
-        /// <summary>#5632: the head blocker's open transaction count (<c>sys.dm_exec_sessions.open_transaction_count</c>). On a report row
-        /// it is the report's own <c>trancount</c> for the blocking process (#7497), null when the report has none or the row was stored
-        /// before V241; a folded DMV row's value fills it only when it is null.</summary>
-        public int? BlockingOpenTransactionCount { get; set; }
 
         /// <summary>#5632: exact bytes of transaction log the head blocker's open transactions have used, summed over every database.
         /// 0 is a transaction that has written no log (a kill rolls back nothing); null is a session with no transaction row.</summary>

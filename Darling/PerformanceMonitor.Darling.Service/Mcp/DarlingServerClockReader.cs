@@ -50,8 +50,15 @@ internal static class DarlingServerClockReader
     public static async Task<ServerClock?> ReadOrNullAsync(
         NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
     {
-        await using var command = postgres.CreateCommand(ServerClockSql);
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        return await ReadOrNullAsync(connection, serverId, McpCommandDeadlines.ReadSeconds, cancellationToken);
+    }
+
+    /// <summary>The same read on the caller's own connection and deadline.</summary>
+    public static async Task<ServerClock?> ReadOrNullAsync(
+        NpgsqlConnection connection, int serverId, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(ServerClockSql, connection) { CommandTimeout = timeoutSeconds };
         DarlingMcpReadParameters.AddInt(command, serverId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
