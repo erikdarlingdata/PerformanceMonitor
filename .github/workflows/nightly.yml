@@ -183,8 +183,8 @@ jobs:
             fi
             # A run that is still building this commit has no tag yet. A second run cancels its Linux and WPF checks (they share a
             # concurrency group per ref) and then replaces its release. A map-only run skips `build`, so it does not count.
-            # Only a first attempt on dev that may publish counts. `gh api` prints an error's body to stdout, so a failed lookup is emptied.
-            RUNS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/nightly.yml/runs?branch=dev&head_sha=${GITHUB_SHA}&event=workflow_dispatch&per_page=20" --jq ".workflow_runs[] | select(.status != \"completed\" and .run_attempt == 1 and .id < ${GITHUB_RUN_ID} and (.display_title | endswith(\"(no publish)\") | not)) | .id" 2>/dev/null) || RUNS=""
+            # Any attempt on dev that may publish counts. `gh api` prints an error's body to stdout, so a failed lookup is emptied.
+            RUNS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/nightly.yml/runs?branch=dev&head_sha=${GITHUB_SHA}&event=workflow_dispatch&per_page=20" --jq ".workflow_runs[] | select(.status != \"completed\" and .id < ${GITHUB_RUN_ID} and (.display_title | endswith(\"(no publish)\") | not)) | .id" 2>/dev/null) || RUNS=""
             for RUN in ${RUNS}; do
               BUILDS=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN}/jobs?per_page=100" --jq '[.jobs[] | select(.name == "build" and .conclusion != "skipped" and .conclusion != "failure" and .conclusion != "cancelled")] | length' 2>/dev/null) || BUILDS=0
               if [ "${BUILDS}" != "0" ]; then
@@ -2812,14 +2812,30 @@ jobs:
           fi
           echo "Windows and Linux versions match: ${windows_version}"
 
-      # A re-run attempt cannot create the release. On 11-22, attempts 2 and 3 of a nightly run deleted the nightly
-      # release and then got HTTP 403 from the create, which left no nightly at all, while a fresh run published a few
-      # minutes later. Stop before the delete, so the previous nightly stays up.
-      - name: Refuse to publish from a re-run attempt
-        if: github.run_attempt != '1'
+      # GitHub refuses this token (HTTP 403) a tag or release on a commit whose workflow files differ from dev's tip, so a
+      # throwaway tag asks before the previous release is deleted. A re-run of an older build must not replace a newer nightly.
+      - name: Check that this commit can become the nightly
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ steps.commit.outputs.SHA }}
+        shell: bash
         run: |
-          echo "::error::A re-run cannot create the nightly release (GitHub refuses the create with HTTP 403 after the delete). Start a fresh nightly run instead."
-          exit 1
+          set -euo pipefail
+          repo="repos/${GITHUB_REPOSITORY}"
+          published="$(git ls-remote --tags origin refs/tags/nightly)"
+          if [ -n "${published}" ]; then
+            newer="$(gh api "${repo}/compare/${SHA}...nightly" --jq .status)"
+            if [ "${newer}" = "ahead" ]; then
+              echo "::error::The published nightly is newer than ${SHA}. Start a fresh nightly run."
+              exit 1
+            fi
+          fi
+          probe="nightly-check-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if ! gh api "${repo}/git/refs" -f ref="refs/tags/${probe}" -f sha="${SHA}" --silent; then
+            echo "::error::GitHub refused a tag on ${SHA}. If a workflow file changed on dev since this build started, start a fresh nightly run."
+            exit 1
+          fi
+          gh api -X DELETE "${repo}/git/refs/tags/${probe}"
 
       - name: Delete previous nightly release
         env:

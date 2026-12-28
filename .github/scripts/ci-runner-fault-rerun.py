@@ -7,8 +7,8 @@ saves nothing. Re-running the failed jobs gets new runners.
 
 This script decides, from the GitHub API only, and re-runs only when ALL of these hold:
   - the run is a run of .github/workflows/pr.yml, judged by the run's `path` and not its display name, which a `run-name:` would
-    change (a re-run of a `Nightly Build` run could never publish, because nightly.yml's publish job refuses every attempt but the
-    first, so a faulted nightly needs a fresh dispatch);
+    change (GitHub re-runs a run only after all its jobs have ended, and a `Nightly Build` run has checks of over an hour, so a
+    fresh dispatch publishes sooner);
   - the run is not from a fork (`head_repository` differs from the repository): a re-run started with GITHUB_TOKEN may not fire the
     `workflow_run` completed event that fork-ci-result.yml relays a fork PR's result from, so a passing second attempt could leave
     the stale failure status;
@@ -184,8 +184,8 @@ def decide(repo: str, run_id: int, fetch, fetch_log) -> Decision:
     # A run's path can carry an `@ref` suffix (a run started from a reusable workflow), so compare the part before it.
     path = str(run.get("path") or "").split("@")[0]
     if path != RERUN_WORKFLOW_PATH:
-        return no(f"it is a run of {run.get('path')!r}, and only {RERUN_WORKFLOW_PATH!r} runs are re-run (a re-run cannot publish a "
-                  f"nightly, so a faulted nightly needs a fresh dispatch)")
+        return no(f"it is a run of {run.get('path')!r}, and only {RERUN_WORKFLOW_PATH!r} runs are re-run (for a faulted "
+                  f"nightly a fresh dispatch publishes sooner)")
     head_repo = (run.get("head_repository") or {}).get("full_name")
     base_repo = (run.get("repository") or {}).get("full_name") or repo
     if head_repo != base_repo:
