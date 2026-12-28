@@ -2822,7 +2822,8 @@ jobs:
         run: |
           set -euo pipefail
           repo="repos/${GITHUB_REPOSITORY}"
-          if [ -n "$(git ls-remote --tags origin refs/tags/nightly)" ]; then
+          published="$(git ls-remote --tags origin refs/tags/nightly)"
+          if [ -n "${published}" ]; then
             newer="$(gh api "${repo}/compare/${SHA}...nightly" --jq .status)"
             if [ "${newer}" = "ahead" ]; then
               echo "::error::The published nightly is newer than ${SHA}. Start a fresh nightly run."
