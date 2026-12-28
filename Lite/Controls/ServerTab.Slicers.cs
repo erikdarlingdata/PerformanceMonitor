@@ -129,14 +129,9 @@ public partial class ServerTab : UserControl
     {
         var read = Task.FromResult<DateTime?>(null);
         if (StripReadsOverride is not null) return read;
-        _ = ReadWhileShownAsync(() =>
-        {
-            /* Given by name: the wait for an archive slot knows no scope (ArchiveWatermarkCache). */
-            var token = ReadScope.Current;
-            return read = ProbeWindowFloorOrNullAsync(
-                () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc, cancellationToken: token)),
-                $"[{_server.DisplayName}] {relation}", startUtc, endUtc, token);
-        }, ReadScope.Pass);
+        _ = ReadWhileShownAsync(() => read = ProbeWindowFloorOrNullAsync(
+            () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc)),
+            $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ReadScope.Current), ReadScope.Pass);
         return read;
     }
 
