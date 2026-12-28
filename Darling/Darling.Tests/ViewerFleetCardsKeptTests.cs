@@ -51,7 +51,7 @@ public sealed class ViewerFleetCardsKeptTests
         var search = (TextBox)shell.FindName("OverviewSearchBox");
         search.Text = "gamma";
         LayOut(list);
-        Assert.Equal(1, list.Items.Count);
+        Assert.Same(facts[2], Assert.Single(list.Items));
         AssertKept(before, list, [facts[2]]);
 
         search.Text = "";
