@@ -275,8 +275,8 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
 
         if (!HasActiveFilters())
         {
-            ShowFilteredOutState(false);
             SetItemsSourcePreservingSort(_unfilteredData, fromRead);
+            ShowFilteredOutState(false);
             return;
         }
 
@@ -290,8 +290,9 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
             return true;
         }).ToList();
 
-        ShowFilteredOutState(_unfilteredData.Count > 0 && filteredData.Count == 0);
+        /* After the rows, because a grid that still waits for its read gets no such text. */
         SetItemsSourcePreservingSort(filteredData, fromRead);
+        ShowFilteredOutState(_unfilteredData.Count > 0 && filteredData.Count == 0);
     }
 
     /// <summary>The property each bound column shows, by its binding path, read once per path.</summary>

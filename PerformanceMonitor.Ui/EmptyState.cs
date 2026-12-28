@@ -319,11 +319,8 @@ public static class EmptyState
         ShowLoading(grid, true);
         if (!IsWaiting(grid))
         {
-            /* #8535: the grid's own binding watches its ItemsSource, not DependencyPropertyDescriptor.AddValueChanged. That one records the
-               grid in a table that lives as long as the process until RemoveValueChanged runs. A grid whose read never assigns rows (a sub-tab
-               never picked, a read that fails, a tab closed first) would stay in that table, and through the grid's column templates the whole
-               closed server tab with every chart's device-pixel bitmap. A binding keeps its listener on the grid itself, so it is collected
-               with the grid. */
+            /* #8535: a binding, because its listener stays on the grid and is collected with it. DependencyPropertyDescriptor.AddValueChanged
+               keeps the grid, and with it the closed server tab, in a table that lives as long as the process. */
             BindingOperations.SetBinding(grid, RowsArrivedWatchProperty, new Binding
             {
                 Source = grid,
@@ -354,9 +351,15 @@ public static class EmptyState
     /// <summary>#13885: ends "Loading..." on a grid whose pass failed. A grid on screen says <see cref="NotLoadedText"/> until its next answer.</summary>
     internal static void EndUnread(DataGrid grid)
     {
+        var older = Anchor(grid).Parent is Grid cell ? MessagesBeside(grid, cell).Where(m => m.Clip == Geometry.Empty).ToList() : [];
         ShowLoading(grid, false);
         if (grid.Visibility == Visibility.Visible)
         {
+            foreach (var message in older)
+            {
+                message.SetCurrentValue(UIElement.VisibilityProperty, Visibility.Collapsed); // about the earlier pick, its next read sets it again
+            }
+
             Show(grid, isEmpty: true, NotLoadedText);
             grid.SetValue(SaysNotLoadedProperty, true);
         }

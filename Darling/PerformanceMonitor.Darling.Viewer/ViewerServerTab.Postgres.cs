@@ -1297,6 +1297,8 @@ public partial class ViewerServerTab
     private (DateTime Start, DateTime End) _pgLogWindow;
     private ComparisonChoice? _pgLogChoice;
     private bool _pgLogSelecting;
+    /* Every lock wait row carries the same choice, so the picked row is found again by its name. The grid drops its selection while it loads. */
+    private string? _pgLogPickedRow;
     private readonly PgLogLatestRead _pgLogSummaryReads = new();
     private readonly PgLogLatestRead _pgLogEventReads = new();
 
@@ -1392,11 +1394,9 @@ public partial class ViewerServerTab
             var cleared = kept != _pgLogFilter;
             _pgLogFilter = kept;
 
-            /* Every lock wait row carries the same choice, so the row picked before is found by its name. */
-            var picked = (PgLogSummaryGrid.SelectedItem as PgLogSummaryRow)?.Name;
             _pgLogSelecting = true;
             PgLogSummaryGrid.ItemsSource = rows;
-            PgLogSummaryGrid.SelectedItem = kept is null ? null : rows.Where(r => r.Filter == kept).OrderByDescending(r => r.Name == picked).First();
+            PgLogSummaryGrid.SelectedItem = kept is null ? null : rows.Where(r => r.Filter == kept).OrderByDescending(r => r.Name == _pgLogPickedRow).First();
             _pgLogSelecting = false;
 
             PgLogSummaryNote.Text = from == startUtc ? string.Empty : "Newest 7 days of the range.";
@@ -1437,7 +1437,13 @@ public partial class ViewerServerTab
 
     private async void PgLogSummaryGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_pgLogSelecting || PgLogSummaryGrid.SelectedItem is not PgLogSummaryRow { Filter: { } filter } || filter == _pgLogFilter)
+        if (_pgLogSelecting || PgLogSummaryGrid.SelectedItem is not PgLogSummaryRow { Filter: { } filter } row)
+        {
+            return;
+        }
+
+        _pgLogPickedRow = row.Name;
+        if (filter == _pgLogFilter)
         {
             return;
         }
@@ -1449,6 +1455,7 @@ public partial class ViewerServerTab
     private async void PgLogClearFilter_Click(object sender, RoutedEventArgs e)
     {
         _pgLogFilter = null;
+        _pgLogPickedRow = null;
         _pgLogSelecting = true;
         PgLogSummaryGrid.SelectedItem = null;
         _pgLogSelecting = false;

@@ -605,6 +605,7 @@ public partial class ViewerServerTab : UserControl
         {
             /* A failure that escapes the refresh is reported by the shell under this server's name. The sub-tab it was loading is
                still on its loading look: "Loading..." does not outlive the refresh, and the Overview's lanes say they did not load. */
+            EnterPickedRead(); // #13885: a pick made during the load is not read either
             FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject, failed: true);
             ShowOverviewNotLoaded(InnerTabs.SelectedIndex);
             throw;

@@ -227,6 +227,11 @@ public sealed class FirstPaintLoadingTests
             Assert.False(EmptyState.IsShowingLoading(grid));
             Assert.Equal(["e", "d"], Names(grid));
             Assert.Null(message.Clip);
+
+            choice = "month";
+            first.Show(cell);
+            rows.UpdateData([new("a", 9)]);
+            Assert.Contains(cell.Children.OfType<TextBlock>(), t => t.Name.StartsWith(EmptyState.FilteredOutElementName, StringComparison.Ordinal) && t.Visibility == Visibility.Visible);
         });
 
     /// <summary>#13885: an answer read for the choice before changes nothing, nor does the end of its pass. A pass that ends without an answer shows no old rows, and the
@@ -301,9 +306,15 @@ public sealed class FirstPaintLoadingTests
             var cell = new Grid();
             cell.Children.Add(collapsed);
             cell.Children.Add(message);
+            var shown = ItemGrid("ShownGrid");
+            var shownMessage = new TextBlock { Name = "ShownNoDataMessage", Text = "The first range was empty." };
+            var shownCell = new Grid();
+            shownCell.Children.Add(shown);
+            shownCell.Children.Add(shownMessage);
             var root = new StackPanel();
             root.Children.Add(stacked);
             root.Children.Add(cell);
+            root.Children.Add(shownCell);
             var choice = "day";
             var first = new FirstPaintLoading(new ChartRenderHelper(), _ => { }) { ChoiceOf = _ => choice };
             var window = new Window { Content = root, Width = 400, Height = 300 };
@@ -312,6 +323,7 @@ public sealed class FirstPaintLoadingTests
                 StaTestThread.ShowOffScreen(window);
                 first.Show(root);
                 stacked.ItemsSource = new List<Item> { new("day", 1) };
+                shown.ItemsSource = new List<Item>();
                 collapsed.ItemsSource = new List<Item>();
                 collapsed.Visibility = Visibility.Collapsed;
                 Assert.Equal(["day"], Names(stacked));
@@ -326,6 +338,7 @@ public sealed class FirstPaintLoadingTests
                 first.Resolve(root, failed: true);
                 Assert.False(EmptyState.IsShowingLoading(stacked));
                 Assert.Equal(EmptyState.NotLoadedText, Said()?.Text);
+                Assert.Equal([EmptyState.NotLoadedText], shownCell.Children.OfType<TextBlock>().Where(t => t.Visibility == Visibility.Visible).Select(t => t.Text));
 
                 stacked.ItemsSource = new List<Item> { new("week", 1) };
                 Assert.Equal(["week"], Names(stacked));

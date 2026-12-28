@@ -181,10 +181,14 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
         if (!another || (_data.Count == 0 && _emptyText is null)) return;
 
         _isLoading = true;
-        /* Only this strip's own sentence goes: a comparison writes to the same element. */
-        if (_emptyText is { } text && EmptyMessage is { } host && host.Text == PerformanceMonitor.Ui.EmptyState.ShownText(text))
+        if (_emptyText is { } text && EmptyMessage is { } host)
         {
-            host.Visibility = Visibility.Collapsed;
+            Visibility = Visibility.Visible; // it stood collapsed while the host showed its sentence
+            /* Only this strip's own sentence goes: a comparison writes to the same element. */
+            if (host.Text == PerformanceMonitor.Ui.EmptyState.ShownText(text))
+            {
+                host.Visibility = Visibility.Collapsed;
+            }
         }
 
         UpdateRangeLabel();
