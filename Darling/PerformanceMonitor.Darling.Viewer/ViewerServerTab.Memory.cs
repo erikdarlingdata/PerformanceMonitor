@@ -615,6 +615,8 @@ public partial class ViewerServerTab
             ShowChartLegend(MemoryPressureEventsChart);
         }
 
+        /* #13855: empty axes read as a chart that failed to draw. An unwatched range replaces this sentence with its own. */
+        EmptyState.Show(MemoryPressureEventsChart, !hasData, MemoryPressureBars.EmptyText(data.Count), clearOfBaseline: true);
         MemoryPressureEventsChart.Refresh();
     }
 

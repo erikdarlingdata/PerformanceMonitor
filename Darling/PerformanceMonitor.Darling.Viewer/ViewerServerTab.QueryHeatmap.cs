@@ -257,7 +257,7 @@ public partial class ViewerServerTab
         {
             var t = ViewerTimeHelper.ForDisplay(result.TimeBuckets[i]);
             return t.ToString("M/d HH:mm");
-        }, horizontal: true);
+        }, horizontal: true, timeOf: i => ViewerTimeHelper.ForDisplay(result.TimeBuckets[i]));
         QueryHeatmapChart.Plot.Axes.Bottom.TickGenerator = xTicks;
         QueryHeatmapChart.Plot.Axes.Bottom.TickLabelStyle.ForeColor = QueryHeatmapChart.Plot.Axes.Left.TickLabelStyle.ForeColor;
 

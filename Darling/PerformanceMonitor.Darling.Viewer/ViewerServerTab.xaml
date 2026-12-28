@@ -884,7 +884,7 @@
                                     <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Binding="{Binding Status}" Width="80">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Status" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Status" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Binding="{Binding ElapsedTimeFormatted}" Width="120" SortMemberPath="TotalElapsedTimeMs">
+                                    <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Binding="{Binding ElapsedTimeFormatted, Converter={x:Static ui:ElapsedTimeShownConverter.Instance}}" ClipboardContentBinding="{Binding ElapsedTimeFormatted}" Width="120" SortMemberPath="TotalElapsedTimeMs">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ElapsedTimeFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Elapsed" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding CpuTimeMs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80">
@@ -995,7 +995,7 @@
                                     <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Host" Binding="{Binding HostName}" Width="110"/>
                                     <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Program" Binding="{Binding ProgramName}" Width="140"/>
                                     <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Status" Binding="{Binding Status}" Width="80"/>
-                                    <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Elapsed" Binding="{Binding ElapsedTimeFormatted}" Width="120" SortMemberPath="TotalElapsedTimeMs"/>
+                                    <DataGridTextColumn ElementStyle="{StaticResource TrimmedCell}" Header="Elapsed" Binding="{Binding ElapsedTimeFormatted, Converter={x:Static ui:ElapsedTimeShownConverter.Instance}}" ClipboardContentBinding="{Binding ElapsedTimeFormatted}" Width="120" SortMemberPath="TotalElapsedTimeMs"/>
                                     <DataGridTextColumn Header="CPU (ms)" Binding="{Binding CpuTimeMs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80"/>
                                     <DataGridTextColumn Header="Logical Reads" Binding="{Binding LogicalReads, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="95"/>
                                     <DataGridTextColumn Header="Reads" Binding="{Binding Reads, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="70"/>
@@ -6466,7 +6466,7 @@
                      PostgreSQL that loads the module. On most servers exactly one of the two has
                      rows, and which one it is says which instrument the server offers. -->
                 <StackPanel Grid.Row="2">
-                    <TextBlock Text="Sampled Waits (pg_wait_sampling)" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
+                    <TextBlock Text="Sampled Waits" FontWeight="SemiBold" Margin="0,10,0,2" Foreground="{DynamicResource ForegroundBrush}"/>
                     <TextBlock x:Name="PgWaitSamplingNote" FontSize="12" Margin="0,0,0,8" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgWaitSamplingDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"

@@ -111,7 +111,7 @@ export const READ_FIELDS = {
         { key: "database_name", label: "Database", name: true },
         { key: "status", label: "Status" },
         { key: "cpu_time_ms", label: "CPU", format: "ms" },
-        { key: "elapsed_time_formatted", label: "Elapsed" },
+        { key: "elapsed_time_formatted", label: "Elapsed", format: "elapsed", nullKey: "elapsed_time_note", nullText: "over 24 d 20:31:23" },
         { key: "wait_type", label: "Wait" },
         { key: "blocking_session_id", label: "Blocked by", format: "int" },
       ],

@@ -53,6 +53,10 @@ namespace PerformanceMonitor.Ui
             });
         }
 
+        /// <summary>The sentence of a chart with no bar: no sample at all, or none that reached an indicator of 2 (the web's words, #13855).</summary>
+        public static string EmptyText(int samples) =>
+            samples == 0 ? "No memory pressure events in this window." : "No sample in this window reached medium pressure.";
+
         /// <summary>By a stack's position, the start of the hour it counts, which the hover and the CSV export name (#13821).</summary>
         internal static Dictionary<double, double> HourByPosition(IEnumerable<MemoryPressureHour> hours)
         {
