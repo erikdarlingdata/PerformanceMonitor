@@ -16,7 +16,6 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
-using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -50,6 +49,10 @@ public sealed record SchemaDatabaseWrite(
     /// baseline. Its current versions are closed in the same transaction, so they age out with the retention window.
     /// </summary>
     public SchemaHistoryKey? MovedFrom { get; init; }
+
+    /// <summary>The database is still in the group <see cref="MovedFrom"/> names: only the id that keys its history is new
+    /// (<see cref="SchemaHistoryKey.IdFor"/>, #13907), so the stored versions can move along.</summary>
+    public bool SameGroup { get; init; }
 }
 
 /// <summary>What one <see cref="SchemaVersionStore.ApplyAsync"/> wrote: new versions (drops included) and how many of them were drops.</summary>
@@ -238,7 +241,7 @@ WHERE {keyPredicate} AND database_name = $2 AND valid_to IS NULL", c, tx) { Comm
        wrote it, it is this database's and moves whole. Otherwise it stays for CloseMovedHistoryAsync. */
     private static async Task CarryHistoryAsync(NpgsqlConnection c, NpgsqlTransaction tx, SchemaDatabaseWrite w, SchemaHistoryKey moved, CancellationToken ct)
     {
-        if (moved.AgGroupId is not { } from || w.Key.AgGroupId is not { } to || !AgAlertPolicy.IdSaysOnlyTheName(w.Key.AgName, from.ToString()))
+        if (!w.SameGroup || moved.AgGroupId is not { } from || w.Key.AgGroupId is not { } to)
         {
             return;
         }
