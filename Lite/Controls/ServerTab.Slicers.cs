@@ -194,6 +194,12 @@ public partial class ServerTab : UserControl
                 EmptyStrip(strip, failure ?? PerformanceMonitor.Ui.ComparisonBaselineNote.StripNotLoaded);
                 break;
         }
+
+        /* #13885: no newer load reads the strip for this choice, so it does not go on saying "Loading...". */
+        if (strip.IsShowingLoading && mine.OwnsStrip && PerformanceMonitor.Ui.ReadChoice.IsCurrent)
+        {
+            EmptyStrip(strip, failure ?? PerformanceMonitor.Ui.ComparisonBaselineNote.StripNotLoaded);
+        }
     }
 
     private void EmptyStrip(Controls.TimeRangeSlicerControl strip, string sentence)

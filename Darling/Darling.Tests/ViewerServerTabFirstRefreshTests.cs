@@ -261,6 +261,34 @@ public sealed class ViewerServerTabFirstRefreshTests
         Assert.True(panel.IsWaiting);
     });
 
+    /// <summary>#13885: the same for a grid. Selecting the tab again after that changes nothing, because the range is the same.</summary>
+    [Fact]
+    public void ATabShownAfterARangeWasAppliedToAll_SaysLoadingInPlaceOfItsRows() => RunThemed(async () =>
+    {
+        var w = Shell();
+        var tab = NewTab(false, "applied-grid-alias");
+        ((TabControl)tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.QueriesInnerTabIndex;
+        tab.ShowPickedChoice();
+        var grid = (DataGrid)tab.FindName("QueryStatsGrid");
+        grid.ItemsSource = new[] { "row" };
+        tab.ShowPickedChoice();
+
+        var tabs = (TabControl)w.FindName("MainTabs");
+        var item = new TabItem { Header = new StackPanel(), Content = tab };
+        tabs.Items.Add(item);
+        tab.ApplyExternalTimeRange(TimeRangePresets.Find("1w")!);
+        Assert.Single(grid.Items);
+
+        tabs.SelectedItem = item;
+        await Task.Yield();
+        Assert.True(EmptyState.IsShowingLoading(grid));
+        Assert.Empty(grid.Items);
+
+        grid.ItemsSource = new[] { "newer row" };
+        tab.ShowPickedChoice();
+        Assert.Single(grid.Items);
+    });
+
     /// <summary>A server list reload with no sidebar row (the search matches none) loads the FinOps or Recommendations tab on screen when its server is gone
     /// (#13688), and starts nothing when that server is still listed. The test holds the fleet lane, so a load asked for is one more pass of it.</summary>
     [Theory]

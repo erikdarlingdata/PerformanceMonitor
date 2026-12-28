@@ -538,6 +538,7 @@ public partial class ViewerServerTab
             _suppressDrillDownAutoRefresh = false;
         }
 
+        ShowPickedChoice();
         /* This server's clock, so the picker draws the held window in the tab's display zone. */
         await RefreshServerClockAsync();
         ApplyServerClockToHelper();
@@ -600,6 +601,7 @@ public partial class ViewerServerTab
             _suppressDrillDownAutoRefresh = false;
         }
 
+        ShowPickedChoice();
         await RefreshServerClockAsync();
         ApplyServerClockToHelper();
         RefreshRangePicker();

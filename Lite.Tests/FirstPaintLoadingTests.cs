@@ -281,6 +281,54 @@ public sealed class FirstPaintLoadingTests
             }
         });
 
+    /// <summary>#13885: a grid in a StackPanel has a place for the texts too. The message beside a collapsed grid gives way to "Loading...". A pass that
+    /// failed as a whole says so until the next answer, also on a grid without a filter manager.</summary>
+    [Fact]
+    public void AFailedPass_SaysSoOnAGridInAnyParent_UntilTheNextAnswer() =>
+        StaTestThread.Run(() =>
+        {
+            var stacked = ItemGrid("StackedGrid");
+            var collapsed = ItemGrid("CollapsedGrid");
+            var message = new TextBlock { Name = "CollapsedNoDataMessage", Text = "About the first range." };
+            var cell = new Grid();
+            cell.Children.Add(collapsed);
+            cell.Children.Add(message);
+            var root = new StackPanel();
+            root.Children.Add(stacked);
+            root.Children.Add(cell);
+            var choice = "day";
+            var first = new FirstPaintLoading(new ChartRenderHelper(), _ => { }) { ChoiceOf = _ => choice };
+            var window = new Window { Content = root, Width = 400, Height = 300 };
+            try
+            {
+                StaTestThread.ShowOffScreen(window);
+                first.Show(root);
+                stacked.ItemsSource = new List<Item> { new("day", 1) };
+                collapsed.ItemsSource = new List<Item>();
+                collapsed.Visibility = Visibility.Collapsed;
+                Assert.Equal(["day"], Names(stacked));
+
+                choice = "week";
+                first.Show(root);
+                Assert.True(EmptyState.IsShowingLoading(stacked));
+                Assert.Empty(Names(stacked));
+                Assert.True(message.Clip?.IsEmpty());
+
+                TextBlock? Said() => ((Grid)stacked.Parent).Children.OfType<TextBlock>().SingleOrDefault(t => t.Visibility == Visibility.Visible);
+                first.Resolve(root, failed: true);
+                Assert.False(EmptyState.IsShowingLoading(stacked));
+                Assert.Equal(EmptyState.NotLoadedText, Said()?.Text);
+
+                stacked.ItemsSource = new List<Item> { new("week", 1) };
+                Assert.Equal(["week"], Names(stacked));
+                Assert.Null(Said());
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
     /// <summary>#13885: a grid no pick changes keeps its rows.</summary>
     [Fact]
     public void AGridThatDoesNotDependOnThePick_KeepsItsRows() =>

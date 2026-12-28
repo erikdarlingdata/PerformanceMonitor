@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -102,7 +103,8 @@ public sealed class FirstPaintLoading
                 }
                 else if ((read || grid.IsVisible || grid.Visibility != Visibility.Visible) && EmptyState.IsShowingLoading(grid))
                 {
-                    EmptyState.ShowLoading(grid, false);
+                    if (failed) EmptyState.EndUnread(grid);
+                    else EmptyState.ShowLoading(grid, false);
                 }
 
                 return;
@@ -139,7 +141,8 @@ public sealed class FirstPaintLoading
                 return;
         }
 
-        foreach (var child in LogicalTreeHelper.GetChildren(node))
+        /* A list, because a grid under this node can get a cell of its own on the way. */
+        foreach (var child in LogicalTreeHelper.GetChildren(node).Cast<object>().ToList())
         {
             if (child is DependencyObject next)
             {

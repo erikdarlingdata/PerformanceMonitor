@@ -20,6 +20,7 @@ using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Notifications;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -172,7 +173,7 @@ public sealed class ViewerOlderAnswerTests
         internal (DateTime StartUtc, DateTime EndUtc) HistoryRange => _tab.RowsRangeUtc(_grid);
 
         /// <summary>The rows on screen, and whether the grid and its strip say "Loading...".</summary>
-        internal (int Rows, bool Grid, bool Strip) Shown => (_grid.Items.Count, EmptyState.IsShowingLoading(_grid), Strip.IsShowingLoading);
+        internal (int Rows, bool Grid, bool Strip) Shown => (_grid.Items.Count, SaysLoading(_grid), Strip.IsShowingLoading);
 
         /// <summary><see cref="ChooseRange"/> as the picker's handler does it, with the tab's grids.</summary>
         internal void PickRange(string range)
@@ -572,6 +573,168 @@ public sealed class ViewerOlderAnswerTests
         await Assert.ThrowsAnyAsync<Exception>(() => load);
         await SettleAsync();
         Assert.Equal((0, false, false), held.Shown);
+        Assert.NotNull(held.ComparisonSays);
+
+        /* The failure's sentence is about the pick before. */
+        held.PickRange("4h");
+        Assert.NotNull(held.ComparisonSays);
+        held.PickRange("1w");
+        await SettleAsync();
+        Assert.Equal((0, true, true), held.Shown);
+        Assert.Null(held.ComparisonSays);
+    });
+
+    /// <summary>Whether a person can see "Loading..." over the grid: a text that is there can still be clipped away.</summary>
+    private static bool SaysLoading(DataGrid grid)
+    {
+        FrameworkElement placed = grid;
+        while (placed.Parent is Border border)
+        {
+            placed = border;
+        }
+
+        return placed.Parent is Grid cell && cell.Children.OfType<TextBlock>().Any(t =>
+            t.Name == EmptyState.LoadingElementName + "_" + grid.Name && t.Visibility == Visibility.Visible && t.Clip is null);
+    }
+
+    private static IEnumerable<DataGrid> GridsUnder(DependencyObject node) => node switch
+    {
+        DataGrid grid => [grid],
+        UserControl => [],
+        _ => LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>().SelectMany(GridsUnder),
+    };
+
+    /// <summary>#13885: on every page of the real tab, a grid whose answer the picked range decides gives its rows up for "Loading...", whatever control it
+    /// stands in, and any other grid keeps them. The two ranges end at the same time.</summary>
+    [Fact]
+    public void EveryGridOfTheRange_SaysLoadingForAnotherRange_AndTheOthersKeepTheirRows() => RunThemed(() =>
+    {
+        var tab = PostgresTab();
+        object? ChoiceOf(DataGrid grid) => typeof(ViewerServerTab).GetMethod("ChoiceOf", Private)?.Invoke(tab, [grid]);
+        void Pick(int startHour)
+        {
+            tab.SetToolbarWindowUtc(Day.AddHours(startHour), Day.AddHours(12));
+            tab.ShowPickedChoice();
+        }
+
+        var changed = new List<string>();
+        var kept = new List<string>();
+        var wrong = new List<string>();
+        for (var page = 0; page < tab.InnerTabs.Items.Count; page++)
+        {
+            tab.InnerTabs.SelectedIndex = page;
+            var grids = GridsUnder((DependencyObject)((TabItem)tab.InnerTabs.Items[page]).Content).ToList();
+            Pick(0);
+            foreach (var grid in grids)
+            {
+                grid.ItemsSource = new[] { "row" };
+            }
+
+            Pick(0);
+            var before = grids.Select(ChoiceOf).ToList();
+            Pick(6);
+            for (var i = 0; i < grids.Count; i++)
+            {
+                var ofTheRange = !Equals(before[i], ChoiceOf(grids[i]));
+                (ofTheRange ? changed : kept).Add(grids[i].Name);
+                if ((grids[i].Items.Count, SaysLoading(grids[i])) != (ofTheRange ? (0, true) : (1, false)))
+                {
+                    wrong.Add(grids[i].Name);
+                }
+            }
+        }
+
+        Assert.Empty(wrong);
+        Assert.Contains("PgWaitStatsGrid", changed);
+        Assert.Contains("CloudEventsGrid", changed);
+        Assert.Contains("PgBlockingCyclesGrid", changed);
+        Assert.Contains("PgCapacityForecastGrid", kept);
+        return Task.CompletedTask;
+    });
+
+    /// <summary>#13885: an alert's link opens the grid that is on screen already. The older rows go before the link's first read.</summary>
+    [Fact]
+    public void AnIncidentLink_ToTheGridOnScreen_HidesItsOlderRows() => RunThemed(async () =>
+    {
+        var tab = PostgresTab(engineKind: null);
+        tab.InnerTabs.SelectedIndex = ViewerServerTab.BlockingInnerTabIndex;
+        var grid = (DataGrid)tab.FindName("DeadlockGrid");
+        tab.SetToolbarWindowUtc(Day, Day.AddHours(3));
+        tab.ShowPickedChoice();
+        grid.ItemsSource = new[] { "row" };
+        Assert.Single(grid.Items);
+
+        var link = tab.DeepLinkToIncidentAsync(AlertChainView.Deadlocks, Day.AddHours(3), Day.AddHours(6));
+        Assert.True(SaysLoading(grid));
+        Assert.Empty(grid.Items);
+        await Record.ExceptionAsync(() => link);
+    });
+
+    /// <summary>#13885: only the strip's read fails after the range went away and came back. The strip does not go on saying "Loading...".</summary>
+    [Fact]
+    public void AStripWhoseOwnReadFails_DoesNotGoOnLoading_WhenThePickCameBack() => RunThemed(async () =>
+    {
+        var held = new HeldGrid("Top Queries", holdStrip: true);
+        held.PickRange("1w");
+        var load = await held.LoadAsync(Day);
+        held.Reads[0].Answer(held.NewRow());
+        await UntilAsync(() => held.StripReads.Count == 1);
+        held.StripReads[0].Answer();
+        await load;
+        await held.PickSecondHalfAsync(Day);
+        held.Reads[1].Answer(held.NewRow());
+        await SettleAsync();
+
+        held.PickRange("4h");
+        held.PickRange("1w");
+        Assert.True(held.Strip.IsShowingLoading);
+        load = await held.LoadAsync(Day);
+        held.Reads[2].Answer(held.NewRow());
+        await UntilAsync(() => held.StripReads.Count == 2);
+        held.StripReads[1].Fail();
+        await Record.ExceptionAsync(() => load);
+        await SettleAsync();
+        Assert.False(held.Strip.IsShowingLoading);
+    });
+
+    /// <summary>#13885: a log filter's read of the range before does not answer for the newer pick, and a filter set before the newer pick's load
+    /// starts no read of the old range.</summary>
+    [Fact]
+    public void ALogFilterReadOfTheRangeBefore_LeavesLoadingForTheNewerPick() => RunThemed(async () =>
+    {
+        var tab = PostgresTab();
+        var reads = new List<TaskCompletionSource<DarlingPgLogEventReader.PgLogEventsPage>>();
+        tab.PgLogEventsReadOverride = _ =>
+        {
+            reads.Add(new());
+            return reads[^1].Task;
+        };
+        tab.PgWatchedReadOverride = _ => Task.FromResult(new WatchVerdict(WatchKind.NotWatched, "Not watched."));
+        Task Call(string method, params object?[] arguments) => (Task)typeof(ViewerServerTab).GetMethod(method, Private)!.Invoke(tab, arguments)!;
+        void Pick(int hours)
+        {
+            tab.SetToolbarWindowUtc(Day, Day.AddHours(hours));
+            tab.ShowPickedChoice();
+        }
+
+        tab.InnerTabs.SelectedIndex = ViewerServerTab.PgActivityInnerTabIndex;
+        Pick(3);
+        var load = Call("LoadPgLogEventsAsync", Day, Day.AddHours(3), null);
+        reads[0].SetResult(new([], 0));
+        await load;
+        Assert.False(SaysLoading(tab.PgLogEventsGrid));
+
+        var older = Call("ReloadPgLogEventsAsync");
+        Pick(6);
+        Assert.True(SaysLoading(tab.PgLogEventsGrid));
+        var before = reads.Count;
+        reads[^1].SetResult(new([], 0));
+        await older;
+        Assert.True(SaysLoading(tab.PgLogEventsGrid));
+
+        var early = Call("ReloadPgLogEventsAsync");
+        Assert.Equal(before, reads.Count);
+        await early;
     });
 
     /// <summary>#13806: a failed load or pick takes the rows of the earlier range away and says so, until the next good read. A failed load takes the

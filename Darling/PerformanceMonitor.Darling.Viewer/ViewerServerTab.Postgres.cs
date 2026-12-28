@@ -839,6 +839,7 @@ public partial class ViewerServerTab
             _suppressDrillDownAutoRefresh = false;
         }
 
+        ShowPickedChoice();
         /* This server's clock, so the picker draws the held window in the tab's display zone. */
         await RefreshServerClockAsync();
         ApplyServerClockToHelper();
@@ -1283,6 +1284,7 @@ public partial class ViewerServerTab
         }
 
         _pgLogWindow = (startUtc, endUtc);
+        _pgLogChoice = PickedChoice;
         /* Not awaited: a slow summary never holds the events grid. It catches its own failures. */
         _ = ShowPgLogSummaryAsync(startUtc, endUtc);
         await ShowPgLogEventsAsync(startUtc, endUtc, timer);
@@ -1290,6 +1292,7 @@ public partial class ViewerServerTab
 
     private PgLogFilterChoice? _pgLogFilter;
     private (DateTime Start, DateTime End) _pgLogWindow;
+    private ComparisonChoice? _pgLogChoice;
     private bool _pgLogSelecting;
     private readonly PgLogLatestRead _pgLogSummaryReads = new();
     private readonly PgLogLatestRead _pgLogEventReads = new();
@@ -1451,6 +1454,12 @@ public partial class ViewerServerTab
 
     private async Task ReloadPgLogEventsAsync()
     {
+        if (_pgLogChoice is { } read && read != PickedChoice)
+        {
+            return; // #13885: the load of the newer pick reads with this filter
+        }
+
+        EnterPickedRead();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {

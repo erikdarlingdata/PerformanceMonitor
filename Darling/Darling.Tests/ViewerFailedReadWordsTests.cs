@@ -67,6 +67,33 @@ public sealed class ViewerFailedReadWordsTests
         Assert.Contains("failed", earlierRows ? banner.Text : EmptyState.GetText(tab.LongQueryCompletionsGrid), StringComparison.Ordinal);
     });
 
+    /// <summary>#13885: the read fails after another range was picked. The rows of the range before go, and the grid says that the read failed.</summary>
+    [Fact]
+    public void AFailedLongQueriesRead_OfAnotherPick_KeepsNoOlderRows() => OnTab(async tab =>
+    {
+        void Pick(int hours)
+        {
+            var day = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+            tab.SetToolbarWindowUtc(day, day.AddHours(hours));
+            tab.ShowPickedChoice();
+        }
+
+        tab.InnerTabs.SelectedIndex = ViewerServerTab.LongQueriesInnerTabIndex;
+        var grid = tab.LongQueryCompletionsGrid;
+        var rows = (DataGridFilterManager<ViewerLongQueryRow>)typeof(ViewerServerTab).GetField("_longQueryFilterMgr", Private)!.GetValue(tab)!;
+        Pick(3);
+        rows.UpdateData([new ViewerLongQueryRow()]);
+        Pick(6);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => (Task)typeof(ViewerServerTab).GetMethod("LoadLongQueriesAsync", Private)!.Invoke(tab, [null])!);
+
+        Assert.Equal(Visibility.Collapsed, tab.LongQueriesTruncationBanner.Visibility);
+        Assert.Empty(rows.UnfilteredRows!);
+        Assert.False(EmptyState.IsShowingLoading(grid));
+        Assert.Contains("failed", EmptyState.GetText(grid), StringComparison.Ordinal);
+        Assert.True(EmptyState.HoldsText(grid, EmptyState.GetText(grid)!));
+    });
+
     /// <summary>The store takes the connection and never answers, so the load is held until a newer one has begun. Then it is hung up on.</summary>
     [Fact]
     public void ALongQueriesLoadThatFailsAfterANewerOneBegan_SaysNothing()

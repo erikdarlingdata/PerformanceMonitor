@@ -558,6 +558,7 @@ public partial class ViewerServerTab
            OnAutoRefreshTick (#4766). */
         if (IsVisible)
         {
+            ShowPickedChoice();
             _ = RefreshActiveInnerTabAsync();
         }
     }
@@ -566,7 +567,8 @@ public partial class ViewerServerTab
     /// Scopes the toolbar to an explicit naive-UTC <c>[from, to)</c> window for the Performance Calendar day drill. Holds
     /// it as a fixed range drawn in the display zone, so <see cref="GetWindowUtc"/> returns exactly that window.
     /// Runs under <see cref="_suppressRangeEvents"/>: no reload, the caller loads the target tab. Like
-    /// <see cref="ApplyExternalTimeRange"/> without the reload.
+    /// <see cref="ApplyExternalTimeRange"/> without the reload. The caller selects its tab and then calls <see cref="ShowPickedChoice"/>,
+    /// because the tab can be on screen already (#13885).
     /// </summary>
     internal void SetToolbarWindowUtc(DateTime fromUtc, DateTime toUtc)
     {

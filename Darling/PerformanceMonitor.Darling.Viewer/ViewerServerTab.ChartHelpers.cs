@@ -27,7 +27,11 @@ public partial class ViewerServerTab
         QueriesSubTabControl, FileIoSubTabs, BlockingSubTabs, SystemEventsSubTabControl)
         { ChoiceOf = ChoiceOf };
 
-    private void ShowFirstPaintLoading() => FirstPaint.Show((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+    private void ShowFirstPaintLoading()
+    {
+        ClearOlderNotLoadedTexts();
+        FirstPaint.Show((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+    }
 
     /// <summary>What a person has picked now: the range, the databases and the query tag. A range that slides with now stays the same choice.</summary>
     private ComparisonChoice PickedChoice => CurrentComparisonChoice with { Compare = 0 };
@@ -35,6 +39,7 @@ public partial class ViewerServerTab
     private HashSet<FrameworkElement>? _readWithTag;
     private HashSet<FrameworkElement>? _readByDatabaseOnly;
     private HashSet<FrameworkElement>? _readWithoutPick;
+    private HashSet<FrameworkElement>? _readByRangeEnd;
 
     /// <summary>#13885: the part of <see cref="PickedChoice"/> that decides what <paramref name="surface"/> shows.</summary>
     private object? ChoiceOf(FrameworkElement surface)
@@ -47,8 +52,21 @@ public partial class ViewerServerTab
             HeaviestCollectorsGrid, AlertingReadsGrid, PgCollectionCaveatsGrid, PgAlertingReadsGrid, PgCollectorHealthGrid, PgSecurityChecksGrid,
             PgConfigAuditGrid, PgServerConfigGrid, PgLoggingAuditGrid, PgIndexCandidateResultsGrid];
 
+        _readByRangeEnd ??= [PgCapacityForecastGrid, PgDatabaseGrowthGrid, PgPatroniGrid, PgPatroniPromotionsGrid];
+
         if (_readWithoutPick.Contains(surface)) return null;
         var picked = PickedChoice;
+        if (_readByRangeEnd.Contains(surface))
+        {
+            /* A range that ends now keeps its answer whatever its start. */
+            return picked.Range.Kind switch
+            {
+                TimeRangeKind.Fixed => picked.Range.EndUtc,
+                TimeRangeKind.Calendar => picked.Range.Period,
+                _ => null,
+            };
+        }
+
         return _readByDatabaseOnly.Contains(surface) ? picked.Databases : _readWithTag.Contains(surface) ? picked : picked with { Tag = null };
     }
 

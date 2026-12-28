@@ -18,6 +18,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Notifications;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
@@ -305,7 +306,15 @@ public sealed class StripGridOlderAnswerTests : IDisposable
     [InlineData("Deadlock")]
     public Task AnotherRange_ShowsLoading_UntilTheReadOfTheNewestPickEnds(string grid) => WithTabAsync(async tab =>
     {
-        void Pick(DateTime start) => tab.SetTimeRange(TimeRangeSpec.FixedRange(start, start.AddDays(1)));
+        void Pick(DateTime start)
+        {
+            /* The tab is not loaded, so the picker's handler starts no read. */
+            var suppress = typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!;
+            suppress.SetValue(tab, false);
+            tab.SetTimeRange(TimeRangeSpec.FixedRange(start, start.AddDays(1)));
+            suppress.SetValue(tab, true);
+        }
+
         ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = grid == "ActiveQueries" ? ServerTab.QueriesTabIndex : ServerTab.BlockingTabIndex;
         var held = new HeldGrid(tab, grid);
         var rows = (DataGrid)tab.FindName(grid switch { "BlockedProcess" => "BlockedProcessReportGrid", "Deadlock" => "DeadlockGrid", _ => "QuerySnapshotsGrid" });
@@ -344,6 +353,27 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await load;
         await SettleAsync();
         Assert.Equal((0, false, false), Shown());
+    });
+
+    /// <summary>#13885: an alert's link opens the grid that is on screen already, so no tab switch says "Loading..." for it.</summary>
+    [Theory]
+    [InlineData(AlertChainView.Blocking, "BlockedProcess", "BlockedProcessReportGrid")]
+    [InlineData(AlertChainView.Deadlocks, "Deadlock", "DeadlockGrid")]
+    public Task AnIncidentLink_ToTheGridOnScreen_HidesItsOlderRows(AlertChainView view, string reads, string name) => WithTabAsync(async tab =>
+    {
+        await tab.ShowIncidentAsync(view, Day, Day.AddDays(1), reload: false);
+        var held = new HeldGrid(tab, reads);
+        var rows = (DataGrid)tab.FindName(name);
+        var load = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await load;
+        await SettleAsync();
+        Assert.Single(rows.Items);
+
+        await tab.ShowIncidentAsync(view, Day.AddDays(2), Day.AddDays(3), reload: false);
+        Assert.True(EmptyState.IsShowingLoading(rows));
+        Assert.Empty(rows.Items);
     });
 
     private const string OutOfMemory = "Out of Memory Error: could not allocate block of size 128.0 MiB (1.8 GiB/1.8 GiB used)";
