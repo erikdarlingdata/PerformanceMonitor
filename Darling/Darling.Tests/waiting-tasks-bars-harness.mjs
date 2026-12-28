@@ -151,6 +151,7 @@ const chartReport = (panel) => {
   for (const b of bars) byX.set(b.attrs.x, (byX.get(b.attrs.x) || 0) + 1);
   return {
     present: panel !== null,
+    heading: nodes.filter((n) => /\bpanel-sub\b/.test(n.className || "")).map((n) => n.textContent).join(" "),
     lines: nodes.filter((n) => /\bseries-line\b/.test(n.attrs.class || "")).length,
     bars: bars.length,
     barColumns: byX.size,

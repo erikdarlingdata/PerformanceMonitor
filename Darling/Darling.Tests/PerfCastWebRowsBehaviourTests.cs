@@ -64,5 +64,10 @@ public sealed class PerfCastWebRowsBehaviourTests
         Assert.False(root.GetProperty("cut").GetBoolean());
         /* #13751: the page draws the findings note once beside listed findings (with none, the limits rows say it). */
         Assert.Equal(new[] { 1, 0 }, root.GetProperty("drawn").EnumerateArray().Select(n => n.GetInt32()).ToArray());
+        /* #13875: the page names the first time spills are known from when that is later than the lookback start. */
+        int NamesTheTime(string section) => root.GetProperty("spillReach").GetProperty(section).EnumerateArray()
+            .Count(t => t.GetString()!.Contains("2026-12-24 09:12 UTC", StringComparison.Ordinal));
+        Assert.Equal((1, 1, 0), (NamesTheTime("listed"), NamesTheTime("nothing"), NamesTheTime("whole")));
+        Assert.DoesNotContain(root.GetProperty("spillReach").GetProperty("whole").EnumerateArray(), t => t.GetString()!.Contains("Spills", StringComparison.Ordinal));
     }
 }

@@ -73,7 +73,22 @@ try {
     times([finding("close", 5, 10, "MB")], "findings note"),
     times([], "findings note"),
   ];
+  /* #13875: every text the page draws for a plan risk section, with and without a limit on how far back its spills go. */
+  const planTexts = (section) => {
+    const data = {
+      cpu: { limit: { resource: "CPU", value: 100, unit: "percent", basis: "B" }, state: "not_reached", sentence: "S", queries_multiplier_applied: 1 },
+      plan_risk: { sentence: "P", queries: [], queries_left_off: 0, spills_read: true, ...section },
+    };
+    return texts(page.perfcastView({ res: { data }, hours: [], cut: false }, { multiplier: 1 }, () => {})).filter((text) => text);
+  };
+  const from = "2026-12-24T09:12:00.0000000Z";
+  const spillReach = {
+    listed: planTexts({ state: "plan_risk", queries: [{ query_hash: "0x01", state: "spills_today" }], spills_known_from_utc: from }),
+    nothing: planTexts({ state: "nothing_flagged", spills_known_from_utc: from }),
+    whole: planTexts({ state: "plan_risk", queries: [{ query_hash: "0x01", state: "spills_today" }], spills_known_from_utc: null }),
+  };
   process.stdout.write(JSON.stringify({
+    spillReach,
     rows: rows.map((r) => [r.use, r.limit, r.state_text]),
     asked,
     hours: read.hours.map((h) => h.hour),

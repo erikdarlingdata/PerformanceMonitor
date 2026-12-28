@@ -275,6 +275,25 @@ public sealed class PerfCastTabPlanRiskRenderTests
     }
 
     [Fact]
+    public void SpillsReadForPartOfTheLookback_TheNoteLineNamesTheirFirstTime_WithRisksListedAndWithNone()
+    {
+        StaTestThread.Run(() =>
+        {
+            var from = new DateTime(2026, 12, 24, 9, 12, 0, DateTimeKind.Utc);
+            var listed = OneListed(leftOff: 0) with { SpillsKnownFromUtc = from };
+            var tab = Shown(new ViewerPerfCastPlanRisk(listed.State, listed.Sentence, listed));
+            var note = Line(tab, "PlanRiskNoteLine");
+            Assert.Equal(Visibility.Visible, note.Visibility);
+            Assert.Contains("2026-12-24 09:12 UTC", note.Text, StringComparison.Ordinal);
+
+            var none = listed with { State = PlanRiskEngine.StateNothingFlagged, Sentence = "Nothing is flagged.", Queries = [] };
+            tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(), PlanRisk: new ViewerPerfCastPlanRisk(none.State, none.Sentence, none)));
+            Assert.Contains("Nothing is flagged.", note.Text, StringComparison.Ordinal);
+            Assert.Contains("2026-12-24 09:12 UTC", note.Text, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public void TheLeftOffLine_IsSingularAtOne()
     {
         StaTestThread.Run(() =>
