@@ -499,7 +499,7 @@ GROUP BY server_id, collector_name";
     /// caller has read it with its own statements (#13938), and null reads it here.</summary>
     public static Task<RollupPlan> RollupPlanAsync(
         NpgsqlConnection connection, DateTime headEnd, RollupMark? mark, CancellationToken cancellationToken) =>
-        RollupPlanAsync(sql => new NpgsqlCommand(sql, connection), headEnd, mark, cancellationToken);
+        RollupPlanAsync(sql => new NpgsqlCommand(sql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds }, headEnd, mark, cancellationToken);
 
     private static async Task<RollupPlan> RollupPlanAsync(
         Func<string, NpgsqlCommand> createCommand, DateTime headEnd, RollupMark? knownMark, CancellationToken cancellationToken)
