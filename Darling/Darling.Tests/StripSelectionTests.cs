@@ -198,6 +198,80 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (2, 1) }, StripGaps.RunsOverFilledBuckets(hours, [hours[2]], 60, [], good));
     }
 
+    /// <summary>#13851: a day whose first hours are not stored has no line there. The same rows on a server that was watched the whole day keep their zeros,
+    /// a row before the stated start is drawn, and a strip of minutes follows its runs alone.</summary>
+    [Fact]
+    public void HoursBeforeTheStoredStart_HaveNoLine_AndQuietOnesKeepTheirZeros()
+    {
+        var day = DayStart.Date;
+        var hours = Enumerable.Range(0, 24).Select(i => day.AddHours(i)).ToList();
+        System.Collections.Generic.List<(int, int)> Runs(DateTime? storedStart, params int[] rows) =>
+            StripGaps.RunsOverFilledBuckets(hours, rows.Select(i => day.AddHours(i)).ToList(), 60, storedStartUtc: storedStart);
+
+        var fromTen = Enumerable.Range(10, 14).ToArray();
+        Assert.Equal(new[] { (10, 14) }, Runs(day.AddMinutes(620), fromTen));
+        Assert.Equal(new[] { (0, 24) }, Runs(null, fromTen));
+        Assert.Equal(new[] { (10, 14) }, Runs(day.AddMinutes(620), 15));
+        Assert.Equal(new[] { (4, 20) }, Runs(day.AddMinutes(620), 4, 15));
+
+        var minutes = Enumerable.Range(0, 120).Select(i => day.AddMinutes(i)).ToList();
+        Assert.Equal(new[] { (0, 120) }, StripGaps.RunsOverFilledBuckets(minutes, [minutes[110]], 1, minutes, minutes, storedStartUtc: minutes[100]));
+    }
+
+    /// <summary>#13851: the reports keep failing. The strip goes on while the snapshots still look on their own slower schedule, as the chart does, and it
+    /// ends at the last good snapshot once those stopped too, also when the reports stopped right after it. The range ends at 00:08, eight minutes into an hour with no snapshot yet.</summary>
+    [Fact]
+    public void FailedReports_DoNotEndTheStrip_WhileTheSnapshotsStillLook()
+    {
+        var day = DayStart.Date;
+        var hours = Enumerable.Range(0, 25).Select(i => day.AddHours(i)).ToList();
+        System.Collections.Generic.List<(int, int)> Runs(int lastSnapshotMinute, int lastFailedMinute = 1448)
+        {
+            var failed = Enumerable.Range(0, 289).Select(i => day.AddMinutes(5 * i + 4)).Where(t => t <= day.AddMinutes(lastFailedMinute)).ToList();
+            var snapshots = Enumerable.Range(0, 96).Select(i => day.AddMinutes(15 * i + 10)).Where(t => t <= day.AddMinutes(lastSnapshotMinute)).ToList();
+            var runs = StripRuns.Together([new([], failed), new(snapshots, snapshots)], day.AddMinutes(1448))!;
+            return StripGaps.RunsOverFilledBuckets(hours, [hours[2]], 60, runs.Looked, runs.All, day.AddMinutes(1448));
+        }
+
+        Assert.Equal(new[] { (0, 25) }, Runs(1435));
+        Assert.Equal(new[] { (0, 21) }, Runs(1210));
+        Assert.Equal(new[] { (0, 21) }, Runs(1210, 1214));
+    }
+
+    /// <summary>#13851: a range that ends on the hour has no bucket at its end, and one that ends inside an hour keeps that hour.</summary>
+    [Fact]
+    public void AStripThatEndsOnTheHour_HasNoBucketThere()
+    {
+        var noon = new DateTime(2026, 10, 22, 12, 0, 0, DateTimeKind.Utc);
+        System.Collections.Generic.List<(int, int)> Drawn(DateTime end, DateTime? storedStart = null, DateTime? start = null) => StaTestThread.Run(() =>
+        {
+            var slicer = new TimeRangeSlicerControl();
+            slicer.LoadData(Enumerable.Range(10, 14).Select(i => new TimeSliceBucket { BucketTime = noon.AddHours(i), Value = 5 }).ToList(), "Sessions", start ?? noon, end, storedStartUtc: storedStart);
+            return slicer.DrawnRuns.ToList();
+        });
+
+        Assert.Equal(new[] { (0, 24) }, Drawn(noon.AddDays(1)));
+        Assert.Equal(new[] { (0, 25) }, Drawn(noon.AddDays(1).AddMinutes(20)));
+        Assert.Equal(new[] { (10, 14) }, Drawn(noon.AddDays(1), noon.AddHours(10).AddMinutes(20)));
+        Assert.Equal(new[] { (0, 2) }, Drawn(noon.AddDays(1), start: noon.AddHours(23))); // one hour: a lone bucket would have no width
+    }
+
+    /// <summary>#13851: the strip starts where the source it was read from starts, and gets no start for a range the banner does not call cut.</summary>
+    [Fact]
+    public void AStripStartsWithItsOwnSource()
+    {
+        var (raw, bucket) = (DayStart.AddDays(4), DayStart.AddDays(2));
+        Assert.Equal(raw, ViewerServerTab.StripSourceStart(raw, null));
+        Assert.Equal(raw, ViewerServerTab.StripSourceStart(raw, new ViewerServerTab.HourlyServed(bucket)));
+        Assert.Equal(bucket, ViewerServerTab.StripSourceStart(raw, new ViewerServerTab.HourlyServed(bucket, SlicerReadsRollup: true)));
+        Assert.Equal(bucket, ViewerServerTab.StripSourceStart(null, new ViewerServerTab.HourlyServed(bucket, SlicerReadsRollup: true)));
+        Assert.Equal(bucket.AddMinutes(-20), ViewerServerTab.StripSourceStart(bucket.AddMinutes(-20), new ViewerServerTab.HourlyServed(bucket, SlicerReadsRollup: true)));
+
+        Assert.Equal(raw, ViewerServerTab.StripStoredStart(raw, DayStart));
+        Assert.Null(ViewerServerTab.StripStoredStart(DayStart.AddMinutes(80), DayStart));
+        Assert.Null(ViewerServerTab.StripStoredStart(DayStart.AddDays(-3), DayStart));
+    }
+
     /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>
     [Fact]
     public void AZoom_StaysAnOrderedPartOfTheStrip()

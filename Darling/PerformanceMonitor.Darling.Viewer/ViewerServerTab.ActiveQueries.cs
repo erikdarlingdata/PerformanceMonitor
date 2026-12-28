@@ -135,7 +135,7 @@ public partial class ViewerServerTab
                 return;
             }
 
-            await LoadActiveQueriesSlicerAsync(mine, startUtc, endUtc, note, timer);
+            await LoadActiveQueriesSlicerAsync(mine, startUtc, endUtc, dataStart, note, timer);
             if (mine.GridNeedsWholeRange(ActiveQueriesSlicer.IsNarrowed))
             {
                 await PickActiveQueriesAsync(new SlicerRangeEventArgs(startUtc, endUtc), _activeQueriesReads.BeginPick(carried: true));
@@ -257,7 +257,7 @@ public partial class ViewerServerTab
         }
     }
 
-    private async Task LoadActiveQueriesSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Lazy<Task<ActiveQueriesEmptyNote>> note, ViewerLoadTimer? timer = null)
+    private async Task LoadActiveQueriesSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, DateTime? dataStart, Lazy<Task<ActiveQueriesEmptyNote>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "slicer read", _dataService.GetActiveQuerySlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
         var emptyNote = data.Count == 0 ? await note.Value : null;
@@ -273,7 +273,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             ActiveQueriesSlicer.ShowEmpty(emptyNote!.Words("No active query samples in this window."));
         else
-            ActiveQueriesSlicer.LoadData(data, "Sessions", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
+            ActiveQueriesSlicer.LoadData(data, "Sessions", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs, StripStoredStart(dataStart, startUtc));
     }
 
     private async void OnActiveQueriesSlicerChanged(object? sender, SlicerRangeEventArgs e)

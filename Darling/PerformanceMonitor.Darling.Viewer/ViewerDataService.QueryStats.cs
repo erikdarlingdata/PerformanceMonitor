@@ -890,7 +890,10 @@ public sealed partial class ViewerDataService
         }
 
         var firstBucket = await firstBucketTask;
-        return new ViewerRoutedRead<ViewerQueryStatsRow>(rows, "hourly", HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket);
+        return new ViewerRoutedRead<ViewerQueryStatsRow>(rows, "hourly", HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
+        {
+            RollupReachesBack = () => RollupReachesBackAsync(coverage, TimescaleSupport.QueryStatsHourlyView, serverId, startUtc, firstBucket, cancellationToken),
+        };
     }
 
     /// <summary>The hourly arm's text lookup for every ranked row in one statement (walk finding D15; it was one statement per row).
