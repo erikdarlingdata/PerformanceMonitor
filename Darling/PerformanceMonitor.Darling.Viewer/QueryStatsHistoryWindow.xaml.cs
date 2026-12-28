@@ -245,6 +245,8 @@ public partial class QueryStatsHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"Could not read the plan for this query from the store: {ex.Message}. If this repeats, check the Viewer log (sidebar: View Log).", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
@@ -350,6 +352,8 @@ public partial class QueryStatsHistoryWindow : Window
         }
         catch (ViewerReadOnlyException)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, "This viewer is connected with a read-only store login, so it cannot ask the service to fetch a live plan. " +
                 ViewerReadOnlyException.HowToConnectAsAdmin,
                 "Read-Only", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -357,6 +361,8 @@ public partial class QueryStatsHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show(this, $"The service could not fetch the live plan for server {_serverName}: {ex.Message}", "Cached Plan Error",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return;

@@ -396,10 +396,6 @@ public partial class WaitDrillDownWindow : Window
         return (null, false);
     }
 
-    /// <summary>"Get Actual Plan": asks the service to re-execute the right-clicked snapshot's captured query (SET STATISTICS XML)
-    /// and floats the actual plan. Identifier-only: the service resolves the text from query_snapshots by (collection_time,
-    /// session_id, request_id) and refuses it when its digest is not the confirmed text's. Consent, flag and read-only guard are <see cref="ViewerActualPlanFlow"/>, which owns the side-effect risk of
-    /// re-executing a mid-flight statement.</summary>
     /// <summary>A row without query text has nothing to build a script from, so its menu leaves the entry out (#13834).</summary>
     private void ContextMenu_Opened(object sender, RoutedEventArgs e)
     {
@@ -433,6 +429,10 @@ public partial class WaitDrillDownWindow : Window
         }
     }
 
+    /// <summary>"Get Actual Plan": asks the service to re-execute the right-clicked snapshot's captured query (SET STATISTICS XML)
+    /// and floats the actual plan. Identifier-only: the service resolves the text from query_snapshots by (collection_time,
+    /// session_id, request_id) and refuses it when its digest is not the confirmed text's. Consent, flag and read-only guard are <see cref="ViewerActualPlanFlow"/>, which owns the side-effect risk of
+    /// re-executing a mid-flight statement.</summary>
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)
     {
         if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not ViewerQuerySnapshotRow row) return;

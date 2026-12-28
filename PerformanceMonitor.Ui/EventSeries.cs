@@ -45,8 +45,11 @@ internal static class EventSeries
     }
 
     /// <summary>The collectors that watch a blocking chart: the DMV snapshots count only when they answered, because reports leave them out.</summary>
-    internal static string[] BlockingCollectors(IEnumerable<string?> sources) =>
-        BlockingTrendLabels.AnsweredBySnapshot(sources) ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"];
+    internal static string[] BlockingCollectors(IEnumerable<string?> sources) => BlockingCollectors(BlockingTrendLabels.AnsweredBySnapshot(sources));
+
+    /// <summary>The same for the strip above the grid.</summary>
+    internal static string[] BlockingCollectors(bool answeredBySnapshot) =>
+        answeredBySnapshot ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"];
 
     /// <summary>
     /// The points to draw for <paramref name="events"/> (ascending). An event stamped before <paramref name="start"/>, the minute the range begins

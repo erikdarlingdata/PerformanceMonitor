@@ -1175,9 +1175,9 @@ dmv AS (
     WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 AND " + BlockingWaits.NotSelfWaitSql + dbClause + @"
     GROUP BY " + BucketOf("collection_time") + @"
 )
-SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases FROM bpr
+SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases, false AS from_snapshots FROM bpr
 UNION ALL
-SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases FROM dmv
+SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases, true AS from_snapshots FROM dmv
 WHERE NOT EXISTS (SELECT 1 FROM bpr)
 ORDER BY bucket";
 
@@ -1202,6 +1202,7 @@ ORDER BY bucket";
                 TotalReads = reader.IsDBNull(4) ? 0 : ToDouble(reader.GetValue(4)),
                 TotalLogicalReads = reader.IsDBNull(5) ? 0 : ToDouble(reader.GetValue(5)),
                 Value = eventCount,
+                FromSnapshots = reader.GetBoolean(6),
             });
         }
 

@@ -438,6 +438,7 @@ public partial class WaitDrillDownWindow : Window
     {
         if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not QuerySnapshotRow { QueryText.Length: > 0 } row) return;
         string? planXml = null;
+        Exception? planNotRead = null;
         if (row.HasQueryPlan)
         {
             try
@@ -446,12 +447,17 @@ public partial class WaitDrillDownWindow : Window
             }
             catch (Exception ex)
             {
-                AppLogger.Info("WaitDrillDown", $"The stored plan for a repro script could not be read: {ex.Message}");
+                planNotRead = ex;
             }
         }
 
         ClipboardText.TrySetDataObject(ReproScriptBuilder.BuildReproScript(row.QueryText, row.DatabaseName, planXml, row.TransactionIsolationLevel,
             "Active Queries", _isAzureSqlDb, "SQL Server Performance Monitor Lite"));
+
+        if (planNotRead is null) return;
+        const string what = "The script was built without the plan of this row, which could not be read";
+        AppLogger.Warn("WaitDrillDown", $"{what}: {planNotRead.Message}");
+        if (!this.IsGone()) InAppMessage.Show(this, "Plan Not Read", $"{what}: {DuckDbMemoryLimitSetting.Describe(planNotRead)}");
     }
 
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)

@@ -14,7 +14,12 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>The runs of a strip's collector over its window: the ones that looked at the server, and all of them (#13645).</summary>
-public sealed record StripRuns(IReadOnlyList<DateTime> Looked, IReadOnlyList<DateTime> All);
+public sealed record StripRuns(IReadOnlyList<DateTime> Looked, IReadOnlyList<DateTime> All)
+{
+    /// <summary>The runs of several collectors that watch one strip: a time is watched when one of them looked. Null when a read failed.</summary>
+    public static StripRuns? Together(IReadOnlyCollection<StripRuns?> collectors) =>
+        collectors.Any(c => c is null) ? null : new([.. collectors.SelectMany(c => c!.Looked)], [.. collectors.SelectMany(c => c!.All)]);
+}
 
 /// <summary>
 /// #6651 (#6667): the time-range strip's gap rule, shared by the Darling Viewer's and Lite's <c>TimeRangeSlicerControl</c>.
@@ -131,7 +136,7 @@ public static class StripGaps
     /// On a strip of minutes the threshold comes from <paramref name="collectedTimes"/>, the runs of the collector, alone: its rows can carry
     /// the time of an event. Fewer than three runs do not tell how often it runs. All its runs (<paramref name="allRunTimes"/>) do then, the ones
     /// that did not look included (#13645), and with fewer than three of those there is no gap. Filled buckets between two real buckets
-    /// further apart than the threshold are left out. A shorter hole keeps its zeros. The time after a failed newest run is left out at any width.
+    /// further apart than the threshold are left out. A shorter hole keeps its zeros. The time after a failed newest run is left out at any width, when the caller has the runs.
     /// </summary>
     public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null,
         IReadOnlyList<DateTime>? allRunTimes = null)
