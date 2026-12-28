@@ -728,6 +728,8 @@ public partial class ServerTab : UserControl
                 globalMax = Math.Max(globalMax, DeltaSeriesShaping.MaxFinite(values, 0));
             }
 
+            ShowNoLineNote(PerfmonNoteText, PickerLimits.NoCounterValueLead, noLine);
+
             /* #8644: counters are ticked but none has a row in the window, so nothing was drawn: the empty look, not the default
                -10 to 10 axes with no legend and no message. */
             if (plottedBases.Count == 0)

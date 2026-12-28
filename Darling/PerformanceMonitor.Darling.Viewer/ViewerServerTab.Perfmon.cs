@@ -288,6 +288,8 @@ public partial class ViewerServerTab
                 globalMax = Math.Max(globalMax, DeltaSeriesShaping.MaxFinite(values, 0));
             }
 
+            ShowNoLineNote(PerfmonNoteText, PickerLimits.NoCounterValueLead, noLine);
+
             if (plottedBases.Count == 0)
             {
                 /* Stored points with no rate or value are not an empty window (#13813). */
