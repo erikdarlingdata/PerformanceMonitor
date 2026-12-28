@@ -896,7 +896,7 @@ public partial class ViewerServerTab
             Section("kernel statistics", PgKernelStatsNote, 2, () => LoadPgKernelStatsAsync(startUtc, endUtc, timer), PgKernelStatsGrid),
             Section("captured plans", PgCapturedPlansNote, 2, () => LoadPgPlanCaptureAsync(startUtc, endUtc, timer), PgCapturedPlansGrid),
             Section("deadlocks", PgDeadlocksNote, 2, () => LoadPgDeadlocksAsync(startUtc, endUtc, timer), PgDeadlocksGrid),
-            Section("log summary", PgLogSummaryNote, 1, () => LoadPgLogSummaryAsync(startUtc, endUtc), PgLogSummaryGrid),
+            Section("log summary", PgLogSummaryNote, 1, () => LoadPgLogSummaryAsync(startUtc, endUtc, timer), PgLogSummaryGrid),
             Section("log events", PgLogEventsNote, 2, () => LoadPgLogEventsAsync(startUtc, endUtc, timer), PgLogEventsGrid),
             Section("instance events", PgInstanceEventsNote, () => LoadPgInstanceEventsAsync(startUtc, endUtc, timer), PgInstanceEventsGrid),
             TrendSection("database trend", PgDatabaseTrendNote, PgDatabaseTrendHost, 1, () => LoadPgDatabaseTrendAsync(startUtc, endUtc, timer)),
@@ -1290,8 +1290,8 @@ public partial class ViewerServerTab
     }
 
     /// <summary>A section of its own: a slow summary never holds the events grid, and the load ends after both (#13885).</summary>
-    private Task LoadPgLogSummaryAsync(DateTime startUtc, DateTime endUtc) =>
-        PgCollectorIsGatedOff("pg_log_events") ? Task.CompletedTask : ShowPgLogSummaryAsync(startUtc, endUtc);
+    private Task LoadPgLogSummaryAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
+        PgCollectorIsGatedOff("pg_log_events") ? Task.CompletedTask : ShowPgLogSummaryAsync(startUtc, endUtc, timer);
 
     private PgLogFilterChoice? _pgLogFilter;
     private (DateTime Start, DateTime End) _pgLogWindow;
@@ -1374,14 +1374,14 @@ public partial class ViewerServerTab
     }
 
     /// <summary>The Log Summary grid (#12817). With nothing logged it is collapsed, and the Log Events note says why.</summary>
-    private async Task ShowPgLogSummaryAsync(DateTime startUtc, DateTime endUtc)
+    private async Task ShowPgLogSummaryAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
         var ticket = _pgLogSummaryReads.Begin();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var from = PgLogSummaryRows.ReadStart(startUtc, endUtc);
-            var summary = await _dataService.GetPgLogSummaryAsync(_server.ServerId, from, endUtc);
+            var summary = await Timed(timer, "PostgreSQL log summary read", _dataService.GetPgLogSummaryAsync(_server.ServerId, from, endUtc));
             if (!_pgLogSummaryReads.IsLatest(ticket))
             {
                 return;
@@ -1457,9 +1457,9 @@ public partial class ViewerServerTab
 
     private async Task ReloadPgLogEventsAsync()
     {
-        if (_pgLogChoice is { } read && read != PickedChoice)
+        if (_pgLogChoice is not { } read || read != PickedChoice)
         {
-            return; // #13885: the load of the newer pick reads with this filter
+            return; // #13885: the first load, or the load of the newer pick, reads with this filter
         }
 
         EnterPickedRead();
