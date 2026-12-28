@@ -117,7 +117,10 @@ public sealed class WebDetails7699HarnessTests
         var run = Result.Value;
         Assert.Equal(JsonValueKind.Null, run.GetProperty("partialJustEnded").ValueKind);
         Assert.Equal(JsonValueKind.Null, run.GetProperty("partialDayLong").ValueKind);
-        Assert.Equal("one point", run.GetProperty("partialOne").GetString());
-        Assert.Equal("2 points", run.GetProperty("partialTwo").GetString());
+        Assert.StartsWith("one point", run.GetProperty("partialOne").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith("2 points", run.GetProperty("partialTwo").GetString(), StringComparison.Ordinal);
+        /* #13975: the caption explains the rings only when a counted point is on the line. */
+        Assert.Equal("2 points", run.GetProperty("partialTwoUndrawn").GetString());
+        Assert.NotEqual("2 points", run.GetProperty("partialTwo").GetString());
     }
 }

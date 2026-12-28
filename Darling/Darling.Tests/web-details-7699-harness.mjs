@@ -103,6 +103,8 @@ try {
   out.partialDayLong = partialCaption(hour(0, true, 24), hour(8, false), hour(9, false));
   out.partialOne = partialCaption(hour(8, true), hour(9, false), hour(10, true));
   out.partialTwo = partialCaption(hour(7, true), hour(8, true));
+  /* #13975: the same two points without a rate, so the line has no ring to explain. */
+  out.partialTwoUndrawn = partialCaption({ ...hour(7, true), value: null }, { ...hour(8, true), value: null }, hour(9, false));
   out.captionToday7 = sameDay.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   process.stdout.write(JSON.stringify(out));
 } finally {
