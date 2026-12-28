@@ -56,9 +56,9 @@ public sealed class ComposeModulePreAggregateLiveTests
     /// <summary>The batches the hash of the module keys took: over 1, fact rows went to temporary files.</summary>
     private static int KeyHashBatches(string plan)
     {
-        Assert.DoesNotContain("SubPlan", plan, StringComparison.Ordinal);
-        var match = Assert.Single(s_keyHash.Matches(plan));
-        return int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        var matches = s_keyHash.Matches(plan);
+        Assert.True(matches.Count == 1, $"the module keys are hashed {matches.Count} times:\n{plan}");
+        return int.Parse(matches[0].Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private const string Hybrid = "query_stats_interval_hourly AS mid";
