@@ -325,7 +325,7 @@
         "GrowthPct30d": 33.3333333333333333,
         "HasSiblingRow": false,
         "HasLogServiceFile": false,
-        "OldSnapshotUtc": null
+        "OldSnapshotUtc": "anchor-10d"
       }
     ],
     "heatmapObjects": [],
