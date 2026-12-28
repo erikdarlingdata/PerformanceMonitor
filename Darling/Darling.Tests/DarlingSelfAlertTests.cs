@@ -5677,8 +5677,10 @@ public sealed class DarlingSelfAlertTests
     }
 
     /* A group dropped and created again under its name gets a new id. Its open alerts still end. */
-    [Fact]
-    public async Task AGroupCreatedAgainUnderItsName_StillEndsTheAlertsOpenForIt()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGroupCreatedAgainUnderItsName_StillEndsTheAlertsOpenForIt(bool judgeRemovedBetween)
     {
         var h = new Harness();
         var e = h.Build();
@@ -5686,6 +5688,10 @@ public sealed class DarlingSelfAlertTests
         await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(connected: "DISCONNECTED", groupId: GroupA) }, Ct);
         await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", new[] { DatabaseRow(lagSeconds: 900, groupId: GroupA) }, Ct);
         Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        if (judgeRemovedBetween)
+        {
+            e.Forget(ServerA);
+        }
 
         await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
         await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", new[] { DatabaseRow(groupId: GroupB) }, Ct);
@@ -5705,16 +5711,15 @@ public sealed class DarlingSelfAlertTests
         await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: GroupA) }, Ct);
         await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(groupId: GroupA) }, Ct);
 
-        for (var sweep = 0; sweep < 3; sweep++)
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
+        foreach (var state in new[] { "DISCONNECTED", "DISCONNECTED", "CONNECTED", "CONNECTED" })
         {
-            await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
-            await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
+            await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(connected: state, groupId: GroupB) }, Ct);
+            await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(connected: state, groupId: GroupB) }, Ct);
         }
 
-        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(connected: "DISCONNECTED", groupId: GroupB) }, Ct);
-        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(connected: "DISCONNECTED", groupId: GroupB) }, Ct);
-
-        Assert.Equal("AG Replica Disconnected", Assert.Single(h.Deliverer.Outcomes).MetricName);
+        Assert.Equal(new[] { "AG Replica Disconnected", "AG Replica Reconnected" }, h.Deliverer.Outcomes.Select(o => o.MetricName));
+        Assert.Equal(h.Deliverer.Outcomes[0].Context?.AgReplicaIdentity, h.Deliverer.Outcomes[1].Context?.AgReplicaIdentity);
     }
 
     /// <summary>One group's connected-then-disconnected replica, read off a real fire.</summary>
