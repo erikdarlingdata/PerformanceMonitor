@@ -36,6 +36,8 @@ internal enum RefreshScope
 /// selection at its own start.</para>
 /// <para><b>The picked tab goes first (#8647).</b> A tab switch during a pass replays as <see cref="RefreshScope.VisibleTab"/>
 /// then <see cref="RefreshScope.Surround"/>. A request during either cancels it and merges in the chrome still owed.</para>
+/// <para><b>The tab's own read runs only while it is on screen (#13886).</b> A pass reads its tab through <see cref="ReadTabAsync"/>.
+/// Hiding the tab stops that read and not the pass, so its badges still run, and one read is owed until the tab is shown.</para>
 /// <para><b>A poll does not queue.</b> <see cref="PollAsync"/> starts nothing while a pass runs or is pending.</para>
 /// <para>The flag clears in a <c>finally</c> and a throwing pass goes to the fault callback. Nothing throws to the caller, an
 /// <c>async void</c> handler. <b>Not thread-safe:</b> every caller is on the UI dispatcher.</para>
@@ -44,8 +46,12 @@ internal sealed class RefreshCoordinator
 {
     private readonly Func<RefreshScope, CancellationToken, Task> _pass;
     private readonly Action<Exception> _onFault;
+    private readonly Func<bool> _isShown;
 
     private bool _running;
+    private bool _stopped;
+    private bool _tabReadOwed;
+    private CancellationTokenSource? _tabRead;
     private RefreshScope? _pending;
     private bool _pendingHasSwitch;
     private bool _currentOwesSurround;
@@ -56,12 +62,14 @@ internal sealed class RefreshCoordinator
     /// <param name="pass">One refresh pass. It must read the selection and window when it starts, and check the token
     /// between its stages (and before painting) so a superseded pass stops.</param>
     /// <param name="onFault">Told about a pass that threw (not one a newer request superseded: whatever it threw, its replay runs and nothing is reported). Must not throw.</param>
-    internal RefreshCoordinator(Func<RefreshScope, CancellationToken, Task> pass, Action<Exception> onFault)
+    /// <param name="isShown">Whether the tab is on screen now. Null means always.</param>
+    internal RefreshCoordinator(Func<RefreshScope, CancellationToken, Task> pass, Action<Exception> onFault, Func<bool>? isShown = null)
     {
         ArgumentNullException.ThrowIfNull(pass);
         ArgumentNullException.ThrowIfNull(onFault);
         _pass = pass;
         _onFault = onFault;
+        _isShown = isShown ?? (static () => true);
     }
 
     /// <summary>True while a pass is running.</summary>
@@ -70,6 +78,76 @@ internal sealed class RefreshCoordinator
     /// <summary>True when a request arrived during the running pass and will run when it ends.</summary>
     internal bool HasPending => _pending is not null;
 
+    /// <summary>#13886: true when the newest tab read was stopped because the tab was hidden.</summary>
+    internal bool TabReadStopped { get; private set; }
+
+    /// <summary>
+    /// #13886: runs the pass's read of its tab on a token of its own, linked to <paramref name="passToken"/>. A hidden tab starts no
+    /// read and owes one. False when the read did not run to its end.
+    /// </summary>
+    internal async Task<bool> ReadTabAsync(Func<CancellationToken, Task> read, CancellationToken passToken)
+    {
+        if (!_isShown())
+        {
+            _tabReadOwed = true;
+            return false;
+        }
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(passToken);
+        TabReadStopped = false;
+        _tabRead = cts;
+        try
+        {
+            await read(cts.Token);
+            return !cts.IsCancellationRequested;
+        }
+        catch (Exception) when (TabReadStopped)
+        {
+            /* The store can surface the interrupt as its own exception type, as in RunAsync. */
+            return false;
+        }
+        finally
+        {
+            _tabRead = null;
+        }
+    }
+
+    /// <summary>#13886: the tab may have been hidden. Stops its running read and owes one. No read running: nothing to stop or owe.</summary>
+    internal void StopTabReadIfHidden()
+    {
+        if (_tabRead is null || _isShown())
+        {
+            return;
+        }
+
+        _tabReadOwed = true;
+        TabReadStopped = true;
+        _tabRead.Cancel();
+    }
+
+    /// <summary>#13886: the hidden tab's rows are out of date, so it reads when it is shown.</summary>
+    internal void OweTabRead() => _tabReadOwed = true;
+
+    /// <summary>#13886: true once when the tab is on screen and a read is owed. The caller requests it.</summary>
+    internal bool TakeOwedTabRead()
+    {
+        if (!_tabReadOwed || !_isShown())
+        {
+            return false;
+        }
+
+        _tabReadOwed = false;
+        return true;
+    }
+
+    /// <summary>#13886: the tab or its window closed. Cancels the running pass, and nothing starts after it.</summary>
+    internal void Stop()
+    {
+        _stopped = true;
+        _pending = null;
+        _current?.Cancel();
+    }
+
     /// <summary>
     /// A user gesture or catch-up (tab switch, time-range change, filter change, manual refresh). Starts a pass when idle.
     /// When one is running, remembers this request (latest wins) and supersedes the running pass. The task completes when
@@ -77,6 +155,11 @@ internal sealed class RefreshCoordinator
     /// </summary>
     internal Task RequestAsync(RefreshScope scope)
     {
+        if (_stopped)
+        {
+            return Task.CompletedTask;
+        }
+
         if (!_running)
         {
             return RunAsync(scope);
@@ -95,7 +178,7 @@ internal sealed class RefreshCoordinator
     /// The timer tick. Starts a <see cref="RefreshScope.Full"/> pass when idle; does nothing, and queues nothing, when a
     /// pass is running or remembered.
     /// </summary>
-    internal Task PollAsync() => _running ? _drained!.Task : RunAsync(RefreshScope.Full);
+    internal Task PollAsync() => _stopped ? Task.CompletedTask : _running ? _drained!.Task : RunAsync(RefreshScope.Full);
 
     private static RefreshScope Widest(RefreshScope? a, RefreshScope b) => a.HasValue && a.Value > b ? a.Value : b;
 
@@ -122,7 +205,7 @@ internal sealed class RefreshCoordinator
                 }
                 catch (Exception) when (cts.IsCancellationRequested)
                 {
-                    /* #11933: only RequestAsync cancels this token, so a replay follows and does the work. A superseded pass
+                    /* #11933: RequestAsync cancels this token and its replay does the work, or Stop does and nothing follows. A superseded pass
                        interrupts the read it waits on, and the store can surface that as its own exception type (DuckDB's
                        "Interrupted!"), not an OperationCanceledException. It is not a fault. */
                 }
@@ -139,6 +222,11 @@ internal sealed class RefreshCoordinator
                 }
 
                 _current = null;
+                if (_stopped)
+                {
+                    break;
+                }
+
                 if (_pending is { } next)
                 {
                     scope = next;

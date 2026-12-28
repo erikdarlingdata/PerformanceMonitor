@@ -55,7 +55,6 @@ public partial class ServerTab : UserControl
     private readonly DispatcherTimer _refreshTimer;
     /* #8367: the window whose Closed event stops _refreshTimer; see HookHostWindowClosed. */
     private Window? _hostWindow;
-    private bool _refreshPendingWhileHidden;
     private bool _isRefreshing;
     /* Re-entrancy latch for the Ctrl+V plan-paste handler (#2870). #2837's async clipboard retry keeps the UI
        pump responsive but yields the thread for the ~175 ms can't-open retry window; the old Thread.Sleep had
@@ -240,6 +239,7 @@ public partial class ServerTab : UserControl
     {
         (_activeQueriesReads, _queryStatsReads, _procStatsReads, _queryStoreGridReads) = (new(QueriesChoice), new(QueriesChoice), new(QueriesChoice), new(QueriesChoice));
         (_blockedProcessReads, _deadlockReads) = (new(QueriesChoice), new(QueriesChoice));
+        IsShown = () => IsVisible;
         InitializeComponent();
         PerformanceMonitor.Ui.ChartPairLayout.Attach(CurrentWaitsScroll, CurrentWaitsGrid, CurrentWaitsFirstCard, CurrentWaitsSecondCard, CurrentWaitsGrid.RowDefinitions[2]); // #8219: side by side when the tab is too short for both stacked
         DataGridNumberHeaders.Apply(this); // #8223: a number column's header on the same edge as its values
@@ -333,17 +333,8 @@ public partial class ServerTab : UserControl
            tab it switches away from, and the tab stays in its window), so the window's own Closed event is what stops it. */
         Loaded += HookHostWindowClosed;
 
-        /* When this tab isn't selected the timer skips its data refresh (see RefreshAllDataAsync);
-           refresh once when it becomes visible again so it isn't showing stale data on return. */
-        IsVisibleChanged += (s, e) =>
-        {
-            if (IsVisible && _refreshPendingWhileHidden)
-            {
-                _refreshPendingWhileHidden = false;
-                /* #9366: coming back to this server tab is the pick its pending read answers. */
-                _ = RefreshAllDataAsync(LoadStarter.TabPick);
-            }
-        };
+        /* #13886: a hidden tab reads nothing for its sub-tab, so it gives up the store connection, and it reads once when shown again. */
+        IsVisibleChanged += (s, e) => OnShownOrHidden();
 
         /* Show warning on Running Jobs tab if login lacks msdb access, except where the collector cannot run at all */
         RunningJobsMsdbWarning.Visibility = RunningJobsMsdbWarningVisibility(_hasMsdbAccess, _isAzureSqlDatabase, _awsRdsKind);
@@ -884,7 +875,7 @@ public partial class ServerTab : UserControl
     private void HostWindow_Closed(object? sender, EventArgs e) => StopRefresh();
 
     /// <summary>
-    /// Stops the refresh timer when the tab is removed, or when its window closes.
+    /// Stops the refresh timer and the running refresh pass when the tab is removed, or when its window closes.
     /// </summary>
     public void StopRefresh()
     {
@@ -898,6 +889,7 @@ public partial class ServerTab : UserControl
         }
 
         _refreshTimer.Stop();
+        Refresher.Stop();
         /* #7181: a Get Actual Plan re-run runs with no command timeout; closing the tab (or removing the
            server) is the last chance to stop it on the monitored server. */
         _actualPlanRun.CancelForClose();

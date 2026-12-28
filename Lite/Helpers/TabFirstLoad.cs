@@ -118,9 +118,10 @@ internal sealed class TabFirstLoad
     /// With <c>logUnpainted</c>, a load ending unpainted logs <c>superseded</c> (abandoned, reads finished) or <c>cancelled</c>
     /// (<see cref="OperationCanceledException"/>) with no draw time (#11847). Other throws write nothing.
     /// <paramref name="passStartedAt"/> is the refresh pass's <see cref="Timestamp"/>. <paramref name="timerPass"/> (#11757) neither
-    /// takes nor clears the user's stamp and writes only the key's first load.
+    /// takes nor clears the user's stamp and writes only the key's first load. <paramref name="left"/> true at the end of an unpainted
+    /// load means its server tab was hidden: no line (#13886).
     /// </summary>
-    public async Task<T> RunAsync<T>(string? key, string label, Func<Task<T>> load, Func<bool>? abandoned = null, long? passStartedAt = null, bool timerPass = false)
+    public async Task<T> RunAsync<T>(string? key, string label, Func<Task<T>> load, Func<bool>? abandoned = null, long? passStartedAt = null, bool timerPass = false, Func<bool>? left = null)
     {
         if (key is null)
         {
@@ -153,7 +154,7 @@ internal sealed class TabFirstLoad
                 if (ex is OperationCanceledException)
                 {
                     /* Its pick stamp stays for the replay, as a superseded load's does: the replay is the load the user waits for. */
-                    WriteUnpainted("cancelled", marks, label, firstLoad, picked, passStartedAt ?? readStarted);
+                    if (left?.Invoke() != true) WriteUnpainted("cancelled", marks, label, firstLoad, picked, passStartedAt ?? readStarted);
                 }
                 else if (!firstLoad)
                 {
@@ -173,7 +174,7 @@ internal sealed class TabFirstLoad
 
         if (abandoned?.Invoke() == true)
         {
-            WriteUnpainted("superseded", marks, label, firstLoad, picked, passStartedAt ?? readStarted);
+            if (left?.Invoke() != true) WriteUnpainted("superseded", marks, label, firstLoad, picked, passStartedAt ?? readStarted);
             return result;
         }
 

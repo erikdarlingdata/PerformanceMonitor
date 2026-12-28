@@ -1168,6 +1168,36 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Same(newer, Row());
     });
 
+    /// <summary>#13886: the server tab is left while its read runs, a pick is made, and the tab is shown again.</summary>
+    [Fact]
+    public Task AHiddenServerTab_StopsItsRead_AndReadsOnceWhenShownAgain() => WithTabAsync(async tab =>
+    {
+        var began = CancellationToken.None;
+        var reads = HoldReads(tab, "SchedulerIssues", () => began = ReadScope.Current);
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = 16;
+        ((TabControl)tab.FindName("SystemEventsSubTabControl")).SelectedIndex = 2;
+        Call(tab, "SystemEventsRefresh_Click", null, new RoutedEventArgs());
+        await UntilAsync(() => reads.Count == 1);
+
+        tab.IsShown = () => false;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => began.IsCancellationRequested);
+        reads[0].SetCanceled();
+        await SettleAsync();
+        Call(tab, "SystemEventsRefresh_Click", null, new RoutedEventArgs());
+        await SettleAsync();
+        Assert.Single(reads);
+
+        tab.IsShown = () => true;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => reads.Count == 2);
+        SchedulerIssueRow row = new(new SchedulerIssueRecord { EventTime = Day });
+        reads[1].SetResult(new List<SchedulerIssueRow> { row });
+        await UntilAsync(() => ((DataGrid)tab.FindName("SchedulerIssuesGrid")).ItemsSource is IEnumerable rows && rows.Cast<object>().Contains(row));
+        await SettleAsync();
+        Assert.Equal(2, reads.Count);
+    });
+
     [Fact]
     public Task AnOlderRowsLine_DoesNotDrawOverTheNewerRowsLine() => WithTabAsync(async tab =>
     {
@@ -1206,6 +1236,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
             try
             {
                 typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!.SetValue(tab, true);
+                tab.IsShown = () => true; // the tab is in no window
                 await body(tab);
             }
             finally
