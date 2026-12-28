@@ -140,12 +140,6 @@ public partial class ServerTab : UserControl
         message.Visibility = Visibility.Visible;
     }
 
-    /// <summary>A chart whose read failed draws nothing and says so. A chart whose read answered is left as it was drawn.</summary>
-    private static void ShowChartReadFailed(ScottPlot.WPF.WpfPlot chart, bool failed, string what)
-    {
-        if (failed) ChartPanel.ShowUnwatched(chart, ReadFailedText(what));
-    }
-
     /// <summary>Words a grid that shows its text through <see cref="EmptyState"/>. Call it right after the rows are bound.</summary>
     internal static Task ShowEmptyGridWatchedAsync(DataGrid grid, TextBlock banner, int rows, string ownText, Func<Task<WatchVerdict?>> judge, Func<Task<string?>>? loss = null) =>
         WordWhenJudgedAsync(grid, banner, rows == 0, judge, sentence =>
