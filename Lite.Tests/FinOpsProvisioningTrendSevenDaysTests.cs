@@ -11,6 +11,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -245,8 +246,32 @@ VALUES ($1, $2, $3, 'trend-seven-days', '{group}', '{replica}', '{replicaRole}',
     [InlineData("PRIMARY", "PRIMARY", "SECONDARY", "SECONDARY", "Primary", "RIGHT_SIZED", "RIGHT_SIZED")]
     [InlineData(null, null, "SECONDARY", "SECONDARY", "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY")]
     [InlineData("SECONDARY", null, "SECONDARY", "SECONDARY", "Secondary", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY")]
-    public async Task AForwarderOfADistributedGroup_IsJudgedAsASecondary(
-        string? local, string? other, string linkBefore, string? linkNow, string role, string inventoryVerdict, string verdict)
+    public Task AForwarderOfADistributedGroup_IsJudgedAsASecondary(
+        string? local, string? other, string linkBefore, string? linkNow, string role, string inventoryVerdict, string verdict) =>
+        AssertGroupRolesAsync(local, other, [240, 10], linkBefore, linkNow, null, local == "SECONDARY" ? "Secondary" : "Primary", role, inventoryVerdict, verdict);
+
+    /// <summary>#13879: the group snapshots stop and the link snapshots go on, the newest nine minutes ago. A group that was primary more than an hour
+    /// before that link says nothing about now, one of the last hour does,
+    /// and so does a group that is the primary in that link snapshot.</summary>
+    [Theory]
+    [InlineData("PRIMARY", null, 240, "PRIMARY", null, "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_ROLE_CHANGED")]
+    [InlineData("SECONDARY", "PRIMARY", 240, null, null, "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_ROLE_CHANGED")]
+    [InlineData("SECONDARY", "PRIMARY", 30, null, null, "Primary", "RIGHT_SIZED", "RIGHT_SIZED")]
+    [InlineData("SECONDARY", null, 240, null, null, "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY")]
+    [InlineData("PRIMARY", "PRIMARY", 240, null, "PRIMARY", "Primary", "RIGHT_SIZED", "RIGHT_SIZED")]
+    public Task AForwarderWhoseGroupSnapshotsStopped_IsNotJudgedByTheOldOnes(
+        string local, string? other, int groupMinutesBack, string? linkBefore, string? otherLink, string role, string inventoryVerdict, string verdict) =>
+        AssertGroupRolesAsync(local, other, [groupMinutesBack], linkBefore, "SECONDARY", otherLink, "Primary", role, inventoryVerdict, verdict);
+
+    /// <summary>#13879: a later run that found no distributed group ends the role the server had through one. The last 24 hours still hold the
+    /// time as a forwarder, so their load is not judged.</summary>
+    [Fact]
+    public Task AForwarderWhoseDistributedGroupWasRemoved_IsAPrimaryAgain() =>
+        AssertGroupRolesAsync("PRIMARY", null, [1], null, "SECONDARY", null, "Primary", "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedSecondary, linksGone: true);
+
+    /// <summary><paramref name="liveRole"/> is what the inventory's own read of the server says now: the role in the local group.</summary>
+    private async Task AssertGroupRolesAsync(
+        string? local, string? other, int[] groupMinutesBack, string? linkBefore, string? linkNow, string? otherLink, string liveRole, string role, string inventoryVerdict, string verdict, bool linksGone = false)
     {
         using var duckDb = new DuckDbInitializer(Path.Combine(_dir, "forwarder.duckdb"));
         await duckDb.InitializeFromTemplateAsync();
@@ -261,7 +286,7 @@ VALUES ($1, $2, $3, 'trend-seven-days', 8192, 3000, 4000, 2000, 512, 50)", nowUt
 INSERT INTO server_properties
     (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, ag_replica_role)
 VALUES ($1, $2, $3, 'trend-seven-days', 'Enterprise Edition', '16.0.4150.1', 'RTM', 3, 8, 1, 16384, 'Primary')", nowUtc.AddHours(-5));
-        foreach (var (minutesBack, link) in new[] { (240, linkBefore), (10, linkNow) })
+        foreach (var minutesBack in groupMinutesBack)
         {
             foreach (var (group, groupRole) in new[] { ("ag", local), ("other", other) })
             {
@@ -270,16 +295,24 @@ VALUES ($1, $2, $3, 'trend-seven-days', 'Enterprise Edition', '16.0.4150.1', 'RT
 INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local)
 VALUES ($1, $2, $3, 'trend-seven-days', '{group}', 'one', '{groupRole}', true)", nowUtc.AddMinutes(-minutesBack));
             }
+        }
+        foreach (var (minutesBack, group, link) in new[] { (239, "AG", linkBefore), (9, "AG", linkNow), (9, "other", otherLink) })
+        {
             if (link is null) continue;
             await ExecAsync(duckDb, $@"
 INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local)
-VALUES ($1, $2, $3, 'trend-seven-days', 'dag', 'AG', '{link}', true)", nowUtc.AddMinutes(1 - minutesBack));
+VALUES ($1, $2, $3, 'trend-seven-days', 'dag', '{group}', '{link}', true)", nowUtc.AddMinutes(-minutesBack));
+        }
+        if (linksGone)
+        {
+            await ExecAsync(duckDb, @"
+INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'trend-seven-days', 'dag_link_states', 5, 'SUCCESS', 0)", nowUtc.AddMinutes(-3));
         }
 
         var data = new LocalDataService(duckDb);
         var metrics = await data.GetServerMetricsAsync();
-        /* The inventory reads the server itself after the last stored snapshot, and that read has the role in the local group. */
-        var row = new ServerPropertyRow { StorageServerId = ServerId, AgReplicaRole = local == "SECONDARY" ? "Secondary" : "Primary", LastUpdated = nowUtc };
+        var row = new ServerPropertyRow { StorageServerId = ServerId, AgReplicaRole = liveRole, LastUpdated = nowUtc };
         FinOpsServerInventory.ReapplyCollectedMetrics([row], metrics);
 
         Assert.Equal((role, inventoryVerdict), (row.AgReplicaRole, row.ProvisioningStatus));

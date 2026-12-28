@@ -1169,6 +1169,174 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Same(newer, Row());
     });
 
+    /// <summary>#13886: the server tab is left while its read runs, a pick is made, and the tab is shown again.</summary>
+    [Fact]
+    public Task AHiddenServerTab_StopsItsRead_AndReadsOnceWhenShownAgain() => WithTabAsync(async tab =>
+    {
+        var began = CancellationToken.None;
+        var reads = HoldReads(tab, "SchedulerIssues", () => began = ReadScope.Current);
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = 16;
+        ((TabControl)tab.FindName("SystemEventsSubTabControl")).SelectedIndex = 2;
+        Call(tab, "SystemEventsRefresh_Click", null, new RoutedEventArgs());
+        await UntilAsync(() => reads.Count == 1);
+
+        tab.IsShown = () => false;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => began.IsCancellationRequested);
+        reads[0].SetCanceled();
+        await SettleAsync();
+        Call(tab, "SystemEventsRefresh_Click", null, new RoutedEventArgs());
+        await SettleAsync();
+        Assert.Single(reads);
+
+        tab.IsShown = () => true;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => reads.Count == 2);
+        SchedulerIssueRow row = new(new SchedulerIssueRecord { EventTime = Day });
+        reads[1].SetResult(new List<SchedulerIssueRow> { row });
+        await UntilAsync(() => ((DataGrid)tab.FindName("SchedulerIssuesGrid")).ItemsSource is IEnumerable rows && rows.Cast<object>().Contains(row));
+        await SettleAsync();
+        Assert.Equal(2, reads.Count);
+    });
+
+    /// <summary>#13886: the refresh has ended and only the strip above the grid still loads when the server tab is left.</summary>
+    [Theory]
+    [InlineData(1, "ActiveQueriesSlicer")]
+    [InlineData(2, "QueryStatsSlicer")]
+    [InlineData(3, "ProcStatsSlicer")]
+    [InlineData(4, "QueryStoreSlicer")]
+    public Task AStripStillLoadingAfterItsPass_IsStoppedByHiding_AndLoadsAgainWhenShown(int subTab, string strip) => WithTabAsync(async tab =>
+    {
+        var (began, reads) = (CancellationToken.None, new List<TaskCompletionSource<object>>());
+        tab.StripReadsOverride = (what, _) =>
+        {
+            if (what != strip) return Task.FromResult<object>(new List<QuerySnapshotRow>());
+            began = ReadScope.Current;
+            reads.Add(new TaskCompletionSource<object>());
+            return reads[^1].Task;
+        };
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = ServerTab.QueriesTabIndex;
+        ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = subTab;
+        typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [Day, Day.AddDays(1)]);
+        await (Task)Call(tab, "RefreshVisibleTabOnlyAsync")!;
+        Assert.Single(reads);
+        Assert.False(began.IsCancellationRequested);
+
+        tab.IsShown = () => false;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => began.IsCancellationRequested);
+        reads[0].SetException(new InvalidOperationException("INTERRUPT Error: Interrupted!"));
+        await SettleAsync();
+        Assert.True(((TimeRangeSlicerControl)tab.FindName(strip)).EmptyText is null or PerformanceMonitor.Ui.EmptyState.LoadingText, "a stopped strip says nothing");
+
+        tab.IsShown = () => true;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => reads.Count == 2);
+        reads[1].SetResult(Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 }).ToList());
+        await UntilAsync(() => ((TimeRangeSlicerControl)tab.FindName(strip)).HasData);
+    });
+
+    /// <summary>#13886: the server tab is left before the selected row's line is drawn, and the refresh that follows binds the same row objects.
+    /// The stopped read can still answer, for the range of before.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task AStoppedLineOfASelectedQueryStoreRow_IsReadAgain_WhenTheSameRowsAreBound(bool stillAnswers) => WithTabAsync(async tab =>
+    {
+        var began = CancellationToken.None;
+        var reads = HoldReads(tab, "QueryStoreOverlay", () => began = ReadScope.Current);
+        var strip = (TimeRangeSlicerControl)tab.FindName("QueryStoreSlicer");
+        bool HasLine() => typeof(TimeRangeSlicerControl).GetField("_overlayData", Private)!.GetValue(strip) is not null;
+        QueryStoreRow row = new() { DatabaseName = "db", QueryId = 1, PlanId = 1 };
+        void Bind() => Call(tab, "BindQueryStoreRows", new List<QueryStoreRow> { row });
+
+        Bind();
+        ((DataGrid)tab.FindName("QueryStoreGrid")).SelectedItem = row;
+        Bind();
+        Assert.Single(reads);
+        tab.IsShown = () => false;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => began.IsCancellationRequested);
+        if (stillAnswers)
+        {
+            reads[0].SetResult(new List<LocalDataService.QueryStoreItemTimelinePoint> { new(Day, 1, 1, 1, 1) });
+        }
+        else
+        {
+            reads[0].SetException(new InvalidOperationException("INTERRUPT Error: Interrupted!"));
+        }
+
+        await SettleAsync();
+        Assert.False(HasLine());
+
+        tab.IsShown = () => true;
+        Bind();
+        Bind();
+        Assert.Equal(2, reads.Count);
+        reads[1].SetResult(new List<LocalDataService.QueryStoreItemTimelinePoint> { new(Day, 1, 1, 1, 1) });
+        await UntilAsync(HasLine);
+        Bind();
+        await SettleAsync();
+        Assert.Equal(2, reads.Count);
+        Assert.True(HasLine());
+    });
+
+    /// <summary>#13886: the read of where the stored rows start waits for an archive slot that another read holds. Leaving the tab ends the wait.</summary>
+    [Fact]
+    public Task AStoredStartReadThatWaitsForAnArchiveSlot_Ends_WhenTheTabIsLeft() => WithTabAsync(async tab =>
+    {
+        var archive = Directory.CreateDirectory(Path.Combine(_tempDir, "archive")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(archive, "20260101_000000_query_store_stats.parquet"), "never read");
+        var limiter = new ArchiveReadLimiter(1);
+        using var held = await limiter.EnterAsync(CancellationToken.None);
+        typeof(ServerTab).GetField("_dataService", Private)!.SetValue(tab, new LocalDataService(_duckDb, limiter));
+
+        var read = (Task<DateTime?>)Call(tab, "ReadStoredStartAsync", QueryWindowRelation.QueryStoreStats, Day, Day.AddDays(7))!;
+        await SettleAsync();
+        Assert.False(read.IsCompleted);
+
+        tab.IsShown = () => false;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => read.IsCompleted);
+        Assert.True(read.IsCanceled);
+    });
+
+    /// <summary>#13886: a read that has no token of its own, such as a selected row's line, leaves the archive queue when its scope ends.</summary>
+    [Fact]
+    public async Task AReadOfAStoppedScope_LeavesTheArchiveQueue()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var archive = Directory.CreateDirectory(Path.Combine(_tempDir, "archive")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(archive, "20260101_000000_query_store_stats.parquet"), "never read");
+        var limiter = new ArchiveReadLimiter(1);
+        using var held = await limiter.EnterAsync(CancellationToken.None);
+        var service = new LocalDataService(_duckDb, limiter);
+        using var scope = new CancellationTokenSource();
+
+        var read = Task.Run(() =>
+        {
+            ReadScope.Enter(scope.Token);
+            return service.GetQueryStoreItemTimelineAsync(1, "db", 1, 1, 24, Day, Day.AddDays(7));
+        });
+        await Task.Delay(300);
+        Assert.False(read.IsCompleted);
+
+        await scope.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TimeSpan.FromSeconds(30)));
+    }
+
+    /// <summary>#13886: on screen, the Blocking tab's own read raises the count. A hidden tab does not make that read.</summary>
+    [Fact]
+    public Task AHiddenServerTabOnBlocking_StillRaisesItsAlertCount() => WithTabAsync(async tab =>
+    {
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = 8;
+        var raised = 0;
+        tab.AlertCountsChanged += (_, _, _) => raised++;
+        tab.IsShown = () => false;
+        await (Task)Call(tab, "RunRefreshPassAsync", RefreshScope.Full, CancellationToken.None)!;
+        Assert.Equal(1, raised);
+    });
+
     [Fact]
     public Task AnOlderRowsLine_DoesNotDrawOverTheNewerRowsLine() => WithTabAsync(async tab =>
     {
@@ -1241,6 +1409,7 @@ VALUES ($1, $2, $3, 'StripGridServer', 'TestDb', 1, 1, 'Regular', $2, 1, 1000, 2
             try
             {
                 typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!.SetValue(tab, true);
+                tab.IsShown = () => true; // the tab is in no window
                 await body(tab);
             }
             finally

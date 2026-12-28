@@ -43,14 +43,25 @@ public static class BlockedProcessThresholdOffNote
         "Blocked process reports are off on this server because '" + SettingName + "' is 0, and Google Cloud SQL does not let it be changed. "
         + "Blocking is still answered from DMV snapshots.";
 
-    /// <summary><see cref="Hint"/> for a range that has ended (#13750): the setting can be another one by now, so it names no step.</summary>
+    /// <summary><see cref="Hint"/> for a range that has ended (#13750): the setting can be another one by now, so it names no step.
+    /// Only the newest run of the range is known, so it speaks of the end of the range (#13879).</summary>
     public const string PastHint =
-        "Blocked process reports were off in this range because '" + SettingName + "' was 0. "
+        "Blocked process reports were off at the end of this range because '" + SettingName + "' was 0 then. "
         + "Blocking is still answered from DMV snapshots.";
 
     /// <summary>The sentence for a range that ends at <paramref name="endUtc"/>.</summary>
     public static string HintFor(DateTime endUtc, bool isCloudSql) =>
         WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow) ? PastHint : isCloudSql ? CloudSqlHint : Hint;
+
+    /// <summary>
+    /// An empty surface's <paramref name="text"/> with <see cref="HintFor"/> after it. Its first sentence names the setting, because a
+    /// long panel message shows that one alone (<see cref="ShortText.FirstSentence"/>).
+    /// </summary>
+    public static string EmptyText(string text, DateTime endUtc, bool isCloudSql)
+    {
+        var hint = HintFor(endUtc, isCloudSql);
+        return text.TrimEnd('.') + ", and " + char.ToLowerInvariant(hint[0]) + hint[1..];
+    }
 
     /// <summary>
     /// What the count means, for the collection health note of the two desktop apps (<c>CollectorHealthClassifier.CountMeaning</c>).

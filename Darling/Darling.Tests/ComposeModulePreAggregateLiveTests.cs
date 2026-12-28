@@ -479,7 +479,7 @@ public sealed class ComposeModulePreAggregateLiveTests
         var expected = await ReadRowsAsync(store, joinedFirst.Sql, joinedFirst.Parameters);
         var actual = await ReadRowsAsync(store, rewritten.Sql, rewritten.Parameters);
         Assert.True(allowNoRows || expected.Count > 0, $"the baseline returned no rows: {label}");
-        Assert.True(string.Equals(expected.ToJsonString(), actual.ToJsonString(), StringComparison.Ordinal),
+        Assert.True(OrderedLines(expected).SequenceEqual(OrderedLines(actual), StringComparer.Ordinal),
             $"rows differ: {label}\nexpected {expected.ToJsonString()}\nactual   {actual.ToJsonString()}\n{rewritten.Sql}");
         return (actual, rewritten.Sql, rewritten.Parameters);
     }
@@ -492,6 +492,33 @@ public sealed class ComposeModulePreAggregateLiveTests
         DateTime instant => instant.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture),
         var other => Convert.ToString(other, System.Globalization.CultureInfo.InvariantCulture) ?? "null",
     };
+
+    /// <summary>The rows in the order the statement promises: a time series is ordered by bucket only, so the rows of one bucket are
+    /// put in text order.</summary>
+    private static IEnumerable<string> OrderedLines(JsonArray rows)
+    {
+        var bucketRun = 0;
+        string? bucket = null;
+        return rows.Select((row, position) =>
+            {
+                if (row!["bucket"] is not { } value)
+                {
+                    return (Key: position, Text: row.ToJsonString());
+                }
+
+                if (value.ToJsonString() != bucket)
+                {
+                    bucket = value.ToJsonString();
+                    bucketRun++;
+                }
+
+                return (Key: bucketRun, Text: row.ToJsonString());
+            })
+            .ToList()
+            .OrderBy(r => r.Key)
+            .ThenBy(r => r.Text, StringComparer.Ordinal)
+            .Select(r => r.Text);
+    }
 
     private static async Task<JsonArray> ReadRowsAsync(Store store, string sql, IReadOnlyList<NpgsqlParameter> parameters)
     {

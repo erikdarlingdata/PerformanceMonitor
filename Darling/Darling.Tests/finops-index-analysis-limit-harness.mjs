@@ -234,6 +234,17 @@ try {
   root = tab.build("srv-j", {});
   await settle();
   out.leftOutNone = stripsOf(root);
+  // #13901: the long texts of a recommendation, each as its one-line cell with the whole text, and what a click does to it.
+  const script = "CREATE INDEX IX1\nON dbo.T1 (a)\nINCLUDE (b, c)\nWITH (DROP_EXISTING = ON);";
+  const info = "This index duplicates the key columns of another index on the table.";
+  body = JSON.stringify({ ...payload(1, 1, 500), recommendations: [{ ...rec(1), superseded_by: info, additional_info: info, original_index_definition: script, script }] });
+  root = tab.build("srv-long", {});
+  await settle();
+  out.longCells = findAll(root, byTag("td")).filter((td) => td.textContent === script || td.textContent === info).map((td) => {
+    const line = td.children[0];
+    const oneLine = !!line && String(line.className).split(" ").includes("clamp-text");
+    return { oneLine, opens: oneLine && typeof line.handlers.click === "function", title: oneLine ? line.attrs.title : null, text: td.textContent };
+  });
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

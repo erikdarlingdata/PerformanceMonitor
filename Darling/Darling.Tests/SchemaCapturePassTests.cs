@@ -756,6 +756,99 @@ public sealed class SchemaCapturePassTests
         });
     }
 
+    /* The id SQL Server gives every group named AgOne that has no cluster. */
+    private static readonly Guid s_nameOnly = new(System.Security.Cryptography.MD5.HashData(System.Text.Encoding.Unicode.GetBytes("agone")));
+
+    private static void Show(Rig rig, Guid? databaseId, params SchemaObjectDefinition[] objects)
+    {
+        rig.Source.Probes.Clear();
+        rig.Source.Probes.Add(Probe(Sales, 5, group: s_nameOnly, primary: true) with { AgDatabaseId = databaseId });
+        rig.Source.Catalog[Sales] = [.. objects];
+    }
+
+    /// <summary>#13907: two unrelated groups of one name without a cluster share their id. Each database keeps its own history, also when an
+    /// earlier build stored both in one.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Pass_TwoGroupsWhoseIdIsOnlyTheirName_KeepTheirOwnHistories(bool storedTogetherBefore)
+    {
+        await WithRigAsync(async (rig, ct) =>
+        {
+            var serverA = rig.Server("schemapass-a");
+            var serverB = rig.Server("schemapass-b");
+            var (idA, idB) = (Guid.NewGuid(), Guid.NewGuid());
+            var orders = Table(100, "Orders", "Id");
+            var stock = Table(100, "Stock", "Id", "Place");
+
+            async Task PassBothAsync(Guid? a, Guid? b)
+            {
+                Show(rig, a, orders);
+                await rig.RunNowAsync(serverA, ct);
+                Show(rig, b, stock);
+                await rig.RunNowAsync(serverB, ct);
+            }
+
+            if (storedTogetherBefore)
+            {
+                await PassBothAsync(null, null);
+                await rig.ScalarAsync("UPDATE collect.schema_objects SET valid_from = valid_from - interval '1 hour' RETURNING 1", ct);
+            }
+
+            await PassBothAsync(idA, idB);
+            await PassBothAsync(idA, idB);
+
+            Assert.Equal("Orders", await rig.ScalarAsync($"SELECT string_agg(object_name, ',') FROM collect.schema_objects WHERE ag_group_id = '{idA}'", ct));
+            Assert.Equal("Stock", await rig.ScalarAsync($"SELECT string_agg(object_name, ',') FROM collect.schema_objects WHERE ag_group_id = '{idB}'", ct));
+            Assert.Equal("2", await Versions(rig, "valid_to IS NULL", ct));
+        });
+    }
+
+    /// <summary>#13907: a history that only this server wrote moves to the database's own key with its older versions, instead of starting again.</summary>
+    [Fact]
+    public async Task Pass_HistoryUnderAnIdThatIsOnlyTheName_MovesWithItsVersions()
+    {
+        await WithRigAsync(async (rig, ct) =>
+        {
+            var server = rig.Server();
+            var id = Guid.NewGuid();
+            Show(rig, null, Table(100, "Orders", "Id"), Table(101, "Customers", "Id"));
+            await rig.PassAsync(server, ct);
+            Show(rig, null, Table(100, "Orders", "Id", "Total"), Table(101, "Customers", "Id"));
+            await rig.RunNowAsync(server, ct);
+            Assert.Equal("3", await Versions(rig, $"ag_group_id = '{s_nameOnly}'", ct));
+
+            Show(rig, id, Table(100, "Orders", "Id", "Total"), Table(101, "Customers", "Id"));
+            await rig.PassAsync(server, ct);
+
+            Assert.Equal("3", await Versions(rig, $"ag_group_id = '{id}'", ct));
+            Assert.Equal("2", await Versions(rig, $"ag_group_id = '{id}' AND valid_to IS NULL", ct));
+            Assert.Equal("0", await Versions(rig, $"ag_group_id = '{s_nameOnly}'", ct));
+            Assert.Equal("4", await rig.ScalarAsync("SELECT count(*) FROM collect.schema_columns", ct));
+        });
+    }
+
+    /// <summary>#13907: a database that is now in another group of the same name, with an id of its own, starts a history. It does not take the
+    /// first group's.</summary>
+    [Fact]
+    public async Task Pass_DatabaseInAnotherGroupOfTheSameName_LeavesTheFirstGroupsHistory()
+    {
+        await WithRigAsync(async (rig, ct) =>
+        {
+            var server = rig.Server();
+            var clustered = Guid.NewGuid();
+            Show(rig, null, Table(100, "Orders", "Id"));
+            await rig.PassAsync(server, ct);
+
+            Show(rig, Guid.NewGuid(), Table(200, "Stock", "Id"));
+            rig.Source.Probes[0] = rig.Source.Probes[0] with { AgGroupId = clustered };
+            await rig.PassAsync(server, ct);
+
+            Assert.Equal("Stock", await rig.ScalarAsync($"SELECT string_agg(object_name, ',') FROM collect.schema_objects WHERE ag_group_id = '{clustered}'", ct));
+            Assert.Equal("1", await Versions(rig, $"ag_group_id = '{s_nameOnly}' AND valid_to IS NOT NULL", ct));
+        });
+    }
+
     /// <summary>
     /// A database that leaves the group on this server while another server of the group still writes the group's history: the group's
     /// current versions are that server's live history, so this server leaves them open.

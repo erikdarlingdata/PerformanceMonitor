@@ -618,11 +618,16 @@ ORDER BY schema_name, table_name, the_day";
         return (objects, samples);
     }
 
-    /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here and was not recently (#13735, #13760).</summary>
+    /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here and was not recently (#13735, #13760).
+    /// A role that cannot be read keeps the rows and has its own sentence (#13879).</summary>
     public async Task<(List<IndexUsageRow> Rows, string? SecondaryNote)> GetObjectIndexDetailWithNoteAsync(int serverId, string databaseName, string schemaName, string tableName)
     {
         var rows = await GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName);
-        var secondary = await GetReadableSecondaryDatabasesAsync(serverId, rows.Select(r => ((string?)r.DatabaseName, (DateTime?)r.CollectionTime)));
+        var secondary = await ExplainingRead.OrElseAsync(
+            _ => GetReadableSecondaryDatabasesAsync(serverId, rows.Select(r => ((string?)r.DatabaseName, (DateTime?)r.CollectionTime))),
+            SecondaryCopies.NotKnown,
+            ex => AppLogger.Warn("FinOps", $"The readable-secondary role could not be read, so the index detail says that it is not known: {ex.Message}"),
+            System.Threading.CancellationToken.None);
         return (rows, secondary.NoteFor(rows.Select(r => r.DatabaseName)));
     }
 

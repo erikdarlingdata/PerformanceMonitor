@@ -177,7 +177,7 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0, $6 FROM collecti
                 await DarlingMcpBlockingTools.GetBlockingTrend(ds, name, 24, as_of: ended),
             })
             {
-                Assert.Contains("were off in this range", reply, StringComparison.Ordinal);
+                Assert.Contains(BlockedProcessThresholdOffNote.SettingName, reply, StringComparison.Ordinal);
                 Assert.DoesNotContain("sp_configure", reply, StringComparison.Ordinal);
             }
         });

@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
@@ -48,6 +49,7 @@ FROM
 (
 {BadActorUnits(hostHourly)}
 ) AS u
+WHERE {QueryHashIdentity.KnownSql("u.query_hash")}
 GROUP BY u.database_name, u.query_hash
 HAVING SUM(u.executions) >= 100
 ORDER BY SUM(u.cpu_time_us)::DOUBLE PRECISION / GREATEST(SUM(u.executions), 1) *

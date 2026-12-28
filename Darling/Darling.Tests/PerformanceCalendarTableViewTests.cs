@@ -11,6 +11,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using Xunit;
@@ -58,6 +59,32 @@ public sealed class PerformanceCalendarTableViewTests
             Press();
             Assert.Equal(Visibility.Collapsed, table.Visibility);
             Assert.Equal(Visibility.Visible, cells.Visibility);
+            return true;
+        });
+    }
+
+    /// <summary>#13901: an empty string is a hover text too, and opens an empty box.</summary>
+    [Fact]
+    public void ADayOutsideTheMonth_HasNoHoverText()
+    {
+        StaTestThread.Run(() =>
+        {
+            var calendar = new PerformanceCalendar { DisplayMonth = new DateTime(2026, 8, 1), Days = [] };
+            calendar.Measure(new Size(900, 700));
+            calendar.Arrange(new Rect(0, 0, 900, 700));
+            calendar.UpdateLayout();
+
+            var items = (ItemsControl)calendar.FindName("DayCells");
+            var hovers = items.Items.Cast<PerformanceCalendarCell>().ToLookup(cell => cell.IsInDisplayMonth, cell =>
+            {
+                var presenter = (ContentPresenter)items.ItemContainerGenerator.ContainerFromItem(cell);
+                presenter.ApplyTemplate();
+                return ((Border)VisualTreeHelper.GetChild(presenter, 0)).ToolTip;
+            });
+
+            Assert.NotEmpty(hovers[false]);
+            Assert.All(hovers[false], Assert.Null);
+            Assert.All(hovers[true], hover => Assert.Equal("No data collected.", hover));
             return true;
         });
     }

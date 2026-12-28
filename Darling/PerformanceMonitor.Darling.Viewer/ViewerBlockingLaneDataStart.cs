@@ -24,7 +24,7 @@ internal static class ViewerBlockingLaneDataStart
 {
     /// <summary>
     /// The instant the chart's note names, or null when it names nothing. A probe that throws costs its series' start and
-    /// nothing else: it is logged and the other series answers alone.
+    /// nothing else: it is logged and the other series answers alone. A cancelled one ends the note.
     /// </summary>
     internal static async Task<DateTime?> ChooseAsync(
         Task<DateTime?> blockingProbe, Task<DateTime?> deadlockProbe, IEnumerable<DateTime> blockingBars, IEnumerable<DateTime> deadlockBars)
@@ -34,8 +34,9 @@ internal static class ViewerBlockingLaneDataStart
         ArgumentNullException.ThrowIfNull(blockingBars);
         ArgumentNullException.ThrowIfNull(deadlockBars);
 
-        var (blockingFailed, blockingCoverage) = await AnswerAsync(blockingProbe, "blocking");
-        var (deadlockFailed, deadlockCoverage) = await AnswerAsync(deadlockProbe, "deadlocks");
+        /* Awaited together, so a cancelled probe does not leave the other one's fault unobserved. */
+        var answers = await Task.WhenAll(AnswerAsync(blockingProbe, "blocking"), AnswerAsync(deadlockProbe, "deadlocks"));
+        var ((blockingFailed, blockingCoverage), (deadlockFailed, deadlockCoverage)) = (answers[0], answers[1]);
 
         return Later(
             ViewerEventDataStart.Of(blockingCoverage, ViewerEventDataStart.EarliestOf(blockingBars.Select(t => (DateTime?)t)), probeFailed: blockingFailed),
@@ -52,7 +53,7 @@ internal static class ViewerBlockingLaneDataStart
         {
             return (false, await probe);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ViewerLogger.Warn(
                 "CorrelatedTimelineLanesControl",

@@ -287,12 +287,16 @@ LIMIT $3";
         return rows.Select(IndexUsageRow.From).ToList();
     }
 
-    /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here and was not recently (#13735, #13760).</summary>
+    /// <summary>The index drill's rows and the readable-secondary sentence for their database, null when it is not one here and was not recently (#13735, #13760).
+    /// A role that cannot be read keeps the rows and has its own sentence (#13879).</summary>
     public async Task<(List<IndexUsageRow> Rows, string? SecondaryNote)> GetObjectIndexDetailWithNoteAsync(int serverId, string databaseName, string schemaName, string tableName, CancellationToken cancellationToken = default)
     {
         var rows = await GetObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName, cancellationToken);
-        var secondary = await DarlingReadableSecondaryDatabases.ReadAsync(
-            _dataSource, serverId, rows.Select(r => ((string?)r.DatabaseName, r.CollectionTimeUtc)), ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        var secondary = await ExplainingRead.OrElseAsync(
+            ct => DarlingReadableSecondaryDatabases.ReadAsync(
+                _dataSource, serverId, rows.Select(r => ((string?)r.DatabaseName, r.CollectionTimeUtc)), ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ct),
+            SecondaryCopies.NotKnown,
+            ex => ViewerLogger.Warn("FinOps", $"The readable-secondary role could not be read, so the index detail says that it is not known: {ex.Message}"), cancellationToken);
         return (rows, secondary.NoteFor(rows.Select(r => r.DatabaseName)));
     }
 }

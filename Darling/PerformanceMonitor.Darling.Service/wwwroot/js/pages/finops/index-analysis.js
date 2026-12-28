@@ -75,10 +75,11 @@ const RECOMMENDATION_COLUMNS = [
   { key: "index_reads", label: "Reads", format: "int" },
   { key: "index_writes", label: "Writes", format: "int" },
   { key: "target_index_name", label: "Target Index" },
-  { key: "superseded_by", label: "Superseded / Related", wrap: true },
-  { key: "additional_info", label: "Info", wrap: true },
-  { key: "original_index_definition", label: "Original Definition", wrap: true, mono: true, pre: true },
-  { key: "script", label: "Script", wrap: true, mono: true, pre: true },
+  /* One line each, opened on a click: a script of many lines out of view at the right would set the height of its row. */
+  { key: "superseded_by", label: "Superseded / Related", clamp: true, clampMin: 40 },
+  { key: "additional_info", label: "Info", clamp: true, clampMin: 40 },
+  { key: "original_index_definition", label: "Original Definition", clamp: true, clampMin: 40, mono: true },
+  { key: "script", label: "Script", clamp: true, clampMin: 40, mono: true },
 ];
 
 // A size the read sends in GB, shown in the unit that fits it. The read rounds GB to six places, so an index of 0.4 MB arrives as

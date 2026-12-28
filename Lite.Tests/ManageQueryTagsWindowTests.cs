@@ -223,6 +223,54 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
         }));
     }
 
+    /// <summary>#13879: ticking a server keeps the keyboard on that server's box when the save rebuilds the list.</summary>
+    [Fact]
+    public async Task ATickedServer_KeepsTheKeyboard_AfterTheListIsRebuilt()
+    {
+        var id = await _data.CreateServerTagAsync("One", null);
+        StaTestThread.Run(() => DialogWalkTestHost.WithTheme(async () =>
+        {
+            var window = new ManageTagsWindow(_data,
+            [
+                new() { ServerName = "sales", DisplayName = "Sales" },
+                new() { ServerName = "web", DisplayName = "Web" },
+            ]);
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                CheckBox? Box() => Visuals(window.ServerCheckList).OfType<CheckBox>().SingleOrDefault(b => b.DataContext is ServerCheckItem { DisplayName: "Web" });
+                Assert.True(await PumpUntilAsync(() => window.TagTree.ItemContainerGenerator.ContainerFromIndex(0) is TreeViewItem), "the tags did not load");
+                ((TreeViewItem)window.TagTree.ItemContainerGenerator.ContainerFromIndex(0)).IsSelected = true;
+                Assert.True(await PumpUntilAsync(() => Box() is not null), "the servers did not show");
+
+                /* A reload whose answer never arrives makes the save read the tags again. */
+                var read = window.ReadTags;
+                window.ReadTags = () => new TaskCompletionSource<(System.Collections.Generic.List<ServerTag>, System.Collections.Generic.List<ServerTagAssignment>)>().Task;
+                _ = Private(window, "ReloadTagsAsync");
+                window.ReadTags = read;
+
+                var before = Box()!;
+                before.Focus();
+                before.IsChecked = true;
+                before.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Assert.True(await PumpUntilAsync(() => window.TagWorkArea.IsEnabled && Box() is { } b && b != before), "the list was not rebuilt");
+
+                Assert.True(Box()!.IsChecked);
+                Assert.Same(Box(), System.Windows.Input.FocusManager.GetFocusedElement(window));
+            }
+            finally
+            {
+                window.Close();
+            }
+        }));
+
+        Assert.Equal(id, Assert.Single(await _data.GetServerTagAssignmentsAsync()).TagId);
+    }
+
+    private static System.Collections.Generic.IEnumerable<DependencyObject> Visuals(DependencyObject root) =>
+        Enumerable.Range(0, System.Windows.Media.VisualTreeHelper.GetChildrenCount(root)).Select(i => System.Windows.Media.VisualTreeHelper.GetChild(root, i))
+            .SelectMany(c => Visuals(c).Prepend(c));
+
     private static object? Private(object window, string method, params object[] args) =>
         window.GetType().GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(window, args);
 

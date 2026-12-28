@@ -56,6 +56,10 @@ public sealed record ComposeRunContext(
 {
     public static readonly IReadOnlyDictionary<string, string?> NoVariables =
         new Dictionary<string, string?>(StringComparer.Ordinal);
+
+    /// <summary>#13879: an alert rule windows on when a row was stored. A sample arrives minutes after it was measured, so a rule's short
+    /// window by measured time (<see cref="ComposeMeasure.MeasuredRows"/>) can hold none.</summary>
+    public bool ByStoredTime { get; init; }
 }
 
 /// <summary>The compiled SQL + its bound parameters (in <c>$1..$n</c> order), and the source route the
@@ -77,6 +81,9 @@ public sealed record ComposeCompiled(string Sql, IReadOnlyList<NpgsqlParameter> 
 
     /// <summary>#10279: the scoped server names the <see cref="ServerIdsParameter"/> resolves; null when it is null.</summary>
     public IReadOnlyList<string>? ServerScopeNames { get; init; }
+
+    /// <summary>The width a time series is drawn at, with <see cref="ComposeTimeBucket.Auto"/> resolved. None for any other panel.</summary>
+    public ComposeTimeBucket Bucket { get; init; }
 }
 
 /// <summary>
@@ -776,9 +783,9 @@ public static class ComposeCompiler
             };
         }
 
-        if (rollupEdges?.Notice is not null)
+        if (rollupEdges is not null)
         {
-            route = route with { EdgeNotice = rollupEdges.Notice };
+            route = route with { EdgeNotice = rollupEdges.Notice, CountedToUtc = rollupEdges.CountedToUtc };
         }
 
         /* The overlay floor of the #5811 module CTE (ruling C), on every raw route that joins modules (raw and hourly-raw-edges): the later
@@ -993,6 +1000,8 @@ public static class ComposeCompiler
                     hasServerScope ? ServerScope("", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam) : null,
                     hasServerScope && unregisteredParam is null ? ServerScope("cv.", serverScopeParam, null, authorizedParam, serverIdsParam) : null,
                     catalogFactClauses, catalogKeyClauses)
+                : !route.IsCagg && !context.ByStoredTime && !plan.Measure.ReadsByStoredTime(context.StartUtc, context.EndUtc) && plan.Measure.MeasuredRows is { } measuredRows
+                ? measuredRows(startParam, endParam, hasServerScope ? FactScope() : null)
                 : BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, perCapture,
                 sharedQsDedupe ? QueryStoreSharedCte : null, readMiddleByTime));
 
@@ -1355,6 +1364,7 @@ public static class ComposeCompiler
         return (new ComposeCompiled(sql.ToString(), p.Parameters, route)
         {
             FoldsAdHocHandles = adHocFold,
+            Bucket = effectiveBucket,
             ServerIdsParameter = p.ServerIds,
             ServerScopeNames = p.ServerIds is null ? null : context.Servers,
         }, null);

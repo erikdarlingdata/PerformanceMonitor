@@ -240,7 +240,7 @@ SELECT d.event_time,
               AND c2.server_id = c.server_id
               AND c2.journal_id <> c.journal_id
               AND c2.event_time >= c.event_time
-              AND COALESCE(c2.detail->'before'->>'database', c2.detail->'target'->>'database') = COALESCE(c.detail->'before'->>'database', c.detail->'target'->>'database')
+              AND lower(COALESCE(c2.detail->'before'->>'database', c2.detail->'target'->>'database')) = lower(COALESCE(c.detail->'before'->>'database', c.detail->'target'->>'database'))
               AND c2.detail->'before'->>'query_id' = c.detail->'before'->>'query_id'
               AND d2.journal_id > d.journal_id)
         OR EXISTS (
@@ -354,7 +354,9 @@ WHERE c.journal_id = $1 AND c.event = 'action_called'";
         if (kind is AgentChangeKinds.Mute or AgentChangeKinds.CustomRule)
             return (new ChangedObject(kind, id, 0, ""), removed);
         var server = target?["server_id"] is JsonValue sv && sv.TryGetValue(out int s) ? s : row.ServerId ?? 0;
-        return (new ChangedObject(guide ? AgentChangeKinds.PlanGuideCreate : kind, id, server, target?["database"]?.ToString() ?? ""), removed);
+        var database = target?["database"]?.ToString() ?? "";
+        /* The journal holds a guide's database as the caller wrote it. An override's database is stored text, matched by case. */
+        return (guide ? new ChangedObject(AgentChangeKinds.PlanGuideCreate, id, server, database.ToUpperInvariant()) : new ChangedObject(kind, id, server, database), removed);
     }
 
     /// <summary>#13742: sets <see cref="AgentChangeRow.DeletedSince"/> on each change whose object the newest later change removed. Only a done

@@ -580,7 +580,7 @@ SELECT EXISTS (SELECT 1 FROM config.change_watch_changes WHERE watch_id = $1)
                     WHERE j.event = 'action_called' AND j.actor LIKE 'agent:%'
                       AND j.detail->>'kind' IN ('plan_force', 'plan_unforce')
                       AND r.trigger_kind = 'change_watch' AND r.server_id = c.server_id
-                      AND j.detail->'target'->>'database' = c.database_name AND j.detail->'target'->>'id' = c.plan_id::text
+                      AND lower(j.detail->'target'->>'database') = lower(c.database_name) AND j.detail->'target'->>'id' = c.plan_id::text
                       AND j.event_time >= c.change_time - $2 * interval '1 minute' AND j.event_time <= c.change_time + interval '5 minutes')))", watchId, (int)Math.Ceiling(reach.TotalMinutes));
         return await command.ExecuteScalarAsync(cancellationToken) is true;
     }

@@ -199,6 +199,40 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
         Assert.Equal(Visibility.Collapsed, failed);
     }
 
+    /// <summary>#13879: a pass that could not read most facts leaves the stored cards. The tab says so above them, until a later pass stores its findings.</summary>
+    [Fact]
+    public void StoredCards_CarryTheNoteOfAPassThatCouldNotReadMostFacts_UntilALaterPass()
+    {
+        const string Note = "most facts could not be read";
+        var passes = PerformanceMonitorLite.Analysis.QuietPasses.For(_duckDb);
+        var shown = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var tab = new RecommendationsTab
+            {
+                ReadOverride = _ => Task.FromResult(new List<LiteRecommendationItem>
+                {
+                    new() { IncidentId = "i1", Severity = LiteRecommendationSeverity.Warning, RawSeverity = 2, Title = "Plan cache bloat", AdviceText = "Advice.", ServerName = "TestServer" },
+                }),
+            };
+            var texts = new List<(Visibility, string)>();
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                passes.RecordUnread(_serverId, Note);
+                tab.Initialize(_duckDb, _serverManager, scheduleManager: null, openTabClock: _ => null);
+                PumpUntilLoaded(tab, "the load after the pass that could not read");
+                texts.Add((tab.ReplicaNoteText.Visibility, tab.ReplicaNoteText.Text));
+                passes.ReadAgain(_serverId);
+                _ = tab.RefreshDataAsync();
+                PumpUntilLoaded(tab, "the load after a full pass");
+                texts.Add((tab.ReplicaNoteText.Visibility, tab.ReplicaNoteText.Text));
+            });
+            return texts;
+        }));
+
+        Assert.Equal((Visibility.Visible, Note), shown[0]);
+        Assert.Equal(Visibility.Collapsed, shown[1].Item1);
+    }
+
     private static bool Forces(IEnumerable<string> runnableLines, long queryId, long planId) =>
         runnableLines.Any(line =>
             line.Contains("sp_query_store_force_plan", StringComparison.Ordinal) &&

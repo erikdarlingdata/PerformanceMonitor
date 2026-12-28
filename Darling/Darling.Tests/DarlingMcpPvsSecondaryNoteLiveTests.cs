@@ -258,6 +258,35 @@ VALUES ($1,$2,$3,'pvs_stats',$4,12,'SUCCESS',0)",
         Assert.DoesNotContain("global primary", plain, StringComparison.Ordinal);
     }
 
+    private static Task LogLinkRunAsync(NpgsqlConnection connection, string status, int rows, TimeSpan age, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'dag_link_states',$4,900,$5,$6)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, Naive(age), status, rows);
+
+    /// <summary>#13879: the first empty link run after the newest link row ends the note. A failed run and the run that wrote the rows do not.</summary>
+    [Fact]
+    public async Task ARemovedDistributedGroup_LosesTheNote_WithTheNextEmptyLinkRun()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), BaseSkip);
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await OpenAsync(baseConnectionString!, ct);
+        await using var _s = scratch;
+        await using var _c = connection;
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedPvsAsync(connection, "master", TimeSpan.FromMinutes(1), ct);
+        await SeedAgAsync(connection, "PRIMARY", TimeSpan.FromMinutes(20), ct, "AgDb");
+        await LogLinkRunAsync(connection, "SUCCESS", 0, TimeSpan.FromMinutes(21), ct);
+        await SeedDagLinkAsync(connection, "SECONDARY", TimeSpan.FromMinutes(20), ct);
+        await LogLinkRunAsync(connection, "SUCCESS", 2, TimeSpan.FromMinutes(19.9), ct);
+        await LogLinkRunAsync(connection, "ERROR", 0, TimeSpan.FromMinutes(19), ct);
+        Assert.NotNull(NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct)));
+
+        await LogLinkRunAsync(connection, "SUCCESS", 0, TimeSpan.FromMinutes(18), ct);
+        Assert.Null(NoteOf(await DarlingMcpPvsTools.GetPvsStats(postgres, ServerName, 0, null, cancellationToken: ct)));
+    }
+
     [Fact]
     public async Task AChosenDatabaseOnTheNewestList_IsNotQuestioned_AndOneThatLeftItIs()
     {

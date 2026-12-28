@@ -14,6 +14,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using PerformanceMonitor.Common.Tags;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -165,8 +166,10 @@ public partial class ManageTagsWindow : Window
                 set.Add(a.ServerId);
             }
 
+            var focusedServer = FocusedServerId();
             BuildTree();
             RefreshMembers();
+            FocusServer(focusedServer);
         }
         catch (Exception ex)
         {
@@ -346,6 +349,11 @@ public partial class ManageTagsWindow : Window
         }
     }
 
+    private int? FocusedServerId() => PerformanceMonitor.Ui.ServerListKeyboard.FocusedRowId<ServerCheckItem, int>(ServerCheckList, i => i.ServerId);
+
+    /// <summary>Disabling the list and rebuilding its rows both take the keyboard off the server's box (#13879).</summary>
+    private void FocusServer(int? serverId) => PerformanceMonitor.Ui.ServerListKeyboard.RestoreRowFocus<ServerCheckItem, int>(ServerCheckList, serverId, i => i.ServerId);
+
     private void RefreshMembers()
     {
         _serverItems.Clear();
@@ -521,6 +529,8 @@ public partial class ManageTagsWindow : Window
        (TabLoadsOffUiThreadTests reads that at the call), so the window stays responsive for the whole wait. */
     private async Task<bool> WriteWhileWaitingAsync(string doing, string logAction, Func<Task> write, bool reloadAfterBusy = false, Action<string>? onBusy = null)
     {
+        var focusedServer = FocusedServerId();
+        var focused = FocusManager.GetFocusedElement(this) as UIElement;
         TagWorkArea.IsEnabled = false;
         WriteWaitText.Text = StoreBusyReport.WaitingText(doing);
         WriteWaitText.Visibility = Visibility.Visible;
@@ -556,6 +566,14 @@ public partial class ManageTagsWindow : Window
         {
             WriteWaitText.Visibility = Visibility.Collapsed;
             TagWorkArea.IsEnabled = true;
+            if (focusedServer is null)
+            {
+                PerformanceMonitor.Ui.ServerListKeyboard.RestoreFocus(this, focused);
+            }
+            else
+            {
+                FocusServer(focusedServer);
+            }
         }
     }
 

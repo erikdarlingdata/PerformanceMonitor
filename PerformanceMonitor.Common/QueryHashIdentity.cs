@@ -61,6 +61,11 @@ public static class QueryHashIdentity
         return true;
     }
 
+    /// <summary>#13879: the SQL twin of not <see cref="IsUnknown"/> for a column that stores <c>0x</c> and 16 digits (query_stats).
+    /// It is never NULL, so a row without a hash is left out.</summary>
+    public static string KnownSql(string column) =>
+        $"({column} IS NOT NULL AND {column} <> '' AND {column} <> '0x0000000000000000')";
+
     /// <summary>
     /// #5980: the one text a query-tag key uses for a hash. The DMV and Query Store collectors store <c>0x</c> plus 16
     /// hex digits; the long-query trace stores the raw XE <c>uint64</c> as decimal digits. A query seen by both must

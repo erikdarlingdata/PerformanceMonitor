@@ -865,7 +865,7 @@ public static partial class DarlingCliCommands
         return 0;
     }
 
-    /// <summary>Offers to restart the service so the edit applies. Elevated: does it via a 6-minute-budget Restart-Service + WaitForStatus; otherwise prints the exact manual commands (non-fatal, guidance-first).</summary>
+    /// <summary>Offers to restart the service so the edit applies. Elevated: does it via a 8-minute-budget Restart-Service + WaitForStatus; otherwise prints the exact manual commands (non-fatal, guidance-first).</summary>
     [SupportedOSPlatform("windows")]
     private static async Task OfferRestartAsync(TextReader input, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
@@ -884,13 +884,13 @@ public static partial class DarlingCliCommands
             return;
         }
 
-        output.WriteLine($"Restarting '{ServiceName}' (this can take up to 6 minutes)...");
+        output.WriteLine($"Restarting '{ServiceName}' (this can take up to 8 minutes)...");
         var command =
             $"Restart-Service -Name '{ServiceName}' -Force; " +
             $"(Get-Service -Name '{ServiceName}').WaitForStatus('Running', [TimeSpan]::FromSeconds(75))";
         try
         {
-            var (exitCode, psOutput) = await DarlingManagedPostgres.RunPowerShellAsync(command, cancellationToken, TimeSpan.FromMinutes(6));
+            var (exitCode, psOutput) = await DarlingManagedPostgres.RunPowerShellAsync(command, cancellationToken, TimeSpan.FromMinutes(8));
             if (exitCode == 0)
             {
                 output.WriteLine($"Service '{ServiceName}' restarted and is Running.");
