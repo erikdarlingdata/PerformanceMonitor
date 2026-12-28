@@ -65,13 +65,8 @@ public partial class FinOpsTab
         }),
         [FinOpsStorageGrowthDataGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsNoStorageGrowthMessage, FinOpsStorageCount(FinOpsStorageDrillLevel.Parent),
             () => EmptyRows(_finopsStorageGrowthFilterMgr)),
-        [FinOpsObjectGrowthDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectGrowthNoDataMessage, FinOpsStorageCount(FinOpsStorageDrillLevel.Objects), () =>
-        {
-            if (FinOpsObjectGrowthDetailGrid.ItemsSource is not null)
-            {
-                BindFinOpsObjectGrowth(_finopsObjDrillDb ?? "", [], []);
-            }
-        }),
+        [FinOpsObjectGrowthDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectGrowthNoDataMessage, FinOpsStorageCount(FinOpsStorageDrillLevel.Objects),
+            EmptyFinOpsObjectGrowth),
         [FinOpsObjectIndexDetailGrid] = new(FinOpsStorageGrowthSubTabIndex, FinOpsObjectIndexNoDataMessage, FinOpsStorageCount(FinOpsStorageDrillLevel.Indexes),
             () => FinOpsObjectIndexDetailGrid.ItemsSource = null),
         [FinOpsIndexLockingDataGrid] = new(FinOpsLockingSubTabIndex, FinOpsNoIndexLockingMessage, FinOpsIndexLockingCountIndicator, () =>
