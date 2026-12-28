@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -176,10 +177,13 @@ public sealed class IoDailyRefreshSlotLiveTests
 
     /// <summary>
     /// The daily ran while its hourly still lacked the day's last hour. The day then counts as not held: before and after the
-    /// hourly has caught up, and until the daily has run again. The Daily Summary takes that day's queries from the hours.
+    /// hourly has caught up, and until the daily has run again. The Daily Summary takes that day's queries from the hours,
+    /// also when the day is old enough to have a stored count that was made from the short day.
     /// </summary>
-    [Fact]
-    public async Task ADayBuiltBeforeItsLastHour_CountsAsNotHeld_UntilTheDailyRunsAgain()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task ADayBuiltBeforeItsLastHour_CountsAsNotHeld_UntilTheDailyRunsAgain(int daysOld)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString(), ct);
@@ -189,7 +193,7 @@ public sealed class IoDailyRefreshSlotLiveTests
         {
             Assert.SkipWhen(!await PrepareAsync(connection, scratch.ConnectionString, ct), "The live #13613 tests need TimescaleDB.");
 
-            var day = NewestFinishedDay(await NowAsync(connection, ct));
+            var day = NewestFinishedDay(await NowAsync(connection, ct)).AddDays(-daysOld);
             var next = day.AddDays(1);
             await SeedTwoDaysAsync(connection, day.AddDays(-1), ct);
             await using (var late = new NpgsqlCommand(@"
@@ -205,14 +209,18 @@ VALUES (1361300100, $1, $2, $3, 'db', 'LAST_HOUR_ONLY', '0x02', 10, 10, 1, 120)"
 
             await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, day.AddDays(-1), next.AddHours(-1), ct);
             await RefreshAsync(connection, QueryDaily, day.AddDays(-1), next, ct);
+            await QueryStatsIoDailyCountPerDayReadLiveTests.InsertStoredAsync(connection, ServerId, day.AddDays(-1), 7, ct);
+            await QueryStatsIoDailyCountPerDayReadLiveTests.InsertStoredAsync(connection, ServerId, day, 1, ct);
             Assert.Equal(day, (await CoverageAsync(scratch, ct)).WholeThrough(QueryDaily));
 
             await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, next.AddHours(-1), next, ct);
             var behind = await CoverageAsync(scratch, ct);
             Assert.Equal(day, behind.WholeThrough(QueryDaily));
             Assert.Equal(2L, await UniqueQueriesAsync(connection, behind, day, next, ct));
+            Assert.Equal(daysOld > 0 ? 7L : 1L, await UniqueQueriesAsync(connection, behind, day.AddDays(-1), day, ct));
 
             await RefreshAsync(connection, QueryDaily, day.AddDays(-1), next, ct);
+            await ExecuteAsync(connection, "DELETE FROM collect.query_stats_io_daily_cnt", ct);
             var whole = await CoverageAsync(scratch, ct);
             Assert.Equal(next, whole.WholeThrough(QueryDaily));
             Assert.Equal(2L, await UniqueQueriesAsync(connection, whole, day, next, ct));
@@ -223,6 +231,21 @@ VALUES (1361300100, $1, $2, $3, 'db', 'LAST_HOUR_ONLY', '0x02', 10, 10, 1, 120)"
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
+    }
+
+    /// <summary>The probe of the refresh log can fail on its own. The end of the hourly is still known then.</summary>
+    [Fact]
+    public void WithoutTheRefreshLog_ADayTheHourlyDoesNotReachTheEndOf_IsStillNotHeld()
+    {
+        var day = new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc);
+        DateTime? Through(DateTime hoursEnd) => new RollupCoverage(
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsIoHourlyView] = day.AddDays(-3), [QueryDaily] = day.AddDays(-9) },
+            new Dictionary<string, DateTime>(StringComparer.Ordinal),
+            RollupAvailability.All,
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsIoHourlyView] = hoursEnd, [QueryDaily] = day.AddDays(1) }).WholeThrough(QueryDaily);
+
+        Assert.Equal(day, Through(day.AddHours(23)));
+        Assert.Equal(day.AddDays(1), Through(day.AddDays(1)));
     }
 
     private static async Task RefreshAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)
