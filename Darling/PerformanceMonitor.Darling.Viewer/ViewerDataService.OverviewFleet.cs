@@ -480,11 +480,12 @@ CROSS JOIN LATERAL
     /// The database-protection chip of every server in <paramref name="serverIds"/> (#11968). Fleet-wide inputs are read once
     /// (thresholds only when a capture came back). Each capture is read through <see cref="ExtrasGate"/> and judged by
     /// <see cref="ProtectionChipOf"/>, as <see cref="GetDatabaseProtectionChipAsync"/> does. A failed capture read leaves
-    /// that server with no chip. A store older than V223 has no table and no chip.
+    /// that server with no chip and in <see cref="FleetOverviewLoad.ExtrasRead.NotRead"/>. A store older than V223 has no table and no chip, which is no failure.
     /// </summary>
     internal async Task<FleetOverviewLoad.ExtrasRead> ReadDatabaseProtectionExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
         var captures = new Dictionary<int, (List<DatabaseProtectionFact> Facts, DateTime Newest)>();
+        var notRead = new HashSet<int>();
         var lanes = ViewerReadFanOut.Lanes(serverIds.Distinct().ToList());
         var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         await Task.WhenAll(lanes.Select(async lane =>
@@ -510,6 +511,10 @@ CROSS JOIN LATERAL
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     ViewerLogger.Warn("Overview", $"database protection read failed for server {serverId}: {ex.Message}");
+                    lock (captures)
+                    {
+                        notRead.Add(serverId);
+                    }
                 }
             }
         }));
@@ -530,7 +535,7 @@ CROSS JOIN LATERAL
             }
         }
 
-        return new FleetOverviewLoad.ExtrasRead(ProtectionStep(chips), new HashSet<int>());
+        return new FleetOverviewLoad.ExtrasRead(ProtectionStep(chips), notRead);
     }
 
     /// <summary>The step that puts each server's chip on its card. The load keeps it until the next read ends, so it holds the chips alone and not

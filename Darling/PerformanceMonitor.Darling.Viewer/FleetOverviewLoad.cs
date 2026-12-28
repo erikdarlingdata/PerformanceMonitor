@@ -147,7 +147,7 @@ internal static class FleetOverviewLoad
         var extras = reads.Extras.Select(part => ReadPartAsync(timer, part, servers, kept)).ToList();
         try
         {
-            await RunLoadAsync(servers, reads, lanes, readFanOut, extras, earlier, progressive, paint, cardsRead, totalsRead, timer, slowLoadSink, dispatcher, stillReading);
+            await RunLoadAsync(servers, reads, lanes, readFanOut, extras, earlier, progressive, paint, cardsRead, totalsRead, timer, slowLoadSink, dispatcher, stillReading, notRead);
         }
         finally
         {
@@ -155,16 +155,17 @@ internal static class FleetOverviewLoad
         }
     }
 
-    /// <summary>One extras part's read. A failure is logged and is a null step: that part's fact stays off the cards and nothing else changes.
+    /// <summary>One extras part's read. A failure is logged and is null: that part's fact stays off the cards and nothing else changes.
     /// A cancellation is not caught, so a cancelled load still ends.</summary>
-    private static async Task<Action<ServerSummaryItem>?> ReadPartAsync(
+    private static async Task<ExtrasRead?> ReadPartAsync(
         ViewerLoadTimer? timer, ExtrasPart part, IReadOnlyList<DarlingServer> servers, KeptFacts? kept)
     {
         try
         {
-            var step = (await Tracked(timer, part.Phase, part.Read(servers))).Step;
-            kept?.Set(part.Phase, new KeptStep(step, servers.Select(s => (s.ServerId, s.RegisteredAt)).ToHashSet()));
-            return step;
+            var read = await Tracked(timer, part.Phase, part.Read(servers));
+            kept?.Set(part.Phase, new KeptStep(
+                read.Step, servers.Where(s => !read.NotRead.Contains(s.ServerId)).Select(s => (s.ServerId, s.RegisteredAt)).ToHashSet()));
+            return read;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -179,7 +180,7 @@ internal static class FleetOverviewLoad
         Reads reads,
         IReadOnlyList<IReadOnlyList<DarlingServer>> lanes,
         ViewerReadFanOut.Scope readFanOut,
-        List<Task<Action<ServerSummaryItem>?>> extras,
+        List<Task<ExtrasRead?>> extras,
         List<KeptStep?> earlier,
         bool progressive,
         Action<IReadOnlyList<ServerSummaryItem>>? paint,
@@ -188,7 +189,8 @@ internal static class FleetOverviewLoad
         ViewerLoadTimer? timer,
         Action<string>? slowLoadSink,
         Dispatcher? dispatcher,
-        Action<IReadOnlyList<string>>? stillReading)
+        Action<IReadOnlyList<string>>? stillReading,
+        Action<IReadOnlyList<string>>? notRead)
     {
         var slots = new ServerSummaryItem?[servers.Count];
         if (progressive)
@@ -225,7 +227,7 @@ internal static class FleetOverviewLoad
            this load used to make, so one failure blanks nothing and a server whose read fails is an absent card, as before. */
         FleetCards? fleet = null;
         IReadOnlySet<int> wholeIds = new HashSet<int>();
-        var stamped = new HashSet<Task<Action<ServerSummaryItem>?>>();
+        var stamped = new HashSet<Task<ExtrasRead?>>();
 
         void Stamp(Action<ServerSummaryItem> step, Func<DarlingServer, bool>? only = null)
         {
@@ -257,9 +259,9 @@ internal static class FleetOverviewLoad
                     continue;
                 }
 
-                if (extras[i].Result is { } step)
+                if (extras[i].Result is { } read)
                 {
-                    Stamp(step);
+                    Stamp(read.Step);
                     changed = true;
                 }
                 else if (earlier[i] is not null)
@@ -272,17 +274,45 @@ internal static class FleetOverviewLoad
             return changed;
         }
 
-        /* The parts still being read that have no earlier fact for every card. Returns whether they differ from the ones said last. */
-        IReadOnlyList<string> said = [];
-        bool SayStillReading()
+        /* #13925: the name of a finished part that some card has no answer from, null when every card has one. A card the fleet read returned whole
+           does not need the part. */
+        string? NotReadName(int i)
         {
-            IReadOnlyList<string> now = fleet is null
-                ? []
-                : reads.Extras.Where((_, i) => !stamped.Contains(extras[i])
-                        && servers.Any(s => !wholeIds.Contains(s.ServerId) && earlier[i]?.Covers(s) != true)).Select(part => part.Label).ToList();
-            var differs = stillReading is not null && !now.SequenceEqual(said, StringComparer.Ordinal);
-            said = now;
-            stillReading?.Invoke(now);
+            var read = extras[i].Result;
+            var count = servers.Count(s => !wholeIds.Contains(s.ServerId) && read?.NotRead.Contains(s.ServerId) != false);
+            var label = reads.Extras[i].Label;
+            return count == 0 ? null : read is null || count == servers.Count ? label : $"{label} ({count} of {servers.Count} servers)";
+        }
+
+        /* Says the parts still being read that have no earlier fact for every card, and the finished parts that were not read for every card. After a
+           failed fleet read both are empty: the per-server reads carry these facts. Returns whether either differs from the one said last. */
+        IReadOnlyList<string> saidReading = [];
+        IReadOnlyList<string> saidNotRead = [];
+        bool SayWhatIsMissing()
+        {
+            var reading = new List<string>();
+            var missing = new List<string>();
+            for (var i = 0; fleet is not null && i < extras.Count; i++)
+            {
+                if (stamped.Contains(extras[i]))
+                {
+                    if (NotReadName(i) is { } name)
+                    {
+                        missing.Add(name);
+                    }
+                }
+                else if (servers.Any(s => !wholeIds.Contains(s.ServerId) && earlier[i]?.Covers(s) != true))
+                {
+                    reading.Add(reads.Extras[i].Label);
+                }
+            }
+
+            var differs = (stillReading is not null && !reading.SequenceEqual(saidReading, StringComparer.Ordinal))
+                || (notRead is not null && !missing.SequenceEqual(saidNotRead, StringComparer.Ordinal));
+            saidReading = reading;
+            saidNotRead = missing;
+            stillReading?.Invoke(reading);
+            notRead?.Invoke(missing);
             return differs;
         }
 
@@ -305,7 +335,7 @@ internal static class FleetOverviewLoad
             wholeIds = fleet.Whole;
             if (progressive)
             {
-                SayStillReading();
+                SayWhatIsMissing();
                 paint?.Invoke(Snapshot(slots));
             }
 
@@ -326,7 +356,7 @@ internal static class FleetOverviewLoad
 
             if (progressive)
             {
-                SayStillReading();
+                SayWhatIsMissing();
                 paint?.Invoke(Snapshot(slots));
             }
         }
@@ -360,7 +390,7 @@ internal static class FleetOverviewLoad
         readFanOut.Release();
 
         var built = Snapshot(slots);
-        SayStillReading();
+        SayWhatIsMissing();
         Run(timer, "show the cards", () => cardsRead(built));
 
         var totals = await totalsReading;
@@ -387,7 +417,7 @@ internal static class FleetOverviewLoad
                 var landed = await Task.WhenAny(late);
                 late.Remove(landed);
                 var changed = StampFinishedParts();
-                if (SayStillReading() | changed)
+                if (SayWhatIsMissing() | changed)
                 {
                     var withFact = Snapshot(slots);
                     Run(null, "show the cards", () => cardsRead(withFact));

@@ -20,6 +20,10 @@ public static class FleetOverviewLoadingText
     public static string StillReading(System.Collections.Generic.IReadOnlyList<string> parts) =>
         parts.Count == 0 ? "" : "Still loading " + string.Join(", ", parts) + "…";
 
+    /// <summary>#13925: the Needs attention line for <paramref name="parts"/> that could not be read, empty when all were.</summary>
+    public static string NotRead(System.Collections.Generic.IReadOnlyList<string> parts) =>
+        parts.Count == 0 ? "" : "Could not read " + string.Join(", ", parts);
+
     /// <summary>Shown while a read is in flight and no card is drawn yet; once cards exist a refresh repaints them in place.</summary>
     public static bool Shows(bool readInFlight, int cardCount) => readInFlight && cardCount == 0;
 }
