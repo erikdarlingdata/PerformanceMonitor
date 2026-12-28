@@ -482,6 +482,38 @@ public sealed class DarlingMcpSchemaToolsLiveTests
         });
     }
 
+    /// <summary>#13907: a secondary of a group without a cluster finds the history under the database's id in the group, which the protection
+    /// collector stores. Without that row the group's id is all there is.</summary>
+    [Fact]
+    public async Task AgMemberships_GroupWhoseIdIsOnlyItsName_AnswerTheDatabasesId()
+    {
+        await WithStoreAsync(async (s, ct) =>
+        {
+            var secondary = ServerIdHelper.GetDeterministicHashCode("schema-secondary");
+            var hash = Guid.Parse("E4C24E50-B99A-4E5B-2E43-5AE8604A0E56");
+            var (older, current) = (Guid.NewGuid(), Guid.NewGuid());
+            await DarlingMcpTestData.ExecAsync(
+                s.Connection, ct,
+                "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, group_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), secondary, "schema-secondary", "AGX", Db, hash.ToString("D"));
+
+            async Task<Guid> GroupAsync() =>
+                Assert.Single(await SchemaHistoryReader.ReadAgMembershipsAsync(s.Connection, secondary, Db, DateTime.UtcNow, ct)).GroupId;
+
+            Assert.Equal(hash, await GroupAsync());
+
+            foreach (var (id, hoursAgo) in new[] { (older, 30), (current, 1) })
+            {
+                await DarlingMcpTestData.ExecAsync(
+                    s.Connection, ct,
+                    "INSERT INTO collect.database_protection (collection_id, collection_time, server_id, server_name, database_name, group_database_id) VALUES ($1,$2,$3,$4,$5,$6)",
+                    CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-hoursAgo)), secondary, "schema-secondary", Db, id);
+            }
+
+            Assert.Equal(current, await GroupAsync());
+        });
+    }
+
     /// <summary>An availability group dropped and recreated within the week leaves two group ids for one database: the newest sighting wins.</summary>
     [Fact]
     public async Task AgMemberships_NewestSightingFirst()

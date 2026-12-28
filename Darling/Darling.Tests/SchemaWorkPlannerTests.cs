@@ -489,6 +489,22 @@ public class SchemaWorkPlannerTests
         Assert.Equal(new SchemaHistoryKey(null, Group, "Ag1"), plan.Key);
     }
 
+    /// <summary>#13907: without a cluster the group's id is only a hash of its name, so the database's own id in the group keeps two unrelated
+    /// groups apart. The values are of a real group.</summary>
+    [Fact]
+    public void Planner_GroupWhoseIdIsOnlyItsName_KeysTheHistoryByTheDatabase()
+    {
+        var hash = Guid.Parse("E4C24E50-B99A-4E5B-2E43-5AE8604A0E56");
+        var inTheGroup = Guid.Parse("A530FAAB-BF9B-42CB-B49F-F90408D0B000");
+        var probe = Probe("SalesDb") with { AgGroupId = hash, AgName = "AGX", IsPrimaryReplica = true, AgDatabaseId = inTheGroup };
+
+        SchemaHistoryKey KeyOf(SchemaDatabaseProbe p) => For(Plan([p], States(), Batch(10)), "SalesDb").Key;
+
+        Assert.Equal(new SchemaHistoryKey(null, inTheGroup, "AGX"), KeyOf(probe));
+        Assert.Equal(new SchemaHistoryKey(null, hash, "AGX"), KeyOf(probe with { AgDatabaseId = null }));
+        Assert.Equal(new SchemaHistoryKey(null, Group, "AGX"), KeyOf(probe with { AgGroupId = Group }));
+    }
+
     [Fact]
     public void Planner_DatabaseLeftItsAvailabilityGroup_BaselinesUnderTheServerKey()
     {

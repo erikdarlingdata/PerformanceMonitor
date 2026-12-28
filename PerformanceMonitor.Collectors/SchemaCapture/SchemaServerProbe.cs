@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Collectors;
 /// </summary>
 public sealed record SchemaDatabaseProbe(
     string Name, int DatabaseId, string StateDesc, bool IsReadOnly, bool IsInStandby, int? SourceDatabaseId, bool HasAccess,
-    Guid? RecoveryForkGuid, Guid? AgGroupId, string? AgName, bool? IsPrimaryReplica);
+    Guid? RecoveryForkGuid, Guid? AgGroupId, string? AgName, bool? IsPrimaryReplica, Guid? AgDatabaseId = null);
 
 /// <summary>#7643: the statements and reader of the per-pass database probe.</summary>
 public static class SchemaServerProbe
