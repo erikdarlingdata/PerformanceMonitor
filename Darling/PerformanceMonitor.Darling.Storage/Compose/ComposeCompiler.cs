@@ -56,6 +56,10 @@ public sealed record ComposeRunContext(
 {
     public static readonly IReadOnlyDictionary<string, string?> NoVariables =
         new Dictionary<string, string?>(StringComparer.Ordinal);
+
+    /// <summary>#13879: an alert rule windows on when a row was stored. A sample arrives minutes after it was measured, so a rule's short
+    /// window by measured time (<see cref="ComposeMeasure.MeasuredRows"/>) can hold none.</summary>
+    public bool ByStoredTime { get; init; }
 }
 
 /// <summary>The compiled SQL + its bound parameters (in <c>$1..$n</c> order), and the source route the
@@ -993,7 +997,7 @@ public static class ComposeCompiler
                     hasServerScope ? ServerScope("", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam) : null,
                     hasServerScope && unregisteredParam is null ? ServerScope("cv.", serverScopeParam, null, authorizedParam, serverIdsParam) : null,
                     catalogFactClauses, catalogKeyClauses)
-                : !route.IsCagg && plan.Measure.MeasuredRows is { } measuredRows
+                : !route.IsCagg && !context.ByStoredTime && plan.Measure.MeasuredRows is { } measuredRows
                 ? measuredRows(startParam, endParam, hasServerScope ? FactScope() : null)
                 : BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, perCapture,
                 sharedQsDedupe ? QueryStoreSharedCte : null, readMiddleByTime));

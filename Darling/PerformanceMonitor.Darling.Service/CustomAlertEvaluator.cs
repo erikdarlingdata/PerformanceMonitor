@@ -557,7 +557,7 @@ public sealed class CustomAlertEvaluator
         /* #5525: the compiler scopes by server_id; a storage name with no registry row keeps matching on the row's stored name.
            #10279: the compiler scopes by the storage name's registry ids, so the planner knows them when it plans the fact scan. */
         var context = new ComposeRunContext(
-            new[] { storageName }, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
+            new[] { storageName }, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true) { ByStoredTime = true };
 
         /* #12845: a saved rule with a groupBy has one row per group. It compiles as a ranked panel that keeps every group, and the
            outer select returns the value of the one group the rule's operator puts first. */
@@ -722,7 +722,7 @@ public sealed class CustomAlertEvaluator
         var servers = new[] { storageName };
         var unregistered = resolvedUnregistered ?? await ComposeServerScope.FindUnregisteredAsync(pool, servers, cancellationToken, logger);
         var context = new ComposeRunContext(
-            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
+            servers, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true) { ByStoredTime = true };
 
         /* Every group is kept (TopN is the int ceiling): a min reads the smallest group, which the compiler's own largest-first ranking
            would cut off under a small limit. */
