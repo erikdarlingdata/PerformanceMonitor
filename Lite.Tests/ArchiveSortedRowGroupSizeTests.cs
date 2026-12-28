@@ -400,19 +400,30 @@ public sealed class ArchiveSortedRowGroupSizeTests : IDisposable
     }
 
     /// <summary>
-    /// Retention deletes an expired file under the write lock. A source removed after the cut's row-count check has no file at
-    /// its name for the swap to replace: the cut drops its temp and the file stays gone.
+    /// Retention deletes an expired file under the write lock, and a repair replaces one. The cut of a source that was removed or
+    /// replaced after its row-count check drops its temp: the file stays gone, or stays as the repair left it.
     /// </summary>
-    [Fact]
-    public void ASourceRemovedBeforeTheSwap_IsNotBroughtBack()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASourceRemovedOrReplacedBeforeTheSwap_IsNotBroughtBack(bool replaced)
     {
         WriteUnsorted(DayFile, 30_000);
+        byte[]? repaired = null;
         var service = NewService(sortedRowGroupSize: 4096);
-        service.AfterRecutMergedForTests = _ => File.Delete(DayPath);
+        service.AfterRecutMergedForTests = _ =>
+        {
+            File.Delete(DayPath);
+            if (replaced)
+            {
+                repaired = File.ReadAllBytes(WriteUnsorted(DayFile, 20_000));
+            }
+        };
 
         service.CompactParquetFiles();
 
-        Assert.Empty(Directory.GetFiles(_archiveDir));
+        Assert.Equal(replaced ? [DayFile] : [], Directory.GetFiles(_archiveDir).Select(Path.GetFileName).ToArray());
+        Assert.True(repaired is null || repaired.AsSpan().SequenceEqual(File.ReadAllBytes(DayPath)), "the replaced file came back");
     }
 
     /// <summary>

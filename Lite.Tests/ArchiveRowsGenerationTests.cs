@@ -150,6 +150,40 @@ public sealed class ArchiveRowsGenerationTests : IDisposable
         Assert.Equal(3, reads.ArchiveViewReadsForTests);
     }
 
+    /// <summary>The seam puts another file of one row in an input's place, as an import does. The merge that read the old one is dropped, and the next
+    /// pass merges the new one.</summary>
+    [Fact]
+    public async Task AFileReplacedDuringItsMerge_KeepsItsNewRows()
+    {
+        var service = await OpenWithFilesToMergeAsync();
+        var reads = new Reads(_duckDb);
+        await AssertNewestAsync(reads, 2, 4);
+        var replaced = Path.Combine(_archiveDir, "20260801_0100_wait_stats.parquet").Replace("\\", "/");
+        await ExecAsync(InsertSql("wait_stats", 7));
+        await ExecAsync($"COPY wait_stats TO '{replaced}.new' (FORMAT PARQUET)");
+        await ExecAsync("DELETE FROM wait_stats");
+        service.OnCompactionTempsReadyForTests = temps =>
+        {
+            if (temps.Any(t => t.Contains("_wait_stats", StringComparison.Ordinal)))
+            {
+                File.Move(replaced + ".new", replaced, overwrite: true);
+                _duckDb.CreateArchiveViewsAsync().GetAwaiter().GetResult();
+            }
+        };
+
+        Assert.False(service.CompactParquetFiles(), "a pass that left a group says so");
+
+        AssertMerged("collection_log");
+        Assert.False(File.Exists(Path.Combine(_archiveDir, "202608_wait_stats.parquet")));
+        await AssertNewestAsync(new Reads(_duckDb), 7, 4);
+        Assert.Empty(Directory.GetFiles(_archiveDir, "*.tmp"));
+
+        service.OnCompactionTempsReadyForTests = null;
+        Assert.True(service.CompactParquetFiles());
+        AssertMerged("wait_stats");
+        await AssertNewestAsync(new Reads(_duckDb), 7, 4);
+    }
+
     /// <summary>The seam takes a row out of the merged wait stats file, as a merge that removes copies would.</summary>
     [Fact]
     public async Task AMergeThatDropsRows_ReadsTheArchiveAgain_ForItsOwnTableAlone()
