@@ -310,7 +310,7 @@ public static class PlanRiskEngine
         }
 
         return new PlanRiskResult(state, sentence, candidates.Count, parsed, missing, tooLarge, shown, leftOff, LeftOut, assumptions,
-            request.LargestGrantGivenKb, request.SpillReachNote, withoutLine, request.SpillsRead);
+            request.LargestGrantGivenKb, request.SpillReachNote, withoutLine, request.SpillsRead, request.SpillsKnownFromUtc);
     }
 
     /// <summary>A count of queries with its noun, "1 query" or "3 queries" (#11072).</summary>

@@ -318,7 +318,7 @@ internal static class DarlingPlanRiskRead
             StoreSnapshotRead: semaphores.Count > 0, SpillsRead: spillsRead, SpillsReadSeconds: NamedSeconds(spillsReadDeadline),
             GrantCapPercent: zeroCap ? null : grantCap?.Percent, GrantCapSnapshotUtc: zeroCap ? null : grantCap?.CollectionTime,
             GrantCapZeroSnapshotUtc: zeroCap ? grantCap?.CollectionTime : null,
-            SpillsOutOfReach: spillsOutOfReach));
+            SpillsOutOfReach: spillsOutOfReach, SpillsKnownFromUtc: spillsRead && spillFloor > start ? spillFloor : null));
     }
 
     /// <summary>The spills read's own deadline in seconds, from its start, when the caller passes none (#11039). The plan_risk section's rank,

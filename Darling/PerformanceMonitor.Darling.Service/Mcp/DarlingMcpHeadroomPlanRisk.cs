@@ -162,6 +162,7 @@ internal static class DarlingMcpHeadroomPlanRisk
         queries_left_off = 0,
         queries_note = (string?)null,
         spill_reach_note = (string?)null,
+        spills_known_from_utc = (string?)null,
         spills_read = false,
         left_out = LeftOutNode([PlanRiskEngine.SeekTippingPointLeftOut]),
         assumptions = Array.Empty<object>(),
@@ -230,6 +231,7 @@ internal static class DarlingMcpHeadroomPlanRisk
             ? QueriesNote(shown, result.Queries.Count, result.QueriesLeftOff + result.Queries.Count - shown)
             : null,
         spill_reach_note = result.SpillReachNote,
+        spills_known_from_utc = Format(result.SpillsKnownFromUtc),
         /* #11039: false when the spills read passed its own deadline, so no query's spill fields are read. */
         spills_read = result.SpillsRead,
         left_out = LeftOutNode(result.LeftOut),

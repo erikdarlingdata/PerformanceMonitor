@@ -94,6 +94,17 @@ public sealed class WaitingTasksBarsBehaviourTests
     }
 
     [Fact]
+    public void BothCharts_SayInTheirHeadingThatABarIsAnAverage()
+    {
+        /* #13875: the grouped legend lists wait types and databases, so the series label that says average is not drawn. */
+        var run = Run("default");
+        foreach (var chart in new[] { "waiting", "blocked" })
+        {
+            Assert.Contains("average per collection", run.GetProperty(chart).GetProperty("heading").GetString()!, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public void ABarIsWideEnoughToSee_AndNeverASlab()
     {
         var run = Run("default");
