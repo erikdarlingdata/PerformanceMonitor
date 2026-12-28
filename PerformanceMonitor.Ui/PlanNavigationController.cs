@@ -75,6 +75,11 @@ public sealed class PlanNavigationController
         }
         catch (Exception ex)
         {
+            if (_owner.IsGone())
+            {
+                return;
+            }
+
             _setStatus?.Invoke("Error fetching query plan.");
             MessageBox.Show(_owner, $"Error fetching the query plan:\n\n{_describeError(ex)}",
                 "Error", MessageBoxButton.OK, MessageBoxImage.Error);
