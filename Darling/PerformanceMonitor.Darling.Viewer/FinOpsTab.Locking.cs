@@ -46,15 +46,20 @@ public partial class FinOpsTab
     private async Task<bool> LoadFinOpsIndexLockingAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
-        ShowFinOpsLockingView(FinOpsLockingLevel.Parent);
-        /* The selector says "All databases" from here on, so the grid's answer is for the database it shows. */
-        SelectFinOpsLockingDb(null);
+        ResetFinOpsLockingPage();
         using var readFanOut = ViewerReadFanOut.Of(4);
         ReadParts[FinOpsLockingDbSelector].Reading(DatabaseFilterSelection.Key(SelectedDatabaseFilter));
         var databasesRead = ViewerServerTab.Timed(timer, "locking databases read", _dataService.GetIndexLockingDatabasesAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
         var gridLoad = LoadFinOpsIndexLockingGridAsync(timer, db: null);
         var applied = await Task.WhenAll(PopulateFinOpsLockingDbSelectorAsync(databasesRead, server, timer), gridLoad);
         return applied.Contains(true);
+    }
+
+    /// <summary>Back to the grid of every database. The selector says so from here on, so the grid's answer is for the database it shows.</summary>
+    private void ResetFinOpsLockingPage()
+    {
+        ShowFinOpsLockingView(FinOpsLockingLevel.Parent);
+        SelectFinOpsLockingDb(null);
     }
 
     private async Task<bool> PopulateFinOpsLockingDbSelectorAsync(Task<List<string>> databasesRead, DarlingServer server, ViewerLoadTimer? timer)

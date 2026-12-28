@@ -56,17 +56,46 @@ public partial class FinOpsTab
         return filter;
     }
 
-    /// <summary>The panels of a sub-tab that no filter changes say that they are loading until the first answer for <paramref name="server"/> (#13934).</summary>
+    /// <summary>A sub-tab without an answer for <paramref name="server"/> and its database filter says that it is loading (#13934, #13974).
+    /// It starts no read, and rows that the coming read would keep stay.</summary>
     private void SayFirstLoad(DarlingServer server, int subTab)
     {
-        if (subTab is not (FinOpsDatabaseResourcesSubTabIndex or FinOpsOptimizationSubTabIndex or FinOpsHighImpactSubTabIndex or FinOpsApplicationConnectionsSubTabIndex))
+        switch (subTab)
         {
-            return;
-        }
+            case FinOpsUtilizationSubTabIndex:
+                BeginUtilizationRead(server);
+                break;
+            case FinOpsStorageGrowthSubTabIndex:
+                /* An open drill keeps its own rows or loading text. */
+                if (_finopsStorageLevel == FinOpsStorageDrillLevel.Parent)
+                {
+                    BeginFilteredRead(server, db: null, FinOpsStorageGrowthDataGrid);
+                }
 
-        foreach (var part in ReadParts.Values.Where(p => p.SubTab == subTab))
-        {
-            part.Loading(server.ServerId);
+                break;
+            case FinOpsLockingSubTabIndex:
+                ResetFinOpsLockingPage();
+                BeginFilteredRead(server, db: null, FinOpsIndexLockingDataGrid);
+                break;
+            case FinOpsDatabaseSizesSubTabIndex:
+                BeginFilteredRead(server, db: null, FinOpsDatabaseSizesDataGrid, FinOpsTableSizesDataGrid);
+                break;
+            case FinOpsPvsStatsSubTabIndex:
+                BeginFilteredRead(server, db: null, FinOpsPvsStatsDataGrid, FinOpsPvsTrendChart);
+                break;
+            case FinOpsServerInventorySubTabIndex:
+                SayInventoryLoads();
+                break;
+            case FinOpsRecommendationsSubTabIndex:
+                FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
+                break;
+            default:
+                foreach (var part in ReadParts.Values.Where(p => p.SubTab == subTab))
+                {
+                    part.Loading(server.ServerId);
+                }
+
+                break;
         }
     }
 
