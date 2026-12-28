@@ -176,19 +176,21 @@ public sealed partial class DarlingMcpDataTools
         [Description("Hours of history. Default 24. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Limit the blocking series to one database. Omit for all databases.")] string? database_name = null,
+        MonitoredServerRegistryState? registryState = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetBlockingStats(postgres, server_name, hours_back, DatabaseFilter.One(database_name), as_of, logger, cancellationToken);
+        GetBlockingStats(postgres, server_name, hours_back, DatabaseFilter.One(database_name), as_of, registryState, logger, cancellationToken);
 
     /// <summary>
-    /// #5244: <see cref="GetBlockingStats(NpgsqlDataSource,string,int,string,ILogger,CancellationToken)"/> with the blocking series limited to
+    /// #5244: <see cref="GetBlockingStats(NpgsqlDataSource,string,int,string,string,MonitoredServerRegistryState,ILogger,CancellationToken)"/> with the blocking series limited to
     /// a SET of databases. Deadlocks carry no database column, so that series stays whole and the texts say "blocking or deadlocks". The
     /// empty answer names the chosen databases rather than claiming the whole window was clear.
     /// </summary>
     internal static async Task<string> GetBlockingStats(
         NpgsqlDataSource postgres, string? server_name, int hours_back, DatabaseFilter databases, string? as_of,
-        ILogger? logger = null, CancellationToken cancellationToken = default)
+        MonitoredServerRegistryState? registryState = null, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
+        _ = registryState;
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 

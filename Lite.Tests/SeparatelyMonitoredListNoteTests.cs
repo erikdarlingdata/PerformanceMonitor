@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
+using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Mcp;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -15,14 +19,17 @@ namespace PerformanceMonitorLite.Tests;
 /// counts use is non-empty.
 /// </summary>
 [Collection(SeparatelyMonitoredProviderCollection.Name)]
-public class SeparatelyMonitoredListNoteTests : IDisposable
+public class SeparatelyMonitoredListNoteTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
+    private readonly SharedDuckDbFixture _fixture;
+
     private const int MasterWithSiblings = -4925_01;
     private const int MasterAlone = -4925_02;
     private const int SqlServerTarget = -4925_03;
 
-    public SeparatelyMonitoredListNoteTests()
+    public SeparatelyMonitoredListNoteTests(SharedDuckDbFixture fixture)
     {
+        _fixture = fixture;
         AnalysisService.SeparatelyMonitoredDatabasesProvider = id =>
             id == MasterWithSiblings ? new[] { "GP", "HS" } : null;
     }
@@ -59,10 +66,74 @@ public class SeparatelyMonitoredListNoteTests : IDisposable
         Assert.Contains("\"separately_monitored_note\":null", without);
     }
 
+    [Fact]
+    public async Task TrendsAndStats_CarryTheNote_OnlyWithSiblings()
+    {
+        const string serverName = "ListNoteTrendSrv";
+        _fixture.ResetData();
+        var configDir = Path.Combine(Path.GetTempPath(), "pmlite-listnote-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(configDir);
+        try
+        {
+            var serverManager = new ServerManager(configDir);
+            var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = serverName, IsEnabled = true };
+            serverManager.AddServer(server);
+            var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+            var service = new LocalDataService(_fixture.DuckDb);
 
+            Seed(serverId, serverName);
 
+            static string? Note(string json) => JsonDocument.Parse(json).RootElement.GetProperty("separately_monitored_note").GetString();
+            foreach (var siblings in new[] { new[] { "GP" }, null })
+            {
+                AnalysisService.SeparatelyMonitoredDatabasesProvider = id => id == serverId ? siblings : null;
+                var expected = siblings is null ? null : AzureMasterScope.SeparatelyMonitoredListNote;
+                Assert.Equal(expected, Note(await McpBlockingTools.GetBlockingTrend(service, serverManager, serverName)));
+                Assert.Equal(expected, Note(await McpBlockingTools.GetDeadlockTrend(service, serverManager, serverName)));
+                Assert.Equal(expected, Note(await McpHealthTools.GetBlockingStats(service, serverManager, serverName)));
+                /* The trend's filter leaves the separate database out for "master". The stats' deadlocks are never filtered. */
+                Assert.Equal(expected, Note(await McpBlockingTools.GetBlockingTrend(service, serverManager, serverName, database_name: "GP")));
+                Assert.Null(Note(await McpBlockingTools.GetBlockingTrend(service, serverManager, serverName, database_name: "master")));
+                Assert.Equal(expected, Note(await McpHealthTools.GetBlockingStats(service, serverManager, serverName, database_name: "master")));
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(configDir, recursive: true); } catch (IOException) { /* temp dir */ }
+        }
+    }
 
+    /// <summary>Two blocked process reports, one from the separately monitored GP and one from master, and one deadlock in GP.</summary>
+    private void Seed(int serverId, string serverName)
+    {
+        var at = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-20), DateTimeKind.Unspecified);
+        using var readLock = _fixture.DuckDb.AcquireReadLock();
+        using var connection = _fixture.DuckDb.CreateConnection();
+        connection.Open();
+        foreach (var (id, database) in new[] { (1L, "GP"), (2L, "master") })
+        {
+            Exec(connection, @"
+INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms)
+VALUES ($1, $2, $3, $4, $5, $6, 70, 90, 8000)", id, at, serverId, serverName, at, database);
+        }
 
+        Exec(connection, @"
+INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, victim_process_id, deadlock_graph_xml)
+VALUES ($1, $2, $3, $4, $5, 'p0', $6)", 3L, at, serverId, serverName, at,
+            "<deadlock><victim-list><victimProcess id=\"p0\"/></victim-list><process-list><process id=\"p0\" currentdbname=\"GP\"/></process-list></deadlock>");
+    }
+
+    private static void Exec(DuckDBConnection connection, string sql, params object[] values)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var value in values)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = value });
+        }
+
+        command.ExecuteNonQuery();
+    }
 }
 
 /// <summary>Every test class that sets the process-wide separately-monitored provider shares one serial collection.</summary>

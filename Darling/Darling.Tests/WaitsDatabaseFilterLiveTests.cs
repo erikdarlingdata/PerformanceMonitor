@@ -326,13 +326,13 @@ public sealed class WaitsDatabaseFilterLiveTests
             var asOf = seed.End.ToString("o");
 
             var ab = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(
-                postgres, ServerName, 1, DatabaseFilter.Of([DbA, DbB]), asOf, null, ct)).RootElement;
+                postgres, ServerName, 1, DatabaseFilter.Of([DbA, DbB]), asOf, cancellationToken: ct)).RootElement;
             Assert.Equal("the chosen databases", ab.GetProperty("database_name").GetString());
             Assert.Equal(1, ab.GetProperty("blocking_duration").GetArrayLength());
             Assert.Equal(3, ab.GetProperty("blocking_duration")[0].GetProperty("event_count").GetInt64());
 
             var one = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(
-                postgres, ServerName, 1, DatabaseFilter.One(DbC), asOf, null, ct)).RootElement;
+                postgres, ServerName, 1, DatabaseFilter.One(DbC), asOf, cancellationToken: ct)).RootElement;
             Assert.Equal(DbC, one.GetProperty("database_name").GetString());
             Assert.Equal(1, one.GetProperty("blocking_duration").GetArrayLength());
 
@@ -351,12 +351,12 @@ public sealed class WaitsDatabaseFilterLiveTests
             /* [M4] A filtered blocking series with no deadlocks anywhere: the blocking collectors HAVE run, so the answer is empty, and the
                sentence says exactly which half was limited to the databases instead of "no blocking or deadlocks". */
             var oneMiss = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(
-                postgres, ServerName, 1, DatabaseFilter.One("NoSuchDb"), asOf, null, ct)).RootElement;
+                postgres, ServerName, 1, DatabaseFilter.One("NoSuchDb"), asOf, cancellationToken: ct)).RootElement;
             Assert.Equal("empty", oneMiss.GetProperty("status").GetString());
             var oneMessage = oneMiss.GetProperty("message").GetString()!;
             Assert.Contains("No blocking for the database NoSuchDb (and no deadlocks, which are not limited by database)", oneMessage, StringComparison.Ordinal);
             var manyMiss = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(
-                postgres, ServerName, 1, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), asOf, null, ct)).RootElement;
+                postgres, ServerName, 1, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), asOf, cancellationToken: ct)).RootElement;
             Assert.Equal("empty", manyMiss.GetProperty("status").GetString());
             var manyMessage = manyMiss.GetProperty("message").GetString()!;
             Assert.Contains("No blocking for the chosen databases (and no deadlocks", manyMessage, StringComparison.Ordinal);
@@ -364,7 +364,7 @@ public sealed class WaitsDatabaseFilterLiveTests
 
             /* #12948: unfiltered, a range from before the server was added was watched by neither half, so it is unavailable, as in get_blocking_trend. */
             var farBack = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(
-                postgres, ServerName, 1, DatabaseFilter.All, seed.End.AddDays(-30).ToString("o"), null, ct)).RootElement;
+                postgres, ServerName, 1, DatabaseFilter.All, seed.End.AddDays(-30).ToString("o"), cancellationToken: ct)).RootElement;
             Assert.Equal("unavailable", farBack.GetProperty("status").GetString());
             Assert.Contains("so nothing was watched.", farBack.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.StartsWith("This server was added on ", farBack.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -415,7 +415,7 @@ public sealed class WaitsDatabaseFilterLiveTests
             Assert.Equal("blocked-process-report", ab.TrendSource);
 
             /* The two tools' JSON carries the same word under a top-level source key. */
-            var statsJson = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, MixedServerName, 1, DatabaseFilter.Of([DbA]), seed.End.ToString("o"), null, ct)).RootElement;
+            var statsJson = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, MixedServerName, 1, DatabaseFilter.Of([DbA]), seed.End.ToString("o"), cancellationToken: ct)).RootElement;
             Assert.Equal("DMV snapshot", statsJson.GetProperty("source").GetString());
             var statsJsonAb = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, MixedServerName, 1, DatabaseFilter.Of([DbA, DbB]), seed.End.ToString("o"), null, ct)).RootElement;
             Assert.Equal("blocked-process-report", statsJsonAb.GetProperty("source").GetString());

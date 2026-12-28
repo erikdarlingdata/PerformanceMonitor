@@ -23,7 +23,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// An Azure SQL Database master keeps its server-wide rows in the Blocking and Deadlocks lists while its counts skip
-/// the databases monitored as their own servers, so those two reads carry one explanatory note, through the same
+/// the databases monitored as their own servers, so those reads, their trends and the blocking stats carry one explanatory note, through the same
 /// resolver the fleet card uses. No note for a master with no such sibling, a non-Azure server, or a host without the
 /// registry; the rows are the same either way. Gated on DARLING_TEST_PG.
 /// </summary>
@@ -123,6 +123,20 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
                     }
                 }
             }
+
+            static string? Note(string json) => JsonDocument.Parse(json).RootElement.GetProperty("separately_monitored_note").GetString();
+            foreach (var (name, expectNote) in new[] { (Base + "-master", true), (Base + "-gp", false), (Base + "-plain", false), (Base + "-lone", false) })
+            {
+                var expected = expectNote ? AzureMasterScope.SeparatelyMonitoredListNote : null;
+                Assert.Equal(expected, Note(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, name, registryState: state, cancellationToken: ct)));
+                Assert.Equal(expected, Note(await DarlingMcpBlockingTools.GetDeadlockTrend(postgres, name, registryState: state, cancellationToken: ct)));
+                Assert.Equal(expected, Note(await DarlingMcpDataTools.GetBlockingStats(postgres, name, registryState: state, cancellationToken: ct)));
+            }
+
+            /* A chosen database drops the note from the trend unless it is a separate one. The stats keep it: their deadlocks are never filtered. */
+            Assert.NotNull(Note(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Base + "-master", database_name: "GP", registryState: state, cancellationToken: ct)));
+            Assert.Null(Note(await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Base + "-master", database_name: "master", registryState: state, cancellationToken: ct)));
+            Assert.NotNull(Note(await DarlingMcpDataTools.GetBlockingStats(postgres, Base + "-master", database_name: "master", registryState: state, cancellationToken: ct)));
 
             /* A host without the registry (the tests, the dashboard app) says nothing, and the master's rows are unchanged. */
             var bare = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlocking(postgres, Base + "-master", cancellationToken: ct)).RootElement;
