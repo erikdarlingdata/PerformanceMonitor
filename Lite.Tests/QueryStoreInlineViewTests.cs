@@ -155,6 +155,8 @@ public sealed class QueryStoreInlineViewTests
             {
                 var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "qs-inline-view", DisplayName = "qs-inline-view", IsEnabled = true };
                 var tab = new ServerTab(server, duckDb, new CredentialResolver(new CredentialService(), null));
+                /* The store has no tables, so a load of its own would fail and empty the grid under the rows set below. */
+                typeof(ServerTab).GetField("_suppressActiveQueriesAutoRefresh", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(tab, true);
                 var messages = new List<Shown>();
                 long fetchedPlanId = 0;
                 tab.QueryStorePlanFetch = row => { fetchedPlanId = row.PlanId; return fetch(row); };

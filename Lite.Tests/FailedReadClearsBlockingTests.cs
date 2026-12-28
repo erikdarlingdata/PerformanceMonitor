@@ -262,6 +262,47 @@ public sealed class FailedReadClearsBlockingTests : IDisposable
         Assert.Equal(newerFails, said is not null);
     });
 
+    /// <summary>The refresh of the same range ends after a pick has drawn, so its failure takes nothing away and is not the tab's.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ARefreshThatFailsUnderAPicksRows_SaysNothing(bool deadlocks) => WithTabAsync(async tab =>
+    {
+        var held = new Held(tab, deadlocks);
+        await held.DrawFirstAsync();
+        var refresh = held.Load(Day);
+        held.Pick(Day);
+        await held.GridAsync(2, row: 3);
+        await UntilAsync(() => held.Row == 3);
+        await held.FailGridAsync(1);
+        Assert.Null(await FailureOfAsync(refresh));
+        await SettleAsync();
+        Assert.Equal(3, held.Row);
+        Assert.True(held.Strip.HasData);
+        Assert.Equal("Last refresh: 10:00:00", held.Status.Text);
+    });
+
+    /// <summary>A pick that ends after another sub-tab was picked leaves that sub-tab's line alone, also when it fails.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task APickOfAHiddenSubTab_LeavesTheStatusLineAlone(bool deadlocks, bool fails) => WithTabAsync(async tab =>
+    {
+        var held = new Held(tab, deadlocks);
+        await held.DrawFirstAsync();
+        held.Pick(Day);
+        Find<TabControl>(tab, "BlockingSubTabControl").SelectedIndex = 1;
+        if (!fails) Call(tab, "ShowReadError", "the current waits failed");
+        var line = held.Status.Text;
+        if (fails) await held.FailGridAsync(1);
+        else await held.GridAsync(1, row: 3);
+        await UntilAsync(() => fails ? held.Row is null : held.Row == 3);
+        await SettleAsync();
+        Assert.Equal(line, held.Status.Text);
+    });
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -1481,9 +1481,12 @@ public partial class ServerTab : UserControl
                         {
                             if (ReadScope.IsCancelled) return;
                             (overview[1], overview[2]) = (memTrend.Failure, memGrantTrend.Failure);
-                            UpdateMemoryChart(memTrend.Value ?? [], memGrantTrend.Value, hoursBack, fromDate, toDate);
-                            ShowChartsRead(memTrend.Failure, MemoryChart);
-                            SetCardNote(MemoryChart, memGrantTrend.Failure, memGrantTrend.Failure);
+                            UpdateMemoryChart(memTrend.Value, memGrantTrend.Value, hoursBack, fromDate, toDate);
+                            /* The grant line alone still stands on the chart, so the failure of the others goes to the card. */
+                            var grantsAlone = memTrend.Failure is not null && memGrantTrend.Value is { Count: > 0 };
+                            var note = grantsAlone ? memTrend.Failure : memGrantTrend.Failure;
+                            ShowChartsRead(grantsAlone ? null : memTrend.Failure, MemoryChart);
+                            SetCardNote(MemoryChart, note, note);
                         });
                     return JoinFailures(overview);
                 case MemoryClerksSubTabIndex:

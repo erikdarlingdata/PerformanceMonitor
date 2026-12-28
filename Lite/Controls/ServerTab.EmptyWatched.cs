@@ -354,7 +354,7 @@ public partial class ServerTab : UserControl
     /// before the failure, so a caller that writes its own text does that afterwards.</summary>
     private void EndQueriesFailure(int subTab, int rows)
     {
-        SayPickOutcome(QueriesTabIndex, null);
+        SayQueriesPick(subTab, null);
         ShowGridReadFailure(GridOf(subTab), rows, "");
         var strip = StripOf(subTab);
         if (_failedStripText is { } text && strip.EmptyText == text)

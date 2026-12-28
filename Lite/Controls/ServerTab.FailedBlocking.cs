@@ -31,7 +31,7 @@ public partial class ServerTab : UserControl
     /// <summary>
     /// A load of a grid sub-tab failed. The rows and the strip of the earlier range go, unless a newer read owns the grid or a pick of the same
     /// choice drew meanwhile. A pick of the same choice that still reads keeps its strip. Once the load has drawn, only its strip and banner go.
-    /// Returns the failure for the status line, null when a newer load answers for the tab.
+    /// Returns the failure for the status line, null when a newer load or the rows of a pick answer for the tab.
     /// </summary>
     private string? FailBlockingLoad(int subTab, StripGridReads.Ticket mine, Exception ex)
     {
@@ -39,7 +39,6 @@ public partial class ServerTab : UserControl
         var failure = LogReadFailure(mine.Drew ? $"the time covered by {what}" : what, ex);
         if (!mine.OwnsStrip) return null;
 
-        _blockingFailures[subTab] = failure;
         if (mine.Drew)
         {
             if (mine.IsNewest) banner.Visibility = Visibility.Collapsed;
@@ -58,6 +57,9 @@ public partial class ServerTab : UserControl
             EmptyStrip(strip, ComparisonBaselineNote.StripNotLoaded);
         }
 
+        /* The grid shows a pick made under this choice, on the strip of this choice, so nothing is missing. */
+        if (mine.PickDrewMeanwhile && !mine.StripIsOfAnotherChoice) return null;
+        _blockingFailures[subTab] = failure;
         return failure;
     }
 
@@ -91,7 +93,7 @@ public partial class ServerTab : UserControl
         }
 
         _blockingFailures[subTab] = failure;
-        SayPickOutcome(BlockingTabIndex, failure);
+        SayBlockingPick(subTab, failure);
     }
 
     /// <summary>
@@ -101,7 +103,7 @@ public partial class ServerTab : UserControl
     private void EndBlockingFailure(int subTab, int rows, string ownText)
     {
         var (grid, strip, message, _, _) = BlockingParts(subTab);
-        SayPickOutcome(BlockingTabIndex, null);
+        SayBlockingPick(subTab, null);
         ShowGridReadFailure(grid, rows, "");
         EmptyState.SetText(grid, ownText);
         if (_blockingFailures.Remove(subTab, out var failure) && strip.EmptyText == failure) message.Visibility = Visibility.Collapsed;

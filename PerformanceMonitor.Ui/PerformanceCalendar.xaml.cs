@@ -78,6 +78,7 @@ namespace PerformanceMonitor.Ui
             set
             {
                 _readFailure = value;
+                if (value is not null) _awaitingDays = false; // Days can hold the same empty list as before, which raises no change
                 ReadFailureText.Text = value ?? string.Empty;
                 ShowReadFailure();
                 RebuildTable();
@@ -365,6 +366,7 @@ namespace PerformanceMonitor.Ui
         private void NavigateToMonth(DateTime month)
         {
             _awaitingDays = month != FirstOfMonth(DisplayMonth);
+            if (_awaitingDays) ReadFailure = null; // it is the failure of the month before
             DisplayMonth = month; // triggers RebuildCells via the DP callback
             MonthChanged?.Invoke(this, new PerformanceCalendarMonthEventArgs(month));
         }
