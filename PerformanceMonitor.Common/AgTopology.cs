@@ -307,7 +307,12 @@ public static class AgTopology
     /// </list>
     /// Shared by <see cref="Counts"/> and <c>DarlingAgReader.Build</c>.
     /// </summary>
-    public static int CountDistinctGroups(IEnumerable<(string? AgName, IEnumerable<string?> ReplicaServerNames, string? GroupId)> members)
+    public static int CountDistinctGroups(IEnumerable<(string? AgName, IEnumerable<string?> ReplicaServerNames, string? GroupId)> members) =>
+        GroupOfEach(members).Distinct().Count();
+
+    /// <summary>A number per member, in order: members of one group, by the rules above,
+    /// share theirs.</summary>
+    public static int[] GroupOfEach(IEnumerable<(string? AgName, IEnumerable<string?> ReplicaServerNames, string? GroupId)> members)
     {
         ArgumentNullException.ThrowIfNull(members);
 
@@ -424,13 +429,7 @@ public static class AgTopology
             }
         }
 
-        var roots = new HashSet<int>();
-        for (var i = 0; i < items.Count; i++)
-        {
-            roots.Add(Find(i));
-        }
-
-        return roots.Count;
+        return Enumerable.Range(0, items.Count).Select(Find).ToArray();
     }
 
     /// <summary>The identity a card keeps across refreshes (#4238): the (reporting server, AG) pair BuildCards
