@@ -650,6 +650,11 @@ internal static class ComposePanelRunner
                so a run resolves its scoped names once however many annotation sources it carries. */
             var annotations = await RunAnnotationsAsync(postgres, plan!, runContext, clientSeconds, compiled!.ServerIdsParameter?.Value as int[], cancellationToken);
             var payload = new JsonObject { ["sql"] = compiled!.Sql, ["rows"] = rows, ["annotations"] = annotations };
+            if (compiled.BucketSeconds > 0)
+            {
+                payload["bucket_minutes"] = compiled.BucketSeconds / 60;
+            }
+
             /* Partial window, and says so (#1665): when the route landed on a tier whose retention cannot
                reach the window's start on a retention-active store, tell the caller instead of quietly
                returning a short slice of what they asked for. Additive — absent when the window fits.

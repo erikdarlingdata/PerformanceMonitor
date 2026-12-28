@@ -163,6 +163,30 @@ public sealed class WaitingTasksBarsBehaviourTests
     }
 
     [Fact]
+    public void ACustomViewStackedBar_IsSizedByTheBucketItsReplyStates()
+    {
+        var bars = Run("composed").GetProperty("bars").EnumerateArray().ToArray();
+
+        // One hour of a 72 hour axis is about the 8 px floor to 14 px, and the gap between the two would allow 64 px.
+        Assert.Equal(2, bars.Length);
+        Assert.All(bars, b => Assert.InRange(b.GetProperty("width").GetDouble(), 8, 16));
+    }
+
+    [Fact]
+    public void AZoomedBarChart_DrawsNoRowOutsideTheRange_ButKeepsABucketThatReachesIn_AndALineKeepsItsNeighbours()
+    {
+        // A row 9 hours before and one 8 hours after a two hour zoom: only the row inside is a bar.
+        var zoom = Run("zoom");
+        Assert.Single(zoom.GetProperty("bars").EnumerateArray());
+        Assert.Equal(new[] { 3 }, Ints(zoom, "linePoints"));
+
+        // The hour bucket that starts half an hour before the zoom is drawn at its start, beside the row inside. The one 11 hours before is not.
+        var bars = Run("zoomReach").GetProperty("bars").EnumerateArray().ToArray();
+        Assert.Equal(2, bars.Length);
+        Assert.True(bars[0].GetProperty("x").GetDouble() < bars[1].GetProperty("x").GetDouble() - 100);
+    }
+
+    [Fact]
     public void MoreThanEightWaitTypes_FoldTheSmallestIntoOther_SoTheBarKeepsItsWholeHeight()
     {
         var waiting = Run("many").GetProperty("waiting");

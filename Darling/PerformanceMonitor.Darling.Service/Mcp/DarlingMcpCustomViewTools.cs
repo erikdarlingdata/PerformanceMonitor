@@ -354,7 +354,7 @@ public sealed class DarlingMcpCustomViewTools
         "scope, a window of 12 hours or more, source query_stats or procedure_stats), and that timeBucket " +
         "'minute' gives minute detail; a reply over the response budget keeps the newest rows of a time series, or the first rows of " +
         "any other panel, and says so with budget_truncated true and budget_note naming how to narrow the panel), " +
-        "so a generated view can be checked end-to-end without saving it. This is the SAME compile-and-run the " +
+        "so a generated view can be checked end-to-end without saving it. A time series also carries bucket_minutes, the width of each row's bucket. This is the SAME compile-and-run the " +
         "web composer's live preview uses: the panel is validated, compiled to catalog-only bound SQL, and " +
         "executed against the collected store under a statement_timeout. The spec is a JSON object " +
         "{\"panel\":{...}, \"variables\":[...], \"values\":{...}, \"server\":\"NAME\"|[\"A\",\"B\"], \"hours\":N} " +

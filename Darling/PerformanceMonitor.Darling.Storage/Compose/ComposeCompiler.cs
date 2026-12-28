@@ -69,6 +69,9 @@ public sealed record ComposeCompiled(string Sql, IReadOnlyList<NpgsqlParameter> 
     /// raises that limit for this statement alone (<c>ComposePanelRunner.RaiseModuleKeyHashLimitAsync</c>).</summary>
     public bool FoldsAdHocHandles { get; init; }
 
+    /// <summary>#13897: the width of a time series row's bucket, with Auto resolved. 0 for a panel with no time axis.</summary>
+    public int BucketSeconds { get; init; }
+
     /// <summary>#10279: the <c>int[]</c> parameter that holds the registry ids of <see cref="ServerScopeNames"/>, or null when the statement
     /// does not scope by resolved ids (a fleet run, or a context whose <see cref="ComposeRunContext.ScopeByResolvedIds"/> is false). It is
     /// created without a value: the runner sets it with <see cref="ComposePanelRunner.BindServerIdsAsync"/> on the connection and in the
@@ -1355,6 +1358,7 @@ public static class ComposeCompiler
         return (new ComposeCompiled(sql.ToString(), p.Parameters, route)
         {
             FoldsAdHocHandles = adHocFold,
+            BucketSeconds = plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries ? MeasureCatalog.BucketSeconds(effectiveBucket) : 0,
             ServerIdsParameter = p.ServerIds,
             ServerScopeNames = p.ServerIds is null ? null : context.Servers,
         }, null);

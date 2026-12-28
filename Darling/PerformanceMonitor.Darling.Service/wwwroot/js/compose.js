@@ -516,6 +516,8 @@ export function renderComposedResult(result, panelSpec, opts = {}) {
           /* #7488: a kb / mb / gb / tb measure picks its ticks in the unit its labels step up to; any other unit is ignored by the chart. */
           sizeUnit: unit,
           mode: panelSpec.viz,
+          /* #13897: the reply's bucket sizes a stacked bar. A line or area judges its gaps by the rows' own steps. */
+          bucketMs: panelSpec.viz === "stacked-bar" && result.bucket_minutes > 0 ? result.bucket_minutes * 60000 : null,
           thresholds,
           annotations: annotationLayers(result.annotations, opts.annotationMeta),
           onSelect,

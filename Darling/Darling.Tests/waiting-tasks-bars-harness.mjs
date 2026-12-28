@@ -146,7 +146,7 @@ try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   const load = (rel) => import(pathToFileURL(path.join(scratch, rel)).href);
-  modules = { util: await load("util.js"), tabs: await load(path.join("pages", "server-tabs.js")) };
+  modules = { util: await load("util.js"), tabs: await load(path.join("pages", "server-tabs.js")), charts: await load("charts.js"), compose: await load("compose.js") };
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
@@ -203,5 +203,22 @@ if (BUCKETED[scenario] || scenario === "default" || scenario === "many" || scena
   const panel = panelOf(root, "Waiting Tasks");
   out.headers = panel ? all(panel).filter((n) => n.tag === "th").map((n) => n.textContent) : [];
   out.cells = panel ? all(panel).filter((n) => n.tag === "td").map((n) => n.textContent) : [];
+}
+/* #13897: charts drawn straight from a spec. "composed" is a Custom View stacked bar with two hour buckets 40 hours apart. "zoom" is a two hour
+   zoom with a row far outside each side, and "zoomReach" one that starts inside a bucket. */
+const drawn = (...nodes) => nodes.filter(Boolean).flatMap((n) => all(n)).filter((n) => /\bseries-bar\b/.test(n.attrs.class || "")).map((n) => ({ x: Number(n.attrs.x), width: Number(n.attrs.width) }));
+if (scenario === "composed") {
+  const result = { bucket_minutes: 60, rows: [ago(50), ago(10)].map((bucket) => ({ bucket, value: 3 })) };
+  const spec = { source: "session_stats", measure: "session_running_count", aggregate: "max", viz: "stacked-bar", timeBucket: "auto" };
+  out.bars = drawn(...modules.compose.renderComposedResult(result, spec, { chartWindow: { windowStart: NOW_MIN - 72 * 3600000, windowEnd: NOW_MIN } }));
+} else if (scenario === "zoom" || scenario === "zoomReach") {
+  const HOUR = 3600000;
+  const at = (h) => new Date(NOW_MIN - h * HOUR).toISOString().slice(0, 19);
+  const rows = [[20, 50], [10, 2], [1, 40]].map(([h, v]) => ({ t: at(h), v }));
+  const zoom = scenario === "zoom" ? { from: NOW_MIN - 11 * HOUR, to: NOW_MIN - 9 * HOUR } : { from: NOW_MIN - 9.5 * HOUR, to: NOW_MIN - HOUR / 2 };
+  const spec = { points: rows, xKey: "t", series: [{ key: "v", label: "v", color: "#fff" }] };
+  const chart = (mode) => modules.charts.renderLineChart(modules.charts.applyChartZoom({ ...spec, mode, ...(mode === "stacked-bar" ? { bucketMs: HOUR } : {}) }, zoom).spec);
+  out.bars = drawn(chart("stacked-bar")).sort((a, b) => a.x - b.x);
+  out.linePoints = all(chart("line")).filter((n) => /\bseries-line\b/.test(n.attrs.class || "")).map((n) => n.attrs.points.trim().split(/\s+/).length);
 }
 console.log(JSON.stringify(out));
