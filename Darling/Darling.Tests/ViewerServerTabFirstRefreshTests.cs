@@ -596,6 +596,9 @@ public sealed class ViewerServerTabFirstRefreshTests
                     tabs.SelectedItem = firstItem;
                     await Within(reached.Task);
                     tabs.SelectedItem = secondItem;
+                    /* The page is on screen after a layout pass, and only then can the reader hide it. */
+                    await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
+                    Assert.True(second.IsVisible);
                 }
 
                 var before = loads();

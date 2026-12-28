@@ -52,6 +52,6 @@ public sealed class ViewerApplyToAllClockTests
         Assert.Contains("ApplyExternalTimeRange(range)", broadcast);
         Assert.Contains("!ReferenceEquals(serverTab, source)", broadcast);
         Assert.Contains("await RefreshVisibleAsync()", selection);
-        Assert.Matches(@"case\s+TabItem\s*\{\s*Content:\s*ViewerServerTab\s+serverTab\s*\}\s*:\s*await\s+serverTab\.RefreshActiveInnerTabAsync\(\)", load);
+        Assert.Matches(@"case\s+TabItem\s*\{\s*Content:\s*ViewerServerTab\s+serverTab\s*\}\s*:\s*if\s*\(!serverTab\.OweWhileLeft\(\)\)\s*\{\s*await\s+serverTab\.RefreshActiveInnerTabAsync\(\)", load);
     }
 }
