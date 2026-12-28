@@ -288,6 +288,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         void AnswerStrip() => strips[^1].SetResult(Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 }).ToList());
         var load = Load();
         await UntilAsync(() => strips.Count == 1);
+        await UntilAsync(() => comparisons.Count == 4); // no range is picked on the strip, so the comparison does not wait for it
         AnswerStrip();
         await AnswerComparisonAsync(4);
         await load;

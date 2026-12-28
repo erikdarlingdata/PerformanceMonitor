@@ -297,14 +297,14 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #13800: a load awaits its strip before its comparison. A selection the strip carries over takes the grid from the load, which then compares nothing
-    /// and waits for that read. The strip outlives a superseded pass, and this wait ends with the pass. Without a comparison nothing waits.
+    /// #13800: a load awaits a strip with a selection before its comparison. The selection the strip carries over takes the grid from the load, which then
+    /// compares nothing and waits for that read. The strip outlives a superseded pass, and this wait ends with the pass. Without a selection both reads run at once.
     /// </summary>
-    private static async Task StripBeforeComparisonAsync(BegunComparison begun, StripGridReads.Ticket mine, Task strip, CancellationToken ct = default)
+    private static async Task StripBeforeComparisonAsync(BegunComparison begun, StripGridReads.Ticket mine, TimeRangeSlicerControl strip, Task stripLoad, CancellationToken ct = default)
     {
-        if (begun.Choice.Compare <= 0) return;
+        if (begun.Choice.Compare <= 0 || !strip.IsNarrowed) return;
 
-        await strip.WaitAsync(ReadScope.Effective(ct));
+        await stripLoad.WaitAsync(ReadScope.Effective(ct));
         await NewerPickAsync(begun, mine, ct);
     }
 
