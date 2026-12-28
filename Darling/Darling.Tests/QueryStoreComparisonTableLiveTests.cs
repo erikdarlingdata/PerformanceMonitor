@@ -422,8 +422,9 @@ GROUP BY database_name, query_hash", connection);
         Assert.DoesNotContain(untagged, i => i.Hash == outside || i.Hash == top);
         Assert.Null(viewer.LastComparisonTableReadFailure);
 
-        /* #13812: with the six most executed statements WAITFOR shells, the next ranked ones take their places in both windows. */
-        var shells = every.OrderByDescending(i => i.Exec).Select(i => i.Hash).Where(h => h.Length > 0).Distinct().Take(6).ToArray();
+        /* #13812: with the six most executed statements WAITFOR shells, the next ranked ones take their places in both windows.
+           The store has a statement with a NULL database, and the text table takes none, so the six are named ones. */
+        var shells = every.Where(i => i.Hash.Length > 0 && i.Db.Length > 0).OrderByDescending(i => i.Exec).Select(i => i.Hash).Distinct().Take(6).ToArray();
         await ExecAsync(connection, @"
 INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen)
 SELECT DISTINCT server_id, database_name, query_id, 'WaitFor Delay ''00:00:01''', now()
