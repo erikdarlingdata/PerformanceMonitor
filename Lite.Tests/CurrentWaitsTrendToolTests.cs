@@ -162,6 +162,19 @@ public sealed class CurrentWaitsTrendToolTests : IClassFixture<SharedDuckDbFixtu
         var blocked = root.GetProperty("blocked_sessions");
         Assert.Equal(1, blocked.GetArrayLength());
         Assert.Equal("AppDb", blocked[0].GetProperty("database_name").GetString());
+
+        /* #13819: a blocked session without a database name is a series of its own, counted as one, and a filter leaves it out. */
+        await SeedWaitAsync(DateTime.UtcNow.AddMinutes(-8), "LCK_M_U", 100, blockingSessionId: 88, database: null);
+
+        var unnamed = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 4, null)).RootElement;
+        Assert.Equal(
+            new[] { "(unknown database)", "AppDb" },
+            unnamed.GetProperty("blocked_sessions").EnumerateArray().Select(b => b.GetProperty("database_name").GetString()!).Order(StringComparer.Ordinal));
+        /* Three wait types and two database series. */
+        Assert.Equal(5, await service.CountCurrentWaitsSeriesAsync(_serverId, 4, asOfUtc: null, databaseNames: null));
+
+        var filtered = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 4, "AppDb")).RootElement;
+        Assert.Equal(1, filtered.GetProperty("blocked_sessions").GetArrayLength());
     }
 
     /// <summary>
@@ -415,7 +428,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
     }
 
     private async Task SeedWaitAsync(
-        DateTime collectionTimeUtc, string waitType, long waitMs, int blockingSessionId, string database)
+        DateTime collectionTimeUtc, string waitType, long waitMs, int blockingSessionId, string? database)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -434,7 +447,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
         cmd.Parameters.Add(new DuckDBParameter { Value = waitMs });
         cmd.Parameters.Add(new DuckDBParameter { Value = blockingSessionId });
         cmd.Parameters.Add(new DuckDBParameter { Value = DBNull.Value });
-        cmd.Parameters.Add(new DuckDBParameter { Value = database });
+        cmd.Parameters.Add(new DuckDBParameter { Value = (object?)database ?? DBNull.Value });
         await cmd.ExecuteNonQueryAsync();
     }
 }
