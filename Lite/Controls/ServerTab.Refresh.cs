@@ -905,8 +905,11 @@ public partial class ServerTab : UserControl
     /// </summary>
     private async System.Threading.Tasks.Task<string?> RefreshQueryStoreByDurationAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
-        var mine = BeginLoad(_queryStoreGridReads, hoursBack, fromDate, toDate);
+        var mine = BeginLoad(_queryStoreGridReads, hoursBack, fromDate, toDate, CurrentComparisonChoice);
         TimeRangeSlicerControl? unreadStrip = QueryStoreSlicer; // the strip's own load settles it once started
+        var strip = Task.CompletedTask;
+        var (pickedStart, pickedEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+        var comparison = BeginComparison(4, pickedStart, pickedEnd);
         try
         {
             var windowStart = default(DateTime);
@@ -935,8 +938,13 @@ public partial class ServerTab : UserControl
                        on the Top Queries case above. */
                     (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 },
-                () => { unreadStrip = null; _ = LoadQueryStoreSlicerAsync(mine, ct); },
-                () => mine.IsNewest ? RefreshQueryStoreComparisonAsync(windowStart, windowEnd) : Task.CompletedTask,
+                () => { unreadStrip = null; strip = LoadQueryStoreSlicerAsync(mine, ct); },
+                async () =>
+                {
+                    await StripBeforeComparisonAsync(comparison, mine, QueryStoreSlicer, strip, ct);
+                    if (mine.IsNewest) await RefreshQueryStoreComparisonAsync(comparison, windowStart, windowEnd);
+                    await NewerPickAsync(comparison, mine, ct);
+                },
                 async () =>
                 {
                     if (!mine.IsNewest) return;
@@ -956,7 +964,9 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            return FailQueriesLoad(QueryStoreByDurationSubTabIndex, mine, unreadStrip, ex);
+            var failed = FailQueriesLoad(QueryStoreByDurationSubTabIndex, mine, unreadStrip, ex, comparison);
+            await NewerPickAsync(comparison, mine, ct);
+            return mine.NewerPickDrew ? null : failed;
         }
     }
 
@@ -965,6 +975,7 @@ public partial class ServerTab : UserControl
     {
         PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null;
         TimeRangeSlicerControl? unreadStrip = null; // null again once the strip's own load, which settles the strip, has started
+        BegunComparison? comparison = null;
         var subTab = QueriesSubTabControl.SelectedIndex;
         try
         {
@@ -1033,8 +1044,10 @@ public partial class ServerTab : UserControl
                 case TopQueriesByDurationSubTabIndex: // Top Queries by Duration
                     /* One pair of instants for the grid read, the strip load, the comparison and the banner. */
                     var (topQueriesStart, topQueriesEnd) = QueriesWindowUtc(hoursBack, fromDate, toDate, DateTime.UtcNow);
-                    var statsMine = _queryStatsReads.BeginLoad(topQueriesStart, topQueriesEnd);
+                    var statsMine = _queryStatsReads.BeginLoad(topQueriesStart, topQueriesEnd, CurrentComparisonChoice);
                     (mine, unreadStrip) = (statsMine, QueryStatsSlicer);
+                    var statsComparison = BeginComparison(TopQueriesByDurationSubTabIndex, topQueriesStart, topQueriesEnd);
+                    comparison = statsComparison;
                     var queryStats = await ReadTopQueriesAsync(0, topQueriesStart, topQueriesEnd);
                     if (statsMine.TakeGrid())
                     {
@@ -1047,13 +1060,14 @@ public partial class ServerTab : UserControl
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(QueryStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
                     unreadStrip = null;
-                    _ = LoadQueryStatsSlicerAsync(topQueriesStart, topQueriesEnd, statsMine);
+                    await StripBeforeComparisonAsync(statsComparison, statsMine, QueryStatsSlicer, LoadQueryStatsSlicerAsync(topQueriesStart, topQueriesEnd, statsMine));
                     if (statsMine.IsNewest)
                     {
                         /* #4284: the comparison and the banner both read UTC collection_time, so they
                            share the SAME UTC window GetTopQueriesByCpuAsync just read -- computed once and handed to both. */
                         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(0, topQueriesStart, topQueriesEnd);
-                        await RefreshQueryStatsComparisonAsync(windowStart, windowEnd);
+                        await RefreshQueryStatsComparisonAsync(statsComparison, windowStart, windowEnd);
+                        await NewerPickAsync(statsComparison, statsMine);
                         if (!statsMine.IsNewest) break;
                         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryStatsWindowTruncatedBanner, windowStart, windowEnd, mine: statsMine);
                         if (statsMine.IsNewest) HideBannerSaidByStrip(QueryStatsSlicer, QueryStatsWindowTruncatedBanner, queryStats.Count);
@@ -1062,8 +1076,10 @@ public partial class ServerTab : UserControl
                 case TopProceduresSubTabIndex:
                     /* One pair of instants for the grid read, the range its history windows open with, the comparison and the banner (#13618). */
                     var (topProcsStart, topProcsEnd) = QueriesWindowUtc(hoursBack, fromDate, toDate, DateTime.UtcNow);
-                    var procMine = _procStatsReads.BeginLoad(topProcsStart, topProcsEnd);
+                    var procMine = _procStatsReads.BeginLoad(topProcsStart, topProcsEnd, CurrentComparisonChoice);
                     (mine, unreadStrip) = (procMine, ProcStatsSlicer);
+                    var procComparison = BeginComparison(TopProceduresSubTabIndex, topProcsStart, topProcsEnd);
+                    comparison = procComparison;
                     var (procStats, procLeftOut) = await ReadTopProceduresAsync(0, topProcsStart, topProcsEnd);
                     if (procMine.TakeGrid())
                     {
@@ -1075,13 +1091,14 @@ public partial class ServerTab : UserControl
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
                     unreadStrip = null;
-                    _ = LoadProcStatsSlicerAsync(procMine);
+                    await StripBeforeComparisonAsync(procComparison, procMine, ProcStatsSlicer, LoadProcStatsSlicerAsync(procMine));
                     if (procMine.IsNewest)
                     {
                         /* #4284: UTC comparison and banner window, computed once -- see the twin comment
                            on the Top Queries case above. */
                         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(0, topProcsStart, topProcsEnd);
-                        await RefreshProcStatsComparisonAsync(windowStart, windowEnd);
+                        await RefreshProcStatsComparisonAsync(procComparison, windowStart, windowEnd);
+                        await NewerPickAsync(procComparison, procMine);
                         if (!procMine.IsNewest) break;
                         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, windowStart, windowEnd, overRows: procStats.Count > 0, mine: procMine);
                         if (!procMine.IsNewest) break;
@@ -1124,7 +1141,9 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            return FailQueriesLoad(subTab, mine, unreadStrip, ex);
+            var failed = FailQueriesLoad(subTab, mine, unreadStrip, ex, comparison);
+            await NewerPickAsync(comparison, mine);
+            return mine is { NewerPickDrew: true } ? null : failed;
         }
     }
 

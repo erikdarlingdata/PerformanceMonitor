@@ -764,7 +764,9 @@ function gridTools(desc, cols, tbody) {
         const hasCopy = typeof c.copyValue === "function";
         /* A state-only row's stored zero in a stateZeroDash column exports as the dash its cell shows (util.js's isStateZero), as Alert
            History's own export does; every other value is the stored one. */
-        const raw = objs.map((r) => (r ? (hasCopy ? c.copyValue(r) : c.stateZeroDash === true && isStateZero(r, c.key) ? "—" : getPath(r, c.key)) : undefined));
+        /* nullDash (#13800): a missing value of this column exports as the dash its cell shows. */
+        const dashed = (r) => (c.stateZeroDash === true && isStateZero(r, c.key)) || (c.nullDash === true && getPath(r, c.key) == null);
+        const raw = objs.map((r) => (r ? (hasCopy ? c.copyValue(r) : dashed(r) ? "—" : getPath(r, c.key)) : undefined));
         if (raw.some(isListValue)) return null;
         const textOnly = (typeof c.render === "function" || typeof c.display === "function") && raw.every((v) => v === undefined);
         return { i, c, raw, textOnly };

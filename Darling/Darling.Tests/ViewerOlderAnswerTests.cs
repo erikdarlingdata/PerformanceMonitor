@@ -48,6 +48,7 @@ public sealed class ViewerOlderAnswerTests
         internal readonly List<(Action Answer, Action Fail)> StripReads = [];
         internal readonly List<(DateTime Start, Action<object> Answer, Action<Exception> Fail)> Reads = [];
         internal readonly List<Action<object>> Comparisons = [];
+        internal readonly List<Action> ComparisonFailures = [];
         internal readonly List<string> Statuses = [];
         internal readonly Func<object> NewRow;
         internal readonly Func<object> NewItem;
@@ -92,10 +93,10 @@ public sealed class ViewerOlderAnswerTests
         }
 
         /// <summary>Marks the second half of the strip, as a drag does, and reads the grid for it.</summary>
-        internal async Task PickSecondHalfAsync(DateTime start)
+        internal async Task PickSecondHalfAsync(DateTime start, int hours = 1)
         {
             typeof(TimeRangeSlicerControl).GetField("_rangeStart", Private)!.SetValue(Strip, 0.5);
-            await PickAsync(start.AddHours(12));
+            await PickAsync(start.AddHours(12), hours);
         }
 
         private Task<T> Hold<T>(DateTime start, Func<object, T> answerOf)
@@ -109,16 +110,40 @@ public sealed class ViewerOlderAnswerTests
         {
             var held = new TaskCompletionSource<List<T>>();
             Comparisons.Add(item => held.SetResult([(T)item]));
+            ComparisonFailures.Add(() => held.SetException(new InvalidOperationException("comparison")));
             return held.Task;
         }
 
         internal void CompareWithYesterday() => _tab.SetCompareSelectionWithoutReload(1);
 
+        internal void ChooseDatabase(string name) => ((HashSet<string>)typeof(ViewerServerTab).GetField("_selectedDatabases", Private)!.GetValue(_tab)!).Add(name);
+
+        /// <summary>Shows the grid's sub-tab, then picks <paramref name="range"/> in the toolbar, as the picker's handler does before its load.</summary>
+        internal void ChooseRange(string range)
+        {
+            ((TabControl)_tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.QueriesInnerTabIndex;
+            ((TabControl)_tab.FindName("QueriesSubTabControl")).SelectedIndex = _load switch
+            {
+                "LoadTopQueriesAsync" => 3,
+                "LoadTopProceduresAsync" => 4,
+                _ => 5,
+            };
+            ((TimeRangePicker)_tab.FindName("RangePicker")).Value = TimeRangePresets.Find(range)!;
+            _tab.BeginPickedComparison();
+        }
+
+        internal void CompareOff() => _tab.SetCompareSelectionWithoutReload(0);
+
+        /// <summary>The comparison's own text, null when it is hidden.</summary>
+        internal string? ComparisonSays => _tab.FindName(_comparison.Name.Replace("ComparisonGrid", "ComparisonEmptyText", StringComparison.Ordinal)) is TextBlock { Visibility: Visibility.Visible } text ? text.Text : null;
+
+        internal bool ShowsPlainGrid => _grid.Visibility == Visibility.Visible && _comparison.Visibility != Visibility.Visible;
+
         /// <summary>Drags the strip to a range that starts at <paramref name="start"/> and waits until its grid read is held.</summary>
-        internal async Task PickAsync(DateTime start)
+        internal async Task PickAsync(DateTime start, int hours = 1)
         {
             var before = Reads.Count;
-            typeof(ViewerServerTab).GetMethod(_pick, Private)!.Invoke(_tab, [null, new SlicerRangeEventArgs(start, start.AddHours(1))]);
+            typeof(ViewerServerTab).GetMethod(_pick, Private)!.Invoke(_tab, [null, new SlicerRangeEventArgs(start, start.AddHours(hours))]);
             await UntilAsync(() => Reads.Count > before);
         }
 
@@ -316,6 +341,156 @@ public sealed class ViewerOlderAnswerTests
         await SettleAsync();
         Assert.Same(picked, held.Row);
         Assert.Equal(2, held.Reads.Count);
+    });
+
+    /// <summary>#13800: a comparison grid says that it is loading from the start of its load to its answer, and only the newest load ends that.</summary>
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void AComparison_SaysThatItIsLoading_UntilItsOwnAnswer(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true);
+        held.CompareWithYesterday();
+        await held.PickAsync(Day);
+        Assert.Equal((EmptyState.LoadingText, false), (held.ComparisonSays, held.ShowsPlainGrid));
+        var row = held.NewRow();
+        held.Reads[0].Answer(row);
+        await UntilAsync(() => ReferenceEquals(row, held.Row));
+        await SettleAsync();
+        Assert.Equal((EmptyState.LoadingText, false), (held.ComparisonSays, held.ShowsPlainGrid));
+
+        /* Another range during the read. */
+        await held.PickAsync(Day.AddHours(5));
+        held.Reads[1].Answer(held.NewRow());
+        held.Comparisons[0](held.NewItem());
+        await SettleAsync();
+        Assert.Equal((EmptyState.LoadingText, null), (held.ComparisonSays, held.Compared));
+        var item = held.NewItem();
+        held.Comparisons[1](item);
+        await UntilAsync(() => ReferenceEquals(item, held.Compared));
+        Assert.Null(held.ComparisonSays);
+
+        /* The same range again keeps its rows on screen. */
+        await held.PickAsync(Day.AddHours(5));
+        Assert.Equal((null, item), (held.ComparisonSays, held.Compared));
+
+        /* A failed grid read. */
+        await held.PickAsync(Day);
+        Assert.Equal(EmptyState.LoadingText, held.ComparisonSays);
+        held.Reads[3].Fail(new InvalidOperationException("grid"));
+        await UntilAsync(() => held.ComparisonSays == ViewerServerTab.GridNotLoadedText);
+
+        /* A failed comparison gives the plain grid back, and the status line says why. */
+        await held.PickAsync(Day);
+        held.Reads[4].Answer(held.NewRow());
+        held.ComparisonFailures[4]();
+        await UntilAsync(() => held.ShowsPlainGrid);
+        Assert.Null(held.ComparisonSays);
+
+        /* Compare is switched off during the read. */
+        await held.PickAsync(Day);
+        Assert.Equal(EmptyState.LoadingText, held.ComparisonSays);
+        held.CompareOff();
+        await held.PickAsync(Day);
+        Assert.Equal((null, true), (held.ComparisonSays, held.ShowsPlainGrid));
+        held.Reads[5].Answer(held.NewRow());
+        held.Comparisons[5](held.NewItem());
+        await SettleAsync();
+        Assert.Equal((null, true), (held.ComparisonSays, held.ShowsPlainGrid));
+
+        /* A refresh keeps the rows of the range picked on the strip until that range is read again. */
+        held.CompareWithYesterday();
+        var load = await held.LoadAsync(Day);
+        held.Reads[^1].Answer(held.NewRow());
+        held.StripReads[^1].Answer();
+        await AnswerComparisonAsync();
+        await load;
+        await held.PickSecondHalfAsync(Day, hours: 12);
+        Assert.Equal((EmptyState.LoadingText, null), (held.ComparisonSays, held.Compared));
+        held.Reads[^1].Answer(held.NewRow());
+        item = await AnswerComparisonAsync();
+        load = await held.LoadAsync(Day);
+        Assert.Equal((null, item), (held.ComparisonSays, held.Compared));
+        var reads = held.Reads.Count;
+        held.Reads[^1].Answer(held.NewRow());
+        held.Comparisons[^1](held.NewItem()); // the whole range's, before the strip
+        await SettleAsync();
+        Assert.Equal((null, item), (held.ComparisonSays, held.Compared));
+        held.StripReads[^1].Answer();
+        await UntilAsync(() => held.Reads.Count > reads);
+        await load;
+        Assert.Equal((null, item), (held.ComparisonSays, held.Compared));
+        held.Reads[^1].Answer(held.NewRow());
+        await AnswerComparisonAsync();
+
+        /* A range picked an hour later is another one, and its failure leaves no older rows. */
+        await held.PickAsync(Day.AddHours(11), hours: 12);
+        Assert.Equal((EmptyState.LoadingText, null), (held.ComparisonSays, held.Compared));
+        held.Reads[^1].Fail(new InvalidOperationException("grid"));
+        await UntilAsync(() => held.ComparisonSays == ViewerServerTab.GridNotLoadedText);
+        Assert.Null(held.Compared);
+
+        /* So is the same range of another database. */
+        await held.PickAsync(Day);
+        held.Reads[^1].Answer(held.NewRow());
+        await AnswerComparisonAsync();
+        held.ChooseDatabase("other");
+        await held.PickAsync(Day);
+        Assert.Equal((EmptyState.LoadingText, null), (held.ComparisonSays, held.Compared));
+        held.Reads[^1].Answer(held.NewRow());
+        await AnswerComparisonAsync();
+
+        /* Compare is switched off with rows on screen. */
+        held.CompareOff();
+        await held.PickAsync(Day);
+        Assert.Equal((null, true), (held.ComparisonSays, held.ShowsPlainGrid));
+
+        async Task<object> AnswerComparisonAsync()
+        {
+            var answer = held.NewItem();
+            held.Comparisons[^1](answer);
+            await UntilAsync(() => ReferenceEquals(answer, held.Compared));
+            return answer;
+        }
+    });
+
+    /// <summary>#13800: another range is chosen while a load or a pick reads. The selection the load's strip carries over starts nothing, and a failure of
+    /// the older read leaves the newer choice loading.</summary>
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void ANewRange_StaysLoading_WhateverTheOlderReadsDo(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true);
+        held.CompareWithYesterday();
+        var load = await held.LoadAsync(Day);
+        held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
+        held.Comparisons[0](held.NewItem());
+        await load;
+        await held.PickSecondHalfAsync(Day, hours: 12);
+        held.Reads[1].Answer(held.NewRow());
+        var item = held.NewItem();
+        held.Comparisons[1](item);
+        await UntilAsync(() => ReferenceEquals(item, held.Compared));
+
+        load = await held.LoadAsync(Day);
+        held.ChooseRange("1w");
+        Assert.Equal((EmptyState.LoadingText, null), (held.ComparisonSays, held.Compared));
+        held.Reads[2].Answer(held.NewRow());
+        held.Comparisons[2](held.NewItem());
+        held.StripReads[1].Answer();
+        await load;
+        await SettleAsync();
+        Assert.Equal((3, EmptyState.LoadingText, null), (held.Reads.Count, held.ComparisonSays, held.Compared));
+
+        await held.PickAsync(Day);
+        held.ChooseRange("4h");
+        held.Reads[3].Fail(new InvalidOperationException("grid"));
+        await SettleAsync();
+        Assert.Equal((EmptyState.LoadingText, false), (held.ComparisonSays, held.ShowsPlainGrid));
     });
 
     /// <summary>#13010: the pick has drawn and waits for its comparison when a load fails and empties the grid.</summary>

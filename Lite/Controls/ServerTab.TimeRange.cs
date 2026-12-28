@@ -369,6 +369,7 @@ public partial class ServerTab : UserControl
 
         PersistSelectedTimeRange(e.Spec);
 
+        BeginPickedComparison();
         await RefreshAllDataAsync(LoadStarter.RangePick);
     }
 

@@ -332,24 +332,22 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// A load of a Queries sub-tab failed. The rows and the strip of the earlier range go, unless a newer read owns the grid or a pick of the
-    /// same choice drew meanwhile. A pick of the same choice that still reads keeps its strip and draws over the failure. <paramref name="unreadStrip"/> is null once the rows are drawn: a later step failed, so only its comparison goes.
+    /// same choice drew meanwhile. A pick of the same choice that still reads keeps its strip and draws over the failure.
+    /// <paramref name="unreadStrip"/> is null once the rows are drawn: a later step failed, so only a comparison without rows says so.
     /// Returns the line for the status line, null when a newer load answers for the tab. The reason stands in the grid.
     /// </summary>
-    private string? FailQueriesLoad(int subTab, StripGridReads.Ticket? mine, TimeRangeSlicerControl? unreadStrip, Exception ex)
+    private string? FailQueriesLoad(int subTab, StripGridReads.Ticket? mine, TimeRangeSlicerControl? unreadStrip, Exception ex, BegunComparison? comparison = null)
     {
         var failure = LogQueriesFailure(subTab, ex);
+        FailComparison(comparison, unreadStrip is null ? ReadFailedText("the comparison", ex) : failure);
         if (mine is { OwnsStrip: false }) return null;
-        if (mine is null) return SubTabNotRead(subTab);
+        if (mine is null || unreadStrip is null) return SubTabNotRead(subTab);
 
-        if (unreadStrip is null)
-        {
-            if (mine.IsNewest) DropFailedComparison(subTab, failure);
-        }
-        else if (mine.EmptiesGridAfterFailure())
+        if (mine.EmptiesGridAfterFailure())
         {
             var pickToCome = mine.PickStillReads;
             if (!pickToCome) mine.TakeGrid();
-            EmptyFailedGrid(subTab, mine, failure);
+            EmptyFailedGrid(subTab, mine, failure, comparison);
             if (!pickToCome || !unreadStrip.HasData) EmptyStrip(unreadStrip, failure);
         }
         else if (mine.StripIsOfAnotherChoice)
@@ -365,18 +363,13 @@ public partial class ServerTab : UserControl
     private string SubTabNotRead(int subTab) => $"{((TabItem)QueriesSubTabControl.Items[subTab]).Header} could not be read.";
 
     /// <summary>A pick on the strip failed: the rows of the earlier pick go. The strip stays, so another part of it can be picked.</summary>
-    private void FailQueriesPick(int subTab, StripGridReads.Ticket mine, Exception ex)
+    private void FailQueriesPick(int subTab, StripGridReads.Ticket mine, Exception ex, BegunComparison? comparison = null)
     {
         var failure = LogQueriesFailure(subTab, ex);
-        if (mine.Drew)
-        {
-            if (mine.IsNewest) DropFailedComparison(subTab, failure);
-            return;
-        }
+        FailComparison(comparison, mine.Drew ? ReadFailedText("the comparison", ex) : failure);
+        if (mine.Drew || !mine.EmptiesGridAfterFailure()) return;
 
-        if (!mine.EmptiesGridAfterFailure()) return;
-
-        EmptyFailedGrid(subTab, mine, failure);
+        EmptyFailedGrid(subTab, mine, failure, comparison);
         var strip = StripOf(subTab);
         if (!strip.HasData) EmptyStrip(strip, failure);
     }
@@ -406,12 +399,18 @@ public partial class ServerTab : UserControl
     /// <summary>The count of a grid whose read failed: no sentence about an empty window is true of it.</summary>
     private const int RowsNotKnown = -1;
 
-    private void EmptyFailedGrid(int subTab, StripGridReads.Ticket mine, string failure)
+    private void EmptyFailedGrid(int subTab, StripGridReads.Ticket mine, string failure, BegunComparison? comparison)
     {
         _failedStripText = failure;
         /* The grid's text gives way to this one, which can still say that nothing ran. */
         EmptyMessageOf(subTab).Visibility = Visibility.Collapsed;
-        DropFailedComparison(subTab, null);
+        /* A comparison in the grid's place says it there. One of a newer choice is loading already (#13800). */
+        if (comparison is { Panel.IsShown: true } begun && begun.Choice == CurrentComparisonChoice)
+        {
+            _loads.Claim(begun.Surface);
+            begun.Panel.Fail(failure);
+        }
+
         switch (subTab)
         {
             case ActiveQueriesSubTabIndex:
@@ -439,38 +438,6 @@ public partial class ServerTab : UserControl
         }
 
         ShowGridReadFailure(GridOf(subTab), rows: null, failure);
-    }
-
-    /// <summary>
-    /// Empties the comparison beside a grid and ends one that is still being read. With a <paramref name="failure"/> the comparison itself
-    /// failed and says so in its place. Without one the grid takes its place back.
-    /// </summary>
-    private void DropFailedComparison(int subTab, string? failure)
-    {
-        switch (subTab)
-        {
-            case TopQueriesByDurationSubTabIndex:
-                _loads.Claim(nameof(RefreshQueryStatsComparisonAsync));
-                QueryStatsComparisonGrid.ItemsSource = null;
-                if (failure is null) SetQueryStatsComparisonMode(false);
-                else if (QueryStatsComparisonGrid.Visibility == Visibility.Visible)
-                    ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote, failure, hasRows: false);
-                break;
-            case TopProceduresSubTabIndex:
-                _loads.Claim(nameof(RefreshProcStatsComparisonAsync));
-                ProcStatsComparisonGrid.ItemsSource = null;
-                if (failure is null) SetProcStatsComparisonMode(false);
-                else if (ProcStatsComparisonGrid.Visibility == Visibility.Visible)
-                    ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote, failure, hasRows: false);
-                break;
-            case QueryStoreByDurationSubTabIndex:
-                _loads.Claim(nameof(RefreshQueryStoreComparisonAsync));
-                QueryStoreComparisonGrid.ItemsSource = null;
-                if (failure is null) SetQueryStoreComparisonMode(false);
-                else if (QueryStoreComparisonGrid.Visibility == Visibility.Visible)
-                    ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote, failure, hasRows: false);
-                break;
-        }
     }
 
     private DataGrid GridOf(int subTab) => subTab switch
