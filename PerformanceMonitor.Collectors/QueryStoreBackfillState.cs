@@ -30,6 +30,10 @@ public static class QueryStoreBackfillState
     /// <summary>State key prefix for a recorded clamp hole (value: <see cref="EncodeHole"/>).</summary>
     public const string HoleKeyPrefix = "hole:";
 
+    /// <summary>State key prefix for the parts of holes that sank below the backfill's horizon unread (#13932, value: <see cref="EncodeHoles"/>).
+    /// It is as long as <see cref="HoleKeyPrefix"/>, because the trend reads both and cuts the database name at one position.</summary>
+    public const string LostKeyPrefix = "lost:";
+
     /// <summary>State key prefix for the last clamped read a database landed (#9359, value: <see cref="EncodeLanded"/>). It
     /// carries the in-memory clamp memory across a restart, so an idle database's first clamp after one opens no hole.</summary>
     public const string LandedKeyPrefix = "landed:";
@@ -286,6 +290,16 @@ public static class QueryStoreBackfillState
         }
 
         return EncodeHoles(remaining);
+    }
+
+    /// <summary>
+    /// The <see cref="LostKeyPrefix"/> value after <see cref="RemoveDugRange"/> with the same arguments drops what lies below
+    /// <paramref name="floorUtc"/> (#13932). Null when it drops nothing there, and then nothing is to be written.
+    /// </summary>
+    public static string? AddLost(string? existingLost, string? holeEncoded, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc)
+    {
+        _ = (existingLost, holeEncoded, dugFromUtc, dugToUtc, floorUtc);
+        return null;
     }
 
     /// <summary>

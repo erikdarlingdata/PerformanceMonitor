@@ -109,6 +109,21 @@ public sealed class QueryStoreBackfillDroppedDatabaseTests : IClassFixture<Share
     }
 
     [Fact]
+    public async Task AHoleThatSankBelowTheHorizon_IsKeptAsLost_AndIsNoLongerAHole()
+    {
+        using var run = new Run(_duckDb);
+
+        var to = DateTime.UtcNow - run.Horizon - TimeSpan.FromHours(1);
+        var hole = QueryStoreBackfillState.EncodeHole(to.AddHours(-3), to);
+        await run.SeedHoleAsync(Kept, TimeSpan.Zero, hole);
+
+        await run.TicksAsync(1);
+
+        Assert.Null(await run.HoleAsync(Kept));
+        Assert.Equal(hole, await run.StateAsync(QueryStoreBackfillState.LostKeyPrefix, Kept));
+    }
+
+    [Fact]
     public async Task ADatabaseWithRowsNewerThanTheSnapshot_IsStillTried()
     {
         using var run = new Run(_duckDb);
@@ -373,7 +388,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 
         /// <summary>A hole key for <paramref name="databaseName"/>, its updated_at set explicitly so it can sit
         /// before a snapshot (a state save stamps "now", which no past snapshot could judge).</summary>
-        public async Task SeedHoleAsync(string databaseName, TimeSpan age)
+        public async Task SeedHoleAsync(string databaseName, TimeSpan age, string? hole = null)
         {
             using var readLock = _duckDb.AcquireReadLock();
             using var connection = _duckDb.CreateConnection();
@@ -387,7 +402,7 @@ VALUES ($1, $2, $3, $4, $5)";
             cmd.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.HoleKeyPrefix + databaseName });
             cmd.Parameters.Add(new DuckDBParameter
             {
-                Value = QueryStoreBackfillState.EncodeHole(DateTime.UtcNow.AddDays(-2), DateTime.UtcNow.AddHours(-5)),
+                Value = hole ?? QueryStoreBackfillState.EncodeHole(DateTime.UtcNow.AddDays(-2), DateTime.UtcNow.AddHours(-5)),
             });
             cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow - age });
             await cmd.ExecuteNonQueryAsync();

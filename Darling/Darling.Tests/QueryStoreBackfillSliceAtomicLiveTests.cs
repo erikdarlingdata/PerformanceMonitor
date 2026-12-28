@@ -134,6 +134,30 @@ public sealed class QueryStoreBackfillSliceAtomicLiveTests
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>#13932: a hole that starts below the horizon is dug down to it, and the part below it is kept as lost.</summary>
+    [Fact]
+    public async Task HoleSlice_OfAHoleThatStartsBelowTheHorizon_KeepsThePartBelowAsLost()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var floor = At(10, 0);
+        var ceiling = At(10, 12);
+        var (scratch, connection) = await CreateStoreAsync(ct);
+        await using var scratchOwner = scratch;
+        await using var connectionOwner = connection;
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var from = floor.AddHours(-6);
+        await SetStateAsync(connection, QueryStoreBackfillState.HoleKeyPrefix + Database, QueryStoreBackfillState.EncodeHole(from, ceiling), ct);
+
+        var (backfill, rows, context) = Build(postgres, floor, shippedTo: floor);
+        await backfill.StoreSliceAsync(RuntimeFor(), Database, floor, ceiling, floor, isHole: true, rows, context, ct);
+
+        Assert.Null(await StateAsync(connection, QueryStoreBackfillState.HoleKeyPrefix + Database, ct));
+        Assert.Equal(
+            QueryStoreBackfillState.EncodeHole(from, floor),
+            await StateAsync(connection, QueryStoreBackfillState.LostKeyPrefix + Database, ct));
+    }
+
     /// <summary>A hole slice that fails between its rows and its state leaves no rows and the hole record as it was; the
     /// walk that follows stores each row once and retires the hole.</summary>
     [Fact]

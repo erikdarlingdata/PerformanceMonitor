@@ -269,6 +269,10 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         {
             await AssertHourAsync(whole, partial: false);
         }
+
+        /* #13932: a range the backfill gave up. */
+        await HoleAsync(connection, ct, Db, hole, QueryStoreBackfillState.LostKeyPrefix);
+        await AssertHourAsync(null, partial: true);
     });
 
     /// <summary>
@@ -315,9 +319,9 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
     private static string HoleOf(DateTime from, DateTime to) => PerformanceMonitor.Collectors.QueryStoreBackfillState.EncodeHole(from, to);
 
     /// <summary>Stores the ranges a run skipped for a database, or removes them for null.</summary>
-    private static async Task HoleAsync(NpgsqlConnection connection, CancellationToken ct, string database, string? value)
+    private static async Task HoleAsync(NpgsqlConnection connection, CancellationToken ct, string database, string? value, string prefix = QueryStoreBackfillState.HoleKeyPrefix)
     {
-        var key = QueryStoreBackfillState.HoleKeyPrefix + database;
+        var key = prefix + database;
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3",
             ServerId, QueryStoreBackfillState.StateCollectorName, key);
         if (value is not null)
