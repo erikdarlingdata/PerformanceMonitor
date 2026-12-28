@@ -55,6 +55,18 @@ public partial class ServerTab : UserControl
         else ShowReadError(failure);
     }
 
+    /// <summary><see cref="SayPickOutcome"/> for a sub-tab of Blocking. The line of another sub-tab is left alone.</summary>
+    private void SayBlockingPick(int subTab, string? failure)
+    {
+        if (BlockingSubTabControl.SelectedIndex == subTab) SayPickOutcome(BlockingTabIndex, failure);
+    }
+
+    /// <summary><see cref="SayPickOutcome"/> for a sub-tab of Queries. The line of another sub-tab is left alone.</summary>
+    private void SayQueriesPick(int subTab, string? failure)
+    {
+        if (QueriesSubTabControl.SelectedIndex == subTab) SayPickOutcome(QueriesTabIndex, failure);
+    }
+
     /* The failure that stands on the Perfmon chart, for a load that a newer pick replaced. */
     private string? _perfmonReadFailure;
 

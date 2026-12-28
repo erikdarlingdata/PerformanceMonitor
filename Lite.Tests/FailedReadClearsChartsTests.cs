@@ -56,7 +56,6 @@ public sealed class FailedReadClearsChartsTests : IDisposable
     [InlineData("RefreshWaitStatsAsync", 1, 0, "wait_stats", "WaitStatsChart", "")]
     [InlineData("RefreshCpuAsync", 4, 0, "cpu_utilization_stats", "CpuChart", "CpuSchedulerChart")]
     [InlineData("RefreshCpuAsync", 4, 0, "cpu_scheduler_stats", "CpuSchedulerChart", "CpuChart")]
-    [InlineData("RefreshMemoryAsync", 5, 0, "memory_stats", "MemoryChart", "")]
     [InlineData("RefreshMemoryAsync", 5, 0, "memory_grant_stats", "", "MemoryChart")]
     [InlineData("RefreshMemoryAsync", 5, 1, "memory_clerks", "MemoryClerksChart", "")]
     [InlineData("RefreshMemoryAsync", 5, 2, "memory_grant_stats", "MemoryGrantSizingChart,MemoryGrantActivityChart", "")]
@@ -87,6 +86,39 @@ public sealed class FailedReadClearsChartsTests : IDisposable
         Mend(table);
         Assert.Null(await LoadAsync(tab, load));
         Assert.All(all, name => AssertDrawn(tab, name));
+    });
+
+    /// <summary>The memory lines and the grant line come from two reads, so the line that was read stays.</summary>
+    [Fact]
+    public Task AFailedMemoryTrend_LeavesTheGrantLine_AndSaysWhy() => WithTabAsync(async tab =>
+    {
+        Show(tab, 5, 0);
+        var chart = (WpfPlot)tab.FindName("MemoryChart");
+        var card = ServerTab.CardOf(chart)!;
+        string[] Lines() => [.. chart.Plot.PlottableList.SelectMany(p => p.LegendItems).Select(i => i.LabelText)];
+
+        Assert.Null(await LoadAsync(tab, "RefreshMemoryAsync"));
+        var all = Lines();
+        Assert.True(all.Length > 1);
+
+        Break("memory_stats");
+        Assert.NotNull(await LoadAsync(tab, "RefreshMemoryAsync", hours: 12));
+        Assert.Equal(["Memory Grants"], Lines());
+        Assert.False(card.IsEmpty);
+        Assert.Contains("failed", card.Subtitle, StringComparison.Ordinal);
+
+        Break("memory_grant_stats");
+        Assert.NotNull(await LoadAsync(tab, "RefreshMemoryAsync", hours: 12));
+        Assert.Empty(chart.Plot.PlottableList);
+        Assert.True(card.IsEmpty);
+        Assert.Contains("failed", card.EmptyText, StringComparison.Ordinal);
+
+        Mend("memory_stats");
+        Mend("memory_grant_stats");
+        Assert.Null(await LoadAsync(tab, "RefreshMemoryAsync"));
+        Assert.Equal(all, Lines());
+        Assert.False(card.IsEmpty);
+        Assert.Equal("", card.Subtitle);
     });
 
     /// <summary>The figures, the grids and the note beside the charts.</summary>

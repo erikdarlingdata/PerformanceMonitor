@@ -78,6 +78,7 @@ namespace PerformanceMonitor.Ui
             set
             {
                 _readFailure = value;
+                if (value is not null) _awaitingDays = false; // Days can hold the same empty list as before, which raises no change
                 ReadFailureText.Text = value ?? string.Empty;
                 ShowReadFailure();
                 RebuildTable();
