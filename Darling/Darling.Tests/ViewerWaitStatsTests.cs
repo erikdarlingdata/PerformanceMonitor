@@ -93,6 +93,18 @@ public sealed class ViewerWaitPickerLogicTests
         Assert.Equal(30, defaults.Count);
         Assert.Equal(1, defaults.Count(d => d.StartsWith("OTHER_", StringComparison.Ordinal)));
     }
+
+    [Fact]
+    public void GetDefaultWaitTypes_NeverTicksMoreThanThePickerDraws()
+    {
+        var available = new List<string>(Fixed);
+        available.AddRange(Enumerable.Range(0, 40).Select(i => $"PAGELATCH_{i:D2}"));
+
+        var defaults = ViewerServerTab.GetDefaultWaitTypes(available);
+
+        Assert.Equal(30, defaults.Count);
+        Assert.All(Fixed, w => Assert.Contains(w, defaults));
+    }
 }
 
 /// <summary>

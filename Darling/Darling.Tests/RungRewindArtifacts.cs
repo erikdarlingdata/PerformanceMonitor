@@ -1379,6 +1379,8 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V416 (#13243): the azure_resource_id CHECK that takes Azure SQL ids, no probe sentinel. The rewind drops it, so a re-run of V416 adds it again.
         new(416, null,
             "ALTER TABLE IF EXISTS config.config_monitored_servers DROP CONSTRAINT IF EXISTS config_monitored_servers_azure_resource_id_check;"),
+        // V417 (#13309): the fixed_drive_stats table, no probe sentinel. The rewind drops it.
+        new(417, null, "DROP TABLE IF EXISTS collect.fixed_drive_stats;"),
     ];
 
     /// <summary>

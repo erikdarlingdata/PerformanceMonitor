@@ -1285,7 +1285,57 @@ ORDER BY MIN(volume_free_mb) / MAX(volume_total_mb)";
             return newest;
         });
 
+        /* #13309: with no volume, nothing says which drives hold database files. */
+        if (items.Count == 0)
+        {
+            return items;
+        }
+
+        var volumePaths = items.ConvertAll(v => v.MountPoint);
+        var oldestDriveRun = items.Max(v => v.NewestSampleUtc) - FixedDriveMaxLag;
+        foreach (var drive in await ReadFixedDrivesAsync(connection, serverId, serverKey, cancellationToken))
+        {
+            if (!VolumeExclusions.IsExcluded(drive.DrivePath, volumePaths) && !(drive.CollectionTimeUtc < oldestDriveRun))
+            {
+                items.Add(new VolumeFreeSpaceInfo
+                {
+                    MountPoint = drive.DrivePath,
+                    FreeMb = (double)drive.FreeMb,
+                    SizeUnknown = true,
+                    NewestSampleUtc = DateTime.SpecifyKind(drive.CollectionTimeUtc, DateTimeKind.Utc)
+                });
+            }
+        }
+
         return items;
+    }
+
+    /// <summary>How far the drives may lag behind the volumes. Past it their collector stopped while the volumes went on (switched off,
+    /// or the server moved to a platform without it), and the last run says nothing about now. Two days leaves room for a daily schedule.</summary>
+    private static readonly TimeSpan FixedDriveMaxLag = TimeSpan.FromDays(2);
+
+    /// <summary>The drives the last good read of each server returned.</summary>
+    private readonly ConcurrentDictionary<int, IReadOnlyList<FixedDriveFreeSpace>> _lastFixedDrives = new();
+
+    /// <summary>
+    /// The server's fixed drives, with or without database files (#13309). A failed read answers with the drives of the last good one,
+    /// so it neither loses the volumes read before it nor resolves an open alert for a drive.
+    /// </summary>
+    private async Task<IReadOnlyList<FixedDriveFreeSpace>> ReadFixedDrivesAsync(
+        NpgsqlConnection connection, int serverId, string serverKey, CancellationToken cancellationToken)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            return _lastFixedDrives[serverId] = await FixedDriveReader.ReadAllNewestAsync(
+                connection, serverId, AlertPassCommandTimeoutSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            _logger?.LogDebug(ex, "The fixed drive read failed for server {ServerId}: {Message}", serverId, ex.Message);
+            _readFailures?.RecordReadFailure(serverKey, "fixed drive free space", clock.ElapsedMilliseconds);
+            return _lastFixedDrives.GetValueOrDefault(serverId, []);
+        }
     }
 
     /* ---------------- persistent version store (#1984) ---------------- */

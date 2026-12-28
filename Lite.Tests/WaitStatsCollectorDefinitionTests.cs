@@ -111,13 +111,14 @@ internal static class CollectorTestContext
         bool capturePlanXml = false,
         bool watermarkFromUtcColumn = false,
         int serverId = 42,
-        IReadOnlyDictionary<string, string>? state = null)
+        IReadOnlyDictionary<string, string>? state = null,
+        DateTime? collectionTime = null)
         => new()
         {
             ServerId = serverId,
             State = state ?? CollectorContext.NoState,
             ServerName = "test-server",
-            CollectionTime = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc),
+            CollectionTime = collectionTime ?? new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc),
             Deltas = deltas,
             Target = new CollectorTargetInfo { IsAzureSqlDb = isAzureSqlDb },
             Watermark = watermark,

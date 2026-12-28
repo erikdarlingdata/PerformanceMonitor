@@ -675,10 +675,12 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
                         <TextBlock Grid.Row="0" Text="Select Wait Types" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,4">
-                            <Button Content="Top Waits" Click="WaitTypeSelectAll_Click" Padding="6,2" Margin="0,0,4,0" FontSize="11"/>
-                            <Button Content="Clear All" Click="WaitTypeClearAll_Click" Padding="6,2" FontSize="11"/>
-                            <TextBlock x:Name="WaitTypeCountText" Text="0 / 30 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <StackPanel Grid.Row="1" Margin="0,0,0,4">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="Top Waits" Click="WaitTypeSelectAll_Click" Padding="6,2" Margin="0,0,4,0" FontSize="11"/>
+                                <Button Content="Clear All" Click="WaitTypeClearAll_Click" Padding="6,2" FontSize="11"/>
+                            </StackPanel>
+                            <TextBlock x:Name="WaitTypeCountText" Text="0 / 30 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                         <Grid Grid.Row="2" Margin="0,0,0,4">
                             <TextBox x:Name="WaitTypeSearchBox" TextChanged="WaitTypeSearch_TextChanged" Padding="4,2"/>
@@ -711,7 +713,7 @@
                     </Grid>
                 </Border>
 
-                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><!-- #8220: scrolls when the chart cannot keep its minimum height (20 wait types make a two-row legend) -->
+                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><!-- #8220: scrolls when the chart cannot keep its minimum height (many wait types make a tall legend) -->
                 <Grid Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}" MinHeight="300">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -2513,10 +2515,12 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*"/>
                                 </Grid.RowDefinitions>
-                                <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,4">
-                                    <Button Content="Top Clerks" Click="MemoryClerkSelectTop_Click" Padding="6,2" Margin="0,0,4,0" FontSize="11"/>
-                                    <Button Content="Clear All" Click="MemoryClerkClearAll_Click" Padding="6,2" FontSize="11"/>
-                                    <TextBlock x:Name="MemoryClerkCountText" Text="0 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                <StackPanel Grid.Row="0" Margin="0,0,0,4">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="Top Clerks" Click="MemoryClerkSelectTop_Click" Padding="6,2" Margin="0,0,4,0" FontSize="11"/>
+                                        <Button Content="Clear All" Click="MemoryClerkClearAll_Click" Padding="6,2" FontSize="11"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="MemoryClerkCountText" Text="0 / 20 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <Grid Grid.Row="1" Margin="0,0,0,4">
                                     <TextBox x:Name="MemoryClerkSearchBox" TextChanged="MemoryClerkSearch_TextChanged" Padding="4,2"/>
@@ -3288,9 +3292,12 @@
                         <ComboBox Grid.Row="0" x:Name="PerfmonPackCombo"
                                   SelectionChanged="PerfmonPack_SelectionChanged"
                                   Margin="0,0,0,4" FontSize="11"/>
-                        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,4">
-                            <Button Content="Select All" Click="PerfmonSelectAll_Click" Padding="6,2" Margin="0,0,4,0" FontSize="11"/>
-                            <Button Content="Clear All" Click="PerfmonClearAll_Click" Padding="6,2" FontSize="11"/>
+                        <StackPanel Grid.Row="1" Margin="0,0,0,4">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="Select All" Click="PerfmonSelectAll_Click" Padding="6,2" Margin="0,0,4,0" FontSize="11"/>
+                                <Button Content="Clear All" Click="PerfmonClearAll_Click" Padding="6,2" FontSize="11"/>
+                            </StackPanel>
+                            <TextBlock x:Name="PerfmonCountText" Text="0 / 12 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                         <Grid Grid.Row="2" Margin="0,0,0,4">
                             <TextBox x:Name="PerfmonSearchBox" TextChanged="PerfmonSearch_TextChanged" Padding="4,2"/>
