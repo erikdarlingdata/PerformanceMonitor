@@ -311,6 +311,7 @@ public sealed class StripSelectionTests
 
         Assert.Equal(new[] { (0, 1) }, Paused([9, 10], [9], 595, 715));
         Assert.Equal(new[] { (0, 1), (2, 1) }, Paused([9, 10, 11], [9, 11], 550, 715, 725));
+        Assert.Equal(new[] { (1, 2) }, Paused([10, 11, 12], [12], 715, 720, 725)); // the run before the pause was before the window
         Assert.Equal(new[] { (0, 2) }, Paused([9, 10], [9], 595, 650, 665));
         Assert.Equal(new[] { (0, 2) }, Paused([9, 10], [9], 595, 656, 717)); // a run each 61 minutes is a schedule, not a pause
 

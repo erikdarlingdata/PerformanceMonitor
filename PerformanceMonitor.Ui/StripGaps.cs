@@ -167,7 +167,7 @@ public static class StripGaps
     /// On a strip of hours, the ones before <paramref name="storedStartUtc"/> are left out up to the first row: nothing is stored of them (#13851).
     /// <paramref name="intervalStartWindowUtc"/> is the window's start on a strip whose read places a row at its interval's start (#13905): a bucket
     /// without a row is left out when it starts before the window, which the read cannot fill whole, or ends after both the last row and the last good run (the last row alone when no run is known): a run inside a bucket cannot tell that the rest of it is idle (#13937).
-    /// It is left out too when a pause between two good runs was longer than <paramref name="maxCatchup"/>, the most a run reads back, and the unread time lies in it.
+    /// It is left out too when the time before a good run, back to the run before it or the window's start, was longer than <paramref name="maxCatchup"/>, the most a run reads back, and the unread time lies in it.
     /// On a strip of minutes only the ones with a row are drawn, because a minute without one can lie inside an interval.
     /// </summary>
     public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null,
@@ -232,10 +232,10 @@ public static class StripGaps
         var rows = intervalStartWindowUtc is null ? null : Buckets(realTimes).ToHashSet();
         var readThrough = realTimes.Concat(collectedTimes ?? []).DefaultIfEmpty(DateTime.MinValue).Max();
         var unread = new List<(long From, long To)>();
-        if (rows is not null && maxCatchup is { } catchup && collectedTimes is not null)
+        if (intervalStartWindowUtc is { } windowStart && maxCatchup is { } catchup && collectedTimes is not null)
         {
             var looked = collectedTimes.Select(t => t.Ticks).Order().ToList();
-            unread.AddRange(looked.Zip(looked.Skip(1), (from, next) => (from, next - catchup.Ticks)).Where(u => u.Item2 > u.from));
+            unread.AddRange(looked.Prepend(windowStart.Ticks).Zip(looked, (from, next) => (from, next - catchup.Ticks)).Where(u => u.Item2 > u.from));
         }
 
         bool HasUnread(DateTime bucket) => unread.Exists(u => Math.Min(u.To, bucket.AddMinutes(bucketMinutes).Ticks) - Math.Max(u.From, bucket.Ticks) > GapFloorTicks);
