@@ -184,19 +184,20 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
 
     /// <summary>
     /// #13895: how far the server's Query Store was read, for the duration trend: the start of the newest good run since a day before <paramref name="start"/>, and for
-    /// each database that run failed to read, its own last read. A server with no such run left in the log is read through its newest stored collection.
+    /// each database that run failed to read, its own last read. A server with no such run left in the log is read through its newest stored collection, and
+    /// with neither <c>Known</c> is false and an interval is over at its end.
     /// </summary>
-    private static async Task<(DateTime Newest, Dictionary<string, DateTime?> LastReads)> ReadQueryStoreReadThroughAsync(
+    private static async Task<(DateTime Newest, bool Known, Dictionary<string, DateTime?> LastReads)> ReadQueryStoreReadThroughAsync(
         LockedConnection connection, int serverId, DateTime start, DateTime end)
     {
         var floor = QueryStoreFinishedIntervals.RunFloor(start);
         var (newest, failed) = await ReadNewestGoodRunAsync(connection, serverId, floor);
         newest ??= (await ReadIntervalsAsync(connection, serverId, databaseNames: null, floor, DateTime.UnixEpoch.AddYears(1000))).Newest;
-        return (newest ?? DateTime.UtcNow, await ReadLastReadsAsync(connection, serverId, failed, floor, end));
+        return (newest ?? DateTime.UtcNow, newest is not null, await ReadLastReadsAsync(connection, serverId, failed, floor, end));
     }
 
     /// <summary>The SQL for how far a row's <c>database_name</c> was read, with parameters from <paramref name="firstIndex"/>. A database with no known read is open.</summary>
-    private static string ReadThroughSql((DateTime Newest, Dictionary<string, DateTime?> LastReads) reads, int firstIndex, out List<object> values)
+    private static string ReadThroughSql((DateTime Newest, bool Known, Dictionary<string, DateTime?> LastReads) reads, int firstIndex, out List<object> values)
     {
         values = [reads.Newest];
         var newest = $"CAST(${firstIndex} AS TIMESTAMP)";

@@ -339,25 +339,23 @@ placed AS
     AND   collection_time < $3
     AND   interval_start_time_utc IS NULL{legacyFilter}
 ),
+{QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)")},
 raw_points AS
 (
     SELECT
         point_time,
-        SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
-        SUM(execution_count) AS total_executions,
+        SUM(duration_ms) AS total_duration_ms,
+        SUM(executions) AS total_executions,
+        SUM(stored_executions) AS stored_executions,
         /* #11187: the interval's stored end, NULL when no row of the point stored one. The latest end when databases sharing the start differ in interval length (#11192). */
         MAX(interval_end_time_utc) AS interval_end,
         /* #4765: the interval's OWN length, its stored end less its start. NULL when no row of the point
            stored an end (collected before the column); the rated step below then falls back to the spacing
            to the previous point. Computed here, where the end can still be aggregated per point. */
         extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))) AS own_interval_seconds,
-        /* #13895: the time an unread interval's totals cover. NULL for an interval that was read after its end. A rollup point
-           is never open: the corrected hourly's refresh policy keeps an hour behind the clock. */
-        CASE WHEN {QueryStoreTrendOpenInterval.IsOpenSql}
-             THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
-        END AS open_covered_seconds
-    FROM placed
-    {QueryStoreTrendOpenInterval.JoinSql}
+        /* #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was. */
+        MIN(open_covered_seconds) AS open_covered_seconds
+    FROM per_database
     GROUP BY point_time
 ),
 united AS
@@ -365,10 +363,11 @@ united AS
     /* Rollup points sit strictly below $4 and raw points at or above it, so the union never carries the
        same instant twice. Each point carries its CLASS, because the two classes are rated over different
        denominators below. A rollup point has no own length to carry (its denominator is the bucket width),
-       so its column is an untyped NULL that takes the raw arm's type. */
-    SELECT point_time, total_duration_ms, total_executions, NULL AS own_interval_seconds, NULL AS open_covered_seconds, CAST(NULL AS timestamp) AS interval_end, TRUE AS from_rollup FROM rollup_points
+       so its column is an untyped NULL that takes the raw arm's type. #13895: a rollup point is never marked open. The bucket
+       holds no covered time, and $4 is one seam for all servers, so the last hour of a server that stopped can be on this side. */
+    SELECT point_time, total_duration_ms, total_executions, total_executions AS stored_executions, NULL AS own_interval_seconds, NULL AS open_covered_seconds, CAST(NULL AS timestamp) AS interval_end, TRUE AS from_rollup FROM rollup_points
     UNION ALL
-    SELECT point_time, total_duration_ms, total_executions, own_interval_seconds, open_covered_seconds, interval_end, FALSE AS from_rollup FROM raw_points
+    SELECT point_time, total_duration_ms, total_executions, stored_executions, own_interval_seconds, open_covered_seconds, interval_end, FALSE AS from_rollup FROM raw_points
 ),
 rated AS
 (
@@ -403,6 +402,7 @@ rated AS
         point_time,
         total_duration_ms,
         total_executions,
+        stored_executions,
         CASE WHEN from_rollup
              THEN {DurationTrendRouting.HourlyBucketSecondsSql}
              ELSE COALESCE(own_interval_seconds, extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time)))))
@@ -413,18 +413,15 @@ rated AS
 ),
 rated_open AS
 (
-    /* #8575: an open raw interval is partial when its covered time is under its whole length. It is then rated over that
-       covered time, and left unrated (NULL, so no rate below) when that is under 60 seconds: a rate over a few seconds is
-       noise. A closed interval and every rollup point have no covered time and keep interval_seconds. */
+    /* #8575: a rate over under 60 seconds is noise. One open database under that leaves the point unrated (NULL, so no rate
+       below), because a rate without that database's work would look complete. */
     SELECT
         point_time,
         total_duration_ms,
         total_executions,
-        CASE WHEN open_covered_seconds < interval_seconds
-             THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
-             ELSE interval_seconds
-        END AS interval_seconds,
-        CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds,
+        stored_executions,
+        CASE WHEN open_covered_seconds IS NULL OR open_covered_seconds >= 60 THEN interval_seconds END AS interval_seconds,
+        open_covered_seconds AS covered_seconds,
         interval_end
     FROM rated
 )
@@ -439,8 +436,8 @@ SELECT
     CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
     /* #8073: the point's stored executions (an hour's sum on the rollup arm, the interval's on the raw arms), a count
        the store holds whether or not the point's length is knowable. */
-    CAST(total_executions AS bigint) AS execution_count,
-    /* #8575: the seconds an open interval's rates cover, null on a closed interval and on every rollup point. */
+    CAST(stored_executions AS bigint) AS execution_count,
+    /* #8575: the shortest time an open interval's rates cover, null on a closed interval and on every rollup point. */
     covered_seconds,
     /* #11187: the interval's stored end, null on a rollup point (an hour bucket, not a Query Store interval) and on a point that stored none. */
     interval_end

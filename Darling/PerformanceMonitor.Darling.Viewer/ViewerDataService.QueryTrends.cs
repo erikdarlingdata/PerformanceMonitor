@@ -210,12 +210,13 @@ public sealed partial class ViewerDataService
             AND   interval_start_time_utc IS NULL
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
         ),
+        {QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)")},
         raw AS
         (
             SELECT
                 point_time,
-                SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
-                SUM(execution_count) AS total_executions,
+                SUM(duration_ms) AS total_duration_ms,
+                SUM(executions) AS total_executions,
                 /* #4765: the interval's OWN length, its stored end less its start. Query Store stores no row
                    for an interval with no executions, so the gap to the previous stored point is the
                    interval's length PLUS every quiet interval before it. Only a point whose rows stored no
@@ -224,28 +225,20 @@ public sealed partial class ViewerDataService
                     extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
                     extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
                 ) AS interval_seconds,
-                /* #13895: the time an unread interval's totals cover. NULL for an interval that was read after its end. */
-                CASE WHEN {QueryStoreTrendOpenInterval.IsOpenSql}
-                     THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
-                END AS open_covered_seconds
-            FROM placed
-            {QueryStoreTrendOpenInterval.JoinSql}
+                /* #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was. */
+                MIN(open_covered_seconds) AS open_covered_seconds
+            FROM per_database
             GROUP BY point_time
         ),
         rated AS
         (
-            /* #8575: an open interval is partial when its covered time is under its whole length. It is then rated over that
-               covered time, and left unrated (NULL, so no rate below) when that is under 60 seconds: a rate over a few seconds is
-               noise. A closed interval has no covered time and keeps its own interval_seconds. */
+            /* #8575: a rate over under 60 seconds is noise. One open database under that leaves the point unrated (NULL, so no rate
+               below), because a rate without that database's work would look complete. */
             SELECT
                 point_time,
                 total_duration_ms,
                 total_executions,
-                CASE WHEN open_covered_seconds < interval_seconds
-                     THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
-                     ELSE interval_seconds
-                END AS interval_seconds,
-                CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds
+                CASE WHEN open_covered_seconds IS NULL OR open_covered_seconds >= 60 THEN interval_seconds END AS interval_seconds
             FROM raw
         )
         SELECT
@@ -313,12 +306,13 @@ public sealed partial class ViewerDataService
             AND   first_execution_time <= $4 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
         ),
+        {{QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)")}},
         raw AS
         (
             SELECT
                 point_time,
-                SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
-                SUM(execution_count) AS total_executions,
+                SUM(duration_ms) AS total_duration_ms,
+                SUM(executions) AS total_executions,
                 /* #4765: the interval's OWN length, its stored end less its start. Query Store stores no row
                    for an interval with no executions, so the gap to the previous stored point is the
                    interval's length PLUS every quiet interval before it. Only a point whose rows stored no
@@ -327,30 +321,22 @@ public sealed partial class ViewerDataService
                     extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
                     extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
                 ) AS interval_seconds,
-                /* #13895: the time an unread interval's totals cover. NULL for an interval that was read after its end. */
-                CASE WHEN {{QueryStoreTrendOpenInterval.IsOpenSql}}
-                     THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
-                END AS open_covered_seconds,
+                /* #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was. */
+                MIN(open_covered_seconds) AS open_covered_seconds,
                 /* On every point, so the range is read once. */
                 bool_or(bool_or(snapshot_time IS NULL)) OVER () AS has_legacy
-            FROM placed
-            {{QueryStoreTrendOpenInterval.JoinSql}}
+            FROM per_database
             GROUP BY point_time
         ),
         rated AS
         (
-            /* #8575: an open interval is partial when its covered time is under its whole length. It is then rated over that
-               covered time, and left unrated (NULL, so no rate below) when that is under 60 seconds: a rate over a few seconds is
-               noise. A closed interval has no covered time and keeps its own interval_seconds. */
+            /* #8575: a rate over under 60 seconds is noise. One open database under that leaves the point unrated (NULL, so no rate
+               below), because a rate without that database's work would look complete. */
             SELECT
                 point_time,
                 total_duration_ms,
                 total_executions,
-                CASE WHEN open_covered_seconds < interval_seconds
-                     THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
-                     ELSE interval_seconds
-                END AS interval_seconds,
-                CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds,
+                CASE WHEN open_covered_seconds IS NULL OR open_covered_seconds >= 60 THEN interval_seconds END AS interval_seconds,
                 has_legacy
             FROM raw
         )

@@ -1110,12 +1110,14 @@ internal static class DarlingTrendReader
             AND   collection_time < $3
             AND   interval_start_time_utc IS NULL{armTwoFilter}
         ),
+        {QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)")},
         raw AS
         (
             SELECT
                 point_time,
-                SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
-                SUM(execution_count) AS total_executions,
+                SUM(duration_ms) AS total_duration_ms,
+                SUM(executions) AS total_executions,
+                SUM(stored_executions) AS stored_executions,
                 /* #11187: the interval's stored end, NULL for a point whose rows stored none (arm 2, or collected before the column). The latest end when databases sharing the start differ in interval length (#11192). */
                 MAX(interval_end_time_utc) AS interval_end,
                 /* #4765: the interval's OWN length, its stored end less its start. Query Store stores no row
@@ -1126,29 +1128,23 @@ internal static class DarlingTrendReader
                     extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
                     extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
                 ) AS interval_seconds,
-                /* #13895: the time an unread interval's totals cover. NULL for an interval that was read after its end. */
-                CASE WHEN {QueryStoreTrendOpenInterval.IsOpenSql}
-                     THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
-                END AS open_covered_seconds
-            FROM placed
-            {QueryStoreTrendOpenInterval.JoinSql}
+                /* #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was. */
+                MIN(open_covered_seconds) AS open_covered_seconds
+            FROM per_database
             GROUP BY point_time
         ),
         rated AS
         (
-            /* #8575: an open interval is partial when its covered time is under its whole length. It is then rated over that
-               covered time, and left unrated (NULL, so no rate below) when that is under 60 seconds: a rate over a few seconds is
-               noise. A closed interval has no covered time and keeps its own interval_seconds. */
+            /* #8575: a rate over under 60 seconds is noise. One open database under that leaves the point unrated (NULL, so no rate
+               below), because a rate without that database's work would look complete. */
             SELECT
                 point_time,
                 total_duration_ms,
                 total_executions,
+                stored_executions,
                 interval_end,
-                CASE WHEN open_covered_seconds < interval_seconds
-                     THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
-                     ELSE interval_seconds
-                END AS interval_seconds,
-                CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds
+                CASE WHEN open_covered_seconds IS NULL OR open_covered_seconds >= 60 THEN interval_seconds END AS interval_seconds,
+                open_covered_seconds AS covered_seconds
             FROM raw
         )
         SELECT
@@ -1156,8 +1152,8 @@ internal static class DarlingTrendReader
             CASE WHEN interval_seconds > 0 THEN total_duration_ms / interval_seconds END AS duration_ms_per_second,
             CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
             /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
-            CAST(total_executions AS bigint) AS execution_count,
-            /* #8575: the seconds an open interval's rates cover, null on a closed one. */
+            CAST(stored_executions AS bigint) AS execution_count,
+            /* #8575: the shortest time an open interval's rates cover, null on a closed one. */
             covered_seconds,
             /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
             interval_end

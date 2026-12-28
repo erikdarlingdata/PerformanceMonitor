@@ -191,10 +191,10 @@ SELECT COALESCE(max(log_id), 0) + 1, {ServerId}, 's', 'query_store', TIMESTAMP '
 
         var open = await NewestAfterRunAsync(interval.AddMinutes(52));
         Assert.Equal(15, open.Executions);
-        Assert.Equal(3060, open.CoveredSeconds);
-        Assert.Equal(15 / 3060d, open.ExecutionsPerSecond!.Value, 9);
+        Assert.Equal(3000, open.CoveredSeconds);
+        Assert.Equal(10 / 3060d + 5 / 3000d, open.ExecutionsPerSecond!.Value, 9);
 
-        var closed = await NewestAfterRunAsync(interval.AddMinutes(61));
+        var closed = await NewestAfterRunAsync(interval.AddMinutes(65));
         Assert.Null(closed.CoveredSeconds);
         Assert.Equal(15 / 3600d, closed.ExecutionsPerSecond!.Value, 9);
     });

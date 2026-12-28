@@ -1241,6 +1241,57 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await AssertNewestAsync(3600);
     }
 
+    /// <summary>
+    /// #13895: the newest run failed on one of three databases. That one is rated over its own covered time, the others over their own whole intervals,
+    /// and the point is the sum. Where the failed one covers 30 seconds the point has no rate, so its work is not left out without a word.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_ADatabaseTheNewestRunFailedToRead_IsRatedOverItsOwnCoveredTime_BesideDatabasesReadToTheEnd()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        var next = newest.AddHours(1);
+        await SeedTrendAsync(newest.AddMinutes(51), 8301, newest, 2 * 3060, Db);
+        await SeedTrendAsync(next.AddMinutes(1), 8302, newest, 3 * 3600, "Other");
+        await SeedTrendAsync(next.AddMinutes(61), 8303, newest, 7200, "TwoHours", hours: 2);
+        await SeedTrendAsync(next.AddSeconds(30), 8304, next, 50, Db);
+        await SeedTrendAsync(next.AddMinutes(61), 8305, next, 3600, "Other");
+        await LogQueryStoreRunAsync(next.AddSeconds(-26), "SUCCESS");
+        await LogQueryStoreRunAsync(next.AddMinutes(65), "SUCCESS",
+            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 3, Db, "refused"));
+
+        const long firstTotal = 2 * 3060 + 3 * 3600 + 7200;
+        await AssertTrendAsync(newest, next.AddHours(1), (2 + 3 + 1, 3060, firstTotal), (null, 30, 3650));
+
+        await LogQueryStoreRunAsync(next.AddMinutes(70), "SUCCESS");
+        await AssertTrendAsync(newest, next.AddHours(1), (2 * 3060 / 3600d + 3 + 1, null, firstTotal), (3650 / 3600d, null, 3650));
+    }
+
+    /// <summary>
+    /// #13895: a database with nothing new stores no row, though the runs read it. Its covered time goes on to 30 minutes before the last run began, the longest
+    /// a run leaves the running interval out. A busy database beside it is covered to its newest row.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_AQuietDatabasesCoveredTime_GoesOnWithTheRunsThatFoundNothingNew()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        await SeedTrendAsync(newest.AddMinutes(5), 8401, newest, 100, Db);
+        await SeedTrendAsync(newest.AddMinutes(51), 8402, newest, 10 * 3060, "Other");
+        await LogQueryStoreRunAsync(newest.AddMinutes(55), "SUCCESS");
+        await AssertTrendAsync(newest, newest.AddHours(1), (10 + 100 / 1500d, 1500, 30_700));
+    }
+
+    private Task SeedTrendAsync(DateTime collected, long intervalId, DateTime start, long executions, string database, int hours = 1) =>
+        SeedAsync(collected, queryId: 1, planId: 11, FirstExecA, executionCount: executions, avgCpuUs: 100, avgDurationUs: 1_000, avgReads: 0, queryHash: "0xE1",
+            intervalId: intervalId, intervalStart: start, intervalEnd: start.AddHours(hours), databaseName: database);
+
+    private async Task AssertTrendAsync(DateTime start, DateTime end, params (double? Rate, double? Covered, long Executions)[] expected)
+    {
+        static double? Rounded(double? rate) => rate is { } value ? Math.Round(value, 6) : null;
+        var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, fromDate: start, toDate: end);
+        Assert.Equal(expected.Select(e => (Rounded(e.Rate), e.Covered, (long?)e.Executions)),
+            points.Select(p => (Rounded(p.ExecutionsPerSecond), p.PartialCoveredSeconds, (long?)p.ExecutionCount)));
+    }
+
     private async Task LogQueryStoreRunAsync(DateTime beganAt, string status, string? note = null)
     {
         using var readLock = _duckDb.AcquireReadLock();

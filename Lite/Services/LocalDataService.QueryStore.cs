@@ -9,11 +9,13 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitorLite.Database;
 using Microsoft.Data.SqlClient;
 using PerformanceMonitor.Ui;
@@ -1599,6 +1601,10 @@ OPTION(RECOMPILE);',
         var floorIndex = 4 + dbValues.Count;
         var reads = await ReadQueryStoreReadThroughAsync(connection, serverId, startTime, endTime);
         var readThroughSql = ReadThroughSql(reads, floorIndex + 1, out var readThroughValues);
+        /* A run leaves the running interval out when it read it less than RefreshEvery before, and stores no row for a quiet database. */
+        var coveredThroughSql = reads.Known
+            ? string.Create(CultureInfo.InvariantCulture, $"GREATEST(MAX(snapshot_time), {readThroughSql} - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes')")
+            : "MAX(snapshot_time)";
 
         command.CommandText = @"
 WITH placed AS
@@ -1668,12 +1674,48 @@ WITH placed AS
     AND   collection_time < $3
     AND   interval_start_time_utc IS NULL" + dbClause + @"
 ),
+per_database AS
+(
+    -- #13895: one row per point, database and interval length. Each database is rated over its own time: the covered time when open, its
+    -- interval when whole. Its totals are scaled from that time to the point's longest interval, so the sums below over interval_seconds
+    -- are the sum of the databases' rates.
+    SELECT
+        point_time,
+        interval_end_time_utc,
+        executions AS stored_executions,
+        CASE WHEN rated_seconds > 0 AND rated_seconds <> longest_seconds THEN duration_ms * longest_seconds / rated_seconds ELSE duration_ms END AS duration_ms,
+        CASE WHEN rated_seconds > 0 AND rated_seconds <> longest_seconds THEN executions * longest_seconds / rated_seconds ELSE executions END AS executions,
+        CASE WHEN covered_seconds < own_seconds THEN covered_seconds END AS open_covered_seconds
+    FROM
+    (
+        SELECT
+            *,
+            CASE WHEN covered_seconds < own_seconds THEN covered_seconds ELSE own_seconds END AS rated_seconds,
+            MAX(own_seconds) OVER (PARTITION BY point_time) AS longest_seconds
+        FROM
+        (
+            SELECT
+                point_time,
+                interval_end_time_utc,
+                SUM(execution_count * avg_duration_us / 1000.0) AS duration_ms,
+                SUM(execution_count) AS executions,
+                extract(epoch FROM (date_trunc('second', interval_end_time_utc) - date_trunc('second', point_time))) AS own_seconds,
+                -- NULL for an interval that was read after its end.
+                CASE WHEN interval_end_time_utc > " + readThroughSql + @"
+                     THEN extract(epoch FROM (date_trunc('second', " + coveredThroughSql + @") - date_trunc('second', point_time)))
+                END AS covered_seconds
+            FROM placed
+            GROUP BY point_time, database_name, interval_end_time_utc
+        ) AS d
+    ) AS w
+),
 raw AS
 (
     SELECT
         point_time,
-        SUM(execution_count * avg_duration_us / 1000.0) AS total_duration_ms,
-        SUM(execution_count) AS total_executions,
+        SUM(duration_ms) AS total_duration_ms,
+        SUM(executions) AS total_executions,
+        SUM(stored_executions) AS stored_executions,
         -- #11187: the interval's stored end, null for a point whose rows stored none (arm 2, or collected before the column). The latest end when databases sharing the start differ in interval length (#11192).
         MAX(interval_end_time_utc) AS interval_end,
         -- #4765: the interval's OWN length, its stored end less its start. Query Store stores no row for an
@@ -1681,29 +1723,23 @@ raw AS
         -- every quiet interval before it. Only a point whose rows stored no end (collected before the column)
         -- keeps that gap, as sample_interval_seconds does (#3540).
         COALESCE(extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))), extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))) AS interval_seconds,
-        -- #13895: the time an unread interval's totals cover, up to the newest snapshot that stored one of its rows. A run that left the open
-        -- interval out does not show that they reach it. NULL for an interval that was read after its end.
-        CASE WHEN bool_or(interval_end_time_utc > " + readThroughSql + @")
-             THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
-        END AS open_covered_seconds
-    FROM placed
+        -- #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was.
+        MIN(open_covered_seconds) AS open_covered_seconds
+    FROM per_database
     GROUP BY point_time
 ),
 rated AS
 (
-    -- #8575: an open interval is partial when its covered time is under its whole length. It is then rated over that covered time,
-    -- and left unrated (NULL, so no rate below) when that is under 60 seconds: a rate over a few seconds is noise. A closed
-    -- interval has no covered time and keeps its own interval_seconds.
+    -- #8575: a rate over under 60 seconds is noise. One open database under that leaves the point unrated (NULL, so no rate below),
+    -- because a rate without that database's work would look complete.
     SELECT
         point_time,
         total_duration_ms,
         total_executions,
+        stored_executions,
         interval_end,
-        CASE WHEN open_covered_seconds < interval_seconds
-             THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
-             ELSE interval_seconds
-        END AS interval_seconds,
-        CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds
+        CASE WHEN open_covered_seconds IS NULL OR open_covered_seconds >= 60 THEN interval_seconds END AS interval_seconds,
+        open_covered_seconds AS covered_seconds
     FROM raw
 )
 SELECT
@@ -1713,8 +1749,8 @@ SELECT
     CASE WHEN interval_seconds > 0 THEN total_duration_ms / interval_seconds END AS duration_ms_per_second,
     CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
     /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
-    CAST(total_executions AS BIGINT) AS execution_count,
-    /* #8575: the seconds an open interval's rates cover, null on a closed interval. */
+    CAST(stored_executions AS BIGINT) AS execution_count,
+    /* #8575: the shortest time an open interval's rates cover, null on a closed interval. */
     covered_seconds,
     /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
     interval_end
