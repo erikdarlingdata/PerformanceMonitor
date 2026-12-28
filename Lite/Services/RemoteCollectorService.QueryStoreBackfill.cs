@@ -1165,7 +1165,6 @@ RETURNING state_key";
     private async Task RetireDugHoleRangeAsync(
         int serverId, string databaseName, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc, CancellationToken cancellationToken)
     {
-        /* Two lock holds: a hole the live collector adds between them is cut below the floor without a lost range. */
         var state = await GetCollectorStateAsync(serverId, QueryStoreBackfillState.StateCollectorName, cancellationToken);
         await SaveLostRangeAsync(
             serverId, databaseName, state.TryGetValue(QueryStoreBackfillState.HoleKeyPrefix + databaseName, out var hole) ? hole : null,
@@ -1175,10 +1174,10 @@ RETURNING state_key";
             serverId, QueryStoreBackfillState.HoleKeyPrefix + databaseName,
             encoded =>
             {
-                if (encoded is null)
+                if (encoded is null || encoded != hole)
                 {
-                    /* A state read that fails finds no row, and the slice's own hole key was there when the scan found it. Writing
-                       nothing leaves the hole as it was, where deleting it would lose the backfill opportunity. */
+                    /* A state read that fails finds no row, and the slice's own hole key was there when the scan found it. Writing nothing leaves
+                       the hole for the next slice, also when the live collector added one after its lost part was saved. */
                     return (null, false);
                 }
 
