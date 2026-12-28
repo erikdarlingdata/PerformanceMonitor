@@ -10,6 +10,7 @@ import { routeHash, el, mount, disclosure, noticeStrip, getActiveDatabaseFilter,
 import { VIZ } from "../../panels.js";
 import { windowParams } from "../../time-slicer.js";
 import { downloadText } from "../../grid-tools.js";
+import { isWithheldMarker } from "../../mute-context.js";
 import { deadlockGraphCell, processRowsInDatabases } from "../deadlock-graph.js";
 import { codeDisclosure, slicedSlot, tablePanel } from "./shared.js";
 
@@ -29,20 +30,26 @@ function fileStamp(iso) {
   return m ? m[1] + m[2] + m[3] + "_" + m[4] + m[5] + m[6] : "unknown";
 }
 
+const WITHHELD_XML_TITLE = "The XML was withheld by the statement filter, so there is nothing to save.";
+
+function turnOff(btn, reason) {
+  btn.disabled = true;
+  btn.setAttribute("disabled", "");
+  btn.setAttribute("title", reason);
+  return btn;
+}
+
 /**
  * A Save XML button: downloads `text` as `fileName`. The rows already carry the XML, so there is no fetch and nothing in
- * flight. Disabled, with the reason on hover, when there is no XML or the read cut it short (a saved cut graph would not
- * open as a graph).
+ * flight. Disabled, with the reason on hover, when there is no XML, the statement filter withheld it, or the read cut it
+ * short (a saved cut graph would not open as a graph).
  */
 function saveXmlButton(text, fileName, mime, truncated) {
   const none = text == null || text === "";
   const btn = el("button", { class: "btn small", type: "button", text: "Save XML" });
-  if (none || truncated) {
-    btn.disabled = true;
-    btn.setAttribute("disabled", "");
-    btn.setAttribute("title", none ? "No XML was captured for this row." : "This read sent only a preview of the XML, so it is not saved. Reload with the full graph to save it.");
-    return btn;
-  }
+  if (none) return turnOff(btn, "No XML was captured for this row.");
+  if (isWithheldMarker(text)) return turnOff(btn, WITHHELD_XML_TITLE);
+  if (truncated) return turnOff(btn, "This read sent only a preview of the XML, so it is not saved. Reload with the full graph to save it.");
   btn.addEventListener("click", () => {
     try {
       downloadText(fileName, [text], mime);
@@ -362,6 +369,10 @@ function loadAndSaveButton(row) {
     btn.disabled = true;
     try {
       const xml = await loadReportXml(row);
+      if (isWithheldMarker(xml)) {
+        turnOff(btn, WITHHELD_XML_TITLE);
+        return;
+      }
       downloadText("blocked_process_" + fileStamp(row.event_time) + ".xml", [xml], "application/xml;charset=utf-8");
       btn.setAttribute("title", "Saved.");
     } catch (e) {

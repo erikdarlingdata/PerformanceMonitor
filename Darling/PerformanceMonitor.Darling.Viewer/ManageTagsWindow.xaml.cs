@@ -178,8 +178,10 @@ public partial class ManageTagsWindow : Window
                 set.Add(a.ServerId);
             }
 
+            var focusedServer = FocusedServerId();
             BuildTree();
             RefreshMembers();
+            FocusServer(focusedServer);
         }
         catch (Exception ex)
         {
@@ -356,6 +358,11 @@ public partial class ManageTagsWindow : Window
         }
     }
 
+    private int? FocusedServerId() => PerformanceMonitor.Ui.ServerListKeyboard.FocusedRowId<ServerCheckItem, int>(ServerCheckList, i => i.ServerId);
+
+    /// <summary>Disabling the list and rebuilding its rows both take the keyboard off the server's box (#13879).</summary>
+    private void FocusServer(int? serverId) => PerformanceMonitor.Ui.ServerListKeyboard.RestoreRowFocus<ServerCheckItem, int>(ServerCheckList, serverId, i => i.ServerId);
+
     private void RefreshMembers()
     {
         _serverItems.Clear();
@@ -501,6 +508,7 @@ public partial class ManageTagsWindow : Window
     /// that still show the state before this one. They come back when it ends, saved or not. Close stays on.</summary>
     internal async Task SaveAsync(Func<Task> write)
     {
+        var focusedServer = FocusedServerId();
         TagWorkArea.IsEnabled = false;
         try
         {
@@ -509,6 +517,7 @@ public partial class ManageTagsWindow : Window
         finally
         {
             TagWorkArea.IsEnabled = true;
+            FocusServer(focusedServer);
         }
     }
 

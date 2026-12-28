@@ -52,9 +52,10 @@ public static class FileIoChartFiles
     public static double? ReadPlusWrite(double? readMs, double? writeMs)
         => readMs is null && writeMs is null ? null : (readMs ?? 0) + (writeMs ?? 0);
 
-    /// <summary>The tempdb latency chart's files: the twelve with the most read plus write latency over the range.</summary>
+    /// <summary>The tempdb latency chart's files: the twelve with the most read plus write latency over the range. A file with no reading has no line, so it takes no place.</summary>
     public static IReadOnlyList<IGrouping<string, T>> TempDbChartFiles<T>(IEnumerable<T> points, Func<T, string> fileKey, Func<T, double?> readMs, Func<T, double?> writeMs)
         => points
+            .Where(p => ReadPlusWrite(readMs(p), writeMs(p)) is not null)
             .GroupBy(fileKey)
             .OrderByDescending(g => g.Sum(p => ReadPlusWrite(readMs(p), writeMs(p)) ?? 0))
             .Take(12)
