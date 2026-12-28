@@ -416,8 +416,8 @@ public partial class MainWindow : Window
     /// <summary>
     /// The tray half of the engine's resolution callback (wired through <see cref="LiteAlertResolutionRecorder.Callback"/>,
     /// which writes the resolution history row first, #6010 part 2). The engine supplies the pre-forwarding loop's exact title/message strings and already applied the
-    /// old gates (only on an active→inactive transition, never suppressed/disabled); every
-    /// resolution toast was Success severity.
+    /// old gates (only on an active→inactive transition, never suppressed/disabled). An alert that
+    /// ended without a re-check is an Info toast, every other resolution a Success toast (#13826).
     /// </summary>
     private Task ShowAlertResolutionToastAsync(AlertResolution resolution, CancellationToken cancellationToken)
     {
@@ -430,13 +430,14 @@ public partial class MainWindow : Window
         var tray = _trayService;
         if (tray != null)
         {
+            var severity = resolution.NotRechecked ? ToastSeverity.Info : ToastSeverity.Success;
             if (Dispatcher.CheckAccess())
             {
-                tray.ShowStyledNotification(resolution.Title, resolution.Message, ToastSeverity.Success);
+                tray.ShowStyledNotification(resolution.Headline, resolution.Message, severity);
             }
             else
             {
-                Dispatcher.Invoke(() => tray.ShowStyledNotification(resolution.Title, resolution.Message, ToastSeverity.Success));
+                Dispatcher.Invoke(() => tray.ShowStyledNotification(resolution.Headline, resolution.Message, severity));
             }
         }
         return Task.CompletedTask;

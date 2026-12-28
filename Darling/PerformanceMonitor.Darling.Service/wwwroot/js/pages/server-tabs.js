@@ -359,6 +359,7 @@ export const SERVER_TABS = [
         atTimeItem: "blocking",
         sourceKey: "source",
         bySource: BLOCKING_BY_SOURCE,
+        noteKey: "separately_monitored_note",
         emptyText: "No blocked process reports in this window: an empty trend here means none were captured, not that nothing was collected.",
         /* #13750: with the blocked process threshold at 0 only the snapshots looked. The report panel below says why. */
         emptyTextFrom: (data) => (data && data.hints && data.hints.blocked_process_threshold_note ? "No blocking in the DMV snapshots of this window." : null),
@@ -366,6 +367,7 @@ export const SERVER_TABS = [
       linePanel("Deadlock Trend", "get_deadlock_trend", { server, hours: ctx.hours }, "trend", "time", COUNT_SERIES, {
         format: "int",
         atTimeItem: "deadlocks",
+        noteKey: "separately_monitored_note",
         emptyText: DEADLOCKS_EMPTY_TEXT,
         emptyWins: true,
       }),
@@ -469,6 +471,8 @@ export const SERVER_TABS = [
           windowKey: "windows.blocking",
           xKey: "time",
           series: BLOCKING_SEVERITY_SERIES,
+          /* DMV snapshots hold no event of a separately monitored database. */
+          noteFrom: (data) => (data.source === "DMV snapshot" ? null : data.separately_monitored_note),
           emptyText:
             "No blocking in this window.",
         },
@@ -481,6 +485,7 @@ export const SERVER_TABS = [
           windowKey: "windows.deadlocks",
           xKey: "time",
           series: DEADLOCK_SEVERITY_SERIES,
+          noteKey: "separately_monitored_note",
           /* A deadlock stored with no graph has no wait time, so this panel can be empty while the Deadlocks grid has rows. */
           emptyText: "No deadlock wait times in this window.",
           emptyWins: true,

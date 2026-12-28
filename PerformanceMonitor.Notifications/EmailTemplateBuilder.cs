@@ -89,7 +89,7 @@ internal static class EmailTemplateBuilder
             dataRows: rows);
 
         var plain = new StringBuilder();
-        plain.Append(CultureInfo.InvariantCulture, $"{branding.EditionName} Alert Resolved\r\n");
+        plain.Append(CultureInfo.InvariantCulture, $"{branding.EditionName} Alert {(facts.NotRechecked ? "Ended" : "Resolved")}\r\n");
         plain.Append("-------------------------------\r\n");
         plain.Append(CultureInfo.InvariantCulture, $"{facts.Title}\r\n");
         foreach (var (label, value) in rows)

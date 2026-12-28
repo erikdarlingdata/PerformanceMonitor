@@ -128,10 +128,10 @@ public partial class WebhookAlertService
         return channel switch
         {
             NotificationRouter.TeamsChannel => await TrySendTeamsAlertAsync(
-                delivery, destination, title, serverName, "resolved", "", context: null, triageUrl, detailText, now,
+                delivery, destination, title, serverName, facts.CurrentValue, "", context: null, triageUrl, detailText, now,
                 displayName: null, cancellationToken: cancellationToken),
             NotificationRouter.SlackChannel => await TrySendSlackAlertAsync(
-                delivery, destination, title, serverName, "resolved", "", context: null, triageUrl, detailText, now,
+                delivery, destination, title, serverName, facts.CurrentValue, "", context: null, triageUrl, detailText, now,
                 displayName: null, cancellationToken: cancellationToken),
             /* #5998: a resolution names its destination, not its route, so its keys are found by URL. A destination that
                matches no configured generic URL while a signing key would not open may be the one whose key failed: it is

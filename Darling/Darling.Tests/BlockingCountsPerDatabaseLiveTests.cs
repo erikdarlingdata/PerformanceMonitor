@@ -161,7 +161,7 @@ public sealed class BlockingCountsPerDatabaseLiveTests
         foreach (var json in new[]
         {
             await DarlingMcpBlockingTools.GetBlockingTrend(postgres, Name(Charts), 1, end.ToString("o"), DatabaseFilter.All, cancellationToken: ct),
-            await DarlingMcpDataTools.GetBlockingStats(postgres, Name(Charts), 1, DatabaseFilter.All, end.ToString("o"), null, ct),
+            await DarlingMcpDataTools.GetBlockingStats(postgres, Name(Charts), 1, DatabaseFilter.All, end.ToString("o"), cancellationToken: ct),
         })
         {
             using var answer = JsonDocument.Parse(json);

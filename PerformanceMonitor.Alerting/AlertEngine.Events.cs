@@ -1376,7 +1376,8 @@ public sealed partial class AlertEngine
                         key, serverName, ForcePlanTokens.MetricName,
                         "Forced Plan Failing Resolved",
                         $"{serverName}: {lastSeen.DatabaseName} query {lastSeen.QueryId} plan {lastSeen.PlanId}{(unreadReason is null ? ForcePlanCleared : ForcePlanClearedUnread + unreadReason)}",
-                        Subject: planKey), ct);
+                        Subject: planKey,
+                        NotRechecked: unreadReason is not null), ct);
                 }
             }
         }

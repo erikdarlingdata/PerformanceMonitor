@@ -71,7 +71,8 @@ public sealed partial class AlertEngine
                             key, serverName, RunnableQueueEvaluator.MetricName,
                             EscalationSeed.RunnableQueueClearedTitle,
                             string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)")), ct);
+                                $"{serverName}: Runnable Queue alert resolved - no fresh scheduler data for {RunnableQueueEvaluator.StaleIncidentMinutes} minutes, so the queue could not be re-checked (the cpu_scheduler_stats collector may be disabled, slow or failing)"),
+                            NotRechecked: true), ct);
                         readClock.Restart();
                     }
                 }
@@ -294,7 +295,8 @@ public sealed partial class AlertEngine
                             key, serverName, WaitPileupEvaluator.MetricName,
                             WaitPileupEvaluator.ClearedTitle,
                             !noSnapshots ? UnreadWaitPileupMessage(serverName, standing, now) : string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)")), ct);
+                                $"{serverName}: Wait Pile-up alert resolved - no fresh active query snapshots for {WaitPileupEvaluator.StaleIncidentMinutes} minutes, so the waits could not be re-checked (the query_snapshots collector may be disabled, slow or failing)"),
+                            NotRechecked: true), ct);
                         readClock.Restart();
                     }
                 }
@@ -376,7 +378,8 @@ public sealed partial class AlertEngine
                         key, serverName, WaitPileupEvaluator.MetricName,
                         WaitPileupEvaluator.ClearedTitle,
                         open.Count > 0 ? UnreadWaitPileupMessage(serverName, open, now) : string.Create(CultureInfo.InvariantCulture,
-                            $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections")), ct);
+                            $"{serverName}: No wait type held the Wait Pile-up bar in every one of the last {reading.RunCount} collections"),
+                        NotRechecked: open.Count > 0), ct);
                     readClock.Restart();
                 }
             }
@@ -523,7 +526,8 @@ public sealed partial class AlertEngine
                             key, serverName, AttentionEvaluator.MetricName,
                             EscalationSeed.ClientTimeoutsClearedTitle,
                             overdue is not null ? $"{serverName}: Client Timeouts alert resolved - {overdue}" : string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Client Timeouts alert resolved - no fresh attention collector runs for {AttentionEvaluator.StaleIncidentMinutes} minutes, so the rate could not be re-checked (the attention collector may be disabled, slow or failing)")), ct);
+                                $"{serverName}: Client Timeouts alert resolved - no fresh attention collector runs for {AttentionEvaluator.StaleIncidentMinutes} minutes, so the rate could not be re-checked (the attention collector may be disabled, slow or failing)"),
+                            NotRechecked: true), ct);
                         readClock.Restart();
                     }
                 }
@@ -691,7 +695,8 @@ public sealed partial class AlertEngine
                         clear.Reason is { } unread
                             ? $"{serverName}: Client Timeouts alert resolved - {unread}"
                             : string.Create(CultureInfo.InvariantCulture,
-                                $"{serverName}: Client timeouts over the last {reading.CoveredMinutes:N0} minutes are back below threshold")), ct);
+                                $"{serverName}: Client timeouts over the last {reading.CoveredMinutes:N0} minutes are back below threshold"),
+                        NotRechecked: clear.Reason is not null), ct);
                     readClock.Restart();
                 }
             }

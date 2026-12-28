@@ -531,7 +531,8 @@ public sealed partial class DarlingCollectorRunner
 
         var capturePlanXml = ShouldCapturePlanXmlFor(definition.Name, server.ServerId, server.CapturePlans);
         var planFetchFlags = StampPlanFetchFlags(definition.Name, capturePlanXml, server.Target, server.CapturePlans);
-        /* #8146: only the deadlocks collector reads this flag (it skips ring-buffer loss accounting for a logical-server registration). */
+        /* #8146, #13667: the deadlocks collector (no ring-buffer loss accounting for a logical-server registration) and the session collector (the time of
+           its first run over all databases) read this flag. */
         var registeredAsLogicalServer = server.Target.IsAzureSqlDb
             && (string.Equals(definition.Name, DeadlocksCollector.Instance.Name, StringComparison.Ordinal)
                 || string.Equals(definition.Name, SessionStatsCollector.Instance.Name, StringComparison.Ordinal))
