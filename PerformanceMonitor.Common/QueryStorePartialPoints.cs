@@ -26,6 +26,9 @@ public static class QueryStorePartialPoints
 
     public const string ManyText = CountMark + " points were read only in part, because collection paused, failed or runs less than once an hour. Their work can be too low or miss a database.";
 
+    /// <summary>What a desktop chart says in place of its line when it has partial points and none of them has a rate.</summary>
+    public const string NoRateText = "No point has a rate\nin this window";
+
     /// <summary>
     /// How long after its end an interval is given for the run that reads it whole. A collection every 30 minutes and a long run fit in it.
     /// </summary>

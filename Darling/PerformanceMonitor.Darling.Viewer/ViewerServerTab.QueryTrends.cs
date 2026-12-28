@@ -404,14 +404,16 @@ public partial class ViewerServerTab
 
         if (data.Count == 0)
         {
-            RefreshEmptyTrendChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec");
             if (series.PartialPoints > 0)
             {
-                /* #13950: rows were read, but too little of each interval for a rate, so the empty chart says so. */
-                ShowTrendCoverage(QueryStoreDurationTrendChart, series);
+                /* #13950: rows were read, but too little of each interval for a rate. No coverage words: with nothing drawn, where the data begins is not known. */
+                _chartHelper.RefreshSentenceChart(QueryStoreDurationTrendChart, QueryStorePartialPoints.NoRateText, "ms/sec");
+                ShowTrendCoverageTitle(QueryStoreDurationTrendChart, QueryStorePartialPoints.ShortNote(series.PartialPoints), QueryStorePartialPoints.Note(series.PartialPoints));
                 QueryStoreDurationTrendChart.Refresh();
+                return;
             }
 
+            RefreshEmptyTrendChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec");
             return;
         }
 
