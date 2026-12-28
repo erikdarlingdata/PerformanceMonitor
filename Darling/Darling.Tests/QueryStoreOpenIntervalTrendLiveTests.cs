@@ -326,6 +326,12 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
 
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET fanout_item_count = 1 WHERE status = 'ERROR'");
         await AssertEveryStatementAsync(postgres, Newest, end, ct, (1, 600, 600));
+
+        /* The first good run after the failure skipped five minutes. The run after that one did not read them either. */
+        await HoleAsync(connection, ct, Db, HoleOf(stopped, stopped.AddMinutes(5)));
+        await LogRunAsync(connection, ct, Newest.AddMinutes(46), "SUCCESS");
+        await LogRunAsync(connection, ct, Newest.AddMinutes(51), "SUCCESS");
+        await AssertEveryStatementAsync(postgres, Newest, end, ct, (600 / 3600d, 3600, 600));
     });
 
     /// <summary>

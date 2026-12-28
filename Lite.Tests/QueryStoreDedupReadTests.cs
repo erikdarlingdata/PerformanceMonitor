@@ -1408,6 +1408,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await LogQueryStoreRunAsync(newest.AddMinutes(15), "ERROR", databasesRead: counted ? 1 : null);
         await LogQueryStoreRunAsync(end.AddMinutes(5), "SUCCESS");
         await AssertTrendAsync(newest, end, (perSecond, covered, 600));
+
+        /* The first good run after the failure skipped five minutes. The run after that one did not read them either. */
+        await StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + Db, QueryStoreBackfillState.EncodeHole(stopped, stopped.AddMinutes(5)));
+        await LogQueryStoreRunAsync(newest.AddMinutes(45), "SUCCESS");
+        await LogQueryStoreRunAsync(newest.AddMinutes(50), "SUCCESS");
+        await AssertTrendAsync(newest, end, (600 / 3600d, 3600, 600));
     }
 
     /// <summary>

@@ -256,11 +256,13 @@ ORDER BY collection_time";
         }
 
         /* The more runs failed on the database directly before a run, the less far it reads back from its end, and one later than that made a hole itself. A run
-           that failed before it reached a database does not count for that, and its row does not say so: From leaves it out, MarkFrom counts it. */
+           that failed before it reached a database does not count for that, and its row does not say so: From leaves it out. MarkFrom counts it, and ends at
+           the first read that fell short, because the reads after that one start from its rows when it had any. */
         return holes.Select(hole =>
         {
             var (markFrom, from) = (hole.From, hole.From);
             var (failures, knownFailures) = (0, 0);
+            var fellShort = false;
             foreach (var run in runs.SkipWhile(run => run.Start <= hole.From).TakeWhile(run => run.Start <= hole.From + WatermarkPolicy.MaxCatchup))
             {
                 if (!run.Good || PartialDatabaseFailureNote.NamedDatabases(run.Note).Contains(hole.Database))
@@ -271,7 +273,8 @@ ORDER BY collection_time";
                 }
 
                 from = ReadsOn(run.End, knownFailures) ? run.Start : from;
-                markFrom = ReadsOn(run.End, failures) ? run.Start : markFrom;
+                fellShort |= !ReadsOn(run.End, failures);
+                markFrom = fellShort ? markFrom : run.Start;
                 (failures, knownFailures) = (0, 0);
             }
 
