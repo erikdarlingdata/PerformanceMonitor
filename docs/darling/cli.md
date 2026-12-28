@@ -161,7 +161,7 @@ Each entry of the array is an object. Only `host` is required. The names below a
 | `engine` | text | `sqlserver` | `engine` | `sqlserver` or `postgres`. A PostgreSQL target needs `auth` of `SQL`. |
 | `auth` | text | `Windows` | `auth` | `Windows`, `SQL`, `ServicePrincipal` or `ManagedIdentity`, in any letter case. The word `integrated` is for the flags form only. |
 | `username` | text | *(none)* | `username` | Required for `SQL` (the login) and `ServicePrincipal` (the client id). For `ManagedIdentity` it is the client id of a user-assigned identity, and a system-assigned one leaves it out. |
-| `password` | text | *(none)* | `password` | Required for `SQL` and `ServicePrincipal`. A literal, or an `env:NAME` or `file:/path` reference, which this verb accepts and the `add_servers` tool does not. It is tested against the server before it is saved. |
+| `password` | text | *(none)* | `password` | Required for `SQL` and `ServicePrincipal`. A literal, or an `env:NAME` or `file:/path` reference, which this verb accepts and the `add_servers` tool does not. Keep the file outside the folder that holds `darling.json`: a reference into that folder is refused. The password is tested against the server before it is saved. |
 | `port` | number | `0`, the driver's default | `port` | PostgreSQL only. A whole number from 1 to 65535. A SQL Server target refuses it. |
 | `encrypt_mode` | text | `Mandatory` | `encryptMode` | `Optional`, `Mandatory` or `Strict`. |
 | `trust_server_certificate` | `true` or `false` | `false` | `trustServerCertificate` | `true` accepts any certificate the server presents. |
@@ -178,7 +178,7 @@ A worked entry for a SQL Server with a self-signed certificate, and one for a Po
 ```json
 [
   { "host": "sql01", "display_name": "Orders", "auth": "SQL", "username": "darling_monitor",
-    "password": "file:/etc/darling/sql01.pw", "trust_server_certificate": true },
+    "password": "file:/etc/darling-servers/sql01.pw", "trust_server_certificate": true },
   { "host": "pg01", "engine": "postgres", "port": 5433, "auth": "SQL",
     "username": "darling_monitor", "password": "env:PG01_PASSWORD" }
 ]

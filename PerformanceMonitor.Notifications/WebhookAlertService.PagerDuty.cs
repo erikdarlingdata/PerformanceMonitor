@@ -687,7 +687,7 @@ public partial class WebhookAlertService
            key, byte-identical to the shipped behavior. IsPairedEdge covers the recovery's own name AND the
            firing's: the closing edge's TryGetValue binds its pair's firing, and the firing edge's name is
            recognized as the pair's incident directly — so both sides converge on it. The connection pair
-           needs no identity member (one connection state per server). The AG pair appends the "AG:replica"
+           needs no identity member (one connection state per server). The AG pair appends the per-replica
            identity its fire sites carry — one replica's reconnect must resolve only ITS incident. An AG edge
            with no identity cannot happen from the shipped fire sites, so it keeps the per-server key rather
            than failing the render. The AG firing literal is spelled here rather than read from

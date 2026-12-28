@@ -673,10 +673,16 @@ public sealed class DarlingPgTopQueriesLiveTests
     }
 
     private static double RowsReadFromStats(JsonElement node) =>
-        (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == "pg_statement_stats"
+        (ReadsStats(node)
             ? node.GetProperty("Actual Rows").GetDouble() * node.GetProperty("Actual Loops").GetDouble()
             : 0)
         + (node.TryGetProperty("Plans", out var children) ? children.EnumerateArray().Sum(RowsReadFromStats) : 0);
+
+    /// <summary>Where the store's tables are hypertables, a scan names its chunk instead of pg_statement_stats. These plans read no other hypertable.</summary>
+    private static bool ReadsStats(JsonElement node) =>
+        node.TryGetProperty("Relation Name", out var relation)
+        && (relation.GetString() == "pg_statement_stats"
+            || (node.TryGetProperty("Schema", out var schema) && schema.GetString() == "_timescaledb_internal"));
 
     /// <summary>The executed plan of <paramref name="sql"/> with <paramref name="parameters"/> bound in order. One process, so each node's row
     /// count is exact rather than a per-worker average; the setting is local to a transaction that is rolled back.</summary>
