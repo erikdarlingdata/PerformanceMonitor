@@ -779,8 +779,8 @@ public class ObjectSizeGrowthBaselineRow
     public decimal? GrowthOverAvailableHistoryPct =>
         DaysOfData >= 1 && ReservedMbOldest is > 0 ? (CurrentReservedMb - ReservedMbOldest.Value) * 100m / ReservedMbOldest.Value : null;
 
-    /// <summary>MB per day over the available span; null when there is no span to divide by.</summary>
-    public decimal? DailyGrowthRateMb => GrowthOverAvailableHistoryMb is { } g ? g / DaysOfData : null;
+    /// <summary>MB per day of the time between the earliest and latest snapshots (<see cref="SnapshotGrowthRate"/>); null when they are under half a day apart.</summary>
+    public decimal? DailyGrowthRateMb => SnapshotGrowthRate.PerDay(GrowthOverAvailableHistoryMb, EarliestSnapshotTime, LatestSnapshotTime);
 }
 
 /// <summary>Per-index usage with unused/write-only classification.</summary>

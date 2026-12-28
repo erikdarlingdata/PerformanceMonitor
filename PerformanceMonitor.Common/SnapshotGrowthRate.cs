@@ -10,7 +10,7 @@ using System;
 
 namespace PerformanceMonitor.Common;
 
-/// <summary>The daily rate of a growth measured between two snapshots (#13890). Both products' object-growth drills use it.</summary>
+/// <summary>The daily rate of a growth measured between two snapshots (#13890). Every storage growth rate, of a database or a table, uses it in both products.</summary>
 public static class SnapshotGrowthRate
 {
     /// <summary>The shortest span a daily rate is given for. A shorter one would blow a small change up to a day's worth.</summary>
@@ -21,5 +21,12 @@ public static class SnapshotGrowthRate
     {
         var span = latestSnapshot - earliestSnapshot;
         return span < ShortestSpan ? null : growth * TimeSpan.TicksPerDay / span.Ticks;
+    }
+
+    /// <summary><see cref="PerDay(decimal?, DateTime, DateTime)"/> for a growth held as a double.</summary>
+    public static double? PerDay(double? growth, DateTime earliestSnapshot, DateTime latestSnapshot)
+    {
+        var span = latestSnapshot - earliestSnapshot;
+        return span < ShortestSpan ? null : growth / span.TotalDays;
     }
 }

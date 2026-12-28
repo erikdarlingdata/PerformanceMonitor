@@ -100,6 +100,23 @@ public sealed class TableSizeGrowthBaselineReachTests
         Assert.NotNull(row.GrowthPct30d);
     }
 
+    /// <summary>#13890: the rate is over the time between the snapshots, not over the calendar dates they fall on.</summary>
+    [Fact]
+    public void TheDailyRate_IsOverTheMeasuredTime_AndIsUnknownUnderHalfADay()
+    {
+        /* 24 h 15 min that touch three dates. */
+        var row = Row(current: 197, at7d: null, at30d: null, snapshot7d: null, snapshot30d: null, daysOfData: 2)
+            with { EarliestSnapshotTime = new DateTime(2026, 11, 7, 23, 50, 0), LatestSnapshotTime = new DateTime(2026, 11, 9, 0, 5, 0) };
+        Assert.Equal(96.0, row.DailyGrowthRateMb!.Value, 9);
+        Assert.DoesNotContain("daily_growth_rate_mb", DarlingMcpObjectStatsTools.GrowthNote(row)!, StringComparison.Ordinal);
+
+        /* 15 minutes across midnight: a growth, but no rate. */
+        var close = row with { EarliestSnapshotTime = new DateTime(2026, 11, 8, 23, 50, 0), DaysOfData = 1 };
+        Assert.Equal(97, close.GrowthOverAvailableHistoryMb);
+        Assert.Null(close.DailyGrowthRateMb);
+        Assert.Contains("daily_growth_rate_mb is null", DarlingMcpObjectStatsTools.GrowthNote(close)!, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void DailySnapshots_BothFiguresStand_AndTheRowCarriesNoNote()
     {

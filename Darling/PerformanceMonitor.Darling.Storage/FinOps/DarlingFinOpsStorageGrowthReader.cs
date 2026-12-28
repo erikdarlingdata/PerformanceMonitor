@@ -18,7 +18,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
 /// <summary>One database's size now against 7 and 30 days ago. The past sizes, growth, daily rate and percent are
-/// null when the database has no past snapshot to compare with, never 0.</summary>
+/// null when the database has no past snapshot to compare with, never 0. The rate is over the 30-day baseline, or the 7-day one
+/// without it (<see cref="SnapshotGrowthRate"/>).</summary>
 public sealed record StorageGrowthDto(
     string DatabaseName, decimal CurrentSizeMb, decimal? Size7dAgoMb, decimal? Size30dAgoMb, decimal? Growth7dMb,
     decimal? Growth30dMb, decimal? DailyGrowthRateMb, decimal? GrowthPct30d, bool HasSiblingRow, bool HasLogServiceFile);
@@ -201,7 +202,7 @@ WHERE server_id = $1";
     /// <summary>Per-database storage growth vs 7d/30d ago (Storage Growth parent grid). #4245: the three snapshot times are resolved
     /// first (<see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>) and bound as
     /// literal <c>collection_time</c> values, so no chunk scan is bound-free. A cutoff with no snapshot binds NULL: "no prior snapshot".
-    /// $1 server_id, $2 latest collection_time, $3 at or before 7d ago, $4 at or before 30d ago (either may be null).
+    /// $1 server_id, $2 latest collection_time, $3 the 7-day baseline, $4 the 30-day baseline (either may be null).
     /// <para>A file with no size in the latest snapshot is left out of all three sums (<c>NOT EXISTS</c> against
     /// <c>log_service_files</c>, which binds the same <c>$2</c>). That is the log of an Azure SQL Database Hyperscale database
     /// (<see cref="HyperscaleLogSize"/>), whose older rows can hold a bogus size. A file gone from the latest snapshot still counts on
@@ -286,13 +287,6 @@ SELECT
     l.current_size_mb - p7.size_mb AS growth_7d_mb,
     l.current_size_mb - p30.size_mb AS growth_30d_mb,
     CASE
-        WHEN p30.size_mb IS NOT NULL
-        THEN (l.current_size_mb - p30.size_mb) / NULLIF(EXTRACT(EPOCH FROM ($2::timestamp - $4::timestamp)) / 86400.0, 0)
-        WHEN p7.size_mb IS NOT NULL
-        THEN (l.current_size_mb - p7.size_mb) / NULLIF(EXTRACT(EPOCH FROM ($2::timestamp - $3::timestamp)) / 86400.0, 0)
-        ELSE NULL
-    END AS daily_growth_rate_mb,
-    CASE
         WHEN p30.size_mb IS NOT NULL AND p30.size_mb > 0
         THEN (l.current_size_mb - p30.size_mb) * 100.0 / p30.size_mb
         ELSE NULL
@@ -317,10 +311,13 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
         }
 
         /* Each baseline is the snapshot nearest its mark and within a day of it, and strictly older than the latest one (the probe
-           bounds it): comparing the latest snapshot with itself would read as growth 0 over zero days. With none that near, the
-           baseline is null (n/a, "No sample from N days ago"). */
+           bounds it): comparing the latest snapshot with itself would read as growth 0 over zero days. With none that near, or one that
+           does not reach the window from a stale latest snapshot (#13890), the baseline is null (n/a, "No sample from N days ago"). */
         var past7Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, now.AddDays(-7), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
         var past30Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, now.AddDays(-30), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
+
+        if (!GrowthBaselineReach.Covers(past7Snapshot, latestSnapshot.Value, GrowthBaselineReach.ShortWindowDays)) past7Snapshot = null;
+        if (!GrowthBaselineReach.Covers(past30Snapshot, latestSnapshot.Value, GrowthBaselineReach.LongWindowDays)) past30Snapshot = null;
 
         await using var command = dataSource.CreateCommand(StorageGrowthSql);
         command.CommandTimeout = commandTimeoutSeconds;
@@ -332,17 +329,20 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            decimal? growth7d = reader.IsDBNull(4) ? null : Convert.ToDecimal(reader.GetValue(4));
+            decimal? growth30d = reader.IsDBNull(5) ? null : Convert.ToDecimal(reader.GetValue(5));
             items.Add(new StorageGrowthDto(
                 DatabaseName: reader.IsDBNull(0) ? "" : reader.GetString(0),
                 CurrentSizeMb: reader.IsDBNull(1) ? 0m : Convert.ToDecimal(reader.GetValue(1)),
                 Size7dAgoMb: reader.IsDBNull(2) ? null : Convert.ToDecimal(reader.GetValue(2)),
                 Size30dAgoMb: reader.IsDBNull(3) ? null : Convert.ToDecimal(reader.GetValue(3)),
-                Growth7dMb: reader.IsDBNull(4) ? null : Convert.ToDecimal(reader.GetValue(4)),
-                Growth30dMb: reader.IsDBNull(5) ? null : Convert.ToDecimal(reader.GetValue(5)),
-                DailyGrowthRateMb: reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6)),
-                GrowthPct30d: reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)),
-                HasSiblingRow: !reader.IsDBNull(8) && reader.GetBoolean(8),
-                HasLogServiceFile: !reader.IsDBNull(9) && reader.GetBoolean(9)));
+                Growth7dMb: growth7d,
+                Growth30dMb: growth30d,
+                DailyGrowthRateMb: growth30d is not null && past30Snapshot is DateTime from30d ? SnapshotGrowthRate.PerDay(growth30d, from30d, latestSnapshot.Value)
+                    : past7Snapshot is DateTime from7d ? SnapshotGrowthRate.PerDay(growth7d, from7d, latestSnapshot.Value) : null,
+                GrowthPct30d: reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6)),
+                HasSiblingRow: !reader.IsDBNull(7) && reader.GetBoolean(7),
+                HasLogServiceFile: !reader.IsDBNull(8) && reader.GetBoolean(8)));
         }
         return items;
     }

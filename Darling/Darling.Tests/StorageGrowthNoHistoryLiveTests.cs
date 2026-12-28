@@ -199,6 +199,44 @@ public sealed class StorageGrowthNoHistoryLiveTests
         }
     }
 
+    /// <summary>#13890: collection stopped near a mark, so the snapshot nearest the mark is an hour before the newest one. An hour is no 7-day or 30-day growth.</summary>
+    [Fact]
+    public async Task AServerThatStoppedNearAMark_HasNoGrowthOrRate_FromAnHourOfHistory()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live storage growth test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            await using var viewer = new ViewerDataService(cs!);
+            foreach (var stoppedDaysAgo in new[] { 7.5, 30.5 })
+            {
+                await DeleteRowsAsync(connection, ct);
+                await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+                await SeedAsync(connection, "stopped", now.AddDays(-stoppedDaysAgo), 1000m, ct);
+                await SeedAsync(connection, "stopped", now.AddDays(-stoppedDaysAgo).AddHours(-1), 500m, ct);
+
+                var row = Assert.Single(await viewer.GetStorageGrowthAsync(ServerId, cancellationToken: ct));
+                Assert.Equal(1000m, row.CurrentSizeMb);
+                Assert.Equal((null, null, null, null), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb, row.GrowthPct30d));
+                Assert.Equal((null, null), (row.Size7dAgoMb, row.Size30dAgoMb));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, DeleteRowsAsync);
+        }
+    }
+
     [Fact]
     public async Task TheTableDrillCountsATableCreatedInTheWindowByItsWholeSize_AndReadsOneSnapshotAsUnknown()
     {

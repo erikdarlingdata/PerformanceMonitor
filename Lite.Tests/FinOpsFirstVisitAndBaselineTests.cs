@@ -316,6 +316,22 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
         Assert.Null(row.Growth7dMb);
     }
 
+    /// <summary>#13890: collection stopped near a mark, so the snapshot nearest the mark is an hour before the newest one. An hour is no 7-day or 30-day growth.</summary>
+    [Theory]
+    [InlineData(7.5)]
+    [InlineData(30.5)]
+    public async Task AServerThatStoppedNearAMark_HasNoGrowthOrRate_FromAnHourOfHistory(double stoppedDaysAgo)
+    {
+        await SeedAsync("stopped", 500, stoppedDaysAgo + 1 / 24d);
+        await SeedAsync("stopped", 1000, stoppedDaysAgo);
+
+        var row = await ReadAsync("stopped");
+
+        Assert.Equal(1000m, row.CurrentSizeMb);
+        Assert.Equal((null, null, null, null), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb, row.GrowthPct30d));
+        Assert.Equal((null, null), (row.Size7dAgoMb, row.Size30dAgoMb));
+    }
+
     [Fact]
     public async Task Only7dBaseline_DailyRateUsesIt_AndGrowthPercentStaysNull()
     {

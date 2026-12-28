@@ -267,6 +267,8 @@ public sealed class DarlingMcpObjectStatsTools
             notes.Add($"this table was not in the earliest snapshot ({r.EarliestSnapshotTime:o}), so growth_over_available_history_* and daily_growth_rate_mb are null");
         else if (r.DaysOfData >= 1 && r.ReservedMbOldest <= 0)
             notes.Add("the table was empty at the earliest snapshot, so growth_over_available_history_pct has no denominator and is null");
+        if (r.GrowthOverAvailableHistoryMb is not null && r.DailyGrowthRateMb is null)
+            notes.Add("the earliest and latest snapshots are under half a day apart, so daily_growth_rate_mb is null");
         return notes.Count == 0 ? null : string.Join("; ", notes) + ".";
     }
 

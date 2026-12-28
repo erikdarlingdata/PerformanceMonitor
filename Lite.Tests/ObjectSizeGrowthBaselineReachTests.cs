@@ -108,6 +108,13 @@ public sealed class ObjectSizeGrowthBaselineReachTests
         Assert.Contains("no snapshot 7+ days old exists, so growth_7d_mb is null", note, StringComparison.Ordinal);
         Assert.Contains("no snapshot 30+ days old exists, so growth_30d_mb and growth_pct_30d are null", note, StringComparison.Ordinal);
         Assert.Contains("3 days of index snapshots", McpObjectStatsTools.HistoryNote(row), StringComparison.Ordinal);
+
+        /* #13890: the rate is over the measured time, not over the dates, and under half a day there is none. */
+        row.EarliestSnapshotTime = Latest.AddHours(-60);
+        Assert.Equal(24m, row.DailyGrowthRateMb);
+        row.EarliestSnapshotTime = Latest.AddHours(-7);
+        Assert.Null(row.DailyGrowthRateMb);
+        Assert.Contains("daily_growth_rate_mb is null", McpObjectStatsTools.GrowthNote(row)!, StringComparison.Ordinal);
     }
 
     [Fact]

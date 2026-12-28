@@ -63,8 +63,8 @@ public sealed record TableSizeGrowthRow(
     public double? GrowthOverAvailableHistoryPct =>
         DaysOfData >= 1 && ReservedMbOldest is > 0 ? (CurrentReservedMb - ReservedMbOldest.Value) * 100.0 / ReservedMbOldest.Value : null;
 
-    /// <summary>MB per day over the available span; null when there is no span to divide by.</summary>
-    public double? DailyGrowthRateMb => GrowthOverAvailableHistoryMb is { } g ? g / DaysOfData : null;
+    /// <summary>MB per day of the time between the earliest and latest snapshots (<see cref="SnapshotGrowthRate"/>); null when they are under half a day apart.</summary>
+    public double? DailyGrowthRateMb => SnapshotGrowthRate.PerDay(GrowthOverAvailableHistoryMb, EarliestSnapshotTime, LatestSnapshotTime);
 }
 
 public static class DarlingTableSizeGrowthReader
