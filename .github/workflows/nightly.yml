@@ -2812,19 +2812,30 @@ jobs:
           fi
           echo "Windows and Linux versions match: ${windows_version}"
 
-      # A re-run attempt cannot create the release. On 11-22, attempts 2 and 3 of a nightly run deleted the nightly
-      # release and then got HTTP 403 from the create, which left no nightly at all, while a fresh run published a few
-      # minutes later. Stop before the delete, so the previous nightly stays up.
-      - name: Refuse to publish from a re-run attempt
-        if: github.run_attempt != '1'
+      # GitHub refuses this token (HTTP 403) a tag or release on a commit whose workflow files differ from dev's tip.
+      # The tag moves first, so a refusal stops the job while the previous nightly release is still up.
+      - name: Point the nightly tag at the built commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ steps.commit.outputs.SHA }}
+        shell: bash
         run: |
-          echo "::error::A re-run cannot create the nightly release (GitHub refuses the create with HTTP 403 after the delete). Start a fresh nightly run instead."
-          exit 1
+          set -euo pipefail
+          refs="repos/${GITHUB_REPOSITORY}/git/refs"
+          if [ -n "$(git ls-remote --tags origin refs/tags/nightly)" ]; then
+            moved=(-X PATCH "${refs}/tags/nightly" -F force=true)
+          else
+            moved=("${refs}" -f ref=refs/tags/nightly)
+          fi
+          if ! gh api "${moved[@]}" -f sha="${SHA}" --silent; then
+            echo "::error::GitHub refused the nightly tag on ${SHA}. If a workflow file changed on dev since this build started, start a fresh nightly run."
+            exit 1
+          fi
 
       - name: Delete previous nightly release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release delete nightly --yes --cleanup-tag || true
+        run: gh release delete nightly --yes || true
 
       - name: Create nightly release
         env:
