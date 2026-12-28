@@ -16,7 +16,7 @@ public sealed partial class McpSessionTools
 
     /// <summary>The classification's sentence, without the dash the apps' windows show.</summary>
     private static string WaitDescription(WaitDrillDownHelper.WaitClassification waitClass) =>
-        waitClass.Description.Replace(" \u2014 showing ", ": ").Replace(" \u2014 ", ": ") + ".";
+        WaitDrillDownHelper.AnswerText(waitClass.Description, waitClass.Category);
 
     /// <summary>The page can be shorter than the rows it is taken from, so its cut names what it was ranked from.</summary>
     private const string RankedFrom = "ranked from";
@@ -54,6 +54,7 @@ public sealed partial class McpSessionTools
             var newest = pageRows.Count < population
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Showing the newest {pageRows.Count:N0} of {population:N0}.")
                 : "";
+            description = WaitDrillDownHelper.AnswerText(WaitDrillDownHelper.NoChainDescription, waitClass.Category);
             return new WaitView("head_blockers", description + " No blocking chains found, showing waiters." + chainCut + newest, null, "collection_time_desc", population, pageRows, noHeads);
         }
 
