@@ -399,9 +399,9 @@ public sealed partial class DarlingMcpDataTools
             {
                 database_name = r.DatabaseName,
                 query_hash = r.QueryHash,
-                query_plan_hash = hourly ? null : r.QueryPlanHash,
-                sql_handle = r.SqlHandle,
-                plan_handle = hourly ? null : r.PlanHandle,
+                query_plan_hash = hourly ? null : rollUp ? r.QueryPlanHash : QueryHashIdentity.OwnValue(r.QueryHash, r.QueryPlanHash),
+                sql_handle = rollUp ? r.SqlHandle : QueryHashIdentity.OwnValue(r.QueryHash, r.SqlHandle),
+                plan_handle = hourly ? null : rollUp ? r.PlanHandle : QueryHashIdentity.OwnValue(r.QueryHash, r.PlanHandle),
                 execution_count = r.TotalExecutions,
                 total_cpu_ms = r.TotalCpuUs / 1000.0,
                 total_elapsed_ms = r.TotalElapsedUs / 1000.0,

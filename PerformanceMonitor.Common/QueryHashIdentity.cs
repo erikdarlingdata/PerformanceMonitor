@@ -121,6 +121,9 @@ public static class QueryHashIdentity
     /// <summary>The trimmed hash, or NULL when <see cref="IsUnknown"/>.</summary>
     public static string? KnownHash(string? hash) => IsUnknown(hash) ? null : hash!.Trim();
 
+    /// <summary>#13865: a handle or plan hash of the row <paramref name="hash"/> keys. A row of several statements has none of its own.</summary>
+    public static string? OwnValue(string? hash, string? value) => IsUnknown(hash) ? null : value;
+
     /// <summary>
     /// A stable 16-hex-character fingerprint of the statement text (lower-cased, whitespace runs collapsed), prefixed
     /// with <see cref="FingerprintPrefix"/>. NULL for no text, and for the withheld-statement marker: that marker is

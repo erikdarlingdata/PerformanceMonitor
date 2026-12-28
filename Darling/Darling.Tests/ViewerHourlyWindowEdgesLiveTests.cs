@@ -302,8 +302,10 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
             using var queries = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(dataSource, name, hours_back: 9, as_of: asOf, cancellationToken: ct));
             Assert.Equal("hourly", queries.RootElement.GetProperty("tier_used").GetString());
             Assert.Equal(truncated, queries.RootElement.GetProperty("window_truncated").GetBoolean());
+            Assert.Equal(DateTime.SpecifyKind(truncated ? late : H1, DateTimeKind.Utc), queries.RootElement.GetProperty("effective_start").GetDateTime());
             using var procedures = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(dataSource, name, hours_back: 9, as_of: asOf, cancellationToken: ct));
             Assert.Equal(truncated, procedures.RootElement.GetProperty("window_truncated").GetBoolean());
+            Assert.Equal(DateTime.SpecifyKind(truncated ? late : H1, DateTimeKind.Utc), procedures.RootElement.GetProperty("effective_start").GetDateTime());
         }
 
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
@@ -343,7 +345,18 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var asOf = DateTime.SpecifyKind(H1, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
         using var tool = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(dataSource, ServerName, hours_back: 1, as_of: asOf, cancellationToken: ct));
-        Assert.Equal(SharedSentence, Assert.Single(tool.RootElement.GetProperty("queries").EnumerateArray()).GetProperty("query_text").GetString());
+        var toolRow = Assert.Single(tool.RootElement.GetProperty("queries").EnumerateArray());
+        Assert.Equal(SharedSentence, toolRow.GetProperty("query_text").GetString());
+        Assert.Equal(JsonValueKind.Null, toolRow.GetProperty("sql_handle").ValueKind);
+        foreach (var refused in new[]
+        {
+            await DarlingMcpPlanTools.AnalyzeQueryPlan(dataSource, Zero, ServerName, cancellationToken: ct),
+            await DarlingMcpPlanTools.GetPlanXml(dataSource, Zero, ServerName, cancellationToken: ct),
+            await DarlingMcpPlanTools.GetQueryReproScript(dataSource, "query_hash", ServerName, query_hash: Zero, cancellationToken: ct),
+        })
+        {
+            Assert.Contains("share this hash", refused, StringComparison.Ordinal);
+        }
     }
 
     private const string SharedSentence = "-- no text: statements without a query hash of their own share this one";

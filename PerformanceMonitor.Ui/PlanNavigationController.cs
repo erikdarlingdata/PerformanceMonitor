@@ -118,7 +118,7 @@ public sealed class PlanNavigationController
     public async Task GetActualPlanAsync(string? queryText, string databaseName, string label,
         Func<Task<string?>>? fetchPlanXml = null, string? isolationLevel = null, ActualPlanRunTarget? target = null, int databaseCount = 1)
     {
-        if (string.IsNullOrWhiteSpace(queryText))
+        if (string.IsNullOrWhiteSpace(queryText) || queryText == Common.QueryHashIdentity.SharedText)
         {
             MessageBox.Show(_owner, "No query text is available for this row.", "No Query Text",
                 MessageBoxButton.OK, MessageBoxImage.Warning);

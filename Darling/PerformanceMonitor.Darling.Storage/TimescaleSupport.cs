@@ -2258,13 +2258,14 @@ public sealed class RollupCoverage
     public static string HourlyCeilingClause(int ordinal) => " AND f.bucket < $" + ordinal.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>#13851, #13865: whether the rollup holds a bucket of this server in the week before <paramref name="startUtc"/>. The probe
-    /// below looks inside the range only, so a quiet start and missing history look the same to it.</summary>
+    /// below looks inside the range only, so a quiet start and missing history look the same to it. <paramref name="alone"/> as there: a read
+    /// of one relation asks that relation, because another one can reach further back.</summary>
     public async Task<bool> HourlyReachesBackAsync(
-        NpgsqlDataSource dataSource, string hourlyView, int serverId, DateTime startUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, string hourlyView, int serverId, DateTime startUtc, int commandTimeoutSeconds, CancellationToken cancellationToken, bool alone = false)
     {
         var from = startUtc.AddDays(-7);
         return await GetHourlyFirstBucketAsync(
-            dataSource, IoServedHourlyFor(hourlyView, from), serverId, from, startUtc, ceiling: null, commandTimeoutSeconds, cancellationToken) is not null;
+            dataSource, alone ? hourlyView : IoServedHourlyFor(hourlyView, from), serverId, from, startUtc, ceiling: null, commandTimeoutSeconds, cancellationToken, alone) is not null;
     }
 
     /// <summary>The hourly coverage probe for <paramref name="legacy"/>: split at the stitch floor when stitched

@@ -525,7 +525,7 @@ internal static partial class DarlingDataReader
         {
             var ceiling = HourlyEndCeiling(coverage, TopProceduresHourlyRelation(coverage, ioRoute, startUtc), startUtc);
             var (hourlyRows, firstBucket, dailyMid) = await GetTopProceduresByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, keys, cancellationToken);
-            firstBucket = await CountedFirstBucketAsync(postgres, coverage, TimescaleSupport.ProcedureStatsHourlyView, serverId, startUtc, endUtc, firstBucket, ceiling, cancellationToken);
+            firstBucket = await CountedFirstBucketAsync(postgres, coverage, ioRoute ? TimescaleSupport.ProcedureStatsIoHourlyView : TimescaleSupport.ProcedureStatsHourlyView, ioRoute, serverId, startUtc, endUtc, firstBucket, ceiling, cancellationToken);
             return new TopProceduresReadResult(hourlyRows, RetentionTier.Hourly, firstBucket, ceiling, IoRoute: ioRoute) { ServedByDailyMid = dailyMid };
         }
 

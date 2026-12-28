@@ -205,7 +205,7 @@ internal static partial class DarlingDataReader
         {
             var ceiling = HourlyEndCeiling(coverage, TopQueriesHourlyRelation(coverage, ioRoute, startUtc), startUtc);
             var (hourlyRows, firstBucket) = await GetTopQueriesByCpuHourlyAsync(postgres, coverage, serverId, startUtc, endUtc, top, databases, ceiling, ranking, ioRoute, tags, keys, cancellationToken);
-            firstBucket = await CountedFirstBucketAsync(postgres, coverage, TimescaleSupport.QueryStatsHourlyView, serverId, startUtc, endUtc, firstBucket, ceiling, cancellationToken);
+            firstBucket = await CountedFirstBucketAsync(postgres, coverage, ioRoute ? TimescaleSupport.QueryStatsIoHourlyView : TimescaleSupport.QueryStatsHourlyView, ioRoute, serverId, startUtc, endUtc, firstBucket, ceiling, cancellationToken);
             return new TopQueriesReadResult(hourlyRows, RetentionTier.Hourly, HourlyFirstBucket: firstBucket, HourlyCeiling: ceiling, IoRoute: ioRoute);
         }
 
@@ -337,9 +337,9 @@ internal static partial class DarlingDataReader
 
     /// <summary>#13865: the start an hourly read names. <paramref name="firstBucket"/> is looked up inside the range, so a quiet start
     /// reads like missing history: when the rollup holds buckets from before the range, the read counts from the range's first hour
-    /// edge. A failed lookup keeps <paramref name="firstBucket"/>.</summary>
+    /// edge. A failed lookup keeps <paramref name="firstBucket"/>. <paramref name="alone"/>: the rows came from <paramref name="hourlyView"/> only.</summary>
     private static async Task<DateTime?> CountedFirstBucketAsync(
-        NpgsqlDataSource postgres, RollupCoverage coverage, string hourlyView, int serverId, DateTime startUtc, DateTime endUtc,
+        NpgsqlDataSource postgres, RollupCoverage coverage, string hourlyView, bool alone, int serverId, DateTime startUtc, DateTime endUtc,
         DateTime? firstBucket, DateTime? ceiling, CancellationToken cancellationToken)
     {
         if (!RawWindowFloor.IsTruncated(firstBucket, startUtc))
@@ -349,7 +349,7 @@ internal static partial class DarlingDataReader
 
         try
         {
-            return await coverage.HourlyReachesBackAsync(postgres, hourlyView, serverId, startUtc, McpCommandDeadlines.ReadSeconds, cancellationToken)
+            return await coverage.HourlyReachesBackAsync(postgres, hourlyView, serverId, startUtc, McpCommandDeadlines.ReadSeconds, cancellationToken, alone)
                 ? HourlyWindowEdges.ServedSpan(startUtc, null, endUtc, ceiling).Start
                 : firstBucket;
         }
