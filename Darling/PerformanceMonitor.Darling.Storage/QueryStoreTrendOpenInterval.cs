@@ -194,7 +194,7 @@ per_database AS
                      THEN extract(epoch FROM
                      (
                          date_trunc('second', CASE WHEN d.in_hole
-                             THEN GREATEST(d.snapshot_time, (SELECT MAX(lower(u.hole)) FROM unnest(d.ranges) AS u(hole) WHERE u.hole @> d.interval_end_time_utc) - interval '{RefreshMinutes} minutes')
+                             THEN GREATEST(d.snapshot_time, (SELECT MAX(lower(u.hole)) FROM unnest(d.ranges) AS u(hole) WHERE range_contains_elem(u.hole, d.interval_end_time_utc)) - interval '{RefreshMinutes} minutes')
                              ELSE GREATEST(d.snapshot_time, d.open_read, d.last_read - interval '{RefreshMinutes} minutes') END)
                          - date_trunc('second', d.point_time)
                      ))
