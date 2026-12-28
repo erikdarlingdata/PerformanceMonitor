@@ -863,7 +863,7 @@ LIMIT 1";
         }
     }
 
-    /// <summary>The steps of the fleet health read that has ended last, in milliseconds.</summary>
+    /// <summary>The steps of the fleet health read that started last, in milliseconds.</summary>
     internal string FleetHealthReadSteps => _fleetHealthLog.Steps;
 
     /// <summary><see cref="GetFleetCollectionHealthByServerAsync(CancellationToken)"/> for a load that books its reads (#13938). <c>Source</c>, asked once
