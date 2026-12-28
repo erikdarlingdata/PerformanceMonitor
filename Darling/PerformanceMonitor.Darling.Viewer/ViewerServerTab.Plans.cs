@@ -177,7 +177,7 @@ public partial class ViewerServerTab
 
         try
         {
-            var planXml = await fetch(_planLoadCts.Token);
+            var planXml = await _planLoadCts.ReadAsync(fetch);
             if (string.IsNullOrEmpty(planXml))
             {
                 HidePlanLoading();

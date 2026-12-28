@@ -38,6 +38,14 @@ internal sealed class BackgroundCancelSource : IDisposable
         }
     }
 
+    /// <summary>Runs one read on <see cref="Token"/>. A read can answer after its cancel, and that answer ends as cancelled too.</summary>
+    internal async Task<T> ReadAsync<T>(Func<CancellationToken, Task<T>> read)
+    {
+        var answer = await read(Token);
+        Token.ThrowIfCancellationRequested();
+        return answer;
+    }
+
     /// <summary>Disposing a source drops the callbacks that have not started, and their reads would go on. So it waits for a cancel that still runs.</summary>
     public void Dispose()
     {

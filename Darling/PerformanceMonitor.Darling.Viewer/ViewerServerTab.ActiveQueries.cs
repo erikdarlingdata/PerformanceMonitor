@@ -554,8 +554,8 @@ public partial class ViewerServerTab
 
             try
             {
-                planXml = await _dataService.GetQuerySnapshotPlanXmlAsync(
-                    _server.ServerId, row.CollectionTime, row.SessionId, row.RequestId, live, row.DatabaseName, _planLoadCts.Token);
+                planXml = await _planLoadCts.ReadAsync(ct => _dataService.GetQuerySnapshotPlanXmlAsync(
+                    _server.ServerId, row.CollectionTime, row.SessionId, row.RequestId, live, row.DatabaseName, ct));
             }
             catch (OperationCanceledException)
             {

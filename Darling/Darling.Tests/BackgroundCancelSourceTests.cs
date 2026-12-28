@@ -66,6 +66,17 @@ public sealed class BackgroundCancelSourceTests
     }
 
     [Fact]
+    public async Task AnAnswerThatComesAfterTheCancel_IsNotUsed()
+    {
+        using var source = new BackgroundCancelSource();
+        var answer = new TaskCompletionSource<string>();
+        var read = source.ReadAsync(_ => answer.Task);
+        source.Cancel();
+        answer.SetResult("<ShowPlanXML/>");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+    }
+
+    [Fact]
     public async Task ACallbackThatThrows_IsReported()
     {
         var warnings = new ConcurrentQueue<string>();

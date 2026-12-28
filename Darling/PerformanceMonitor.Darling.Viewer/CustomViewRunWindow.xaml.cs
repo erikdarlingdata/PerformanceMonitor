@@ -125,9 +125,7 @@ public partial class CustomViewRunWindow : Window
                 else
                 {
                     host.Children.Add(Muted("Running..."));
-                    var run = await _dataService.RunComposedPanelAsync(item.Body!, cts.Token);
-                    /* A read can answer after its cancel. Its cards are no longer on screen. */
-                    cts.Token.ThrowIfCancellationRequested();
+                    var run = await cts.ReadAsync(ct => _dataService.RunComposedPanelAsync(item.Body!, ct));
                     host.Children.Clear();
                     Show(host, item, run);
                 }

@@ -125,8 +125,8 @@ public static class ViewerActualPlanFlow
                 }
             }
 
-            /* A closed window asks nothing and runs nothing (#13503). */
-            if (owner.IsGone())
+            /* A closed window or server tab asks nothing and runs nothing (#13503). */
+            if (owner.IsGone() || cancellationToken.IsCancellationRequested)
             {
                 return null;
             }
@@ -141,6 +141,7 @@ public static class ViewerActualPlanFlow
             try
             {
                 var result = await dataService.ExecuteActualPlanAsync(serverId, argsJson, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested(); /* a plan that comes after the cancel is not opened */
                 var capture = ActualPlanCapture.FromResult(result, queryText);
                 if (capture != null)
                 {
