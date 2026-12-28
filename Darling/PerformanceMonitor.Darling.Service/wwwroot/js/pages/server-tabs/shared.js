@@ -947,6 +947,9 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
     seamCaption: opts.seamCaption,
     /* #13950: a function of the reply that returns the sentence drawn under the chart. */
     replyCaption: opts.replyCaption,
+    /* #13975: a function of the reply that returns the test for the points drawn with a ring (or null), and the tooltip's line for such a point. */
+    markPoint: opts.markPoint,
+    markText: opts.markText,
     /* #5644 W16: wording that follows the collector that answered (see BLOCKING_BY_SOURCE); absent on every other line. */
     bySource: opts.bySource,
     /* The panel is not drawn when the server answers "not collected" (it does not apply to this kind of server). */
