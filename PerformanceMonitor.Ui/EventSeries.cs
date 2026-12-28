@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 using ScottPlot;
 using ScottPlot.DataSources;
 using ScottPlot.Plottables;
@@ -44,9 +45,10 @@ internal static class EventSeries
         return spans;
     }
 
-    /// <summary>The collectors that watch a blocking chart: the DMV snapshots count only when they answered, because reports leave them out.</summary>
+    /// <summary>The collectors that watch a blocking chart: the DMV snapshots count only when they answered, alone or for some databases
+    /// (<see cref="BlockingWaits.MixedSource"/>), because reports leave them out.</summary>
     internal static string[] BlockingCollectors(IEnumerable<string?> sources) =>
-        BlockingTrendLabels.AnsweredBySnapshot(sources) ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"];
+        BlockingWaits.Combine(sources) is BlockingWaits.SnapshotSource or BlockingWaits.MixedSource ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"];
 
     /// <summary>
     /// The points to draw for <paramref name="events"/> (ascending). An event stamped before <paramref name="start"/>, the minute the range begins
