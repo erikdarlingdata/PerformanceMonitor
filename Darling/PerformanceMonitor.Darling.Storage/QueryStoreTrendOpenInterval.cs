@@ -7,6 +7,7 @@
  */
 
 using System.Globalization;
+using System.Text;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 
@@ -20,7 +21,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// began. A database without a stamp, such as one read from a replica, was read at most that long before the last good run began.</para>
 /// <para>#13927: after a pause a run reads at most <see cref="WatermarkPolicy.MaxCatchup"/> back. The skipped range is the hole of
 /// <see cref="QueryStoreBackfillState"/> from the last run before the pause on. An interval that ended in it is open until the backfill has read its end. One
-/// that ended later was read after its end, but without the plans that last ran in the range, so it is marked and rated over its whole length.</para>
+/// that ended later was read after its end, but without the plans that last ran in the range, so it is marked and rated over its whole length. So is an
+/// interval that holds a part of another database's range: that database can be missing from the point, and then the total is too low.</para>
 /// </summary>
 public static class QueryStoreTrendOpenInterval
 {
@@ -124,15 +126,16 @@ open_reads AS MATERIALIZED
     public static string HolesCte => $"""
 holes AS MATERIALIZED
 (
-    /* #13927: per database, the ranges a run skipped and the backfill has not read yet. A malformed part voids the value, as in QueryStoreBackfillState.TryDecodeHoles.
-       A hole starts at the database's last execution, and the runs before the pause read on from there. */
+    /* #13927: per database, the ranges a run skipped and the backfill has not read yet, from the last run before the pause that read on from the hole's
+       start. ranges rate an interval, marked ones make a point partial. A malformed part voids the value, as in QueryStoreBackfillState.TryDecodeHoles. */
     SELECT
-        v.name,
-        range_agg(CASE WHEN GREATEST(v.from_time, l.began) < v.to_time THEN tsrange(GREATEST(v.from_time, l.began), v.to_time, '(]') END) AS ranges
+        v.database_name,
+        range_agg(CASE WHEN GREATEST(v.from_time, l.began) < v.to_time THEN tsrange(GREATEST(v.from_time, l.began), v.to_time, '(]') END) AS ranges,
+        range_agg(CASE WHEN GREATEST(v.from_time, l.surely_began) < v.to_time THEN tsrange(GREATEST(v.from_time, l.surely_began), v.to_time, '(]') END) AS marked
     FROM
     (
         SELECT
-            substr(c.state_key, {QueryStoreBackfillState.HoleKeyPrefix.Length + 1}) AS name,
+            substr(c.state_key, {QueryStoreBackfillState.HoleKeyPrefix.Length + 1}) AS database_name,
             {HoleTimeSql("p.hole", 1)} AS from_time,
             {HoleTimeSql("p.hole", 2)} AS to_time
         FROM collect.collector_state AS c
@@ -143,26 +146,39 @@ holes AS MATERIALIZED
     ) AS v
     LEFT JOIN LATERAL
     (
-        /* The last run before the first that did not read the database. A run a catch-up after the last execution makes a hole itself, so none later counts. */
-        SELECT MAX(q.began) AS began
+        /* The more runs failed on the database directly before a run, the less far it reads back, and one that began later than that made a hole itself. A
+           run that failed before it reached a database does not count for that, and its row does not say so: began leaves it out, surely_began counts it. */
+        SELECT
+            MAX(s.began) FILTER (WHERE s.collection_time <= v.from_time + {ReadBackSql("s.known_failures")}) AS began,
+            MAX(s.began) FILTER (WHERE s.collection_time <= v.from_time + {ReadBackSql("s.failures")}) AS surely_began
         FROM
         (
             SELECT
-                r.collection_time - COALESCE(r.duration_ms, 0) * interval '1 millisecond' - interval '1 minute' AS began,
-                bool_and(COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.SurelyReadSql("v.name")}, false))
-                    OVER (ORDER BY r.collection_time) AS all_read
-            FROM collect.collection_log AS r
-            WHERE r.server_id = $1
-            AND   r.collector_name = 'query_store'
-            AND   r.collection_time > v.from_time
-            AND   r.collection_time <= v.from_time + interval '{CatchupMinutes} minutes'
-            /* The same hours without the hole's own time, so the plan opens only the chunks of the days an interval of the answer can lie in. */
-            AND   r.collection_time > $2 - interval '1 day' - interval '{CatchupMinutes} minutes'
-            AND   r.collection_time <= $3 + interval '1 day' + interval '{CatchupMinutes} minutes'
-        ) AS q
-        WHERE q.all_read
+                q.*,
+                count(*) FILTER (WHERE NOT q.has_read) OVER (PARTITION BY q.reads_before ORDER BY q.collection_time) AS failures,
+                count(*) FILTER (WHERE NOT q.has_read AND q.tells) OVER (PARTITION BY q.reads_before ORDER BY q.collection_time) AS known_failures
+            FROM
+            (
+                SELECT
+                    r.collection_time,
+                    r.collection_time - COALESCE(r.duration_ms, 0) * interval '1 millisecond' - interval '1 minute' AS began,
+                    x.has_read,
+                    r.status = 'SUCCESS' OR r.fanout_item_count IS NOT NULL AS tells,
+                    count(*) FILTER (WHERE x.has_read) OVER (ORDER BY r.collection_time ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reads_before
+                FROM collect.collection_log AS r
+                CROSS JOIN LATERAL (SELECT COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.SurelyReadSql("v.database_name")}, false) AS has_read) AS x
+                WHERE r.server_id = $1
+                AND   r.collector_name = 'query_store'
+                AND   r.collection_time > v.from_time
+                AND   r.collection_time <= v.from_time + interval '{CatchupMinutes} minutes'
+                /* The same hours without the hole's own time, so the plan opens only the chunks of the days an interval of the answer can lie in. */
+                AND   r.collection_time > $2 - interval '1 day' - interval '{CatchupMinutes} minutes'
+                AND   r.collection_time <= $3 + interval '1 day' + interval '{CatchupMinutes} minutes'
+            ) AS q
+        ) AS s
+        WHERE s.has_read
     ) AS l ON true
-    GROUP BY v.name
+    GROUP BY v.database_name
     HAVING bool_and(COALESCE(v.from_time < v.to_time, false))
 )
 """;
@@ -172,8 +188,10 @@ holes AS MATERIALIZED
     /// <c>database_name</c>, <c>point_time</c>, <c>interval_end_time_utc</c> and <c>snapshot_time</c>. Each database is rated over its own time: the
     /// covered time when open, its interval when whole. Its <c>duration_ms</c> and <c>executions</c> are scaled from that time to the point's longest
     /// interval, so a point's sums over its <c>interval_seconds</c> are the sum of the databases' rates.
+    /// <para><paramref name="databaseFilter"/> is the statement's own <c>AND</c> condition on <c>database_name</c>, empty when it has none: only the skipped
+    /// ranges of the databases it reads mark its points.</para>
     /// </summary>
-    public static string PerDatabaseSql(string source, string durationMs, string executions) => $"""
+    public static string PerDatabaseSql(string source, string durationMs, string executions, string databaseFilter) => $"""
 per_database AS
 (
     SELECT
@@ -216,7 +234,8 @@ per_database AS
                     o.began AS open_read,
                     h.ranges,
                     COALESCE(multirange_contains_elem(h.ranges, g.interval_end_time_utc), false) AS in_hole,
-                    COALESCE(h.ranges && CASE WHEN g.point_time < g.interval_end_time_utc THEN tsrange(g.point_time, g.interval_end_time_utc, '()') END, false) AS reaches_hole
+                    /* Any database of the read, because one with a skipped range can have no row in the point. */
+                    COALESCE((SELECT range_agg(marked) FROM holes WHERE marked IS NOT NULL{databaseFilter}) && CASE WHEN g.point_time < g.interval_end_time_utc THEN tsrange(g.point_time, g.interval_end_time_utc, '()') END, false) AS reaches_hole
                 FROM
                 (
                     SELECT
@@ -231,7 +250,7 @@ per_database AS
                 ) AS g
                 LEFT JOIN failed_reads AS f ON f.name = g.database_name
                 LEFT JOIN open_reads AS o ON o.name = g.database_name
-                LEFT JOIN holes AS h ON h.name = g.database_name
+                LEFT JOIN holes AS h ON h.database_name = g.database_name
             ) AS d
         ) AS c
     ) AS w
@@ -245,6 +264,22 @@ per_database AS
         const string Time = "[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][.][0-9]{7}Z?";
         var text = $"split_part({hole}, '|', {part})";
         return $"CASE WHEN {hole} ~ '^{Time}[|]{Time}$' AND pg_input_is_valid({text}, 'timestamp') THEN {text}::timestamp END";
+    }
+
+    /// <summary>How far back a run reads after <paramref name="failures"/> failed runs in a row, as <see cref="QueryStoreBackfillState.AdaptiveSpan"/> has it.</summary>
+    private static string ReadBackSql(string failures)
+    {
+        static string Interval(int count) =>
+            string.Create(CultureInfo.InvariantCulture, $"interval '{QueryStoreBackfillState.AdaptiveSpan(WatermarkPolicy.MaxCatchup, count).TotalMinutes} minutes'");
+
+        var cases = new StringBuilder("CASE ").Append(failures);
+        var count = 0;
+        for (; Interval(count) != Interval(count + 1); count++)
+        {
+            cases.Append(CultureInfo.InvariantCulture, $" WHEN {count} THEN {Interval(count)}");
+        }
+
+        return cases.Append(CultureInfo.InvariantCulture, $" ELSE {Interval(count)} END").ToString();
     }
 
     private static string CatchupMinutes => WatermarkPolicy.MaxCatchup.TotalMinutes.ToString(CultureInfo.InvariantCulture);

@@ -277,9 +277,9 @@ public sealed class QueryStoreTrendRoutingTests
         Assert.Equal(QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter: false), stripped);
 
         /* Every scan of the viewer's copy carries the filter: the rollup, the identified intervals, the older rows of the
-           late intervals (#13458) and the legacy rows. A scan without it ignores the user's selection. */
+           late intervals (#13458) and the legacy rows. So do the skipped ranges (#13927). A scan without it ignores the user's selection. */
         var occurrences = viewerSql.Split("$5::text[] IS NULL").Length - 1;
-        Assert.Equal(4, occurrences);
+        Assert.Equal(5, occurrences);
         Assert.Equal(viewerSql, DarlingTrendReader.QueryStoreDurationTrendRollupFilteredSql);
         Assert.DoesNotContain("$5", QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter: false), StringComparison.Ordinal);
     }
