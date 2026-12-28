@@ -230,7 +230,7 @@ public partial class ServerTab : UserControl
 
         var gen = _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
         _queryStoreLineRead = new CancellationToken(canceled: true);
-        /* A refresh selects the row again as it fills the grid, and nothing waits for this read (#13886). */
+        /* Nothing waits for this read. After a stop, BindQueryStoreRows starts it again (#13886). */
         await ReadWhileShownAsync(async () =>
         {
             _queryStoreLineRead = ReadScope.Current;
