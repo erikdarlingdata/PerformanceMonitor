@@ -17,9 +17,8 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #5377: every archive-view rebuild bumps the archive generation and throws away every cached watermark. The
-/// hourly archive pass rebuilt the views in its <c>finally</c> even when it archived nothing and compaction changed
-/// nothing, so each pass cost the next read of each table its watermark. The rebuild now runs only when the
+/// #5377: every archive-view rebuild bumps the archive view generation and throws away every answer kept under it (file lists,
+/// footers). The rebuild at the end of the hourly archive pass therefore runs only when the
 /// archive's files changed in the pass, and still runs when a pass changed files and then failed.
 /// </summary>
 [Collection("CollectionResetGate")]

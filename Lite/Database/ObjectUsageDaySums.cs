@@ -408,8 +408,8 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
             return result;
         }
 
-        /// <summary>The store's archive view generation, which any archive view change moves, a hot store reset among them. Read inside a hold, so no change runs while it is read.</summary>
-        internal long ArchiveViewGeneration => duckDb.ArchiveViewGeneration;
+        /// <summary>The rows number of <c>query_store_stats</c>, which an export, an import or a hot store reset moves and a merge of its files does not (#13953). Read inside a hold, so no change runs while it is read.</summary>
+        internal long RowsGeneration => duckDb.ArchiveRowsGeneration("query_store_stats");
 
         internal void ReportLongest()
         {
@@ -629,7 +629,7 @@ AND   c.day < CAST($3 AS DATE)";
         var floor = FirstKeptDay(nowUtc);
         var recentFrom = DateTime.SpecifyKind(today.AddDays(-RecentDays), DateTimeKind.Unspecified);
         var marks = s_marks.GetOrCreateValue(duckDb);
-        var generation = duckDb.ArchiveViewGeneration;
+        var generation = holds.RowsGeneration;
         var boundState = s_bound.GetOrCreateValue(duckDb);
         SyncAsked(holds, duckDb, boundState, logger, nowUtc);
 
@@ -651,7 +651,7 @@ AND   c.day < CAST($3 AS DATE)";
             rewriteRetried = true;
         }
 
-        /* A server's old days are fingerprinted from the floor unless its watermark, day range and archive generation match its last pass. */
+        /* A server's old days are fingerprinted from the floor unless its watermark, day range and archived rows' number match its last pass. */
         var due = new List<(int ServerId, DateTime Day, long Rows)>();
         var marksRead = new Dictionary<int, Watermark>();
         foreach (var serverId in serverIds)
@@ -1009,7 +1009,7 @@ AND   c.day < CAST($3 AS DATE)";
     /// <summary>
     /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day and fingerprint its rows, the
     /// statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
-    /// fingerprint and no archive view change (a hot store reset among them) ran since it (#12496), else the day stays unbuilt (false) and is read from its rows.
+    /// fingerprint and no archived rows came or went (a hot store reset among them) since it (#12496, #13953), else the day stays unbuilt (false) and is read from its rows.
     /// </summary>
     private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
     {
@@ -1019,7 +1019,7 @@ AND   c.day < CAST($3 AS DATE)";
         var generation = 0L;
         holds.Run("day prepare", connection =>
         {
-            generation = holds.ArchiveViewGeneration;
+            generation = holds.RowsGeneration;
             (usable, fingerprint) = PrepareDay(connection, serverId, dayStart, dayEnd);
             return 0;
         });
@@ -1031,7 +1031,7 @@ AND   c.day < CAST($3 AS DATE)";
             holds.Run("day texts", connection => InTransactionDo(connection, () => InsertTexts(connection, serverId, dayStart, dayEnd)));
         }
 
-        return holds.Run("day catalog", connection => holds.ArchiveViewGeneration == generation
+        return holds.Run("day catalog", connection => holds.RowsGeneration == generation
             && InTransaction(connection, () => InsertCatalogRowIfUnchanged(connection, serverId, dayStart, dayEnd, usable, fingerprint)));
     }
 

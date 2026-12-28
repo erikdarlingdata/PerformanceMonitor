@@ -2119,7 +2119,7 @@ LIMIT 1";
             }
 
             var archived = await ReadArchiveViewAsync(
-                $"querystorerun|{serverId}|{databaseName}", Sql("v_collection_log"), parameters, cancellationToken, reader => Run(reader));
+                "collection_log", $"querystorerun|{serverId}|{databaseName}", Sql("v_collection_log"), parameters, cancellationToken, reader => Run(reader));
             return archived is ValueTuple<DateTime?, string?> run ? run : (null, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -2206,7 +2206,7 @@ LIMIT 1";
         string tableName, string columnName, string databaseColumnName, CancellationToken cancellationToken)
     {
         var map = await ReadArchiveAsync(
-            $"dbmap|{tableName}|{columnName}|{databaseColumnName}", 0,
+            tableName, $"dbmap|{tableName}|{columnName}|{databaseColumnName}", 0,
             async (conn, token) =>
             {
                 using var cmd = conn.CreateCommand();
@@ -2241,7 +2241,7 @@ LIMIT 1";
     {
         var bucket = new DateTime(since.Ticks - since.Ticks % TimeSpan.TicksPerHour, since.Kind);
         var rows = await ReadArchiveAsync(
-            $"dbfloor|{tableName}|{columnName}|{databaseColumnName}|{serverId}|{databaseName}", bucket.Ticks,
+            tableName, $"dbfloor|{tableName}|{columnName}|{databaseColumnName}|{serverId}|{databaseName}", bucket.Ticks,
             async (conn, token) =>
             {
                 using var cmd = conn.CreateCommand();
@@ -2298,7 +2298,7 @@ LIMIT 1";
 
             // The archive's newest batch (cached per generation) competes with the live one on batch time.
             var archivedRow = await ReadArchiveViewAsync(
-                $"id|{tableName}|{columnName}|{serverId}",
+                tableName, $"id|{tableName}|{columnName}|{serverId}",
                 $"SELECT collection_time, MAX({columnName}) FROM v_{tableName} WHERE server_id = $1 "
                     + $"AND collection_time = (SELECT MAX(collection_time) FROM v_{tableName} WHERE server_id = $1) GROUP BY collection_time",
                 [serverId], cancellationToken, readRow: ReadBatchRow);
@@ -2345,7 +2345,7 @@ LIMIT 1";
 
             // No SUCCESS row in the live log: the reset archives collection_log too, so ask its view.
             var archived = await ReadArchiveViewAsync(
-                $"success|{serverId}|{collectorName}",
+                "collection_log", $"success|{serverId}|{collectorName}",
                 "SELECT COUNT(*) FROM v_collection_log WHERE server_id = $1 AND collector_name = $2 AND status = 'SUCCESS'",
                 [serverId, collectorName], cancellationToken);
             return archived is not null && Convert.ToInt64(archived) > 0;
@@ -2358,7 +2358,7 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Runs a watermark read against the archive view <c>v_{table}</c> and caches the answer per archive generation, so
+    /// Runs a watermark read against the archive view <c>v_{table}</c> and caches the answer per <see cref="DuckDbInitializer.ArchiveRowsGeneration"/>, so
     /// live reads include what the archive-and-reset moved to Parquet and archived events are not stored again.
     /// <para>Lock order (#5377): the caller holds NO lock. A miss takes an <see cref="ArchiveReadLimiter"/> slot FIRST,
     /// then the read lock, so a waiting read never stalls the CHECKPOINT writer. Every caller reads live FIRST: the reset
@@ -2366,9 +2366,9 @@ LIMIT 1";
     /// <paramref name="readRow"/> turns the first row into the cached value.</para>
     /// </summary>
     private Task<object?> ReadArchiveViewAsync(
-        string cacheKey, string viewSql, object[] parameters,
+        string tableName, string cacheKey, string viewSql, object[] parameters,
         CancellationToken cancellationToken, Func<System.Data.Common.DbDataReader, object?>? readRow = null) =>
-        ReadArchiveAsync(cacheKey, 0, async (conn, token) =>
+        ReadArchiveAsync(tableName, cacheKey, 0, async (conn, token) =>
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = viewSql;
@@ -2391,10 +2391,11 @@ LIMIT 1";
     /// bucket of a slowly moving bound the answer depends on (see <see cref="ArchiveWatermarkCache"/>).
     /// </summary>
     private async Task<object?> ReadArchiveAsync(
-        string cacheKey, long variant,
+        string tableName, string cacheKey, long variant,
         Func<DuckDB.NET.Data.DuckDBConnection, CancellationToken, Task<object?>> read, CancellationToken cancellationToken)
     {
-        var generation = _duckDb.ArchiveViewGeneration;
+        /* The rows' number, not the views' (#13953): a merge of files changes no watermark, and one pass can run dozens. */
+        var generation = _duckDb.ArchiveRowsGeneration(tableName);
         ArchiveGenerationSampledForTests?.Invoke();
         return await _archiveWatermarks.GetOrReadAsync(cacheKey, generation, async () =>
         {
@@ -2420,7 +2421,7 @@ LIMIT 1";
         string tableName, string columnName, CancellationToken cancellationToken)
     {
         var map = await ReadArchiveAsync(
-            $"timemap|{tableName}|{columnName}", 0,
+            tableName, $"timemap|{tableName}|{columnName}", 0,
             async (conn, token) =>
             {
                 using var cmd = conn.CreateCommand();
@@ -2444,7 +2445,7 @@ LIMIT 1";
         string tableName, string columnName, string utcColumnName, CancellationToken cancellationToken)
     {
         var map = await ReadArchiveAsync(
-            $"framemap|{tableName}|{columnName}|{utcColumnName}", 0,
+            tableName, $"framemap|{tableName}|{columnName}|{utcColumnName}", 0,
             async (conn, token) =>
             {
                 using var cmd = conn.CreateCommand();

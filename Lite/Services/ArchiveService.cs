@@ -527,6 +527,7 @@ public class ArchiveService
                             TryDeletePendingArchive(table);
                         }
                         catch { /* best effort */ }
+                        _duckDb.BumpArchiveRows(table);
                         throw;
                     }
 
@@ -599,7 +600,8 @@ public class ArchiveService
                failed counts as a change, so the partial-failure paths still rebuild. */
             if (promotedAnyFile || !SnapshotArchiveFiles().SequenceEqual(archiveBefore, StringComparer.Ordinal))
             {
-                await _duckDb.CreateArchiveViewsAsync();
+                /* Each export and merge above moved the rows number of its own table (#13953). */
+                await _duckDb.RefreshArchiveViewsAfterPassAsync();
             }
         }
 
@@ -719,7 +721,7 @@ public class ArchiveService
         /* A live table just lost rows, so cached archive answers are invalid until re-read. Only when rows went:
            a no-op DELETE changes nothing a cached answer depends on. Still inside the caller's write lock. */
         if (deleted > 0)
-            _duckDb.BumpArchiveViewGeneration();
+            _duckDb.BumpArchiveViewGeneration(table);
 
         /* #9241: rows of a table whose query text lives in the dimension just left the hot store, so a text no hot row references
            any more can go. Only here, under the write lock the caller holds: a collector's batch that reuses a digest is
@@ -730,6 +732,20 @@ public class ArchiveService
         }
 
         return deleted;
+    }
+
+    /* Whether the merged temps hold as many rows as the files they replace (#13953). False when a file cannot be read. */
+    private bool MergeKeptEveryRow(IEnumerable<string> inputs, IEnumerable<string> outputs)
+    {
+        try
+        {
+            return inputs.Sum(ParquetCompaction.RowCount) == outputs.Sum(ParquetCompaction.RowCount);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "Could not count the rows of a merge; the table's kept archive answers are read again");
+            return false;
+        }
     }
 
     private string PendingArchivePath(string table) => Path.Combine(_archivePath, table + PendingArchiveSuffix);
@@ -1899,8 +1915,13 @@ COPY (
                    at once. Core, not CreateArchiveViewsAsync: this thread already holds the write lock and
                    the lock does not nest. Blocking on it is safe because DuckDB.NET's async calls complete
                    synchronously, so the thread that took the lock is the one that releases it. */
+                var rowsKept = MergeKeptEveryRow(sourcePaths, batchOutputs.Select(o => o.TempPath));
                 using (_duckDb.AcquireWriteLock(WriteLockBudget))
                 {
+                    /* Retention can delete an input while the merge runs, and a view can have left one out: this swap then changes
+                       the rows the table's view shows (#13953). */
+                    rowsKept = rowsKept && sourcePaths.All(File.Exists)
+                        && _duckDb.ArchiveViewReads(table, _duckDb.ArchiveParquetGlobs(table));
                     var removed = SwapCompactionOutputs(month, table, sourcePaths, batchOutputs);
 
                     foreach (var (reason, skippedPath) in pendingRecutSkips)
@@ -1914,6 +1935,7 @@ COPY (
                     if (File.Exists(SwapJournalPathFor(month, table)))
                     {
                         unresolvedGroups.Add((month, table));
+                        rowsKept = false;
                     }
 
                     /* The group is compacted from here on: the merged files are in place and the inputs are gone.
@@ -1934,7 +1956,7 @@ COPY (
                     var rebuildClock = Stopwatch.StartNew();
                     try
                     {
-                        _duckDb.CreateArchiveViewsCoreAsync().GetAwaiter().GetResult();
+                        _duckDb.RebuildViewsAfterMergeCoreAsync(table, rowsKept).GetAwaiter().GetResult();
                         stats.ViewRebuildMs += rebuildClock.ElapsedMilliseconds;
                     }
                     catch (Exception rebuildEx)
@@ -1983,6 +2005,8 @@ COPY (
                 failedGroups++;
                 stats.FailedGroups++;
                 stats.FirstError ??= $"{table} ({month}): {ex.Message}";
+                /* The swap may have stopped half way (#13953). */
+                _duckDb.BumpArchiveRows(table);
                 _logger?.LogError(ex, "Failed to compact {Month}/{Table} ({Count} files)", month, table, files.Count);
 
                 /* A swap that threw after a failed undo leaves a "swapping" journal: the group stays out of the re-cut (#9407). */
@@ -2394,6 +2418,10 @@ COPY (
                     }
 
                     SwapCompactionOutputs(period, table, [path], [(tempPath, path)]);
+                    if (File.Exists(SwapJournalPathFor(period, table)))
+                    {
+                        _duckDb.BumpArchiveRows(table);
+                    }
                 }
 
                 recut++;
@@ -2421,6 +2449,7 @@ COPY (
             catch (Exception ex)
             {
                 NoteRecutSkip(RecutSkipReason.RecutFailed, path, stats);
+                _duckDb.BumpArchiveRows(table);
                 stats.FirstError ??= $"Re-cut of {Path.GetFileName(path)}: {ex.Message}";
                 _logger?.LogError(ex, "Re-cut of {File} failed; the file stays as it is and is not tried again until the next build", Path.GetFileName(path));
                 try { File.Delete(tempPath); } catch { /* best effort */ }
@@ -3488,8 +3517,9 @@ COPY (
                 }
                 finally
                 {
-                    /* Also when compaction throws (#4720): months it already swapped must be readable. */
-                    await _duckDb.CreateArchiveViewsAsync();
+                    /* Also when compaction throws (#4720): months it already swapped must be readable. The reset moved the rows
+                       number of every table, and each merge that kept its rows left it (#13953). */
+                    await _duckDb.RefreshArchiveViewsAfterPassAsync();
                 }
             }
             catch (Exception compactEx)

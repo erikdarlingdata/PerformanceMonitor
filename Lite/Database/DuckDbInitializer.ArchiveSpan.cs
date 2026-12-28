@@ -74,12 +74,12 @@ internal static class FactArchiveSpans
 public partial class DuckDbInitializer
 {
     /// <summary>
-    /// The span of <paramref name="table"/>'s archive for <paramref name="timeColumn"/>, read once per archive view generation
-    /// (<see cref="ArchiveSpans"/>). Null means unknown (the read failed, or the view removes copies on a natural key, which can
+    /// The span of <paramref name="table"/>'s archive for <paramref name="timeColumn"/>, read once per <see cref="ArchiveRowsGeneration"/>
+    /// (<see cref="ArchiveSpans"/>), which a merge of files leaves alone (#13953). Null means unknown (the read failed, or the view removes copies on a natural key, which can
     /// hide a hot row): the caller reads the view.
     /// <para>Lock order (#5377): the caller holds no database lock. A miss takes a slot of the shared <see cref="ArchiveReadLimiter"/>,
     /// then the read lock. A cache hit and an archive with no files take neither. The generation is sampled before the read, so a
-    /// rebuild landing mid-read is read again.</para>
+    /// change of rows landing mid-read is read again.</para>
     /// <para><paramref name="limiter"/> and <paramref name="open"/> are <c>LocalDataService</c>'s test seams, phase timing and
     /// connection hook. The defaults are the shared limiter and a plain read-locked connection.</para>
     /// </summary>
@@ -116,11 +116,12 @@ public partial class DuckDbInitializer
         var wait = ReadScope.Effective(cancellationToken);
         try
         {
-            var generation = ArchiveViewGeneration;
+            var generation = ArchiveRowsGeneration(table);
             var span = await ArchiveSpans.GetOrReadAsync(SpanKey(table, timeColumn), generation, async () =>
             {
+                /* A view built over files with none there now: a merge's swap can hide the only file for a moment, so the lock decides (#13953). */
                 var globs = ArchiveParquetGlobs(table);
-                if (globs.Count == 0)
+                if (globs.Count == 0 && string.IsNullOrEmpty(_viewSources.GetValueOrDefault(table)))
                 {
                     return new ArchiveSpan(null, null);
                 }
@@ -134,6 +135,14 @@ public partial class DuckDbInitializer
                 using var connection = open is not null
                     ? await open(timer, cancellationToken)
                     : await OpenSpanConnectionAsync(cancellationToken);
+
+                /* Listed again under the read lock: a merge during the wait can leave files the first list has no pattern for (#13953). */
+                globs = ArchiveParquetGlobs(table);
+                if (globs.Count == 0)
+                {
+                    return new ArchiveSpan(null, null);
+                }
+
                 using var command = connection.CreateCommand();
                 command.CommandText = $"SELECT MIN({timeColumn}), MAX({timeColumn}) FROM read_parquet({ParquetSourceSql(globs)}, union_by_name=true)";
                 using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -168,7 +177,7 @@ public partial class DuckDbInitializer
 
     /// <summary>
     /// #12229: reads the archive span of each pair of <paramref name="pairs"/> in turn, so the first analysis read after a start (or
-    /// an archive pass, which makes every span cold) finds them cached. Each is one <see cref="GetArchiveSpanAsync"/>, which logs its
+    /// an archive pass, which makes the span of each table it exported cold) finds them cached. Each is one <see cref="GetArchiveSpanAsync"/>, which logs its
     /// own failure, and the next pair is read. A cancellation ends the call quietly. Call it with no store lock held. Returns how many
     /// spans it read, not counting a pair the cache held for the current generation.
     /// </summary>
@@ -180,7 +189,7 @@ public partial class DuckDbInitializer
             foreach (var (table, column) in pairs)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var cold = !ArchiveViewDedups(table) && !ArchiveSpans.IsCurrent(SpanKey(table, column), ArchiveViewGeneration);
+                var cold = !ArchiveViewDedups(table) && !ArchiveSpans.IsCurrent(SpanKey(table, column), ArchiveRowsGeneration(table));
                 await GetArchiveSpanAsync(table, column, cancellationToken);
                 if (cold)
                 {

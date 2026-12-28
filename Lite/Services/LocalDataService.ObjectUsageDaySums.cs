@@ -289,11 +289,11 @@ AND   collection_time >= $2 - INTERVAL '1 day'/*BELOW*//*RECENT*/";
     /// <summary>
     /// The newest stamp in the window, below <paramref name="belowUtc"/> when given. An archive file can hold a newer one than the hot table
     /// (a backfill slice after a reset, an import), so it is the later of the hot table's and the whole view's, the view's read once per
-    /// archive generation (#12496). A whole-view stamp at or above the bound answers nothing, and the view is read below the bound.
+    /// archive rows generation (#12496). A whole-view stamp at or above the bound answers nothing, and the view is read below the bound.
     /// </summary>
     private async Task<DateTime?> ReadObjectUsageNewestCollectionAsync(int serverId, DateTime windowStartUtc, DateTime? belowUtc)
     {
-        var generation = _duckDb.ArchiveViewGeneration;
+        var generation = _duckDb.ArchiveRowsGeneration("query_store_stats");
         var stored = await _duckDb.ArchiveSpans.GetOrReadAsync(
             "object_usage_newest:" + serverId.ToString(CultureInfo.InvariantCulture), generation,
             async () => await ReadObjectUsageStoredNewestAsync(serverId)) as DateTime?;

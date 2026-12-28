@@ -28,7 +28,7 @@ public sealed partial class LocalDataService
     /// and oldest run (msdb history predates its collection), for one server or all, archived or hot. Null when none.
     /// The note previews any typed range, so it cannot use the window-bounded <see cref="GetJobHistoryDataStartAsync"/>.
     /// <para>Runs convert to UTC on the grid's clock (<see cref="ReadJobHistoryClockAsync"/>). Cached per scope and archive
-    /// view generation up to <see cref="ServerDataStartMaxAge"/>. The generation is sampled before the read, so a rebuild
+    /// rows generation up to <see cref="ServerDataStartMaxAge"/>. The generation is sampled before the read, so a change of rows
     /// mid-read is re-read.</para>
     /// </summary>
     public Task<DateTime?> GetOldestJobHistoryAsync(int? serverId, CancellationToken cancellationToken = default) =>
@@ -38,7 +38,7 @@ public sealed partial class LocalDataService
     public async Task<DateTime?> GetOldestJobHistoryAsync(
         int? serverId, IReadOnlyDictionary<int, ServerClock>? openTabClocks, CancellationToken cancellationToken = default)
     {
-        var generation = _duckDb.ArchiveViewGeneration;
+        var generation = _duckDb.ArchiveRowsGeneration("job_history");
         var scope = serverId ?? AllServersScope;
         if (_oldestJobHistory.TryGetValue(scope, out var cached)
             && cached.Generation == generation
