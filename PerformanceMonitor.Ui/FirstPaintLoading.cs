@@ -53,8 +53,14 @@ public sealed class FirstPaintLoading
 
     /// <summary>Ends the loading look on every surface under <paramref name="root"/> that the pass read and drew nothing on: those on
     /// screen, and those on the unpicked pages of a strip that is read whole. A time strip has its own read, which can end later, so it is
-    /// ended only when the pass <paramref name="failed"/>.</summary>
-    public void Resolve(DependencyObject? root, bool failed = false) => Walk(root, show: false, read: false, failed);
+    /// ended only when the pass <paramref name="failed"/>. A pass whose choice another pick replaced ends nothing (#13885).</summary>
+    public void Resolve(DependencyObject? root, bool failed = false)
+    {
+        if (!ReadChoice.IsOutdated)
+        {
+            Walk(root, show: false, read: false, failed);
+        }
+    }
 
     /// <summary>Whether the pass read <paramref name="child"/> although it is off screen.</summary>
     private bool PageIsRead(DependencyObject node, DependencyObject child, bool read)

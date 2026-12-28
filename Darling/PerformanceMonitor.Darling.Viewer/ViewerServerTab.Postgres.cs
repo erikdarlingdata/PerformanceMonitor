@@ -896,6 +896,7 @@ public partial class ViewerServerTab
             Section("kernel statistics", PgKernelStatsNote, 2, () => LoadPgKernelStatsAsync(startUtc, endUtc, timer), PgKernelStatsGrid),
             Section("captured plans", PgCapturedPlansNote, 2, () => LoadPgPlanCaptureAsync(startUtc, endUtc, timer), PgCapturedPlansGrid),
             Section("deadlocks", PgDeadlocksNote, 2, () => LoadPgDeadlocksAsync(startUtc, endUtc, timer), PgDeadlocksGrid),
+            Section("log summary", PgLogSummaryNote, 1, () => LoadPgLogSummaryAsync(startUtc, endUtc), PgLogSummaryGrid),
             Section("log events", PgLogEventsNote, 2, () => LoadPgLogEventsAsync(startUtc, endUtc, timer), PgLogEventsGrid),
             Section("instance events", PgInstanceEventsNote, () => LoadPgInstanceEventsAsync(startUtc, endUtc, timer), PgInstanceEventsGrid),
             TrendSection("database trend", PgDatabaseTrendNote, PgDatabaseTrendHost, 1, () => LoadPgDatabaseTrendAsync(startUtc, endUtc, timer)),
@@ -1285,10 +1286,12 @@ public partial class ViewerServerTab
 
         _pgLogWindow = (startUtc, endUtc);
         _pgLogChoice = PickedChoice;
-        /* Not awaited: a slow summary never holds the events grid. It catches its own failures. */
-        _ = ShowPgLogSummaryAsync(startUtc, endUtc);
         await ShowPgLogEventsAsync(startUtc, endUtc, timer);
     }
+
+    /// <summary>A section of its own: a slow summary never holds the events grid, and the load ends after both (#13885).</summary>
+    private Task LoadPgLogSummaryAsync(DateTime startUtc, DateTime endUtc) =>
+        PgCollectorIsGatedOff("pg_log_events") ? Task.CompletedTask : ShowPgLogSummaryAsync(startUtc, endUtc);
 
     private PgLogFilterChoice? _pgLogFilter;
     private (DateTime Start, DateTime End) _pgLogWindow;

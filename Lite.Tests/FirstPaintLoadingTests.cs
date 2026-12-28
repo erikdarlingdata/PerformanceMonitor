@@ -229,7 +229,7 @@ public sealed class FirstPaintLoadingTests
             Assert.Null(message.Clip);
         });
 
-    /// <summary>#13885: an answer read for the choice before changes nothing, a pass that ends without an answer shows no old rows, and the
+    /// <summary>#13885: an answer read for the choice before changes nothing, nor does the end of its pass. A pass that ends without an answer shows no old rows, and the
     /// next good read shows its rows, also when it answers with the list the grid already holds.</summary>
     [Fact]
     public void AnOlderAnswerKeepsLoading_AndAReadThatNeverAnswers_ShowsNoOldRows() =>
@@ -248,6 +248,12 @@ public sealed class FirstPaintLoadingTests
                 rows.UpdateData(answer);
             }
 
+            void EndPass(string readFor)
+            {
+                ReadChoice.Enter(first, _ => readFor == choice);
+                first.Resolve(cell);
+            }
+
             first.Show(cell);
             Answer("day", day);
             choice = "week";
@@ -260,7 +266,9 @@ public sealed class FirstPaintLoadingTests
             try
             {
                 StaTestThread.ShowOffScreen(window);
-                first.Resolve(cell);
+                EndPass("day");
+                Assert.True(EmptyState.IsShowingLoading(grid));
+                EndPass("week");
                 Assert.False(EmptyState.IsShowingLoading(grid));
                 Assert.Empty(Names(grid));
 
