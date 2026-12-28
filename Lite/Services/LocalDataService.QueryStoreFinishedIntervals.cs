@@ -63,7 +63,10 @@ public sealed partial class LocalDataService
             periods.Add(await PeriodAsync(start.AddDays(-shiftDays), before < start ? before : start));
         }
 
-        return QueryStoreFinishedIntervals.Resolve(start, end, newest, periods, lastReads, databaseNames);
+        var window = QueryStoreFinishedIntervals.Resolve(start, end, newest, periods, lastReads, databaseNames);
+        return window.HasInterval
+            ? window.WithSkipped(await ReadQueryStoreHolesAsync(connection, serverId, start.AddDays(-Math.Max(shiftDays, 0)), end), shiftDays, databaseNames)
+            : window;
     }
 
     /// <summary>

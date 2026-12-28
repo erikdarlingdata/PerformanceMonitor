@@ -435,7 +435,8 @@ public sealed partial class DarlingMcpDataTools
     /// <paramref name="compareShiftDays"/> is how far the two halves are apart, so each half knows the interval lengths of both (#13437).
     /// <paramref name="read"/> is that read over the databases, the hours and the end it is given. An empty answer names the end under <c>hints.compared_through</c>.
     /// <c>left_out_databases</c> and <c>left_out_note</c>, in the answer or its hints, name the databases that are not compared or are compared up to an
-    /// earlier end. <c>no_data_note</c> says which databases are not compared because this half has no data of them, and <c>compared_databases</c> names the
+    /// earlier end. The note also counts the databases with a skipped time range in either half (#13931), which stay compared and are not named.
+    /// <c>no_data_note</c> says which databases are not compared because this half has no data of them, and <c>compared_databases</c> names the
     /// only compared ones when the others have no names here. <c>counted_from</c> is where the counted intervals start when the store holds only a part of the window. <c>compared_hours</c> is the
     /// window's length when that is not <paramref name="hoursBack"/>, and on a row the length its own database was read over when that is another one.
     /// The window's own facts are the first read's: <paramref name="listRead"/> is that read answering a list also without rows (#13437).
@@ -561,7 +562,7 @@ public sealed partial class DarlingMcpDataTools
             return McpHelpers.FormatError("get_query_store_top", ex);
         }
 
-        var note = string.Join(" ", new[] { window.LeftOutNote, window.LateNote }.Where(text => text.Length > 0));
+        var note = string.Join(" ", new[] { window.LeftOutNote, window.LateNote, window.SkippedNote }.Where(text => text.Length > 0));
         var holder = reply;
         if ((string?)reply["status"] is "empty" or "unavailable")
         {

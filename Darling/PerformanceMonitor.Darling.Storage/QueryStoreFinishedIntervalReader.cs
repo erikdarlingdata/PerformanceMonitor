@@ -157,6 +157,14 @@ public static class QueryStoreFinishedIntervalReader
         AND   ($3::text[] IS NULL OR h.database_name = ANY($3))
         """;
 
+    /// <summary>#13931: per database, the ranges collection skipped and the backfill has not read yet: $1 server, $2 and $3 the range of both periods.</summary>
+    public static readonly string SkippedRangesSql = $"""
+        WITH {QueryStoreTrendOpenInterval.HolesCte}
+        SELECT h.name, lower(r.skipped), upper(r.skipped)
+        FROM holes AS h
+        CROSS JOIN LATERAL unnest(h.ranges) AS r(skipped)
+        """;
+
     /// <summary>The compared window for a picked range on one server. <paramref name="shiftDays"/>: how many days before it the baseline is (#13437), 0 for none.</summary>
     public static async Task<QueryStoreFinishedIntervals.Window> ResolveAsync(
         NpgsqlConnection connection, int serverId, DateTime start, DateTime end, int shiftDays, IReadOnlyCollection<string>? databases, int commandTimeoutSeconds,
@@ -269,7 +277,26 @@ public static class QueryStoreFinishedIntervalReader
             periods.Add(await PeriodAsync(start.AddDays(-shiftDays), before < start ? before : start));
         }
 
-        return QueryStoreFinishedIntervals.Resolve(start, end, newest, periods, lastReads, databases);
+        var window = QueryStoreFinishedIntervals.Resolve(start, end, newest, periods, lastReads, databases);
+        if (!window.HasInterval)
+        {
+            return window;
+        }
+
+        var skipped = new List<(string Database, DateTime From, DateTime To)>();
+        await using (var command = new NpgsqlCommand(SkippedRangesSql, connection) { CommandTimeout = commandTimeoutSeconds })
+        {
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(Time(start.AddDays(-Math.Max(shiftDays, 0))));
+            command.Parameters.Add(Time(end));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                skipped.Add((reader.GetString(0), reader.GetDateTime(1), reader.GetDateTime(2)));
+            }
+        }
+
+        return window.WithSkipped(skipped, shiftDays, databases);
     }
 
     /// <summary>
