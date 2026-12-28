@@ -747,6 +747,12 @@ public class ArchiveService
     }
 
     /* What tells a file from another one put in its place under the same name. */
+    /// <summary>
+    /// Held while an import puts one file in place, and while a swap checks its inputs and replaces them (#13953). An import does not wait
+    /// for the store's write lock for every file (#12743), so that lock does not keep it out of a swap. Taken inside the write lock, never around it.
+    /// </summary>
+    internal static readonly object PlacementGate = new();
+
     private static (string Path, long Length, DateTime WrittenUtc) FileMark(string path)
     {
         var file = new FileInfo(path);
@@ -1926,23 +1932,27 @@ COPY (
                 var rowsKept = MergeKeptEveryRow(sourcePaths, batchOutputs.Select(o => o.TempPath));
                 using (_duckDb.AcquireWriteLock(WriteLockBudget))
                 {
-                    /* Retention deletes an input, and an import or a repair replaces one, under this lock: the swap would bring back
-                       the rows the merge read before that (#13953). The files stay for a later pass. */
-                    if (!sourcePaths.Select(FileMark).SequenceEqual(asRead))
+                    int removed;
+                    lock (PlacementGate)
                     {
-                        changedGroups++;
-                        foreach (var (tempPath, _) in batchOutputs)
+                        /* Retention deletes an input, and an import or a repair replaces one: the swap would bring back the rows the
+                           merge read before that (#13953). The files stay for a later pass. */
+                        if (!sourcePaths.Select(FileMark).SequenceEqual(asRead))
                         {
-                            File.Delete(tempPath);
+                            changedGroups++;
+                            foreach (var (tempPath, _) in batchOutputs)
+                            {
+                                File.Delete(tempPath);
+                            }
+
+                            _logger?.LogInformation("Compaction of {Month}/{Table} ({Count} files) deferred: a file changed while it was merged. The group is merged on a later pass", month, table, files.Count);
+                            continue;
                         }
 
-                        _logger?.LogInformation("Compaction of {Month}/{Table} ({Count} files) deferred: a file changed while it was merged. The group is merged on a later pass", month, table, files.Count);
-                        continue;
+                        /* A view that has left a file out shows other rows after the swap (#13953). */
+                        rowsKept = rowsKept && _duckDb.ArchiveViewReads(table, _duckDb.ArchiveParquetGlobs(table));
+                        removed = SwapCompactionOutputs(month, table, sourcePaths, batchOutputs);
                     }
-
-                    /* A view that has left a file out shows other rows after the swap (#13953). */
-                    rowsKept = rowsKept && _duckDb.ArchiveViewReads(table, _duckDb.ArchiveParquetGlobs(table));
-                    var removed = SwapCompactionOutputs(month, table, sourcePaths, batchOutputs);
 
                     foreach (var (reason, skippedPath) in pendingRecutSkips)
                     {
@@ -2429,15 +2439,19 @@ COPY (
 
                 using (_duckDb.AcquireWriteLock(WriteLockBudget))
                 {
-                    /* Retention deletes an expired file under this lock, and an import or a repair replaces one: the swap would
-                       bring back the rows the cut read before that. */
-                    if (FileMark(path) != asRead)
+                    lock (PlacementGate)
                     {
-                        File.Delete(tempPath);
-                        continue;
+                        /* Retention deletes an expired file, and an import or a repair replaces one: the swap would bring back the
+                           rows the cut read before that. */
+                        if (FileMark(path) != asRead)
+                        {
+                            File.Delete(tempPath);
+                            continue;
+                        }
+
+                        SwapCompactionOutputs(period, table, [path], [(tempPath, path)]);
                     }
 
-                    SwapCompactionOutputs(period, table, [path], [(tempPath, path)]);
                     if (File.Exists(SwapJournalPathFor(period, table)))
                     {
                         _duckDb.BumpArchiveRows(table);

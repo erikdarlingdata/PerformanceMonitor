@@ -307,13 +307,17 @@ SELECT
             File.Copy(sourceFile, staged);
             CopyStepForTests?.Invoke(ImportCopyStep.Staged);
 
-            /* Under the write lock, a Query Store file with its second generation move: a read that holds the read lock over several
-               statements sees the store before the file or after it (#12743), and so does a merge's swap (#13953). The byte copy is outside it. */
-            using (_duckDb.AcquireWriteLock())
+            /* A Query Store file is placed under the write lock together with the second generation move: a read that holds the read lock
+               over several statements sees the store before the file or after it, never both (#12743). The byte copy is outside it. */
+            using (queryStore ? _duckDb.AcquireWriteLock() : null)
             {
                 try
                 {
-                    File.Move(staged, destPath, overwrite: true);
+                    lock (ArchiveService.PlacementGate)
+                    {
+                        File.Move(staged, destPath, overwrite: true);
+                    }
+
                     placed = true;
                 }
                 finally
