@@ -569,12 +569,15 @@ public static class ParquetCompaction
         return cmd.ExecuteScalar() as string;
     }
 
-    internal static long RowCount(string path)
+    internal static long RowCount(string path) => RowCount([path]);
+
+    /* By name, as the merge reads them: files of one group can come from builds with other columns. */
+    internal static long RowCount(IEnumerable<string> paths)
     {
         using var con = new DuckDBConnection("DataSource=:memory:");
         con.Open();
         using var cmd = con.CreateCommand();
-        cmd.CommandText = $"SELECT count(*) FROM read_parquet('{EscapeSqlPath(path)}')";
+        cmd.CommandText = $"SELECT count(*) FROM read_parquet([{string.Join(", ", paths.Select(p => $"'{EscapeSqlPath(p)}'"))}], union_by_name = true)";
         return Convert.ToInt64(cmd.ExecuteScalar());
     }
 

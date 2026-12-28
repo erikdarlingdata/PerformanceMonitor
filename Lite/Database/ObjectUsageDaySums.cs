@@ -423,9 +423,9 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
     /// <summary>What a server's old rows (the days before the recent ones) counted at a pass: a change means a day of them may have changed.</summary>
     private readonly record struct Watermark(long Rows, long? MaxCollectionId);
 
-    /// <summary>A server's old-days watermark at its last pass, the pass's day range and archive view generation, and the old days that pass found due
+    /// <summary>A server's old-days watermark at its last pass, the pass's day range and archive rows generation, and the old days that pass found due
     /// and left unbuilt (#12516). While all four match the next pass, the due scan reads only the recent days and takes those days as due, so a backfill
-    /// does not rescan from the floor. A new day range (the day rolled over) or a moved generation (the archive or a reset moved rows) drops it.</summary>
+    /// does not rescan from the floor. A new day range (the day rolled over) or a moved generation (Query Store rows entered or left the archive) drops it.</summary>
     private sealed record Resume(Watermark Mark, DateTime Floor, DateTime RecentFrom, long Generation, List<(DateTime Day, long Rows)> UnbuiltDays);
 
     /// <summary>The resume point each store's builder keeps per server.</summary>

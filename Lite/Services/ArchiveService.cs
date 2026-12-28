@@ -737,7 +737,7 @@ public class ArchiveService
     {
         try
         {
-            return inputs.Sum(ParquetCompaction.RowCount) == outputs.Sum(ParquetCompaction.RowCount);
+            return ParquetCompaction.RowCount(inputs) == ParquetCompaction.RowCount(outputs);
         }
         catch (Exception ex)
         {
@@ -746,13 +746,13 @@ public class ArchiveService
         }
     }
 
-    /* What tells a file from another one put in its place under the same name. */
     /// <summary>
     /// Held while an import puts one file in place, and while a swap checks its inputs and replaces them (#13953). An import does not wait
     /// for the store's write lock for every file (#12743), so that lock does not keep it out of a swap. Taken inside the write lock, never around it.
     /// </summary>
     internal static readonly object PlacementGate = new();
 
+    /* What tells a file from another one put in its place under the same name. */
     private static (string Path, long Length, DateTime WrittenUtc) FileMark(string path)
     {
         var file = new FileInfo(path);
