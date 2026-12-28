@@ -8,7 +8,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Darling.Tests;
 using System.Windows;
@@ -81,13 +83,13 @@ public sealed class ViewerParallelLoadTests
         var text = ViewerLoadTimer.DescribeParts(
         [
             new("p", "quick", 5, 10),
-            new("p", "slow", 0, 900, 300),
-            new("p", "health", 10, 2000, null, "joined"),
+            new("p", "slow", 0, 900, 300, Steps: "main 600"),
+            new("p", "health", 10, 2000, null, "joined", "inputs 900, main 1000"),
             new("p", "middle", 100, 500),
         ]);
 
         Assert.Equal(
-            "slowest health 1990 ms, slow 900 ms, middle 400 ms; from-to quick 5-10, middle 100-500, slow 0-900 connection 300, health 10-2000 joined",
+            "slowest health 1990 ms (inputs 900, main 1000), slow 900 ms, middle 400 ms; from-to quick 5-10, middle 100-500, slow 0-900 connection 300, health 10-2000 joined",
             text);
     }
 
@@ -182,6 +184,74 @@ VALUES (1, 'memory_clerks', 720, NULL, TRUE)");
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
+    }
+
+    /// <summary>#13938: the trips of a first health read, and the same rows from a rollup with a missing hour, after a failed batch and without a
+    /// rollup. One collector fails and recovers, one stops storing rows, so both follow-ups have something to ask.</summary>
+    [Fact]
+    public async Task TheFleetHealthRead_MakesFourTrips_AndItsRowsAreTheSameOnEveryPath()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = await CollectionHealthAggregateTests.OpenStoreAsync(ct);
+        Assert.SkipWhen(store is null, "Set DARLING_TEST_PG to a Postgres connection string with TimescaleDB to run the fleet health trip test.");
+        var (scratch, connection, jobId) = store!.Value;
+        await using var _s = scratch;
+        await using var _c = connection;
+        await DarlingMcpTestData.RegisterServerAsync(connection, 1, "s1", ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER (), 1, 's1', c.name, (now() AT TIME ZONE 'UTC') - INTERVAL '2 minutes' - g * INTERVAL '1 hour', 1,
+       CASE WHEN c.name = 'memory_clerks' AND g > 2 AND g % 2 = 0 THEN 'ERROR' ELSE 'SUCCESS' END,
+       CASE WHEN c.name = 'deadlocks' AND g < 96 THEN 0 ELSE 5 END
+FROM (VALUES ('memory_clerks'), ('deadlocks')) AS c(name)
+CROSS JOIN generate_series(0, 140) AS g");
+        await CollectionHealthAggregateTests.RunPolicyAsync(connection, jobId, ct);
+        var threeDaysAgo = DateTime.UtcNow.AddMinutes(-2).AddDays(-3);
+        await CollectionHealthAggregateTests.DeleteOneBucketAsync(connection, threeDaysAgo.Date.AddHours(threeDaysAgo.Hour), ct);
+
+        var trips = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                if (!activity.DisplayName.StartsWith("CONNECT", StringComparison.Ordinal)
+                    && activity.TagObjects.Any(t => t.Value is string value && value == scratch.DatabaseName))
+                {
+                    Interlocked.Increment(ref trips);
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        /* A viewer each time, because the answer is kept for 20 s. */
+        async Task<(string[] Rows, int Trips)> ReadAsync(string source)
+        {
+            Interlocked.Exchange(ref trips, 0);
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var (read, from) = viewer.StartFleetCollectionHealthRead(ct);
+            var byServer = await read;
+            Assert.Equal(source, from());
+            return (byServer[1].OrderBy(r => r.CollectorName, StringComparer.Ordinal)
+                .Select(r => $"{r.CollectorName} {r.TotalRuns} {r.ErrorCount} {r.TrailingSuccessRuns} {r.ObservedQuietRuns} {r.HealthStatus}").ToArray(),
+                Volatile.Read(ref trips));
+        }
+
+        var withHole = await ReadAsync("started here");
+        Assert.StartsWith("deadlocks 141 0 0 96 ", withHole.Rows[0], StringComparison.Ordinal);
+        Assert.StartsWith("memory_clerks 141 69 3  ", withHole.Rows[1], StringComparison.Ordinal);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.config_collector_run_times RENAME TO run_times_away");
+        Assert.Equal(withHole.Rows, (await ReadAsync("started here one by one")).Rows);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.run_times_away RENAME TO config_collector_run_times");
+
+        await CollectionHealthAggregateTests.DropAggregateAsync(connection, ct);
+        var withoutRollup = await ReadAsync("started here");
+        Assert.Equal(withHole.Rows, withoutRollup.Rows);
+
+        /* First statements, missing hours, main read, newest runs. Without a rollup no hour can be missing. */
+        Assert.Equal((4, 3), (withHole.Trips, withoutRollup.Trips));
     }
 
     [Fact]

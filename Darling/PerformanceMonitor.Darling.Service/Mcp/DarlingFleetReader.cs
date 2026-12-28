@@ -2365,22 +2365,23 @@ FROM (
         var composedSql = plan.Usable ? CollectionHealthRollupSupport.ComposeFleetSql(FleetCollectionHealthSql, plan.HoleHours) : null;
         var rows = new List<(int ServerId, CollectorHealth Health)>();
         {
-            /* #8570: the read runs in a short transaction of its own with a larger work_mem (as #5812 does), so a store left at the
-               4 MB default does not pick a sort-based aggregate for the grouping; the scope is disposed after the reader closes. */
-            await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken);
-            await using var command = workMemScope.CreateCommand(composedSql ?? FleetCollectionHealthSql);
-            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            AddTimestamp(command, windowStart);
+            /* #8570: the read runs with a larger work_mem in the transaction of its own batch (as #5812 does), so a store left at the
+               4 MB default does not pick a sort-based aggregate for the grouping. */
+            await using var batch = postgres.CreateBatch();
+            batch.Timeout = McpCommandDeadlines.ReadSeconds;
+            var command = CollectionHealthRollupSupport.AddWorkMemRead(batch, composedSql ?? FleetCollectionHealthSql);
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
             if (plan.Usable)
             {
-                AddTimestamp(command, headEnd);
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = headEnd });
                 if (plan.HoleHours.Count > 0)
                 {
                     command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = plan.HoleHours as DateTime[] ?? plan.HoleHours.ToArray() });
                 }
             }
-            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            await using (var reader = await batch.ExecuteReaderAsync(cancellationToken))
             {
+                await reader.NextResultAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
                     var serverId = reader.GetInt32(0);
@@ -2397,11 +2398,14 @@ FROM (
 
         /* #5666: the plain aggregates above cannot see a collector's newest runs, so a collector that recovered
            would band WARNING here beside a server tab that says HEALTHY. The streak is read for only the rows whose
-           band it could change, in ONE follow-up statement after the aggregate's reader has closed (one
+           band it could change, in ONE follow-up trip with the quiet runs (#13938) after the aggregate's reader has closed (one
            connection at a time), and not at all when no row needs it. The aggregate itself stays plain: no
            fleet-wide sort of a week of collection_log in front of its GROUP BY (#3735). */
-        await ApplyTrailingSuccessRunsAsync(postgres, rows, windowStart, cancellationToken);
-        await ApplyObservedQuietRunsAsync(postgres, rows, windowStart, now, cancellationToken);
+        await using (var newestRuns = postgres.CreateBatch())
+        {
+            newestRuns.Timeout = McpCommandDeadlines.ReadSeconds;
+            await ApplyNewestRunsAsync(newestRuns, rows, windowStart, now, cancellationToken);
+        }
 
         foreach (var (serverId, health) in rows)
         {
@@ -2468,11 +2472,13 @@ FROM (
     }
 
     /// <summary>#5666: sets <see cref="CollectorHealth.TrailingSuccessRuns"/> where the newest runs could change the band,
-    /// using the per-server read's streak definition. Other rows keep 0.</summary>
-    internal static async Task ApplyTrailingSuccessRunsAsync(
-        NpgsqlDataSource postgres,
+    /// using the per-server read's streak definition, and what <see cref="ApplyObservedQuietRunsAsync"/> sets, in one trip
+    /// (<see cref="CollectorNewestRuns"/>). Other rows keep 0.</summary>
+    internal static async Task ApplyNewestRunsAsync(
+        NpgsqlBatch batch,
         IReadOnlyList<(int ServerId, CollectorHealth Health)> rows,
         DateTime windowStart,
+        DateTime nowUtc,
         CancellationToken cancellationToken)
     {
         var pairs = new List<(int ServerId, string CollectorName)>();
@@ -2484,13 +2490,8 @@ FROM (
             }
         }
 
-        if (pairs.Count == 0)
-        {
-            return;
-        }
-
-        var streaks = await CollectorTrailingRuns.ReadAsync(
-            postgres, pairs, windowStart, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        var (streaks, quietGaps) = await CollectorNewestRuns.ReadAsync(
+            batch, pairs, ObservedQuietRequests(rows, nowUtc), windowStart, cancellationToken);
         foreach (var (serverId, h) in rows)
         {
             if (streaks.TryGetValue((serverId, h.CollectorName), out var streak))
@@ -2498,6 +2499,8 @@ FROM (
                 h.TrailingSuccessRuns = streak;
             }
         }
+
+        SetObservedQuietRuns(rows, quietGaps);
     }
 
     /// <summary>#7242: sets the exact quiet-run counts on rows that need them. The aggregate's elapsed/cadence estimate
@@ -2507,7 +2510,12 @@ FROM (
         IReadOnlyList<(int ServerId, CollectorHealth Health)> rows,
         DateTime windowStart,
         DateTime nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        SetObservedQuietRuns(rows, await CollectorObservedQuietRuns.ReadAsync(
+            postgres, ObservedQuietRequests(rows, nowUtc), windowStart, McpCommandDeadlines.ReadSeconds, cancellationToken));
+
+    private static List<(int ServerId, string CollectorName, DateTime? BreakTime)> ObservedQuietRequests(
+        IReadOnlyList<(int ServerId, CollectorHealth Health)> rows, DateTime nowUtc)
     {
         var requests = new List<(int ServerId, string CollectorName, DateTime? BreakTime)>();
         foreach (var (serverId, h) in rows)
@@ -2518,13 +2526,13 @@ FROM (
             }
         }
 
-        if (requests.Count == 0)
-        {
-            return;
-        }
+        return requests;
+    }
 
-        var counts = await CollectorObservedQuietRuns.ReadAsync(
-            postgres, requests, windowStart, McpCommandDeadlines.ReadSeconds, cancellationToken);
+    private static void SetObservedQuietRuns(
+        IReadOnlyList<(int ServerId, CollectorHealth Health)> rows,
+        Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps> counts)
+    {
         foreach (var (serverId, h) in rows)
         {
             if (counts.TryGetValue((serverId, h.CollectorName), out var gaps))

@@ -339,6 +339,18 @@ FROM n CROSS JOIN LATERAL generate_series(n.u - INTERVAL '{days - 1} days', n.u,
             }
 
             Assert.Equal(serverValue, await ShowWorkMemAsync());
+
+            /* #13938: the one-trip form of the same. */
+            await using (var batch = pooled.CreateBatch())
+            {
+                CollectionHealthRollupSupport.AddWorkMemRead(batch, "SELECT current_setting('work_mem')");
+                await using var reader = await batch.ExecuteReaderAsync(ct);
+                Assert.True(await reader.NextResultAsync(ct));
+                Assert.True(await reader.ReadAsync(ct));
+                Assert.Equal("64MB", reader.GetString(0));
+            }
+
+            Assert.Equal(serverValue, await ShowWorkMemAsync());
         });
 
     /// <summary>The scope only raises (#10111): a session at 4MB reads 64MB inside it, a session already above 64MB keeps its own

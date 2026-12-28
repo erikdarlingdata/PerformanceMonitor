@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -64,23 +65,9 @@ CROSS JOIN LATERAL
     ) x
 ) r";
 
-    /// <summary>
-    /// Reads the streak for each pair. Returns an empty map without touching the store when
-    /// <paramref name="pairs"/> is empty. A pair with no runs in the window is absent from the map (read as 0).
-    /// </summary>
-    public static async Task<Dictionary<(int ServerId, string CollectorName), long>> ReadAsync(
-        NpgsqlDataSource dataSource,
-        IReadOnlyList<(int ServerId, string CollectorName)> pairs,
-        DateTime windowStart,
-        int commandTimeoutSeconds,
-        CancellationToken cancellationToken)
+    /// <summary><see cref="FleetStreakSql"/> with <paramref name="pairs"/> bound, for a batch.</summary>
+    internal static NpgsqlBatchCommand CreateBatchCommand(IReadOnlyList<(int ServerId, string CollectorName)> pairs, DateTime windowStart)
     {
-        var streaks = new Dictionary<(int ServerId, string CollectorName), long>();
-        if (pairs.Count == 0)
-        {
-            return streaks;
-        }
-
         var serverIds = new int[pairs.Count];
         var collectors = new string[pairs.Count];
         for (var i = 0; i < pairs.Count; i++)
@@ -89,15 +76,21 @@ CROSS JOIN LATERAL
             collectors[i] = pairs[i].CollectorName;
         }
 
-        await using var command = dataSource.CreateCommand(FleetStreakSql);
-        command.CommandTimeout = commandTimeoutSeconds;
+        var command = new NpgsqlBatchCommand(FleetStreakSql);
         command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = serverIds });
         command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = collectors });
         command.Parameters.Add(new NpgsqlParameter<DateTime>
         {
             TypedValue = DateTime.SpecifyKind(windowStart, DateTimeKind.Unspecified)
         });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        return command;
+    }
+
+    /// <summary>The streak of each pair, from the reader's current result. A pair with no runs in the window is absent (read as 0).</summary>
+    internal static async Task<Dictionary<(int ServerId, string CollectorName), long>> ReadRowsAsync(
+        NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var streaks = new Dictionary<(int ServerId, string CollectorName), long>();
         while (await reader.ReadAsync(cancellationToken))
         {
             streaks[(reader.GetInt32(0), reader.GetString(1))] =
@@ -105,5 +98,52 @@ CROSS JOIN LATERAL
         }
 
         return streaks;
+    }
+}
+
+/// <summary>#13938: the two follow-ups of a fleet health read, the streaks (<see cref="CollectorTrailingRuns"/>) and the quiet runs
+/// (<see cref="CollectorObservedQuietRuns"/>), in one trip. Neither needs the other's answer.</summary>
+public static class CollectorNewestRuns
+{
+    /// <summary>Runs what is asked for as <paramref name="batch"/>, which the caller has made empty with its own timeout. Without a pair and a
+    /// request the store is not touched.</summary>
+    public static async Task<(Dictionary<(int ServerId, string CollectorName), long> Streaks,
+        Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps> QuietGaps)> ReadAsync(
+        NpgsqlBatch batch,
+        IReadOnlyList<(int ServerId, string CollectorName)> streakPairs,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime? BreakTime)> quietRequests,
+        DateTime windowStart,
+        CancellationToken cancellationToken)
+    {
+        var streaks = new Dictionary<(int ServerId, string CollectorName), long>();
+        var quietGaps = new Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps>();
+        if (streakPairs.Count > 0)
+        {
+            batch.BatchCommands.Add(CollectorTrailingRuns.CreateBatchCommand(streakPairs, windowStart));
+        }
+
+        if (quietRequests.Count > 0)
+        {
+            batch.BatchCommands.Add(CollectorObservedQuietRuns.CreateBatchCommand(quietRequests, windowStart));
+        }
+
+        if (batch.BatchCommands.Count == 0)
+        {
+            return (streaks, quietGaps);
+        }
+
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        if (streakPairs.Count > 0)
+        {
+            streaks = await CollectorTrailingRuns.ReadRowsAsync(reader, cancellationToken);
+            await reader.NextResultAsync(cancellationToken);
+        }
+
+        if (quietRequests.Count > 0)
+        {
+            quietGaps = await CollectorObservedQuietRuns.ReadRowsAsync(reader, cancellationToken);
+        }
+
+        return (streaks, quietGaps);
     }
 }
