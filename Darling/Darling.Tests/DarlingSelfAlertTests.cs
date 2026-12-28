@@ -5676,6 +5676,72 @@ public sealed class DarlingSelfAlertTests
         Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("AG Failover", o.MetricName));
     }
 
+    /* ---------------- #13889: without a cluster, the id is a hash of the group's name ---------------- */
+
+    private const string NoClusterAg = "DAG1";
+    private const string NoClusterGroup = "D246DD5F-086B-2E18-F0EE-184A612FFB53";
+
+    [Fact]
+    public async Task TwoGroupsOfOneNameWithoutACluster_EachHasItsOwnJudge()
+    {
+        var h = new Harness();
+        var e = h.Build();
+        AgReplicaReading[] Group(string primary, string secondary, string connected = "CONNECTED") =>
+        [
+            ReplicaRow(role: "PRIMARY", replica: primary, ag: NoClusterAg, isLocal: true, groupId: NoClusterGroup),
+            ReplicaRow(connected: connected, replica: secondary, ag: NoClusterAg, isLocal: false, groupId: NoClusterGroup),
+        ];
+        AgDatabaseReading[] Databases(string replica, bool suspended = false) =>
+            [DatabaseRow(suspended: suspended, replica: replica, ag: NoClusterAg, groupId: NoClusterGroup)];
+
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", Group("A1", "A2"), Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", Databases("A2"), Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", Group("B1", "B2"), Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerB, "B1", Databases("B2"), Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", Group("A1", "A2"), Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerA, "A1", Databases("A2"), Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", Group("B1", "B2", connected: "DISCONNECTED"), Ct);
+        await e.ApplyAgDatabaseHealthAsync(ServerB, "B1", Databases("B2", suspended: true), Ct);
+
+        Assert.Equal(
+            new[] { "AG Replica Disconnected", DarlingSelfAlertEvaluator.AgDatabaseSuspendedMetric },
+            h.Deliverer.Outcomes.Select(o => o.MetricName));
+        Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("B1", o.ServerName));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OneGroupWithoutACluster_SeenFromBothNodes_ReportsItsFailoverOnce(bool newPrimaryFirst)
+    {
+        var h = new Harness();
+        var e = h.Build();
+        AgReplicaReading Row(string replica, string role, string local) =>
+            ReplicaRow(role: role, replica: replica, ag: NoClusterAg, isLocal: replica == local, groupId: NoClusterGroup);
+
+        await e.ApplyAgReplicaHealthAsync(ServerA, "NODE1", new[] { Row("NODE1", "PRIMARY", "NODE1"), Row("NODE2", "SECONDARY", "NODE1") }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "NODE2", new[] { Row("NODE2", "SECONDARY", "NODE2") }, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        /* NODE2 is the primary now, and NODE1 sees only itself. */
+        for (var i = 0; i < 4; i++)
+        {
+            if ((i % 2 == 0) == newPrimaryFirst)
+            {
+                await e.ApplyAgReplicaHealthAsync(ServerB, "NODE2", new[] { Row("NODE1", "SECONDARY", "NODE2"), Row("NODE2", "PRIMARY", "NODE2") }, Ct);
+            }
+            else
+            {
+                await e.ApplyAgReplicaHealthAsync(ServerA, "NODE1", new[] { Row("NODE1", "SECONDARY", "NODE1") }, Ct);
+            }
+        }
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count);
+        Assert.All(h.Deliverer.Outcomes, o => Assert.Equal("AG Failover", o.MetricName));
+    }
+
     /* A group dropped and created again under its name gets a new id. Its open alerts still end. */
     [Theory]
     [InlineData(false)]
