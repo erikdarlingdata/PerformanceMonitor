@@ -160,10 +160,21 @@ public partial class ServerTab : UserControl
         /* #13019: an older read draws nothing over this, and this draws nothing over a newer one. */
         var mine = _activeQueriesReads.BeginLoad(fromDate, toDate);
         var (includeMonitor, databases) = (ActiveQueriesIncludeMonitor, SelectedDatabaseFilter);
-        var snapshots = await StripReadAsync("ActiveQueries", fromDate, () => Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, fromDate, toDate, databases, includeMonitor: includeMonitor)));
+        List<QuerySnapshotRow> snapshots;
+        try
+        {
+            snapshots = await StripReadAsync("ActiveQueries", fromDate, () => Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, fromDate, toDate, databases, includeMonitor: includeMonitor)));
+        }
+        catch (Exception ex)
+        {
+            if (FailQueriesLoad(ActiveQueriesSubTabIndex, mine, ActiveQueriesSlicer, ex) is { } failure) ShowReadError(failure);
+            return;
+        }
+
         if (mine.TakeGrid())
         {
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
+            EndQueriesFailure(ActiveQueriesSubTabIndex, snapshots.Count);
             LiveLine.StoredRows(mine, DrillDownIndicatorText(fromDate, toDate, GetPickerZone()));
             LiveSnapshotIndicator.Text = LiveLine.Text;
         }
@@ -234,12 +245,23 @@ public partial class ServerTab : UserControl
         AppLogger.Info("DrillDown", $"Calling GetLatestQuerySnapshotsAsync with fromDate={fromDate:O}, toDate={toDate:O}");
         var mine = _activeQueriesReads.BeginLoad(fromDate, toDate);
         var (includeMonitor, databases) = (ActiveQueriesIncludeMonitor, SelectedDatabaseFilter);
-        var snapshots = await StripReadAsync("ActiveQueries", fromDate, () => Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, fromDate, toDate, databases, includeMonitor: includeMonitor)));
+        List<QuerySnapshotRow> snapshots;
+        try
+        {
+            snapshots = await StripReadAsync("ActiveQueries", fromDate, () => Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, fromDate, toDate, databases, includeMonitor: includeMonitor)));
+        }
+        catch (Exception ex)
+        {
+            if (FailQueriesLoad(ActiveQueriesSubTabIndex, mine, ActiveQueriesSlicer, ex) is { } failure) ShowReadError(failure);
+            return;
+        }
+
         AppLogger.Info("DrillDown", $"Got {snapshots.Count} snapshots");
 
         if (mine.TakeGrid())
         {
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
+            EndQueriesFailure(ActiveQueriesSubTabIndex, snapshots.Count);
             LiveLine.StoredRows(mine, DrillDownIndicatorText(fromDate, toDate, GetPickerZone()));
             LiveSnapshotIndicator.Text = LiveLine.Text;
         }

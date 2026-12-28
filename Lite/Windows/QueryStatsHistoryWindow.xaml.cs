@@ -72,7 +72,8 @@ public partial class QueryStatsHistoryWindow : Window
             async (db, qt, est, iso, ct) => await LivePlanDisplay.FilterAsync(await ActualPlanExecutor.ExecuteForActualPlanAsync(
                 _connectionString ?? "", db, qt, est, iso, isAzureSqlDb: false, timeoutSeconds: 0, ct,
                 productName: "SQL Server Performance Monitor Lite")),
-            serverName);
+            serverName,
+            describeError: ex => DuckDbMemoryLimitSetting.Describe(ex));
 
         _filterManager = new DataGridFilterManager<QueryStatsHistoryRow>(HistoryDataGrid);
         DataGridFilterColumns.AddFilterButtons(HistoryDataGrid, Filter_Click);
@@ -318,7 +319,7 @@ public partial class QueryStatsHistoryWindow : Window
         if (string.IsNullOrEmpty(_queryHash)) return new HistoryRowPlan(null, IsOther: false);
         return await HistoryRowPlan.FetchAsync(row?.QueryPlanHash, async planHash =>
         {
-            return await HistoryRowPlan.StoredThenLiveAsync(planHash,
+            return await HistoryRowPlan.StoredThenLiveAsync(
                 () => System.Threading.Tasks.Task.Run(() => _dataService.GetCachedQueryPlanAsync(_serverId, _queryHash, planHash, DatabaseOf(planHash))),
                 async () =>
                 {

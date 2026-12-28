@@ -80,7 +80,12 @@ public partial class WaitDrillDownWindow : Window
             async (db, qt, est, iso, ct) => await LivePlanDisplay.FilterAsync(await ActualPlanExecutor.ExecuteForActualPlanAsync(
                 _connectionString ?? "", db, qt, est, iso, isAzureSqlDb: false, timeoutSeconds: 0, ct,
                 productName: "SQL Server Performance Monitor Lite")),
-            serverName);
+            serverName,
+            describeError: ex =>
+            {
+                AppLogger.Warn("WaitDrillDown", $"[{serverName}] The plan of a row could not be read: {ex.Message}");
+                return DuckDbMemoryLimitSetting.Describe(ex);
+            });
 
         _filterManager = new DataGridFilterManager<QuerySnapshotRow>(ResultsDataGrid);
 
@@ -454,7 +459,7 @@ public partial class WaitDrillDownWindow : Window
         if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not QuerySnapshotRow row) return;
         /* #4239: the plan is read before the prompt, not passed as null — it feeds ReproScriptBuilder's SET-options
            extraction (ActualPlanExecutor, #233). #5639: it also feeds the data-modification check; the controller
-           reads it (a stored-plan read, nothing runs) and counts a failed read as no plan, which shows the warning. */
+           reads it (a stored-plan read, nothing runs), says when the read failed (#13796) and then counts it as no plan, which shows the warning. */
         await _planActions.GetActualPlanAsync(row.QueryText, row.DatabaseName ?? "",
             $"Actual Plan - SPID {row.SessionId}",
             fetchPlanXml: () => FetchSnapshotPlanAsync(row),

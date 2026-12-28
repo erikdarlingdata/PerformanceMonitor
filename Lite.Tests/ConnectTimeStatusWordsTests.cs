@@ -8,6 +8,7 @@
 
 using System;
 using System.IO;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitorLite.Controls;
@@ -81,10 +82,14 @@ public sealed class ConnectTimeStatusWordsTests
     }
 
     /// <summary>When the host says the first collection has finished, with or without a collection error, the header stops saying
-    /// "Connecting" at once and words itself from the refresh, instead of waiting for the next refresh pass.</summary>
-    [Fact]
-    public void TheServerTabHeader_StopsSayingConnecting_WhenTheFirstCollectionFinishes()
+    /// "Connecting" at once and words itself from the refresh, instead of waiting for the next refresh pass. A failed read that covers the
+    /// line meanwhile does not bring "Connecting" back when it is cleared (#13796).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheServerTabHeader_StopsSayingConnecting_WhenTheFirstCollectionFinishes(bool underAFailedRead)
     {
+        const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
         var dir = Path.Combine(Path.GetTempPath(), "ConnectTimeFinished_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
         try
@@ -96,7 +101,9 @@ public sealed class ConnectTimeStatusWordsTests
                 var tab = new ServerTab(server, duckDb, new CredentialResolver(new CredentialService(), null));
                 try
                 {
+                    if (underAFailedRead) typeof(ServerTab).GetMethod("ShowReadError", Private)!.Invoke(tab, ["Wait Stats could not be read."]);
                     tab.FirstCollectionFinished();
+                    if (underAFailedRead) typeof(ServerTab).GetMethod("ClearReadError", Private)!.Invoke(tab, null);
                     return ((TextBlock)tab.FindName("ConnectionStatusText")).Text;
                 }
                 finally
