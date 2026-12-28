@@ -25,6 +25,9 @@ public sealed class QueryTrendPoint
     public DateTime CollectionTime { get; set; }
     public double Value { get; set; }
     public long ExecutionCount { get; set; }
+
+    /// <summary>A Query Store point that was read only in part, which the chart marks with a ring (#13975).</summary>
+    public bool Partial { get; set; }
 }
 
 /// <summary>One routed Performance Trends series and what it covers (#3653).</summary>
