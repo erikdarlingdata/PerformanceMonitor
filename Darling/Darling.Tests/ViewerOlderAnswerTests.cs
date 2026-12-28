@@ -551,6 +551,7 @@ public sealed class ViewerOlderAnswerTests
         await UntilAsync(() => held.StripReads.Count == 2);
         held.StripReads[1].Answer();
         await load;
+        await SettleAsync();
         held.PickRange("1w");
         await SettleAsync();
         Assert.Equal((0, true, true), held.Shown);
