@@ -275,19 +275,11 @@ public partial class ServerTab : UserControl
         return text is not null && rowCount == 0 ? (text, Visibility.Visible) : ("", Visibility.Collapsed);
     }
 
-    /// <summary>
-    /// For a grid whose only message is its empty text (#12805): with no rows it says the note in place of
-    /// <paramref name="ownText"/>. A grid with rows reads nothing.
-    /// </summary>
-    private System.Threading.Tasks.Task ShowGridNoteAsync(
-        DataGrid grid, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range) =>
-        ShowGridNoteAsync(grid, rowCount, ownText, () => GridNoteAsync(collectorName, range));
-
-    /// <summary>The same for a grid whose own text is an all-clear: a range that was not watched says so in its place (#13447).</summary>
-    private System.Threading.Tasks.Task ShowWatchedGridNoteAsync(
-        DataGrid grid, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range, Func<bool>? isNewest = null) =>
-        ShowGridNoteAsync(grid, rowCount, ownText, async () =>
-            await GridNoteAsync(collectorName, range) ?? (await JudgeCollectorAsync(collectorName, range.StartUtc, range.EndUtc))?.Sentence, isNewest);
+    /// <summary><see cref="EmptyGridTextAsync"/> for a grid whose own text is an all-clear: a range that was not watched says so in its place (#13447).</summary>
+    private System.Threading.Tasks.Task<string> WatchedGridTextAsync(
+        PerformanceMonitor.Ui.StripGridReads.Ticket mine, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range) =>
+        !mine.IsNewest ? System.Threading.Tasks.Task.FromResult(ownText) : EmptyGridTextAsync(rowCount, ownText, async () =>
+            await GridNoteAsync(collectorName, range) ?? (await JudgeCollectorAsync(collectorName, range.StartUtc, range.EndUtc))?.Sentence);
 
     /// <summary>The note of an empty grid, or null. The whole-server note wins over everything but the engine's.</summary>
     private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName, (DateTime StartUtc, DateTime EndUtc)? range)
@@ -300,23 +292,27 @@ public partial class ServerTab : UserControl
             : note;
     }
 
-    internal static async System.Threading.Tasks.Task ShowGridNoteAsync(
-        DataGrid grid, int rowCount, string ownText, Func<System.Threading.Tasks.Task<string?>> readNote, Func<bool>? isNewest = null)
+    /// <summary>
+    /// The empty text of a grid whose only message it is (#12805): the note, else <paramref name="ownText"/>. Await it before the rows are bound,
+    /// so the grid never shows an all-clear that a later read takes back (#13934). Rows read nothing. A failed read makes no all-clear.
+    /// </summary>
+    internal static async System.Threading.Tasks.Task<string> EmptyGridTextAsync(
+        int rowCount, string ownText, Func<System.Threading.Tasks.Task<string?>> readNote)
     {
         if (rowCount > 0)
         {
-            PerformanceMonitor.Ui.EmptyState.SetText(grid, ownText);
-            return;
+            return ownText;
         }
 
-        var note = await readNote();
-
-        /* A newer read may have filled the grid meanwhile. */
-        if (grid.Items.Count > 0 || isNewest?.Invoke() == false)
-            return;
-
-        PerformanceMonitor.Ui.EmptyState.SetText(grid, note ?? ownText);
-        PerformanceMonitor.Ui.EmptyState.Show(grid, true);
+        try
+        {
+            return await readNote() ?? ownText;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"The watched range of an empty grid could not be read: {ex.Message}");
+            return PerformanceMonitor.Common.WatchVerdict.Unknown.Sentence ?? ownText;
+        }
     }
 
     /// <summary>The engine gap, skipped-run or never-ran sentence for an empty grid, or null. A failed read makes no claim.</summary>

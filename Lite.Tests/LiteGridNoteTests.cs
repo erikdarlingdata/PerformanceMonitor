@@ -8,10 +8,8 @@
 
 using System;
 using System.Threading.Tasks;
-using System.Windows.Controls;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Collectors;
-using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -55,16 +53,7 @@ VALUES ($1, $2, 'server', $3, $4, 'SUCCESS')";
             new LocalDataService(_fixture.DuckDb), ServerId, "server", false, "query_snapshots",
             default, 0, CollectorEngineCapability.UnknownEngineEdition);
 
-        return StaTestThread.Run(() =>
-        {
-            var grid = new DataGrid();
-            var cell = new Grid();
-            cell.Children.Add(grid);
-
-            /* The note is already read, so the task is done when it returns. */
-            ServerTab.ShowGridNoteAsync(grid, 0, Own, () => Task.FromResult(note)).GetAwaiter().GetResult();
-            return EmptyState.GetText(grid);
-        });
+        return await ServerTab.EmptyGridTextAsync(0, Own, () => Task.FromResult(note));
     }
 
     [Fact]

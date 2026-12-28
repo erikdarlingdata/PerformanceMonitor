@@ -36,12 +36,60 @@ public partial class FinOpsTab
         }
     }
 
+    /// <summary>
+    /// A read of panels that follow the server tab's database filter begins (#13934). A panel that holds no rows, or rows of another filter,
+    /// says that it is loading. Returns the filter, for the read.
+    /// </summary>
+    private IReadOnlyList<string>? BeginFilteredRead(int serverId, params FrameworkElement[] panels)
+    {
+        var filter = SelectedDatabaseFilter();
+        var key = DatabaseFilterSelection.Key(filter);
+        foreach (var panel in panels)
+        {
+            ReadParts[panel].Reading(key, (serverId, key));
+        }
+
+        return filter;
+    }
+
+    /// <summary><see cref="BeginFilteredRead"/> for the locking grid and its note, which also follow the database picked over them.</summary>
+    private IReadOnlyList<string>? BeginLockingRead(int serverId, string? db)
+    {
+        var filter = SelectedDatabaseFilter();
+        var pick = (db ?? "", DatabaseFilterSelection.Key(filter));
+        ReadParts[IndexLockingDataGrid].Reading(pick, (serverId, pick));
+        ReadParts[OptimizedLockingNoteText].Reading(pick, (serverId, pick));
+        return filter;
+    }
+
+    /// <summary>The panels that no filter changes say that they are loading until the first answer for <paramref name="serverId"/> (#13934).</summary>
+    private void SayFirstLoad(int serverId)
+    {
+        foreach (var panel in new[] { DatabaseResourcesDataGrid, ApplicationConnectionsDataGrid, IdleDatabasesDataGrid, TempdbPressureDataGrid,
+            WaitCategorySummaryDataGrid, ExpensiveQueriesDataGrid, MemoryGrantEfficiencyDataGrid, HighImpactDataGrid })
+        {
+            ReadParts[panel].Loading(serverId);
+        }
+    }
+
+    private string? _loadedFilter;
+
+    /// <summary>True when the picked server's database filter is another one than the last whole load read with.</summary>
+    private bool FilterChangedSinceLoad => _loadedFilter is not null && _loadedFilter != DatabaseFilterSelection.Key(SelectedDatabaseFilter());
+
     private static void EmptyRows<T>(DataGridFilterManager<T>? manager) where T : class => manager!.UpdateData(new List<T>());
 
     private static void HideNote(TextBlock note)
     {
         note.Text = "";
         note.Visibility = Visibility.Collapsed;
+    }
+
+    private void EmptySizeChart()
+    {
+        DbSizeChart.ItemsSource = null;
+        DbSizeChartGroup.Visibility = Visibility.Collapsed;
+        HideNote(DbSizeChartCaption);
     }
 
     private Dictionary<FrameworkElement, ReadPart> BuildReadParts() => new()
@@ -52,11 +100,10 @@ public partial class FinOpsTab
             SummaryContent.Visibility = Visibility.Collapsed;
             TopTotalGrid.ItemsSource = null;
             TopAvgGrid.ItemsSource = null;
-            DbSizeChart.ItemsSource = null;
-            DbSizeChartGroup.Visibility = Visibility.Collapsed;
-            HideNote(DbSizeChartCaption);
+            EmptySizeChart();
             ProvisioningTrendGrid.ItemsSource = null;
         }),
+        [DbSizeChart] = new(null, null, EmptySizeChart),
         [DatabaseResourcesDataGrid] = new(NoDatabaseResourcesMessage, DbResourcesCountIndicator, () => EmptyRows(_dbResourcesFilterMgr)),
         [StorageGrowthDataGrid] = new(NoStorageGrowthMessage, StorageCount(StorageDrillLevel.Parent), () => EmptyRows(_storageGrowthFilterMgr)),
         [ObjectGrowthDetailGrid] = new(ObjectGrowthNoDataMessage, StorageCount(StorageDrillLevel.Objects), () =>

@@ -84,9 +84,10 @@ public partial class FinOpsTab
     private async Task<bool> LoadFinOpsStorageGrowthAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
+        var filter = BeginFilteredRead(server, db: null, FinOpsStorageGrowthDataGrid);
         /* The answer binds behind an open drill too: Back shows these rows and starts no read. */
         return await _finopsStorageGrowthLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current)),
+            () => ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, filter, cancellationToken: ViewerReadScope.Current)),
             data => ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
             {
                 _finopsStorageGrowthFilterMgr!.UpdateData(data);

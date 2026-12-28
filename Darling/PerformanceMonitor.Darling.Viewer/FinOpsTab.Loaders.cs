@@ -136,6 +136,7 @@ public partial class FinOpsTab
 
         /* #8549: every sub-tab's reads are booked on this load's clock by name, and the line leads with the sub-tab's own name. */
         timer?.Surface = ActiveSubTabSurface;
+        SayFirstLoad(_server, FinOpsSubTabControl.SelectedIndex);
         switch (FinOpsSubTabControl.SelectedIndex)
         {
             case FinOpsDatabaseResourcesSubTabIndex:
@@ -182,6 +183,7 @@ public partial class FinOpsTab
     {
         var server = _server;
         var token = _finopsUtilizationLoads.Begin();
+        var sizeChartFilter = BeginFilteredRead(server, db: null, FinOpsDbSizeChart);
         if (ReadParts[FinOpsSummaryContent].Loading(server.ServerId))
         {
             FinOpsProvisioningStatusBorder.Visibility = Visibility.Collapsed;
@@ -218,7 +220,7 @@ public partial class FinOpsTab
         var sizesRead = ViewerServerTab.Timed(timer, "database sizes read", _dataService.GetDatabaseSizeLatestAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
         /* #4227: one round trip feeds both grids instead of two independent 24h query_stats scans. */
         var topRead = ViewerServerTab.Timed(timer, "top consumers read", _dataService.GetTopResourceConsumersAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
-        var summaryRead = ViewerServerTab.Timed(timer, "database size summary read", _dataService.GetDatabaseSizeSummaryAsync(server.ServerId, databaseNames: SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
+        var summaryRead = ViewerServerTab.Timed(timer, "database size summary read", _dataService.GetDatabaseSizeSummaryAsync(server.ServerId, databaseNames: sizeChartFilter, cancellationToken: ViewerReadScope.Current));
         var trendRead = ReadProvisioningTrendAsync(server, timer);
 
         var applied = await Task.WhenAll(
@@ -502,8 +504,9 @@ public partial class FinOpsTab
         /* Proportional cost share by size (mirrors Lite's LoadDatabaseSizesAsync). The share is of the whole server's allocated size,
            so a database filter narrows the rows without shrinking the total (#7174). A row with no allocated size (the Hyperscale
            log file, in the log service) takes no share. */
-        var sizesRead = ViewerServerTab.Timed(timer, "database sizes read", _dataService.GetDatabaseSizeLatestWithCostShareAsync(server.ServerId, SelectedDatabaseFilter, server.MonthlyCostUsd, cancellationToken: ViewerReadScope.Current));
-        var tablesRead = ViewerServerTab.Timed(timer, "table sizes read", _dataService.GetTableSizesAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
+        var filter = BeginFilteredRead(server, db: null, FinOpsDatabaseSizesDataGrid, FinOpsTableSizesDataGrid);
+        var sizesRead = ViewerServerTab.Timed(timer, "database sizes read", _dataService.GetDatabaseSizeLatestWithCostShareAsync(server.ServerId, filter, server.MonthlyCostUsd, cancellationToken: ViewerReadScope.Current));
+        var tablesRead = ViewerServerTab.Timed(timer, "table sizes read", _dataService.GetTableSizesAsync(server.ServerId, filter, cancellationToken: ViewerReadScope.Current));
         var drivesRead = ViewerServerTab.Timed(timer, "fixed drives read", _dataService.GetFixedDrivesAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
 
         var token = _finopsDatabaseSizesLoads.Begin();
@@ -569,10 +572,11 @@ public partial class FinOpsTab
         /* #8549: the trend read does not depend on the grid's, so it starts beside it (it started only once the grid was bound). The grid is
            still bound as soon as its own read is in. */
         using var readFanOut = ViewerReadFanOut.Of(2);
-        var statsRead = ViewerServerTab.Timed(timer, "version store read", _dataService.GetPvsStatsLatestWithNoteAsync(server, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
+        var filter = BeginFilteredRead(server, db: null, FinOpsPvsStatsDataGrid, FinOpsPvsTrendChart);
+        var statsRead = ViewerServerTab.Timed(timer, "version store read", _dataService.GetPvsStatsLatestWithNoteAsync(server, filter, cancellationToken: ViewerReadScope.Current));
         /* #1984 stage 2: the trend beside the grid — "when did it start growing" on the same axis
            family as Storage Growth. Top-5 databases by current PVS size, 7 days of hourly points. */
-        var trendRead = ViewerServerTab.Timed(timer, "version store trend read", _dataService.GetPvsTrendAsync(server.ServerId, DateTime.UtcNow.AddDays(-7), SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
+        var trendRead = ViewerServerTab.Timed(timer, "version store trend read", _dataService.GetPvsTrendAsync(server.ServerId, DateTime.UtcNow.AddDays(-7), filter, cancellationToken: ViewerReadScope.Current));
 
         var token = _finopsPvsLoads.Begin();
         var applied = await Task.WhenAll(

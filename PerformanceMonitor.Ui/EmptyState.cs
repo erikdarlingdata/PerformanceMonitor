@@ -277,6 +277,7 @@ public static class EmptyState
         }
 
         existing.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        surface.SetValue(LoadingShownProperty, loading);
         if (!loading && surface is DataGrid)
         {
             foreach (var message in MessagesBeside(surface, parent).Where(m => m.Clip == Geometry.Empty))
@@ -341,6 +342,34 @@ public static class EmptyState
 
     /// <summary>#13885: true while <paramref name="grid"/> holds rows of a choice another pick replaced, hidden, and no answer for the new one.</summary>
     public static bool HidesOlderRows(DataGrid grid) => IsWaiting(grid) && (bool)grid.GetValue(RowsHiddenProperty);
+
+    /// <summary>True while <see cref="ShowLoading"/> has its text on the surface.</summary>
+    private static readonly DependencyProperty LoadingShownProperty = DependencyProperty.RegisterAttached(
+        "LoadingShown", typeof(bool), typeof(EmptyState), new PropertyMetadata(false));
+
+    /// <summary>
+    /// #13934: binds <paramref name="text"/> of <paramref name="target"/>, which draws the rows of <paramref name="grid"/> in another form, to what it
+    /// says in their place. Null while the grid holds the answer for the picked choice.
+    /// </summary>
+    internal static void BindWaitText(DependencyObject target, DependencyProperty text, DataGrid grid)
+    {
+        var binding = new MultiBinding { Converter = new WaitTextConverter(), Mode = BindingMode.OneWay };
+        foreach (var state in new[] { IsWaitingProperty, LoadingShownProperty, SaysNotLoadedProperty })
+        {
+            binding.Bindings.Add(new Binding { Source = grid, Path = new PropertyPath(state) });
+        }
+
+        BindingOperations.SetBinding(target, text, binding);
+    }
+
+    private sealed class WaitTextConverter : IMultiValueConverter
+    {
+        public object? Convert(object[] values, Type targetType, object parameter, System.Globalization.CultureInfo culture) =>
+            values[0] is not true ? null : values[1] is true ? LoadingText : values[2] is true ? NotLoadedText : "";
+
+        public object[] ConvertBack(object value, Type[] targetTypes, object parameter, System.Globalization.CultureInfo culture)
+            => throw new NotSupportedException();
+    }
 
     /// <summary>What a grid says when the pass that should have read it failed as a whole.</summary>
     public const string NotLoadedText = "This did not load.";

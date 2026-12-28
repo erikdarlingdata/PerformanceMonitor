@@ -460,6 +460,8 @@ public partial class FinOpsTab : UserControl
         var serverId = GetSelectedServerId();
         if (serverId == 0 || _dataService == null) return;
         _lastPerServerLoadUtc = DateTime.UtcNow;
+        _loadedFilter = DatabaseFilterSelection.Key(SelectedDatabaseFilter());
+        SayFirstLoad(serverId);
 
         // Re-read monthly cost from server manager in case user edited the server config
         if (ServerSelector.SelectedItem is Models.ServerConnection selectedServer && _serverManager != null)
@@ -570,6 +572,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadUtilizationAsync));
+        var sizeChartFilter = BeginFilteredRead(serverId, DbSizeChart);
         if (ReadParts[SummaryContent].Loading(serverId))
         {
             ProvisioningStatusBorder.Visibility = Visibility.Collapsed;
@@ -613,7 +616,6 @@ public partial class FinOpsTab : UserControl
                 topAvg = byAvg;
                 if (_loads.Superseded(nameof(LoadUtilizationAsync), gen)) return;
 
-                var sizeChartFilter = SelectedDatabaseFilter();
                 dbSizeSummary = await Task.Run(() => _dataService.GetDatabaseSizeSummaryAsync(serverId, 10, sizeChartFilter));
                 if (_loads.Superseded(nameof(LoadUtilizationAsync), gen)) return;
 
@@ -638,6 +640,7 @@ public partial class FinOpsTab : UserControl
             DbSizeChartCaption.Visibility = chartCaption is null ? Visibility.Collapsed : Visibility.Visible;
             ProvisioningTrendGrid.ItemsSource = provisioningTrend;
             MarkShown(SummaryContent, serverId, gen);
+            MarkShown(DbSizeChart, serverId, gen);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -646,7 +649,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load utilization: {ex.Message}", ex);
-            ShowFailedRead(nameof(LoadUtilizationAsync), gen, serverId, SummaryContent);
+            ShowFailedRead(nameof(LoadUtilizationAsync), gen, serverId, SummaryContent, DbSizeChart);
         }
     }
 
@@ -923,7 +926,7 @@ public partial class FinOpsTab : UserControl
            server switch happened. It covers both size grids, so the flagged reloads below are for a recent load. */
         var firstShow = _firstShowPending;
         _firstShowPending = false;
-        if (FinOpsShowReloadPolicy.ShouldReloadOnShow(_lastPerServerLoadUtc, DateTime.UtcNow, firstShow))
+        if (FinOpsShowReloadPolicy.ShouldReloadOnShow(_lastPerServerLoadUtc, DateTime.UtcNow, firstShow || FilterChangedSinceLoad))
         {
             _ = LoadPerServerDataAsync();
             return;
@@ -965,7 +968,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
-            var sizesFilter = SelectedDatabaseFilter();
+            var sizesFilter = BeginFilteredRead(serverId, DatabaseSizesDataGrid);
             var sizesServerName = (ServerSelector.SelectedItem as ServerConnection)?.DisplayName ?? "";
             var (sizesMajorVersion, sizesAwsRdsKind) = _serverManager is null
                 ? (0, AwsRdsKind.None)
@@ -1037,7 +1040,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
-            var pvsFilter = SelectedDatabaseFilter();
+            var pvsFilter = BeginFilteredRead(serverId, PvsStatsDataGrid, PvsTrendChart);
             var serverManager = _serverManager!;
             var (data, secondaryNote) = await Task.Run(() => _dataService.GetPvsStatsLatestWithNoteAsync(serverId, serverManager, pvsFilter));
             if (_loads.Superseded(nameof(LoadPvsStatsAsync), gen)) return;
@@ -1273,7 +1276,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
-            var storageGrowthFilter = SelectedDatabaseFilter();   // #5312: UI thread, before the read goes to the pool
+            var storageGrowthFilter = BeginFilteredRead(serverId, StorageGrowthDataGrid);   // #5312: UI thread, before the read goes to the pool
             var data = await Task.Run(() => _dataService.GetStorageGrowthAsync(serverId, storageGrowthFilter));
             if (_loads.Superseded(nameof(LoadStorageGrowthAsync), gen)) return;
             _storageGrowthFilterMgr!.UpdateData(data);

@@ -63,8 +63,10 @@ public partial class ServerTab : UserControl
             await System.Threading.Tasks.Task.WhenAll(latchTrendTask, latchSnapshotTask, spinlockTrendTask, spinlockSnapshotTask);
 
             UpdateLatchStatsChart(latchTrendTask.Result ?? [], hoursBack, fromDate, toDate);
+            BlankUntilJudged(LatchStatsGrid, latchSnapshotTask.Result?.Count ?? 0);
             _latchStatsFilterMgr!.UpdateData(latchSnapshotTask.Result ?? []);
             UpdateSpinlockStatsChart(spinlockTrendTask.Result ?? [], hoursBack, fromDate, toDate);
+            BlankUntilJudged(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count ?? 0);
             _spinlockStatsFilterMgr!.UpdateData(spinlockSnapshotTask.Result ?? []);
             /* Said before the coverage notes, whose reads can fail too, and again after them. */
             void Failed()
@@ -94,7 +96,26 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             var failure = LogReadFailure("the Latches & Spinlocks tab", ex);
+            foreach (var grid in new[] { LatchStatsGrid, SpinlockStatsGrid })
+            {
+                if (PerformanceMonitor.Ui.EmptyState.GetText(grid) == NotJudgedText)
+                {
+                    ShowEmptySnapshotWatched(grid, grid.Items.Count, PerformanceMonitor.Common.WatchVerdict.Unknown);
+                }
+            }
+
             return failed.First ?? failure;
+        }
+    }
+
+    private const string NotJudgedText = " ";
+
+    /// <summary>#13934: an empty snapshot grid says nothing until <see cref="ShowEmptySnapshotWatched"/> knows whether the range was watched.</summary>
+    private static void BlankUntilJudged(DataGrid grid, int rowCount)
+    {
+        if (rowCount == 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(grid, NotJudgedText);
         }
     }
 

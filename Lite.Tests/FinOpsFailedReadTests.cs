@@ -506,6 +506,72 @@ public sealed class FinOpsFailedReadTests
         Assert.Contains("failed", message.Text, StringComparison.Ordinal);
     });
 
+    /// <summary>#13934: a panel that follows the database filter says "Loading" for the first read and for a read of another filter. The same one keeps its rows.</summary>
+    [Theory]
+    [InlineData("LoadStorageGrowthAsync", "_storageGrowthFilterMgr", "NoStorageGrowthMessage")]
+    [InlineData("LoadDatabaseSizesAsync", "_dbSizesFilterMgr", "NoDbSizesMessage")]
+    [InlineData("LoadIndexLockingGridAsync", "_indexLockingFilterMgr", "NoIndexLockingMessage")]
+    public void AReadOfAnotherDatabaseFilter_ShowsLoading_NotTheOldRows(string load, string managerName, string messageName) => WithTab(async tab =>
+    {
+        var server = (ServerConnection)PickFirstOfTwo(tab).SelectedItem;
+        var grid = GridOf(tab, managerName);
+        var message = (TextBlock)tab.FindName(messageName);
+        void SaysLoading()
+        {
+            Assert.Empty(grid.Items);
+            Assert.Equal((Visibility.Visible, ReadPart.LoadingText), (message.Visibility, message.Text));
+        }
+
+        /* Every read fails, but only after the panel said what it is doing. */
+        var read = LoadAsync(tab, load, First);
+        SaysLoading();
+        await read;
+
+        ShowOneRow(tab, managerName);
+        message.Visibility = Visibility.Collapsed;
+        tab.MarkShown(grid, First, 0);
+        read = LoadAsync(tab, load, First);
+        Assert.Single(grid.Items);
+        await read;
+        Assert.Single(grid.Items);
+
+        server.ViewFilterDatabases = ["another"];
+        read = LoadAsync(tab, load, First);
+        SaysLoading();
+        await read;
+    });
+
+    /// <summary>#13934: the filter is picked on the server tab, so FinOps reads again on its next show however new its last read is.</summary>
+    [Fact]
+    public void AShowAfterAnotherDatabaseFilter_ReadsAgain() => WithTab(async tab =>
+    {
+        var server = (ServerConnection)PickFirstOfTwo(tab).SelectedItem;
+        var lastLoad = typeof(FinOpsTab).GetField("_lastPerServerLoadUtc", Private)!;
+        var window = new Window { Content = tab, Width = 1200, Height = 800 };
+        try
+        {
+            StaTestThread.ShowOffScreen(window);
+            await CallAsync(tab, "LoadPerServerDataAsync");
+            var recent = DateTime.UtcNow.AddSeconds(-5);
+            bool ReadsOnShow()
+            {
+                lastLoad.SetValue(tab, recent);
+                window.Hide();
+                StaTestThread.ShowOffScreen(window);
+                return !Equals(recent, lastLoad.GetValue(tab));
+            }
+
+            Assert.False(ReadsOnShow());
+            server.ViewFilterDatabases = ["another"];
+            Assert.True(ReadsOnShow());
+            Assert.False(ReadsOnShow());
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
     [Fact]
     public async Task Recommendations_AreAFailedRead_WhenNoCheckCouldBeRead()
     {

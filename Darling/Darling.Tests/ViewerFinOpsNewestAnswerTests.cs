@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -181,6 +182,58 @@ public sealed class ViewerFinOpsNewestAnswerTests
             Assert.Equal(afterItsAnswer, beside.Visibility);
             Assert.DoesNotContain("refreshed", Assert.Single(status), StringComparison.Ordinal);
         });
+    }
+
+    /// <summary>#13934: a panel that follows the database filter says "Loading" for the first read and for a read of another filter. The same one keeps its rows.</summary>
+    [Theory]
+    [InlineData(2, "FinOpsStorageGrowthDataGrid", "FinOpsNoStorageGrowthMessage")]
+    [InlineData(3, "FinOpsIndexLockingDataGrid", "FinOpsNoIndexLockingMessage")]
+    [InlineData(4, "FinOpsDatabaseSizesDataGrid", "FinOpsNoDbSizesMessage")]
+    [InlineData(4, "FinOpsTableSizesDataGrid", "FinOpsNoTableSizesMessage")]
+    [InlineData(5, "FinOpsPvsStatsDataGrid", "FinOpsNoPvsStatsMessage")]
+    public void AReadOfAnotherDatabaseFilter_ShowsLoading_NotTheOldRows(int subTab, string gridName, string messageName)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"finops-filter-{Guid.NewGuid():N}.json");
+        try
+        {
+            StaTestThread.Run(async () =>
+            {
+                using var patience = LongReads();
+                using var store = new HeldStore();
+                var servers = new ViewerServerStore(path);
+                var tab = NewTab(store, subTab, servers);
+                var grid = (DataGrid)tab.FindName(gridName);
+                var message = (TextBlock)tab.FindName(messageName);
+
+                async Task WhileReadingAsync(Action look)
+                {
+                    var held = store.Hold();
+                    var load = Load(tab);
+                    await Within(held.Reached);
+                    look();
+                    store.LetThrough();
+                    held.Open();
+                    await Within(load);
+                }
+
+                void SaysLoading()
+                {
+                    Assert.Empty(grid.Items);
+                    Assert.Equal((Visibility.Visible, PerformanceMonitor.Ui.ReadPart.LoadingText), (message.Visibility, message.Text));
+                }
+
+                await WhileReadingAsync(SaysLoading);
+                var rows = Plant([grid]);
+                await WhileReadingAsync(() => Assert.Same(rows, grid.ItemsSource));
+                Plant([grid]);
+                servers.SetViewFilterDatabases(First.ServerName, ["another"]);
+                await WhileReadingAsync(SaysLoading);
+            });
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     /// <summary>The Utilization page of a failed or empty first read holds its text and no card beside it.</summary>
@@ -593,7 +646,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
         typeof(FinOpsTab).GetField("_finopsObjDrillTable", Hidden)!.SetValue(tab, "drilltable");
     }
 
-    private static FinOpsTab NewTab(HeldStore store, int subTab)
+    private static FinOpsTab NewTab(HeldStore store, int subTab, ViewerServerStore? servers = null)
     {
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         if (!app.Resources.Contains("NumericCell"))
@@ -605,7 +658,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
         }
 
         var tab = new FinOpsTab();
-        tab.Initialize(new ViewerDataService(store.ConnectionString), null);
+        tab.Initialize(new ViewerDataService(store.ConnectionString), servers);
         tab.SetServers([First, Second], First.ServerId, keepSelection: false);
         ((TabControl)tab.FindName("FinOpsSubTabControl")).SelectedIndex = subTab;
         return tab;

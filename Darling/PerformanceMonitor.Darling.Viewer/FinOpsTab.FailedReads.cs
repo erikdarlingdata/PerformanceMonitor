@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Ui;
@@ -36,6 +37,36 @@ public partial class FinOpsTab
         foreach (var panel in panels)
         {
             ReadParts[panel].Failed(server.ServerId, _bindCount);
+        }
+    }
+
+    /// <summary>
+    /// A read of panels that follow the server tab's database filter begins (#13934). A panel that holds no rows, or rows of another filter,
+    /// says that it is loading. <paramref name="db"/> is a database picked over the panel. Returns the filter, for the read.
+    /// </summary>
+    private IReadOnlyList<string>? BeginFilteredRead(DarlingServer server, string? db, params FrameworkElement[] panels)
+    {
+        var filter = SelectedDatabaseFilter;
+        var pick = (db ?? "", DatabaseFilterSelection.Key(filter));
+        foreach (var panel in panels)
+        {
+            ReadParts[panel].Reading(pick, (server.ServerId, pick));
+        }
+
+        return filter;
+    }
+
+    /// <summary>The panels of a sub-tab that no filter changes say that they are loading until the first answer for <paramref name="server"/> (#13934).</summary>
+    private void SayFirstLoad(DarlingServer server, int subTab)
+    {
+        if (subTab is not (FinOpsDatabaseResourcesSubTabIndex or FinOpsOptimizationSubTabIndex or FinOpsHighImpactSubTabIndex or FinOpsApplicationConnectionsSubTabIndex))
+        {
+            return;
+        }
+
+        foreach (var part in ReadParts.Values.Where(p => p.SubTab == subTab))
+        {
+            part.Loading(server.ServerId);
         }
     }
 
