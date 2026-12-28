@@ -408,7 +408,7 @@ AND   r.collection_time >= $2 - INTERVAL '1 day'";
             return result;
         }
 
-        /// <summary>The rows number of <c>query_store_stats</c>, which an export, an import or a hot store reset moves and a merge of its files does not (#13953). Read inside a hold, so no change runs while it is read.</summary>
+        /// <summary>The rows number of <c>query_store_stats</c>, which an export, an import or a hot store reset moves and a merge of its files does not (#13953). Read before the rows it tags, or inside a hold.</summary>
         internal long RowsGeneration => duckDb.ArchiveRowsGeneration("query_store_stats");
 
         internal void ReportLongest()

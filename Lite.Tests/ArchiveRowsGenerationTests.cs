@@ -129,6 +129,27 @@ public sealed class ArchiveRowsGenerationTests : IDisposable
         Assert.Equal(3, reads.ArchiveViewReadsForTests);
     }
 
+    /// <summary>A rebuild leaves the wait stats' files out of their view, and a later one takes them in again.</summary>
+    [Fact]
+    public async Task AViewThatLeftFilesOut_ReadsTheArchiveAgain_ForItsOwnTableAlone()
+    {
+        var service = await OpenWithFilesToMergeAsync();
+        var reads = new Reads(_duckDb);
+        await AssertNewestAsync(reads, 2, 4);
+
+        _duckDb.BeforeArchiveViewForTests = (_, table) =>
+        {
+            if (table == "wait_stats") throw new IOException("held");
+        };
+        service.CompactParquetFiles();
+        _duckDb.BeforeArchiveViewForTests = null;
+        await _duckDb.RefreshArchiveViewsAfterPassAsync();
+
+        AssertMerged("collection_log");
+        await AssertNewestAsync(reads, 2, 4);
+        Assert.Equal(3, reads.ArchiveViewReadsForTests);
+    }
+
     /// <summary>The seam takes a row out of the merged wait stats file, as a merge that removes copies would.</summary>
     [Fact]
     public async Task AMergeThatDropsRows_ReadsTheArchiveAgain_ForItsOwnTableAlone()

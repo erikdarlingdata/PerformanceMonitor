@@ -873,7 +873,7 @@ public class CollectionBackgroundService : BackgroundService
         }
         finally
         {
-            /* #12229: the view generation goes up when a pass moved rows or files, which makes every archive span cold. The warm that follows
+            /* #12229: the view generation goes up when a pass moved rows or files. The spans of a table whose rows moved are cold. The warm that follows
                retention in this tick reads them again. */
             if ((_duckDb?.ArchiveViewGeneration ?? 0) != generationBefore)
             {

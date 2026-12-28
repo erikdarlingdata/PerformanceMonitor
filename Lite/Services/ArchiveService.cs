@@ -390,9 +390,7 @@ public class ArchiveService
 
         /* #5377: what the archive holds before this pass touches it (the recoveries above rebuild the views
            themselves when they change anything). The views are rebuilt at the end only when this differs, or when
-           a table's file was promoted: every rebuild bumps the archive generation and throws away every cached
-           watermark, so rebuilding after a pass that moved nothing made the next read of each table pay for the
-           watermark again. */
+           a table's file was promoted: every rebuild moves the view generation, and what is kept per file list is read again. */
         var archiveBefore = SnapshotArchiveFiles();
         var promotedAnyFile = false;
 
@@ -746,6 +744,13 @@ public class ArchiveService
             _logger?.LogDebug(ex, "Could not count the rows of a merge; the table's kept archive answers are read again");
             return false;
         }
+    }
+
+    /* What tells a file from another one put in its place under the same name. */
+    private static (string Path, long Length, DateTime WrittenUtc) FileMark(string path)
+    {
+        var file = new FileInfo(path);
+        return file.Exists ? (path, file.Length, file.LastWriteTimeUtc) : (path, -1, default);
     }
 
     private string PendingArchivePath(string table) => Path.Combine(_archivePath, table + PendingArchiveSuffix);
@@ -1915,12 +1920,13 @@ COPY (
                    at once. Core, not CreateArchiveViewsAsync: this thread already holds the write lock and
                    the lock does not nest. Blocking on it is safe because DuckDB.NET's async calls complete
                    synchronously, so the thread that took the lock is the one that releases it. */
+                var counted = sourcePaths.Select(FileMark).ToList();
                 var rowsKept = MergeKeptEveryRow(sourcePaths, batchOutputs.Select(o => o.TempPath));
                 using (_duckDb.AcquireWriteLock(WriteLockBudget))
                 {
-                    /* Retention can delete an input while the merge runs, and a view can have left one out: this swap then changes
-                       the rows the table's view shows (#13953). */
-                    rowsKept = rowsKept && sourcePaths.All(File.Exists)
+                    /* Retention can delete an input and a repair can replace one after the count, and a view can have left one out:
+                       this swap then changes the rows the table's view shows (#13953). */
+                    rowsKept = rowsKept && sourcePaths.Select(FileMark).SequenceEqual(counted)
                         && _duckDb.ArchiveViewReads(table, _duckDb.ArchiveParquetGlobs(table));
                     var removed = SwapCompactionOutputs(month, table, sourcePaths, batchOutputs);
 
@@ -3398,6 +3404,8 @@ COPY (
                     resetStarted = true;
                     BeforeDatabaseFileResetForTests?.Invoke();
                     _logger?.LogInformation("Deleting and reinitializing database");
+                    /* Here too: the hot rows are in the archive now, also when the reset throws half way (#13953). */
+                    _duckDb.BumpArchiveViewGeneration();
                     try
                     {
                         await _duckDb.ResetDatabaseCoreAsync();
