@@ -389,6 +389,9 @@ SELECT now() at time zone 'utc' - interval '1 hour', 7, 'srv-7', 'Blocking', 9, 
         var custom = await JournalChangeAsync(connection, "rule", "", 7, null, rule, ct: ct, ageHours: 9);
         var threshold = await JournalChangeAsync(connection, "override", "blocking_sessions", 7, null, "{\"value\":5}", ct: ct, ageHours: 9);
         var guide = await JournalChangeAsync(connection, AgentChangeKinds.PlanGuideCreate, "g", 7, null, null, database: "db1", ct: ct, ageHours: 9);
+        /* SQL Server's own name rule decides the case of a guide's database. An override's database is stored text (#13879). */
+        var guideOtherCase = await JournalChangeAsync(connection, AgentChangeKinds.PlanGuideCreate, "g2", 7, null, null, database: "Sales", ct: ct, ageHours: 9);
+        var overrideOtherCase = await JournalChangeAsync(connection, "override", "memory", 7, null, "{\"value\":5}", database: "Sales", ct: ct, ageHours: 9);
         var otherServer = await JournalChangeAsync(connection, "override", "blocking_sessions", 8, null, "{\"value\":5}", ct: ct, ageHours: 9);
         var putBack = await JournalChangeAsync(connection, "mute", "d2", 7, null, Mute("agent says"), ct: ct, ageHours: 9);
         var setAgain = await JournalChangeAsync(connection, "override", "cpu", 7, null, "{\"value\":5}", ct: ct, ageHours: 9);
@@ -397,6 +400,8 @@ SELECT now() at time zone 'utc' - interval '1 hour', 7, 'srv-7', 'Blocking', 9, 
         await JournalChangeAsync(connection, "rule", "Custom:41", 7, rule, null, ct: ct, ageHours: 5);
         await JournalChangeAsync(connection, "override", "blocking_sessions", 7, "{\"value\":5}", null, ct: ct, ageHours: 5);
         await JournalChangeAsync(connection, AgentChangeKinds.PlanGuideDrop, "g", 7, null, null, database: "db1", ct: ct, ageHours: 5);
+        await JournalChangeAsync(connection, AgentChangeKinds.PlanGuideDrop, "g2", 7, null, null, database: "SALES", ct: ct, ageHours: 5);
+        await JournalChangeAsync(connection, "override", "memory", 7, "{\"value\":5}", null, database: "SALES", ct: ct, ageHours: 5);
         var undoneDelete = await JournalChangeAsync(connection, "mute", "d2", 7, Mute("agent says"), null, ct: ct, ageHours: 5);
         Assert.True((await undo.UndoAsync(undoneDelete, "erik", ct)).Undone);
         await JournalChangeAsync(connection, "override", "cpu", 7, "{\"value\":5}", null, ct: ct, ageHours: 5);
@@ -404,13 +409,35 @@ SELECT now() at time zone 'utc' - interval '1 hour', 7, 'srv-7', 'Blocking', 9, 
 
         var now = DateTime.UtcNow;
         var list = (await undo.ReadAsync(cancellationToken: ct)).Changes.ToDictionary(c => c.CalledId);
-        foreach (var (called, canUndo) in new[] { (mute, false), (custom, false), (threshold, false), (guide, false), (otherServer, true), (putBack, true), (setAgain, true) })
+        foreach (var (called, canUndo) in new[] { (mute, false), (custom, false), (threshold, false), (guide, false), (guideOtherCase, false), (overrideOtherCase, true), (otherServer, true), (putBack, true), (setAgain, true) })
         {
             Assert.True(canUndo == list[called].CanTryUndo(now), $"list: {list[called].DetailJson}");
             Assert.True(canUndo == (await undo.GetAsync(called, ct))!.CanTryUndo(now), $"one change: {list[called].DetailJson}");
             var ofRequest = await undo.ReadAsync(requestId: list[called].RequestId, cancellationToken: ct);
             Assert.True(canUndo == Assert.Single(ofRequest.Changes).CanTryUndo(now), $"one request: {list[called].DetailJson}");
         }
+    });
+
+    /// <summary>#13879: a later force of the same query ends the first one's checks, however each call wrote the database's name.</summary>
+    [Fact]
+    public async Task ALaterForceOfTheSameQuery_EndsTheChecksOfTheFirst_WhenTheDatabaseIsWrittenInAnotherCase() => await RunAsync(async (undo, connection, ct) =>
+    {
+        var first = await JournalChangeAsync(connection, AgentChangeKinds.PlanForce, "11", 7, "{\"database\":\"Sales\",\"query_id\":5}", null, database: "Sales", ct: ct, ageHours: 3);
+        var otherDatabase = await JournalChangeAsync(connection, AgentChangeKinds.PlanForce, "11", 7, "{\"database\":\"Sales2\",\"query_id\":5}", null, database: "Sales2", ct: ct, ageHours: 3);
+        var second = await JournalChangeAsync(connection, AgentChangeKinds.PlanForce, "12", 7, "{\"database\":\"SALES\",\"query_id\":5}", null, database: "SALES", ct: ct, ageHours: 2);
+
+        var list = (await undo.ReadAsync(cancellationToken: ct)).Changes.ToDictionary(c => c.CalledId);
+        Assert.False(list[first].ForceReview!.Running);
+        Assert.True(list[otherDatabase].ForceReview!.Running);
+        Assert.True(list[second].ForceReview!.Running);
+
+        await using var command = new NpgsqlCommand(InvestigationRequestStore.DueForceChecksSql, connection);
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.UtcNow, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.TimestampTz });
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var due = new System.Collections.Generic.List<long>();
+        while (await reader.ReadAsync(ct))
+            due.Add(reader.GetInt64(0));
+        Assert.Equal([otherDatabase, second], due);
     });
 
     [Fact]
