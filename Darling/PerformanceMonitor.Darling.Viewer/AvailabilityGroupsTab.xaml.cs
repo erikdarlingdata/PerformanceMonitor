@@ -123,6 +123,12 @@ public partial class AvailabilityGroupsTab : UserControl
             return Task.CompletedTask;
         }
 
+        /* The shell asks the hidden tab on every timer tick, only to see whether the fleet has groups: the running load answers that. */
+        if (!_shown && _running is { IsCompleted: false } hidden)
+        {
+            return hidden;
+        }
+
         if (_waiting is { } waiting)
         {
             return waiting;
