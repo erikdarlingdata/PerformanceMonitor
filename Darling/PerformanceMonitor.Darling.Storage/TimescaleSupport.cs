@@ -1871,10 +1871,15 @@ public sealed class RollupCoverage
     /// (<see cref="RollupMaterializationWatermark.GetAsync"/>), or null when unknown (#4605).
     /// <para>Buckets below it can still have holes (<see cref="TimescaleSupport.MaterializationHoleTargets"/>, #4301),
     /// so a caller needing a hole-free span calls <see cref="TimescaleSupport.HoleFreeThroughAsync"/>.</para>
-    /// <para>An io daily ends where its days stop being whole (<see cref="IoDailyNotWholeFrom"/>).</para>
     /// </summary>
     public DateTime? CeilingOf(string caggView) =>
-        IoDailyNotWholeFrom(caggView) ?? (_ceilingsByView.TryGetValue(caggView, out var ceiling) ? ceiling : null);
+        _ceilingsByView.TryGetValue(caggView, out var ceiling) ? ceiling : null;
+
+    /// <summary>
+    /// Where <paramref name="caggView"/> stops being whole, for a read that takes the rest from a finer relation:
+    /// <see cref="IoDailyNotWholeFrom"/> for an io daily, else <see cref="CeilingOf"/>, which decides the route.
+    /// </summary>
+    public DateTime? WholeThrough(string caggView) => IoDailyNotWholeFrom(caggView) ?? CeilingOf(caggView);
 
     /// <summary>
     /// #13613: the first of the newest days that the io daily <paramref name="ioDaily"/> built before its io hourly had all of

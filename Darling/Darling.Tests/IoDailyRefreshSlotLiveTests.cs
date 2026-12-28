@@ -203,16 +203,16 @@ VALUES (1361300100, $1, $2, $3, 'db', 'LAST_HOUR_ONLY', '0x02', 10, 10, 1, 120)"
 
             await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, day.AddDays(-1), next.AddHours(-1), ct);
             await RefreshAsync(connection, QueryDaily, day.AddDays(-1), next, ct);
-            Assert.Equal(day, (await CoverageAsync(scratch, ct)).CeilingOf(QueryDaily));
+            Assert.Equal(day, (await CoverageAsync(scratch, ct)).WholeThrough(QueryDaily));
 
             await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, next.AddHours(-1), next, ct);
             var behind = await CoverageAsync(scratch, ct);
-            Assert.Equal(day, behind.CeilingOf(QueryDaily));
+            Assert.Equal(day, behind.WholeThrough(QueryDaily));
             Assert.Equal(2L, await UniqueQueriesAsync(connection, behind, day, next, ct));
 
             await RefreshAsync(connection, QueryDaily, day.AddDays(-1), next, ct);
             var whole = await CoverageAsync(scratch, ct);
-            Assert.Equal(next, whole.CeilingOf(QueryDaily));
+            Assert.Equal(next, whole.WholeThrough(QueryDaily));
             Assert.Equal(2L, await UniqueQueriesAsync(connection, whole, day, next, ct));
 
             bodySucceeded = true;

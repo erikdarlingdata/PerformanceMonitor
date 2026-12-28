@@ -620,7 +620,7 @@ public static class DailySummarySql
     /// The probes keep <c>OFFSET 0</c> so the planner cannot flatten them into whole-history joins (#3905).
     /// An hourly reads the open day on the <see cref="ClosedHoursMember"/> grid (#11784). Lite has no rollup tier.
     /// </summary>
-    private static string QueriesCteForCagg(string relation, string? heldDaily = null)
+    private static string QueriesCteForCagg(string relation, (string From, string? Before)? heldDaily = null)
     {
         /* The repair's own target row for this relation: the source it aggregates, that source's time column and
            the CREATE its filter is read from. Looked up rather than restated so the calendar's idea of "what the
@@ -662,7 +662,7 @@ public static class DailySummarySql
         /* #8549: the rollup half's (day, query_hash) pairs. With a daily to read, the closed days it holds come from it. */
         var held = heldDaily is null
             ? (Ctes: string.Empty, Pairs: string.Empty, StoredCounts: (string?)null)
-            : HeldDailyPairs($"collect.{relation}", heldDaily, boundary: null, openDay: openDayGrid ? "(SELECT raw_from FROM queries_ceiling)" : null);
+            : HeldDailyPairs($"collect.{relation}", heldDaily.Value, boundary: null, openDay: openDayGrid ? "(SELECT raw_from FROM queries_ceiling)" : null);
 
         /* #11247: the daily tier over the plain io daily (no held daily, the relation is the io daily itself) counts its days from the stored and live
            per-day counts too, and the first member of queries reads them in place of the whole window's (day, query_hash) pairs. Every other relation
@@ -774,8 +774,10 @@ public static class DailySummarySql
     /// stitched successor half. The end bound is <c>bucket &lt;= $3 - 1 day</c> so the index serves it. The plain io daily
     /// counts through <see cref="IoDailyCountCte"/>, whose stored days the third result lists (#11247).
     /// </summary>
-    private static (string Ctes, string Pairs, string? StoredCounts) HeldDailyPairs(string hourlyFrom, string dailyFrom, string? boundary, string? openDay = null)
+    private static (string Ctes, string Pairs, string? StoredCounts) HeldDailyPairs(
+        string hourlyFrom, (string From, string? Before) heldDaily, string? boundary, string? openDay = null)
     {
+        var dailyFrom = heldDaily.From;
         var dayStart = boundary is null ? "$2::timestamp" : $"GREATEST($2::timestamp, {boundary})";
         var bucketBound = boundary is null ? string.Empty : $" AND bucket >= {boundary}";
         var hourlyBound = boundary is null ? string.Empty : $" AND h.bucket >= {boundary}";
@@ -802,7 +804,7 @@ public static class DailySummarySql
         if (IsPlainIoDaily(dailyFrom))
         {
             var storedCtes = $"""
-            {IoDailyCountCte(dailyFrom, boundary, dailyTier: false)}
+            {IoDailyCountCte(dailyFrom, boundary, dailyTier: false, heldDaily.Before)}
             queries_daily_days AS (
                 SELECT d FROM queries_daily_cnt
             ),
@@ -869,18 +871,19 @@ public static class DailySummarySql
     /// <summary>
     /// The <c>queries_daily_cnt</c> CTE (day, distinct query_hash count) over the plain io daily, with the trailing comma
     /// (#11247). <paramref name="dailyTier"/> picks the window end (<c>$3</c>, or <c>$3 - 1 day</c> for the hourly tier).
-    /// <paramref name="boundary"/> (day-aligned literal) limits all arms to days from it.
+    /// <paramref name="boundary"/> (day-aligned literal) limits all arms to days from it. <paramref name="before"/>
+    /// (day-aligned literal) limits the arms that read the io daily itself to the days before it.
     /// </summary>
-    private static string IoDailyCountCte(string dailyFrom, string? boundary, bool dailyTier)
+    private static string IoDailyCountCte(string dailyFrom, string? boundary, bool dailyTier, string? before = null)
     {
         var readBoundary = QueryStatsIoDailyCount.ReadBoundarySql();
         var countTable = $"collect.{QueryStatsIoDailyCount.Table}";
         var dayStart = boundary is null ? "$2::timestamp" : $"GREATEST($2::timestamp, {boundary})";
         var bucketBound = boundary is null ? string.Empty : $" AND bucket >= {boundary}";
-        var spineBound = boundary is null ? string.Empty : $" AND g.d >= {boundary}";
+        var spineBound = (boundary is null ? string.Empty : $" AND g.d >= {boundary}") + (before is null ? string.Empty : $" AND g.d < {before}");
         var storedBound = boundary is null ? string.Empty : $" AND c.bucket >= {boundary}";
         var storedEnd = dailyTier ? "c.bucket < $3" : "c.bucket <= $3 - INTERVAL '1 day'";
-        var liveEnd = dailyTier ? "bucket < $3" : "bucket <= $3 - INTERVAL '1 day'";
+        var liveEnd = (dailyTier ? "bucket < $3" : "bucket <= $3 - INTERVAL '1 day'") + (before is null ? string.Empty : $" AND bucket < {before}");
         var spineEnd = dailyTier ? "$3::timestamp - INTERVAL '1 microsecond'" : "$3::timestamp - INTERVAL '1 day'";
 
         return $"""
@@ -925,25 +928,26 @@ public static class DailySummarySql
     /// The daily that the hourly <paramref name="hourly"/> counts its closed days from (#10226), stitched at the io daily's
     /// <see cref="RollupCoverage.StitchFloor"/> where it starts after the window. <paramref name="ioDailyCut"/> splits an
     /// interval hourly read at its cut (<see cref="RollupCoverage.DailyStitchIoLegOf"/>). The io daily's newest days that are not
-    /// whole (<see cref="RollupCoverage.IoDailyNotWholeFrom"/>) are left out, so they are counted from the hourly.
+    /// whole (<see cref="RollupCoverage.IoDailyNotWholeFrom"/>) are left out, so they are counted from the hourly: inside the
+    /// stitched relation, or with <c>Before</c> for the plain io daily, whose name selects the stored counts.
     /// </summary>
-    private static string HeldDailyFor(RollupCoverage coverage, string hourly, DateTime windowStartUtc, DateTime? ioDailyCut = null)
+    private static (string From, string? Before) HeldDailyFor(RollupCoverage coverage, string hourly, DateTime windowStartUtc, DateTime? ioDailyCut = null)
     {
         const string interval = TimescaleSupport.QueryStatsIntervalDailyView;
         if (!string.Equals(hourly, TimescaleSupport.QueryStatsIoHourlyView, StringComparison.Ordinal))
         {
-            return $"collect.{interval}";
+            return ($"collect.{interval}", null);
         }
 
         var served = coverage.IoDailyFor(interval, windowStartUtc);
         if (TimescaleSupport.IoDailyOf(interval) is not string io)
         {
-            return $"collect.{served}";
+            return ($"collect.{served}", null);
         }
 
         /* #8604: invariant culture, so a host whose time separator is not a colon cannot spoil the literal. */
         static string Literal(DateTime at) => string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss.ffffff}'");
-        var notWholeFrom = coverage.IoDailyNotWholeFrom(io);
+        var before = coverage.IoDailyNotWholeFrom(io) is DateTime notWholeFrom ? Literal(notWholeFrom) : null;
 
         DateTime boundary;
         if (string.Equals(served, io, StringComparison.Ordinal) && ioDailyCut is DateTime cut)
@@ -953,9 +957,7 @@ public static class DailySummarySql
         else if (!string.Equals(served, interval, StringComparison.Ordinal)
             || coverage.StitchFloor(io, RollupCoverage.StitchTier.Daily, windowStartUtc) is not DateTime ioBoundary)
         {
-            return notWholeFrom is DateTime end && string.Equals(served, io, StringComparison.Ordinal)
-                ? $"(SELECT server_id, bucket, query_hash FROM collect.{io} WHERE bucket < {Literal(end)}) AS held_daily"
-                : $"collect.{served}";
+            return ($"collect.{served}", string.Equals(served, io, StringComparison.Ordinal) ? before : null);
         }
         else
         {
@@ -963,9 +965,9 @@ public static class DailySummarySql
         }
 
         var literal = Literal(boundary);
-        var ioEnd = notWholeFrom is DateTime cutEnd ? $" AND bucket < {Literal(cutEnd)}" : string.Empty;
-        return $"(SELECT server_id, bucket, query_hash FROM collect.{interval} WHERE bucket < {literal} "
-            + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{io} WHERE bucket >= {literal}{ioEnd}) AS held_daily";
+        var ioEnd = before is null ? string.Empty : $" AND bucket < {before}";
+        return ($"(SELECT server_id, bucket, query_hash FROM collect.{interval} WHERE bucket < {literal} "
+            + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{io} WHERE bucket >= {literal}{ioEnd}) AS held_daily", null);
     }
 
     /// <summary>
@@ -1028,7 +1030,7 @@ public static class DailySummarySql
     /// two distinct counts that cannot be summed.
     /// </summary>
     private static string QueriesCteForStitchedCagg(
-        string legacy, string successor, DateTime successorFloor, string? successorDaily = null, (string IoDaily, DateTime Boundary)? ioLeg = null,
+        string legacy, string successor, DateTime successorFloor, (string From, string? Before)? successorDaily = null, (string IoDaily, DateTime Boundary)? ioLeg = null,
         (string IoHourly, DateTime Boundary)? hourlyIoLeg = null, IslandRoute? islands = null)
     {
         if (ioLeg is not null && (successorDaily is not null || hourlyIoLeg is not null))
@@ -1175,7 +1177,7 @@ public static class DailySummarySql
            successor hourly and the legacy daily from the legacy one, and only the successor's count leaves out a restart row (#8651). */
         var held = successorDaily is null
             ? (Ctes: string.Empty, Pairs: string.Empty, StoredCounts: (string?)null)
-            : HeldDailyPairs(successorRelation, successorDaily, boundary, openDay: hierarchical ? null : stitchedRawFrom);
+            : HeldDailyPairs(successorRelation, successorDaily.Value, boundary, openDay: hierarchical ? null : stitchedRawFrom);
 
         /* #11784: an hourly stitch's pairs stop where the grid starts, on the day the open day begins. */
         var pairsBeforeOpenDay = hierarchical ? string.Empty : $" AND bucket < LEAST($3, {stitchedRawFrom})";
@@ -1440,7 +1442,7 @@ public static class DailySummarySql
             {
                 var ioHeldDaily = tier == RetentionTier.Hourly && coverage.HasQueryStatsIntervalDaily
                     ? HeldDailyFor(coverage, ioServed, windowStartUtc)
-                    : null;
+                    : ((string From, string? Before)?)null;
                 var ioStitched = RangeSql.Replace(
                     QueriesCteRaw, QueriesCteForStitchedCagg(relationName, ioServed, ioBoundary, ioHeldDaily, islands: islands), StringComparison.Ordinal);
                 if (string.Equals(ioStitched, RangeSql, StringComparison.Ordinal))
@@ -1472,7 +1474,7 @@ public static class DailySummarySql
                 && coverage.HasQueryStatsIntervalDaily
                 && string.Equals(TimescaleSupport.IntervalHourlyOf(relationName), TimescaleSupport.QueryStatsIntervalHourlyView, StringComparison.Ordinal)
                     ? HeldDailyFor(coverage, relationName, windowStartUtc)
-                    : null;
+                    : ((string From, string? Before)?)null;
             var singleRouted = RangeSql.Replace(
                 QueriesCteRaw, QueriesCteForCagg(relationName, heldDaily), StringComparison.Ordinal);
             if (string.Equals(singleRouted, RangeSql, StringComparison.Ordinal))
@@ -1508,7 +1510,7 @@ public static class DailySummarySql
             ? hourlyIoLeg is { } held
                 ? HeldDailyFor(coverage, held.IoHourly, windowStartUtc, HeldDailyCut(coverage.DailyStitchIoLegOf(TimescaleSupport.QueryStatsDailyView, windowStartUtc)?.Boundary, held.Boundary))
                 : HeldDailyFor(coverage, successor, windowStartUtc)
-            : null;
+            : ((string From, string? Before)?)null;
 
         /* #10226: a daily window below the frozen interval daily's floor reads the io daily above it, the three relations StitchedRelationSql splits. */
         var ioLeg = tier == RetentionTier.Daily ? coverage.DailyStitchIoLegOf(legacy, windowStartUtc) : null;
