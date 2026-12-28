@@ -2001,9 +2001,9 @@ FROM prior");
     private const string RestoreHashMemMultiplierSql = "SELECT set_config('hash_mem_multiplier', $1, true)";
 
     /// <summary>
-    /// #9960: the ad hoc fold tests fact rows with an uncorrelated IN, which PostgreSQL hashes only if the key estimate fits
-    /// <c>work_mem</c> times <c>hash_mem_multiplier</c>, else it scans per row. Raises the multiplier for this transaction
-    /// (every hash node of the statement may use it) and returns the earlier value, or null without the fold.
+    /// #9960: the ad hoc fold hash joins every fact row to the module keys, and keys over <c>work_mem</c> times
+    /// <c>hash_mem_multiplier</c> send fact rows to temporary files. Raises the multiplier for this transaction (every hash
+    /// node of the statement may use it) and returns the earlier value, or null without the fold.
     /// </summary>
     internal static async Task<string?> RaiseModuleKeyHashLimitAsync(
         NpgsqlConnection connection, ComposeCompiled compiled, System.Threading.CancellationToken cancellationToken)

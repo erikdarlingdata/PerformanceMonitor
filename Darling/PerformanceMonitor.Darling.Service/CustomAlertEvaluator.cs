@@ -771,7 +771,7 @@ public sealed class CustomAlertEvaluator
     /// <summary>
     /// Runs the compiled statement in a read-only transaction that always rolls back. Unresolved storage names resolve
     /// here so the planner knows the server ids (#10279). A statement folding ad hoc handles gets a raised
-    /// <c>hash_mem_multiplier</c> (#9960), or it times out at a small <c>work_mem</c>. The rollback drops it.
+    /// <c>hash_mem_multiplier</c> (#9960), or its fact rows spill at a small <c>work_mem</c>. The rollback drops it.
     /// </summary>
     private static async Task<object?> ReadScalarInTransactionAsync(
         NpgsqlDataSource pool, ComposeCompiled compiled, int composedQuerySeconds, CancellationToken cancellationToken)
