@@ -31,7 +31,7 @@ public sealed record AlertResolutionFacts(
 {
     private string EndWord => NotRechecked ? "Ended" : "Cleared";
 
-    /// <summary>What the channels show as the current value: "resolved" only when a run looked again.</summary>
+    /// <summary>What Slack and Teams show as the current value: "resolved" only when a run looked again. The generic webhook's value is always "resolved".</summary>
     internal string CurrentValue => NotRechecked ? "ended, not re-checked" : "resolved";
 
     /// <summary>How long the alert lasted, never negative.</summary>

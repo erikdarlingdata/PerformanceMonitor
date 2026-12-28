@@ -471,6 +471,8 @@ export const SERVER_TABS = [
           windowKey: "windows.blocking",
           xKey: "time",
           series: BLOCKING_SEVERITY_SERIES,
+          /* DMV snapshots hold no event of a separately monitored database. */
+          noteFrom: (data) => (data.source === "DMV snapshot" ? null : data.separately_monitored_note),
           emptyText:
             "No blocking in this window.",
         },
@@ -483,6 +485,7 @@ export const SERVER_TABS = [
           windowKey: "windows.deadlocks",
           xKey: "time",
           series: DEADLOCK_SEVERITY_SERIES,
+          noteKey: "separately_monitored_note",
           /* A deadlock stored with no graph has no wait time, so this panel can be empty while the Deadlocks grid has rows. */
           emptyText: "No deadlock wait times in this window.",
           emptyWins: true,

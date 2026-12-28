@@ -144,7 +144,7 @@ public partial class WebhookAlertService
             NotificationRouter.GenericChannel when genericDedupKey is null =>
                 GenericResolutionWithoutKeyText,
             NotificationRouter.GenericChannel => await TrySendGenericAlertAsync(
-                delivery, destination, title, serverName, facts.CurrentValue, "", serverId, context: null, triageUrl, detailText, now,
+                delivery, destination, title, serverName, "resolved", "", serverId, context: null, triageUrl, detailText, now,
                 cancellationToken: cancellationToken, signing: GenericSigningFor(delivery, routeId: null, destination),
                 status: GenericStatusResolved,
                 dedupKeyOverride: genericDedupKey),
