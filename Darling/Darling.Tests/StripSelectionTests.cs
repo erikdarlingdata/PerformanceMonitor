@@ -242,16 +242,17 @@ public sealed class StripSelectionTests
     public void AStripThatEndsOnTheHour_HasNoBucketThere()
     {
         var noon = new DateTime(2026, 10, 22, 12, 0, 0, DateTimeKind.Utc);
-        System.Collections.Generic.List<(int, int)> Drawn(DateTime end, DateTime? storedStart = null) => StaTestThread.Run(() =>
+        System.Collections.Generic.List<(int, int)> Drawn(DateTime end, DateTime? storedStart = null, DateTime? start = null) => StaTestThread.Run(() =>
         {
             var slicer = new TimeRangeSlicerControl();
-            slicer.LoadData(Enumerable.Range(10, 14).Select(i => new TimeSliceBucket { BucketTime = noon.AddHours(i), Value = 5 }).ToList(), "Sessions", noon, end, storedStartUtc: storedStart);
+            slicer.LoadData(Enumerable.Range(10, 14).Select(i => new TimeSliceBucket { BucketTime = noon.AddHours(i), Value = 5 }).ToList(), "Sessions", start ?? noon, end, storedStartUtc: storedStart);
             return slicer.DrawnRuns.ToList();
         });
 
         Assert.Equal(new[] { (0, 24) }, Drawn(noon.AddDays(1)));
         Assert.Equal(new[] { (0, 25) }, Drawn(noon.AddDays(1).AddMinutes(20)));
         Assert.Equal(new[] { (10, 14) }, Drawn(noon.AddDays(1), noon.AddHours(10).AddMinutes(20)));
+        Assert.Equal(new[] { (0, 2) }, Drawn(noon.AddDays(1), start: noon.AddHours(23))); // one hour: a lone bucket would have no width
     }
 
     /// <summary>#13851: the strip starts where the source it was read from starts, and gets no start for a range the banner does not call cut.</summary>

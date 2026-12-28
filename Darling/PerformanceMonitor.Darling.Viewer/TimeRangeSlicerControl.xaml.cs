@@ -311,7 +311,9 @@ public partial class TimeRangeSlicerControl : UserControl
         {
             if (existing.TryGetValue(t.Ticks, out var bucket))
                 result.Add(bucket);
-            else if (t < requestedEnd.Value) // a bucket that starts at the end holds at most a row stamped on the end itself
+            /* A bucket that starts at the end holds at most a row stamped on the end itself. A strip of one bucket keeps it: one point has no
+               width, so there would be no line to see and nothing to drag. */
+            else if (t < requestedEnd.Value || result.Count == 1)
                 result.Add(new TimeSliceBucket { BucketTime = t });
         }
 

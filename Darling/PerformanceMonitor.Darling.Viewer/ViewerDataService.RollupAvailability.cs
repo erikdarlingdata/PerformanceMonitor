@@ -209,6 +209,6 @@ public sealed record ViewerRoutedRead<TRow>(
     internal bool ServedByDailyMid { get; init; }
 
     /// <summary>#13851: whether the rollup holds this server's buckets from before the range too, so a late <see cref="HourlyFirstBucket"/> is a quiet
-    /// start and not a cut one. It never throws. The strip waits for it, the grid does not.</summary>
-    internal Task<bool> RollupReachesBack { get; init; } = Task.FromResult(false);
+    /// start and not a cut one. It never throws. Each call reads the store, so only a load that draws the strip from the rollup asks.</summary>
+    internal Func<Task<bool>> RollupReachesBack { get; init; } = () => Task.FromResult(false);
 }

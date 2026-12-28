@@ -892,7 +892,7 @@ public sealed partial class ViewerDataService
         var firstBucket = await firstBucketTask;
         return new ViewerRoutedRead<ViewerQueryStatsRow>(rows, "hourly", HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
         {
-            RollupReachesBack = RollupReachesBackAsync(coverage, TimescaleSupport.QueryStatsHourlyView, serverId, startUtc, firstBucket, cancellationToken),
+            RollupReachesBack = () => RollupReachesBackAsync(coverage, TimescaleSupport.QueryStatsHourlyView, serverId, startUtc, firstBucket, cancellationToken),
         };
     }
 
