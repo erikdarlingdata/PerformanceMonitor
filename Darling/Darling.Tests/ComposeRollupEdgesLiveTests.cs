@@ -163,41 +163,43 @@ public sealed class ComposeRollupEdgesLiveTests
 
     /// <summary>#13613: where the hours come from the frozen interval hourly below the io hourly's first hour, the daily answers from the first day the
     /// io hourly holds whole.</summary>
-    [Fact]
-    public void AStitchedHourlyRoute_TakesDaysOnlyAboveTheFirstWholeDayOfTheIoHourly()
+    [Theory]
+    [InlineData("query_stats", "query_executions")]
+    [InlineData("procedure_stats", "proc_executions")]
+    public void AStitchedHourlyRoute_TakesDaysOnlyAboveTheFirstWholeDayOfTheIoHourly(string source, string measure)
     {
         var now = new DateTime(2026, 1, 20, 12, 0, 0, DateTimeKind.Utc);
         var old = now.AddDays(-30).Date;
         var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
         {
-            [TimescaleSupport.QueryStatsHourlyView] = old,
-            [TimescaleSupport.QueryStatsIntervalHourlyView] = old,
-            [TimescaleSupport.QueryStatsIntervalDailyView] = old,
-            [TimescaleSupport.QueryStatsIoHourlyView] = new DateTime(2026, 1, 15, 6, 0, 0, DateTimeKind.Utc),
-            [TimescaleSupport.QueryStatsIoDailyView] = new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc),
+            [source + "_hourly"] = old,
+            [source + "_interval_hourly"] = old,
+            [source + "_interval_daily"] = old,
+            [source + "_io_hourly"] = new DateTime(2026, 1, 15, 6, 0, 0, DateTimeKind.Utc),
+            [source + "_io_daily"] = new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc),
         };
         var ceilings = new Dictionary<string, DateTime>(StringComparer.Ordinal)
         {
-            [TimescaleSupport.QueryStatsHourlyView] = now.AddHours(-4),
-            [TimescaleSupport.QueryStatsIntervalHourlyView] = now.AddDays(-2),
-            [TimescaleSupport.QueryStatsIntervalDailyView] = now.AddDays(-2).Date,
-            [TimescaleSupport.QueryStatsIoHourlyView] = now.AddHours(-4),
-            [TimescaleSupport.QueryStatsIoDailyView] = now.AddDays(-1).Date,
+            [source + "_hourly"] = now.AddHours(-4),
+            [source + "_interval_hourly"] = now.AddDays(-2),
+            [source + "_interval_daily"] = now.AddDays(-2).Date,
+            [source + "_io_hourly"] = now.AddHours(-4),
+            [source + "_io_daily"] = now.AddDays(-1).Date,
         };
         var coverage = new RollupCoverage(
-            floors, new Dictionary<string, DateTime>(StringComparer.Ordinal) { ["query_stats"] = now.AddDays(-4) }, RollupAvailability.All, ceilings);
+            floors, new Dictionary<string, DateTime>(StringComparer.Ordinal) { [source] = now.AddDays(-4) }, RollupAvailability.All, ceilings);
         var (plan, error) = ComposeSpec.TryParsePanel(JsonNode.Parse(
-            "{\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"query_hash\"],\"viz\":\"table\"}")!.AsObject(), []);
+            "{\"source\":\"" + source + "\",\"measure\":\"" + measure + "\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"table\"}")!.AsObject(), []);
         Assert.True(plan is not null, error);
         var start = now.AddDays(-7);
         var route = ComposeSourceRouter.Resolve(plan!, now, start, RollupAvailability.All, coverage);
 
-        var legs = ComposeRollupEdges.For("query_stats", route, start, now, now, RollupAvailability.All, coverage, dayGrain: true)!.Legs!;
+        var legs = ComposeRollupEdges.For(source, route, start, now, now, RollupAvailability.All, coverage, dayGrain: true)!.Legs!;
 
         Assert.Equal(
             [(start, new DateTime(2026, 1, 16)), (new DateTime(2026, 1, 16), new DateTime(2026, 1, 19)), (new DateTime(2026, 1, 19), now.AddHours(-4)), (now.AddHours(-4), now)],
             legs.Select(l => (l.FromUtc, l.ToUtc)));
-        Assert.Equal(TimeSpan.FromDays(1), Assert.Single(legs, l => l.FromClause?.Contains(TimescaleSupport.QueryStatsIoDailyView, StringComparison.Ordinal) == true).Grain);
+        Assert.Equal(TimeSpan.FromDays(1), Assert.Single(legs, l => l.FromClause?.Contains(source + "_io_daily", StringComparison.Ordinal) == true).Grain);
     }
 
     /// <summary>Forty minutes into an hour raw still holds, and before the first whole day of the daily.</summary>
