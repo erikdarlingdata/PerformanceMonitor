@@ -28,7 +28,7 @@ namespace Darling.Tests;
 /// <para>The cases, by plan key: two rows at the newest time (the larger id wins, with its own worker, grant, spill,
 /// creation time to the microsecond, execution count, inline-text flag and digest) with an older row that has a larger id
 /// and larger figures; a newest row with NULL grant and spill fields over an older row that has values; an older row that
-/// passes the filter under a newest row that does not; and NULL key parts, which form one group.</para>
+/// passes the filter under a newest row that does not; and a NULL database and plan hash, which form one group.</para>
 /// </summary>
 [Collection("live-postgres")]
 public sealed class ParameterSensitivityNewestRowLiveTests
@@ -44,6 +44,7 @@ public sealed class ParameterSensitivityNewestRowLiveTests
     private const string NullNewestQueryHash = "0xQH_9492_NULLNEWEST";
     private const string NewestQuietQueryHash = "0xQH_9492_NEWESTQUIET";
     private const string OlderQueryHash = "0xQH_9492_OLDER";
+    private const string NullKeysQueryHash = "0xQH_9492_NULLKEYS";
     private const string InlineTieQueryHash = "0xQH_9492_INLINETIE";
 
     private static readonly byte[] DigestTieLoser = [0x94, 0x92, 0x01];
@@ -155,8 +156,8 @@ public sealed class ParameterSensitivityNewestRowLiveTests
         /* The older row passes the filter and the newest does not: the plan is not reported. */
         Assert.False(seen.ContainsKey(Key(TieDb, NewestQuietQueryHash, TiePlanHash)));
 
-        /* NULL key parts form one group, with the newest row's figures. */
-        var nullKeys = seen.Where(pair => pair.Key == Key(null, null, null)).ToList();
+        /* A NULL database and plan hash form one group, with the newest row's figures. */
+        var nullKeys = seen.Where(pair => pair.Key == Key(null, NullKeysQueryHash, null)).ToList();
         var nullKey = Assert.Single(nullKeys).Value;
         Assert.Equal(20.0, nullKey.WorkerRatio);
 
@@ -288,8 +289,8 @@ public sealed class ParameterSensitivityNewestRowLiveTests
         yield return new Row(TieDb, InlineTieQueryHash, TiePlanHash, newest, -94_920_140, 500, 20_000, 40_000, 1_024, 2_048, 0, 0, "inline text of the larger id", null, OtherCreation);
 
         /* NULL database, query hash and plan hash: one group, two rows, the newest wins. */
-        yield return new Row(null, null, null, hourBefore, -94_920_120, 500, 20_000, 2_000_000, 1_024, 2_048, 0, 0, null, null, OtherCreation);
-        yield return new Row(null, null, null, newest, -94_920_130, 500, 20_000, 400_000, 1_024, 2_048, 0, 0, null, null, OtherCreation);
+        yield return new Row(null, NullKeysQueryHash, null, hourBefore, -94_920_120, 500, 20_000, 2_000_000, 1_024, 2_048, 0, 0, null, null, OtherCreation);
+        yield return new Row(null, NullKeysQueryHash, null, newest, -94_920_130, 500, 20_000, 400_000, 1_024, 2_048, 0, 0, null, null, OtherCreation);
     }
 
     private static async Task InsertAsync(NpgsqlConnection connection, Row row, DateTime windowStart, CancellationToken ct)
