@@ -22,9 +22,9 @@ public sealed record AlertTargetIdentity(string Id, string Host, string? Databas
 /// </summary>
 public static class AzureMasterScope
 {
-    /// <summary>The note shown beside a master target's own Blocking and Deadlocks lists when <see cref="SeparatelyMonitoredDatabases"/> is non-empty: those lists keep master's server-wide rows, while the counts skip them.</summary>
+    /// <summary>The note shown beside a master target's own blocking and deadlock lists and charts when <see cref="SeparatelyMonitoredDatabases"/> is non-empty: they keep master's server-wide rows, while the counts skip them.</summary>
     public const string SeparatelyMonitoredListNote =
-        "Events from databases monitored as their own servers are listed here and counted under those servers.";
+        "Events from databases monitored as their own servers are included here and counted under those servers.";
 
     /// <summary>
     /// The databases whose blocking and deadlock events a master target skips because they alert on their own targets.

@@ -388,7 +388,8 @@ public sealed partial class AlertEngine
                     OpenEngineAlerts.BlockingClearedTitle,                                            /* :190 */
                     blockingUnread is null
                         ? BlockingPageRule.ClearedMessage(serverName, blockingThreshold, blockingWaitBarSeconds)  /* :191, #7083 */
-                        : $"{serverName}: Blocking alert resolved - {blockingUnread}"), ct);
+                        : $"{serverName}: Blocking alert resolved - {blockingUnread}",
+                    NotRechecked: blockingUnread is not null), ct);
             }
         }
         else if (_settings.BlockingEnabled && blockingRows is not null
@@ -666,7 +667,8 @@ public sealed partial class AlertEngine
                     OpenEngineAlerts.BlockingWaitClearedTitle,
                     unread is null
                         ? $"{serverName}: Total blocked wait back under {thresholdSeconds}s"
-                        : $"{serverName}: Blocking Wait Time alert resolved - {unread}"), ct);
+                        : $"{serverName}: Blocking Wait Time alert resolved - {unread}",
+                    NotRechecked: unread is not null), ct);
             }
         }
     }
@@ -908,7 +910,8 @@ public sealed partial class AlertEngine
                     EscalationSeed.DeadlocksClearedTitle,                                            /* :267 */
                     deadlockUnread is null
                         ? $"{serverName}: No deadlocks in the last hour"            /* :268 */
-                        : $"{serverName}: Deadlock alert resolved - {deadlockUnread}"), ct);
+                        : $"{serverName}: Deadlock alert resolved - {deadlockUnread}",
+                    NotRechecked: deadlockUnread is not null), ct);
             }
         }
     }
