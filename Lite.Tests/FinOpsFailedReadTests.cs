@@ -565,6 +565,7 @@ public sealed class FinOpsFailedReadTests
             server.ViewFilterDatabases = ["another"];
             Assert.True(ReadsOnShow());
             Assert.False(ReadsOnShow());
+            await CallAsync(tab, "LoadPerServerDataAsync");
         }
         finally
         {
