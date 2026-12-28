@@ -60,12 +60,12 @@ public sealed class ManageQueryTagsWindowTests
             ((TabItem)tab).IsSelected = true;
             var save = Buttons(window).Single(b => b.Content as string == "_Save edit");
             await UntilAsync(() => save.IsVisible && Cells(window.RuleGrid).Any(), "the rules tab to show");
-            var cell = Cells(window.RuleGrid).First();
-            foreach (var (start, end) in new (UIElement, UIElement)[] { (save, save), (cell, window.RuleGrid) })
+            foreach (var (inList, end) in new (bool, UIElement)[] { (false, save), (true, window.RuleGrid) })
             {
                 /* The keyboard goes back to the button, and to the list when the reload replaced the row it was in. An off-screen window does
                    not lose the focus by itself. */
-                Assert.True(start.Focus());
+                await UntilAsync(() => Cells(window.RuleGrid).Any(), "the rows to show");
+                Assert.True((inList ? Cells(window.RuleGrid).First() : (UIElement)save).Focus());
                 save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 System.Windows.Input.FocusManager.SetFocusedElement(window, null);
                 await UntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny, "the save to finish");

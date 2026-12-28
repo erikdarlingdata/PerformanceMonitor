@@ -56,12 +56,12 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
             ((TabItem)tab).IsSelected = true;
             var save = LogicalButtons(window).Single(b => b.Content as string == "_Save edit");
             Assert.True(await PumpUntilAsync(() => save.IsVisible && Cells(window.RuleGrid).Any()), "the rules tab did not show");
-            var cell = Cells(window.RuleGrid).First();
-            foreach (var (start, end) in new (UIElement, UIElement)[] { (save, save), (cell, window.RuleGrid) })
+            foreach (var (inList, end) in new (bool, UIElement)[] { (false, save), (true, window.RuleGrid) })
             {
                 /* The keyboard goes back to the button, and to the list when the reload replaced the row it was in. An off-screen window does
                    not lose the focus by itself. */
-                Assert.True(start.Focus());
+                await UntilAsync(() => Cells(window.RuleGrid).Any(), "the rows to show");
+                Assert.True((inList ? Cells(window.RuleGrid).First() : (UIElement)save).Focus());
                 save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 System.Windows.Input.FocusManager.SetFocusedElement(window, null);
                 Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny), "the save did not finish");
