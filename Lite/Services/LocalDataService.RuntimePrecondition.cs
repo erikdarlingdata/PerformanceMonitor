@@ -258,9 +258,12 @@ FROM counts";
             "server_id, collection_time, is_local, role_desc, member_ag_name");
         var stateRelation = await HotFirstRelationAsync(connection, [serverId], "database_states", "v_database_states",
             "server_id, collection_time, database_name, is_in_standby");
+        var logRelation = await HotFirstRelationAsync(connection, [serverId], "collection_log", "v_collection_log",
+            "server_id, collection_time, collector_name, status, rows_collected");
         using var command = connection.CreateCommand();
         /* One row per fact. at_index 0 is now, the others are the index snapshots. The newest group snapshot at or before each time
-           counts, from one hour before the properties row of that time on. 'recent' is a last secondary moment in the last 15 days, by the
+           counts, from one hour before the properties row of that time on, a link snapshot only until a later link run finds no
+           distributed group. 'recent' is a last secondary moment in the last 15 days, by the
            databases the group held on each day it was secondary: a database can leave a group that stays secondary. It reads
            the archive views, because the hot tables can hold less. */
         string Newest(string relation) => @"(
@@ -303,6 +306,10 @@ FROM " + Newest(memberRelation) + @" AS a JOIN " + memberRelation + @" AS m ON m
 UNION ALL
 SELECT a.at_index, 'forwarder', l.member_ag_name, NULL, NULL
 FROM " + Newest(linkRelation) + @" AS a JOIN " + linkRelation + @" AS l ON l.server_id = $1 AND l.collection_time = a.taken AND l.is_local AND upper(l.role_desc) = 'SECONDARY'
+JOIN times AS t ON t.at_index = a.at_index
+WHERE NOT EXISTS (
+    SELECT 1 FROM " + logRelation + @" AS g
+    WHERE g.server_id = $1 AND g.collection_time > a.taken AND g.collection_time <= t.at_time AND " + DistributedGroupRole.EmptyLinkRunSql + @")
 UNION ALL
 SELECT 0, 'standby', NULL, s.database_name, NULL
 FROM " + stateRelation + @" AS s

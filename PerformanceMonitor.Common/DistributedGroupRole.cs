@@ -23,6 +23,13 @@ public static class DistributedGroupRole
         "A failover-only secondary may be covered by Software Assurance rather than separately licensed.";
 
     /// <summary>
+    /// #13879: the test on a run log row <c>g</c> for a link run that found no distributed group, for both stores. Such a run stores no link row, so
+    /// a group's newest link row counts only until the first one after it. A failed run proves nothing and does not match. The caller bounds
+    /// <c>g.server_id</c> and <c>g.collection_time</c>.
+    /// </summary>
+    public const string EmptyLinkRunSql = "g.collector_name = 'dag_link_states' AND g.status = 'SUCCESS' AND g.rows_collected = 0";
+
+    /// <summary>
     /// The CTEs that give one server's role at each group snapshot (<c>ag_role_rows</c>) and at each link snapshot (<c>dag_role_rows</c>), for
     /// both stores. The caller defines <c>ag_local</c> and <c>dag_local</c> (collection_time, ag, role_desc) first: this server's own rows, PRIMARY
     /// or SECONDARY, the group's name in lower case, the link rows from an hour before the window on.
