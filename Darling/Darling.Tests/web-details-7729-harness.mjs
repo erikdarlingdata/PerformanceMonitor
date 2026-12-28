@@ -170,11 +170,21 @@ const saveState = async (xml, leftOut) => {
   }
   return btn.disabled === true;
 };
+/* The same row's Load XML button clicked first: the Save XML button beside it learns what came back. */
+const saveStateAfterLoadXml = async (xml) => {
+  const row = { event_time: "2026-01-05T14:30:07Z", xml_left_out: true, blocked_process_report_xml: xml };
+  const cell = (key) => blocking.BPR_COLUMNS.find((c) => c.key === key).render(row);
+  const save = cell("blocked_process_report_xml_save");
+  cell("blocked_process_report_xml").find("button").click();
+  await new Promise((done) => setTimeout(done, 0));
+  return save.disabled === true;
+};
 const withheldXml = "-- statement text withheld (#4348)";
 const plainXml = "<blocked-process-report />";
 out.saveXmlDisabled = {
   withheld: await saveState(withheldXml, false), withheldAfterLoad: await saveState(withheldXml, true),
   plain: await saveState(plainXml, false), plainAfterLoad: await saveState(plainXml, true),
+  withheldAfterLoadXml: await saveStateAfterLoadXml(withheldXml), plainAfterLoadXml: await saveStateAfterLoadXml(plainXml),
 };
 
 console.log(JSON.stringify(out));

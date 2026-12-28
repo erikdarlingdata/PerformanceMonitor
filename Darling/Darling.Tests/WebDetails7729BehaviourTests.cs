@@ -72,6 +72,8 @@ public sealed class WebDetails7729BehaviourTests
         Assert.True(disabled.GetProperty("withheldAfterLoad").GetBoolean());
         Assert.False(disabled.GetProperty("plain").GetBoolean());
         Assert.False(disabled.GetProperty("plainAfterLoad").GetBoolean());
+        Assert.True(disabled.GetProperty("withheldAfterLoadXml").GetBoolean());
+        Assert.False(disabled.GetProperty("plainAfterLoadXml").GetBoolean());
     }
 
     [Fact]

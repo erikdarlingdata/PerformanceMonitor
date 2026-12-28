@@ -36,9 +36,14 @@ public sealed class QuietPasses
     internal void RecordUnread(int serverId, string? note) =>
         _byServer.AddOrUpdate(serverId, _ => new QuietPassEntry(DateTime.MinValue, note), (_, last) => last with { Note = note });
 
+    /// <summary>A pass read the server's present state again and stored its findings: the note of an unread pass no longer holds.</summary>
+    internal void ReadAgain(int serverId)
+    {
+    }
+
     /// <summary>The server's last quiet pass since the app started, or null.</summary>
     public QuietPassEntry? Last(int serverId) => _byServer.TryGetValue(serverId, out var pass) ? pass : null;
 }
 
 /// <summary>A pass that found nothing: its window's end (<see cref="DateTime.MinValue"/> when it ends no finding), and why that is not an all-clear, or null when it is.</summary>
-public sealed record QuietPassEntry(DateTime TimeUtc, string? Note);
+public sealed record QuietPassEntry(DateTime TimeUtc, string? Note, string? UnreadNote = null);

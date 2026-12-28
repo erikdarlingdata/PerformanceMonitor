@@ -74,6 +74,6 @@ public sealed class MostlyUnreadPassTests : IAsyncLifetime
         Assert.Equal([StandingKey], latest);
         Assert.Single(await reader.GetRecommendationsAsync(context.ServerId, "server", hoursBack: 48));
         /* The page has a reason to show in place of an all-clear. */
-        Assert.False(string.IsNullOrEmpty(store.LastQuietPass(context.ServerId)?.Note));
+        Assert.False(string.IsNullOrEmpty(store.LastQuietPass(context.ServerId)?.UnreadNote));
     }
 }

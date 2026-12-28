@@ -317,6 +317,45 @@ public sealed class ObjectUsageWindowReplayTests
         }
     }
 
+    [Fact]
+    public void AnIndexClearedOnAReturnWithNoKnownStart_KeepsTheTimeBlind_WhenTheStartIsReadAgain()
+    {
+        /* A, B, A, A. At day 2 A's start was not read and one of its four indexes was cleared. At day 3 A answers with its first start (#13879). */
+        var recent = Day(1).AddHours(-3);
+        ObjectUsageSample[] Snapshot(int day, bool b, long firstSeeks, long otherSeeks, bool startKnown = true) =>
+            Enumerable.Range(100, 4).Select(o =>
+            {
+                var row = Raw(day, o, 1, seeks: o == 100 ? firstSeeks : otherSeeks);
+                return b ? row with { AnsweringServerName = "B", SqlServerStartTime = recent } : startKnown ? row : row with { SqlServerStartTime = null };
+            }).ToArray();
+        var snapshots = new[]
+        {
+            Snapshot(0, false, 100, 100), Snapshot(1, true, 5, 5), Snapshot(2, false, 10, 110, startKnown: false), Snapshot(3, false, 20, 120),
+        };
+
+        var stepper = new ObjectUsageStepper();
+        var facts = new List<ObjectUsageSnapshotFact>();
+        foreach (var rows in snapshots)
+        {
+            var step = stepper.Step(rows[0].CollectionTime, rows);
+            facts.Add(new(rows[0].CollectionTime, Version, rows[0].AnsweringServerName, rows[0].SqlServerStartTime, step.Node.ComparedWith, step.Reasons, step.IndexResets, step.BlindFrom));
+        }
+
+        Assert.Equal(1, facts[2].IndexResets);
+        var fold = Fold(snapshots.SelectMany(s => s));
+        var before = Fold(snapshots.Take(3).SelectMany(s => s)).Complete().BlindTime;
+        Assert.True(before > TimeSpan.Zero);
+        Assert.Equal(before, fold.Complete().BlindTime);
+
+        for (var from = 0; from < snapshots.Length; from++)
+        {
+            var prefix = from == 0 ? null : Fold(snapshots.Take(from + 1).SelectMany(s => s)).CompletePrefix();
+            var replay = ObjectUsageWindowReplay.Run(facts.Skip(from).ToList(), Day(0), Day(3), Version, prefix);
+            Assert.Null(replay.FallbackReason);
+            Assert.Equal(before, ObjectUsageResetLedger.BlindTime(replay.Resets));
+        }
+    }
+
     private static ObjectUsageWindow Fold(IEnumerable<ObjectUsageSample> rows)
     {
         var window = new ObjectUsageWindow();

@@ -62,18 +62,20 @@ public sealed class ComposeCpuSampleTimeLiveTests
         }
 
         await using var data = NpgsqlDataSource.Create(connectionString);
-        async Task<(string Bucket, double Value)[]> RunAsync(string aggregate, DateTime windowEnd)
+        string? notice = null;
+        async Task<(string Bucket, double Value)[]> RunAsync(string aggregate, DateTime windowEnd, int hours = 3)
         {
             var body = new JsonObject
             {
                 ["panel"] = new JsonObject { ["source"] = source, ["measure"] = measure, ["aggregate"] = aggregate, ["timeBucket"] = "hour", ["viz"] = "line" },
-                ["hours"] = 3,
+                ["hours"] = hours,
                 ["server"] = new JsonArray(JsonValue.Create(Server)),
             };
             var outcome = await ComposePanelRunner.RunComposedPanelCoreAsync(
                 DarlingWebEndpoints.ComposeHost, data, body, ComposePanelRunner.ComposeClientDeadlineHeadroomSeconds,
                 remapClientTimeout: true, includeDataStartFields: false, ct, nowUtc: windowEnd);
             Assert.NotNull(outcome.Payload);
+            notice = outcome.Payload!["notice"]?.GetValue<string>();
             return ((JsonArray)outcome.Payload!["rows"]!)
                 .Select(r => (r!["bucket"]!.ToString()[..13].Replace('T', ' '), r["value"]!.GetValue<double>()))
                 .ToArray();
@@ -85,6 +87,14 @@ public sealed class ComposeCpuSampleTimeLiveTests
 
         /* A window that ends before the collection still holds the samples measured inside it. */
         Assert.Equal([("2026-06-10 11", 70d)], await RunAsync("avg", Hour.AddSeconds(-30)));
+
+        /* Up to seven days the samples stand in the hour they were measured in. Over a longer range SQL Server's stand in the hour they were
+           stored in, and the panel says so. */
+        Assert.Equal([("2026-06-10 11", 90d), ("2026-06-10 12", 10d)], await RunAsync("max", Hour.AddHours(1), hours: 168));
+        Assert.DoesNotContain(ComposePanelRunner.StoredTimeNotice, notice ?? "", StringComparison.Ordinal);
+        var longRange = await RunAsync("max", Hour.AddHours(1), hours: 169);
+        Assert.Equal(engine == "postgres" ? [("2026-06-10 11", 90d), ("2026-06-10 12", 10d)] : [("2026-06-10 12", 90d)], longRange);
+        Assert.Equal(engine != "postgres", (notice ?? "").Contains(ComposePanelRunner.StoredTimeNotice, StringComparison.Ordinal));
     }
 
     /// <summary>A sample is stored minutes after it was measured, so a short alert window by measured time would hold none.</summary>

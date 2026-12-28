@@ -308,7 +308,7 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         AssertGroupRolesAsync(local, other, [groupMinutesBack], linkBefore, "SECONDARY", otherLink, role, inventoryVerdict, verdict);
 
     private static Task AssertGroupRolesAsync(
-        string? local, string? other, int[] groupMinutesBack, string? linkBefore, string? linkNow, string? otherLink, string role, string inventoryVerdict, string verdict) => WithStoreAsync(async (dataSource, today, ct) =>
+        string? local, string? other, int[] groupMinutesBack, string? linkBefore, string? linkNow, string? otherLink, string role, string inventoryVerdict, string verdict, bool linksGone = false) => WithStoreAsync(async (dataSource, today, ct) =>
     {
         var nowUtc = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
         await using (var connection = await dataSource.OpenConnectionAsync(ct))
@@ -329,6 +329,12 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
             {
                 if (link is not null) await SeedLinkAsync(connection, nowUtc.AddMinutes(-minutesBack), group, link, ct);
             }
+            if (linksGone)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, $3, 'dag_link_states', $4, 5, 'SUCCESS', 0)",
+                    CollectionIdGenerator.Next(), ServerId, ServerName, nowUtc.AddMinutes(-3));
+            }
         }
 
         var rollups = await TimescaleSupport.DetectRollupsAsync(dataSource, ct);
@@ -340,6 +346,11 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
 
         Assert.Equal((role, inventoryVerdict, role, verdict), (row.AgReplicaRole, metrics[ServerId].ProvisioningStatus, facts?.AgReplicaRole, utilization!.ProvisioningStatus));
     });
+
+    /// <summary>#13879: a later run that found no distributed group ends the role the server had through one.</summary>
+    [Fact]
+    public Task AForwarderWhoseDistributedGroupWasRemoved_IsAPrimaryAgain() =>
+        AssertGroupRolesAsync("PRIMARY", null, [1], null, "SECONDARY", null, "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedRoleChanged, linksGone: true);
 
     /// <summary>#13748: a day takes the role in the distributed group too. The global primary became the forwarder three days ago.</summary>
     [Fact]

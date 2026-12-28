@@ -241,6 +241,10 @@ public sealed record ComposeMeasure
     /// every server). It gives the measured time as the source's time column, and every column a measure of the source names.</summary>
     public Func<string, string, string?, string>? MeasuredRows { get; init; }
 
+    /// <summary>The longest range that reads <see cref="MeasuredRows"/>, or null for any. Working out the measured time of every sample costs
+    /// too much over a long range of every server, so a longer one reads the table by stored time (#13879).</summary>
+    public TimeSpan? MeasuredRowsLongestRange { get; init; }
+
     /// <summary>The collector stores -1 in this column for a value it could not measure (#12594). The compiler reads that -1 as NULL, so
     /// panels, alert rules and backtests all see no data. A real 0 stays 0 and the stored rows do not change.</summary>
     public bool MinusOneIsNoData { get; init; }

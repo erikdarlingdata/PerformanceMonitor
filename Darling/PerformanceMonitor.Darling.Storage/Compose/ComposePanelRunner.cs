@@ -135,6 +135,10 @@ internal static class ComposePanelRunner
         || (sqlState is { Length: 5 } && sqlState.StartsWith("22", StringComparison.Ordinal))
         || (sqlState is { Length: 5 } && sqlState.StartsWith("42", StringComparison.Ordinal) && sqlState != "42501");
 
+    /// <summary>What a bucketed panel says when its range is longer than <see cref="ComposeMeasure.MeasuredRowsLongestRange"/> (#13879).</summary>
+    internal const string StoredTimeNotice =
+        "Over a range this long, a sample counts at the time it was stored. After a collection gap, samples can stand in a later bucket than the one they were measured in.";
+
     /// <summary>#4605: the text for a read the role's <c>temp_file_limit</c> refused (53400). The store's own wording names a setting
     /// the panel author cannot change, so this names what they can.</summary>
     internal const string TempFileLimitExceededMessage =
