@@ -50,13 +50,62 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
             Assert.StartsWith("That server was removed.", window.StatusText.Text);
             Assert.Equal((2, false), (window.RuleGrid.Items.Count, window.ChangedAny));
 
-            window.PriorityBox.Text = "50";
+            DependencyObject tab = window.RuleGrid;
+            while (tab is not TabItem) tab = LogicalTreeHelper.GetParent(tab);
+            ((TabItem)tab).IsSelected = true;
+            var save = LogicalButtons(window).Single(b => b.Content as string == "_Save edit");
+            Assert.True(await PumpUntilAsync(() => save.IsVisible && Cells(window.RuleGrid).Any()), "the rules tab did not show");
+            foreach (var (inList, end, priority) in new (bool, UIElement, string)[] { (false, save, "40"), (true, window.RuleGrid, "50") })
+            {
+                /* The keyboard goes back to the button, and to the list when the reload replaced the row it was in. An off-screen window does
+                   not lose the focus by itself. */
+                Assert.True(await PumpUntilAsync(() => Cells(window.RuleGrid).Any()), "the rows did not show");
+                Assert.True((inList ? Cells(window.RuleGrid).First() : (UIElement)save).Focus());
+                window.PriorityBox.Text = priority;
+                save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Assert.False(window.WorkArea.IsEnabled);
+                System.Windows.Input.FocusManager.SetFocusedElement(window, null);
+                Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny), "the save did not finish");
+                Assert.Same(end, System.Windows.Input.FocusManager.GetFocusedElement(window));
+            }
+
+            /* An added rule leaves no rule open, so the next save says so and changes nothing. */
+            window.RuleServerBox.SelectedItem = window.RuleServerBox.Items.Cast<QueryTagServerChoice>().First(c => c.Id is null);
+            window.PatternBox.Text = "new*";
+            Click(window, "_Add rule");
+            Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.RuleGrid.Items.Count == 3), "the new rule did not show");
+            Assert.Null(window.RuleGrid.SelectedItem);
+            window.StatusText.Text = string.Empty;
             Click(window, "_Save edit");
-            Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny), "the save did not finish");
+            Assert.True(window.WorkArea.IsEnabled);
+            Assert.NotEmpty(window.StatusText.Text);
         });
 
         var saved = (await _data.GetQueryTagRulesAsync()).Single(r => r.Pattern == "gone*");
         Assert.Equal((50, (int?)99), (saved.Priority, saved.ServerId));
+    }
+
+    /* A tool can write rules while the window is open. */
+    [Fact]
+    public async Task AReload_KeepsWhatWasTyped_TakesOverTheOtherFields_AndNeverOpensAnotherRuleWithTheSameId()
+    {
+        var tag = await _data.CreateQueryTagAsync("Outside", null);
+        var id = await _data.AddQueryTagRuleAsync(new QueryTagRuleInput(QueryTagRuleField.Login, "svc*", tag, Priority: 100));
+
+        WithWindow(async window =>
+        {
+            window.RuleGrid.SelectedItem = window.RuleGrid.Items.Cast<QueryTagRuleView>().Single(v => v.Row.Id == id);
+            window.PatternBox.Text = "typed*";
+            await _data.UpdateQueryTagRuleAsync(id, new QueryTagRuleInput(QueryTagRuleField.Login, "svc*", tag, Priority: 7, Enabled: false));
+            await window.ReloadAsync();
+            Assert.Equal((id, "typed*", "7", (bool?)false),
+                (((QueryTagRuleView)window.RuleGrid.SelectedItem).Row.Id, window.PatternBox.Text, window.PriorityBox.Text, window.EnabledBox.IsChecked));
+
+            await _data.DeleteQueryTagRuleAsync(id);
+            Assert.Equal(id, await _data.AddQueryTagRuleAsync(new QueryTagRuleInput(QueryTagRuleField.Login, "other*", tag)));
+            await window.ReloadAsync();
+            Assert.Null(window.RuleGrid.SelectedItem);
+        });
     }
 
     [Fact]
@@ -289,6 +338,10 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
                 window.Close();
             }
         }));
+
+    private static System.Collections.Generic.IEnumerable<DataGridCell> Cells(DependencyObject root) =>
+        Enumerable.Range(0, System.Windows.Media.VisualTreeHelper.GetChildrenCount(root)).Select(i => System.Windows.Media.VisualTreeHelper.GetChild(root, i))
+            .SelectMany(c => c is DataGridCell cell ? [cell] : Cells(c));
 
     private static void Click(Window window, string content)
     {

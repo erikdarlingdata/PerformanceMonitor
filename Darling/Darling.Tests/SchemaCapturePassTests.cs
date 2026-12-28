@@ -828,6 +828,28 @@ public sealed class SchemaCapturePassTests
         });
     }
 
+    /// <summary>#13907: a server that becomes the primary again after another one started the history under the database's own id adds no
+    /// second current version.</summary>
+    [Fact]
+    public async Task Pass_FormerPrimaryIsPrimaryAgain_LeavesOneCurrentVersion()
+    {
+        await WithRigAsync(async (rig, ct) =>
+        {
+            var serverA = rig.Server("schemapass-a");
+            var serverB = rig.Server("schemapass-b");
+            var id = Guid.NewGuid();
+            var orders = Table(100, "Orders", "Id");
+            Show(rig, null, orders);
+            await rig.PassAsync(serverA, ct);
+            Show(rig, id, orders);
+            await rig.PassAsync(serverB, ct);
+            await rig.PassAsync(serverA, ct);
+
+            Assert.Equal("1", await Versions(rig, "valid_to IS NULL", ct));
+            Assert.Equal("1", await Versions(rig, $"ag_group_id = '{id}' AND valid_to IS NULL", ct));
+        });
+    }
+
     /// <summary>#13907: a database that is now in another group of the same name, with an id of its own, starts a history. It does not take the
     /// first group's.</summary>
     [Fact]

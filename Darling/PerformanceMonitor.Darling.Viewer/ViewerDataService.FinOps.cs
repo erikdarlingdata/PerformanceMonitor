@@ -822,8 +822,12 @@ public sealed class ExpensiveQueryRow
     public long TotalReads { get; set; }
     public double AvgReadsPerExec { get; set; }
     public long Executions { get; set; }
+    public string? QueryHash { get; set; }
     public string QueryPreview { get; set; } = "";
     public string FullQueryText { get; set; } = "";
+
+    /// <summary>What the preview cell says in place of a text the store does not hold, else null. A preview of only leading blanks still has its full text.</summary>
+    public string? MissingTextNote => PerformanceMonitor.Common.MissingStatementText.Note(string.IsNullOrWhiteSpace(FullQueryText) ? QueryPreview : FullQueryText, QueryHash);
 
     /// <summary>The CPU of every query in the window, listed or not.</summary>
     internal decimal WindowCpuMs { get; set; }
@@ -857,6 +861,7 @@ public sealed class ExpensiveQueryRow
         TotalReads = d.TotalReads,
         AvgReadsPerExec = d.AvgReadsPerExec,
         Executions = d.Executions,
+        QueryHash = d.QueryHash,
         QueryPreview = d.QueryPreview,
         FullQueryText = d.FullQueryText,
         WindowCpuMs = d.WindowCpuMs,
@@ -903,6 +908,9 @@ public sealed class HighImpactQueryRow
     public int ImpactScore { get; set; }
     public string SampleQueryText { get; set; } = "";
     public string FullQueryText { get; set; } = "";
+
+    /// <summary>What the preview cell says in place of a text the store does not hold, else null. A preview of only leading blanks still has its full text.</summary>
+    public string? MissingTextNote => PerformanceMonitor.Common.MissingStatementText.Note(string.IsNullOrWhiteSpace(FullQueryText) ? SampleQueryText : FullQueryText, QueryHash);
 
     /// <summary>The stored statement-level plan (query_stats.query_plan_xml, captured by Darling); opens in the Plan Viewer.</summary>
     public string? QueryPlanXml { get; set; }

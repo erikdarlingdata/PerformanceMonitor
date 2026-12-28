@@ -81,12 +81,14 @@ FROM hours";
     /// and the reader then leaves the range to the older route. The interval table is read per run of hours with the bounds the hourly build uses.
     /// </summary>
     internal static readonly string PointsSql = $@"
-WITH parts AS
+WITH {QueryStoreTrendOpenInterval.Ctes},
+parts AS
 (
     SELECT
-        t.interval_start_time_utc,
+        t.database_name,
+        t.interval_start_time_utc AS point_time,
         t.interval_end_time_utc,
-        t.last_collection_time,
+        t.last_collection_time AS snapshot_time,
         t.ec_sum,
         t.dur_wsum
     FROM collect.query_store_trend_hourly AS t
@@ -117,6 +119,7 @@ WITH parts AS
     CROSS JOIN LATERAL
     (
         SELECT
+            f.database_name,
             f.interval_start_time_utc,
             f.interval_end_time_utc,
             MAX(f.collection_time) AS last_collection_time,
@@ -131,27 +134,27 @@ WITH parts AS
         AND   ($4::text[] IS NULL OR f.database_name = ANY($4))
         AND   (({StraddlesStart})
                OR (f.interval_start_time_utc IS NULL AND f.collection_time >= $2))
-        GROUP BY f.interval_start_time_utc, f.interval_end_time_utc
+        GROUP BY f.database_name, f.interval_start_time_utc, f.interval_end_time_utc
     ) AS w
 ),
+{QueryStoreTrendOpenInterval.PerDatabaseSql("parts", "SUM(p.dur_wsum) / 1000.0", "SUM(p.ec_sum)")},
 points AS
 (
     SELECT
-        interval_start_time_utc AS point_time,
+        point_time,
         MAX(interval_end_time_utc) AS interval_end,
-        SUM(dur_wsum) / 1000.0 AS total_duration_ms,
-        SUM(ec_sum) AS total_executions,
+        SUM(duration_ms) AS total_duration_ms,
+        SUM(executions) AS total_executions,
+        SUM(stored_executions) AS stored_executions,
         /* #4765: the interval's own length. A point that stored no end keeps the gap to the previous point. */
         COALESCE(
-            extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', interval_start_time_utc))),
-            extract(epoch FROM (date_trunc('second', interval_start_time_utc) - date_trunc('second', LAG(interval_start_time_utc) OVER (ORDER BY interval_start_time_utc))))
+            extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
+            extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
         ) AS interval_seconds,
-        /* #8575: an interval whose end is in the future has run only until its newest snapshot. */
-        CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
-             THEN extract(epoch FROM (date_trunc('second', MAX(last_collection_time)) - date_trunc('second', interval_start_time_utc)))
-        END AS open_covered_seconds
-    FROM parts
-    GROUP BY interval_start_time_utc
+        /* #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was. */
+        MIN(open_covered_seconds) AS covered_seconds
+    FROM per_database
+    GROUP BY point_time
 ),
 rated AS
 (
@@ -160,19 +163,17 @@ rated AS
         interval_end,
         total_duration_ms,
         total_executions,
-        /* #8575: a rate over under 60 seconds is noise, so it stays NULL. */
-        CASE WHEN open_covered_seconds < interval_seconds
-             THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
-             ELSE interval_seconds
-        END AS interval_seconds,
-        CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds
+        stored_executions,
+        /* #8575: a rate over under 60 seconds is noise. One open database under that leaves the point unrated. */
+        CASE WHEN covered_seconds IS NULL OR covered_seconds >= 60 THEN interval_seconds END AS interval_seconds,
+        covered_seconds
     FROM points
 )
 SELECT
     point_time,
     CAST(CASE WHEN interval_seconds > 0 THEN total_duration_ms / interval_seconds END AS double precision) AS duration_ms_per_second,
     CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS double precision) / CAST(interval_seconds AS double precision) END AS executions_per_second,
-    CAST(total_executions AS bigint) AS execution_count,
+    CAST(stored_executions AS bigint) AS execution_count,
     CAST(covered_seconds AS double precision) AS covered_seconds,
     interval_end
 FROM rated

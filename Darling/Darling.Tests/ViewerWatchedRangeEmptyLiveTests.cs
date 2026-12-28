@@ -175,6 +175,27 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         });
     }
 
+    /* One more event than a kind keeps, so the 24 hours leave one out and the last hour, which has none, leaves out nothing. */
+    [Fact]
+    public async Task TheDefaultTraceCountTooltip_GoesAway_WhenALaterLoadLeavesNothingOut() =>
+        await RunTabAsync(24, (connection, start, _) => DarlingMcpTestData.ExecAsync(connection, TestContext.Current.CancellationToken,
+            """
+            INSERT INTO collect.default_trace_events
+                (default_trace_event_id, collection_time, server_id, server_name, event_time, event_name, event_class, event_sequence)
+            SELECT n, $1::timestamp + n * interval '20 seconds', $2, $3, $1::timestamp + n * interval '20 seconds', 'Object:Created', 46, n
+            FROM generate_series(1, $4::int) AS n
+            """,
+            Naive(start), ServerId, ServerName, DefaultTraceCountText.NewestPerEvent + 1), endsDaysAgo: 0, async (tab, _, end) =>
+        {
+            var count = Named<TextBlock>(tab, "DefaultTraceCountIndicator");
+            await Load(tab, "LoadDefaultTraceEventsAsync", [null]);
+            Assert.NotNull(count.ToolTip);
+
+            Named<TimeRangePicker>(tab, "RangePicker").Value = TimeRangeSpec.FixedRange(end.AddHours(-1), end);
+            await Load(tab, "LoadDefaultTraceEventsAsync", [null]);
+            Assert.Null(count.ToolTip);
+        });
+
     private static Task RunAsync(
         int hours, Func<NpgsqlConnection, DateTime, DateTime, Task> seed, Action<Dictionary<string, (string? Text, string? Own)>> check, bool zeroLines, int endsDaysAgo = 0) =>
         RunTabAsync(hours, seed, endsDaysAgo, async (tab, start, end) =>

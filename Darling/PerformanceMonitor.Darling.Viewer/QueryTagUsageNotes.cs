@@ -38,7 +38,7 @@ public static class QueryTagUsageNotes
         }
         : utc => ViewerTimeHelper.FormatFleetWide(DateTime.SpecifyKind(utc, DateTimeKind.Unspecified), StampFormat);
 
-    /// <summary>A section read from an hourly rollup (plan cache, procedures): where it read from, and each edge the hour buckets moved. The span
+    /// <summary>A section or a Top Queries / Top Procedures grid read from an hourly rollup: where it read from, and each edge the hour buckets moved. The span
     /// ends where the read actually stopped (<see cref="HourlyWindowEdges.Edges.ServedEnd"/>), which is not the window's end when the last hour
     /// was counted whole or the rollup is built only part of the way.</summary>
     public static string Hourly(HourlyWindowEdges.Edges edges, Func<DateTime, string> at)

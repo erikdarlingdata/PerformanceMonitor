@@ -326,12 +326,12 @@ public sealed partial class ViewerDataService
         }
 
         var firstBucket = await firstBucketTask;
-        return new ViewerRoutedRead<ViewerProcedureStatsRow>(rows, "hourly", HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
+        return new ViewerRoutedRead<ViewerProcedureStatsRow>(rows, "hourly", HourlyEdges(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
         {
             ServedByDailyMid = dailyMid is not null,
             RollupReachesBack = () => RollupReachesBackAsync(coverage, TimescaleSupport.ProcedureStatsHourlyView, serverId, startUtc, firstBucket, cancellationToken),
             RangeStartBucket = HourlyWindowEdges.ServedSpan(startUtc, null, endUtc, ceiling).Start,
-            QuietStartEdgesNote = HourlyEdgesNote(startUtc, endUtc, null, ceiling),
+            QuietStartEdges = HourlyEdges(startUtc, endUtc, null, ceiling),
         };
     }
 

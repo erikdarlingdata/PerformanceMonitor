@@ -288,7 +288,7 @@ public sealed class ParameterSensitivityNewestRowLiveTests
         yield return new Row(TieDb, InlineTieQueryHash, TiePlanHash, newest, -94_920_150, 500, 20_000, 40_000, 1_024, 2_048, 0, 0, "inline text of the smaller id", null, OtherCreation);
         yield return new Row(TieDb, InlineTieQueryHash, TiePlanHash, newest, -94_920_140, 500, 20_000, 40_000, 1_024, 2_048, 0, 0, "inline text of the larger id", null, OtherCreation);
 
-        /* NULL database, query hash and plan hash: one group, two rows, the newest wins. */
+        /* NULL database and plan hash: one group, two rows, the newest wins. */
         yield return new Row(null, NullKeysQueryHash, null, hourBefore, -94_920_120, 500, 20_000, 2_000_000, 1_024, 2_048, 0, 0, null, null, OtherCreation);
         yield return new Row(null, NullKeysQueryHash, null, newest, -94_920_130, 500, 20_000, 400_000, 1_024, 2_048, 0, 0, null, null, OtherCreation);
     }

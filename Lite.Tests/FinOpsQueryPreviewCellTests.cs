@@ -50,6 +50,31 @@ public sealed class FinOpsQueryPreviewCellTests
         AssertOneTrimmedLine(cell);
     }
 
+    /// <summary>#13906: a row with no stored text shows the words and the hash, and its own text stays empty.</summary>
+    [Fact]
+    public void ARowWithoutAText_SaysSoInThePreviewCell()
+    {
+        var shown = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var grid = new FinOpsTab().HighImpactDataGrid;
+            Detach(grid);
+            grid.ItemsSource = new[] { new HighImpactQueryRow { DatabaseName = "Sales", QueryHash = "0xAB" } };
+            var window = new Window { Content = grid, Width = 1280, Height = 400, Left = 0, Top = 0 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                ClippedTextProbe.Settle(window);
+                return ClippedTextProbe.Descendants(grid).OfType<TextBlock>().Count(t => t.IsVisible && t.Text == "Text not stored (0xAB)");
+            }
+            finally
+            {
+                window.Close();
+            }
+        }));
+
+        Assert.Equal(1, shown);
+    }
+
     private static void AssertOneTrimmedLine(PreviewCell cell)
     {
         Assert.Equal(OneLine, cell.Text);
