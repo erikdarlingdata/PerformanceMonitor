@@ -477,9 +477,10 @@ SELECT
     {
         using var _q = TimeQuery("GetQueryStatsComparisonAsync", "v_query_stats comparison");
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
-        return await ReadWindowSkippingEmptyArchiveAsync("query_stats", "collection_time", currentStart < baselineStart ? currentStart : baselineStart, ReadAsync, CancellationToken.None);
+        return await ComparisonTop.ReadAsync(candidates => ReadWindowSkippingEmptyArchiveAsync(
+            "query_stats", "collection_time", currentStart < baselineStart ? currentStart : baselineStart, relation => ReadAsync(relation, candidates), CancellationToken.None));
 
-        async Task<List<QueryStatsComparisonItem>> ReadAsync(string relation)
+        async Task<List<QueryStatsComparisonItem>> ReadAsync(string relation, int candidates)
         {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
@@ -560,6 +561,7 @@ FROM current_period c
 FULL OUTER JOIN baseline_period b
   ON  c.database_name IS NOT DISTINCT FROM b.database_name
   AND c.query_hash IS NOT DISTINCT FROM b.query_hash;";
+        command.CommandText = ComparisonTop.WithCandidates(command.CommandText, candidates);
 
         if (tags is not null) command.CommandText = tags.Apply(command.CommandText, 6 + dbValues.Count);
         command.CommandText = SwapArchiveView(command.CommandText, "query_stats", relation);
@@ -2068,7 +2070,10 @@ FROM (
             ELSE 6
         END AS bucket_index,
         COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-        ARG_MAX({{'query_hash': query_hash, 'query_text': query_text}}, delta_execution_count) AS pick
+        /* #13812: a WAITFOR shell names a cell only when the cell holds nothing else. */
+        COALESCE(
+            ARG_MAX({{'query_hash': query_hash, 'query_text': query_text}}, delta_execution_count) FILTER (WHERE query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After}),
+            ARG_MAX({{'query_hash': query_hash, 'query_text': query_text}}, delta_execution_count)) AS pick
     FROM per_query
     GROUP BY time_bin, bucket_index
 ) AS cells

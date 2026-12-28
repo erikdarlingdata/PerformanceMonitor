@@ -737,6 +737,81 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
             pair.First.TimeBin >= H9.AddHours(2) && pair.First.TimeBin < H9.AddHours(3) ? pair.First.Count + 1000 : pair.First.Count, pair.Second.Count));
     });
 
+    /// <summary>
+    /// #13812: a cell a WAITFOR shell tops is named by its next ranked query, with its count unchanged: from raw rows, from hours the build named
+    /// and from hours a build without the rule named after the shell. A query with no text keeps its rank, and a shell alone in a cell keeps its name.
+    /// </summary>
+    [Fact]
+    public Task ACellAWaitforShellTops_IsNamedByItsNextQuery_FromRawAndFromBuiltHours() => RunAsync(async (scratch, connection, dataSource, ct) =>
+    {
+        const string Shell = "WaitFor Delay '00:00:01'";
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO query_text_dim (digest, query_text, last_seen) VALUES ($1, $2, $3)", DigestOf("shell"), Shell, H9);
+        Row At(double minute, string hash, long executions, string? text = null, byte[]? digest = null) => new(minute, "Alpha", hash, executions, 50, 50, 50, 50, Text: text, Digest: digest);
+        Row[] rows =
+        [
+            At(31, "0xW", 900, Shell), At(31, "0xWDIM", 850, digest: DigestOf("shell")), At(32, "0xNEXT", 800, digest: DimDigest), At(32, "0xLOW", 10, "SELECT low"),
+            At(41, "0xW", 900, Shell), At(41, "0xNOTEXT", 800), At(42, "0xLOW", 10, "SELECT low"),
+            At(51, "0xW", 900, Shell),
+            At(1, "0x0000000000000000", 900, Shell), At(2, "0x0000000000000000", 800, "SELECT zero"), At(2, "0xLOW", 10, "SELECT low"),
+        ];
+        for (var h = 0; h < 7; h++)
+        {
+            await SeedHourAsync(connection, H8.AddHours(h), rows, ct);
+        }
+
+        (int Minute, string Hash, long Count)[] expected = [(0, "0x0000000000000000", 2), (30, "0xNEXT", 4), (40, "0xNOTEXT", 3), (50, "0xW", 1)];
+        async Task AssertNamedAsync(string? database)
+        {
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var viewed = await ViewerCellsAsync(viewer, HeatmapMetric.Duration, database is null ? null : [database], ct);
+            Assert.True(viewed.Count >= 15, $"{viewed.Count} cells");
+            Assert.Equal(expected, viewed.Select(c => (c.TimeBin.Minute, c.Hash!, c.Count)).Distinct().Order());
+            Assert.All(viewed, c => Assert.Equal(c.Hash switch { "0xNEXT" => DimText, "0xW" => Shell, "0xNOTEXT" => "", _ => "SELECT zero" }, c.Text));
+
+            var tool = await PerformanceMonitor.Darling.Service.Mcp.DarlingQueryHeatmapReader.GetQueryHeatmapAsync(
+                dataSource, ServerId, PerformanceMonitor.Darling.Service.Mcp.HeatmapMetric.Duration, ReadStart, ReadEnd, DatabaseFilter.One(database), 5, 5000, 80, ct);
+            Assert.Equal(viewed.Select(c => (c.TimeBin, c.Hash, c.Count, c.Text)), tool.OrderBy(c => c.TimeBucket).Select(c => ((DateTime, string?, long, string?))(c.TimeBucket, c.TopQueryHash, c.QueryCount, c.TopQueryText)));
+        }
+
+        await AssertNamedAsync(null);
+        await QueryStatsLedgerSeed.SeedAsync(connection, H8, H8.AddHours(7), ct);
+        foreach (var hour in ReadHours)
+        {
+            await QueryHeatmapHourly.BuildHourAsync(connection, new[] { ServerId }, hour, TickNow, ct);
+        }
+
+        Assert.NotNull(await PlanAsync(connection, ct));
+        foreach (var database in new string?[] { null, "Alpha" })
+        {
+            Assert.Equal(expected, (await BuiltCellsAsync(connection, HeatmapMetric.Duration, H9, database, ct)).Select(c => (c.TimeBin.Minute, c.Hash!, c.Count)));
+            await AssertNamedAsync(database);
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_heatmap_hourly SET top_query_hash = CASE WHEN top_query_hash LIKE '0x00%' THEN top_query_hash ELSE '0xW' END, top_query_text = $1", Shell);
+        await AssertNamedAsync(null);
+        await AssertNamedAsync("Alpha");
+
+        /* The lookup takes the newest 100 cells, and one that fails names none and leaves its transaction usable. */
+        List<(DateTime, int)> asked = [(H9.AddMinutes(30), 2)];
+        asked[0] = (asked[0].Item1, (await BuiltCellsAsync(connection, HeatmapMetric.Duration, H9, null, ct)).First(c => c.TimeBin.Minute == 30).BucketIndex);
+        asked.AddRange(Enumerable.Range(1, 99).Select(i => (H9.AddDays(1).AddMinutes(5 * i), 0)));
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var failures = new List<Exception>();
+        async Task<string[]> NamesAsync() =>
+            [.. (await QueryHeatmapNames.TryReadAsync(connection, transaction, ServerId, 0, null, 5, ReadStart, ReadEnd, asked, 30, failures.Add, ct)).Select(n => $"{n.Index} {n.Hash}")];
+        Assert.Equal(["0 0xNEXT"], await NamesAsync());
+        asked.Add((H9.AddDays(3), 0));
+        Assert.Empty(await NamesAsync());
+        Assert.Empty(failures);
+        asked.RemoveAt(100);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.query_text_dim RENAME TO query_text_dim_away");
+        Assert.Empty(await NamesAsync());
+        Assert.Single(failures);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.query_text_dim_away RENAME TO query_text_dim");
+        Assert.Equal(["0 0xNEXT"], await NamesAsync());
+    });
+
     /// <summary>An hour of the mid the build has not reached comes from raw, and the answer is the raw answer.</summary>
     [Fact]
     public Task AnUnbuiltHourInTheWindow_IsReadFromRaw_AndTheCellsAreTheRawCells() => RunAsync(async (scratch, connection, dataSource, ct) =>

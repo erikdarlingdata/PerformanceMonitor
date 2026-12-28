@@ -191,6 +191,87 @@ public sealed class QueryHeatmapRollupLiveTests
                 }
             }
 
+            /* #13812: the most-executed query becomes a WAITFOR shell. Its cells are named by the next query, with the counts they had, on both routes. */
+            var before = await RawAsync(pg, HeatmapMetric.Duration, start, end, 60, ct);
+            Assert.Contains(before, r => r.TopQueryHash == "0xHM008" && r.QueryCount > 1);
+            await Exec(connection, "UPDATE collect.query_stats SET query_text = 'WaitFor Delay ''00:00:01''' WHERE query_hash = '0xHM008'", ct);
+            var after = await RawAsync(pg, HeatmapMetric.Duration, start, end, 60, ct);
+            Assert.DoesNotContain(after, r => r.TopQueryHash == "0xHM008" && r.QueryCount > 1);
+            Assert.Equal(before.Select(r => (r.TimeBucket, r.BucketIndex, r.QueryCount)), after.Select(r => (r.TimeBucket, r.BucketIndex, r.QueryCount)));
+            var fromRollup = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), 60, 5000, 80, ct);
+            Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, fromRollup.Source);
+            Assert.Equal(after, fromRollup.Rows);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>
+    /// #13812: a cell takes the name of its first query that is no WAITFOR shell, however many shells rank above it and also when a shell has no
+    /// hash, from rollup hours and from the raw hour behind them. A cell of shells alone keeps the first one's name. The raw read is the oracle.
+    /// </summary>
+    [Fact]
+    public async Task RollupRoute_NamesACellByItsFirstQueryBelowEveryShell()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            (int Hour, string[] Ranked, string Name)[] cells =
+            [
+                (-5, ["W1", "W2", "W3", "REAL", "LOW"], "REAL"),
+                (-4, ["WNULL", "REAL"], "REAL"),
+                (-3, ["W1", "W2", "W3", "W4", "W5", "W6", "REAL", "LOW"], "REAL"),
+                (-2, ["W2", "W1"], "W2"),
+                (-1, ["W1", "W2", "W3", "W4", "W5", "W6"], "W1"),
+                (0, ["W3", "W2", "W1", "WNULL", "W4", "W5", "LOW", "REAL"], "LOW"),
+            ];
+            foreach (var (hour, ranked, _) in cells)
+            {
+                for (var i = 0; i < ranked.Length; i++)
+                {
+                    var executions = 100 - i;
+                    await InsertAsync(connection, t.End.AddHours(hour).AddMinutes(10), ranked[i], executions, executions * 5_000, ct);
+                }
+            }
+
+            await Exec(connection, "UPDATE collect.query_stats SET query_text = 'WAITFOR DELAY ' || length(query_hash) WHERE query_hash LIKE 'W%'", ct);
+            await Exec(connection, "UPDATE collect.query_stats SET query_hash = NULL WHERE query_hash = 'WNULL'", ct);
+            await RefreshAsync(connection, t.End.AddHours(-7), t.End, ct);
+            var (pg, coverage) = await OpenAsync(scratch, ct);
+            await using var _ = pg;
+            var start = t.End.AddHours(-6).AddMinutes(5);
+            var end = t.End.AddMinutes(30);
+
+            foreach (var bin in new[] { 60, 70, 240 })
+            {
+                var routed = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                    pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), bin, 5000, 80, ct);
+                Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, routed.Source);
+                if (bin != 70) /* A 70-minute bin splits an hour's raw rows and not its rollup row. */
+                {
+                    Assert.Equal(await RawAsync(pg, HeatmapMetric.Duration, start, end, bin, ct), routed.Rows);
+                }
+
+                if (bin == 60)
+                {
+                    Assert.Equal(
+                        cells.Select(c => (t.End.AddHours(c.Hour), c.Name, (long)c.Ranked.Length)),
+                        routed.Rows.OrderBy(r => r.TimeBucket).Select(r => (r.TimeBucket, r.TopQueryHash, r.QueryCount)));
+                }
+
+                Assert.All(routed.Rows, r => Assert.Equal(r.TopQueryHash.StartsWith('W'), r.TopQueryText.StartsWith("WAITFOR", StringComparison.Ordinal)));
+            }
+
             bodySucceeded = true;
         }
         finally

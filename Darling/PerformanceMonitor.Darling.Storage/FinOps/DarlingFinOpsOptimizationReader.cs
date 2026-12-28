@@ -538,6 +538,8 @@ top AS (
         SUM(execs) AS executions,
         MAX(query_hash) AS query_hash
     FROM resolved
+    /* #13812: a WAITFOR shell takes no place, and its CPU stays in window_cpu_ms. */
+    WHERE query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After}
     GROUP BY
         database_name,
         sql_handle,
@@ -665,6 +667,27 @@ top AS (
     GROUP BY database_name, sql_handle, query_hash
     HAVING SUM(cpu) > 0
     ORDER BY SUM(cpu) DESC, database_name, sql_handle, query_hash
+    LIMIT $3 + {TopFill.MaxExtraCandidates}
+),
+/* #13812: texts are read in rank order until $3 statements that are no WAITFOR shell are found. */
+named AS (
+    SELECT t.*, tx.query_text
+    FROM top AS t
+    LEFT JOIN LATERAL (
+        SELECT COALESCE(q.query_text, d.query_text) AS query_text
+        FROM query_stats AS q
+        LEFT JOIN query_text_dim AS d ON d.digest = q.query_text_digest
+        WHERE q.server_id = $1
+        AND   q.query_hash = t.query_hash
+        AND   q.database_name IS NOT DISTINCT FROM t.database_name
+        AND   q.sql_handle IS NOT DISTINCT FROM t.sql_handle
+        AND   q.collection_time >= $2
+        AND   (q.query_text IS NOT NULL OR d.digest IS NOT NULL)
+        ORDER BY q.collection_time DESC, q.collection_id DESC
+        LIMIT 1
+    ) AS tx ON TRUE
+    WHERE tx.query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}tx.query_text{PerformanceMonitor.Common.WaitForText.After}
+    ORDER BY t.cpu DESC, t.database_name, t.sql_handle, t.query_hash
     LIMIT $3
 )
 SELECT
@@ -674,8 +697,8 @@ SELECT
     t.reads AS total_reads,
     CAST(t.reads * 1.0 / NULLIF(t.executions, 0) AS DOUBLE PRECISION) AS avg_reads,
     t.executions,
-    LEFT(tx.query_text, 200) AS query_preview,
-    tx.query_text AS full_query_text,
+    LEFT(t.query_text, 200) AS query_preview,
+    t.query_text AS full_query_text,
     pl.query_plan_xml,
     pl.query_plan_gz,
     t.query_hash,
@@ -687,20 +710,7 @@ SELECT
               AND   l.collector_name = 'query_stats'
               AND   l.status = 'SUCCESS'
               AND   l.collection_time >= $2), t.first_sample) AS read_from
-FROM top AS t
-LEFT JOIN LATERAL (
-    SELECT COALESCE(q.query_text, d.query_text) AS query_text
-    FROM query_stats AS q
-    LEFT JOIN query_text_dim AS d ON d.digest = q.query_text_digest
-    WHERE q.server_id = $1
-    AND   q.query_hash = t.query_hash
-    AND   q.database_name IS NOT DISTINCT FROM t.database_name
-    AND   q.sql_handle IS NOT DISTINCT FROM t.sql_handle
-    AND   q.collection_time >= $2
-    AND   (q.query_text IS NOT NULL OR d.digest IS NOT NULL)
-    ORDER BY q.collection_time DESC, q.collection_id DESC
-    LIMIT 1
-) AS tx ON TRUE
+FROM named AS t
 LEFT JOIN LATERAL (
     SELECT COALESCE(q.query_plan_xml, p.query_plan_xml) AS query_plan_xml, p.query_plan_gz
     FROM query_stats AS q{PayloadDimensions.RoutedPlanContentLateral("ps", "q.query_plan_digest", "p")}

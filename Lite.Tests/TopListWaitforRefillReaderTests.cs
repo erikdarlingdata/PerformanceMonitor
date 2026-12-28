@@ -61,23 +61,23 @@ public sealed class TopListWaitforRefillReaderTests : IClassFixture<SharedDuckDb
     }
 
     /// <summary>One query_stats key whose CPU (the ranking) is <paramref name="cpu"/>; a null text seeds a key with no text.</summary>
-    private Task SeedStatsKeyAsync(string hash, long cpu, string? text) => ExecAsync(@"
+    private Task SeedStatsKeyAsync(string hash, long cpu, string? text, long executions = 10, DateTime? at = null) => ExecAsync(@"
 INSERT INTO query_stats
     (collection_id, collection_time, server_id, server_name, database_name,
      query_hash, sql_handle, last_execution_time, delta_execution_count,
      delta_worker_time, delta_elapsed_time, query_text)
-VALUES ($1, $2, $3, 'TestSrv', 'TestDb', $4, $5, $2, 10, $6, $6, $7)", _nextId++, Collected, ServerId, hash, "0xH" + hash, cpu, text);
+VALUES ($1, $2, $3, 'TestSrv', 'TestDb', $4, $5, $2, $8, $6, $6, $7)", _nextId++, at ?? Collected, ServerId, hash, "0xH" + hash, cpu, text, executions);
 
     /// <summary>One query_store_stats key whose duration (the ranking) is <paramref name="durationUs"/>.</summary>
-    private Task SeedStoreKeyAsync(long queryId, long durationUs, string? text) => ExecAsync(@"
+    private Task SeedStoreKeyAsync(long queryId, long durationUs, string? text, long executions = 10, DateTime? at = null) => ExecAsync(@"
 INSERT INTO query_store_stats
     (collection_id, collection_time, server_id, server_name, database_name,
      query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
      query_text, query_hash, execution_count, avg_cpu_time_us, avg_duration_us,
      avg_logical_io_reads, avg_logical_io_writes, avg_physical_io_reads,
      runtime_stats_interval_id, interval_start_time_utc)
-VALUES ($1, $2, $3, 'TestSrv', 'TestDb', $4, $4, 'Regular', $2, $2, $5, $6, 10, 1000, $7, 100, 0, 0, 1, $2)",
-        _nextId++, Collected, ServerId, queryId, text, "0xQ" + queryId, durationUs);
+VALUES ($1, $2, $3, 'TestSrv', 'TestDb', $4, $4, 'Regular', $2, $2, $5, $6, $8, 1000, $7, 100, 0, 0, 1, $2)",
+        _nextId++, at ?? Collected, ServerId, queryId, text, "0xQ" + queryId, durationUs, executions);
 
     /// <summary>Seeds <paramref name="waitfors"/> WAITFOR keys ranked above <paramref name="normals"/> ordinary ones, both for stats and the store.</summary>
     private async Task SeedAsync(int waitfors, int normals, string? topText = "UNSET")
@@ -154,6 +154,53 @@ VALUES ($1, $2, $3, 'TestSrv', 'TestDb', $4, $4, 'Regular', $2, $2, $5, $6, 10, 
         Assert.Equal(expected, store.Select(r => r.QueryText));
     }
 
+    /// <summary>#13812: shells take none of the 100 places of either comparison, are not GONE, and a query with no text keeps its place.</summary>
+    [Fact]
+    public async Task ShellsTakeNoPlaceInTheComparisons_AndTheNextQueriesFillThem()
+    {
+        var before = Collected.AddDays(-1);
+        for (var i = 0; i < 7; i++)
+        {
+            await SeedStatsKeyAsync($"0xW{i}", 1000, "WaitFor Delay '00:00:01'", 10_000 + i, i == 0 ? before : Collected);
+            await SeedStoreKeyAsync(100 + i, 1000, "WaitFor Delay '00:00:01'", 10_000 + i, i == 0 ? before : Collected);
+        }
+
+        await SeedStatsKeyAsync("0xQ999", 1000, null, 9000);
+        await SeedStoreKeyAsync(999, 1000, null, 9000);
+        for (var i = 0; i < 102; i++)
+        {
+            await SeedStatsKeyAsync($"0xQ{1000 + i}", 1000, $"SELECT {i}", 1000 - i);
+            await SeedStoreKeyAsync(1000 + i, 1000, $"SELECT {i}", 1000 - i);
+        }
+
+        var service = new LocalDataService(_duckDb);
+        var (from, to) = (Collected.AddMinutes(-30), Collected.AddMinutes(30));
+        var expected = Enumerable.Range(999, 100).Select(i => $"0xQ{i}").Order().ToList();
+        Assert.Equal(expected, (await service.GetQueryStatsComparisonAsync(ServerId, from, to, from.AddDays(-1), to.AddDays(-1))).Select(r => r.QueryHash).Order());
+        Assert.Equal(expected, (await service.GetQueryStoreComparisonAsync(ServerId, from, to, from.AddDays(-1), to.AddDays(-1))).Select(r => r.QueryHash).Order());
+    }
+
+    /// <summary>#13812: the FinOps list fills a shell's place and keeps its CPU in the window, and a heatmap cell is named by its next query with its count unchanged.</summary>
+    [Fact]
+    public async Task ShellsTakeNoPlaceInFinOps_AndNameNoHeatmapCellThatHoldsAnotherQuery()
+    {
+        await SeedStatsKeyAsync("0xW", 900_000, "waitfor delay '00:00:01'", 900);
+        await SeedStatsKeyAsync("0xNULL", 800_000, null, 800);
+        await SeedStatsKeyAsync("0xA", 700_000, "SELECT a", 700);
+        await SeedStatsKeyAsync("0xB", 600_000, "SELECT b", 600);
+        await SeedStatsKeyAsync("0xALONE", 90_000_000, "WAITFOR DELAY '00:00:02'", 900);
+        var service = new LocalDataService(_duckDb);
+
+        var finOps = await service.GetExpensiveQueriesAsync(ServerId, topN: 2);
+        Assert.Equal(["", "SELECT a"], finOps.Select(r => r.FullQueryText));
+        Assert.All(finOps, r => Assert.Equal(93_000m, r.WindowCpuMs));
+
+        var cells = await service.GetQueryHeatmapCellsAsync(ServerId, HeatmapMetric.Duration);
+        Assert.Equal([("0xNULL", 4L), ("0xALONE", 1L)], cells.Select(c => (c.TopQueryHash, c.QueryCount)));
+        var chart = await service.GetQueryHeatmapAsync(ServerId, HeatmapMetric.Duration);
+        Assert.Equal([("0xNULL", 4L), ("0xALONE", 1L)], chart.CellDetails.Cast<HeatmapCell?>().Where(c => c is not null).Select(c => (c!.TopQueryHash, c.Count)));
+    }
+
     [Fact]
     public async Task FewerOrdinaryKeysThanTop_ReturnsAllOfThem()
     {
@@ -196,6 +243,27 @@ VALUES ($1, $2, $3, 'TestSrv', 'TestDb', $4, $4, 'Regular', $2, $2, $5, $6, 10, 
         Assert.Equal("", store[0].QueryText);
         Assert.All(stats.Skip(1), r => Assert.DoesNotContain("WAITFOR", r.QueryText));
         Assert.All(store.Skip(1), r => Assert.DoesNotContain("WAITFOR", r.QueryText));
+    }
+
+    /// <summary>#13812: a comparison is read again for more than five shells only when a window was cut.</summary>
+    [Theory]
+    [InlineData(40, 6, 1)]
+    [InlineData(105, 5, 1)]
+    [InlineData(105, 6, 2)]
+    public async Task AComparison_IsReadAgainOnlyWhenShellsTookPlacesOfACutWindow(int found, int shells, int expectedReads)
+    {
+        var reads = 0;
+        var rows = await PerformanceMonitor.Ui.ComparisonTop.ReadAsync(_ =>
+        {
+            reads++;
+            return Task.FromResult(Enumerable.Range(0, found).Select(i => new PerformanceMonitor.Ui.QueryStatsComparisonItem
+            {
+                QueryHash = $"0x{i:X4}", QueryText = i < shells ? "WAITFOR DELAY '00:00:01'" : "SELECT 1", ExecutionCount = 1000 - i,
+            }).ToList());
+        });
+
+        Assert.Equal(expectedReads, reads);
+        Assert.Equal(Math.Min(100, found - shells), rows.Count);
     }
 
     [Fact]
