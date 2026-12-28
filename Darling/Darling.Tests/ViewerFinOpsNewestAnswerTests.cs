@@ -647,10 +647,10 @@ public sealed class ViewerFinOpsNewestAnswerTests
     }
 
     /// <summary>Reads that wait far longer than <see cref="Within"/>, so a held read ends by the switch and not by its own time limit.</summary>
-    private static ViewerReadFanOut.Scope LongReads() => ViewerReadFanOut.Of(ViewerReadFanOut.MaxConcurrentReads);
+    internal static ViewerReadFanOut.Scope LongReads() => ViewerReadFanOut.Of(ViewerReadFanOut.MaxConcurrentReads);
 
     /// <summary>A guard against a wait that never ends. A test that passes does not come near it.</summary>
-    private static Task Within(Task wait) => wait.WaitAsync(TimeSpan.FromSeconds(20));
+    internal static Task Within(Task wait) => wait.WaitAsync(TimeSpan.FromSeconds(20));
 
     /// <summary>An object answer that arrives after Back changes neither the object rows nor the count over the databases.</summary>
     [Fact]
@@ -823,7 +823,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
         typeof(FinOpsTab).GetField("_finopsObjDrillTable", Hidden)!.SetValue(tab, "drilltable");
     }
 
-    private static FinOpsTab NewTab(HeldStore store, int subTab, ViewerServerStore? servers = null)
+    internal static FinOpsTab NewTab(HeldStore store, int subTab, ViewerServerStore? servers = null)
     {
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         if (!app.Resources.Contains("NumericCell"))
