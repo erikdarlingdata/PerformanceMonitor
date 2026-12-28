@@ -803,8 +803,8 @@ export async function renderView(main, id, opts) {
 
   /* On a poll the grid already on screen stays and is refreshed in place (refreshGridInPlace), so the scope controls built below
      keep drawing into it. */
-  const liveGrid = hold ? Array.from(main.children).find((n) => n.className === "panel-grid") : null;
-  const gridBox = liveGrid || el("div", { class: "panel-grid" });
+  const liveGrid = hold ? Array.from(main.children).find((n) => n.className === "panel-grid view-grid") : null;
+  const gridBox = liveGrid || el("div", { class: "panel-grid view-grid" });
   if (!liveGrid) keepLonePanelsWide(gridBox); /* #7534: a half-width panel with no partner on its row takes the whole row. */
   /* #7257: the panels of a render start their reads three at a time. A new render ends the one before it. */
   let panelRender = null;

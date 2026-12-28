@@ -109,11 +109,11 @@ await compose.renderComposedInto(root, scenario.panel, scenario.scope);
 // Let the run and the mount settle (each is a few promise hops).
 await turns(50);
 
-const strips = (kind) => {
+const texts = (className) => {
   const found = [];
   const walk = (n) => {
     if (!n || typeof n !== "object") return;
-    if (n.className === "strip " + kind) found.push(n.textContent);
+    if (n.className === className) found.push(n.textContent);
     n.children.forEach(walk);
   };
   walk(root);
@@ -122,7 +122,8 @@ const strips = (kind) => {
 
 console.log(JSON.stringify({
   fetches,
-  notices: strips("notice"),
-  errors: strips("error"),
+  notices: texts("strip notice"),
+  errors: texts("strip error"),
+  notes: texts("chart-note"),
   rejections,
 }));
