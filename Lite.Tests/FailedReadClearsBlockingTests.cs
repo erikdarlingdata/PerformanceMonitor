@@ -409,6 +409,7 @@ public sealed class FailedReadClearsBlockingTests : IDisposable
             Dispatcher.CurrentDispatcher.UnhandledException += onError;
             var clockBefore = ServerTimeHelper.ActiveServerClock;   // the tab sets it
             var tab = new ServerTab(server, _duckDb, new CredentialResolver(new CredentialService(), null));
+            tab.IsShown = () => true; // the tab is in no window
             try
             {
                 typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!.SetValue(tab, true);

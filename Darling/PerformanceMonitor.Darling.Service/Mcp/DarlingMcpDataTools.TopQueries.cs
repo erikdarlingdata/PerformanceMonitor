@@ -963,9 +963,9 @@ public sealed partial class DarlingMcpDataTools
         }
     }
 
-    /// <summary>#8572: an average in milliseconds, at two places for MCP. The web page takes the full value, so it can work out a change (#13457).</summary>
+    /// <summary>#8572: an average in milliseconds, at two places for MCP (more below 0.1 ms, so it keeps two digits). The web page takes the full value, so it can work out a change (#13457).</summary>
     private static double AverageMs(long totalUs, long executions, bool round) =>
-        executions <= 0 ? 0 : round ? Math.Round(totalUs / 1000.0 / executions, 2) : totalUs / 1000.0 / executions;
+        executions <= 0 ? 0 : round ? TrendPayloads.RoundRate(totalUs / 1000.0 / executions, 2) : totalUs / 1000.0 / executions;
 
     private static string FullName(DarlingDataReader.TopProcedureRow r) => string.IsNullOrEmpty(r.SchemaName) ? r.ObjectName : $"{r.SchemaName}.{r.ObjectName}";
 

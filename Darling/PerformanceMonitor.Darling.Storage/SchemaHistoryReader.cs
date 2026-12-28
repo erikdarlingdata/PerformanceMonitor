@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -52,8 +53,9 @@ public sealed record SchemaObjectSearch(
     string? Database, string? NamePrefix, string? NameContains, string? ColumnName, string? ReferencesSchema, string? ReferencesTable,
     string? DefinitionContains);
 
-/// <summary>An availability group a server holds a database of, as the AG collector last saw it.</summary>
-public sealed record SchemaAgMembership(Guid GroupId, string? AgName, string DatabaseName);
+/// <summary>An availability group a server holds a database of, as the AG collector last saw it. <paramref name="GroupId"/> is the id that keys
+/// the database's history (<see cref="SchemaHistoryKey.IdFor"/>), <paramref name="ReportedId"/> the group's id in SQL Server.</summary>
+public sealed record SchemaAgMembership(Guid GroupId, string? AgName, string DatabaseName, Guid ReportedId);
 
 /// <summary>
 /// #7643: the read side of the schema history. Every statement names its history key as <c>server_id = k AND ag_group_id IS NULL</c>
@@ -118,14 +120,46 @@ public static class SchemaHistoryReader
            A name spelled exactly as asked comes before one that differs by case (#13444). */
         q.Text.Append(" GROUP BY group_id, database_name ORDER BY ").Append(exactFirst).Append("max(collection_time) DESC, database_name COLLATE \"C\", group_id");
         var result = new List<SchemaAgMembership>();
+        await using (var cmd = q.Command(c, null))
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                if (Guid.TryParse(reader.GetString(0), out var group))
+                {
+                    result.Add(new SchemaAgMembership(group, reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetString(2), group));
+                }
+            }
+        }
+
+        var nameOnly = result.Where(m => AgAlertPolicy.IdSaysOnlyTheName(m.AgName, m.GroupId.ToString())).Select(m => m.GroupId).Distinct().ToArray();
+        if (nameOnly.Length == 0)
+        {
+            return result;
+        }
+
+        var ids = await ReadHistoryIdsAsync(c, serverId, nameOnly, nowUtc, ct);
+        return result.Select(m => m with { GroupId = SchemaHistoryKey.IdFor(m.AgName, m.GroupId, ids.TryGetValue(m.DatabaseName, out var id) ? id : null) }).ToList();
+    }
+
+    /// <summary>Each database's own id in its availability group, from the server's newest protection snapshot within a week, unless its
+    /// history is still under one of <paramref name="groups"/> only.</summary>
+    private static async Task<Dictionary<string, Guid>> ReadHistoryIdsAsync(NpgsqlConnection c, int serverId, Guid[] groups, DateTime nowUtc, CancellationToken ct)
+    {
+        var q = new Sql();
+        var server = q.P(NpgsqlDbType.Integer, serverId);
+        var since = q.P(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(nowUtc.AddDays(-7), DateTimeKind.Unspecified));
+        q.Text.Append("SELECT p.database_name, p.group_database_id FROM collect.database_protection AS p WHERE p.server_id = ").Append(server)
+            .Append(" AND p.collection_time = (SELECT max(collection_time) FROM collect.database_protection WHERE server_id = ").Append(server)
+            .Append(" AND collection_time >= ").Append(since).Append(") AND p.group_database_id IS NOT NULL")
+            .Append(" AND (EXISTS (SELECT 1 FROM collect.schema_objects AS o WHERE o.server_id IS NULL AND o.ag_group_id = p.group_database_id AND o.database_name = p.database_name)")
+            .Append(" OR NOT EXISTS (SELECT 1 FROM collect.schema_objects AS o WHERE o.server_id IS NULL AND o.ag_group_id = ANY(").Append(q.P(NpgsqlDbType.Array | NpgsqlDbType.Uuid, groups)).Append(") AND o.database_name = p.database_name))");
+        var result = new Dictionary<string, Guid>(StringComparer.Ordinal);
         await using var cmd = q.Command(c, null);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
-            if (Guid.TryParse(reader.GetString(0), out var group))
-            {
-                result.Add(new SchemaAgMembership(group, reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetString(2)));
-            }
+            result[reader.GetString(0)] = reader.GetGuid(1);
         }
 
         return result;

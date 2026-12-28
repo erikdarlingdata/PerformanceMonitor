@@ -47,6 +47,9 @@ public sealed record ComposeRoute(ComposeSourceTier Tier, string? CaggRelation, 
     /// <summary>What of the window the compiled rollup read does not count (<see cref="ComposeRollupEdges.Notice"/>).</summary>
     internal string? EdgeNotice { get; init; }
 
+    /// <summary>Where the compiled rollup read stops counting when that is past the window's end (<see cref="ComposeRollupEdges.CountedToUtc"/>).</summary>
+    internal DateTime? CountedToUtc { get; init; }
+
     /// <summary>The raw route — the compiler's unchanged behaviour.</summary>
     public static readonly ComposeRoute Raw = new(ComposeSourceTier.Raw, null);
 

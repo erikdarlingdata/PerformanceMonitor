@@ -142,7 +142,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
                     SeedIndex(writer, FreshId, FreshName, newer, 10 + i, "IX_new_" + i.ToString(CultureInfo.InvariantCulture));
             });
 
-            var json = await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, FreshName, DatabaseFilter.All, 50, ct);
+            var json = await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, FreshName, DatabaseFilter.All, 50, cancellationToken: ct);
             Assert.True(landing.Error is null, $"the listener's seed threw inside the tool's read, so the payload is not evidence about the count: {landing.Error}");
             Assert.True(landing.Fired, "the newer capture was never planted: the listener did not see the row statement complete on this database, so the test proved nothing");
 

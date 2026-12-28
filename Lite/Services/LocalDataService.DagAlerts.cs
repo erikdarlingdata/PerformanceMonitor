@@ -35,7 +35,7 @@ public partial class LocalDataService
         using var command = connection.CreateCommand();
         command.CommandText = @"
 SELECT dag_name, member_ag_name, role_desc, connected_state_desc, synchronization_health_desc, is_local,
-       last_connect_error_description
+       last_connect_error_description, endpoint_url
 FROM dag_link_states
 WHERE server_id = $1
 AND   collection_time = $2
@@ -58,7 +58,8 @@ ORDER BY dag_name, member_ag_name";
                 reader.IsDBNull(3) ? null : reader.GetString(3),
                 reader.IsDBNull(4) ? null : reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetBoolean(5),
-                reader.IsDBNull(6) ? null : reader.GetString(6)));
+                reader.IsDBNull(6) ? null : reader.GetString(6),
+                reader.IsDBNull(7) ? null : reader.GetString(7)));
         }
 
         return (newest, links);

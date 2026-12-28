@@ -78,7 +78,7 @@ GROUP BY collection_time", perDatabase);
     /// #9518: whether an empty blocked-process answer should say <c>blocked process threshold (s)</c> is 0. True only
     /// when the newest success run in the window noted it
     /// (<see cref="PerformanceMonitor.Common.BlockedProcessThresholdOffNote.TryParse"/>) and the DMV snapshot
-    /// collector also ran. Darling twin: <c>DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync</c>.
+    /// collector also ran. Darling twin: <c>BlockedProcessReportsOffReader.ReadAsync</c>.
     /// </summary>
     public async Task<bool> ReportsOffWithSnapshotCoverAsync(int serverId, DateTime startUtc, DateTime endUtc)
     {

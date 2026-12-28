@@ -376,4 +376,18 @@ public sealed class FileIoLatencyTopFilesTests : IClassFixture<SharedDuckDbFixtu
         Assert.Equal(0, FileIoChartFiles.ReadPlusWrite(0, null));
     }
 
+    /// <summary>#13879: twelve tempdb files without a reading do not take the places of files that were measured, one at 0 ms included.</summary>
+    [Fact]
+    public void TempDbChart_ChoosesOnlyFilesWithAReading()
+    {
+        var points = Enumerable.Range(0, 12).Select(i => (File: $"idle{i:00}", Read: (double?)null, Write: (double?)null)).ToList();
+        points.Add(("zero", 0, null));
+        points.Add(("written", null, 2));
+        points.Add(("written", null, null));
+
+        var files = FileIoChartFiles.TempDbChartFiles(points, p => p.File, p => p.Read, p => p.Write);
+
+        Assert.Equal(["written", "zero"], files.Select(g => g.Key));
+    }
+
 }

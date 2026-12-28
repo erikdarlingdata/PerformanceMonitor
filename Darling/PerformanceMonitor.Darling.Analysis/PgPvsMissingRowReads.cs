@@ -23,7 +23,8 @@ public static class PgPvsMissingRowReads
 {
     /// <summary>
     /// The local databases of each group that is the SECONDARY member of a distributed availability group, from the newest snapshots
-    /// between $3 and $2 ($1 server_id). On a distributed group's row the member's name is the local group's name.
+    /// between $3 and $2 ($1 server_id), unless a later link run found no distributed group.
+    /// On a distributed group's row the member's name is the local group's name.
     /// </summary>
     public const string ForwarderDatabasesSql = @"
 SELECT DISTINCT d.database_name
@@ -35,6 +36,10 @@ AND   l.collection_time <= $2 AND l.collection_time >= $3
 AND   l.collection_time = (SELECT MAX(x.collection_time) FROM dag_link_states AS x WHERE x.server_id = $1 AND x.collection_time <= $2 AND x.collection_time >= $3)
 AND   l.is_local
 AND   upper(l.role_desc) = 'SECONDARY'
+AND   NOT EXISTS (
+    SELECT 1 FROM collection_log AS g
+    WHERE g.server_id = $1 AND g.collection_time > l.collection_time AND g.collection_time <= $2 AND g.collection_time >= $3
+    AND   g.collector_name = 'dag_link_states' AND " + DistributedGroupRole.EmptyRunSql + @")
 AND   d.server_id = $1
 AND   d.collection_time <= $2 AND d.collection_time >= $3
 AND   d.collection_time = (SELECT MAX(x.collection_time) FROM ag_database_replica_states AS x WHERE x.server_id = $1 AND x.collection_time <= $2 AND x.collection_time >= $3)

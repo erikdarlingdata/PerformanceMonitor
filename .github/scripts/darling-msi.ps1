@@ -364,6 +364,22 @@ if ($Leg -eq 'M4-M6') {
     $storeBorn = (Get-Item -LiteralPath $pgVersion).CreationTimeUtc
     Write-Host "older package: version $oldVersion, darling.json $cfgSha"
 
+    # The folder check fails after the older package was removed, so the rollback has to put all of it back.
+    Say 'M4: an upgrade that the folder check stops rolls back to the older package, with its service running'
+    & icacls.exe $alt /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail-Leg "M4: icacls could not grant BUILTIN\Users Modify on $alt" }
+    $code = Invoke-Msi '/i' $MsiNew @() 'm4-upgrade-refused'
+    & icacls.exe $alt /remove:g '*S-1-5-32-545' | Out-Null
+    & icacls.exe $alt /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($code -ne 1603) { Show-MsiLogErrors 'm4-upgrade-refused'; Fail-Leg "M4: msiexec /i of the newer package into a writable folder exited with $code, expected 1603" }
+    if (-not (Test-LogHas 'm4-upgrade-refused' 'Setup stopped before running install-darling.ps1')) { Show-MsiLogErrors 'm4-upgrade-refused'; Fail-Leg 'M4: the refused upgrade did not fail on the folder check' }
+    if ((Get-ArpVersion) -ne $oldVersion) { Fail-Leg "M4: Add/Remove Programs shows '$(Get-ArpVersion)' after the refused upgrade, expected '$oldVersion'" }
+    if (-not (Test-Path -LiteralPath $altExe)) { Fail-Leg "M4: the service exe is gone from $alt after the refused upgrade" }
+    Wait-StoreUp 'M4 refused upgrade'
+    if ((Get-FileSha $altConfig) -ne $cfgSha) { Fail-Leg 'M4: darling.json changed across the refused upgrade' }
+    if ((Get-Item -LiteralPath $pgVersion).CreationTimeUtc -ne $storeBorn) { Fail-Leg 'M4: the store was re-created across the refused upgrade' }
+    Write-Host 'M4: PASS (refused upgrade)'
+
     Say 'M4: a major upgrade to the newer package, with an INSTALLFOLDER= that must be ignored'
     $code = Invoke-Msi '/i' $MsiNew @("INSTALLFOLDER=`"$other`"") 'm4-upgrade'
     Assert-MsiOk $code 'M4: msiexec /i (newer package over the older)' 'm4-upgrade'
@@ -379,6 +395,8 @@ if ($Leg -eq 'M4-M6') {
     if ((Get-Item -LiteralPath $pgVersion).CreationTimeUtc -ne $storeBorn) { Fail-Leg 'M4: the store was re-created across the upgrade' }
     if (Test-LogHas 'm4-upgrade' 'Windows Installer removes it') { Fail-Leg 'M4: the uninstall script ran during the upgrade (it must not)' }
     if (-not (Test-LogHas 'm4-upgrade' 'Install folder check passed')) { Show-MsiLogErrors 'm4-upgrade'; Fail-Leg 'M4: the install folder check did not run (or did not pass) on the upgrade' }
+    if (-not (Test-LogHas 'm4-upgrade' 'CustomActionSchedule(Action=DarlingStopService')) { Show-MsiLogErrors 'm4-upgrade'; Fail-Leg 'M4: the replaced package did not stop the service itself before StopServices (#13894)' }
+    if (Test-LogHas 'm4-upgrade' 'CustomAction DarlingStopService returned actual error') { Show-MsiLogErrors 'm4-upgrade'; Fail-Leg 'M4: the stop of the service by the replaced package failed (#13894)' }
     Write-Host "M4: PASS (upgraded $oldVersion to $newVersion)"
 
     # A repair an administrator starts runs the folder check and both script phases again (the condition's
@@ -389,11 +407,24 @@ if ($Leg -eq 'M4-M6') {
     Assert-MsiOk $code 'M4: msiexec /fa' 'm4-repair'
     Wait-StoreUp 'M4 repair'
     if (-not (Test-LogHas 'm4-repair' 'MsiTrueAdminUser = 1')) { Show-MsiLogErrors 'm4-repair'; Fail-Leg 'M4: the repair log does not show MsiTrueAdminUser = 1 for an administrator' }
-    foreach ($ran in 'Install folder check passed', 'PreStart done') {
+    foreach ($ran in 'Install folder check passed', 'PreStart done', 'CustomActionSchedule(Action=DarlingStopService') {
         if (-not (Test-LogHas 'm4-repair' $ran)) { Show-MsiLogErrors 'm4-repair'; Fail-Leg "M4: the administrator's repair did not log '$ran'" }
     }
     if ((Get-FileSha $altConfig) -ne $cfgSha) { Fail-Leg 'M4: darling.json changed across the repair' }
     Write-Host 'M4: PASS (repair)'
+
+    # The folder check fails after the service was stopped, so only the package's own rollback step can start it again.
+    Say 'M4: a repair that the folder check stops rolls back and leaves the service running'
+    & icacls.exe $alt /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail-Leg "M4: icacls could not grant BUILTIN\Users Modify on $alt" }
+    $code = Invoke-Msi '/fa' $MsiNew @() 'm4-repair-refused'
+    & icacls.exe $alt /remove:g '*S-1-5-32-545' | Out-Null
+    & icacls.exe $alt /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($code -ne 1603) { Show-MsiLogErrors 'm4-repair-refused'; Fail-Leg "M4: msiexec /fa into a writable folder exited with $code, expected 1603" }
+    if (-not (Test-LogHas 'm4-repair-refused' 'Setup stopped before running install-darling.ps1')) { Show-MsiLogErrors 'm4-repair-refused'; Fail-Leg 'M4: the refused repair did not fail on the folder check' }
+    Wait-StoreUp 'M4 refused repair'
+    if ((Get-FileSha $altConfig) -ne $cfgSha) { Fail-Leg 'M4: darling.json changed across the refused repair' }
+    Write-Host 'M4: PASS (refused repair)'
 
     Say 'M5: an uninstall keeps the store and darling.json'
     $code = Invoke-Msi '/x' $MsiNew @() 'm5-uninstall'

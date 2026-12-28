@@ -123,7 +123,7 @@ public sealed class ComposeRollupEdgesLiveTests
         await RunAsync(async (source, ct) =>
         {
             var end = DateTime.SpecifyKind(DateTime.Parse(endText, CultureInfo.InvariantCulture), DateTimeKind.Utc);
-            var answer = await RunPanelAsync(source, measure + ",\"topN\":50,\"groupBy\":[\"query_hash\"],\"viz\":\"table\"", FirstEvening, end, ct);
+            var answer = await SpecAsync(source, "\"source\":\"query_stats\"," + measure + ",\"topN\":50,\"groupBy\":[\"query_hash\"],\"viz\":\"table\"", FirstEvening, end, ct);
 
             Assert.True(ReadsTheIoDaily(answer), (string)answer["sql"]!);
             Assert.Null((string?)answer["notice"]);
@@ -159,7 +159,7 @@ public sealed class ComposeRollupEdgesLiveTests
 
             for (var refreshed = false; ; refreshed = true)
             {
-                var answer = await RunPanelAsync(source, Panel, start, Anchor, ct);
+                var answer = await SpecAsync(source, "\"source\":\"query_stats\"," + Panel, start, Anchor, ct);
                 AssertClose(
                     await RawGroupsAsync(source, "query_hash", "sum(delta_execution_count)", start, Anchor, ct),
                     answer["rows"]!.AsArray().Select(r => ((string)r!["query_hash"]!, r["value"]!.GetValue<double>())));
@@ -294,19 +294,40 @@ VALUES (1, TIMESTAMP '{at}', 2, 'EdgeServer2', 'AppDb1', '0xHASH1', '0xHANDLE1',
         return groups;
     }
 
+    /// <summary>#13901: a series of sums says when its window starts or ends inside a bucket. An average is not lower for a shorter bucket.</summary>
+    [Theory]
+    [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "2026-01-03T20:40:00Z", "2026-01-05T12:37:21Z", "The first and last points count only part of an hour.")]
+    [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "2026-01-03T20:40:00Z", "2026-01-04T06:00:00Z", "The first point counts only part of an hour.")]
+    [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "2026-01-03T20:00:00Z", "2026-01-05T12:37:21Z", "The last point counts only part of an hour.")]
+    [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "2026-01-03T20:00:00Z", "2026-01-04T06:00:00Z", null)]
+    [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "2025-12-30T14:00:00Z", "2025-12-31T09:30:00Z", null)]
+    [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"avg\"", "2026-01-03T20:40:00Z", "2026-01-05T12:37:21Z", null)]
+    [InlineData("\"source\":\"query_store_stats\",\"ratio\":\"qs_total_cpu_us\"", "2026-01-03T20:40:00Z", "2026-01-05T12:37:21Z", "The first and last points count only part of an hour.")]
+    [InlineData("\"source\":\"query_store_stats\",\"ratio\":\"qs_avg_cpu_us\"", "2026-01-03T20:40:00Z", "2026-01-05T12:37:21Z", null)]
+    public async Task AnHourlySeries_SaysWhichPointsAreNotWhole(string measure, string start, string end, string? note) =>
+        await RunAsync(async (source, ct) =>
+        {
+            var answer = await SpecAsync(source, measure + ",\"timeBucket\":\"hour\",\"viz\":\"line\"",
+                DateTime.Parse(start, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal),
+                DateTime.Parse(end, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal), ct);
+
+            Assert.True(answer["rows"]!.AsArray().Count > 2);
+            Assert.Equal(note, (string?)answer["partial_bucket_note"]);
+        });
+
     private static double? Value(JsonObject answer) => answer["rows"]!.AsArray().SingleOrDefault()?["value"]?.GetValue<double>();
 
     private static Task<JsonObject> PanelAsync(NpgsqlDataSource source, string aggregate, DateTime start, DateTime end, CancellationToken ct) =>
         PanelJsonAsync(source, "\"aggregate\":\"" + aggregate + "\",\"viz\":\"stat\"", start, end, ct);
 
     private static Task<JsonObject> PanelJsonAsync(NpgsqlDataSource source, string panel, DateTime start, DateTime end, CancellationToken ct) =>
-        RunPanelAsync(source, "\"measure\":\"query_executions\"," + panel, start, end, ct);
+        SpecAsync(source, "\"source\":\"query_stats\",\"measure\":\"query_executions\"," + panel, start, end, ct);
 
-    private static async Task<JsonObject> RunPanelAsync(NpgsqlDataSource source, string panel, DateTime start, DateTime end, CancellationToken ct)
+    private static async Task<JsonObject> SpecAsync(NpgsqlDataSource source, string panel, DateTime start, DateTime end, CancellationToken ct)
     {
         var body = JsonNode.Parse(
             "{\"windowStart\":\"" + start.ToString("s") + "Z\",\"windowEnd\":\"" + end.ToString("s") + "Z\",\"panel\":{"
-            + "\"source\":\"query_stats\"," + panel + "}}")!.AsObject();
+            + panel + "}}")!.AsObject();
         var outcome = await DarlingWebEndpoints.RunComposedPanelAsync(source, body, ct, nowUtc: Anchor);
         Assert.True(outcome.Payload is not null, outcome.Error);
         return outcome.Payload!;
@@ -347,7 +368,11 @@ INSERT INTO collect.query_stats (collection_id, collection_time, server_id, serv
 SELECT 10 * s + 3 * d + h, t, s, 'EdgeServer' || s, 'AppDb' || d, '0xHASH' || h, '0xHANDLE' || h, 1, 1, 1,
     100 * s + 10 * d + h + EXTRACT(hour FROM t)::integer, 7, 9, 1200
 FROM generate_series(TIMESTAMP '2025-12-30 12:05:00', TIMESTAMP '2026-01-05 12:25:00', interval '20 minutes') AS t,
-    generate_series(2, 3) AS s, generate_series(1, 2) AS d, generate_series(1, 3) AS h", rig.Connection))
+    generate_series(2, 3) AS s, generate_series(1, 2) AS d, generate_series(1, 3) AS h;
+INSERT INTO collect.query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+    runtime_stats_interval_id, interval_start_time_utc, first_execution_time, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us)
+SELECT 1, t, 1, 'EdgeServer', 'AppDb', 1, 1, 'Regular', EXTRACT(epoch FROM date_trunc('hour', t))::bigint / 3600, date_trunc('hour', t), date_trunc('hour', t), t, 5, 100, 50
+FROM generate_series(TIMESTAMP '2026-01-03 12:05:00', TIMESTAMP '2026-01-05 12:25:00', interval '20 minutes') AS t", rig.Connection))
             {
                 await seed.ExecuteNonQueryAsync(ct);
             }

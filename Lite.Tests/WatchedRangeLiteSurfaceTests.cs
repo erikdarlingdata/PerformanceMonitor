@@ -127,6 +127,32 @@ VALUES ($1, $2, $3, 'blocked_process_report', $4, 12, $5, 0)",
             && refusal.Contains("blocked_process_report", StringComparison.Ordinal));
     }
 
+    /// <summary>#13901: the empty Blocked Process Reports sub-tab says that reports are off, in the sentence that stays on screen.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheEmptyBlockedProcessReports_NameTheThreshold_OnlyAtZero(bool off)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(Held, 24, "blocked_process_report", "dmv_blocking_snapshot");
+        await _seed.ExecuteAsync("UPDATE collection_log SET error_message = $1 WHERE collector_name = 'blocked_process_report'",
+            off ? BlockedProcessThresholdOffNote.Label + "=1" : "events_read=0");
+
+        WithTab(async tab =>
+        {
+            const string own = "No blocked process reports in this window.";
+            var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+            typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+            ((System.Windows.Controls.TabControl)tab.FindName("BlockingSubTabControl")).SelectedIndex = 2;
+            await Call(tab, "RefreshBlockingAsync", 24, from, to);
+
+            var expected = off ? BlockedProcessThresholdOffNote.EmptyText(own, _end, isCloudSql: false) : own;
+            Assert.Equal(expected, PerformanceMonitor.Ui.EmptyState.GetText((System.Windows.Controls.DataGrid)tab.FindName("BlockedProcessReportGrid")));
+            Assert.Equal(expected, ((TimeRangeSlicerControl)tab.FindName("BlockingSlicer")).EmptyText);
+            Assert.Equal(off, PerformanceMonitor.Ui.EmptyState.ShownText(expected).Contains("reports are off", StringComparison.Ordinal));
+        });
+    }
+
     /// <summary>#13645: a refused run that the good ones of a past range outweigh leaves the answer to today's run, whose time is not quoted.</summary>
     [Fact]
     public async Task APastRange_WithAnOutweighedRefusal_QuotesNoRunTimeOfToday()
@@ -244,6 +270,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, $7)", _nextId++, _serverId, ServerName, coll
 
             var clockBefore = ServerTimeHelper.ActiveServerClock;   // the tab sets it
             var tab = new ServerTab(server, _duckDb, new CredentialResolver(new CredentialService(), null));
+            tab.IsShown = () => true; // the tab is in no window
             try
             {
                 typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!.SetValue(tab, true);
@@ -575,7 +602,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
             await Strip("ActiveQueriesSlicer", "No active query samples in this window.", "ActiveQueriesWindowTruncatedBanner", _ => Call(tab, "LoadActiveQueriesSlicerAsync", null, null));
             await Strip("QueryStatsSlicer", "No query statistics in this window.", "QueryStatsWindowTruncatedBanner", to => Call(tab, "LoadQueryStatsSlicerAsync", from, to, null, null));
             await Strip("ProcStatsSlicer", "No procedure statistics in this window.", "ProcStatsWindowTruncatedBanner", _ => Call(tab, "LoadProcStatsSlicerAsync", null, null));
-            await Strip("QueryStoreSlicer", ServerTab.QueryStoreEmptyWindowText, "QueryStoreWindowTruncatedBanner", _ => Call(tab, "LoadQueryStoreSlicerAsync", null, null, System.Threading.CancellationToken.None));
+            await Strip("QueryStoreSlicer", ServerTab.QueryStoreEmptyWindowText, "QueryStoreWindowTruncatedBanner", _ => Call(tab, "LoadQueryStoreSlicerAsync", null, null));
 
             await Grid("LongQueryCompletionsGrid", PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true), "LongQueriesWindowTruncatedBanner", to => Call(tab, "RefreshLongQueriesAsync", 24, from, to));
             /* #13021: a comparison with no row in either period. One text is drawn, and Compare off gives the cell back to the strip's. */

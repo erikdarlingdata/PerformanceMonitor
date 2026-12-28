@@ -179,7 +179,7 @@ public sealed partial class DarlingMcpFinOpsTools
                 case OptimizationView:
                     return await ReadOptimizationAsync(postgres, resolved, hours_back, limit, cancellationToken);
                 case StorageGrowthView:
-                    return await ReadStorageGrowthAsync(postgres, resolved, hours_back, limit, database_name, object_name, cancellationToken);
+                    return await ReadStorageGrowthAsync(postgres, resolved, hours_back, limit, database_name, object_name, cancellationToken, logger);
                 case DatabaseSizesView:
                     return await ReadDatabaseSizesAsync(postgres, resolved, limit, cancellationToken);
                 // FinOps web parity (#4843), set B ends.

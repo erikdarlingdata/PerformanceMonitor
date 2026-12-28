@@ -2194,7 +2194,7 @@ public partial class MainWindow : Window
                 routingLens: _recommendationsRoutingLens,
                 noPassYet: analysisState is null,
                 stateReadFailed: analysisState?.ReadFailed == true,
-                unwatchedNote: unwatchedNote).WithReplicaNote(replicaNote));
+                unwatchedNote: unwatchedNote).WithReplicaNote(RecommendationsViewModel.NoteAboveCards(rows, analysisState, replicaNote)));
 
         /* #4766: the status line's time and the zone named after it both come from the selected server's clock in
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display

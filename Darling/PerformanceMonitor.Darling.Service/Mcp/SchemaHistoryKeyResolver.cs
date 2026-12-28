@@ -76,7 +76,12 @@ internal static class SchemaHistoryKeyResolver
 
             if (row is not null)
             {
-                var key = KeyOf(serverId, row);
+                if (row.HistoryAgGroupId is not null && memberships.Count == 0)
+                {
+                    memberships = await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, row.DatabaseName, nowUtc, cancellationToken);
+                }
+
+                var key = KeyOf(serverId, row, memberships);
                 return new SchemaHistoryResolution(true, [key], row.DatabaseName, key.AgGroupId is not null) { SessionNotRunning = sessionNotRunning };
             }
 
@@ -92,12 +97,13 @@ internal static class SchemaHistoryKeyResolver
         }
 
         var keys = new List<SchemaHistoryKey> { new(serverId, null, null) };
-        foreach (var key in databaseStates.Select(s => KeyOf(serverId, s)).Where(k => k.AgGroupId is not null))
+        var held = await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, null, nowUtc, cancellationToken);
+        foreach (var key in databaseStates.Select(s => KeyOf(serverId, s, held)).Where(k => k.AgGroupId is not null))
         {
             AddGroup(keys, key.AgGroupId!.Value, key.AgName);
         }
 
-        foreach (var m in await SchemaHistoryReader.ReadAgMembershipsAsync(connection, serverId, null, nowUtc, cancellationToken))
+        foreach (var m in held)
         {
             AddGroup(keys, m.GroupId, m.AgName);
         }
@@ -105,8 +111,11 @@ internal static class SchemaHistoryKeyResolver
         return new SchemaHistoryResolution(true, keys, null, keys.Any(k => k.AgGroupId is not null)) { SessionNotRunning = sessionNotRunning };
     }
 
-    private static SchemaHistoryKey KeyOf(int serverId, SchemaCaptureStateRow row) =>
-        row.HistoryAgGroupId is { } group ? new SchemaHistoryKey(null, group, null) : new SchemaHistoryKey(row.HistoryServerId ?? serverId, null, null);
+    /* #13907: a former primary's row keeps the group's id when the new primary already writes under the database's own id. */
+    private static SchemaHistoryKey KeyOf(int serverId, SchemaCaptureStateRow row, IReadOnlyList<SchemaAgMembership> memberships) =>
+        row.HistoryAgGroupId is { } group
+            ? new SchemaHistoryKey(null, memberships.FirstOrDefault(m => m.ReportedId == group && string.Equals(m.DatabaseName, row.DatabaseName, StringComparison.Ordinal))?.GroupId ?? group, null)
+            : new SchemaHistoryKey(row.HistoryServerId ?? serverId, null, null);
 
     private static void AddGroup(List<SchemaHistoryKey> keys, Guid group, string? agName)
     {

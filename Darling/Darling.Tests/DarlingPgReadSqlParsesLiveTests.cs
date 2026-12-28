@@ -197,6 +197,8 @@ public sealed class DarlingPgReadSqlParsesLiveTests
         /* #13292: the two CTEs that find each profile reset, spliced into the sampled wait trend and the wait load trend, both in the parse-checked
            population. */
         "DarlingPgTrendReader.ResetCapturesCtes",
+        /* #13893: the per-collection CTEs spliced into both engine wait trend statements, both parse-checked. */
+        "DarlingPgTrendReader.EngineEventCollectionsCtes",
     };
 
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");

@@ -169,6 +169,58 @@ public sealed class PgWaitTrendEngineCumulativeLiveTests
         });
     }
 
+    /// <summary>#13893: the collector writes no row for an event with no new wait, so a quiet collection counts its seconds. Event A waits
+    /// in one of six collections and B in all: A's rate is its wait over all six, and never above its class in the wait load.</summary>
+    [Fact]
+    public async Task AnEventQuietInSomeCollections_IsRatedOverEveryCollection_AndStaysWithinItsClass()
+    {
+        await RunAsync(MonitoredEngineKind.AuroraPostgres, async (connection, postgres, ct) =>
+        {
+            for (var i = 1; i <= 6; i++)
+            {
+                await SeedCounterAsync(connection, ct, T0.AddMinutes(5 * i), "IO", 1, "Busy", 1, waits: 100 * i, waitTimeUs: 1_000_000 * i, deltaWaits: 10, deltaWaitTimeUs: 300_000, interval: 300);
+            }
+
+            await SeedCounterAsync(connection, ct, T0.AddMinutes(15), "IO", 2, "Rare", 2, waits: 5, waitTimeUs: 6_000_000, deltaWaits: 5, deltaWaitTimeUs: 1_800_000, interval: 300);
+
+            var end = T0.AddHours(1);
+            var collections = await DarlingPgTrendReader.GetWaitTrendAsync(postgres, ServerId, "Rare", T0, end, DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative, ct);
+            Assert.Equal(new[] { 0.0, 0.0, 6.0, 0.0, 0.0, 0.0 }, collections.Select(c => Math.Round(c.EstimatedWaitMsPerSecond!.Value, 3)));
+            Assert.Equal(5, collections.Sum(c => c.SampleCount));
+
+            var bucket = Assert.Single(await DarlingPgTrendReader.GetWaitTrendBucketsAsync(postgres, ServerId, "Rare", T0, end, 60, DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative, ct));
+            Assert.Equal(1_800.0 / 1_800, bucket.EstimatedWaitMsPerSecond!.Value, 3);
+            Assert.Equal(6.0, bucket.PeakEstimatedWaitMsPerSecond!.Value, 3);
+            Assert.Equal(6, bucket.Intervals);
+
+            var load = Assert.Single(await DarlingPgTrendReader.GetWaitLoadBucketsAsync(postgres, ServerId, T0, end, 60, DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative, ct));
+            Assert.True(bucket.EstimatedWaitMsPerSecond <= Assert.Single(load.Classes).WaitMsPerSecond);
+        });
+    }
+
+    /// <summary>#13893: a bucket that was collected and had no wait of the event is 0, one with no collection has no point, the event's
+    /// first sighting is not a point, and an event with no row in the window is empty.</summary>
+    [Fact]
+    public async Task ACollectedBucketWithoutAWait_IsZero_AndAnUncollectedOneHasNoPoint()
+    {
+        await RunAsync(MonitoredEngineKind.AuroraPostgres, async (connection, postgres, ct) =>
+        {
+            foreach (var minute in new[] { 5, 10, 20, 40 })
+            {
+                await SeedCounterAsync(connection, ct, T0.AddMinutes(minute), "IO", 1, "Busy", 1, waits: 100 + minute, waitTimeUs: 1_000_000, deltaWaits: 10, deltaWaitTimeUs: 300_000, interval: 300);
+            }
+
+            await SeedCounterAsync(connection, ct, T0.AddMinutes(5), "IO", 2, "Rare", 2, waits: 5, waitTimeUs: 6_000_000, deltaWaits: 0, deltaWaitTimeUs: 0, interval: 0);
+
+            var points = await DarlingPgTrendReader.GetWaitTrendBucketsAsync(postgres, ServerId, "Rare", T0, T0.AddHours(1), 10, DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative, ct);
+            Assert.Equal(new[] { T0.AddMinutes(10), T0.AddMinutes(20), T0.AddMinutes(40) }, points.Select(p => p.CollectionTimeUtc));
+            Assert.All(points, p => Assert.Equal(0.0, p.EstimatedWaitMsPerSecond));
+            Assert.All(points, p => Assert.Equal(1, p.Intervals));
+
+            Assert.Empty(await DarlingPgTrendReader.GetWaitTrendAsync(postgres, ServerId, "NeverSeen", T0, T0.AddHours(1), DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative, ct));
+        });
+    }
+
     /// <summary>A guard, not a red: a stock target's trend still comes from the sampler rows, whichever arm the store holds for
     /// other servers.</summary>
     [Fact]

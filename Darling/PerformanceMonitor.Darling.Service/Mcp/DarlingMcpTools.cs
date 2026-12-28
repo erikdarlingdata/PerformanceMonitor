@@ -142,9 +142,10 @@ public sealed class DarlingMcpTools
                 ReadScope.NoteLeftOutForTime();
             }
 
-            var storedFindings = anchor is null && !leftOutForTime;
+            var mostlyUnread = analysisService.LastPassMostlyUnread;
+            var storedFindings = anchor is null && !leftOutForTime && !mostlyUnread;
             var persistenceNote = anchor is null
-                ? leftOutForTime ? StageTimeBudget.NotStored : null
+                ? leftOutForTime ? StageTimeBudget.NotStored : mostlyUnread ? CollectionCaveats.NotStored : null
                 : "as_of was supplied, so this analysis ran over a PAST window and is exploratory: the findings below are complete but were NOT written to the store. A finding row carries the time the analysis RAN, and the reads that consume those rows (get_analysis_findings, the viewer's Recommendations tab) treat the newest analysis_time as this server's CURRENT state, so persisting a backdated run would make last week's findings today's headline and would inflate the occurrence stats of any live incident sharing a story path. Re-run without as_of to analyze and persist the present.";
 
             /* #9879: a family the pass's time budget stopped is not a failed read, so it is said beside the collection
@@ -420,7 +421,7 @@ public sealed class DarlingMcpTools
                 finding_count = findings.Count,
                 findings_returned = packed.KeptCount,
                 truncated = packed.LeftOut.Count > 0 || packed.TrimmedCount > 0,
-                truncation_note = AnalysisFindingsBudget.TruncationNote(findings.Count, packed, persisted: storedFindings, leftOutForTime: anchor is null && leftOutForTime),
+                truncation_note = AnalysisFindingsBudget.TruncationNote(findings.Count, packed, persisted: storedFindings, leftOutForTime: anchor is null && leftOutForTime, mostlyUnread: anchor is null && mostlyUnread),
                 analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
                 persisted = storedFindings,
                 /* Null on the ordinary unanchored run — nothing needs saying when the answer is the

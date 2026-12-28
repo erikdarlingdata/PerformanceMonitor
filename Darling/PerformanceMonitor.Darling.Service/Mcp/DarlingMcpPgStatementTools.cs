@@ -355,7 +355,7 @@ public sealed class DarlingMcpPgStatementTools
                 database_name_known = r.DatabaseName is not null,
                 calls = r.Calls,
                 total_exec_time_ms = r.TotalExecTimeMs,
-                avg_exec_time_ms = r.Calls > 0 ? Math.Round((double)r.TotalExecTimeMs / r.Calls, 3) : 0,
+                avg_exec_time_ms = r.Calls > 0 ? TrendPayloads.RoundRate((double)r.TotalExecTimeMs / r.Calls, 3) : 0,
                 max_exec_time_ms = Math.Round(r.MaxExecTimeMs, 3),
                 rows_returned = r.RowsReturned,
                 /* Of the WINDOW's total, never of the page's — see the remarks. */
@@ -389,7 +389,7 @@ public sealed class DarlingMcpPgStatementTools
                     ? Math.Round(jitShare / (measuredMs + jitShare) * 100, 1)
                     : (double?)null,
                 stddev_exec_time_ms = r.StddevExecTimeMs is { } sd ? Math.Round(sd, 3) : (double?)null,
-                mean_exec_time_ms = r.MeanExecTimeMs is { } mean ? Math.Round(mean, 3) : (double?)null,
+                mean_exec_time_ms = TrendPayloads.RoundRate(r.MeanExecTimeMs, 3),
                 exec_time_spread = r.StddevExecTimeMs is { } sdev && r.MeanExecTimeMs is { } windowMean && windowMean > 0
                     ? Math.Round(sdev / windowMean, 2)
                     : (double?)null,
@@ -537,13 +537,13 @@ public sealed class DarlingMcpPgStatementTools
             database_count = r.DatabaseCount,
             calls = r.Calls,
             total_exec_time_ms = r.TotalExecTimeMs,
-            avg_exec_time_ms = r.Calls > 0 ? Math.Round((double)r.TotalExecTimeMs / r.Calls, 3) : 0,
+            avg_exec_time_ms = r.Calls > 0 ? TrendPayloads.RoundRate((double)r.TotalExecTimeMs / r.Calls, 3) : 0,
             max_exec_time_ms = Math.Round(r.MaxExecTimeMs, 3),
             rows_returned = r.RowsReturned,
             pct_of_total_time = windowTotalMs > 0 ? Math.Round((double)r.TotalExecTimeMs / windowTotalMs * 100, 1) : 0,
             /* Over the databases with at least PgFingerprintSignal.MinCalls calls, null with fewer than two of them. */
-            fastest_database_mean_exec_time_ms = r.FastestMeanMs is double fast ? Math.Round(fast, 3) : (double?)null,
-            slowest_database_mean_exec_time_ms = r.SlowestMeanMs is double slow ? Math.Round(slow, 3) : (double?)null,
+            fastest_database_mean_exec_time_ms = TrendPayloads.RoundRate(r.FastestMeanMs, 3),
+            slowest_database_mean_exec_time_ms = TrendPayloads.RoundRate(r.SlowestMeanMs, 3),
             slowest_to_fastest_x = r.FastestMeanMs is > 0 && r.SlowestMeanMs is double slowest ? Math.Round(slowest / r.FastestMeanMs.Value, 1) : (double?)null,
             query_text = fullText ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, QueryTextPreviewLength),
             query_text_truncated = !fullText && r.QueryText != null && r.QueryText.Length > QueryTextPreviewLength,

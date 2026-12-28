@@ -197,11 +197,13 @@ public partial class RecommendationsTab : UserControl
                 var serverClock = await ReadCardClockAsync(_dataService, serverId, _openTabClock);
 
                 var replicaNote = await ReadReplicaNoteAsync(serverId);
-                /* #13771: the last pass that found nothing may have left facts unread, which the run history cannot say. */
-                var unwatched = items.Count == 0
-                    ? await UnwatchedNoteAsync(_dataService, serverId, serverClock) ?? _findingStore?.LastQuietPass(serverId)?.Note
-                    : null;
-                ApplyViewModel(LiteRecommendationsViewModel.FromGenerated(items, serverClock, unwatched, replicaNote));
+                /* #13771: the last pass may have left facts unread, which the run history cannot say. #13879: when most were unread, the stored
+                   cards stay, so the note stands above them too. */
+                var last = _findingStore?.LastQuietPass(serverId);
+                var note = items.Count == 0
+                    ? await UnwatchedNoteAsync(_dataService, serverId, serverClock) ?? last?.UnreadNote ?? last?.Note
+                    : last?.UnreadNote;
+                ApplyViewModel(LiteRecommendationsViewModel.FromGenerated(items, serverClock, note, replicaNote));
             }
             while (_reloadRequested);
         }
