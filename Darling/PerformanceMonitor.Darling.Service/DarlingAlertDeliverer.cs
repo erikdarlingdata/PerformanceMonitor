@@ -698,8 +698,8 @@ public sealed class DarlingAlertDeliverer : IAlertDeliverer, IAlertResolutionSen
 
         var clearedAt = _utcNow();
         var facts = new AlertResolutionFacts(
-            resolution.Title, resolution.MetricName, resolution.ServerName, fire.FiredAtUtc, clearedAt, fire.LastValue,
-            resolution.Message, fire.TriageUrl);
+            resolution.Headline, resolution.MetricName, resolution.ServerName, fire.FiredAtUtc, clearedAt, fire.LastValue,
+            resolution.Message, fire.TriageUrl, resolution.NotRechecked);
         var detail = facts.DetailText();
         var serverId = string.IsNullOrEmpty(resolution.ServerKey) ? resolution.ServerName : resolution.ServerKey;
         var outcomes = new Dictionary<string, AlertChannelOutcome>(StringComparer.Ordinal);

@@ -1595,7 +1595,7 @@ export function visibleColumns(cols, rows) {
 }
 
 function isNumericCol(c) {
-  return c.align === "right" || ["int", "id", "num1", "num2", "avgreads", "rate", "ms", "mb", "mbfit", "bytes", "pct"].includes(c.format);
+  return c.align === "right" || ["int", "id", "num1", "num2", "avgcount", "avgreads", "rate", "ms", "mb", "mbfit", "bytes", "pct"].includes(c.format);
 }
 
 /* #7410: a column with `exportOnly: true` is built and not drawn (`.export-only`), so Copy and the CSV carry its value under its label. The Logging

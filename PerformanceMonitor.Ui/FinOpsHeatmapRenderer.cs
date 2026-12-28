@@ -123,7 +123,15 @@ namespace PerformanceMonitor.Ui
                 }
             }
 
+            /* Cells of one size span no range, and a bar without a length draws no tick: it gets a length around the value (#13834). */
+            var (low, high) = (Math.Log(1 + minRaw), Math.Log(1 + maxRaw));
+            if (maxRaw > 0 && high - low < 0.01)
+                heatmap.ManualRange = new ScottPlot.Range(low - 0.5, high + 0.5);
+
             var colorBar = new ScottPlot.Panels.ColorBar(heatmap, ScottPlot.Edge.Right) { Label = colorBarLabel };
+            colorBar.LabelStyle.Bold = false;
+            colorBar.LabelStyle.FontSize = (float)ChartAxisTitle.BaseFontSize;
+            colorBar.Axis.TickLabelStyle.FontSize = 13;
             var format = colorBarTickFormat ?? DefaultMetricTickFormat;
             var roundValues = new List<(double Position, string Label)>();
             if (minRaw < maxRaw)

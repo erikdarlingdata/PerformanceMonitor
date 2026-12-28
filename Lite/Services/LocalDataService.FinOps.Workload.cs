@@ -8,8 +8,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -178,13 +180,13 @@ captures AS (
 )
 SELECT
     s.program_name,
-    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS DECIMAL(18,1)) AS avg_connections,
+    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS DECIMAL(18,8)) AS avg_connections,
     MAX(s.connection_count) AS max_connections,
-    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS DECIMAL(18,1)) AS avg_running,
+    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS DECIMAL(18,8)) AS avg_running,
     MAX(s.running_count) AS max_running,
-    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS DECIMAL(18,1)) AS avg_sleeping,
+    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS DECIMAL(18,8)) AS avg_sleeping,
     MAX(s.sleeping_count) AS max_sleeping,
-    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS DECIMAL(18,1)) AS avg_dormant,
+    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS DECIMAL(18,8)) AS avg_dormant,
     MAX(s.dormant_count) AS max_dormant,
     CAST(SUM(s.total_cpu_time_ms) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_cpu_time_ms), 0) AS BIGINT) AS avg_cpu_time_ms,
     MAX(s.total_cpu_time_ms) AS max_cpu_time_ms,
@@ -212,13 +214,13 @@ ORDER BY max_connections DESC";
             items.Add(new ApplicationConnectionRow
             {
                 ApplicationName = reader.GetString(0),
-                AvgConnections = reader.IsDBNull(1) ? 0m : Convert.ToDecimal(reader.GetValue(1)),
+                AvgConnections = reader.IsDBNull(1) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(1)), 1),
                 MaxConnections = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2)),
-                AvgRunning = reader.IsDBNull(3) ? 0m : Convert.ToDecimal(reader.GetValue(3)),
+                AvgRunning = reader.IsDBNull(3) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(3)), 1),
                 MaxRunning = reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
-                AvgSleeping = reader.IsDBNull(5) ? 0m : Convert.ToDecimal(reader.GetValue(5)),
+                AvgSleeping = reader.IsDBNull(5) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(5)), 1),
                 MaxSleeping = reader.IsDBNull(6) ? 0 : Convert.ToInt32(reader.GetValue(6)),
-                AvgDormant = reader.IsDBNull(7) ? 0m : Convert.ToDecimal(reader.GetValue(7)),
+                AvgDormant = reader.IsDBNull(7) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(7)), 1),
                 MaxDormant = reader.IsDBNull(8) ? 0 : Convert.ToInt32(reader.GetValue(8)),
                 AvgCpuTimeMs = reader.IsDBNull(9) ? 0L : ToInt64(reader.GetValue(9)),
                 MaxCpuTimeMs = reader.IsDBNull(10) ? 0L : ToInt64(reader.GetValue(10)),
@@ -732,7 +734,27 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
         MarkDropped(impact, dropped, row => row.DatabaseName, (row, flag) => row.MarkDropped(flag));
         return impact;
 
+        /* #13836: a WAITFOR takes no place on any measure. The statement ranks a few hashes more than the scorer keeps, and is asked for
+           more only when a measure is left with too few. */
         async Task<List<HighImpactQueryRow>> ReadAsync(string relation)
+        {
+            var limit = TopFill.FirstCandidates(HighImpactTopN);
+            for (var round = 1; ; round++)
+            {
+                var rows = await ReadCandidatesAsync(relation, limit);
+                var (kept, fewest) = PerformanceMonitor.Common.HighImpactPlaces.Cut(rows, s_highImpactMeasures, IsHighImpactWaitFor, limit, HighImpactTopN);
+                if (TopFill.NextCandidates(HighImpactTopN, round, limit, fewest, rows.Count) is int next)
+                {
+                    limit = next;
+                    continue;
+                }
+
+                LeaveWaitForOutOfTotals(rows, kept);
+                return HighImpactScorer.Score(kept, HighImpactTopN);
+            }
+        }
+
+        async Task<List<HighImpactQueryRow>> ReadCandidatesAsync(string relation, int limit)
         {
         using var connection = await OpenConnectionAsync(null, cancellationToken);
         using var command = connection.CreateCommand();
@@ -741,10 +763,9 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = cutoff });
-        command.Parameters.Add(new DuckDBParameter { Value = HighImpactTopN });
+        command.Parameters.Add(new DuckDBParameter { Value = limit });
         command.Parameters.Add(new DuckDBParameter { Value = spanStart });
 
-        // Step 1: Read the hashes the scorer can keep
         var allRows = new List<HighImpactQueryRow>();
         HighImpactTotals? totals = null;
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
@@ -768,9 +789,33 @@ ORDER BY k.total_worker_time DESC, k.query_hash";
             allRows[^1].SetWindowTotals(totals);
         }
 
-        return HighImpactScorer.Score(allRows, HighImpactTopN);
+        return allRows;
 
         decimal? Total(int ordinal) => reader.IsDBNull(ordinal) ? null : Convert.ToDecimal(reader.GetValue(ordinal));
         }
+    }
+
+    /* The orders of the statement's six ranks. The rows arrive with more CPU first, then by hash, which breaks each tie as the ranks do. */
+    private static readonly Func<HighImpactQueryRow, decimal>[] s_highImpactMeasures =
+    [
+        r => r.TotalCpuMs, r => r.TotalDurationMs, r => r.TotalReads, r => r.TotalWrites, r => r.PeakMemoryMb ?? 0m, r => r.TotalExecutions
+    ];
+
+    private static bool IsHighImpactWaitFor(HighImpactQueryRow row) => PerformanceMonitor.Common.WaitForText.StartsWithWaitFor(row.FullQueryText);
+
+    /// <summary>#13836: takes the WAITFOR hashes that were found out of the window totals the shares divide by.</summary>
+    private static void LeaveWaitForOutOfTotals(List<HighImpactQueryRow> rows, List<HighImpactQueryRow> kept)
+    {
+        var waits = rows.FindAll(IsHighImpactWaitFor);
+        if (waits.Count == 0 || kept.Count == 0 || kept[0].WindowTotals is not HighImpactTotals all) return;
+
+        var totals = new HighImpactTotals(
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Cpu, waits.Sum(r => r.TotalCpuMs)),
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Duration, waits.Sum(r => r.TotalDurationMs)),
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Reads, waits.Sum(r => (decimal)r.TotalReads)),
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Writes, waits.Sum(r => (decimal)r.TotalWrites)),
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Memory, waits.Sum(r => r.PeakMemoryMb ?? 0m)),
+            PerformanceMonitor.Common.HighImpactPlaces.Without(all.Executions, waits.Sum(r => (decimal)r.TotalExecutions)));
+        kept.ForEach(r => r.SetWindowTotals(totals));
     }
 }

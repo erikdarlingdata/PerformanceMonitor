@@ -390,8 +390,8 @@ public partial class ServerTab : UserControl
         }
     }
 
-    /// <summary>Shows the shared note above a master target's Blocking or Deadlocks list when it has separately monitored
-    /// sibling databases; the lists keep master's server-wide rows while the counts skip them. Hidden otherwise.</summary>
+    /// <summary>Shows the shared note above a master target's blocking or deadlock list or charts when it has separately monitored
+    /// sibling databases; they keep master's server-wide rows while the counts skip them. Hidden otherwise.</summary>
     private void ApplySeparatelyMonitoredListNote(System.Windows.Controls.TextBlock noteText)
     {
         var note = PerformanceMonitorLite.Analysis.SeparatelyMonitoredScope.ListNote(_serverId);
@@ -1564,6 +1564,7 @@ public partial class ServerTab : UserControl
                     }
 
                     TrendsFailed();
+                    ApplySeparatelyMonitoredListNote(BlockingTrendsNoteText);
                     await RefreshBlockingTrendsBannersAsync(lwt.Result ?? [], bt.Result ?? [], dt.Result ?? [], hoursBack, fromDate, toDate, SelectedDatabaseFilter);
                     TrendsFailed();
                     break;
@@ -1654,6 +1655,7 @@ public partial class ServerTab : UserControl
                     }
 
                     StatsFailed();
+                    ApplySeparatelyMonitoredListNote(BlockingStatsNoteText);
                     await RefreshBlockingStatsBannersAsync(durations, severity, counts.Sum(d => (long)d.Count), hoursBack, fromDate, toDate, SelectedDatabaseFilter);
                     StatsFailed();
                     break;
@@ -1683,7 +1685,7 @@ public partial class ServerTab : UserControl
 
             var data = await StripReadAsync("BlockingSlicer", fromDate, () => Task.Run(() => _dataService.GetBlockingSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
             if (mine is { OwnsStrip: false }) return;
-            var runs = await StripRunsAsync("blocked_process_report", hoursBack, fromDate, toDate, data.Count);
+            var runs = await EventStripRunsAsync(PerformanceMonitor.Ui.EventSeries.BlockingCollectors(data.Exists(b => b.FromSnapshots)), hoursBack, fromDate, toDate, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _blockingSlicerData = data;
             _blockingSlicerMetric = "Events";
@@ -1721,7 +1723,7 @@ public partial class ServerTab : UserControl
 
             var data = await StripReadAsync("DeadlockSlicer", fromDate, () => Task.Run(() => _dataService.GetDeadlockSlicerDataAsync(_serverId, hoursBack, fromDate, toDate)));
             if (mine is { OwnsStrip: false }) return;
-            var runs = await StripRunsAsync("deadlocks", hoursBack, fromDate, toDate, data.Count);
+            var runs = await EventStripRunsAsync(["deadlocks"], hoursBack, fromDate, toDate, data.Count);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
