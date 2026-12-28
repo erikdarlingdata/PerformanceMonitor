@@ -107,7 +107,8 @@ internal sealed class OpenPanelRead<T>(Action<T?, string?> show, Action<Exceptio
     private void Stop()
     {
         _owed |= _running is not null;
-        _running?.Cancel();
+        /* Not Cancel: the PostgreSQL driver opens a connection to send a cancel request, and this is the UI thread. */
+        _ = _running?.CancelAsync();
         _running = null;
     }
 
@@ -144,7 +145,7 @@ internal sealed class OpenPanelRead<T>(Action<T?, string?> show, Action<Exceptio
             _running = null;
             if (ex is OperationCanceledException)
             {
-                /* The page's load was stopped. Its next one renews the read, and so does opening the panel again. */
+                /* The server tab was hidden or closed. The page's next load renews the read, and so does opening the panel again. */
                 _owed = true;
                 return;
             }

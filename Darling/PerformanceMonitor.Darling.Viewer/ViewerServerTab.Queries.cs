@@ -362,7 +362,7 @@ public partial class ViewerServerTab
                 ClearNotLoadedText(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsEmptyText);
                 _queryStatsFilterMgr!.UpdateData(rows);
                 KeepRowsRange(QueryStatsGrid, startUtc, endUtc);
-                RenewCpuByDatabase(choice, startUtc, endUtc, databases, tagFilter);
+                RenewCpuByDatabase(choice with { Compare = 0 }, startUtc, endUtc, databases, tagFilter);
                 _queryStatsRowCount = rows.Count;
             }
 
@@ -1433,7 +1433,7 @@ public partial class ViewerServerTab
             ClearNotLoadedText(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsEmptyText);
             _queryStatsFilterMgr!.UpdateData(rows);
             KeepRowsRange(QueryStatsGrid, e.ReadStartUtc, e.EndUtc);
-            RenewCpuByDatabase((choice, e.ReadStartUtc, e.EndUtc), e.ReadStartUtc, e.EndUtc, databases, tagFilter);
+            RenewCpuByDatabase((choice with { Compare = 0 }, e.ReadStartUtc, e.EndUtc), e.ReadStartUtc, e.EndUtc, databases, tagFilter);
             UpdateQueryStatsEmptyMessage(rows.Count);
             var floor = await DataStartOrNullAsync(floorTask, "Query Stats");
             if (!mine.IsNewest)
