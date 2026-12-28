@@ -296,7 +296,7 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
     return null;
   };
   const emptyText = snapshotTime
-    ? "No active queries" + (wait ? " waiting on " + wait : "") + " in this snapshot."
+    ? "No active queries" + (wait ? " for the " + wait + " drill-down" : "") + " in this snapshot."
     : wait ? "No active queries were captured for the " + wait + " drill-down in this window." : "No active-query snapshots in this window.";
   /* #13720: an empty answer whose runs left a database out names it, beside what the range does show. */
   const emptyFrom = (data) => {
