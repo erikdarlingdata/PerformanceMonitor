@@ -159,11 +159,11 @@ public partial class ServerTab : UserControl
                 var (fromDate, toDate) = GetCurrentViewDates();
                 var history = await StripReadAsync("QueryStatsOverlay", fromDate, () => Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, row.DatabaseName, row.QueryHash, hoursBack, fromDate, toDate)));
 
-                if (_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) return;
+                if (ReadScope.IsCancelled || _loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) return;
                 var points = ComputeQueryOverlayPoints(history, _queryStatsSlicerMetric);
                 QueryStatsSlicer.SetOverlay(points, row.QueryHash);
             }
-            catch { if (!_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) QueryStatsSlicer.ClearOverlay(); }
+            catch { if (!ReadScope.IsCancelled && !_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) QueryStatsSlicer.ClearOverlay(); }
         }, ReadScope.Pass);
     }
 
@@ -190,12 +190,12 @@ public partial class ServerTab : UserControl
                 var (fromDate, toDate) = GetCurrentViewDates();
                 var history = await Task.Run(() => _dataService.GetProcedureStatsHistoryAsync(_serverId, row.DatabaseName, row.SchemaName, row.ObjectName, hoursBack, fromDate, toDate));
 
-                if (_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) return;
+                if (ReadScope.IsCancelled || _loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) return;
                 var points = ComputeProcOverlayPoints(history, _procStatsSlicerMetric);
                 var label = row.ObjectName.Length > 30 ? row.ObjectName[..30] + "..." : row.ObjectName;
                 ProcStatsSlicer.SetOverlay(points, label);
             }
-            catch { if (!_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) ProcStatsSlicer.ClearOverlay(); }
+            catch { if (!ReadScope.IsCancelled && !_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) ProcStatsSlicer.ClearOverlay(); }
         }, ReadScope.Pass);
     }
 
@@ -265,11 +265,12 @@ public partial class ServerTab : UserControl
                 var qsLabel = !string.IsNullOrWhiteSpace(row.ModuleName)
                     ? row.ModuleName
                     : $"Query {row.QueryId} / Plan {row.PlanId}";
-                if (_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) return;
+                /* A stopped read can still answer. Its line is owed to the next bind, with the range of then. */
+                if (ReadScope.IsCancelled || _loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) return;
                 QueryStoreSlicer.SetOverlay(points, qsLabel);
                 _queryStoreLineRead = default;
             }
-            catch { if (!_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) QueryStoreSlicer.ClearOverlay(); }
+            catch { if (!ReadScope.IsCancelled && !_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) QueryStoreSlicer.ClearOverlay(); }
         }, ReadScope.Pass);
     }
 

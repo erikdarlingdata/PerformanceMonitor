@@ -1235,9 +1235,12 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await UntilAsync(() => ((TimeRangeSlicerControl)tab.FindName(strip)).HasData);
     });
 
-    /// <summary>#13886: the server tab is left before the selected row's line is drawn, and the refresh that follows binds the same row objects.</summary>
-    [Fact]
-    public Task AStoppedLineOfASelectedQueryStoreRow_IsReadAgain_WhenTheSameRowsAreBound() => WithTabAsync(async tab =>
+    /// <summary>#13886: the server tab is left before the selected row's line is drawn, and the refresh that follows binds the same row objects.
+    /// The stopped read can still answer, for the range of before.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task AStoppedLineOfASelectedQueryStoreRow_IsReadAgain_WhenTheSameRowsAreBound(bool stillAnswers) => WithTabAsync(async tab =>
     {
         var began = CancellationToken.None;
         var reads = HoldReads(tab, "QueryStoreOverlay", () => began = ReadScope.Current);
@@ -1253,8 +1256,17 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         tab.IsShown = () => false;
         Call(tab, "OnShownOrHidden");
         await UntilAsync(() => began.IsCancellationRequested);
-        reads[0].SetException(new InvalidOperationException("INTERRUPT Error: Interrupted!"));
+        if (stillAnswers)
+        {
+            reads[0].SetResult(new List<LocalDataService.QueryStoreItemTimelinePoint> { new(Day, 1, 1, 1, 1) });
+        }
+        else
+        {
+            reads[0].SetException(new InvalidOperationException("INTERRUPT Error: Interrupted!"));
+        }
+
         await SettleAsync();
+        Assert.False(HasLine());
 
         tab.IsShown = () => true;
         Bind();
@@ -1266,6 +1278,26 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await SettleAsync();
         Assert.Equal(2, reads.Count);
         Assert.True(HasLine());
+    });
+
+    /// <summary>#13886: the read of where the stored rows start waits for an archive slot that another read holds. Leaving the tab ends the wait.</summary>
+    [Fact]
+    public Task AStoredStartReadThatWaitsForAnArchiveSlot_Ends_WhenTheTabIsLeft() => WithTabAsync(async tab =>
+    {
+        var archive = Directory.CreateDirectory(Path.Combine(_tempDir, "archive")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(archive, "20260101_000000_query_store_stats.parquet"), "never read");
+        var limiter = new ArchiveReadLimiter(1);
+        using var held = await limiter.EnterAsync(CancellationToken.None);
+        typeof(ServerTab).GetField("_dataService", Private)!.SetValue(tab, new LocalDataService(_duckDb, limiter));
+
+        var read = (Task<DateTime?>)Call(tab, "ReadStoredStartAsync", QueryWindowRelation.QueryStoreStats, Day, Day.AddDays(7))!;
+        await SettleAsync();
+        Assert.False(read.IsCompleted);
+
+        tab.IsShown = () => false;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => read.IsCompleted);
+        Assert.True(read.IsCanceled);
     });
 
     /// <summary>#13886: on screen, the Blocking tab's own read raises the count. A hidden tab does not make that read.</summary>
