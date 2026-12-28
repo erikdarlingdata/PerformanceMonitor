@@ -191,22 +191,37 @@ per_hash AS
     FROM binned
     GROUP BY server_id, metric, database_name, time_bin, bucket_index, query_hash COLLATE ""C""
 ),
+/* #13812: a WAITFOR shell names a cell only when the cell holds nothing else. Each text is looked up once per hour. */
+shell_texts AS
+(
+    SELECT d.digest
+    FROM (SELECT DISTINCT query_text_digest FROM base WHERE query_text IS NULL) AS b
+    INNER JOIN collect.query_text_dim AS d ON d.digest = b.query_text_digest
+    WHERE NOT ({PerformanceMonitor.Common.WaitForText.Before}d.query_text{PerformanceMonitor.Common.WaitForText.After})
+),
+marked AS
+(
+    SELECT p.*,
+           CASE WHEN p.top_row[3] IS NOT NULL THEN NOT ({PerformanceMonitor.Common.WaitForText.Before}convert_from(p.top_row[3], 'UTF8'){PerformanceMonitor.Common.WaitForText.After})
+                ELSE COALESCE(p.top_row[4] IN (SELECT digest FROM shell_texts), false) END AS shell
+    FROM per_hash AS p
+),
 db_cells AS
 (
-    SELECT server_id, metric, database_name, time_bin, bucket_index, COUNT(*) AS query_count, MAX(top_row) AS top_row
-    FROM per_hash
+    SELECT server_id, metric, database_name, time_bin, bucket_index, COUNT(*) AS query_count, COALESCE(MAX(top_row) FILTER (WHERE NOT shell), MAX(top_row)) AS top_row
+    FROM marked
     WHERE database_name IS NOT NULL
     GROUP BY server_id, metric, database_name, time_bin, bucket_index
 ),
 merged AS
 (
-    SELECT server_id, metric, time_bin, bucket_index, query_hash, MAX(top_row) AS top_row
-    FROM per_hash
+    SELECT server_id, metric, time_bin, bucket_index, query_hash, COALESCE(MAX(top_row) FILTER (WHERE NOT shell), MAX(top_row)) AS top_row, BOOL_AND(shell) AS shell
+    FROM marked
     GROUP BY server_id, metric, time_bin, bucket_index, query_hash
 ),
 all_cells AS
 (
-    SELECT server_id, metric, CAST(NULL AS text) AS database_name, time_bin, bucket_index, COUNT(*) AS query_count, MAX(top_row) AS top_row
+    SELECT server_id, metric, CAST(NULL AS text) AS database_name, time_bin, bucket_index, COUNT(*) AS query_count, COALESCE(MAX(top_row) FILTER (WHERE NOT shell), MAX(top_row)) AS top_row
     FROM merged
     GROUP BY server_id, metric, time_bin, bucket_index
 ),

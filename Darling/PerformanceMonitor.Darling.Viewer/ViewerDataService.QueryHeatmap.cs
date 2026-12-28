@@ -191,6 +191,11 @@ public sealed partial class ViewerDataService
             AddServerWindowParameters(command, serverId, startUtc, endUtc);
             command.Parameters.Add(DatabaseFilterParameter(databaseNames));
             await ReadHeatmapCellsAsync(command, rawCells, cancellationToken);
+            if (rawCells.Exists(NeedsName))
+            {
+                await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
+                await NameHeatmapCellsAsync(connection, null, rawCells, serverId, metric, startUtc, endUtc, databaseNames, ViewerReadScope.Effective(cancellationToken));
+            }
         }
 
         return rawCells;
@@ -240,6 +245,24 @@ public sealed partial class ViewerDataService
             BucketLabels = HeatmapBucketLabels[metric],
             CellDetails = cellDetails,
         };
+    }
+
+    private static bool NeedsName(HeatmapCell cell) => QueryHeatmapNames.NeedsName(cell.Count, cell.TopQueryHash, cell.TopQueryText);
+
+    /// <summary>#13812: names the cells a WAITFOR shell tops by their next ranked query (<see cref="QueryHeatmapNames"/>). Counts stay.</summary>
+    private static async Task NameHeatmapCellsAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, List<HeatmapCell> cells, int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc,
+        IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
+    {
+        var shells = cells.FindAll(NeedsName);
+        var metricIndex = Enum.IsDefined(metric) ? (int)metric : 0;
+        foreach (var (index, hash, text) in await QueryHeatmapNames.ReadAsync(
+            connection, transaction, serverId, metricIndex, databaseNames, 5, startUtc, endUtc,
+            shells.ConvertAll(c => (c.TimeBucket, c.BucketIndex)), ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken))
+        {
+            shells[index].TopQueryHash = hash ?? "";
+            shells[index].TopQueryText = text ?? "";
+        }
     }
 
     private static async Task ReadHeatmapCellsAsync(NpgsqlCommand command, List<HeatmapCell> cells, CancellationToken cancellationToken)
@@ -298,5 +321,7 @@ public sealed partial class ViewerDataService
                 });
             }
         }
+
+        await NameHeatmapCellsAsync(connection, transaction, cells, serverId, metric, startUtc, endUtc, databaseNames, cancellationToken);
     }
 }

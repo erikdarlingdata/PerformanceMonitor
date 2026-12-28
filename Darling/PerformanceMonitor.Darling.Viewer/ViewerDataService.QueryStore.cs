@@ -1914,7 +1914,7 @@ public sealed partial class ViewerDataService
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
         command.Parameters.Add(excluded.ExcludedNames.Count > 0 ? excluded.ExcludeParameter() : DatabaseFilterParameter(databaseNames));
-        var rows = await ReadComparisonRowsAsync(command, cancellationToken);
+        var rows = await ReadTopComparisonRowsAsync(command, cancellationToken);
         await transaction.CommitAsync(ViewerReadScope.Effective(cancellationToken));
         return rows;
     }
@@ -2035,7 +2035,7 @@ public sealed partial class ViewerDataService
                 command.Parameters.Add(parameter);
             }
 
-            var items = await ReadComparisonRowsAsync(command, cancellationToken);
+            var items = await ReadTopComparisonRowsAsync(command, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return items;
         }
@@ -2059,6 +2059,17 @@ public sealed partial class ViewerDataService
     /// "read raw: ..." naming each window's reason. Null when that call read the table. Read by tests only.
     /// </summary>
     internal string? LastComparisonTableReadFailure { get; private set; }
+
+    /// <summary>#13812: the rows a comparison shows, WAITFOR shells left out (<see cref="ComparisonTop"/>). A second read runs in the command's own transaction.</summary>
+    private static Task<List<QueryStatsComparisonItem>> ReadTopComparisonRowsAsync(Npgsql.NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        var sql = command.CommandText;
+        return ComparisonTop.ReadAsync(candidates =>
+        {
+            command.CommandText = ComparisonTop.WithCandidates(sql, candidates);
+            return ReadComparisonRowsAsync(command, cancellationToken);
+        });
+    }
 
     internal static async Task<List<QueryStatsComparisonItem>> ReadComparisonRowsAsync(Npgsql.NpgsqlCommand command, CancellationToken cancellationToken)
     {

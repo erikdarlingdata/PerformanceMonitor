@@ -663,9 +663,10 @@ ORDER BY p.page_ord";
         /* #7256: a window that starts after the newest archived row reads the hot table alone. */
         var firstStart = currentStart < baselineStart ? currentStart : baselineStart;
         var collectionFloor = await QueryStoreCollectionFloorAsync(serverId, firstStart);
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", collectionFloor, ReadAsync, CancellationToken.None);
+        return await ComparisonTop.ReadAsync(candidates => ReadWindowSkippingEmptyArchiveAsync(
+            "query_store_stats", "collection_time", collectionFloor, relation => ReadAsync(relation, candidates), CancellationToken.None));
 
-        async Task<List<QueryStatsComparisonItem>> ReadAsync(string relation)
+        async Task<List<QueryStatsComparisonItem>> ReadAsync(string relation, int candidates)
         {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
@@ -859,6 +860,7 @@ SELECT 2, database_name, query_hash,
        NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
        collection_id, collection_time, query_id
 FROM baseline_winner;";
+        command.CommandText = ComparisonTop.WithCandidates(command.CommandText, candidates);
 
         if (tags is not null) command.CommandText = tags.Apply(command.CommandText, 7 + dbValues.Count);
         command.CommandText = SwapArchiveView(command.CommandText, "query_store_stats", relation);

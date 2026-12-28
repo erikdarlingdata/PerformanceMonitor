@@ -144,7 +144,10 @@ cells AS (
         time_bin,
         bucket_index,
         COUNT(DISTINCT COALESCE(query_hash, '')) AS query_count, /* #7881: distinct queries, not sample rows; a NULL hash is one group */
-        ARG_MAX({{'query_hash': query_hash, 'query_text': query_preview}}, delta_execution_count) AS pick
+        /* #13812: a WAITFOR shell names a cell only when the cell holds nothing else. */
+        COALESCE(
+            ARG_MAX({{'query_hash': query_hash, 'query_text': query_preview}}, delta_execution_count) FILTER (WHERE query_preview IS NULL OR {WaitForText.Before}query_preview{WaitForText.After}),
+            ARG_MAX({{'query_hash': query_hash, 'query_text': query_preview}}, delta_execution_count)) AS pick
     FROM binned
     GROUP BY time_bin, bucket_index
 )

@@ -421,6 +421,20 @@ GROUP BY database_name, query_hash", connection);
         Assert.True(untagged.Count >= 100, $"untagged answered {untagged.Count} rows");
         Assert.DoesNotContain(untagged, i => i.Hash == outside || i.Hash == top);
         Assert.Null(viewer.LastComparisonTableReadFailure);
+
+        /* #13812: with the six most executed statements WAITFOR shells, the next ranked ones take their places in both windows. */
+        var shells = every.OrderByDescending(i => i.Exec).Select(i => i.Hash).Where(h => h.Length > 0).Distinct().Take(6).ToArray();
+        await ExecAsync(connection, @"
+INSERT INTO collect.query_store_text (server_id, database_name, query_id, query_sql_text, last_seen)
+SELECT DISTINCT server_id, database_name, query_id, 'WaitFor Delay ''00:00:01''', now()
+FROM collect.query_store_stats
+WHERE server_id = @server_id AND query_hash = ANY(@hashes)
+ON CONFLICT (server_id, database_name, query_id) DO UPDATE SET query_sql_text = EXCLUDED.query_sql_text", ct, ("server_id", ServerId), ("hashes", shells));
+        var queries = every.Where(i => !shells.Contains(i.Hash)).ToList();
+        IEnumerable<string> First100(Func<Item, long> executions) => queries.Where(i => executions(i) > 0)
+            .OrderByDescending(executions).ThenBy(i => i.Hash, StringComparer.Ordinal).Take(100).Select(i => i.Hash);
+        Assert.Equal(First100(i => i.Exec).Union(First100(i => i.BExec)).Order(StringComparer.Ordinal), (await ReadAsync(null)).Select(i => i.Hash).Order(StringComparer.Ordinal));
+        Assert.Null(viewer.LastComparisonTableReadFailure);
     }
 
     /// <summary>The store that <see cref="SeedAsync"/> fills, built once and cloned per test. The hourly read's tests build on it too.</summary>

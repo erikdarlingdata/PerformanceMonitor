@@ -191,6 +191,18 @@ public sealed class QueryHeatmapRollupLiveTests
                 }
             }
 
+            /* #13812: the most-executed query becomes a WAITFOR shell. Its cells are named by the next query, with the counts they had, on both routes. */
+            var before = await RawAsync(pg, HeatmapMetric.Duration, start, end, 60, ct);
+            Assert.Contains(before, r => r.TopQueryHash == "0xHM008" && r.QueryCount > 1);
+            await Exec(connection, "UPDATE collect.query_stats SET query_text = 'WaitFor Delay ''00:00:01''' WHERE query_hash = '0xHM008'", ct);
+            var after = await RawAsync(pg, HeatmapMetric.Duration, start, end, 60, ct);
+            Assert.DoesNotContain(after, r => r.TopQueryHash == "0xHM008" && r.QueryCount > 1);
+            Assert.Equal(before.Select(r => (r.TimeBucket, r.BucketIndex, r.QueryCount)), after.Select(r => (r.TimeBucket, r.BucketIndex, r.QueryCount)));
+            var fromRollup = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                pg, coverage, ServerId, HeatmapMetric.Duration, start, end, DatabaseFilter.One(null), 60, 5000, 80, ct);
+            Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, fromRollup.Source);
+            Assert.Equal(after, fromRollup.Rows);
+
             bodySucceeded = true;
         }
         finally

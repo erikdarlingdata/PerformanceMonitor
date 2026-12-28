@@ -90,6 +90,44 @@ public sealed class QueryStatsComparisonRollupLiveTests
             Assert.NotEqual(expected, await RawAsync(connection, Current, Baseline, ct));
         });
 
+    /// <summary>#13812: six WAITFOR shells that rank first change no row of the comparison, read from raw rows and from the rollup.</summary>
+    [Fact]
+    public Task Comparison_LeavesOutWaitforShells_AndTheNextQueriesFillTheirPlaces() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            async Task<List<Row>> ReadAsync(bool fromRollup)
+            {
+                await using var viewer = new ViewerDataService(scratch.ConnectionString);
+                Assert.Equal(fromRollup, (await viewer.PlanQueryStatsComparisonWindowAsync(Current.Start, Current.End, ct)).UsesRollup);
+                return Rows(await viewer.GetQueryStatsComparisonAsync(ServerId, Current.Start, Current.End, Baseline.Start, Baseline.End, cancellationToken: ct));
+            }
+
+            await SeedAsync(connection, ct);
+            var expected = await ReadAsync(fromRollup: false);
+            Assert.Contains(expected, r => r.Text.Length == 0);
+
+            /* Four run in both windows, one in the baseline alone (GONE) and one in the current window alone (NEW). */
+            await using (var shells = new NpgsqlCommand($"""
+                INSERT INTO collect.query_stats
+                    (collection_id, collection_time, server_id, server_name, database_name, query_hash, query_text, delta_execution_count, delta_worker_time,
+                     delta_elapsed_time, delta_logical_reads, delta_logical_writes, delta_physical_reads, sample_interval_seconds)
+                SELECT {ServerId}::bigint * 1000000 + 950000 + row_number() OVER (ORDER BY t, i), t, {ServerId}, '{ServerName}', 'DbB',
+                       '0xSHELL' || i, 'WaitFor Delay ''00:00:01''', 900000 + i, 10, 20, 5, 0, 1, 300
+                FROM generate_series($1::timestamp, $2::timestamp, interval '30 minutes') AS t, generate_series(0, 5) AS i
+                WHERE (i <> 4 OR t < $3::timestamp) AND (i <> 5 OR t > $3::timestamp)
+                """, connection))
+            {
+                shells.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-29).AddMinutes(10));
+                shells.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-2).AddMinutes(10));
+                shells.Parameters.AddWithValue(NpgsqlDbType.Timestamp, Hour.AddHours(-13));
+                Assert.True(await shells.ExecuteNonQueryAsync(ct) > 200);
+            }
+
+            Assert.Equal(expected, await ReadAsync(fromRollup: false));
+            await RefreshAsync(connection, ct);
+            Assert.Equal(expected, await ReadAsync(fromRollup: true));
+        });
+
     /// <summary>#13316: the average reads are logical, as in the plain grid, in the raw statement and the hourly one. Read by column: a comparison row needs Windows.</summary>
     [Fact]
     public Task Comparison_AveragesLogicalReads_FromRawRowsAndFromTheRollup() =>

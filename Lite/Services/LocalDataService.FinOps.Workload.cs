@@ -505,6 +505,8 @@ GROUP BY
     sql_handle,
     query_text
 HAVING SUM(delta_worker_time) > 0
+/* #13812: a WAITFOR shell takes no place, and its CPU stays in window_cpu_ms. */
+QUALIFY query_text IS NULL OR " + PerformanceMonitor.Common.WaitForText.Before + "query_text" + PerformanceMonitor.Common.WaitForText.After + @"
 ORDER BY SUM(delta_worker_time) DESC, database_name, sql_handle, query_text
 LIMIT $3";
         command.CommandText = command.CommandText.Replace("v_query_stats", relation, StringComparison.Ordinal);

@@ -1521,11 +1521,15 @@ public sealed partial class ViewerDataService
         sourceNote?.Invoke($"current {current.Describe()}, baseline {baseline.Describe()}");
         StartBaselineStartRead(baselineDataStart, baseline, "query_stats", serverId, GetQueryStatsWindowFloorAsync, cancellationToken);
 
+        return await ComparisonTop.ReadAsync(ReadCandidatesAsync);
+
+        async Task<List<QueryStatsComparisonItem>> ReadCandidatesAsync(int candidates)
+        {
         var items = new List<QueryStatsComparisonItem>();
         /* The text lookup matches on the stored key, so a NULL stays NULL here and is never read as an empty name. */
         var databaseKeys = new List<string?>();
         var hashKeys = new List<string?>();
-        await using (var command = _dataSource.CreateCommand(QueryTagReadJoin.Apply(routed ? BuildQueryStatsComparisonSql(current, baseline) : QueryStatsComparisonSql, serverId, tags)))
+        await using (var command = _dataSource.CreateCommand(QueryTagReadJoin.Apply(ComparisonTop.WithCandidates(routed ? BuildQueryStatsComparisonSql(current, baseline) : QueryStatsComparisonSql, candidates), serverId, tags)))
         {
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             AddComparisonParameters(command, serverId, currentStart, currentEnd, baselineStart, baselineEnd);
@@ -1578,6 +1582,7 @@ public sealed partial class ViewerDataService
         }
 
         return items;
+        }
     }
 
     /// <summary>
