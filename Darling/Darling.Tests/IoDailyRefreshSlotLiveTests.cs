@@ -107,7 +107,9 @@ public sealed class IoDailyRefreshSlotLiveTests
             Assert.Equal(2, await TimescaleSupport.ConvergeDailyChildRefreshWindowAsync(connection, null, ct));
             await AssertOnSlotAsync(connection, QueryDaily, new TimeSpan(1, 34, 0), ct);
             await AssertOnSlotAsync(connection, ProcedureDaily, new TimeSpan(1, 44, 0), ct);
-            Assert.True((await JobAsync(connection, QueryDaily, ct)).Scheduled);
+            var moved = await JobAsync(connection, QueryDaily, ct);
+            Assert.True(moved.Scheduled);
+            Assert.True(moved.NextStart > await NowAsync(connection, ct), $"the converge made the job due at {moved.NextStart:u}");
             Assert.False((await JobAsync(connection, ProcedureDaily, ct)).Scheduled, "the converge must never arm a paused job");
             Assert.Equal(otherBefore, await JobAsync(connection, TimescaleSupport.QueryStoreStatsDailyView, ct));
             Assert.Equal(0, await TimescaleSupport.ConvergeDailyChildRefreshWindowAsync(connection, null, ct));

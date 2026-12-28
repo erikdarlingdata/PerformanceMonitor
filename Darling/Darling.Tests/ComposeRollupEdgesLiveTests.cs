@@ -71,10 +71,19 @@ public sealed class ComposeRollupEdgesLiveTests
             Assert.Equal(expected.OrderBy(g => g.Group, StringComparer.Ordinal), actual.OrderBy(g => g.Group, StringComparer.Ordinal));
         });
 
-    [Fact]
-    public async Task ADailyPanel_CountsTheDaysTheDailyDoesNotHold() =>
+    /// <summary>#13613: also when the newest day the daily holds got its last hour after the daily was built.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADailyPanel_CountsTheDaysTheDailyDoesNotHold(bool lateHour) =>
         await RunAsync(async (source, ct) =>
         {
+            if (lateHour)
+            {
+                await ExecAsync(source, InsertHourSql("2026-01-03 23:05:00"), ct);
+                await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoHourlyView, "2026-01-03", "2026-01-04"), ct);
+            }
+
             var start = new DateTime(2025, 10, 8, 0, 0, 0, DateTimeKind.Utc);
             var answer = await PanelAsync(source, "sum", start, Anchor, ct);
 
