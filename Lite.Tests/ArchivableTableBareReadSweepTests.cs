@@ -146,9 +146,7 @@ public class ArchivableTableBareReadSweepTests
            reduced source, which reads the archive. */
         [("DuckDbFactCollector.PlanRegressionDays.cs", "query_store_stats")] = 1,
         [("RemoteCollectorService.QueryStoreBackfill.cs", "database_states")] = 3,
-        /* The second is the newest Query Store run (#13932). A run only the archive holds counts as no run, which can lengthen a
-           recorded hole and never loses one. */
-        [("RemoteCollectorService.cs", "collection_log")] = 2,
+        [("RemoteCollectorService.cs", "collection_log")] = 1,
 
         /* #4938: the start-up read of each daily collector's last run, so a restart does not make it due again. It
            reads the live log within the longest daily interval plus a day: a collector whose last run is older than

@@ -7,7 +7,9 @@
  */
 
 using System;
-using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -95,6 +97,23 @@ public static class WatermarkPolicy
 /// <summary>The newest good Query Store run before this one, read at most once per collector run (#13932).</summary>
 public sealed class NewestQueryStoreRun
 {
-    /// <summary>The run's start (null when there is none) and the databases its note says it failed to read. Null until read.</summary>
-    public (DateTime? Start, IReadOnlyList<string> NotRead)? Value { get; set; }
+    /// <summary>The run's start (null when there is none) and its note. Null until read.</summary>
+    public (DateTime? Start, string? Note)? Value { get; set; }
+
+    /// <summary>
+    /// The start of the last run that read <paramref name="database"/>. <paramref name="runThatReadIt"/> finds the last run whose note rules a
+    /// failure of the database out. It is asked when the newest run failed on the database (<paramref name="failing"/> or its note).
+    /// <para>It is also asked when the newest run is from before <paramref name="processStart"/> and its note leaves names out, because the
+    /// failure count is empty after a restart. When no run rules a failure out, the database counts as read: it may only be idle.</para>
+    /// </summary>
+    public async Task<DateTime?> LastReadOfAsync(string database, bool failing, DateTime processStart, Func<Task<DateTime?>> runThatReadIt)
+    {
+        var (start, note) = Value ?? default;
+        if (failing || PartialDatabaseFailureNote.NamedDatabases(note).Contains(database, StringComparer.Ordinal))
+        {
+            return await runThatReadIt();
+        }
+
+        return start < processStart && PartialDatabaseFailureNote.LeavesOutNames(note) ? await runThatReadIt() ?? start : start;
+    }
 }

@@ -259,12 +259,10 @@ public sealed partial class DarlingCollectorRunner
         }
 
         var weekAgo = collectionTime - WatermarkPolicy.WidenedWatermarkWindow;
-        var (lastRead, notRead) = newestRun.Value ??= await ReadNewestQueryStoreRunAsync(server.ServerId, null, weekAgo, lentConnection, ct);
-        if (notRead.Contains(database, StringComparer.Ordinal) || ConsecutiveQueryStoreItemFailures(server.ServerId, database) > 0)
-        {
-            (lastRead, _) = await ReadNewestQueryStoreRunAsync(server.ServerId, database, weekAgo, lentConnection, ct);
-        }
-
+        newestRun.Value ??= await ReadNewestQueryStoreRunAsync(server.ServerId, null, weekAgo, lentConnection, ct);
+        var lastRead = await newestRun.LastReadOfAsync(
+            database, ConsecutiveQueryStoreItemFailures(server.ServerId, database) > 0, _startedUtc,
+            async () => (await ReadNewestQueryStoreRunAsync(server.ServerId, database, weekAgo, lentConnection, ct)).Start);
         if (!WatermarkPolicy.MayHaveSkipped(collectionTime, lastRead))
         {
             return null;
@@ -291,6 +289,8 @@ public sealed partial class DarlingCollectorRunner
         return WatermarkPolicy.SkippedFrom(stored, lastRead);
     }
 
+    private readonly DateTime _startedUtc = DateTime.UtcNow;
+
     /// <summary>
     /// The newest watermark of a database whose bounded read is NULL (#13932), null when it was never read. It holds until a new row
     /// lands, so a database that fails every cycle does not search its whole history every cycle.
@@ -303,12 +303,12 @@ public sealed partial class DarlingCollectorRunner
 
     /// <summary>The newest good Query Store run after <paramref name="floor"/>, of those that surely read <paramref name="database"/> when it is
     /// given. A failed read counts as no run.</summary>
-    private async Task<(DateTime? Start, IReadOnlyList<string> NotRead)> ReadNewestQueryStoreRunAsync(
+    private async Task<(DateTime? Start, string? Note)> ReadNewestQueryStoreRunAsync(
         int serverId, string? database, DateTime floor, NpgsqlConnection? lentConnection, CancellationToken ct)
     {
         try
         {
-            return await OnStoreConnectionAsync<(DateTime? Start, IReadOnlyList<string> NotRead)>(lentConnection, async connection =>
+            return await OnStoreConnectionAsync<(DateTime? Start, string? Note)>(lentConnection, async connection =>
             {
                 await using var command = new NpgsqlCommand(
                     database is null ? QueryStoreFinishedIntervalReader.NewestRunSql : NewestRunOfDatabaseSql, connection);
@@ -322,8 +322,8 @@ public sealed partial class DarlingCollectorRunner
 
                 await using var reader = await command.ExecuteReaderAsync(ct);
                 return await reader.ReadAsync(ct)
-                    ? (reader.GetDateTime(0), PartialDatabaseFailureNote.NamedDatabases(reader.IsDBNull(1) ? null : reader.GetString(1)))
-                    : (null, []);
+                    ? (reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1))
+                    : (null, null);
             }, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -331,7 +331,7 @@ public sealed partial class DarlingCollectorRunner
             _logger?.LogWarning(
                 "The newest Query Store run of server {ServerId} could not be read, so a database with an old watermark may record a longer hole: {Message}",
                 serverId, ex.Message);
-            return (null, []);
+            return (null, null);
         }
     }
 

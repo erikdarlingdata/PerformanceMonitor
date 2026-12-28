@@ -2062,12 +2062,10 @@ public partial class RemoteCollectorService
         }
 
         var weekAgo = collectionTime - WatermarkPolicy.WidenedWatermarkWindow;
-        var (lastRead, notRead) = newestRun.Value ??= await ReadNewestQueryStoreRunAsync(serverId, null, weekAgo, cancellationToken);
-        if (notRead.Contains(databaseName, StringComparer.Ordinal) || ConsecutiveQueryStoreItemFailures(serverId, databaseName) > 0)
-        {
-            (lastRead, _) = await ReadNewestQueryStoreRunAsync(serverId, databaseName, weekAgo, cancellationToken);
-        }
-
+        newestRun.Value ??= await ReadNewestQueryStoreRunAsync(serverId, null, weekAgo, cancellationToken);
+        var lastRead = await newestRun.LastReadOfAsync(
+            databaseName, ConsecutiveQueryStoreItemFailures(serverId, databaseName) > 0, _startedUtc,
+            async () => (await ReadNewestQueryStoreRunAsync(serverId, databaseName, weekAgo, cancellationToken)).Start);
         if (!WatermarkPolicy.MayHaveSkipped(collectionTime, lastRead))
         {
             return null;
@@ -2078,20 +2076,17 @@ public partial class RemoteCollectorService
         return WatermarkPolicy.SkippedFrom(stored, lastRead);
     }
 
+    private readonly DateTime _startedUtc = DateTime.UtcNow;
+
     /// <summary>The newest good Query Store run after <paramref name="floor"/>, of those that surely read <paramref name="databaseName"/> when it is
-    /// given. The log holds a run's start. A failed read counts as no run.</summary>
-    private async Task<(DateTime? Start, IReadOnlyList<string> NotRead)> ReadNewestQueryStoreRunAsync(
+    /// given. The log holds a run's start. The archive is asked when the live log has none, because the archive-and-reset empties it.
+    /// A failed read counts as no run.</summary>
+    private async Task<(DateTime? Start, string? Note)> ReadNewestQueryStoreRunAsync(
         int serverId, string? databaseName, DateTime floor, CancellationToken cancellationToken)
     {
-        try
-        {
-            using var readLock = _duckDb.AcquireReadLock(cancellationToken);
-            using var conn = _duckDb.CreateConnection();
-            await conn.OpenAsync(cancellationToken);
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = $@"
+        string Sql(string relation) => $@"
 SELECT collection_time, error_message
-FROM collection_log
+FROM {relation}
 WHERE server_id = $1
 AND   collector_name = 'query_store'
 AND   collection_time > $2
@@ -2099,22 +2094,38 @@ AND   {CollectorWatchRules.GoodRunPredicateSql}
 {(databaseName is null ? "" : "AND   " + PartialDatabaseFailureNote.SurelyReadSql("$3"))}
 ORDER BY collection_time DESC
 LIMIT 1";
-            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
-            cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = floor });
-            if (databaseName is not null)
+        static (DateTime? Start, string? Note) Run(System.Data.Common.DbDataReader reader) =>
+            (reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1));
+
+        object[] parameters = databaseName is null ? [serverId, floor] : [serverId, floor, databaseName];
+        try
+        {
+            using (_duckDb.AcquireReadLock(cancellationToken))
             {
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = databaseName });
+                using var conn = _duckDb.CreateConnection();
+                await conn.OpenAsync(cancellationToken);
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = Sql("collection_log");
+                foreach (var value in parameters)
+                {
+                    cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = value });
+                }
+
+                using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                if (await reader.ReadAsync(cancellationToken))
+                {
+                    return Run(reader);
+                }
             }
 
-            using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
-            return await reader.ReadAsync(cancellationToken)
-                ? (reader.GetDateTime(0), PartialDatabaseFailureNote.NamedDatabases(reader.IsDBNull(1) ? null : reader.GetString(1)))
-                : (null, []);
+            var archived = await ReadArchiveViewAsync(
+                $"querystorerun|{serverId}|{databaseName}", Sql("v_collection_log"), parameters, cancellationToken, reader => Run(reader));
+            return archived is ValueTuple<DateTime?, string?> run ? run : (null, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             LogWatermarkReadFailure("Newest Query Store run read", "collection_log", serverId, ex);
-            return (null, []);
+            return (null, null);
         }
     }
 
