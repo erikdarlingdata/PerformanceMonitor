@@ -128,8 +128,10 @@ FROM later";
 
             return range?.Judge(formatTime, overRows) ?? WatchVerdict.Unknown;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            /* A cancelled scope can also end a running statement with DuckDB's own error. That is a cancel too (#13834). */
+            ReadScope.Current.ThrowIfCancellationRequested();
             AppLogger.Warn("LocalDataService", $"The watched range of {collectorName} could not be read: {ex.Message}");
             return WatchVerdict.Unknown;
         }

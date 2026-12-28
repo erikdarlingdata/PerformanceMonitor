@@ -232,6 +232,9 @@ public partial class QueryStoreHistoryWindow : Window
         try
         {
             var plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryStorePlanAsync(_connectionString, _databaseName, rowPlanId));
+            /* A closed window shows no dialog (#13503, #13834). */
+            if (this.IsGone()) return;
+
             if (string.IsNullOrEmpty(plan))
             {
                 MessageBox.Show("No query plan found in Query Store for this plan ID.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -242,6 +245,8 @@ public partial class QueryStoreHistoryWindow : Window
         }
         catch (Exception ex)
         {
+            if (this.IsGone()) return;
+
             MessageBox.Show($"Could not download the plan: {DuckDbMemoryLimitSetting.Describe(ex)}. If this repeats, check the Lite log.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally

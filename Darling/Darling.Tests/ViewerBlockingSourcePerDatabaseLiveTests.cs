@@ -45,6 +45,7 @@ public sealed class ViewerBlockingSourcePerDatabaseLiveTests
         Assert.Equal(
             edition == 5 ? ["0|2|8|2|2|1", "1|3|24|2|2|2", "2|1|6|1|1|1"] : new[] { "1|2|12|1|1|1", "2|1|6|1|1|1" },
             slicer.Select(b => $"{(b.BucketTime - minute).TotalMinutes:0}|{b.SessionCount}|{b.TotalCpu:0.##}|{b.TotalElapsed}|{b.TotalReads}|{b.TotalLogicalReads}"));
+        Assert.Equal(edition == 5, slicer.Exists(b => b.FromSnapshots));
 
         /* Snapshot minutes beside report minutes: the wording claims neither alone. */
         var sources = trend.Select(p => p.Source).ToList();
