@@ -123,7 +123,7 @@ public static class OverviewCardView
     /// when a search matches nothing, which would print "All 0 enabled servers healthy". <see cref="CountText"/> covers
     /// that state. While a part of the cards is still being read (<paramref name="stillReading"/>), nobody knows yet (#13911).
     /// </summary>
-    public static bool ShowsAllClear(FleetRollup rollup, bool stillReading = false)
+    public static bool ShowsAllClear(FleetRollup rollup, bool stillReading = false, bool notRead = false)
     {
         ArgumentNullException.ThrowIfNull(rollup);
         return !stillReading && rollup.TotalServers > 0 && rollup.IsAllClear;
@@ -134,7 +134,8 @@ public static class OverviewCardView
     /// not fall through to the all-clear. Neither may an empty grid while a part of the cards is still being read (<paramref name="stillReading"/>).
     /// </summary>
     public static string? CountText(
-        IReadOnlyList<ServerSummaryItem> cards, int shown, bool attentionOnly, string? search, bool stillReading = false)
+        IReadOnlyList<ServerSummaryItem> cards, int shown, bool attentionOnly, string? search, bool stillReading = false,
+        bool notRead = false)
     {
         ArgumentNullException.ThrowIfNull(cards);
 

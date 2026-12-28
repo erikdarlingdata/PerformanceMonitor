@@ -444,26 +444,27 @@ public sealed class ViewerFleetOverviewFirstPaintTests
     }
 
     /// <summary>One load over one extras part whose read the test holds. <c>Shown</c> is what the page had at each showing of the cards: the protection
-    /// chip per server, and the parts named as still loading.</summary>
-    private static (Task Load, TaskCompletionSource<Action<ServerSummaryItem>> Read, List<(Dictionary<int, string?> Chips, int Attention, string[] Loading)> Shown)
+    /// chip per server, the parts named as still loading, and the parts named as not read.</summary>
+    private static (Task Load, TaskCompletionSource<FleetOverviewLoad.ExtrasRead> Read, List<(Dictionary<int, string?> Chips, int Attention, string[] Loading, string[] NotRead)> Shown)
         HeldLoad(IReadOnlyList<DarlingServer> servers, FleetOverviewLoad.KeptFacts kept)
     {
-        var read = new TaskCompletionSource<Action<ServerSummaryItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var read = new TaskCompletionSource<FleetOverviewLoad.ExtrasRead>(TaskCreationOptions.RunContinuationsAsynchronously);
         var (reads, _, _) = FleetReads(servers, parts:
         [
             new FleetOverviewLoad.ExtrasPart("held", _ => read.Task, card => card.DatabaseProtectionChipValue = null, "database protection"),
         ]);
-        var shown = new List<(Dictionary<int, string?>, int, string[])>();
+        var shown = new List<(Dictionary<int, string?>, int, string[], string[])>();
         string[] loading = [];
+        string[] missing = [];
         var load = FleetOverviewLoad.RunAsync(servers, reads, false, null,
-            cards => shown.Add((cards.ToDictionary(c => c.ServerId, c => c.DatabaseProtectionChipValue), FleetRollup.Build(cards, null).WorstServers.Count, loading)),
-            _ => { }, kept: kept, stillReading: parts => loading = parts.ToArray());
+            cards => shown.Add((cards.ToDictionary(c => c.ServerId, c => c.DatabaseProtectionChipValue), FleetRollup.Build(cards, null).WorstServers.Count, loading, missing)),
+            _ => { }, kept: kept, stillReading: parts => loading = parts.ToArray(), notRead: parts => missing = parts.ToArray());
         return (load, read, shown);
     }
 
     /// <summary>A part's answer: <paramref name="value"/> on the servers in <paramref name="overdue"/>, nothing on the others.</summary>
-    private static Action<ServerSummaryItem> Protection(string value, params int[] overdue) =>
-        card => card.DatabaseProtectionChipValue = overdue.Contains(card.ServerId) ? value : null;
+    private static FleetOverviewLoad.ExtrasRead Protection(string value, params int[] overdue) =>
+        new(card => card.DatabaseProtectionChipValue = overdue.Contains(card.ServerId) ? value : null, new HashSet<int>());
 
     private static async Task<FleetOverviewLoad.KeptFacts> AfterAFirstLoad(IReadOnlyList<DarlingServer> servers)
     {
@@ -551,6 +552,42 @@ public sealed class ViewerFleetOverviewFirstPaintTests
         Assert.Empty(shown[^1].Loading);
     }
 
+    /// <summary>#13925: a fact that was not read is named, so the page does not call the fleet healthy without it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APartNotReadForAServerOrForTheFleet_IsNamed_UntilALaterLoadReadsIt(bool wholePart)
+    {
+        var servers = Fleet();
+        var kept = new FleetOverviewLoad.KeptFacts();
+        var (load, read, shown) = HeldLoad(servers, kept);
+        Assert.Empty(shown[0].NotRead);
+        if (wholePart)
+        {
+            read.SetException(new TimeoutException("the read ran to its deadline"));
+        }
+        else
+        {
+            read.SetResult(Protection("old", 1) with { NotRead = new HashSet<int> { 2 } });
+        }
+
+        await load;
+
+        Assert.Empty(shown[^1].Loading);
+        var named = Assert.Single(shown[^1].NotRead);
+        Assert.StartsWith("database protection", named, StringComparison.Ordinal);
+        Assert.Equal(!wholePart, named.Contains("1 of 3", StringComparison.Ordinal));
+
+        /* The server that was not read has no earlier fact to show, so the reload's read is named as still loading. */
+        var (next, nextRead, nextShown) = HeldLoad(servers, kept);
+        Assert.Equal(["database protection"], nextShown[0].Loading);
+        nextRead.SetResult(Protection("new", 1));
+        await next;
+
+        Assert.Empty(nextShown[^1].Loading);
+        Assert.Empty(nextShown[^1].NotRead);
+    }
+
     [Fact]
     public async Task OnTheFirstOpen_ThePartIsNamedBeforeTheReadCardsArePainted()
     {
@@ -573,7 +610,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
     public async Task TheDatabaseProtectionStep_TakesAnEarlierChipOffACardWithNoneNow()
     {
         Assert.True(ViewerDataService.TryCreate("Host=store.invalid;Username=u;Database=d", 1, out var service, out _));
-        var step = await service!.ReadDatabaseProtectionExtraAsync([], DateTime.UtcNow);
+        var step = (await service!.ReadDatabaseProtectionExtraAsync([], DateTime.UtcNow)).Step;
         var card = new ServerSummaryItem { ServerId = 1, DatabaseProtectionChipValue = "1 overdue", DatabaseProtectionOverdueCount = 1, DatabaseProtectionChipDetail = "d" };
 
         step(card);

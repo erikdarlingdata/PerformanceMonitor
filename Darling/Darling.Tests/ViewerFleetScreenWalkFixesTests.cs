@@ -232,16 +232,19 @@ public sealed class ViewerFleetScreenWalkFixesTests : IDisposable
         Assert.Equal(2, cleared.TotalServers);
     }
 
-    /// <summary>#13911: a part still being read can hold an overdue backup, so nobody can say yet that all servers are healthy.</summary>
-    [Fact]
-    public void Rollup_WithAPartStillBeingRead_DoesNotClaimAllHealthy()
+    /// <summary>#13911, #13925: a part still being read, or one that could not be read, can hold an overdue backup, so nobody can say that all
+    /// servers are healthy.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Rollup_WithAPartStillBeingReadOrNotRead_DoesNotClaimAllHealthy(bool stillReading, bool notRead)
     {
         var cards = new List<ServerSummaryItem> { Healthy("prod-a", 1) };
         var rollup = OverviewCardView.BuildRollup(cards, new FleetTotals(), registeredCount: 1, search: null);
 
         Assert.True(OverviewCardView.ShowsAllClear(rollup));
-        Assert.False(OverviewCardView.ShowsAllClear(rollup, stillReading: true));
-        Assert.DoesNotContain("healthy", OverviewCardView.CountText(cards, shown: 0, attentionOnly: true, search: null, stillReading: true), StringComparison.Ordinal);
+        Assert.False(OverviewCardView.ShowsAllClear(rollup, stillReading, notRead));
+        Assert.DoesNotContain("healthy", OverviewCardView.CountText(cards, shown: 0, attentionOnly: true, search: null, stillReading, notRead), StringComparison.Ordinal);
     }
 
     [Fact]

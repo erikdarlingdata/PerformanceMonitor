@@ -28,9 +28,20 @@ internal static class FleetOverviewLoad
 
     /// <summary>One kind of fact the fleet read leaves off a card (#11968), read for every listed server at once. <see cref="Read"/> returns the step that
     /// stamps the fact on a card, or takes it off a card that has none. <see cref="Clear"/> takes it off when the read fails. A part that fails leaves only
-    /// its own fact off the cards, and the others stand. <see cref="Label"/> names the part while it is still being read.</summary>
+    /// its own fact off the cards, and the others stand. <see cref="Label"/> names the part while it is still being read, and when it could not be read.</summary>
     internal sealed record ExtrasPart(
-        string Phase, Func<IReadOnlyList<DarlingServer>, Task<Action<ServerSummaryItem>>> Read, Action<ServerSummaryItem> Clear, string Label);
+        string Phase, Func<IReadOnlyList<DarlingServer>, Task<ExtrasRead>> Read, Action<ServerSummaryItem> Clear, string Label)
+    {
+        /// <summary>A part whose read answers for every server or fails as a whole.</summary>
+        internal ExtrasPart(
+            string phase, Func<IReadOnlyList<DarlingServer>, Task<Action<ServerSummaryItem>>> read, Action<ServerSummaryItem> clear, string label)
+            : this(phase, async servers => new ExtrasRead(await read(servers), new HashSet<int>()), clear, label)
+        {
+        }
+    }
+
+    /// <summary>One part's answer: the step that stamps its fact, and the ids of the servers the read could not answer for (#13925).</summary>
+    internal sealed record ExtrasRead(Action<ServerSummaryItem> Step, IReadOnlySet<int> NotRead);
 
     /// <summary>One part's last good step, and the registrations its read covered. A server that was not in it gets no kept fact.</summary>
     internal sealed record KeptStep(Action<ServerSummaryItem> Step, IReadOnlySet<(int ServerId, DateTime? RegisteredAt)> Covered)
@@ -122,7 +133,8 @@ internal static class FleetOverviewLoad
         Action<string>? slowLoadSink = null,
         Dispatcher? dispatcher = null,
         KeptFacts? kept = null,
-        Action<IReadOnlyList<string>>? stillReading = null)
+        Action<IReadOnlyList<string>>? stillReading = null,
+        Action<IReadOnlyList<string>>? notRead = null)
     {
         /* #13911: taken before the reads start, as a read that ends replaces or drops its entry. */
         kept?.KeepOnly(reads.Extras.Select(part => part.Phase));
@@ -150,7 +162,7 @@ internal static class FleetOverviewLoad
     {
         try
         {
-            var step = await Tracked(timer, part.Phase, part.Read(servers));
+            var step = (await Tracked(timer, part.Phase, part.Read(servers))).Step;
             kept?.Set(part.Phase, new KeptStep(step, servers.Select(s => (s.ServerId, s.RegisteredAt)).ToHashSet()));
             return step;
         }
