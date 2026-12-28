@@ -109,7 +109,7 @@
         "IndexCount": 3,
         "Growth7dMb": 0,
         "Growth30dMb": 67.00,
-        "DailyGrowthRateMb": 2.2333333333333333333333333333,
+        "DailyGrowthRateMb": 14.888888888888888888888888889,
         "GrowthPct30d": 67
       },
       {
@@ -122,7 +122,7 @@
         "IndexCount": 1,
         "Growth7dMb": 0,
         "Growth30dMb": 50.00,
-        "DailyGrowthRateMb": 1.6666666666666666666666666667,
+        "DailyGrowthRateMb": 11.111111111111111111111111111,
         "GrowthPct30d": 100
       },
       {
@@ -135,7 +135,7 @@
         "IndexCount": 1,
         "Growth7dMb": 0,
         "Growth30dMb": 12.50,
-        "DailyGrowthRateMb": 0.4166666666666666666666666667,
+        "DailyGrowthRateMb": 2.7777777777777777777777777778,
         "GrowthPct30d": null
       },
       {
@@ -148,7 +148,7 @@
         "IndexCount": 1,
         "Growth7dMb": 0,
         "Growth30dMb": 10.00,
-        "DailyGrowthRateMb": 0.3333333333333333333333333333,
+        "DailyGrowthRateMb": 2.2222222222222222222222222222,
         "GrowthPct30d": 50
       }
     ],

@@ -96,6 +96,43 @@ public sealed class StorageGrowthNewTableCutLiveTests
         Assert.DoesNotContain(seriesTables, t => t.StartsWith("Shrink", StringComparison.Ordinal));
     }
 
+    /// <summary>#13890: the daily rate is over the time between the two snapshots compared, whatever window was asked for.</summary>
+    [Fact]
+    public async Task TheDailyRate_IsOverTheTimeBetweenTheSnapshotsCompared()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live storage growth test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        var newest = new DateTime(2026, 3, 31, 0, 10, 0, DateTimeKind.Unspecified);
+        await using var c = new NpgsqlConnection(scratch.ConnectionString);
+        await c.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(c, ct);
+        await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
+        for (var day = 0; day <= 6; day++)
+            await SeedAsync(c, "Orders", newest.AddDays(-day), 100m - day, ct);
+
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+        async Task<(decimal? Growth, decimal? Rate)> ReadAsync(DateTime windowStart, int daysBack)
+        {
+            var (objects, _) = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(
+                ds, ServerId, "cutdb", windowStart, daysBack, 5, 30, ct);
+            var orders = Assert.Single(objects);
+            return (orders.Growth30dMb, orders.DailyGrowthRateMb);
+        }
+
+        /* A 7-day window that opens between two daily snapshots, and a 30-day window over the same short history. */
+        Assert.Equal((6m, 1m), await ReadAsync(newest.AddDays(-7).AddHours(12), 7));
+        Assert.Equal((6m, 1m), await ReadAsync(newest.AddDays(-30), 30));
+
+        /* Under half a day apart: a growth, but no rate. Half a day has one. */
+        await SeedAsync(c, "Orders", newest.AddHours(12).AddMinutes(-1), 103m, ct);
+        Assert.Equal((3m, null), await ReadAsync(newest, 7));
+        await SeedAsync(c, "Orders", newest.AddHours(12), 104m, ct);
+        Assert.Equal((4m, 8m), await ReadAsync(newest, 7));
+    }
+
     [Fact]
     public async Task ATableMissingFromADaysLastSnapshot_HasNoValueThatDay()
     {

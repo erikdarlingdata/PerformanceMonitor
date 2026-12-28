@@ -128,12 +128,30 @@ public class IndexObjectStatsTests : IClassFixture<SharedDuckDbFixture>, IDispos
 
         var big = Assert.Single(objects, o => o.TableName == "BigTable");
         Assert.Equal(400m, big.Growth30dMb!.Value);
-        Assert.Equal(400m / 30m, big.DailyGrowthRateMb!.Value, 4);
+        Assert.Equal(400m, big.DailyGrowthRateMb!.Value, 4); // one day between the two snapshots
         var added = Assert.Single(objects, o => o.TableName == "NewTable");
         Assert.Equal(30m, added.Growth30dMb!.Value);
-        Assert.Equal(30m / 30m, added.DailyGrowthRateMb!.Value, 4);
+        Assert.Equal(30m, added.DailyGrowthRateMb!.Value, 4);
         Assert.Null(added.GrowthPct30d);
         Assert.Equal("BigTable", objects[0].TableName);
+    }
+
+    /// <summary>#13890: the daily rate is over the time between the two snapshots compared, whatever window was asked for.</summary>
+    [Fact]
+    public async Task ObjectGrowthDrill_TheDailyRateIsOverTheTimeBetweenTheSnapshotsCompared()
+    {
+        for (var day = 0; day <= 6; day++)
+            await InsertObjectStat(_latest.AddDays(-day), "DailyDb", 100, 1, "dbo", "Orders", "PK_Orders", 100m - day, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(_latest.AddHours(-11), "CloseDb", 100, 1, "dbo", "Orders", "PK_Orders", 100m, 1_000, 0, 0, 0, 0, 0, 0);
+        await InsertObjectStat(_latest, "CloseDb", 100, 1, "dbo", "Orders", "PK_Orders", 103m, 1_000, 0, 0, 0, 0, 0, 0);
+
+        /* A full 7-day window of daily snapshots, a 30-day window over the same short history, and two snapshots under half a day apart. */
+        foreach (var (database, daysBack, growth, rate) in new (string, int, decimal, decimal?)[] { ("DailyDb", 7, 6m, 1m), ("DailyDb", 30, 6m, 1m), ("CloseDb", 7, 3m, null) })
+        {
+            var (objects, _) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, database, daysBack);
+            var orders = Assert.Single(objects);
+            Assert.Equal((growth, rate), (orders.Growth30dMb, orders.DailyGrowthRateMb));
+        }
     }
 
     [Fact]

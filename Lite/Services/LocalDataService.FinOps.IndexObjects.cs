@@ -552,7 +552,7 @@ LIMIT {topN}";
                     TotalRows = reader.IsDBNull(4) ? 0L : Convert.ToInt64(reader.GetValue(4)),
                     IndexCount = reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
                     Growth30dMb = growth,
-                    DailyGrowthRateMb = growth is decimal g && daysBack > 0 ? g / daysBack : null,
+                    DailyGrowthRateMb = SnapshotGrowthRate.PerDay(growth, oldest, newest),
                     GrowthPct30d = growth is decimal g2 && current - g2 > 0 ? g2 * 100m / (current - g2) : null
                 });
             }

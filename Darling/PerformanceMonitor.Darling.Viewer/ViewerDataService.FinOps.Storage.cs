@@ -271,7 +271,7 @@ LIMIT $3";
         var windowStart = DateTime.SpecifyKind(nowUtc.AddDays(-daysBack), DateTimeKind.Unspecified);
 
         var (objects, samples) = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(
-            _dataSource, serverId, databaseName, windowStart, daysBack, DisplayDays(windowStart, nowUtc, dayZone), topN,
+            _dataSource, serverId, databaseName, windowStart, DisplayDays(windowStart, nowUtc, dayZone), topN,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         return (objects.Select(o => ObjectSizeGrowthRow.From(o, databaseName)).ToList(), samples);
     }

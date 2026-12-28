@@ -56,7 +56,7 @@ public sealed class FinOpsStorageGrowthViewTests
     {
         var tail = McpToolGuideTests.Served("get_finops").Tail;
         Assert.NotNull(tail);
-        foreach (var fact in new[] { "24 (the default) means 30 days", "from 7 to 90", "at most 12 objects", "is refused above 20", "up to 50 rows", "up to 30 rows", "[mb, band]", "log1p(mb)", "not UTC", "object_name without database_name", "limit below 20, or a window over 30 days (at most 12 objects)", "understated when the store holds less history than the window" })
+        foreach (var fact in new[] { "24 (the default) means 30 days", "from 7 to 90", "at most 12 objects", "is refused above 20", "up to 50 rows", "up to 30 rows", "[mb, band]", "log1p(mb)", "not UTC", "object_name without database_name", "limit below 20, or a window over 30 days (at most 12 objects)", "divided by the days between the two" })
             Assert.Contains(fact, tail, StringComparison.Ordinal);
     }
 

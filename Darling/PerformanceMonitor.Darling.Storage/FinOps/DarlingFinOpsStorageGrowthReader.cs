@@ -25,7 +25,8 @@ public sealed record StorageGrowthDto(
 
 /// <summary>One table in the ranked object-growth summary. The growth figures are null when the database has only one
 /// snapshot in the window, so there is nothing to compare with. A table missing from the earliest snapshot was created
-/// since, and counts its whole current size as growth (its percent stays null, because it grew from nothing).</summary>
+/// since, and counts its whole current size as growth (its percent stays null, because it grew from nothing). The daily rate
+/// is over the time between the two snapshots (<see cref="SnapshotGrowthRate"/>).</summary>
 public sealed record ObjectSizeGrowthDto(
     string SchemaName, string TableName, decimal CurrentReservedMb, decimal CurrentUsedMb, long TotalRows, int IndexCount,
     decimal? Growth30dMb, decimal? DailyGrowthRateMb, decimal? GrowthPct30d);
@@ -447,17 +448,17 @@ ORDER BY schema_name, table_name, the_day";
         NpgsqlDataSource dataSource, int serverId, string databaseName, DateTime windowStart, int daysBack, int topN,
         int commandTimeoutSeconds, CancellationToken cancellationToken) =>
         GetObjectGrowthHeatmapDataAsync(
-            dataSource, serverId, databaseName, windowStart, daysBack,
+            dataSource, serverId, databaseName, windowStart,
             DarlingFinOpsUtilizationReader.UtcDays(windowStart, windowStart.AddDays(daysBack)), topN, commandTimeoutSeconds, cancellationToken);
 
     /// <summary>
     /// Object-growth heatmap data for one database (#1138 §3A): the ranked top-N summary rows and the long-form daily reserved-MB samples (pivoted
     /// by FinOpsHeatmapBuilder). Two pooled commands, as Lite splits them for DuckDB's one-result-set-per-command limit.
-    /// <paramref name="windowStart"/> is the naive-UTC window start from <paramref name="daysBack"/>.
+    /// <paramref name="windowStart"/> is the naive-UTC window start.
     /// <paramref name="days"/> are the days the samples are bucketed by (<see cref="DayBucket"/>): UTC days for a caller with no display, the selected time display's days for the Viewer.
     /// </summary>
     public static async Task<(List<ObjectSizeGrowthDto> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
-        NpgsqlDataSource dataSource, int serverId, string databaseName, DateTime windowStart, int daysBack, IReadOnlyList<DayBucket> days, int topN,
+        NpgsqlDataSource dataSource, int serverId, string databaseName, DateTime windowStart, IReadOnlyList<DayBucket> days, int topN,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var objects = new List<ObjectSizeGrowthDto>();
@@ -514,7 +515,7 @@ ORDER BY schema_name, table_name, the_day";
                     TotalRows: reader.IsDBNull(4) ? 0L : Convert.ToInt64(reader.GetValue(4)),
                     IndexCount: reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
                     Growth30dMb: growth,
-                    DailyGrowthRateMb: growth is decimal g && daysBack > 0 ? g / daysBack : null,
+                    DailyGrowthRateMb: SnapshotGrowthRate.PerDay(growth, earliest, latest),
                     GrowthPct30d: growth is decimal g2 && current - g2 > 0 ? g2 * 100m / (current - g2) : null));
             }
         }

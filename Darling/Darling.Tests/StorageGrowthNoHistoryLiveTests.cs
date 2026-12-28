@@ -234,11 +234,11 @@ public sealed class StorageGrowthNoHistoryLiveTests
             var (objects, _) = await viewer.GetObjectGrowthHeatmapDataAsync(ServerId, "drilldb", TimeZoneInfo.Utc, 30, 20, ct);
             var old = Assert.Single(objects, o => o.TableName == "Old");
             Assert.Equal(50m, old.Growth30dMb!.Value);
-            Assert.Equal(50m / 30m, old.DailyGrowthRateMb!.Value, 4);
+            Assert.Equal(50m / 10m, old.DailyGrowthRateMb!.Value, 4);
             Assert.Equal(50m * 100m / 100m, old.GrowthPct30d!.Value, 4);
             var added = Assert.Single(objects, o => o.TableName == "NewTable");
             Assert.Equal(30m, added.Growth30dMb!.Value);
-            Assert.Equal(30m / 30m, added.DailyGrowthRateMb!.Value, 4);
+            Assert.Equal(30m / 10m, added.DailyGrowthRateMb!.Value, 4);
             Assert.Null(added.GrowthPct30d);
             /* OnlyNow (100 MB) is absent from the earlier snapshot too, so it counts its whole size and ranks first. */
             Assert.Equal(new[] { "OnlyNow", "Old", "NewTable" }, objects.Select(x => x.TableName).ToArray());
