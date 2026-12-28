@@ -208,6 +208,18 @@ public sealed class FinOpsStorageGrowthViewTests
         Assert.Equal(0, FinOpsHeatmapBuilder.MatrixLogBands(Matrix(3, 99), 8)[0, 0]);
     }
 
+    /// <summary>#13906: the count says when the read filled its cap, and the sentence names both snapshots or is not there.</summary>
+    [Fact]
+    public void ObjectLevelWords_SayTheCapAndTheSnapshotsCompared()
+    {
+        Assert.Equal(["", "1 object", "19 objects", "Top 20 objects by growth"], new[] { 0, 1, 19, 20 }.Select(n => ObjectGrowthText.Count(n)).ToArray());
+
+        var (from, to) = (new DateTime(2026, 9, 1, 6, 0, 0), new DateTime(2026, 9, 30, 6, 0, 0));
+        static string Day(DateTime at) => at.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal("Growth is measured from 2026-09-01 to 2026-09-30.", ObjectGrowthText.Span(from, to, Day));
+        Assert.Equal("", ObjectGrowthText.Span(null, to, Day));
+    }
+
     [Fact]
     public void WorstCase_EveryLevelSerialisesUnder32768Bytes()
     {
@@ -217,7 +229,7 @@ public sealed class FinOpsStorageGrowthViewTests
 
         var objs = Enumerable.Range(0, 20).Select(i => new ObjectSizeGrowthDto(name, name + i.ToString("D2"), 99999999.9m, 99999999.9m, 9_999_999_999L, 99, 99999999.9m, 99999.99m, 9999.9m)).ToList();
         var samples = objs.SelectMany(o => Enumerable.Range(0, 30).Select(d => new FinOpsObjectDaySample($"{o.SchemaName}.{o.TableName}", new DateTime(2026, 9, 1).AddDays(d), 12345678.9 + d))).ToList();
-        var objectsBytes = Encoding.UTF8.GetByteCount(DarlingMcpFinOpsTools.BuildStorageGrowthObjectsPayload(new string('s', 128), 24, DarlingMcpFinOpsTools.StorageGrowthDatabaseSection(dbs, dbs[0].DatabaseName, null), objs, 21, samples, null));
+        var objectsBytes = Encoding.UTF8.GetByteCount(DarlingMcpFinOpsTools.BuildStorageGrowthObjectsPayload(new string('s', 128), 24, DarlingMcpFinOpsTools.StorageGrowthDatabaseSection(dbs, dbs[0].DatabaseName, null), objs, 21, samples, null, growthFrom: new DateTime(2026, 9, 1, 6, 5, 4), growthTo: new DateTime(2026, 9, 30, 6, 5, 4)));
 
         var ixs = Enumerable.Range(0, 60).Select(i => new IndexUsageDto(name, name, name, name + i, "NONCLUSTERED COLUMNSTORE", i, 99999999.9m, 9_999_999_999L, 9_999_999_999L, 9_999_999_999L, 9_999_999_999L, 9_999_999_999L, 9_999_999_999L, new DateTime(2026, 9, 1, 1, 2, 3), "Write-only", new DateTime(2026, 9, 1, 4, 5, 6, DateTimeKind.Utc))).ToList();
         var indexesBytes = Encoding.UTF8.GetByteCount(DarlingMcpFinOpsTools.BuildStorageGrowthIndexesPayload(new string('s', 128), 24, DarlingMcpFinOpsTools.StorageGrowthDatabaseSection(dbs, dbs[0].DatabaseName, null), ixs, null));
@@ -235,7 +247,7 @@ public sealed class FinOpsStorageGrowthViewTests
         var dbs = new List<StorageGrowthDto> { new(name, 99999999.99m, 99999999.99m, 99999999.99m, 99999999.99m, 99999999.99m, 99999999.99m, 9999.9m, true, true) };
         var objs = Enumerable.Range(0, objectCount).Select(i => new ObjectSizeGrowthDto(name, name + i.ToString("D2"), 99999999.9m, 99999999.9m, 9_999_999_999L, 99, 99999999.9m, 99999.99m, 9999.9m)).ToList();
         var samples = objs.SelectMany(o => Enumerable.Range(0, days).Select(d => new FinOpsObjectDaySample($"{o.SchemaName}.{o.TableName}", new DateTime(2026, 6, 1).AddDays(d), 12345678.9 + d))).ToList();
-        return Encoding.UTF8.GetByteCount(DarlingMcpFinOpsTools.BuildStorageGrowthObjectsPayload(new string('s', 128), 2160, DarlingMcpFinOpsTools.StorageGrowthDatabaseSection(dbs, name, null), objs, objectCount + 1, samples, null, days));
+        return Encoding.UTF8.GetByteCount(DarlingMcpFinOpsTools.BuildStorageGrowthObjectsPayload(new string('s', 128), 2160, DarlingMcpFinOpsTools.StorageGrowthDatabaseSection(dbs, name, null), objs, objectCount + 1, samples, null, days, growthFrom: new DateTime(2026, 9, 1, 6, 5, 4), growthTo: new DateTime(2026, 9, 30, 6, 5, 4)));
     }
 
     [Fact]

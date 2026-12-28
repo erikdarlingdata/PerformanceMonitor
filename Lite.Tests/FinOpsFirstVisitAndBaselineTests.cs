@@ -343,6 +343,14 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
 
         Assert.Equal((21m, 90m, 3m), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb));
         Assert.Equal((199m, 130m), (row.Size7dAgoMb, row.Size30dAgoMb));
+
+        /* #13906: the hourly collection stopped, so the level names its newest snapshot. A collection every two days has not. */
+        Assert.Equal(Collected.AddDays(-2.5), row.OldSnapshotUtc);
+        var everyTwoDays = new LocalDataService(_duckDb) { CollectorFrequencyMinutes = (_, _) => 2880 };
+        Assert.Null(Assert.Single(await everyTwoDays.GetStorageGrowthAsync(ServerId)).OldSnapshotUtc);
+        Assert.Equal("1 database. Growth is counted back from the newest snapshot, collected 2026-03-04 05:06.",
+            PerformanceMonitor.Common.SizeSnapshotAge.CountLine(1, "2026-03-04 05:06"));
+        Assert.Equal("2 databases", PerformanceMonitor.Common.SizeSnapshotAge.CountLine(2, null));
     }
 
     [Fact]

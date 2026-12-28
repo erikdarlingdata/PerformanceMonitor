@@ -123,6 +123,13 @@ public sealed class FinOpsStorageGrowthGoldenLiveTests
         await DarlingMcpTestData.RegisterServerAsync(c, ServerIdC, ServerNameC, ct);
         await DarlingMcpTestData.RegisterServerAsync(c, ServerIdD, ServerNameD, ct);
 
+        /* Collected every two days on every server, so today's midnight is a current snapshot at any hour of the day. */
+        await using (var schedule = new NpgsqlCommand(
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes) VALUES (NULL, 'database_size_stats', 2880)", c))
+        {
+            await schedule.ExecuteNonQueryAsync(ct);
+        }
+
         /* Server A, latest snapshot at today's midnight. A baseline is the snapshot NEAREST its mark (7 and 30 days before
            the latest) and within a day of it: anchor-7d and anchor-30d. The decoys, anchor-5d and anchor-27d, are more than a day from
            either mark and must be ignored. */

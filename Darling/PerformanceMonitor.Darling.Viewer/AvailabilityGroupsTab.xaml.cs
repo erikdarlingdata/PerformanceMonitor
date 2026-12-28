@@ -28,7 +28,12 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class AvailabilityGroupsTab : UserControl
 {
     private ViewerDataService? _dataService;
-    private bool _loading;
+
+    /// <summary>The newest load, running or ended.</summary>
+    private Task? _running;
+
+    /// <summary>The load that starts when the running one ends, null when none waits.</summary>
+    private Task? _waiting;
 
     /// <summary>The one long-lived card collection AgCards is ever bound to (#4238) — a refresh reconciles this
     /// in place through <see cref="AgTopology.Reconcile{TItem,TKey}"/> rather than replacing it, so an unchanged
@@ -85,23 +90,81 @@ public partial class AvailabilityGroupsTab : UserControl
     /// <summary>Reloads the fleet's AG topology (the shell calls this when the tab becomes visible / on the timer).</summary>
     public Task RefreshAgAsync() => LoadAsync();
 
+    /* The first open's clock (see ViewerFirstOpen): the shell starts it when the tab becomes visible. */
+    private readonly ViewerFirstOpen _firstOpen = new();
+
+    /// <summary>True once the shell has made the tab visible.</summary>
+    private bool _shown;
+
+    /// <summary>Where a slow load's line goes; null is the Viewer log's "SlowLoad" source. A test swaps it to read the line.</summary>
+    internal Action<string>? SlowLoadSink { get; set; }
+
+    /// <summary>The tab's slow-load threshold. A test lowers it to read a line without a slow store.</summary>
+    internal int FirstOpenSlowThresholdMs { get => _firstOpen.SlowThresholdMs; set => _firstOpen.SlowThresholdMs = value; }
+
+    /// <summary>The shell calls this when it makes the tab visible, so a wait behind another tab's refresh counts in a slow first open's line.</summary>
+    internal void BeginFirstOpen()
+    {
+        _shown = true;
+        _firstOpen.Begin();
+    }
+
+    /// <summary>The shell calls this when the fleet lane starts the tab's refresh.</summary>
+    internal void FirstOpenRefreshStarted() => _firstOpen.RefreshStarted();
+
     private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await LoadAsync();
 
-    private async Task LoadAsync()
+    /// <summary>One load at a time. A load asked for while another runs waits for it and then reads again, with the wait on its own clock. At most one
+    /// load waits: it reads after every request that joins it, so quick clicks on Refresh cost one more load and not one each.</summary>
+    private Task LoadAsync()
     {
-        if (_dataService is null || _loading)
+        if (_dataService is not { } dataService)
         {
-            return;
+            return Task.CompletedTask;
         }
 
-        _loading = true;
-        var timer = new ViewerLoadTimer();
+        /* The shell asks the hidden tab on every timer tick, only to see whether the fleet has groups: the running load answers that. */
+        if (!_shown && _running is { IsCompleted: false } hidden)
+        {
+            return hidden;
+        }
+
+        if (_waiting is { } waiting)
+        {
+            return waiting;
+        }
+
+        /* The shell loads the hidden tab once at startup. That load leaves the first-open clock for the reader's own open. */
+        var timer = (_shown ? _firstOpen.Take() : null) ?? new ViewerLoadTimer(_firstOpen.SlowThresholdMs);
+        return _running is { IsCompleted: false } running
+            ? _waiting = LoadAfterAsync(running, dataService, timer)
+            : _running = LoadOnceAsync(dataService, timer);
+    }
+
+    private async Task LoadAfterAsync(Task running, ViewerDataService dataService, ViewerLoadTimer timer)
+    {
+        var asked = timer.ElapsedMs;
+        await running;
+        timer.BookPhaseEndingNow("waited for the load already running", asked);
+        _running = LoadOnceAsync(dataService, timer);
+        _waiting = null;
+        await _running;
+    }
+
+    /// <summary>Reads the groups and the distributed links side by side and binds both. Reports its own failures and never throws.</summary>
+    private async Task LoadOnceAsync(ViewerDataService dataService, ViewerLoadTimer timer)
+    {
+        var links = Task.CompletedTask;
         try
         {
-            var groups = await ViewerServerTab.Timed(timer, "availability groups read", _dataService.GetAvailabilityGroupsAsync());
+            /* Lazy: a store with no groups and no links reads no server list. */
+            var names = new Lazy<Task<List<DarlingServer>>>(() => ViewerServerTab.Timed(timer, "server names read", dataService.GetServersAsync()));
+            var groupsRead = ViewerServerTab.Timed(timer, "availability groups read", dataService.GetAvailabilityGroupsAsync(() => names.Value));
+            links = LoadDagLinksAsync(dataService, timer, () => names.Value);
+            var groups = await groupsRead;
 
-            /* #12342: the distributed AG links render on their own, before the cards' unchanged-digest return below. */
-            await LoadDagLinksAsync(timer);
+            /* The links' failure line comes before the cards' line, which is the one that stays in the status bar. */
+            await links;
 
             /* Same rows as the last render — skip reconciling and re-binding 40+ cards entirely, rather than
                walking them to discover that nothing would change on screen (#4238). */
@@ -110,30 +173,38 @@ public partial class AvailabilityGroupsTab : UserControl
             {
                 /* Nothing to rebind; the line stands again, so a failure reported since the last render does not outlive the read that recovered. */
                 StatusChanged?.Invoke(StatusLine(groups.Count));
-                return;
+            }
+            else
+            {
+                _lastDigest = digest;
+                timer.Step("show the cards", () => Render(groups));
             }
 
-            _lastDigest = digest;
-            Render(groups);
+            /* Also with unchanged rows: cards bound while the tab was hidden are laid out when it is first shown. */
+            await timer.SettleLayoutAsync(Dispatcher);
         }
         catch (Exception ex)
         {
             /* A failed read must not blank a tab that was showing good data a moment ago; report and leave it. */
-            /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report("Availability Groups", timer, ex));
+            /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text.
+               Built before the wait for the links, so its time is the failed read's own. */
+            var failure = ViewerRefreshFailure.Report("Availability Groups", timer, ex);
+            await links;
+            StatusChanged?.Invoke(failure);
         }
         finally
         {
-            _loading = false;
+            timer.FinishAndLog("Availability Groups", SlowLoadSink);
         }
     }
 
     /// <summary>The distributed AG links (#12342). A failed read leaves the grid as it was and reports in plain words, and never blanks the cards.</summary>
-    private async Task LoadDagLinksAsync(ViewerLoadTimer timer)
+    private async Task LoadDagLinksAsync(ViewerDataService dataService, ViewerLoadTimer timer, Func<Task<List<DarlingServer>>> servers)
     {
         try
         {
-            RenderDagLinks(await ViewerServerTab.Timed(timer, "distributed availability groups read", _dataService!.GetDagLinksAsync()));
+            var links = await ViewerServerTab.Timed(timer, "distributed availability groups read", dataService.GetDagLinksAsync(servers));
+            timer.Step("show the distributed links", () => RenderDagLinks(links));
         }
         catch (Exception ex)
         {

@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitorLite.Services;
@@ -38,6 +39,22 @@ public partial class LocalDataService
     ORDER BY abs(epoch_us(s.t) - epoch_us(m.mark)), s.t DESC
     LIMIT 1
 )";
+
+    /// <summary>Whether a size snapshot is older than the server's collection should leave it (#13906). A collector that is off gets the
+    /// floor alone. Twin of Darling's <c>DarlingFinOpsStorageGrowthReader.SnapshotIsOldSql</c>.</summary>
+    private bool SizeSnapshotIsOld(int serverId, DateTime snapshot, DateTime nowUtc)
+    {
+        const string collector = "database_size_stats";
+        var minutes = SizeSnapshotAge.FloorMinutes;
+        if (CollectorEnabled?.Invoke(serverId, collector) != false)
+        {
+            var interval = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                CollectorScheduleDefaults.ResolveFrequencyMinutes(collector, CollectorFrequencyMinutes?.Invoke(serverId, collector), fleetOverride: null));
+            minutes = Math.Max(minutes, SizeSnapshotAge.IntervalMultiplier * interval);
+        }
+
+        return nowUtc - snapshot > TimeSpan.FromMinutes(minutes);
+    }
 
     /// <summary>The newest snapshot and the 7-day and 30-day baselines of server $1, NULL where there is none (n/a in the grid).</summary>
     private static readonly string StorageGrowthSnapshotsSql = $@"
@@ -173,6 +190,8 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
             past30d = snapshots.IsDBNull(2) ? null : snapshots.GetDateTime(2);
         }
 
+        DateTime? oldSnapshot = SizeSnapshotIsOld(serverId, latest, DateTime.UtcNow) ? latest : null;
+
         using var command = connection.CreateCommand();
         command.CommandText = StorageGrowthSql;
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -197,7 +216,8 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
                     : past7d is DateTime from7d ? SnapshotGrowthRate.PerDay(growth7d, from7d, latest) : null,
                 GrowthPct30d = reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6)),
                 HasSiblingRow = !reader.IsDBNull(7) && reader.GetBoolean(7),
-                HasLogServiceFile = !reader.IsDBNull(8) && reader.GetBoolean(8)
+                HasLogServiceFile = !reader.IsDBNull(8) && reader.GetBoolean(8),
+                OldSnapshotUtc = oldSnapshot
             });
         }
         if (databaseNames is { Count: > 0 })

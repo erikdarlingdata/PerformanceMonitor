@@ -608,6 +608,9 @@ public class ServerPropertyRow : System.ComponentModel.INotifyPropertyChanged
 
 public class StorageGrowthRow
 {
+    /// <summary>The server's newest snapshot (naive UTC) when it is older than the collection should leave it, else null.</summary>
+    public DateTime? OldSnapshotUtc { get; set; }
+
     public string DatabaseName { get; set; } = "";
     public decimal CurrentSizeMb { get; set; }
     public decimal? Size7dAgoMb { get; set; }
