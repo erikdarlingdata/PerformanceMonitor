@@ -1315,6 +1315,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     /// <summary>
     /// #13927: collection stopped at 11:10 and began again at 14:00, one hour back. The 11:00 hour is partial while a hole of the database holds its end, whatever
     /// the later runs and the stamp say, and whole once the hole is cut below its end. The hours before and after the hole, and a database without one, are whole.
+    /// An hour that began in the hole is partial over its whole length, and a hole inside one hour marks nothing.
     /// </summary>
     [Fact]
     public async Task QueryStoreDurationTrend_AnIntervalThatEndedInARecordedHole_IsPartial_UntilTheHoleIsCutBelowItsEnd()
@@ -1330,11 +1331,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await LogQueryStoreRunAsync(resumed.AddMinutes(4), "SUCCESS");
         await StampAsync(Db, StampOf(resumed.AddMinutes(4)));
 
-        async Task AssertHourAsync(string hole, bool partial)
+        async Task AssertHourAsync(string hole, bool partial, bool lastPartial = false)
         {
             await StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + Db, hole);
             await AssertTrendAsync(newest.AddHours(-1), resumed,
-                (1, null, 3600), (partial ? 1 + 2 : 7800 / 3600d, partial ? 600 : null, 7800), (1, null, 3600));
+                (1, null, 3600), (partial ? 1 + 2 : 7800 / 3600d, partial ? 600 : null, 7800), (1, lastPartial ? 3600 : null, 3600));
         }
 
         var to = resumed.AddHours(-1);
@@ -1343,6 +1344,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(DateTime.SpecifyKind(stopped, DateTimeKind.Utc), DateTime.SpecifyKind(to, DateTimeKind.Utc)), partial: true);
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(resumed.AddHours(2), resumed.AddHours(3)) + "," + hole, partial: true);
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(stopped, end), partial: true);
+        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(stopped, to.AddMinutes(55)), partial: true, lastPartial: true);
+        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(to, to.AddMinutes(55)), partial: false, lastPartial: true);
+        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(to.AddMinutes(1), to.AddMinutes(55)), partial: false);
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(stopped, end.AddSeconds(-1)), partial: false);
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(end, to), partial: false);
         await AssertHourAsync(hole + ",x", partial: false);

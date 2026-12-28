@@ -218,8 +218,7 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
     }
 
     /// <summary>
-    /// #13927: per database, the ranges a run skipped after a pause and the backfill has not read yet. An interval that ends after a hole was
-    /// read after it, but for plans that last ran in the hole, so only an end in (From, To] counts.
+    /// #13927: per database, the ranges a run skipped after a pause and the backfill has not read yet.
     /// </summary>
     private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadQueryStoreHolesAsync(LockedConnection connection, int serverId)
     {

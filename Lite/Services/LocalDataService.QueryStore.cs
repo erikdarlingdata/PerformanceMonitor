@@ -1608,7 +1608,8 @@ OPTION(RECOMPILE);',
         var readsThroughSql = reads.Known
             ? string.Create(CultureInfo.InvariantCulture, $"GREATEST(snapshot_time, open_read, last_read - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes')")
             : "GREATEST(snapshot_time, open_read)";
-        /* #13927: no run read the end of an interval in a hole, so it is covered to its newest stored row alone. */
+        /* #13927: no run read the end of an interval in a hole, so it is covered to its newest stored row alone. One whose start is in a hole was read after its
+           end, but without the plans that last ran in the hole, so it is marked and rated over its whole length. */
         var coveredThroughSql = $"CASE WHEN in_hole THEN snapshot_time ELSE {readsThroughSql} END";
 
         command.CommandText = @"
@@ -1706,7 +1707,7 @@ per_database AS
         executions AS stored_executions,
         CASE WHEN rated_seconds > 0 AND rated_seconds <> longest_seconds THEN duration_ms * longest_seconds / rated_seconds ELSE duration_ms END AS duration_ms,
         CASE WHEN rated_seconds > 0 AND rated_seconds <> longest_seconds THEN executions * longest_seconds / rated_seconds ELSE executions END AS executions,
-        CASE WHEN covered_seconds < own_seconds THEN covered_seconds END AS open_covered_seconds
+        CASE WHEN covered_seconds < own_seconds OR starts_in_hole THEN rated_seconds END AS open_covered_seconds
     FROM
     (
         SELECT
@@ -1720,6 +1721,7 @@ per_database AS
                 interval_end_time_utc,
                 duration_ms,
                 executions,
+                starts_in_hole,
                 extract(epoch FROM (date_trunc('second', interval_end_time_utc) - date_trunc('second', point_time))) AS own_seconds,
                 -- NULL for an interval that was read after its end.
                 CASE WHEN in_hole OR interval_end_time_utc > GREATEST(last_read, open_read)
@@ -1738,7 +1740,15 @@ per_database AS
                         WHERE h.name = g.database_name
                         AND   g.interval_end_time_utc > h.from_time
                         AND   g.interval_end_time_utc <= h.to_time
-                    ) AS in_hole
+                    ) AS in_hole,
+                    EXISTS
+                    (
+                        SELECT 1
+                        FROM holes AS h
+                        WHERE h.name = g.database_name
+                        AND   g.point_time >= h.from_time
+                        AND   g.point_time < h.to_time
+                    ) AS starts_in_hole
                 FROM
                 (
                     SELECT

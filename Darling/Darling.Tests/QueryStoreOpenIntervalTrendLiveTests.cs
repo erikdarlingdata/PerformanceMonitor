@@ -228,6 +228,7 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
     /// <summary>
     /// #13927: collection stopped at 11:10 and began again at 14:00, one hour back. The 11:00 hour is partial while a hole of the database holds its end, whatever
     /// the later runs and the stamp say, and whole once the hole is cut below its end. The hours before and after the hole, and a database without one, are whole.
+    /// An hour that began in the hole is partial over its whole length, and a hole inside one hour marks nothing.
     /// </summary>
     [Fact]
     public Task AnIntervalThatEndedInARecordedHole_IsPartial_UntilTheHoleIsCutBelowItsEnd() => WithStoreAsync(async (connection, postgres, ct) =>
@@ -246,11 +247,11 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         await LogRunAsync(connection, ct, resumed.AddMinutes(5), "SUCCESS");
         await StampAsync(connection, ct, Db, StampOf(resumed.AddMinutes(4)));
 
-        async Task AssertHourAsync(string? hole, bool partial)
+        async Task AssertHourAsync(string? hole, bool partial, bool lastPartial = false)
         {
             await HoleAsync(connection, ct, Db, hole);
             await AssertEveryStatementAsync(postgres, Newest.AddHours(-1), resumed, ct,
-                (1, null, 3600), (partial ? 1 + 2 : 7800 / 3600d, partial ? 600 : null, 7800), (1, null, 3600));
+                (1, null, 3600), (partial ? 1 + 2 : 7800 / 3600d, partial ? 600 : null, 7800), (1, lastPartial ? 3600 : null, 3600));
         }
 
         var to = resumed.AddHours(-1);
@@ -259,6 +260,9 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         await AssertHourAsync(HoleOf(DateTime.SpecifyKind(stopped, DateTimeKind.Utc), DateTime.SpecifyKind(to, DateTimeKind.Utc)), partial: true);
         await AssertHourAsync(HoleOf(resumed.AddHours(2), resumed.AddHours(3)) + "," + hole, partial: true);
         await AssertHourAsync(HoleOf(stopped, end), partial: true);
+        await AssertHourAsync(HoleOf(stopped, to.AddMinutes(55)), partial: true, lastPartial: true);
+        await AssertHourAsync(HoleOf(to, to.AddMinutes(55)), partial: false, lastPartial: true);
+        await AssertHourAsync(HoleOf(to.AddMinutes(1), to.AddMinutes(55)), partial: false);
 
         foreach (var whole in new[] { HoleOf(stopped, end.AddSeconds(-1)), HoleOf(end, to), hole + ",x", hole + "," + HoleOf(to, stopped), hole.Replace("2026-03-10", "2026-02-30", StringComparison.Ordinal), null })
         {

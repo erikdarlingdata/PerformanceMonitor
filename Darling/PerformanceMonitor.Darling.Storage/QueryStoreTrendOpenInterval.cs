@@ -19,7 +19,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <see cref="QueryStoreOpenIntervalState.RefreshEvery"/> before. The stamp of <see cref="QueryStoreOpenIntervalState"/> says when the last run that read it
 /// began. A database without a stamp, such as one read from a replica, was read at most that long before the last good run began.</para>
 /// <para>#13927: after a pause a run reads at most <see cref="WatermarkPolicy.MaxCatchup"/> back. An interval that ended in the skipped range is open while the
-/// hole of <see cref="QueryStoreBackfillState"/> holds its end, and is covered to its newest stored row.</para>
+/// hole of <see cref="QueryStoreBackfillState"/> holds its end, and is covered to its newest stored row. One whose start is in a hole was read after its end, but
+/// without the plans that last ran in the hole, so it is marked and rated over its whole length. A hole inside one interval marks nothing: a database that only
+/// went idle has one too.</para>
 /// </summary>
 public static class QueryStoreTrendOpenInterval
 {
@@ -102,7 +104,8 @@ failed_reads AS MATERIALIZED
 open_reads AS MATERIALIZED
 (
     /* Per database, the start of the last run that read its running interval, on the clock of query_store_stats.collection_time. The collector reads a
-       value that is no unix time, or a later one than now, as no stamp, and so does this. */
+       value that is no unix time, or a later one than now, as no stamp, and so does this. The store's clock can be behind the
+       collector's, so a few minutes ahead still count. */
     SELECT
         substr(c.state_key, {QueryStoreOpenIntervalState.WatermarkKeyPrefix.Length + 1}) AS name,
         timezone('UTC', to_timestamp(c.state_value::bigint)) AS began
@@ -110,12 +113,11 @@ open_reads AS MATERIALIZED
     WHERE c.server_id = $1
     AND   c.collector_name = '{QueryStoreOpenIntervalState.StateCollectorName}'
     AND   starts_with(c.state_key, '{QueryStoreOpenIntervalState.WatermarkKeyPrefix}')
-    AND   CASE WHEN c.state_value ~ '^[0-9]+$' AND length(c.state_value) <= 10 THEN to_timestamp(c.state_value::bigint) <= now() ELSE false END
+    AND   CASE WHEN c.state_value ~ '^[0-9]+$' AND length(c.state_value) <= 10 THEN to_timestamp(c.state_value::bigint) <= now() + interval '5 minutes' ELSE false END
 ),
 holes AS MATERIALIZED
 (
-    /* #13927: per database, the ranges a run skipped and the backfill has not read yet. An interval that ends after a hole was read after it,
-       but for plans that last ran in the hole, so only an end in (from, to] counts. A malformed part voids the value, as in QueryStoreBackfillState.TryDecodeHoles. */
+    /* #13927: per database, the ranges a run skipped and the backfill has not read yet. A malformed part voids the value, as in QueryStoreBackfillState.TryDecodeHoles. */
     SELECT
         v.name,
         range_agg(CASE WHEN v.from_time < v.to_time THEN tsrange(v.from_time, v.to_time, '(]') END) AS ranges
@@ -153,7 +155,7 @@ per_database AS
         /* A numeric product takes the decimals of both factors, and a rate with 26 of them is too wide for a .NET decimal. */
         CASE WHEN w.rated_seconds > 0 AND w.rated_seconds <> w.longest_seconds THEN w.duration_ms::double precision * w.longest_seconds / w.rated_seconds ELSE w.duration_ms END AS duration_ms,
         CASE WHEN w.rated_seconds > 0 AND w.rated_seconds <> w.longest_seconds THEN w.executions::double precision * w.longest_seconds / w.rated_seconds ELSE w.executions END AS executions,
-        CASE WHEN w.covered_seconds < w.own_seconds THEN w.covered_seconds END AS open_covered_seconds
+        CASE WHEN w.covered_seconds < w.own_seconds OR w.starts_in_hole THEN w.rated_seconds END AS open_covered_seconds
     FROM
     (
         SELECT
@@ -181,7 +183,9 @@ per_database AS
                     g.*,
                     COALESCE(f.began, (SELECT began FROM read_through)) AS last_read,
                     o.began AS open_read,
-                    COALESCE(multirange_contains_elem(h.ranges, g.interval_end_time_utc), false) AS in_hole
+                    COALESCE(multirange_contains_elem(h.ranges, g.interval_end_time_utc), false) AS in_hole,
+                    /* The ranges are (from, to], and a start counts in [from, to). */
+                    COALESCE(multirange_contains_elem(h.ranges, g.point_time + interval '1 microsecond'), false) AS starts_in_hole
                 FROM
                 (
                     SELECT
