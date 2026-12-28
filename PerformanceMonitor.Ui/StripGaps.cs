@@ -104,20 +104,17 @@ public static class StripGaps
             }
         }
 
-        if (TailUnread(looked[^1], all[^1], endUtc.Ticks) || IsGap(endUtc.Ticks - looked[^1], Place(looked[^1]), spacings.Length))
+        /* While the newest run failed, nobody has read the time since the last good one, whatever the schedule. Only a range that ends now
+           tells: a run after the end of an earlier one can have read it. */
+        var tail = endUtc.Ticks - looked[^1];
+        var tailUnread = all[^1] > looked[^1] && tail > GapFloorTicks && endUtc.Ticks > DateTime.UtcNow.Ticks - GapFloorTicks;
+        if (tailUnread || IsGap(tail, Place(looked[^1]), spacings.Length))
         {
             spans.Add((Oa(looked[^1]), double.PositiveInfinity));
         }
 
         return spans;
     }
-
-    /// <summary>
-    /// While the newest run failed, nobody has read the time since the last good one, whatever the schedule. Only a range that ends now
-    /// tells: a run after the end of an earlier one can have read it. The rule of the charts and of the strip above a grid (#13829, #13834).
-    /// </summary>
-    private static bool TailUnread(long lastLooked, long lastRun, long end) =>
-        lastRun > lastLooked && end - lastLooked > GapFloorTicks && end > DateTime.UtcNow.Ticks - GapFloorTicks;
 
     /// <summary>One open span: nothing says that anyone looked.</summary>
     internal static readonly IReadOnlyList<(double From, double To)> Everything = [(double.NegativeInfinity, double.PositiveInfinity)];
@@ -178,11 +175,11 @@ public static class StripGaps
             }
         }
 
+        /* While the newest run failed, nobody has read the time since the last good one, whatever the schedule (#13834). The charts' rule. */
         if (bucketTimes.Count > 0 && collectedTimes is { Count: > 0 } && allRunTimes is { Count: > 0 })
         {
-            /* The bucket that now is in has not ended yet. */
-            var end = Math.Min(bucketTimes[^1].AddMinutes(bucketMinutes).Ticks, DateTime.UtcNow.Ticks);
-            if (TailUnread(collectedTimes.Max(t => t.Ticks), allRunTimes.Max(t => t.Ticks), end))
+            var (lastLooked, lastRun) = (collectedTimes.Max(t => t.Ticks), allRunTimes.Max(t => t.Ticks));
+            if (lastRun > lastLooked && Math.Max(bucketTimes[^1].Ticks, lastRun) - lastLooked > GapFloorTicks)
             {
                 gaps.Add((Buckets(realTimes.Concat(collectedTimes))[^1], long.MaxValue));
             }

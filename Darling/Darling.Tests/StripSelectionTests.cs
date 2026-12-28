@@ -172,25 +172,21 @@ public sealed class StripSelectionTests
     }
 
     /// <summary>#13834: the newest run failed, so the strip ends at the last good one, as the chart beside it does. Under five minutes is no gap,
-    /// an earlier range cannot tell, and a good newest run keeps its zeros.</summary>
+    /// and a good newest run keeps its zeros.</summary>
     [Fact]
     public void AFailedNewestRun_EndsTheStripAtTheLastGoodOne()
     {
-        static System.Collections.Generic.List<(int, int)> Runs(DateTime end, int lastGoodMinutesAgo, int newestMinutesAgo)
+        static System.Collections.Generic.List<(int, int)> Runs(int lastGood, int newest, int width = 1)
         {
-            var last = StripMinute(end);
-            var minutes = Enumerable.Range(0, 120).Select(i => last.AddMinutes(i - 119)).ToList();
-            var looked = Enumerable.Range(0, 7).Select(i => last.AddMinutes(-lastGoodMinutesAgo - 15 * i)).ToList();
-            return StripGaps.RunsOverFilledBuckets(minutes, [], 1, looked, [.. looked, last.AddMinutes(-newestMinutesAgo)]);
+            var buckets = Enumerable.Range(0, 120).Select(i => DayStart.AddMinutes(i * width)).ToList();
+            var looked = Enumerable.Range(0, 7).Select(i => DayStart.AddMinutes((lastGood - 15 * i) * width)).ToList();
+            return StripGaps.RunsOverFilledBuckets(buckets, [], width, looked, [.. looked, DayStart.AddMinutes(newest * width)]);
         }
 
-        static DateTime StripMinute(DateTime t) => new(t.Ticks - t.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
-
-        var now = DateTime.UtcNow;
-        Assert.Equal(new[] { (0, 105) }, Runs(now, 15, 0));
-        Assert.Equal(new[] { (0, 120) }, Runs(now, 3, 0));
-        Assert.Equal(new[] { (0, 120) }, Runs(now, 15, 15));
-        Assert.Equal(new[] { (0, 120) }, Runs(now.AddHours(-1), 15, 0));
+        Assert.Equal(new[] { (0, 105) }, Runs(104, 119));
+        Assert.Equal(new[] { (0, 120) }, Runs(116, 119));
+        Assert.Equal(new[] { (0, 120) }, Runs(104, 104));
+        Assert.Equal(new[] { (0, 118) }, Runs(117, 119, width: 60));
     }
 
     /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>
