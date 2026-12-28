@@ -1893,9 +1893,10 @@ public partial class MainWindow : Window
         /* #2753 review: the all-clear line must not claim "All N healthy" while some of those N have no
            summary this cycle at all (IsAllClear, not HasProblems, is the gate) — and that gap gets its own
            line rather than being silently absorbed into either the healthy or the all-clear text. */
-        FleetStillReadingText.Visibility = FleetStillReadingText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var stillReading = FleetStillReadingText.Text.Length > 0;
+        FleetStillReadingText.Visibility = stillReading ? Visibility.Visible : Visibility.Collapsed;
         FleetUnknownStatusText.Visibility = rollup.UnknownCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-        FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup) ? Visibility.Visible : Visibility.Collapsed;
+        FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup, stillReading) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>#11954: shows the cards the first load has so far. The first set (all placeholders) paints at once; each filled card after that

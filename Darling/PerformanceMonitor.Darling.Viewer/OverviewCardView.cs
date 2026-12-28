@@ -121,12 +121,12 @@ public static class OverviewCardView
     /// <summary>
     /// Whether the "All N enabled servers healthy" line is shown. <see cref="FleetRollup.IsAllClear"/> is vacuously true
     /// when a search matches nothing, which would print "All 0 enabled servers healthy". <see cref="CountText"/> covers
-    /// that state.
+    /// that state. While a part of the cards is still being read (<paramref name="stillReading"/>), nobody knows yet (#13911).
     /// </summary>
-    public static bool ShowsAllClear(FleetRollup rollup)
+    public static bool ShowsAllClear(FleetRollup rollup, bool stillReading = false)
     {
         ArgumentNullException.ThrowIfNull(rollup);
-        return rollup.TotalServers > 0 && rollup.IsAllClear;
+        return !stillReading && rollup.TotalServers > 0 && rollup.IsAllClear;
     }
 
     /// <summary>

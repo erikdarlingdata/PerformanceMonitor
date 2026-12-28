@@ -32,7 +32,7 @@ internal static class FleetOverviewLoad
     internal sealed record ExtrasPart(
         string Phase, Func<IReadOnlyList<DarlingServer>, Task<Action<ServerSummaryItem>>> Read, Action<ServerSummaryItem> Clear, string Label);
 
-    /// <summary>One part's last good step, and the registrations its read covered. A server added or re-added since is not in them.</summary>
+    /// <summary>One part's last good step, and the registrations its read covered. A server that was not in it gets no kept fact.</summary>
     internal sealed record KeptStep(Action<ServerSummaryItem> Step, IReadOnlySet<(int ServerId, DateTime? RegisteredAt)> Covered)
     {
         internal bool Covers(DarlingServer server) => Covered.Contains((server.ServerId, server.RegisteredAt));
@@ -63,6 +63,18 @@ internal static class FleetOverviewLoad
                 else
                 {
                     _steps[phase] = step;
+                }
+            }
+        }
+
+        /// <summary>Drops the steps of parts that this load does not read, so a part that comes back later starts without an old fact.</summary>
+        internal void KeepOnly(IEnumerable<string> phases)
+        {
+            lock (_steps)
+            {
+                foreach (var gone in _steps.Keys.Except(phases, StringComparer.Ordinal).ToList())
+                {
+                    _steps.Remove(gone);
                 }
             }
         }
@@ -113,6 +125,7 @@ internal static class FleetOverviewLoad
         Action<IReadOnlyList<string>>? stillReading = null)
     {
         /* #13911: taken before the reads start, as a read that ends replaces or drops its entry. */
+        kept?.KeepOnly(reads.Extras.Select(part => part.Phase));
         var earlier = reads.Extras.Select(part => kept?.Get(part.Phase)).ToList();
 
         /* #11968: the extras start with the load, beside the tiers and the fleet read. The cards and the totals do not wait for them, and the load
@@ -247,10 +260,18 @@ internal static class FleetOverviewLoad
             return changed;
         }
 
-        /* The parts still being read that have no earlier fact to show meanwhile. */
-        void SayStillReading() => stillReading?.Invoke(fleet is null
-            ? []
-            : reads.Extras.Where((_, i) => !stamped.Contains(extras[i]) && earlier[i] is null).Select(part => part.Label).ToList());
+        /* The parts still being read that have no earlier fact to show meanwhile. Returns whether they differ from the ones said last. */
+        IReadOnlyList<string> said = [];
+        bool SayStillReading()
+        {
+            IReadOnlyList<string> now = fleet is null
+                ? []
+                : reads.Extras.Where((_, i) => !stamped.Contains(extras[i]) && earlier[i] is null).Select(part => part.Label).ToList();
+            var differs = stillReading is not null && !now.SequenceEqual(said, StringComparer.Ordinal);
+            said = now;
+            stillReading?.Invoke(now);
+            return differs;
+        }
 
         try
         {
@@ -351,8 +372,7 @@ internal static class FleetOverviewLoad
                 var landed = await Task.WhenAny(late);
                 late.Remove(landed);
                 var changed = StampFinishedParts();
-                SayStillReading();
-                if (changed || stillReading is not null)
+                if (SayStillReading() | changed)
                 {
                     var withFact = Snapshot(slots);
                     Run(null, "show the cards", () => cardsRead(withFact));

@@ -232,6 +232,16 @@ public sealed class ViewerFleetScreenWalkFixesTests : IDisposable
         Assert.Equal(2, cleared.TotalServers);
     }
 
+    /// <summary>#13911: a part still being read can hold an overdue backup, so nobody can say yet that all servers are healthy.</summary>
+    [Fact]
+    public void Rollup_WithAPartStillBeingRead_DoesNotClaimAllHealthy()
+    {
+        var rollup = OverviewCardView.BuildRollup(new List<ServerSummaryItem> { Healthy("prod-a", 1) }, new FleetTotals(), registeredCount: 1, search: null);
+
+        Assert.True(OverviewCardView.ShowsAllClear(rollup));
+        Assert.False(OverviewCardView.ShowsAllClear(rollup, stillReading: true));
+    }
+
     [Fact]
     public void Rollup_WithNothingRegistered_StaysHidden()
     {

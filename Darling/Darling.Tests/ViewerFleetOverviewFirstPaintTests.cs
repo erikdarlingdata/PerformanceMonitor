@@ -475,11 +475,11 @@ public sealed class ViewerFleetOverviewFirstPaintTests
     }
 
     [Fact]
-    public async Task AReloadWithTheReadHeld_ShowsTheEarlierFactAndTheSameAttentionCount_ButNotOnAServerAddedAgain()
+    public async Task AReloadWithTheReadHeld_ShowsTheEarlierFactAndTheSameAttentionCount_ButNotOnAServerTheEarlierReadDidNotCover()
     {
         var servers = Fleet();
         var kept = await AfterAFirstLoad(servers);
-        /* bravo was removed and added again: the same id, another registration. */
+        /* The same id with another registration: another server. */
         servers[1] = new DarlingServer(2, "bravo.invalid", "bravo", true, null, registeredAt: new DateTime(2000, 1, 1));
 
         var (load, read, shown) = HeldLoad(servers, kept);

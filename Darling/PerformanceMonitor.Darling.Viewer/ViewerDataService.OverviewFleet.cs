@@ -530,15 +530,18 @@ CROSS JOIN LATERAL
             }
         }
 
-        return card =>
-        {
-            /* A server with no chip is cleared: the card may hold the earlier read's (#13911). */
-            var chip = chips.GetValueOrDefault(card.ServerId);
-            card.DatabaseProtectionChipValue = chip.Value;
-            card.DatabaseProtectionOverdueCount = chip.Count;
-            card.DatabaseProtectionChipDetail = chip.Detail;
-        };
+        return ProtectionStep(chips);
     }
+
+    /// <summary>The step that puts each server's chip on its card. The load keeps it until the next read ends, so it holds the chips alone and not
+    /// the captures they came from (#13911). A server with no chip is cleared: the card may hold the earlier read's.</summary>
+    private static Action<ServerSummaryItem> ProtectionStep(Dictionary<int, (string? Value, string? Detail, int Count)> chips) => card =>
+    {
+        var chip = chips.GetValueOrDefault(card.ServerId);
+        card.DatabaseProtectionChipValue = chip.Value;
+        card.DatabaseProtectionOverdueCount = chip.Count;
+        card.DatabaseProtectionChipDetail = chip.Detail;
+    };
 
     /// <summary>The ids among <paramref name="ids"/> that are Azure SQL Database masters with databases monitored as their own targets (one read of the master
     /// candidates, and of the registry only when there is one). A failed lookup is none, the unscoped reading <see cref="GetSeparatelyMonitoredAsync"/> falls back to.</summary>
