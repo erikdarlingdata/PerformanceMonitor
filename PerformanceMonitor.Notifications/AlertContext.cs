@@ -140,7 +140,8 @@ public class AlertContext
 
     /// <summary>
     /// The AG replica this firing is about. <see cref="WebhookAlertService.PairedReplicaScope"/> scopes the dedup and cooldown keys
-    /// by it (#5469), so one replica's reconnect closes only its own incident. Not persisted.
+    /// by it (#5469), so one replica's reconnect closes only its own incident. Persisted (#13872), so a restart can tell which
+    /// group's incident a history row is. Null on every other alert.
     /// </summary>
     public string? AgReplicaIdentity { get; set; }
 
@@ -370,7 +371,9 @@ public record AlertContextDto(
        null ("this finding is not attached to an engine alert"). */
     AlertAttachedToDto? AttachedTo = null,
     /* #13309: left out of the JSON when null, so only a firing that stores another unit carries it. */
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ValueUnit = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ValueUnit = null,
+    /* #13872: left out of the JSON when null, so only an AG replica alert carries it. */
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AgReplicaIdentity = null);
 
 /// <summary>
 /// The engine alert a held analysis finding was attached to (#7084), as the delivered row's metric and its UTC fire time.
@@ -722,7 +725,8 @@ public static class AlertContextSerializer
             context.PolicyJobStep,
             /* #7084 part 4: the open engine alert this finding was attached to. Already the persisted shape. */
             context.AttachedTo,
-            context.ValueUnit);
+            context.ValueUnit,
+            context.AgReplicaIdentity);
         return JsonSerializer.Serialize(dto);
     }
 
@@ -833,6 +837,33 @@ public static class AlertContextSerializer
             }
 
             return collectorName.GetString();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The AG replica incident identity a persisted alert-history row carries (#13872), or <c>null</c> when it carries none or the
+    /// JSON is unparseable. Reads the one property, for the reason <see cref="TryReadRoute"/> gives.
+    /// </summary>
+    public static string? TryReadAgReplicaIdentity(string? contextJson)
+    {
+        if (string.IsNullOrWhiteSpace(contextJson))
+            return null;
+
+        try
+        {
+            using var document = JsonDocument.Parse(contextJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty(nameof(AlertContextDto.AgReplicaIdentity), out var identity)
+                || identity.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+
+            return identity.GetString();
         }
         catch (JsonException)
         {
@@ -1072,6 +1103,7 @@ public static class AlertContextSerializer
                written before this member existed. */
             context.WaitType = dto.WaitType;
             context.ValueUnit = dto.ValueUnit;
+            context.AgReplicaIdentity = dto.AgReplicaIdentity;
 
             /* #4223: the collector this firing is about, null on every non-Collector-Cost-Regression alert
                and every row written before this member existed. */
