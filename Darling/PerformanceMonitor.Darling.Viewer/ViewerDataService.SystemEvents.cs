@@ -676,9 +676,11 @@ public sealed partial class ViewerDataService
     /// Gated by <see cref="SystemEventSignificance.IsSignificantDefaultTraceEvent"/> and tagged with their category.
     /// The gate is a cheap category and severity check, so it runs inline rather than off-thread like the XML-shredding system_health categories.
     /// </summary>
-    public async Task<List<DefaultTraceEventRow>> GetDefaultTraceEventsAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
+    public async Task<DefaultTraceEventPage> GetDefaultTraceEventsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
+        int newestPerEvent = DefaultTraceCountText.NewestPerEvent, CancellationToken cancellationToken = default)
     {
+        _ = newestPerEvent;
         var clock = ClockFor(await GetServerClocksAsync(serverId, cancellationToken), serverId);
 
         await using var command = _dataSource.CreateCommand(DefaultTraceEventsByWindowSql);
@@ -690,7 +692,7 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(startUtc) });
 
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        return await ReadDefaultTraceEventsAsync(reader, clock, startUtc, endUtc, cancellationToken);
+        return new DefaultTraceEventPage(await ReadDefaultTraceEventsAsync(reader, clock, startUtc, endUtc, cancellationToken), []);
     }
 
     /// <summary>
@@ -784,3 +786,6 @@ public sealed partial class ViewerDataService
         DataWindowFloor.GetForServerAsync(_dataSource, DataWindowFloor.Source.ForCollectorTable("default_trace_events"), serverId, startUtc, endUtc,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 }
+
+/// <summary>The Default Trace grid's events, and the kinds of event whose older ones are left out (#13918).</summary>
+public sealed record DefaultTraceEventPage(List<DefaultTraceEventRow> Rows, IReadOnlyList<DefaultTraceEventCut> Cuts);

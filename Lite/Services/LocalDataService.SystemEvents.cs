@@ -1194,8 +1194,23 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY database_id ORDER BY collection_time DES
     /// picking its own <paramref name="serverId"/> must not take. A skipped local hour moves forward and a repeated one
     /// reads as its first occurrence (<see cref="ServerClock.ToUtc"/>).
     /// </param>
-    public async Task<List<DefaultTraceEventRow>> GetDefaultTraceEventsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, ServerClock? serverClock = null)
+    public async Task<List<DefaultTraceEventRow>> GetDefaultTraceEventsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, ServerClock? serverClock = null) =>
+        (await ReadDefaultTraceEventsAsync(serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc, serverClock, newestPerEvent: null)).Rows;
+
+    /// <summary>
+    /// The Default Trace grid's read (#13918): at least the newest <paramref name="newestPerEvent"/> events of every event name,
+    /// and the names whose older events are left out. <see cref="GetDefaultTraceEventsAsync"/> reads the whole range.
+    /// </summary>
+    public Task<DefaultTraceEventPage> GetNewestDefaultTraceEventsAsync(
+        int serverId, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<string>? databaseNames,
+        ServerClock? serverClock = null, int newestPerEvent = DefaultTraceCountText.NewestPerEvent) =>
+        ReadDefaultTraceEventsAsync(serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc: null, serverClock, newestPerEvent);
+
+    private async Task<DefaultTraceEventPage> ReadDefaultTraceEventsAsync(
+        int serverId, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<string>? databaseNames,
+        DateTime? asOfUtc, ServerClock? serverClock, int? newestPerEvent)
     {
+        _ = newestPerEvent;
         using var _q = TimeQuery("GetDefaultTraceEventsAsync", "v_default_trace_events significant-set read");
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
@@ -1295,6 +1310,9 @@ ORDER BY event_time DESC";
                 reader.IsDBNull(13) ? null : reader.GetString(13)));    /* filename */
         }
 
-        return rows;
+        return new DefaultTraceEventPage(rows, []);
     }
 }
+
+/// <summary>The Default Trace grid's events, and the kinds of event whose older ones are left out (#13918).</summary>
+public sealed record DefaultTraceEventPage(List<DefaultTraceEventRow> Rows, IReadOnlyList<DefaultTraceEventCut> Cuts);
