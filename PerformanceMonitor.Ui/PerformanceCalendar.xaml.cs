@@ -280,7 +280,7 @@ namespace PerformanceMonitor.Ui
                 var inMonth = date.Year == month.Year && date.Month == month.Month;
 
                 var band = DailyHealthBand.NoData;
-                var tooltip = string.Empty;
+                string? tooltip = null; // an empty string still opens a hover box
                 if (inMonth && byDate.TryGetValue(date, out var day))
                 {
                     band = day.Band;
@@ -523,7 +523,7 @@ namespace PerformanceMonitor.Ui
     {
         public PerformanceCalendarCell(
             DateTime date, bool isInDisplayMonth, bool isToday, bool isSelected,
-            DailyHealthBand band, string tooltip)
+            DailyHealthBand band, string? tooltip)
         {
             Date = date;
             IsInDisplayMonth = isInDisplayMonth;
@@ -561,7 +561,7 @@ namespace PerformanceMonitor.Ui
         public bool IsToday { get; }
         public bool IsSelected { get; }
         public DailyHealthBand Band { get; }
-        public string Tooltip { get; }
+        public string? Tooltip { get; }
         public string DayNumber { get; }
         public string BandLabel { get; }
 

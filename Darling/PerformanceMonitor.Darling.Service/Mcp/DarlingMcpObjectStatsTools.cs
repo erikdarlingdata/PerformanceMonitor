@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Alerting;
@@ -271,14 +272,15 @@ public sealed class DarlingMcpObjectStatsTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_index_usage"), Description("Per-index usage (seeks, scans, lookups, updates) from the latest daily snapshot, classed Unused, Write-only, or Active. Unused/write-only sort first as drop candidates: on a server with many, results can be one database's unused indexes, hiding Active ones elsewhere. Counters reset at the last restart or index rebuild, so Write-only means no reads since then. last_user_access is UTC (de-skewed): compare directly with get_collection_log and list_servers. <<GUIDE>> Gets per-index usage (seeks, scans, lookups, updates) from the latest daily snapshot, classifying each index as Unused, Write-only, or Active. Unused and write-only indexes are listed FIRST because they are drop candidates - which means that on a server with many unused indexes the row limit can be filled entirely by one database's unused indexes, hiding every Active index elsewhere. Pass database_name to ask about one database, which is almost always what you want; the response carries matching_index_count and truncated so a short answer is never mistaken for an absent one. Counters are cumulative since they were last cleared, which is not always the instance restart (see the caveat below). last_user_access is UTC - the underlying sys.dm_db_index_usage_stats columns are in the monitored server's local clock and this read de-skews them - so it compares directly against get_collection_log and list_servers. Classification: Unused is zero seeks, scans and lookups AND zero updates; Write-only is zero of the first three but at least one update; everything else is Active. That is the rule for a nonclustered index; a heap or a clustered index (the table itself, never a drop candidate) with no reads is Table not read, with reads it is Active. sys.dm_db_index_usage_stats clears on an instance restart, a database restore, a detach and attach, the database going offline, and (for that index) a rebuild, so a heavily-used index that was just rebuilt can read as Unused until it accrues new activity - check the index's maintenance history before treating an Unused row as a drop candidate. Empty results are two different things here. If database_name is given and matches no rows there, but the server has index data in other databases, status is empty, not unavailable, with a note to check the name against get_database_sizes. If nothing matches anywhere on the server, whether or not database_name was given, the result is not_collected (if the engine's collection state says so) or unavailable instead - this tool never reports a truly empty server as empty. readable_secondary_note is present when a returned database is a readable secondary on this server, whose counters hold only its own reads, or was a secondary copy here in the 14 days before the snapshot. The note field says whether the answer is complete or truncated. Truncated means more indexes matched than the cap returned; every Active index that did not fit is among the omitted rows, since Active is never returned ahead of an Unused or write-only one, and if unused/write-only indexes alone outnumber the cap, none of them appear either - a truncated, all-Unused answer says nothing about how many Active indexes exist.")]
+    [McpServerTool(Name = "get_index_usage"), Description("Per-index usage (seeks, scans, lookups, updates) from the latest daily snapshot, classed Unused, Write-only, or Active. Unused/write-only sort first as drop candidates: on a server with many, results can be one database's unused indexes, hiding Active ones elsewhere. Counters reset at the last restart or index rebuild, so Write-only means no reads since then. last_user_access is UTC (de-skewed): compare directly with get_collection_log and list_servers. <<GUIDE>> Gets per-index usage (seeks, scans, lookups, updates) from the latest daily snapshot, classifying each index as Unused, Write-only, or Active. Unused and write-only indexes are listed FIRST because they are drop candidates - which means that on a server with many unused indexes the row limit can be filled entirely by one database's unused indexes, hiding every Active index elsewhere. Pass database_name to ask about one database, which is almost always what you want; the response carries matching_index_count and truncated so a short answer is never mistaken for an absent one. Counters are cumulative since they were last cleared, which is not always the instance restart (see the caveat below). last_user_access is UTC - the underlying sys.dm_db_index_usage_stats columns are in the monitored server's local clock and this read de-skews them - so it compares directly against get_collection_log and list_servers. Classification: Unused is zero seeks, scans and lookups AND zero updates; Write-only is zero of the first three but at least one update; everything else is Active. That is the rule for a nonclustered index; a heap or a clustered index (the table itself, never a drop candidate) with no reads is Table not read, with reads it is Active. sys.dm_db_index_usage_stats clears on an instance restart, a database restore, a detach and attach, the database going offline, and (for that index) a rebuild, so a heavily-used index that was just rebuilt can read as Unused until it accrues new activity - check the index's maintenance history before treating an Unused row as a drop candidate. Empty results are two different things here. If database_name is given and matches no rows there, but the server has index data in other databases, status is empty, not unavailable, with a note to check the name against get_database_sizes. If nothing matches anywhere on the server, whether or not database_name was given, the result is not_collected (if the engine's collection state says so) or unavailable instead - this tool never reports a truly empty server as empty. readable_secondary_note is present when a returned database is a readable secondary on this server, whose counters hold only its own reads, or was a secondary copy here in the 14 days before the snapshot, or when that role could not be read. The note field says whether the answer is complete or truncated. Truncated means more indexes matched than the cap returned; every Active index that did not fit is among the omitted rows, since Active is never returned ahead of an Unused or write-only one, and if unused/write-only indexes alone outnumber the cap, none of them appear either - a truncated, all-Unused answer says nothing about how many Active indexes exist.")]
     public static Task<string> GetIndexUsage(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Limit to one database. Strongly recommended: without it, unused-first ordering can fill the whole result from one database.")] string? database_name = null,
         [Description("Maximum rows to return. Default 75.")] int limit = IndexUsageTop,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetIndexUsage(postgres, server_name, DatabaseFilter.One(database_name), limit, cancellationToken);
+        GetIndexUsage(postgres, server_name, DatabaseFilter.One(database_name), limit, logger, cancellationToken);
 
     /// <summary>
     /// #5245: get_index_usage over a SET of databases (<see cref="DatabaseFilter.All"/> for every database). The page is the
@@ -289,7 +291,7 @@ public sealed class DarlingMcpObjectStatsTools
     /// </summary>
     internal static async Task<string> GetIndexUsage(
         NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, int limit = IndexUsageTop,
-        CancellationToken cancellationToken = default)
+        ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -358,8 +360,12 @@ public sealed class DarlingMcpObjectStatsTools
                 last_user_access = McpHelpers.FormatUtcInstant(r.LastUserAccessUtc)
             });
 
-            var secondary = await DarlingReadableSecondaryDatabases.ReadAsync(
-                postgres, resolved.ServerId, rows.Select(r => ((string?)r.DatabaseName, snapshotTime.Value)), McpCommandDeadlines.ReadSeconds, cancellationToken);
+            /* The role only explains the counters, so its failure never costs the rows (#13879). */
+            var secondary = await ExplainingRead.OrElseAsync(
+                ct => DarlingReadableSecondaryDatabases.ReadAsync(
+                    postgres, resolved.ServerId, rows.Select(r => ((string?)r.DatabaseName, snapshotTime.Value)), McpCommandDeadlines.ReadSeconds, ct),
+                SecondaryCopies.NotKnown,
+                ex => logger?.LogWarning(ex, "The readable-secondary role could not be read, so {Tool} answers that it is not known.", "get_index_usage"), cancellationToken);
             return McpHelpers.WithReadableSecondaryNote(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,

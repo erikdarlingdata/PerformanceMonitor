@@ -1120,7 +1120,7 @@ public sealed class DarlingMcpHostService : BackgroundService
 
     /// <summary>
     /// The host's web application builder: production environment (so a stray ASPNETCORE_ENVIRONMENT adds no developer exception page
-    /// ahead of the gates) and forwarded headers pinned off (#5288, <see cref="PinForwardedHeadersOff"/>). Tests build through this too.
+    /// ahead of the gates), forwarded headers pinned off (#5288, <see cref="PinForwardedHeadersOff"/>) and a short request drain at a stop (#13894). Tests build through this too.
     /// </summary>
     internal static WebApplicationBuilder CreateHostBuilder()
     {
@@ -1131,6 +1131,7 @@ public sealed class DarlingMcpHostService : BackgroundService
             ContentRootPath = DarlingHostBinding.ContentRoot,
         });
         PinForwardedHeadersOff(builder.Services);
+        DarlingHostBinding.LimitRequestDrain(builder.Services);
         return builder;
     }
 

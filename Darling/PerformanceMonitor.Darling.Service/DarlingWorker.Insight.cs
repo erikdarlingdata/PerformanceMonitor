@@ -471,9 +471,11 @@ public sealed partial class DarlingWorker
                all-clear either. Its reason goes in the same shape, so the Viewer shows it in the all-clear's place.
                #13771: only a pass with no finding says whether it was quiet. NULL after a pass with findings keeps its batch on the tab, although
                this row is written later than the batch. */
+            /* #13879: a pass that could not read most fact families stored none of its findings, so the row says why, like a pass without any. */
+            var storedFindings = analysisService.LastPassMostlyUnread ? 0 : findings.Count;
             await DarlingObservability.WriteAnalysisStateAsync(
-                _postgres!, serverId, insufficientData: false, ZeroFindingNote(findings.Count, analysisService.LastWindowCoverage, collectionCaveat),
-                quiet: findings.Count == 0 ? analysisService.LastQuietPassUtc is not null : null, analysisService.LastQuietPassUtc, _logger, stoppingToken);
+                _postgres!, serverId, insufficientData: false, ZeroFindingNote(storedFindings, analysisService.LastWindowCoverage, collectionCaveat),
+                quiet: storedFindings == 0 ? analysisService.LastQuietPassUtc is not null : null, analysisService.LastQuietPassUtc, _logger, stoppingToken);
             return new AnalysisPassResult(AnalysisPassStatus.Ran, findings.Count, collectionCaveat);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

@@ -135,6 +135,10 @@ internal static class ComposePanelRunner
         || (sqlState is { Length: 5 } && sqlState.StartsWith("22", StringComparison.Ordinal))
         || (sqlState is { Length: 5 } && sqlState.StartsWith("42", StringComparison.Ordinal) && sqlState != "42501");
 
+    /// <summary>What a bucketed panel says when its range is longer than <see cref="ComposeMeasure.MeasuredRowsLongestRange"/> (#13879).</summary>
+    internal const string StoredTimeNotice =
+        "Over a range this long, a sample counts at the time it was stored. After a collection gap, samples can stand in a later bucket than the one they were measured in.";
+
     /// <summary>#4605: the text for a read the role's <c>temp_file_limit</c> refused (53400). The store's own wording names a setting
     /// the panel author cannot change, so this names what they can.</summary>
     internal const string TempFileLimitExceededMessage =
@@ -698,6 +702,7 @@ internal static class ComposePanelRunner
                     ComposeStoreAvailability.BuildRowCapNotice(plan.Mode, rows.Count, rows.Count >= ComposeLimits.HardRowCap ? EarliestBucket(rows) : null),
                     defaultTopNCut ? ComposeStoreAvailability.BuildDefaultTopNNotice(plan.TopN) : null,
                     HoldsNothing(rows) ? null : QueryStoreHourStraddleNotice(plan, compiled.Route),
+                    plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries && plan.Measure.ReadsByStoredTime(start, end) && !HoldsNothing(rows) ? StoredTimeNotice : null,
                     ComposeSourceRouter.FleetAutoHourNoteFor(plan, (end - start).TotalSeconds, fleetScope)) is string notice)
             {
                 payload["notice"] = notice;
@@ -758,6 +763,12 @@ internal static class ComposePanelRunner
                 }
 
                 payload["warnings"] = list;
+            }
+
+            /* For the screens only: an MCP reply can lose its oldest rows to the byte budget below, and the first point with them. */
+            if (responseByteBudget is null && PartialBucketNote(plan, compiled.Bucket, rows, start, compiled.Route.CountedToUtc ?? end) is { } partialBucketNote)
+            {
+                payload["partial_bucket_note"] = partialBucketNote;
             }
 
             /* #11920: the MCP reply is held to its byte budget, as every other windowed read is. The web page and the Viewer pass no budget and
@@ -1860,20 +1871,51 @@ internal static class ComposePanelRunner
 
     /// <summary>#7729: the earliest <c>bucket</c> of a time-series answer (UTC, written with a Z by <see cref="BucketAwareJson"/>), or null when no row
     /// carries one. The row-cap notice names it as where the capped data starts.</summary>
-    internal static DateTime? EarliestBucket(JsonArray rows)
+    internal static DateTime? EarliestBucket(JsonArray rows) => BucketExtent(rows)?.First;
+
+    /// <summary>The earliest and the latest <c>bucket</c> of a time-series answer (UTC), or null when no row carries one.</summary>
+    private static (DateTime First, DateTime Last)? BucketExtent(JsonArray rows)
     {
-        DateTime? earliest = null;
+        (DateTime First, DateTime Last)? extent = null;
         foreach (var node in rows)
         {
             if (node is JsonObject row && row["bucket"] is JsonValue value && value.TryGetValue<string>(out var text)
-                && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at)
-                && (earliest is null || at < earliest))
+                && DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at))
             {
-                earliest = at;
+                extent = extent is { } e ? (at < e.First ? at : e.First, at > e.Last ? at : e.Last) : (at, at);
             }
         }
 
-        return earliest;
+        return extent;
+    }
+
+    /// <summary>The sentence that says the first or last point of a series of sums or counts covers only part of its bucket, because
+    /// the window starts or ends inside it. Null when every point is whole, and for an average, an extreme or a ratio with a denominator.</summary>
+    internal static string? PartialBucketNote(PanelPlan plan, ComposeTimeBucket bucket, JsonArray rows, DateTime windowStart, DateTime countedTo)
+    {
+        static bool AddsUp(ComposeMeasure measure, ComposeAggregate aggregate) =>
+            measure.Kind == MeasureKind.Ratio
+                ? measure.RatioMode == MeasureRatioMode.WeightedSum
+                : aggregate is ComposeAggregate.Sum or ComposeAggregate.Count;
+
+        if (bucket == ComposeTimeBucket.None
+            || !(AddsUp(plan.Measure, plan.Aggregate) || (plan.Overlay is { } overlay && AddsUp(overlay.Measure, overlay.Aggregate)))
+            || BucketExtent(rows) is not { } extent)
+        {
+            return null;
+        }
+
+        var firstCut = extent.First < windowStart;
+        var lastCut = extent.Last.AddSeconds(MeasureCatalog.BucketSeconds(bucket)) > countedTo;
+        if (!firstCut && !lastCut)
+        {
+            return null;
+        }
+
+        var points = extent.First == extent.Last ? "This point counts"
+            : firstCut && lastCut ? "The first and last points count"
+            : firstCut ? "The first point counts" : "The last point counts";
+        return points + " only part of " + (bucket == ComposeTimeBucket.Hour ? "an " : "a ") + MeasureCatalog.WireName(bucket) + ".";
     }
 
     /// <summary>Runs a compiled composed query on the viewer pool and serializes its rows to a JSON array of

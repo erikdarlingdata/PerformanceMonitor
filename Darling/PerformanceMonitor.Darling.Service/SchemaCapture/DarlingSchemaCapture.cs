@@ -493,6 +493,7 @@ public static class DarlingSchemaCapture
                 MovedFrom = string.Equals(plan.Reason, "history_key_changed", StringComparison.Ordinal) && existing is not null
                     ? new SchemaHistoryKey(existing.HistoryServerId, existing.HistoryAgGroupId, null)
                     : null,
+                SameGroup = existing?.HistoryAgGroupId is { } stored && stored == probe.AgGroupId,
             };
             var counts = await TimedStore(() => SchemaVersionStore.ApplyAsync(Store, write, _ct));
 

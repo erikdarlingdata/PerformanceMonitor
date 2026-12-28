@@ -174,4 +174,42 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, false, 'SYNCHRONIZING', false, $8, $9)";
         command.Parameters.Add(new DuckDBParameter { Value = (object?)commit ?? DBNull.Value });
         await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
+
+    /* #13882: the alert reads carry what tells two groups with one name apart. */
+    [Fact]
+    public async Task TheAlertReadOfTheLinks_CarriesTheEndpoint()
+    {
+        await LinkAsync(Newest, 1, "primary-1", "DAG1", "AGWEST", false, "CONNECTED", "HEALTHY");
+        await ExecuteAsync("UPDATE dag_link_states SET endpoint_url = 'tcp://west.test:5022'");
+
+        var (_, links) = await _data.GetLatestDagLinkStatesAsync(1);
+
+        Assert.Equal("tcp://west.test:5022", Assert.Single(links).EndpointUrl);
+    }
+
+    [Fact]
+    public async Task TheAlertReadsOfAnAvailabilityGroup_CarryTheGroupId()
+    {
+        await ExecuteAsync(@"
+INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, group_id)
+VALUES (1, TIMESTAMP '2026-12-20 09:30:00', 1, 'primary-1', 'AG1', 'NODE1', 'group-one')");
+        await ExecuteAsync(@"
+INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, group_id)
+VALUES (1, TIMESTAMP '2026-12-20 09:30:00', 1, 'primary-1', 'AG1', 'Orders', 'NODE1', 'group-two')");
+
+        var (_, replicas) = await _data.GetLatestAgReplicaStatesAsync(1);
+        var (_, databases) = await _data.GetLatestAgDatabaseReplicaStatesAsync(1);
+
+        Assert.Equal("group-one", Assert.Single(replicas).GroupId);
+        Assert.Equal("group-two", Assert.Single(databases).GroupId);
+    }
+
+    private async Task ExecuteAsync(string sql)
+    {
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
 }

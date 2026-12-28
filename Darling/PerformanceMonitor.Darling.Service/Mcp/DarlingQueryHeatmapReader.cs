@@ -570,16 +570,13 @@ internal static class DarlingQueryHeatmapReader
                 FROM hashed
             ),
             winners AS (
-                SELECT c.time_bin, c.bucket_index, c.query_count, c.hashes, c.hashes[1] AS query_hash
-                FROM
-                (
-                    SELECT time_bin, bucket_index, query_count, ARRAY_AGG(query_hash ORDER BY rn) AS hashes
-                    FROM ranked
-                    WHERE rn <= {hashesPerCell}
-                    GROUP BY time_bin, bucket_index, query_count
-                    ORDER BY time_bin DESC, bucket_index
-                    LIMIT $6
-                ) AS c
+                /* #13896: the text lookup needs query_hash as a plain column. Compared with an array element, TimescaleDB reads every batch of a compressed chunk. */
+                SELECT time_bin, bucket_index, query_count, ARRAY_AGG(query_hash ORDER BY rn) AS hashes, (ARRAY_AGG(query_hash ORDER BY rn))[1] AS query_hash
+                FROM ranked
+                WHERE rn <= {hashesPerCell}
+                GROUP BY time_bin, bucket_index, query_count
+                ORDER BY time_bin DESC, bucket_index
+                LIMIT $6
             )
             SELECT
                 w.time_bin,

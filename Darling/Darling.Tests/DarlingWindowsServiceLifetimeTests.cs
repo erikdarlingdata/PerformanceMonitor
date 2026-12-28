@@ -16,6 +16,8 @@ using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Chat;
+using PerformanceMonitor.Darling.Service.Hosting;
 using Xunit;
 
 namespace Darling.Tests;
@@ -96,7 +98,7 @@ public sealed class DarlingWindowsServiceLifetimeTests
 
     /// <summary>
     /// The lifetime reports STOPPED once the host's stop ends or its ShutdownTimeout runs out, and the host stops waiting for the
-    /// worker at the same moment. With the 30 second default a stop that runs the worker's drains and then pg_ctl stop (up to 90
+    /// worker at the same moment. With the 30 second default a stop that runs the worker's drains and then pg_ctl stop (up to 210
     /// seconds) reports STOPPED with the store still stopping, which is the console event again. A service gets a timeout that
     /// covers the worker's own stop budgets and the store stop. A console run keeps the default.
     /// </summary>
@@ -111,9 +113,10 @@ public sealed class DarlingWindowsServiceLifetimeTests
         var serviceTimeout = ResolveHostOptions(isWindowsService: true).ShutdownTimeout;
         var consoleTimeout = ResolveHostOptions(isWindowsService: false).ShutdownTimeout;
 
-        /* The drains of the sweeps and of the daily purge, then the sample flush, then pg_ctl stop: the worker's stop in order. */
-        var worstStop = (DarlingWorker.ShutdownDrainBudget * 2) + DarlingWorker.ShutdownSampleFlushBudget + DarlingManagedPostgres.StopTimeout;
-        Assert.True(serviceTimeout >= worstStop, $"the host's {serviceTimeout} must cover the worker's worst stop of {worstStop}");
+        /* The hosts that stop before the worker, then the drains of the sweeps and of the daily purge, the sample flush and pg_ctl stop. */
+        var worstStop = SlackSocketModeHostService.StopTimeout + (DarlingHostBinding.RequestDrainTimeout * 3)
+            + (DarlingWorker.ShutdownDrainBudget * 2) + DarlingWorker.ShutdownSampleFlushBudget + DarlingManagedPostgres.StopTimeout;
+        Assert.True(serviceTimeout >= worstStop, $"the host's {serviceTimeout} must cover the worst stop of {worstStop}");
         Assert.Equal(new HostOptions().ShutdownTimeout, consoleTimeout);
 
         /* SCM's preshutdown wait (set by the install scripts) has to outlast the host's. */

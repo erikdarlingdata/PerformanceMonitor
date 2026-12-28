@@ -364,7 +364,7 @@ public partial class ServerTab : UserControl
         {
             /* #13796: "Apply to All" on a server tab that is not selected. The tab reads the range when it is shown. */
             BeginPickedComparison();
-            _refreshPendingWhileHidden = true;
+            Refresher.OweTabRead();
             return;
         }
 

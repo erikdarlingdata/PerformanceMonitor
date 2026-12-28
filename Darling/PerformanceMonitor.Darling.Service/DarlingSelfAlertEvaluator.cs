@@ -989,8 +989,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, DateTime> _lastAgSyncBehindAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _agDatabaseSuspended = new(StringComparer.Ordinal);
 
-    /* #12342: distributed AG link alert state. Keyed by the LINK (DAG + member AG), no serverId, like the AG state above, so
+    /* #12342: distributed AG link alert state, keyed by the LINK (_dagLinkKeys), with no serverId, like the AG state above, so
        the authority can move between the global primary and the forwarder without re-baselining. */
+    private readonly DagLinkKeys _dagLinkKeys = new();
     private readonly ConcurrentDictionary<string, DateTime> _lastDagDisconnectAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _lastDagNotHealthyAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _lastDagLagAlert = new(StringComparer.Ordinal);
@@ -998,7 +999,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private readonly ConcurrentDictionary<string, bool> _activeDagNotHealthy = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activeDagLag = new(StringComparer.Ordinal);
 
-    /// <summary>Which monitored server judges each distributed availability group (#12342), as <c>_agAuthority</c> does for an AG.</summary>
+    /// <summary>Which monitored server judges each distributed availability group link (#12342), by link key, as <c>_agAuthority</c> does for an AG.</summary>
     private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> _dagAuthority =
         new(StringComparer.Ordinal);
 

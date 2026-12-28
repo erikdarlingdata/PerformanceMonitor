@@ -18,6 +18,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -179,10 +180,10 @@ LIMIT 5";
             }
 
             /* The text cases, pinned by value as well as by agreement with the oracle, so an oracle that had
-               drifted with the read could not carry them both. */
+               drifted with the read could not carry them both. A group without a query hash shows the sentence for several statements. */
             Assert.Equal(DimText(0, 0), shipped[0].GetProperty("query_text").GetString());
-            Assert.Equal(InlineText(1), shipped[1].GetProperty("query_text").GetString());
-            Assert.Equal("", shipped[2].GetProperty("query_text").GetString());
+            Assert.Equal(QueryHashIdentity.SharedText, shipped[1].GetProperty("query_text").GetString());
+            Assert.Equal(QueryHashIdentity.SharedText, shipped[2].GetProperty("query_text").GetString());
             Assert.Equal(DimText(3, 0)[..500], shipped[3].GetProperty("query_text").GetString());
             Assert.Equal(DimText(4, 0), shipped[4].GetProperty("query_text").GetString());
 
@@ -221,7 +222,7 @@ LIMIT 5";
         Assert.Equal(Convert.ToInt64(o[3], CultureInfo.InvariantCulture), s.GetProperty("execution_count").GetInt64());
         AssertNullableInt(o[4], s.GetProperty("max_dop"));
         Assert.Equal(Convert.ToInt64(o[5], CultureInfo.InvariantCulture), s.GetProperty("spills").GetInt64());
-        Assert.Equal((string?)o[6] ?? "", s.GetProperty("query_text").GetString());
+        Assert.Equal(QueryHashIdentity.TextFor((string?)o[1], (string?)o[6] ?? ""), s.GetProperty("query_text").GetString());
         Assert.Equal(Convert.ToInt64(o[7], CultureInfo.InvariantCulture), s.GetProperty("plan_count").GetInt64());
         AssertNullableInt(o[8], s.GetProperty("max_dop_any_plan"));
         var lastSeen = s.GetProperty("max_dop_any_plan_last_seen");

@@ -11,6 +11,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
@@ -226,6 +227,9 @@ public sealed class ComposeDataFloorLiveTests
         Assert.True(outcome.Payload!["data_start_utc"] is not null && outcome.Payload["window_start_utc"] is not null && outcome.Payload["window_end_utc"] is not null);
         Assert.Contains("UTC", outcome.Payload["notice"]!.GetValue<string>(), StringComparison.Ordinal);
 
+        const string partialBucket = "The first and last points count only part of an hour.";
+        scenario["answer"]!["partial_bucket_note"] = partialBucket;
+
         if (!TryRender(scenario, out var drawn, "Asia/Kolkata"))
         {
             Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
@@ -234,6 +238,7 @@ public sealed class ComposeDataFloorLiveTests
 
         Assert.Empty(drawn.GetProperty("errors").EnumerateArray());
         var shown = Assert.Single(drawn.GetProperty("notices").EnumerateArray()).GetString();
+        Assert.Contains(partialBucket, drawn.GetProperty("notes").EnumerateArray().Select(n => n.GetString()));
         Assert.StartsWith("Data starts ", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("UTC", shown, StringComparison.Ordinal);
         Assert.DoesNotContain(Minute(store.RecentFirstRow), shown, StringComparison.Ordinal);

@@ -621,11 +621,7 @@ public partial class ServerTab : UserControl
         /* #8644: a window with nothing to draw (no rows, or no reads and writes) is the one empty look, not an empty plot on the default -10 to 10 axes. */
         if (data.All(d => d.AvgReadLatencyMs is null && d.AvgWriteLatencyMs is null)) { RefreshEmptyChart(TempDbFileIoChart, "tempdb File I/O Latency", ""); return; }
 
-        var files = data
-            .GroupBy(d => d.DatabaseName)
-            .OrderByDescending(g => g.Sum(d => FileIoChartFiles.ReadPlusWrite(d.AvgReadLatencyMs, d.AvgWriteLatencyMs) ?? 0))
-            .Take(12)
-            .ToList();
+        var files = FileIoChartFiles.TempDbChartFiles(data, d => d.DatabaseName, d => d.AvgReadLatencyMs, d => d.AvgWriteLatencyMs);
 
         double maxLatency = 0;
         int colorIdx = 0;
