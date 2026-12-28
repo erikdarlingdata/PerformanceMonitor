@@ -624,6 +624,41 @@ public sealed class DarlingAgReaderTests
         Assert.Equal(2, result.AvailabilityGroupCount);
     }
 
+    /* #13889: without a cluster the id is a hash of the group's name, so the replicas tell two groups of one name apart. */
+    [Theory]
+    [InlineData("B1", "B2", 2)]
+    [InlineData("A1", "A3", 1)]
+    public void DistinctAgCount_WithoutACluster_GoesByTheReplicasAndTheirPrimary(string primary, string local, int expected)
+    {
+        const string group = "D246DD5F-086B-2E18-F0EE-184A612FFB53";
+        var replicas = new[]
+        {
+            Replica(1, "A2", "DAG1", "A2", "SECONDARY", groupId: group) with { PrimaryReplica = "A1" },
+            Replica(2, local, "DAG1", local, "SECONDARY", groupId: group) with { PrimaryReplica = primary },
+        };
+
+        var result = Reader.Build(replicas, Array.Empty<Reader.DatabaseRow>(), At(0));
+
+        Assert.Equal(expected, result.DistinctAgCount);
+    }
+
+    [Fact]
+    public void ACutPage_KeepsAViewOfEachGroupOfOneName_WithoutACluster()
+    {
+        const string group = "D246DD5F-086B-2E18-F0EE-184A612FFB53";
+        var replicas = new[]
+        {
+            Replica(1, "A1", "DAG1", "A1", "PRIMARY", groupId: group),
+            Replica(1, "A1", "DAG1", "A2", "SECONDARY", groupId: group),
+            Replica(2, "A2", "DAG1", "A2", "SECONDARY", groupId: group) with { PrimaryReplica = "A1" },
+            Replica(3, "B1", "DAG1", "B1", "PRIMARY", groupId: group),
+        };
+
+        var result = Reader.Build(replicas, Array.Empty<Reader.DatabaseRow>(), At(0), limit: 2);
+
+        Assert.Equal(new[] { 1, 3 }, result.AvailabilityGroups.Select(g => g.ServerId).Order());
+    }
+
     [Fact]
     public void DistinctAgCount_TwoSecondariesOfOneAg_NoGroupId_DisjointReplicaSets_IsTwo()
     {
