@@ -597,6 +597,33 @@ public sealed class DesktopDatabaseFilterTabLiveTests
                         serverTab.Dispose();
                     }
 
+                    /* #13967: the sub-tabs that show deadlocks say that the filter does not limit them. Blocked Process Reports does not. */
+                    foreach (var (store, line) in new[] { (filteredStore, DeadlockScopeNote.Screen), (unfilteredStore, "") })
+                    {
+                        var blockingTab = new ViewerServerTab(viewer, server, serverStore: store);
+                        try
+                        {
+                            foreach (var (index, note, expected) in new[]
+                            {
+                                (0, "BlockingTrendsSeparatelyMonitoredNote", line),
+                                (1, "BlockingStatsSeparatelyMonitoredNote", line),
+                                (3, "BlockingSeparatelyMonitoredNote", ""),
+                                (4, "DeadlockSeparatelyMonitoredNote", line),
+                            })
+                            {
+                                Named<TabControl>(blockingTab, "BlockingSubTabs").SelectedIndex = index;
+                                await Load(blockingTab, "LoadBlockingAsync", new object?[] { null });
+                                var shown = Named<TextBlock>(blockingTab, note);
+                                Assert.Equal(expected, shown.Text);
+                                Assert.Equal(expected.Length == 0 ? Visibility.Collapsed : Visibility.Visible, shown.Visibility);
+                            }
+                        }
+                        finally
+                        {
+                            blockingTab.Dispose();
+                        }
+                    }
+
                     async Task<(FinOpsTab Tab, string Score)> Utilization(ViewerServerStore store)
                     {
                         var tab = new FinOpsTab();

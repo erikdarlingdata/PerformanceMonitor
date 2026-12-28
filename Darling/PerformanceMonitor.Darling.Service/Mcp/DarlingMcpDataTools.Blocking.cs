@@ -309,6 +309,7 @@ public sealed partial class DarlingMcpDataTools
                 source = BlockingWaits.Combine(blocking.Select(b => b.Source)),
                 /* Not limited to the chosen databases: the deadlock series never is. */
                 separately_monitored_note = separate is null ? null : AzureMasterScope.SeparatelyMonitoredListNote,
+                deadlock_scope_note = DeadlockScopeNote.ForAnswer(!databases.IsAll, deadlocks.Count),
                 windows,
                 /*
                     Severity, not counts. get_blocking_trend already answers how OFTEN; ten one-second

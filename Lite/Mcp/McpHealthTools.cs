@@ -1865,6 +1865,7 @@ public sealed class McpHealthTools
                 source = BlockingWaits.Combine(blocking.Select(b => b.Source)),
                 /* Not limited to the chosen database: the deadlock series never is. */
                 separately_monitored_note = PerformanceMonitorLite.Analysis.SeparatelyMonitoredScope.ListNote(resolved.ServerId),
+                deadlock_scope_note = DeadlockScopeNote.ForAnswer(database != null, deadlocks.Count),
                 blocking_duration = blocking.Select(b => new
                 {
                     time = McpHelpers.FormatUtcInstant(b.Time),

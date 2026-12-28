@@ -547,6 +547,46 @@ WITH file_totals AS (
     }
 
     /// <summary>
+    /// #13967: with a filter saved, the Blocking sub-tabs that show deadlocks say that it does not limit them. Blocked Process
+    /// Reports, which it does limit, says nothing, and neither does any sub-tab without a filter.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheBlockingSubTabsWithDeadlocks_SayThatTheSavedFilterDoesNotLimitThem(bool filtered)
+    {
+        await SeedForTheTabsAsync();
+
+        OnTheUiThread(async () =>
+        {
+            var tab = new ServerTab(filtered ? TabServer("DbA") : TabServer(), _duckDb, new CredentialResolver(new CredentialService(), null));
+            tab.IsShown = () => true; // the tab is in no window
+            try
+            {
+                var line = filtered ? PerformanceMonitor.Common.DeadlockScopeNote.Screen : "";
+                foreach (var (index, note, expected) in new[]
+                {
+                    (0, "BlockingTrendsNoteText", line),
+                    (2, "BlockedProcessReportNoteText", ""),
+                    (3, "DeadlockNoteText", line),
+                    (4, "BlockingStatsNoteText", line),
+                })
+                {
+                    Named<TabControl>(tab, "BlockingSubTabControl").SelectedIndex = index;
+                    await Call(tab, "RefreshBlockingAsync", 24, null, null);
+                    var shown = Named<TextBlock>(tab, note);
+                    Assert.Equal(expected, shown.Text);
+                    Assert.Equal(expected.Length == 0 ? Visibility.Collapsed : Visibility.Visible, shown.Visibility);
+                }
+            }
+            finally
+            {
+                tab.StopRefresh();
+            }
+        });
+    }
+
+    /// <summary>
     /// The FinOps tab's filtered reads, run by the tab itself: sizes, size chart, PVS grid and trend, storage growth and
     /// the three locking reads show DbA alone. The health score's free-space read stays server wide, so the filter does
     /// not move the score.

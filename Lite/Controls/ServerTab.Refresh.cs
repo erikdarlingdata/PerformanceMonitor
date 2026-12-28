@@ -411,10 +411,12 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>Shows the shared note above a master target's blocking or deadlock list or charts when it has separately monitored
-    /// sibling databases; they keep master's server-wide rows while the counts skip them. Hidden otherwise.</summary>
-    private void ApplySeparatelyMonitoredListNote(System.Windows.Controls.TextBlock noteText)
+    /// sibling databases; they keep master's server-wide rows while the counts skip them. With a database filter set, a sub-tab that
+    /// <paramref name="showsDeadlocks"/> also says that the filter does not limit them (#13967). Hidden when neither applies.</summary>
+    private void ApplyScopeNote(System.Windows.Controls.TextBlock noteText, bool showsDeadlocks)
     {
-        var note = PerformanceMonitorLite.Analysis.SeparatelyMonitoredScope.ListNote(_serverId);
+        var note = PerformanceMonitor.Common.DeadlockScopeNote.WithScreenNote(
+            PerformanceMonitorLite.Analysis.SeparatelyMonitoredScope.ListNote(_serverId), showsDeadlocks && SelectedDatabaseFilter is not null);
         noteText.Text = note ?? "";
         noteText.Visibility = note is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
     }
@@ -1719,7 +1721,7 @@ public partial class ServerTab : UserControl
                     }
 
                     TrendsFailed();
-                    ApplySeparatelyMonitoredListNote(BlockingTrendsNoteText);
+                    ApplyScopeNote(BlockingTrendsNoteText, showsDeadlocks: true);
                     try { await RefreshBlockingTrendsBannersAsync(lwt.Result ?? [], bt.Result ?? [], dt.Result ?? [], hoursBack, fromDate, toDate, SelectedDatabaseFilter); }
                     finally { TrendsFailed(); }
                     break;
@@ -1761,7 +1763,7 @@ public partial class ServerTab : UserControl
                         EndBlockingFailure(subTab, bpr.Count, blockedText);
                         _blockedProcessFilterMgr!.UpdateData(bpr);
                     }
-                    ApplySeparatelyMonitoredListNote(BlockedProcessReportNoteText);
+                    ApplyScopeNote(BlockedProcessReportNoteText, showsDeadlocks: false);
                     var blockedStart = ReadStoredStartAsync(QueryWindowRelation.BlockedProcessReports, windowStart6, windowEnd6);
                     if (blockedMine.IsNewest)
                     {
@@ -1784,7 +1786,7 @@ public partial class ServerTab : UserControl
                         EndBlockingFailure(subTab, dlrDetails.Count, deadlockText);
                         _deadlockFilterMgr!.UpdateData(dlrDetails);
                     }
-                    ApplySeparatelyMonitoredListNote(DeadlockNoteText);
+                    ApplyScopeNote(DeadlockNoteText, showsDeadlocks: true);
                     var deadlocksStart = ReadStoredStartAsync(QueryWindowRelation.Deadlocks, windowStart7, windowEnd7);
                     if (deadlockMine.IsNewest)
                     {
@@ -1818,7 +1820,7 @@ public partial class ServerTab : UserControl
                     }
 
                     StatsFailed();
-                    ApplySeparatelyMonitoredListNote(BlockingStatsNoteText);
+                    ApplyScopeNote(BlockingStatsNoteText, showsDeadlocks: true);
                     try { await RefreshBlockingStatsBannersAsync(durations, severity, counts.Sum(d => (long)d.Count), hoursBack, fromDate, toDate, SelectedDatabaseFilter); }
                     finally { StatsFailed(); }
                     break;

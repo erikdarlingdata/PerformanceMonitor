@@ -294,15 +294,17 @@ public sealed class BlockingDatabaseFilterToolTests : IClassFixture<SharedDuckDb
         var all = Parse(await McpHealthTools.GetBlockingStats(_service, _serverManager, ServerName));
         Assert.Equal(JsonValueKind.Null, all.GetProperty("database_name").ValueKind);
         Assert.Equal(2, all.GetProperty("blocking_duration").GetArrayLength());
+        Assert.Equal(JsonValueKind.Null, all.GetProperty("deadlock_scope_note").ValueKind);
 
         var one = Parse(await McpHealthTools.GetBlockingStats(_service, _serverManager, ServerName, database_name: "DbB"));
         Assert.Equal("DbB", one.GetProperty("database_name").GetString());
+        Assert.Equal(PerformanceMonitor.Common.DeadlockScopeNote.Answer, one.GetProperty("deadlock_scope_note").GetString());
         Assert.Equal("blocked-process-report", one.GetProperty("source").GetString());
         var bucket = Assert.Single(one.GetProperty("blocking_duration").EnumerateArray());
         Assert.Equal(2, bucket.GetProperty("event_count").GetInt32());
         Assert.Equal(8000, bucket.GetProperty("total_duration_ms").GetInt64());
         Assert.Equal(6000, bucket.GetProperty("max_duration_ms").GetInt64());
-        /* Deadlock graphs carry no database column here, so the deadlock series is the server's. */
+        /* The deadlock series is the server's, whatever database is chosen. */
         Assert.Equal(1, one.GetProperty("deadlock_severity").GetArrayLength());
     }
 
