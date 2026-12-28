@@ -42,6 +42,12 @@ public interface IDataGridFilterManager
 
     /// <summary>The grid has at least one active filter.</summary>
     bool AnyFilterActive { get; }
+
+    /// <summary>Every row the grid was last given, before any filter; null before the first load.</summary>
+    System.Collections.ICollection? AllRows { get; }
+
+    /// <summary>#13846: takes every row out of the grid and keeps its filters.</summary>
+    void EmptyRows();
 }
 
 /// <summary>
@@ -65,6 +71,10 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
 
     /// <summary>Every row the grid was last given through <see cref="UpdateData"/>, before any filter; null before the first load.</summary>
     public IReadOnlyList<T>? UnfilteredRows => _unfilteredData;
+
+    System.Collections.ICollection? IDataGridFilterManager.AllRows => _unfilteredData;
+
+    public void EmptyRows() => UpdateData([]);
 
     /// <summary>Whether an active filter is set on the named column.</summary>
     public bool HasActiveFilterOn(string columnName) => _filters.TryGetValue(columnName, out var filter) && filter.IsActive;

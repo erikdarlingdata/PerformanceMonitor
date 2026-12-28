@@ -711,6 +711,7 @@ public partial class ViewerServerTab : UserControl
         _partialFailureText = null;
         _pgActivityPass?.Cancel();
         ViewerReadScope.Enter(cancel);
+        BeginLoadMarks(tabIndex);
         try
         {
             /* #9426: the slow-load line names the range this load asked for. */
@@ -821,6 +822,11 @@ public partial class ViewerServerTab : UserControl
                     break;
             }
 
+            if (!cancel.IsCancellationRequested)
+            {
+                ReleaseEarlierMarks(tabIndex);
+            }
+
             /* #9426: wait for the layout and render pass the load's binds queued (the dispatcher's Background priority, behind render and ahead
                of idle), so the line's render share ends when the panel is drawn and not when the loader's own code returned. */
             await timer.SettleLayoutAsync(Dispatcher);
@@ -854,6 +860,7 @@ public partial class ViewerServerTab : UserControl
             var surface = string.IsNullOrEmpty(timer.Surface) ? InnerTabLoadName(tabIndex, InnerTabHeaderAt(tabIndex)) : timer.Surface;
             StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: {surface}", failed?.Phase, failed?.Ms ?? timer.ElapsedMs, ex, hasRange: true));
             ShowOverviewNotLoaded(tabIndex);
+            MarkPageNotLoaded(tabIndex, surface, failed?.Phase, ex);
         }
         finally
         {

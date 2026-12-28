@@ -81,6 +81,7 @@ internal sealed class ChartHoverHelper
         bool enableClickIsolate = true)
     {
         _chart = chart;
+        ByChart.AddOrUpdate(chart, this);
         _unit = unit;
         _enableClickIsolate = enableClickIsolate;
         _displayZone = displayZone;
@@ -160,6 +161,18 @@ internal sealed class ChartHoverHelper
     {
         _popup.IsOpen = false;
         _needsReanchor = true;
+    }
+
+    private static readonly ConditionalWeakTable<ScottPlot.WPF.WpfPlot, ChartHoverHelper> ByChart = new();
+
+    /// <summary>#13846: <see cref="Clear"/> for the helper that hovers <paramref name="chart"/>, if it has one.</summary>
+    public static void ClearFor(ScottPlot.WPF.WpfPlot chart)
+    {
+        if (ByChart.TryGetValue(chart, out var hover))
+        {
+            hover.Clear();
+            hover._popup.IsOpen = false;
+        }
     }
 
     public void Clear()
