@@ -280,7 +280,7 @@ public sealed class DarlingMcpObjectStatsTools
         [Description("Maximum rows to return. Default 75.")] int limit = IndexUsageTop,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetIndexUsage(postgres, server_name, DatabaseFilter.One(database_name), limit, cancellationToken, logger);
+        GetIndexUsage(postgres, server_name, DatabaseFilter.One(database_name), limit, logger, cancellationToken);
 
     /// <summary>
     /// #5245: get_index_usage over a SET of databases (<see cref="DatabaseFilter.All"/> for every database). The page is the
@@ -291,7 +291,7 @@ public sealed class DarlingMcpObjectStatsTools
     /// </summary>
     internal static async Task<string> GetIndexUsage(
         NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, int limit = IndexUsageTop,
-        CancellationToken cancellationToken = default, ILogger? logger = null)
+        ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
