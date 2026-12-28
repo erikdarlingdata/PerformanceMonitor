@@ -2310,7 +2310,7 @@
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#22FFAA00"/>
                                 <Border x:Name="CurrentWaitsFirstCard" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,0,0,4">
-                                    <ui:ChartPanel Title="Total Wait Duration">
+                                    <ui:ChartPanel Title="Average Wait Duration per Collection">
                                         <ScottPlot:WpfPlot x:Name="CurrentWaitsDurationChart"/>
                                     </ui:ChartPanel>
                                 </Border>
