@@ -51,8 +51,22 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
             Assert.Equal((2, false), (window.RuleGrid.Items.Count, window.ChangedAny));
 
             window.PriorityBox.Text = "50";
-            Click(window, "_Save edit");
-            Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny), "the save did not finish");
+            DependencyObject tab = window.RuleGrid;
+            while (tab is not TabItem) tab = LogicalTreeHelper.GetParent(tab);
+            ((TabItem)tab).IsSelected = true;
+            var save = LogicalButtons(window).Single(b => b.Content as string == "_Save edit");
+            Assert.True(await PumpUntilAsync(() => save.IsVisible && Cells(window.RuleGrid).Any()), "the rules tab did not show");
+            var cell = Cells(window.RuleGrid).First();
+            foreach (var (start, end) in new (UIElement, UIElement)[] { (save, save), (cell, window.RuleGrid) })
+            {
+                /* The keyboard goes back to the button, and to the list when the reload replaced the row it was in. An off-screen window does
+                   not lose the focus by itself. */
+                Assert.True(start.Focus());
+                save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                System.Windows.Input.FocusManager.SetFocusedElement(window, null);
+                Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny), "the save did not finish");
+                Assert.Same(end, System.Windows.Input.FocusManager.GetFocusedElement(window));
+            }
         });
 
         var saved = (await _data.GetQueryTagRulesAsync()).Single(r => r.Pattern == "gone*");
@@ -289,6 +303,10 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
                 window.Close();
             }
         }));
+
+    private static System.Collections.Generic.IEnumerable<DataGridCell> Cells(DependencyObject root) =>
+        Enumerable.Range(0, System.Windows.Media.VisualTreeHelper.GetChildrenCount(root)).Select(i => System.Windows.Media.VisualTreeHelper.GetChild(root, i))
+            .SelectMany(c => c is DataGridCell cell ? [cell] : Cells(c));
 
     private static void Click(Window window, string content)
     {

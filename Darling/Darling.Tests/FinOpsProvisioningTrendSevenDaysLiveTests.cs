@@ -344,6 +344,7 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         var facts = await DarlingFinOpsRecommendationsReader.GetEditionFactsAsync(dataSource, ServerId, 30, ct);
         var utilization = await DarlingFinOpsUtilizationReader.GetUtilizationEfficiencyAsync(dataSource, ServerId, 30, ct);
 
+        Assert.False(linksGone && facts!.IsDistributedAgForwarder);
         Assert.Equal((role, inventoryVerdict, role, verdict), (row.AgReplicaRole, metrics[ServerId].ProvisioningStatus, facts?.AgReplicaRole, utilization!.ProvisioningStatus));
     });
 

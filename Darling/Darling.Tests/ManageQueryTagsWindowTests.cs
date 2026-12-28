@@ -55,8 +55,22 @@ public sealed class ManageQueryTagsWindowTests
             Assert.Equal((2, false), (window.RuleGrid.Items.Count, window.ChangedAny));
 
             window.PriorityBox.Text = "50";
-            Click(window, "_Save edit");
-            await UntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny, "the save to finish");
+            DependencyObject tab = window.RuleGrid;
+            while (tab is not TabItem) tab = LogicalTreeHelper.GetParent(tab);
+            ((TabItem)tab).IsSelected = true;
+            var save = Buttons(window).Single(b => b.Content as string == "_Save edit");
+            await UntilAsync(() => save.IsVisible && Cells(window.RuleGrid).Any(), "the rules tab to show");
+            var cell = Cells(window.RuleGrid).First();
+            foreach (var (start, end) in new (UIElement, UIElement)[] { (save, save), (cell, window.RuleGrid) })
+            {
+                /* The keyboard goes back to the button, and to the list when the reload replaced the row it was in. An off-screen window does
+                   not lose the focus by itself. */
+                Assert.True(start.Focus());
+                save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                System.Windows.Input.FocusManager.SetFocusedElement(window, null);
+                await UntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny, "the save to finish");
+                Assert.Same(end, System.Windows.Input.FocusManager.GetFocusedElement(window));
+            }
         });
 
         var saved = (await rules.ListRulesAsync(ct)).Single(r => r.Pattern == "gone*");
@@ -269,6 +283,10 @@ public sealed class ManageQueryTagsWindowTests
                 Application.Current!.Resources.MergedDictionaries.Remove(theme);
             }
         });
+
+    private static IEnumerable<DataGridCell> Cells(DependencyObject root) =>
+        Enumerable.Range(0, System.Windows.Media.VisualTreeHelper.GetChildrenCount(root)).Select(i => System.Windows.Media.VisualTreeHelper.GetChild(root, i))
+            .SelectMany(c => c is DataGridCell cell ? [cell] : Cells(c));
 
     private static void Select(ManageQueryTagsWindow window, string pattern) =>
         window.RuleGrid.SelectedItem = window.RuleGrid.Items.Cast<QueryTagRuleView>().Single(v => v.Pattern == pattern);
