@@ -206,12 +206,9 @@ public partial class FinOpsTab
     private async Task DrillFinOpsToIndexesAsync(string databaseName, string schemaName, string tableName)
     {
         if (string.IsNullOrEmpty(tableName)) return;
-        /* The row can be of the database drilled into before, while the newer one is still read: the drill follows the row. */
         _finopsObjDrillDb = databaseName;
         _finopsObjDrillSchema = schemaName;
         _finopsObjDrillTable = tableName;
-        /* The object rows behind this level are of that database too, so a failed index read keeps them. */
-        ReadParts[FinOpsObjectGrowthDetailGrid].Reading((databaseName, FinOpsObjectHeatmapWindowCombo.Value));
         ShowFinOpsStorageView(FinOpsStorageDrillLevel.Indexes);
         await RunFinOpsLoad(() => LoadFinOpsObjectIndexDetailAsync(databaseName, schemaName, tableName));
     }
@@ -224,7 +221,7 @@ public partial class FinOpsTab
     {
         var server = _server;
         var days = GetFinOpsObjectHeatmapDaysBack();
-        ReadParts[FinOpsObjectGrowthDetailGrid].Reading((databaseName, FinOpsObjectHeatmapWindowCombo.Value));
+        ReadParts[FinOpsObjectGrowthDetailGrid].Reading((databaseName, FinOpsObjectHeatmapWindowCombo.Value), (server.ServerId, databaseName));
         var (level, drilledDb, rangePicked) = (_finopsStorageLevel, _finopsObjDrillDb, StillPicked(server, FinOpsObjectHeatmapWindowCombo));
         return await _finopsObjectGrowthLoads.RunAsync(
             async () =>
@@ -273,13 +270,24 @@ public partial class FinOpsTab
         _finopsObjHeatmapMatrix = _finopsObjHeatmapHandle.Matrix ?? _finopsObjHeatmapMatrix;
     }
 
+    /// <summary>Nothing is known of the drilled database, so the chart has no title and its hover text closes.</summary>
+    private void EmptyFinOpsObjectGrowth()
+    {
+        if (_finopsObjHeatmapPopup is not null) _finopsObjHeatmapPopup.IsOpen = false;
+        if (FinOpsObjectGrowthDetailGrid.ItemsSource is null) return;
+        BindFinOpsObjectGrowth("", [], []);
+        FinOpsObjectGrowthHeatmapChart.Plot.Title("");
+        FinOpsObjectGrowthHeatmapChart.Refresh();
+    }
+
     private async Task<bool> LoadFinOpsObjectIndexDetailAsync(string databaseName, string schemaName, string tableName)
         => await LoadFinOpsObjectIndexDetailTimedAsync(databaseName, schemaName, tableName, null);
 
     private async Task<bool> LoadFinOpsObjectIndexDetailTimedAsync(string databaseName, string schemaName, string tableName, ViewerLoadTimer? timer)
     {
         var server = _server;
-        ReadParts[FinOpsObjectIndexDetailGrid].Reading((databaseName, schemaName, tableName));
+        var table = (server.ServerId, databaseName, schemaName, tableName);
+        ReadParts[FinOpsObjectIndexDetailGrid].Reading(table, table);
         var drilled = (_finopsStorageLevel, _finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable);
         return await _finopsObjectIndexLoads.RunAsync(
             () => ViewerServerTab.Timed(timer, "index detail read", _dataService.GetObjectIndexDetailWithNoteAsync(server.ServerId, databaseName, schemaName, tableName, cancellationToken: ViewerReadScope.Current)),

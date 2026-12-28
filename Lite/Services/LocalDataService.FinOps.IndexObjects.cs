@@ -446,7 +446,7 @@ ORDER BY lower(database_name), database_name";
     // ============================================
 
     /// <summary>
-    /// The object-growth heatmap drill (#1138): top-N objects in one database by reserved-MB growth, then their daily series
+    /// The object-growth heatmap drill (#1138): top-N objects in one database by reserved-MB growth, then size, and the daily series
     /// for those only. A day shows its last snapshot, so a table missing from that one has no value that day (#13332). Days are counted in <paramref name="dayZone"/> (<see cref="DisplayDays"/>, UTC when null) so the
     /// columns match the page's clock.
     /// </summary>
@@ -461,24 +461,43 @@ ORDER BY lower(database_name), database_name";
         var objects = new List<ObjectSizeGrowthRow>();
         var samples = new List<FinOpsObjectDaySample>();
 
-        /* The window's newest sample, read first so the days table runs through it: the collector can stamp a sample after this
-           read took its clock, and a sample at or after the last day's end would otherwise match no day and leave the heatmap while
-           the summary's bounds already count it. A trailing day with no sample adds no column. */
-        DateTime? latestTime;
+        /* The window's snapshots, one row per snapshot and table, read once: each use of the view opens every archive file again
+           (#13831). The reads below use this table, which goes with the connection. */
+        using (var snapshotsCommand = connection.CreateCommand())
+        {
+            snapshotsCommand.CommandText = @"
+CREATE OR REPLACE TEMP TABLE object_growth_snapshots AS
+SELECT collection_time, schema_name, table_name,
+    SUM(reserved_mb) AS reserved_mb,
+    SUM(used_mb) AS used_mb,
+    MAX(total_rows) AS total_rows,
+    COUNT(*) AS index_count
+FROM v_index_object_stats
+WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3
+GROUP BY collection_time, schema_name, table_name";
+            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
+            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = databaseName });
+            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = windowStart });
+            await snapshotsCommand.ExecuteNonQueryAsync();
+        }
+
+        /* The days table runs through the newest snapshot, because the collector can stamp one after this read took its clock.
+           A trailing day with no sample adds no column. */
+        DateTime? latestTime = null;
+        DateTime? earliestTime = null;
         using (var boundsCommand = connection.CreateCommand())
         {
-            boundsCommand.CommandText = @"
-SELECT MAX(collection_time)
-FROM v_index_object_stats
-WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3";
-            boundsCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
-            boundsCommand.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            boundsCommand.Parameters.Add(new DuckDBParameter { Value = windowStart });
-            latestTime = await boundsCommand.ExecuteScalarAsync() is DateTime latest ? latest : null;
+            boundsCommand.CommandText = "SELECT MAX(collection_time), MIN(collection_time) FROM object_growth_snapshots";
+            using var reader = await boundsCommand.ExecuteReaderAsync();
+            if (await reader.ReadAsync() && !reader.IsDBNull(0))
+            {
+                latestTime = reader.GetDateTime(0);
+                earliestTime = reader.GetDateTime(1);
+            }
         }
 
         /* No row in the window: both reads below would match nothing. */
-        if (latestTime is not DateTime newest)
+        if (latestTime is not DateTime newest || earliestTime is not DateTime oldest)
         {
             return (objects, samples);
         }
@@ -489,26 +508,15 @@ WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3";
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $@"
-WITH bounds AS (
-    SELECT MAX(collection_time) AS latest_time, MIN(collection_time) AS earliest_time
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3
-),
-latest AS (
-    SELECT schema_name, table_name,
-        SUM(reserved_mb) AS cur_reserved_mb,
-        SUM(used_mb) AS cur_used_mb,
-        MAX(total_rows) AS cur_rows,
-        COUNT(*) AS index_count
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time = (SELECT latest_time FROM bounds)
-    GROUP BY schema_name, table_name
+WITH latest AS (
+    SELECT schema_name, table_name, reserved_mb AS cur_reserved_mb, used_mb AS cur_used_mb, total_rows AS cur_rows, index_count
+    FROM object_growth_snapshots
+    WHERE collection_time = $1
 ),
 earliest AS (
-    SELECT schema_name, table_name, SUM(reserved_mb) AS e_reserved_mb
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time = (SELECT earliest_time FROM bounds)
-    GROUP BY schema_name, table_name
+    SELECT schema_name, table_name, reserved_mb AS e_reserved_mb
+    FROM object_growth_snapshots
+    WHERE collection_time = $2
 )
 SELECT
     l.schema_name,
@@ -518,16 +526,15 @@ SELECT
     l.cur_rows,
     l.index_count,
     CASE
-        WHEN (SELECT latest_time FROM bounds) = (SELECT earliest_time FROM bounds) THEN NULL
+        WHEN $1 = $2 THEN NULL
         ELSE l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0)
     END AS growth_mb
 FROM latest l
 LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table_name
-ORDER BY growth_mb DESC NULLS LAST, l.schema_name, l.table_name
+ORDER BY growth_mb DESC NULLS LAST, l.cur_reserved_mb DESC NULLS LAST, l.schema_name, l.table_name
 LIMIT {topN}";
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+            command.Parameters.Add(new DuckDBParameter { Value = newest });
+            command.Parameters.Add(new DuckDBParameter { Value = oldest });
 
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -551,46 +558,28 @@ LIMIT {topN}";
             }
         }
 
-        // Query 2 — daily reserved-MB series for the same ranked top-N (ranking recomputed as a CTE; DuckDB
-        // .NET returns one result set per command, so this is a second command rather than NextResult()).
+        if (objects.Count == 0)
+        {
+            return (objects, samples);
+        }
+
+        // Query 2: the daily reserved-MB series of the tables Query 1 found.
         using (var command = connection.CreateCommand())
         {
+            var ranked = string.Join(", ", objects.Select((_, i) => $"(${1 + i * 2}, ${2 + i * 2})"));
             command.CommandText = $@"
-WITH bounds AS (
-    SELECT MAX(collection_time) AS latest_time, MIN(collection_time) AS earliest_time
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3
-),
-latest AS (
-    SELECT schema_name, table_name, SUM(reserved_mb) AS cur_reserved_mb
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time = (SELECT latest_time FROM bounds)
-    GROUP BY schema_name, table_name
-),
-earliest AS (
-    SELECT schema_name, table_name, SUM(reserved_mb) AS e_reserved_mb
-    FROM v_index_object_stats
-    WHERE server_id = $1 AND database_name = $2 AND collection_time = (SELECT earliest_time FROM bounds)
-    GROUP BY schema_name, table_name
-),
-ranked AS (
-    SELECT l.schema_name, l.table_name,
-        l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0) AS growth_mb
-    FROM latest l
-    LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table_name
-    ORDER BY growth_mb DESC NULLS LAST, l.schema_name, l.table_name
-    LIMIT {topN}
+WITH ranked(schema_name, table_name) AS (
+    VALUES {ranked}
 ),
 days(day, start_utc, end_utc) AS (
     VALUES {DayBucketValues(DisplayDays(windowStart, daysEnd, dayZone))}
 ),
 /* One row per snapshot and ranked table, and one row (NULL names) for all other tables, which keeps every snapshot of the database visible in one pass (#13332). */
 per_snapshot AS (
-    SELECT ios.collection_time, r.schema_name, r.table_name, SUM(ios.reserved_mb) AS reserved_mb
-    FROM v_index_object_stats ios
-    LEFT JOIN ranked r ON r.schema_name = ios.schema_name AND r.table_name = ios.table_name
-    WHERE ios.server_id = $1 AND ios.database_name = $2 AND ios.collection_time >= $3
-    GROUP BY ios.collection_time, r.schema_name, r.table_name
+    SELECT s.collection_time, r.schema_name, r.table_name, SUM(s.reserved_mb) AS reserved_mb
+    FROM object_growth_snapshots s
+    LEFT JOIN ranked r ON r.schema_name = s.schema_name AND r.table_name = s.table_name
+    GROUP BY s.collection_time, r.schema_name, r.table_name
 ),
 /* A size is a stock, so a day shows its last snapshot and never a sum over snapshots. */
 per_day AS (
@@ -609,9 +598,11 @@ SELECT
 FROM per_day
 WHERE collection_time = last_time AND table_name IS NOT NULL
 ORDER BY schema_name, table_name, the_day";
-            command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+            foreach (var o in objects)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = o.SchemaName });
+                command.Parameters.Add(new DuckDBParameter { Value = o.TableName });
+            }
 
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())

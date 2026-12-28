@@ -287,6 +287,21 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
         Assert.Null(row.Size30dAgoNote);
     }
 
+    /// <summary>#13831: databases of equal growth are listed by current size, largest first.</summary>
+    [Fact]
+    public async Task DatabasesOfEqualGrowth_AreListedByCurrentSize()
+    {
+        foreach (var (database, size) in new[] { ("a_small", 10.0), ("b_large", 900.0), ("c_middle", 300.0) })
+        {
+            await SeedAsync(database, size, 30);
+            await SeedAsync(database, size, 0);
+        }
+
+        var rows = await new LocalDataService(_duckDb).GetStorageGrowthAsync(ServerId);
+
+        Assert.Equal(["b_large", "c_middle", "a_small"], rows.Select(r => r.DatabaseName).ToArray());
+    }
+
     [Fact]
     public async Task ASampleOver1DayFromTheMark_IsNotABaseline()
     {

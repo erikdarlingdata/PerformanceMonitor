@@ -125,11 +125,11 @@ public sealed class FinOpsStorageGrowthViewTests
     }
 
     [Fact]
-    public void OrderDatabases_NullsLast_InBothGrowthKeys_ThenName_FromAReversedInput()
+    public void OrderDatabases_NullsLast_InBothGrowthKeys_ThenSize_ThenName_FromAReversedInput()
     {
-        var input = new[] { Db("z", null, null), Db("a", 5m, 1m), Db("b", 5m, 1m), Db("c", 5m, null), Db("d", 5m, 9m), Db("e", -3m, 0m), Db("y", null, 4m) };
+        var input = new[] { Db("z", null, null), Db("a", 5m, 1m), Db("b", 5m, 1m), Db("c", 5m, null), Db("d", 5m, 9m), Db("e", -3m, 0m), Db("y", null, 4m), Db("big", 5m, 1m) with { CurrentSizeMb = 1_000_000m } };
         var ordered = DarlingMcpFinOpsTools.OrderStorageGrowthDatabases(input.Reverse()).Select(r => r.DatabaseName).ToArray();
-        Assert.Equal(new[] { "d", "a", "b", "c", "e", "y", "z" }, ordered);
+        Assert.Equal(new[] { "d", "big", "a", "b", "c", "e", "y", "z" }, ordered);
     }
 
     [Fact]
@@ -149,11 +149,11 @@ public sealed class FinOpsStorageGrowthViewTests
     }
 
     [Fact]
-    public void RankObjects_CountsNullGrowthAsZero_ThenKeyOrdinal_AndCutsAtLimit()
+    public void RankObjects_CountsNullGrowthAsZero_ThenTheReadsOrder_AndCutsAtLimit()
     {
         ObjectSizeGrowthDto O(string t, decimal? g) => new("dbo", t, 1m, 1m, 1, 1, g, null, null);
-        var (ranked, truncated) = DarlingMcpFinOpsTools.RankStorageGrowthObjects(new[] { O("d", -2m), O("c", null), O("b", 0m), O("a", 7m) }.Reverse().ToList(), 3);
-        Assert.Equal(new[] { "a", "b", "c" }, ranked.Select(o => o.TableName).ToArray());
+        var (ranked, truncated) = DarlingMcpFinOpsTools.RankStorageGrowthObjects(new[] { O("d", -2m), O("c", null), O("b", 0m), O("a", 7m) }, 3);
+        Assert.Equal(new[] { "a", "c", "b" }, ranked.Select(o => o.TableName).ToArray());
         Assert.True(truncated);
     }
 

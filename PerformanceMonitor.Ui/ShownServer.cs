@@ -25,6 +25,9 @@ public sealed class ShownServer
     private bool _any;
     private int? _serverId;
 
+    /// <summary>True while a server's figures are on screen.</summary>
+    public bool Any => _any;
+
     /// <summary>A read of <paramref name="serverId"/> is on screen.</summary>
     public void Read(int? serverId)
     {
