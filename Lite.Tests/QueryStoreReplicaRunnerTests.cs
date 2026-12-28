@@ -601,20 +601,36 @@ public sealed class QueryStoreReplicaRunnerTests : IDisposable
 
     /// <summary>
     /// #13932: the stored row is four hours old, further back than the watermark read looks. With the newest run as old, the range between
-    /// was skipped and is a hole. With a run ten minutes ago the database is only idle.
+    /// was skipped and is a hole. With a run ten minutes ago the database is only idle, also when the archive-and-reset has just emptied
+    /// the live log. A run that says it failed to read the database is no such run.
     /// </summary>
     [Theory]
-    [InlineData(3, 240, true)]
-    [InlineData(3, 10, false)]
-    [InlineData(5, 240, true)]
-    [InlineData(5, 10, false)]
-    public async Task AfterAPause_TheSkippedRangeIsAHole_AndAnIdleDatabaseHasNone(int engineEdition, int runMinutesAgo, bool holeExpected)
+    [InlineData(3, 240, false, false, true)]
+    [InlineData(3, 10, false, false, false)]
+    [InlineData(5, 240, false, false, true)]
+    [InlineData(5, 10, false, false, false)]
+    [InlineData(3, 10, true, false, true)]
+    [InlineData(3, 240, false, true, true)]
+    [InlineData(3, 10, false, true, false)]
+    [InlineData(3, 10, true, true, true)]
+    public async Task AfterAPause_TheSkippedRangeIsAHole_AndAnIdleDatabaseHasNone(
+        int engineEdition, int runMinutesAgo, bool runFailedToReadIt, bool archived, bool holeExpected)
     {
         var f = await IdleDatabaseWithStaleWatermarkAsync(TimeSpan.FromHours(4), engineEdition);
         var pausedAt = Truncate(DateTime.UtcNow.AddHours(-4));
         await SetWatermarkAsync(f, pausedAt);
         await SetTimeAsync(f, "query_store_stats", pausedAt);
         await SetTimeAsync(f, "collection_log", DateTime.UtcNow.AddMinutes(-runMinutesAgo));
+        if (runFailedToReadIt)
+        {
+            await NameInTheRunNoteAsync(f, Sales);
+        }
+
+        if (archived)
+        {
+            Assert.True(await new ArchiveService(f.DuckDb, Path.Combine(_tempDir, "archive")).ArchiveAllAndResetAsync());
+        }
+
         Restart(f, engineEdition);
 
         await RunAsync(f);
@@ -629,6 +645,18 @@ public sealed class QueryStoreReplicaRunnerTests : IDisposable
         Assert.NotNull(hole);
         Assert.Equal(pausedAt, hole!.Value.From);
         Assert.InRange(hole.Value.To, pausedAt.AddHours(3), DateTime.UtcNow.AddHours(-1));
+    }
+
+    /// <summary>Makes every logged run of the server say that it failed to read <paramref name="database"/>.</summary>
+    private static async Task NameInTheRunNoteAsync(Fixture f, string database)
+    {
+        using var connection = f.DuckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE collection_log SET error_message = $1 WHERE server_id = $2";
+        command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = EnumeratedCollectorDriver.BuildPartialFailureNote(1, 2, [database], "boom") });
+        command.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = f.ServerId });
+        Assert.True(await command.ExecuteNonQueryAsync() > 0);
     }
 
     /// <summary>Moves the collection time of the server's rows in one table.</summary>

@@ -282,16 +282,19 @@ public sealed class QueryStoreReplicaRunnerLiveTests
     /// <summary>
     /// #13932: a database whose newest row is older than the watermark read looks. When the newest good run did not read the database up
     /// to the last hour, the range between is a hole. It starts at the row, or an hour before that run when the run read the database later.
+    /// A run that names only the first failed databases can hide this one, so after a restart the last run with a full list decides.
     /// </summary>
     [Theory]
-    [InlineData(240, 240, false, null, 240)]
-    [InlineData(240, 10, false, null, null)]
-    [InlineData(600, 240, false, null, 300)]
-    [InlineData(240, 10, true, null, 240)]
-    [InlineData(600, 10, true, 20, null)]
-    [InlineData(600, 10, true, 240, 300)]
+    [InlineData(240, 240, null, null, 240)]
+    [InlineData(240, 10, null, null, null)]
+    [InlineData(600, 240, null, null, 300)]
+    [InlineData(240, 10, Db, null, 240)]
+    [InlineData(600, 10, Db, 20, null)]
+    [InlineData(600, 10, Db, 240, 300)]
+    [InlineData(600, 10, "A, B, C, and 1 more", 240, 300)]
+    [InlineData(600, 10, "A, B, C, and 1 more", null, null)]
     public async Task AfterAPause_TheSkippedRangeIsAHole_AndADatabaseReadSinceHasNone(
-        int rowMinutesAgo, int runMinutesAgo, bool runFailedToReadIt, int? earlierRunMinutesAgo, int? holeStartMinutesAgo)
+        int rowMinutesAgo, int runMinutesAgo, string? failedInRun, int? earlierRunMinutesAgo, int? holeStartMinutesAgo)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13932 runner pins.");
         var token = TestContext.Current.CancellationToken;
@@ -314,9 +317,9 @@ public sealed class QueryStoreReplicaRunnerLiveTests
             Assert.True(await age.ExecuteNonQueryAsync(token) > 0);
         }
 
-        var note = runFailedToReadIt
-            ? string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, Db, "boom")
-            : null;
+        var note = failedInRun is null
+            ? null
+            : string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 4, 9, failedInRun, "boom");
         await LogGoodRunAsync(rig, now.AddMinutes(-runMinutesAgo), note, token);
         if (earlierRunMinutesAgo is int earlier)
         {
