@@ -8,6 +8,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -140,57 +142,20 @@ public static class DarlingPgStatementReader
     /// credits cumulatives, <c>delta_calls = 0</c> adds nothing (#7909).
     /// <para>LAG partitions on the full identity (queryid, database_id, user_id, toplevel), as deltas are keyed, then
     /// rolls up to (queryid, database_id). The high-water marks stay MAX.</para>
-    /// <para><c>window_total_exec_time_ms</c> (#3541 A7, #10418) is <c>SUM(total_ms) OVER ()</c> in <c>top</c>, after
-    /// HAVING and <c>$5</c> and before LIMIT, so it covers every passing shape.</para>
+    /// <para><c>window_total_exec_time_ms</c> (#3541 A7, #10418) is <c>$7</c>, the rank statement's total over every
+    /// passing shape before its cap.</para>
     /// <para>#8054: text is joined after ranking and cap. The text store's PK (server_id, queryid) cannot multiply
     /// rows.</para>
-    /// <para>#10418: <c>grp</c> ranks on stored deltas alone, and <c>in_window</c>/<c>seed</c> read only the top keys by
-    /// semi-join with <c>IS NOT DISTINCT FROM</c>. The seed match is plain equality, so a NULL <c>database_id</c> series has
-    /// no seed row. Ties at the cap are arbitrary.</para>
-    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap (page: caller's limit, unpaged:
-    /// <see cref="PgTopQueriesGridRowCap"/>).</para>
+    /// <para>#13854: the keys come from a rank statement (<see cref="BuildRankSql"/>) as <c>$5</c>/<c>$6</c>. As values, not a
+    /// CTE, they filter inside the scan of each chunk and the scan can run in parallel. The pair test keeps the exact keys,
+    /// NULL <c>database_id</c> included. The seed match is plain equality, so a NULL <c>database_id</c> series has no seed row.</para>
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 row cap, $5/$6 the kept keys as parallel arrays of queryid and
+    /// database_id, $7 the window's total, $8 whether the window carries WAL.</para>
     /// </summary>
-    private static string BuildPgTopQueriesSql(string topCte) =>
-        BuildPgTopQueriesSql(topCte, "ranked", """
-            ORDER BY SUM(delta_total_exec_time_ms) DESC
-            LIMIT $4
-            )
-            """, "", "ranked");
-
-    private static string BuildPgTopQueriesSql(string topCte, string rankedName, string rankedTail, string finalExtra, string fromRanked) => $"""
-        /* #10418: rank first. The rank reads only the stored delta_total_exec_time_ms, which needs no LAG, so the group pass and the cap run
-           over six narrow columns of the window's rows, and the keys that survive the cap (top, one row per kept key, with the window total
-           over every kept key before the cap) are all the seed, the seven LAG differences and the database-name aggregate below ever read.
-           Before this, every stored sample of the server in the window was differenced and sorted to rank 25 keys. HAVING and the $5 service
-           filter sit here, before the cap, as they did on the final aggregate. */
-        WITH grp AS (
-            SELECT
-                differenced.queryid AS queryid,
-                differenced.database_id AS database_id,
-                SUM(differenced.delta_total_exec_time_ms) AS total_ms,
-                /* #12244: whether any row of this key carries a cumulative WAL figure above zero. top reduces it to one flag over the keys grp kept. */
-                bool_or({WalReportedRowSql}) AS reports_wal
-            FROM (SELECT queryid, database_id, user_id, delta_total_exec_time_ms, wal_bytes, wal_records
-                  FROM pg_statement_stats
-                  WHERE server_id = $1
-                  AND   collection_time > $2
-                  AND   collection_time <= $3
-                  /* #12088: the wait sampler's own sleep is idle time, not load, so it is out of the page and out of the window total
-                     ($5 true keeps every other service statement). Per entry, so an application's own pg_sleep stays. in_window and seed
-                     carry the same test, so a key's figures never include the sleep. */
-                  AND   {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats("pg_statement_stats")}) AS differenced
-            LEFT JOIN collect.pg_statement_text AS t
-                   ON  t.server_id = $1
-                   AND t.queryid = differenced.queryid
-            GROUP BY differenced.queryid, differenced.database_id
-            HAVING SUM(differenced.delta_total_exec_time_ms) > 0
-            AND   ($5 OR NOT {IsServiceStatementSql})
-        ),
-        {topCte}
+    private static string BuildFiguresSql(string rankedName, string rankedTail, string finalExtra, string fromRanked) => $"""
         /* #12244: the one-row flag WalBytesWindowSql reads. False when no statement of the window carries a WAL figure above zero, which is how a server that accounts none (Aurora) reads. */
-        wal_signal AS (
-            SELECT coalesce(bool_or(window_reports_wal), false) AS window_reports_wal
-            FROM top
+        WITH wal_signal AS (
+            SELECT $8::boolean AS window_reports_wal
         ),
         in_window AS (
             SELECT
@@ -224,8 +189,7 @@ public static class DarlingPgStatementReader
             AND   collection_time > $2
             AND   collection_time <= $3
             AND   {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats("p")}
-            /* #10418: only the ranked keys. A semi-join with IS NOT DISTINCT FROM, so a NULL database_id key keeps its rows. */
-            AND   EXISTS (SELECT 1 FROM top AS k WHERE k.queryid = p.queryid AND k.database_id IS NOT DISTINCT FROM p.database_id)
+            AND   {KeptKeysSql}
         ),
         /* #7909: each series' latest stored row before the window, the baseline the first in-window sample's block and
            WAL increments are taken against. The collector stores a row only for a pass with new calls, and
@@ -266,7 +230,7 @@ public static class DarlingPgStatementReader
             AND   p.collection_time <= $2
             AND   p.collection_time >= $2 - {SeedLookbackSql}
             AND   {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats("p")}
-            AND   EXISTS (SELECT 1 FROM top AS k WHERE k.queryid = p.queryid AND k.database_id IS NOT DISTINCT FROM p.database_id)
+            AND   {KeptKeysSql}
             AND   EXISTS (SELECT 1
                           FROM in_window AS w
                           WHERE w.queryid = p.queryid
@@ -378,9 +342,8 @@ public static class DarlingPgStatementReader
             CASE WHEN COUNT(raw_sum_sq_exec_time) = 0 OR coalesce(SUM(delta_calls) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL), 0) = 0 THEN NULL
                  ELSE CAST(SUM(delta_total_exec_time_ms) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL) AS double precision)
                       / SUM(delta_calls) FILTER (WHERE d_sum_sq_exec_time IS NOT NULL) END AS mean_exec_time_ms,
-            /* #3541 A7: the WINDOW's total, not the page's - see the remarks. Computed in top (#10418), a window aggregate over
-               the grouped rows before its LIMIT, so it is the same on every row. */
-            (SELECT MAX(window_total_exec_time_ms) FROM top) AS window_total_exec_time_ms,
+            /* #3541 A7: the WINDOW's total, not the page's - see the remarks. The rank statement takes it before its LIMIT (#10418). */
+            $7::bigint AS window_total_exec_time_ms,
             /* #7567: the service's own statement, decided per (user_id, database_id) ENTRY against the list the text fetch
                stored, over the entries that carried time in the window. Every one must be the service's, so a queryid the
                application also runs under another login is not flagged. */
@@ -392,8 +355,8 @@ public static class DarlingPgStatementReader
                 FILTER (WHERE differenced.database_name IS NOT NULL))[1] AS database_name
         FROM differenced
         CROSS JOIN wal_signal
-        /* #8054: joined here for own_entries alone, the small column is_service_statement reads. The $5 filter and the cap now run in
-           grp and top (#10418), which join it the same way. The text column is not referenced under the aggregate, so a stored
+        /* #8054: joined here for own_entries alone, the small column is_service_statement reads. The service filter and the cap run in
+           the rank statement (#10418), which joins it the same way. The text column is not referenced under the aggregate, so a stored
            statement's text is never fetched per sample. */
         LEFT JOIN collect.pg_statement_text AS t
                ON  t.server_id = $1
@@ -443,74 +406,113 @@ public static class DarlingPgStatementReader
         """;
 
     /// <summary>
-    /// The top-queries read as it has always run: the window's first <c>$4</c> keys by execution time. $1 server_id, $2/$3 window,
-    /// $4 row cap, $5 whether the service's own statements stay in.
+    /// The keys of the page, one row per (queryid, database_id) with the window's total and its WAL flag. <paramref name="tail"/>
+    /// is what follows <c>grp</c>: the pin, order and cap of one read. HAVING and the service filter run before that cap.
+    /// <para>It reads only the stored <c>delta_total_exec_time_ms</c>, which needs no LAG, over six narrow columns (#10418).</para>
+    /// <para>$1 server_id, $2/$3 window (naive UTC), $4 whether the service's own statements stay in.</para>
     /// </summary>
-    public static readonly string PgTopQueriesSql = BuildPgTopQueriesSql("""
-        top AS (
-            SELECT queryid, database_id, CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
-                   /* #12244: like the window total, a window aggregate over every key grp kept (rows after the window start, sampler sleep out, execution time above zero, service statements only when $5), taken before the cap, so a writer that is not on the page still counts. */
-                   bool_or(reports_wal) OVER () AS window_reports_wal
-            FROM grp
-            ORDER BY total_ms DESC, queryid, database_id
-            LIMIT $4
-        ),
+    private static string BuildRankSql(string tail) => $"""
+        WITH grp AS (
+            SELECT
+                differenced.queryid AS queryid,
+                differenced.database_id AS database_id,
+                SUM(differenced.delta_total_exec_time_ms) AS total_ms,
+                /* #12244: whether any row of this key carries a cumulative WAL figure above zero. The tail reduces it to one flag over the keys grp kept. */
+                bool_or({WalReportedRowSql}) AS reports_wal
+            FROM (SELECT queryid, database_id, user_id, delta_total_exec_time_ms, wal_bytes, wal_records
+                  FROM pg_statement_stats
+                  WHERE server_id = $1
+                  AND   collection_time > $2
+                  AND   collection_time <= $3
+                  /* #12088: the wait sampler's own sleep is idle time, not load, so it is out of the page and out of the window total
+                     ($4 true keeps every other service statement). Per entry, so an application's own pg_sleep stays. in_window and seed
+                     carry the same test, so a key's figures never include the sleep. */
+                  AND   {PerformanceMonitor.Collectors.PgWaitSamplingCollector.NotSamplerSleepOnStats("pg_statement_stats")}) AS differenced
+            LEFT JOIN collect.pg_statement_text AS t
+                   ON  t.server_id = $1
+                   AND t.queryid = differenced.queryid
+            GROUP BY differenced.queryid, differenced.database_id
+            HAVING SUM(differenced.delta_total_exec_time_ms) > 0
+            AND   ($4 OR NOT {IsServiceStatementSql})
+        )
+        {tail}
+        """;
+
+    /// <summary>The window total and the WAL flag, window aggregates over every key <c>grp</c> kept, so a statement that is not on the page still counts (#12244).</summary>
+    private const string RankTotalsSql =
+        "CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms, bool_or(reports_wal) OVER () AS window_reports_wal";
+
+    /// <summary>
+    /// The rows of the kept keys, over <c>pg_statement_stats AS p</c>. The ANY is implied by the pair test and is there for the scan,
+    /// which can apply a constant list but not a join (#13854). NULL <c>database_id</c> matches NULL.
+    /// </summary>
+    private const string KeptKeysSql =
+        "p.queryid = ANY ($5::bigint[]) AND EXISTS (SELECT 1 FROM unnest($5::bigint[], $6::bigint[]) AS k(queryid, database_id) "
+        + "WHERE k.queryid = p.queryid AND k.database_id IS NOT DISTINCT FROM p.database_id)";
+
+    /// <summary>The page's keys: the window's first <c>$5</c> by execution time. Other parameters: <see cref="BuildRankSql"/>.</summary>
+    public static readonly string PgTopQueriesRankSql = BuildRankSql($"""
+        SELECT queryid, database_id, {RankTotalsSql}
+        FROM grp
+        ORDER BY total_ms DESC, queryid, database_id
+        LIMIT $5
         """);
 
     /// <summary>
-    /// #12273: the same read pinned to one queryid in <c>$6</c> (every database that ran it), for the single-query page. The pin sits
-    /// AFTER the window aggregates and BEFORE the cap, so the id is returned even when it ranks below <c>$4</c>, and
-    /// <c>window_total_exec_time_ms</c> and the WAL flag stay the whole window's. <c>$5</c> still applies.
+    /// #12273: the same keys pinned to one queryid in <c>$6</c> (every database that ran it), for the single-query page. The pin sits
+    /// AFTER the window aggregates and BEFORE the cap, so the id is returned even when it ranks below <c>$5</c>, and
+    /// <c>window_total_exec_time_ms</c> and the WAL flag stay the whole window's. <c>$4</c> still applies.
     /// </summary>
-    public static readonly string PgTopQueriesPinnedSql = BuildPgTopQueriesSql("""
-        top AS (
-            SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal
-            FROM (SELECT queryid, database_id, total_ms,
-                         CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
-                         bool_or(reports_wal) OVER () AS window_reports_wal
-                  FROM grp) AS windowed
-            WHERE queryid = $6
-            ORDER BY total_ms DESC
-            LIMIT $4
-        ),
+    public static readonly string PgTopQueriesPinnedRankSql = BuildRankSql($"""
+        SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal
+        FROM (SELECT queryid, database_id, total_ms, {RankTotalsSql} FROM grp) AS windowed
+        WHERE queryid = $6
+        ORDER BY total_ms DESC
+        LIMIT $5
         """);
 
+    /// <summary>#12291: every database that ran the queryid in <c>$5</c>, with no cap: <see cref="PgQueryDetailStatementsSql"/> counts them all.</summary>
+    public static readonly string PgQueryDetailRankSql = BuildRankSql($"""
+        SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal
+        FROM (SELECT queryid, database_id, {RankTotalsSql} FROM grp) AS windowed
+        WHERE queryid = $5
+        """);
+
+    /// <summary>The figures of the keys <see cref="PgTopQueriesRankSql"/> or <see cref="PgTopQueriesPinnedRankSql"/> returned. Parameters: <see cref="BuildFiguresSql"/>.</summary>
+    public static readonly string PgTopQueriesSql = BuildFiguresSql("ranked", """
+            ORDER BY SUM(delta_total_exec_time_ms) DESC
+            LIMIT $4
+            )
+            """, "", "ranked");
+
     /// <summary>
-    /// #12291: the single-query page's pinned read, so at most <c>$4</c> rows and texts leave the store. $1 server_id,
-    /// $2/$3 window, $4 cap, $5 keep service statements, $6 queryid, $7 database (NULL = all). <c>ranked_all</c> has
+    /// #12291: the single-query page's figures over the keys of <see cref="PgQueryDetailRankSql"/>, so at most <c>$4</c> rows and texts
+    /// leave the store. $1 to $8 as in <see cref="BuildFiguresSql"/>, $9 database (NULL = all). <c>ranked_all</c> has
     /// no cap or text, <c>summary</c> counts it, and the left join returns one NULL-queryid summary row on no match.
     /// </summary>
-    public static readonly string PgQueryDetailStatementsSql = BuildPgTopQueriesSql("""
-        top AS (
-            SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal
-            FROM (SELECT queryid, database_id,
-                         CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms,
-                         bool_or(reports_wal) OVER () AS window_reports_wal
-                  FROM grp) AS windowed
-            WHERE queryid = $6
-        ),
-        """, "ranked_all", """
+    public static readonly string PgQueryDetailStatementsSql = BuildFiguresSql(
+        "ranked_all", """
             )
             , summary AS (
                 SELECT
                     COUNT(*) AS all_count,
                     coalesce(bool_and(is_service_statement), false) AS all_service,
-                    COUNT(*) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS matched_count,
-                    CAST(SUM(calls) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_calls,
-                    CAST(SUM(total_exec_time_ms) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_total_exec_time_ms,
-                    CAST(SUM(rows_returned) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_rows_returned,
-                    CAST(SUM(shared_blks_hit) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_shared_blks_hit,
-                    CAST(SUM(shared_blks_read) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_shared_blks_read,
-                    CAST(SUM(temp_blks_read) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_temp_blks_read,
-                    CAST(SUM(temp_blks_written) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_temp_blks_written,
-                    CAST(SUM(wal_bytes) FILTER (WHERE ($7::text IS NULL OR database_name = $7)) AS bigint) AS sum_wal_bytes,
-                    coalesce((SELECT MAX(window_total_exec_time_ms) FROM top), 0) AS detail_window_total
+                    COUNT(*) FILTER (WHERE ($9::text IS NULL OR database_name = $9)) AS matched_count,
+                    CAST(SUM(calls) FILTER (WHERE ($9::text IS NULL OR database_name = $9)) AS bigint) AS sum_calls,
+                    CAST(SUM(total_exec_time_ms) FILTER (WHERE ($9::text IS NULL OR database_name = $9)) AS bigint) AS sum_total_exec_time_ms,
+                    CAST(SUM(rows_returned) FILTER (WHERE ($9::text IS NULL OR database_name = $9)) AS bigint) AS sum_rows_returned,
+                    CAST(SUM(shared_blks_hit) FILTER (WHERE ($9::text IS NULL OR database_name = $9)) AS bigint) AS sum_shared_blks_hit,
+                    CAST(SUM(shared_blks_read) FILTER (WHERE ($9::text IS NULL OR database_name = $9)) AS bigint) AS sum_shared_blks_read,
+                    CAST(SUM(temp_blks_read) FILTER (WHERE ($9::text IS NULL OR database_name = $9)) AS bigint) AS sum_temp_blks_read,
+                    CAST(SUM(temp_blks_written) FILTER (WHERE ($9::text IS NULL OR database_name = $9)) AS bigint) AS sum_temp_blks_written,
+                    CAST(SUM(wal_bytes) FILTER (WHERE ($9::text IS NULL OR database_name = $9)) AS bigint) AS sum_wal_bytes,
+                    $7::bigint AS detail_window_total
                 FROM ranked_all
             ),
             ranked AS (
                 SELECT *
                 FROM ranked_all
-                WHERE ($7::text IS NULL OR database_name = $7)
+                WHERE ($9::text IS NULL OR database_name = $9)
                 ORDER BY total_exec_time_ms DESC
                 LIMIT $4
             )
@@ -548,14 +550,16 @@ public static class DarlingPgStatementReader
         var matchedCount = 0;
         var reportsWal = false;
         var totals = new PgStatementDetailTotals(0, 0, 0, 0, 0, 0, 0, null);
-        await using var command = postgres.CreateCommand(PgQueryDetailStatementsSql);
-        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-        command.Parameters.AddWithValue(serverId);
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(limit);
-        command.Parameters.AddWithValue(true);
-        command.Parameters.AddWithValue(queryId);
+        var clock = Stopwatch.StartNew();
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        var kept = await ReadKeptKeysAsync(connection, transaction, PgQueryDetailRankSql, SecondsLeft(clock), serverId, startUtc, endUtc, true, [queryId], cancellationToken);
+        if (kept.QueryIds.Length == 0)
+        {
+            return new PgQueryDetailStatementsPage(rows, 0, 0, false, 0, totals, false);
+        }
+
+        await using var command = FiguresCommand(connection, transaction, PgQueryDetailStatementsSql, SecondsLeft(clock), serverId, startUtc, endUtc, limit, kept);
         command.Parameters.Add(new NpgsqlParameter { Value = string.IsNullOrEmpty(database) ? DBNull.Value : database, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -576,7 +580,79 @@ public static class DarlingPgStatementReader
         return new PgQueryDetailStatementsPage(rows, windowTotal, allCount, allService, matchedCount, totals, reportsWal);
     }
 
-    private static PgStatementRow ReadRow(NpgsqlDataReader reader) => new(
+    /// <summary>The keys a rank statement kept, as the two parallel arrays the figures statement takes, and the window's total and WAL flag.</summary>
+    internal sealed record KeptKeys(long[] QueryIds, long?[] DatabaseIds, long WindowTotalExecTimeMs, bool WindowReportsWal);
+
+    /// <summary>
+    /// The first of the two statements of a page (#13854). The caller runs both in one REPEATABLE READ transaction, so a collection or a
+    /// purge between them cannot make the rows disagree with the window total.
+    /// </summary>
+    internal static async Task<KeptKeys> ReadKeptKeysAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string rankSql, int timeoutSeconds, int serverId, DateTime startUtc, DateTime endUtc,
+        bool includeServiceStatements, object[] tailParameters, CancellationToken cancellationToken)
+    {
+        await using var command = PageCommand(connection, transaction, rankSql, timeoutSeconds, serverId, startUtc, endUtc);
+        command.Parameters.AddWithValue(includeServiceStatements);
+        foreach (var parameter in tailParameters)
+        {
+            command.Parameters.AddWithValue(parameter);
+        }
+
+        var queryIds = new List<long>();
+        var databaseIds = new List<long?>();
+        long windowTotal = 0;
+        var reportsWal = false;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            windowTotal = reader.GetInt64(2);
+            reportsWal = reader.GetBoolean(3);
+            /* A NULL queryid can take a place of the cap but matches no row. */
+            if (!reader.IsDBNull(0))
+            {
+                queryIds.Add(reader.GetInt64(0));
+                databaseIds.Add(reader.IsDBNull(1) ? null : reader.GetInt64(1));
+            }
+        }
+
+        return new KeptKeys(queryIds.ToArray(), databaseIds.ToArray(), windowTotal, reportsWal);
+    }
+
+    /// <summary>The second statement: the figures of <paramref name="kept"/>, parameters $1 to $8 bound.</summary>
+    internal static NpgsqlCommand FiguresCommand(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string figuresSql, int timeoutSeconds, int serverId, DateTime startUtc, DateTime endUtc,
+        int limit, KeptKeys kept)
+    {
+        var command = PageCommand(connection, transaction, figuresSql, timeoutSeconds, serverId, startUtc, endUtc);
+        command.Parameters.AddWithValue(limit);
+        command.Parameters.AddWithValue(kept.QueryIds);
+        command.Parameters.AddWithValue(kept.DatabaseIds);
+        command.Parameters.AddWithValue(kept.WindowTotalExecTimeMs);
+        command.Parameters.AddWithValue(kept.WindowReportsWal);
+        return command;
+    }
+
+    /// <summary>The two statements of a page share one time limit: what is left of it on <paramref name="clock"/>, at least a second.</summary>
+    private static int SecondsLeft(Stopwatch clock) => Math.Max(1, StorageCommandDeadlines.McpReadSeconds - (int)clock.Elapsed.TotalSeconds);
+
+    /// <summary>A statement of the page with $1 to $3 bound.</summary>
+    private static NpgsqlCommand PageCommand(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string sql, int timeoutSeconds, int serverId, DateTime startUtc, DateTime endUtc)
+    {
+        var command = new NpgsqlCommand(sql, connection, transaction)
+        {
+            CommandTimeout = timeoutSeconds,
+        };
+        command.Parameters.AddWithValue(serverId);
+        /* Kind-Unspecified at the BIND, per the store's naive-UTC discipline: a Kind=Utc DateTime makes
+           Npgsql infer timestamptz, and PostgreSQL then converts these naive timestamp columns at the
+           store session's TimeZone, so east of UTC every fresh row falls out of the window. */
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
+        return command;
+    }
+
+    internal static PgStatementRow ReadRow(NpgsqlDataReader reader) => new(
         reader.GetInt64(0),
         reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
         reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
@@ -639,20 +715,18 @@ public static class DarlingPgStatementReader
         var rows = new List<PgStatementRow>();
         long windowTotalExecTimeMs = 0;
         var windowReportsWal = true;
-        await using var command = postgres.CreateCommand(queryId is null ? PgTopQueriesSql : PgTopQueriesPinnedSql);
-        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-        command.Parameters.AddWithValue(serverId);
-        /* Kind-Unspecified at the BIND, per the store's naive-UTC discipline: a Kind=Utc DateTime makes
-           Npgsql infer timestamptz, and PostgreSQL then resolves the comparison against these naive
-           timestamp columns by converting THEM at the store session's TimeZone - east of UTC every fresh
-           row falls out of the window and the read silently returns nothing. Hidden by UTC-hosted test
-           stores; found by the round-2 review. */
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
-        command.Parameters.AddWithValue(limit);
-        command.Parameters.AddWithValue(includeServiceStatements);
-        if (queryId is not null)
-            command.Parameters.AddWithValue(queryId.Value);
+        var clock = Stopwatch.StartNew();
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        var kept = await ReadKeptKeysAsync(
+            connection, transaction, queryId is null ? PgTopQueriesRankSql : PgTopQueriesPinnedRankSql, SecondsLeft(clock), serverId, startUtc, endUtc,
+            includeServiceStatements, queryId is null ? [limit] : [limit, queryId.Value], cancellationToken);
+        if (kept.QueryIds.Length == 0)
+        {
+            return new PgTopQueriesPage(rows, windowTotalExecTimeMs, windowReportsWal);
+        }
+
+        await using var command = FiguresCommand(connection, transaction, PgTopQueriesSql, SecondsLeft(clock), serverId, startUtc, endUtc, limit, kept);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

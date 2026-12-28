@@ -121,6 +121,9 @@ public sealed class DarlingPgReadSqlParsesLiveTests
            PgOldVersionReadPathLiveTests and DarlingPgTopQueriesLiveTests). Not a statement, and verified where it is spliced. */
         "DarlingPgStatementReader.SeedLookbackSql",
         "DarlingPgStatementReader.IsServiceStatementSql",
+        /* #13854: the window totals of the rank statements and the kept-keys test of the figures statements, spliced into statements of the parse-checked population. */
+        "DarlingPgStatementReader.RankTotalsSql",
+        "DarlingPgStatementReader.KeptKeysSql",
         /* #3278's twin of the line above, and the same reasoning: an IN-list fragment built from
            EnumeratedCollectorDriver.FreshnessSuccessStatuses, so it is 'SUCCESS', 'SKIPPED' and not a
            statement. The query it is spliced into - CoverageEvidenceSql - IS in the parse-checked

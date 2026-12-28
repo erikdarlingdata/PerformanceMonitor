@@ -97,13 +97,13 @@ FROM generate_series(1, $3) AS s CROSS JOIN generate_series(1, 20000) AS q",
         await SeedAsync(connection, ct);
         await QueryStoreBackgroundIndexes.EnsureAsync(connection, QueryStoreBackgroundIndexes.StatementTextOwnEntries, NullLogger.Instance, ct);
 
-        var topQueries = await ExplainAsync(connection, DarlingPgStatementReader.PgTopQueriesSql, command =>
+        var topQueries = await ExplainAsync(connection, DarlingPgStatementReader.PgTopQueriesRankSql, command =>
         {
             command.Parameters.AddWithValue(ServerBase - 1);
             command.Parameters.AddWithValue(WindowStart);
             command.Parameters.AddWithValue(WindowEnd);
-            command.Parameters.AddWithValue(25);
             command.Parameters.AddWithValue(false);
+            command.Parameters.AddWithValue(25);
         }, ct);
         Assert.True(topQueries.Contains(IndexName, StringComparison.Ordinal), "get_pg_top_queries does not read " + IndexName + ":\n" + topQueries);
 
