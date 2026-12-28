@@ -261,15 +261,13 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
                 {
                     void Settle() => StaTestThread.WaitForIdle(tab.Dispatcher, StaTestThread.IdleLimit);
                     void Note(string step) => steps.Add($"{step}: {reads.Count} reads, loading {tab.LoadingOverlay.IsLoading}, cards {tab.SectionsList.ItemsSource is not null}");
-                    void WaitFor(Func<bool> done, string what)
-                    {
-                        var clock = System.Diagnostics.Stopwatch.StartNew();
-                        while (!done())
+                    void WaitFor(Func<bool> done, string what) => TestWait.WaitUntil(
+                        () =>
                         {
-                            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), what);
                             Settle();
-                        }
-                    }
+                            return done();
+                        },
+                        TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(5), what);
 
                     void WaitForRead(int count) => WaitFor(() => { lock (reads) return reads.Count == count; }, $"read {count} did not start");
                     var busy = typeof(RecommendationsTab).GetField("_isBusy", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
