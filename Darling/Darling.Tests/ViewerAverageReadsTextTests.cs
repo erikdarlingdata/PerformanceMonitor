@@ -6,7 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Globalization;
+using System.Linq;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -27,4 +29,22 @@ public sealed class ViewerAverageReadsTextTests
     [InlineData(null, "en-US", null)]
     public void AnAverageBelowTen_ShowsItsDecimals(double? average, string culture, string? expected) =>
         Assert.Equal(expected, AverageReadsConverter.Instance.Convert(average, typeof(string), null, CultureInfo.GetCultureInfo(culture)));
+
+    /// <summary>#13834: a number that is not 0 never reads so. Every other number keeps its fixed decimals, and a copy gets the number itself.</summary>
+    [Fact]
+    public void ASmallNumber_ReadsAsLessThanTheLastPlace()
+    {
+        static object? Shown(SmallNumberConverter converter, object? value, string culture = "en-US", Type? target = null) =>
+            converter.Convert(value, target ?? typeof(string), null, CultureInfo.GetCultureInfo(culture));
+
+        Assert.Equal(new object?[] { "0.00", "<0.01", "<0,01", "0.01", "1,234.50", null },
+            new[]
+            {
+                Shown(SmallNumberConverter.TwoDecimals, 0.0), Shown(SmallNumberConverter.TwoDecimals, 0.003), Shown(SmallNumberConverter.TwoDecimals, 0.003, "de-DE"),
+                Shown(SmallNumberConverter.TwoDecimals, 0.006), Shown(SmallNumberConverter.TwoDecimals, 1234.5), Shown(SmallNumberConverter.TwoDecimals, null),
+            });
+        Assert.Equal(new object?[] { "0.0", "<0.1", "4.2" },
+            new[] { 0m, 0.0417m, 4.2m }.Select(v => Shown(SmallNumberConverter.OneDecimal, v)));
+        Assert.Equal(0.003, Shown(SmallNumberConverter.TwoDecimals, 0.003, target: typeof(object)));
+    }
 }

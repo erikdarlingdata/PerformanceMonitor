@@ -95,6 +95,18 @@ FROM range(1000000) a, range(1000000) b";
         AssertLockIsFree();
     }
 
+    /// <summary>#13834: a tab the user left has its watched-range read cancelled. The cancel reaches the caller, and is no failed read with a verdict and a warning.</summary>
+    [Fact]
+    public async Task ACancelledWatchedRangeRead_IsPassedOn()
+    {
+        using var left = new CancellationTokenSource();
+        left.Cancel();
+        ReadScope.Enter(left.Token);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new LocalDataService(_duckDb).JudgeWatchedRangeAsync(ServerId, "wait_stats", DateTime.UtcNow.AddHours(-1), DateTime.UtcNow));
+    }
+
     /// <summary>A lock wait the scope cancels leaves the lock as it was: no waiting reader is left counted and a writer is granted.</summary>
     [Fact]
     public async Task ACancelledLockWait_LeavesTheLockExactlyAsItWas()

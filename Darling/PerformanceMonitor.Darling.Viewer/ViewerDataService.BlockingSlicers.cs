@@ -71,11 +71,12 @@ public sealed partial class ViewerDataService
             SUM(total_wait_sec) AS total_wait_sec,
             SUM(distinct_blockers) AS distinct_blockers,
             SUM(distinct_blocked) AS distinct_blocked,
-            SUM(distinct_databases) AS distinct_databases
+            SUM(distinct_databases) AS distinct_databases,
+            BOOL_OR(from_snapshots) AS from_snapshots
         FROM (
-            SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases FROM bpr
+            SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases, false AS from_snapshots FROM bpr
             UNION ALL
-            SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases FROM dmv
+            SELECT bucket, event_count, total_wait_sec, distinct_blockers, distinct_blocked, distinct_databases, true AS from_snapshots FROM dmv
             WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
         ) AS arms
         GROUP BY bucket
@@ -106,6 +107,7 @@ public sealed partial class ViewerDataService
                 TotalReads = reader.IsDBNull(4) ? 0 : Convert.ToDouble(reader.GetValue(4)),
                 TotalLogicalReads = reader.IsDBNull(5) ? 0 : Convert.ToDouble(reader.GetValue(5)),
                 Value = eventCount,
+                FromSnapshots = reader.GetBoolean(6),
             });
         }
 

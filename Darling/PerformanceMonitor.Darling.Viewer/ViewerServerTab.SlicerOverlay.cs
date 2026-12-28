@@ -35,6 +35,17 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
+    /// The runs for the strip of a blocking or deadlock grid, at every width: it ends where the chart beside it does (#13834). Null for an
+    /// empty strip and when a read fails.
+    /// </summary>
+    private async Task<StripRuns?> EventStripRunsAsync(string[] collectors, DateTime startUtc, DateTime endUtc, int buckets, ViewerLoadTimer? timer)
+    {
+        if (buckets == 0) return null;
+        using var readFanOut = ViewerReadFanOut.Of(collectors.Length);
+        return StripRuns.Together(await Task.WhenAll(collectors.Select(c => RunsOrNullAsync(c, startUtc, endUtc, timer))));
+    }
+
+    /// <summary>
     /// The spans the blocking and the deadlock charts draw no line over, because no collector looked (#13798). A chart without events needs
     /// none. The reads run together, because the first draw waits for them.
     /// </summary>

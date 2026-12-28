@@ -421,7 +421,7 @@
                             <!-- The figure that decides a low-CPU day's verdict: at 60% or more, with total server memory near its target, the day reads UNDER PROVISIONED. -->
                             <DataGridTextColumn Binding="{Binding StolenMemoryPct, StringFormat='{}{0:N1}', TargetNullValue='--'}" Width="Auto" MinWidth="110">
                                 <DataGridTextColumn.Header>
-                                    <TextBlock Text="Stolen Mem %" FontWeight="Bold" ToolTip="Stolen memory as a share of total server memory, averaged over the day. At 60% or more, with total server memory at 90% or more of its target, the day reads UNDER PROVISIONED even at low CPU."/>
+                                    <TextBlock Text="Stolen Mem %" ToolTip="Stolen memory as a share of total server memory, averaged over the day. At 60% or more, with total server memory at 90% or more of its target, the day reads UNDER PROVISIONED even at low CPU."/>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
@@ -2822,7 +2822,7 @@
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AvgConnections, StringFormat='{}{0:N1}'}" Width="150">
+                            <DataGridTextColumn Binding="{Binding AvgConnections, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" Width="150">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgConnections" Click="FilterButton_Click" Margin="0,0,4,0"/>
@@ -2848,7 +2848,7 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AvgRunning, StringFormat='{}{0:N1}'}" Width="130">
+                            <DataGridTextColumn Binding="{Binding AvgRunning, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" Width="130">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgRunning" Click="FilterButton_Click" Margin="0,0,4,0"/>
@@ -2874,7 +2874,7 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AvgSleeping, StringFormat='{}{0:N1}'}" Width="130">
+                            <DataGridTextColumn Binding="{Binding AvgSleeping, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" Width="130">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgSleeping" Click="FilterButton_Click" Margin="0,0,4,0"/>
@@ -2900,7 +2900,7 @@
                                     </Style>
                                 </DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding AvgDormant, StringFormat='{}{0:N1}'}" Width="135">
+                            <DataGridTextColumn Binding="{Binding AvgDormant, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" Width="135">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgDormant" Click="FilterButton_Click" Margin="0,0,4,0"/>

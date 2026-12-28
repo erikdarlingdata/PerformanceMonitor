@@ -12,6 +12,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -308,7 +309,8 @@ public partial class ViewerServerTab
     private void ShowQueriesForWaitType(string waitType, DateTime centreUtc)
     {
         var (fromUtc, toUtc) = DrillWindowUtc(centreUtc);
-        var window = new WaitDrillDownWindow(_dataService, _server.ServerId, _server.DisplayName, waitType, fromUtc, toUtc)
+        var window = new WaitDrillDownWindow(_dataService, _server.ServerId, _server.DisplayName, waitType, fromUtc, toUtc,
+            isAzureSqlDb: _server.EngineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition)
         {
             Owner = Window.GetWindow(this),
         };

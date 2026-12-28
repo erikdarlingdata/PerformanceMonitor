@@ -134,7 +134,7 @@ public sealed class WebWaitStatsMultiSelectBehaviourTests
         var r = Run("allEmpty");
         Assert.Equal(JsonValueKind.Null, r.GetProperty("chart").ValueKind);
         Assert.Empty(r.GetProperty("errors").EnumerateArray());
-        Assert.Single(Strings(r.GetProperty("empties")), e => e.Contains("trend data") && e.EndsWith(" and 7 more."));
+        Assert.Single(Strings(r.GetProperty("empties")), e => e.Contains("trend data") && e.Contains(" and 7 more. "));
     }
 
     [Fact]
