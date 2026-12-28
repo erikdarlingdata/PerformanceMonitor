@@ -142,7 +142,7 @@ per_database AS
                 d.*,
                 extract(epoch FROM (date_trunc('second', d.interval_end_time_utc) - date_trunc('second', d.point_time))) AS own_seconds,
                 /* NULL for an interval that was read after its end. With no known read an interval is over at its end. GREATEST leaves a NULL out. */
-                CASE WHEN d.interval_end_time_utc > GREATEST(COALESCE(d.last_read, timezone('UTC', now())), d.open_read)
+                CASE WHEN d.interval_end_time_utc > GREATEST(COALESCE(d.last_read, now() AT TIME ZONE 'UTC'), d.open_read)
                      THEN extract(epoch FROM
                      (
                          date_trunc('second', GREATEST(d.snapshot_time, d.open_read, d.last_read - interval '{RefreshMinutes} minutes'))
