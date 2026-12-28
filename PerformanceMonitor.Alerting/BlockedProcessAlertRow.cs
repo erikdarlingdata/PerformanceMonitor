@@ -61,25 +61,64 @@ public class BlockedProcessAlertRow
     /// <c>open_transaction_count</c> (#5632). Null when the row did not measure it.</summary>
     public int? BlockingOpenTransactionCount { get; set; }
 
-    /// <summary>When the blocking session's last batch (report) or last request (snapshot) ended, in UTC. Only the alert reads fill it,
-    /// and only for a blocker that is <see cref="BlockerIsIdleInTransaction"/>. Null also when the store has no clock for the server.</summary>
-    public DateTime? BlockingLastBatchEndUtc { get; set; }
+    /// <summary>When the blocking session's last batch (report) or last request (snapshot) ended, on the monitored server's own clock.
+    /// Only the alert reads fill it. Null also when the stored value is the engine's "never" date.</summary>
+    public DateTime? BlockingLastBatchEndServerLocal { get; set; }
 
-    /// <summary>#13880: the blocker was asleep with an open transaction, so it waits for nothing and its last statement is not what blocks.</summary>
-    public bool BlockerIsIdleInTransaction =>
-        BlockingIncidentGrouper.IsIdleInTransaction(BlockingStatus, BlockingOpenTransactionCount);
+    /// <summary>The newest DMV-snapshot row that the merge dropped for this report row (same pair, same minute).</summary>
+    public BlockedProcessAlertRow? NewestSnapshot { get; internal set; }
+
+    /// <summary><see cref="IdleBlockerLastBatchEndServerLocal"/> in UTC. Null when the server's clock is not known.</summary>
+    public DateTime? BlockerLastBatchEndUtc { get; set; }
+
+    /// <summary>The end the card shows, for a blocker that <see cref="BlockerForCard"/> gives as asleep with an open transaction, else null.</summary>
+    public DateTime? IdleBlockerLastBatchEndServerLocal
+    {
+        get
+        {
+            var (row, count, end) = LatestKnownBlocker();
+            return BlockingIncidentGrouper.IsIdleInTransaction(row.BlockingStatus, count) ? end : null;
+        }
+    }
+
+    /// <summary>#13880: the blocking session for the alert card, from the later of this row and <see cref="NewestSnapshot"/> whose blocker is
+    /// known. The grids show this row's own values.</summary>
+    public BlockingIncidentGrouper.BlockerFacts BlockerForCard()
+    {
+        var (row, count, _) = LatestKnownBlocker();
+        return new(row.EventTime, BlockedSpid, BlockingSpid, row.BlockingStatus, count, BlockerLastBatchEndUtc);
+    }
+
+    /// <summary>A count or an end that one row lacks comes from the other only when both saw the same status, so a status never gets the
+    /// count of another state.</summary>
+    private (BlockedProcessAlertRow Row, int? OpenTransactionCount, DateTime? LastBatchEndServerLocal) LatestKnownBlocker()
+    {
+        var own = (Row: this, OpenTransactionCount: BlockingOpenTransactionCount, LastBatchEndServerLocal: BlockingLastBatchEndServerLocal);
+        if (NewestSnapshot is not { } snapshot)
+            return own;
+
+        var other = (Row: snapshot, OpenTransactionCount: snapshot.BlockingOpenTransactionCount, LastBatchEndServerLocal: snapshot.BlockingLastBatchEndServerLocal);
+        if (string.Equals(BlockingStatus?.Trim(), snapshot.BlockingStatus?.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            own.OpenTransactionCount ??= snapshot.BlockingOpenTransactionCount;
+            own.LastBatchEndServerLocal ??= snapshot.BlockingLastBatchEndServerLocal;
+            other.OpenTransactionCount ??= BlockingOpenTransactionCount;
+            other.LastBatchEndServerLocal ??= BlockingLastBatchEndServerLocal;
+        }
+
+        if (!BlockingIncidentGrouper.IsKnown(snapshot.BlockingStatus, other.OpenTransactionCount))
+            return own;
+        return snapshot.EventTime > EventTime || !BlockingIncidentGrouper.IsKnown(BlockingStatus, own.OpenTransactionCount) ? other : own;
+    }
 
     /// <summary>
-    /// When the merge drops a DMV-snapshot row because a report row covers the same pair in the same minute, it calls this
-    /// on the report row, so the blocking session's facts that only the snapshot has are not lost. A field the report row
-    /// already has is kept. A row type that stores more of them overrides and calls the base.
+    /// The head blocker's session facts (login time, last request end, open transaction count, last transaction start,
+    /// transaction log bytes used) come from a DMV-snapshot row. The report XML carries only the blocking process's
+    /// trancount (#7497). When the merge drops a DMV row because a report row covers the same pair in the same minute,
+    /// it calls this on the report row so the facts are not lost. A field the report row already has is kept. The base
+    /// type does nothing, and each row type that stores them overrides.
     /// </summary>
-    public virtual void FillHeadEvidenceFrom(BlockedProcessAlertRow dmvRow)
-    {
-        if (string.IsNullOrEmpty(BlockingStatus)) BlockingStatus = dmvRow.BlockingStatus;
-        BlockingOpenTransactionCount ??= dmvRow.BlockingOpenTransactionCount;
-        BlockingLastBatchEndUtc ??= dmvRow.BlockingLastBatchEndUtc;
-    }
+    public virtual void FillHeadEvidenceFrom(BlockedProcessAlertRow dmvRow) { }
 }
 
 /// <summary>
@@ -149,7 +188,11 @@ ORDER BY event_time DESC";
                 items.Add(d);
             else if (reportRows.TryGetValue(key, out var covering))
                 foreach (var report in covering)
+                {
                     report.FillHeadEvidenceFrom(d);
+                    if (report.NewestSnapshot is not { } kept || d.EventTime > kept.EventTime)
+                        report.NewestSnapshot = d;
+                }
         }
 
         // Re-cap to the grid's LIMIT, newest first. OrderByDescending is stable, so BPR rows (added

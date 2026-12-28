@@ -79,11 +79,11 @@ public sealed class ViewerBlockedProcessRow : BlockedProcessAlertRow
     /// <inheritdoc/>
     public override void FillHeadEvidenceFrom(BlockedProcessAlertRow dmvRow)
     {
-        base.FillHeadEvidenceFrom(dmvRow);
         if (dmvRow is not ViewerBlockedProcessRow dmv) return;
         BlockingLastTranStarted ??= dmv.BlockingLastTranStarted;
         BlockingLoginTime ??= dmv.BlockingLoginTime;
         BlockingLastRequestEndTime ??= dmv.BlockingLastRequestEndTime;
+        BlockingOpenTransactionCount ??= dmv.BlockingOpenTransactionCount;
         BlockingTranLogBytesUsed ??= dmv.BlockingTranLogBytesUsed;
     }
 

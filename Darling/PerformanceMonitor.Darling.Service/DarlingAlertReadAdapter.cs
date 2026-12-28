@@ -244,8 +244,6 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
 
         var items = new List<BlockedProcessAlertRow>();
         var dmvItems = new List<BlockedProcessAlertRow>();
-        /* The stored ends are on the monitored server's clock. The clock is read only when a card needs one. */
-        var lastBatchEnds = new List<(BlockedProcessAlertRow Row, DateTime ServerLocal)>();
 
         await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken))
         {
@@ -272,10 +270,10 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
                         ContentiousObject = reader.IsDBNull(9) ? "" : reader.GetString(9),
                         SessionScope = reader.GetString(10),
                         BlockingStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
-                        BlockingOpenTransactionCount = reader.IsDBNull(12) ? null : reader.GetInt32(12)
+                        BlockingOpenTransactionCount = reader.IsDBNull(12) ? null : reader.GetInt32(12),
+                        BlockingLastBatchEndServerLocal = BlockedProcessReportSentinel.OrNull(reader.IsDBNull(13) ? null : reader.GetDateTime(13))
                     };
                     items.Add(row);
-                    if (row.BlockerIsIdleInTransaction && !reader.IsDBNull(13)) lastBatchEnds.Add((row, reader.GetDateTime(13)));
                 }
             }
 
@@ -302,26 +300,36 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
                         SessionScope = reader.GetString(10),
                         BlockingStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
                         BlockingOpenTransactionCount = reader.IsDBNull(12) ? null : reader.GetInt32(12),
+                        BlockingLastBatchEndServerLocal = BlockedProcessReportSentinel.OrNull(reader.IsDBNull(13) ? null : reader.GetDateTime(13)),
                         Source = BlockedProcessAlertRow.DmvSnapshotSource
                     };
                     dmvItems.Add(row);
-                    if (row.BlockerIsIdleInTransaction && !reader.IsDBNull(13)) lastBatchEnds.Add((row, reader.GetDateTime(13)));
                 }
             }
 
-            lastBatchEnds.RemoveAll(e => BlockedProcessReportSentinel.IsUnset(e.ServerLocal));
-            if (lastBatchEnds.Count > 0
-                && await Mcp.DarlingServerClockReader.ReadOrNullAsync(connection, serverId, AlertPassCommandTimeoutSeconds, cancellationToken) is { } clock)
+            /* Lite's XE-preferred fallback semantics, verbatim via the shared merge: keep all BPR
+               rows; append a DMV row only where no BPR covers the same SPID pair in the same minute.
+               #12630: no re-cap, which would drop waits from the count. */
+            BlockedProcessReportMerge.AppendDmvFallbackRows(items, dmvItems, cap: int.MaxValue);
+
+            /* The stored ends are on the monitored server's clock. It is read only when a card needs one, and the alert goes out without it. */
+            var idle = items.Where(i => i.IdleBlockerLastBatchEndServerLocal.HasValue).ToList();
+            if (idle.Count > 0)
             {
-                foreach (var (row, serverLocal) in lastBatchEnds)
-                    row.BlockingLastBatchEndUtc = clock.ToUtc(serverLocal);
+                try
+                {
+                    if (await Mcp.DarlingServerClockReader.ReadOrNullAsync(connection, serverId, AlertPassCommandTimeoutSeconds, cancellationToken) is { } clock)
+                    {
+                        foreach (var row in idle)
+                            row.BlockerLastBatchEndUtc = clock.ToUtc(row.IdleBlockerLastBatchEndServerLocal!.Value);
+                    }
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger?.LogWarning(ex, "The server clock read failed for server {ServerId}, so the blocking alert leaves out when the blocker's last batch ended: {Message}", serverId, ex.Message);
+                }
             }
         }
-
-        /* Lite's XE-preferred fallback semantics, verbatim via the shared merge: keep all BPR
-           rows; append a DMV row only where no BPR covers the same SPID pair in the same minute.
-           #12630: no re-cap, which would drop waits from the count. */
-        BlockedProcessReportMerge.AppendDmvFallbackRows(items, dmvItems, cap: int.MaxValue);
 
         return items;
     }

@@ -787,8 +787,6 @@ SELECT
         var pairClause = " AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate;
         const string columns = "event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocked_sql_text, blocking_sql_text, ";
         const string blocker = "blocking_status, blocking_open_transaction_count, ";
-        /* The stored ends are on the monitored server's clock. The clock is read only when a card needs one. */
-        var lastBatchEnds = new List<(BlockedProcessAlertRow Row, DateTime ServerLocal)>();
 
         var xe = "SELECT " + columns + "blocked_process_report_xml, contentious_object, /*SCOPE:*/ AS session_scope, " + blocker + "blocking_last_batch_completed AS blocking_last_batch_end FROM "
             + StoredEventCopies.BlockedProcessReports("server_id = $1 AND collection_time <= $3" + pairClause, collectedFrom: "$2") + " AS ev";
@@ -823,10 +821,10 @@ SELECT
                     SessionScope = reader.GetString(10),
                     BlockingStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
                     BlockingOpenTransactionCount = reader.IsDBNull(12) ? null : reader.GetInt32(12),
+                    BlockingLastBatchEndServerLocal = BlockedProcessReportSentinel.OrNull(reader.IsDBNull(13) ? null : reader.GetDateTime(13)),
                     Source = sourceName
                 };
                 rows.Add(row);
-                if (row.BlockerIsIdleInTransaction && !reader.IsDBNull(13)) lastBatchEnds.Add((row, reader.GetDateTime(13)));
             }
 
             return rows;
@@ -840,14 +838,26 @@ SELECT
             dmvItems = await ReadAsync(connection, dmv, BlockedProcessAlertRow.DmvSnapshotSource);
         }
 
-        lastBatchEnds.RemoveAll(e => BlockedProcessReportSentinel.IsUnset(e.ServerLocal));
-        if (lastBatchEnds.Count > 0 && await GetServerClockAsync(serverId) is { } clock)
+        BlockedProcessReportMerge.AppendDmvFallbackRows(items, dmvItems, cap: int.MaxValue);
+
+        /* The stored ends are on the monitored server's clock. It is read only when a card needs one, and the alert goes out without it. */
+        var idle = items.Where(i => i.IdleBlockerLastBatchEndServerLocal.HasValue).ToList();
+        if (idle.Count > 0)
         {
-            foreach (var (row, serverLocal) in lastBatchEnds)
-                row.BlockingLastBatchEndUtc = clock.ToUtc(serverLocal);
+            try
+            {
+                if (await GetServerClockAsync(serverId) is { } clock)
+                {
+                    foreach (var row in idle)
+                        row.BlockerLastBatchEndUtc = clock.ToUtc(row.IdleBlockerLastBatchEndServerLocal!.Value);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("Blocking", $"The server clock read failed for server {serverId}, so the blocking alert leaves out when the blocker's last batch ended: {ex.Message}");
+            }
         }
 
-        BlockedProcessReportMerge.AppendDmvFallbackRows(items, dmvItems, cap: int.MaxValue);
         return items;
     }
 
@@ -1837,11 +1847,11 @@ public class BlockedProcessReportRow : BlockedProcessAlertRow
     /// <inheritdoc/>
     public override void FillHeadEvidenceFrom(BlockedProcessAlertRow dmvRow)
     {
-        base.FillHeadEvidenceFrom(dmvRow);
         if (dmvRow is not BlockedProcessReportRow dmv) return;
         BlockingLastTranStarted ??= dmv.BlockingLastTranStarted;
         BlockingLoginTime ??= dmv.BlockingLoginTime;
         BlockingLastRequestEndTime ??= dmv.BlockingLastRequestEndTime;
+        BlockingOpenTransactionCount ??= dmv.BlockingOpenTransactionCount;
         BlockingTranLogBytesUsed ??= dmv.BlockingTranLogBytesUsed;
     }
 

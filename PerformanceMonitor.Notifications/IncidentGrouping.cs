@@ -378,10 +378,10 @@ public static class BlockingIncidentGrouper
     private static string? BlockerState(List<BlockedEvent> rows, BlockedEvent representative)
     {
         var newest = rows
-            .Where(r => r.Blocker is { } facts && IsKnown(facts))
+            .Where(r => r.Blocker is { } facts && IsKnown(facts.Status, facts.OpenTransactionCount))
             .OrderByDescending(r => r.Blocker!.EventTime ?? DateTime.MinValue)
             .ThenByDescending(r => IsIdle(r.Blocker!))
-            .FirstOrDefault(r => IsIdle(r.Blocker!) || !IsBlockedItself(r.Blocker!, rows));
+            .FirstOrDefault(r => !IsBlockedItself(r.Blocker!, rows));
 
         if (newest.Blocker is not { } blocker || !IsIdle(blocker))
             return null;
@@ -403,14 +403,15 @@ public static class BlockingIncidentGrouper
     private static bool IsIdle(BlockerFacts facts) => IsIdleInTransaction(facts.Status, facts.OpenTransactionCount);
 
     /// <summary>A sleeping blocker without a transaction count is not known: it can hold a transaction or not.</summary>
-    private static bool IsKnown(BlockerFacts facts) =>
-        !string.IsNullOrWhiteSpace(facts.Status)
-        && (facts.OpenTransactionCount.HasValue || !string.Equals(facts.Status.Trim(), "sleeping", StringComparison.OrdinalIgnoreCase));
+    public static bool IsKnown(string? status, int? openTransactionCount) =>
+        !string.IsNullOrWhiteSpace(status)
+        && (openTransactionCount.HasValue || !string.Equals(status.Trim(), "sleeping", StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>The middle session of a chain: another sample of the same minute has it as the blocked one. The reports of one
-    /// chain are written milliseconds apart, so its sample can be the newest.</summary>
+    /// <summary>The middle session of a chain: it waits (<c>suspended</c>), and another sample within a minute has it as the blocked one.
+    /// The reports of one chain can be seconds apart, so its sample can be the newest.</summary>
     private static bool IsBlockedItself(BlockerFacts facts, List<BlockedEvent> rows) =>
-        facts.EventTime is { } time
+        string.Equals(facts.Status?.Trim(), "suspended", StringComparison.OrdinalIgnoreCase)
+        && facts.EventTime is { } time
         && rows.Any(r => r.Blocker is { EventTime: { } other } blocked
             && blocked.BlockedSpid == facts.BlockingSpid
             && blocked.BlockingSpid != facts.BlockingSpid

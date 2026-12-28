@@ -92,11 +92,11 @@ internal static class DarlingBlockingReader
         /// <inheritdoc/>
         public override void FillHeadEvidenceFrom(BlockedProcessAlertRow dmvRow)
         {
-            base.FillHeadEvidenceFrom(dmvRow);
             if (dmvRow is not BlockedProcessReadRow dmv) return;
             BlockingLastTranStartedUtc ??= dmv.BlockingLastTranStartedUtc;
             BlockingLoginTimeUtc ??= dmv.BlockingLoginTimeUtc;
             BlockingLastRequestEndTimeUtc ??= dmv.BlockingLastRequestEndTimeUtc;
+            BlockingOpenTransactionCount ??= dmv.BlockingOpenTransactionCount;
             BlockingTranLogBytesUsed ??= dmv.BlockingTranLogBytesUsed;
         }
 

@@ -538,8 +538,7 @@ public static class AlertContextBuilders
                     ? new AlertIncidentAttachment(
                         e.BlockedProcessReportXml, AlertIncidentAttachment.BlockedProcessReportFileName)
                     : null,
-                new BlockingIncidentGrouper.BlockerFacts(
-                    e.EventTime, e.BlockedSpid, e.BlockingSpid, e.BlockingStatus, e.BlockingOpenTransactionCount, e.BlockingLastBatchEndUtc))),
+                e.BlockerForCard())),
             /* #5320: the card's statement cut judges the whole statement first. Identity reads the raw text,
                so a withheld statement does not change which incident a sample belongs to. */
             statement => TruncateStatement(statement));
