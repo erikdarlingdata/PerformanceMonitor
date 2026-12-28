@@ -22,7 +22,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <see cref="DailySummarySql.RangeSql"/> like the alert sweep and the fleet card, without touching the frozen statement.
 /// <para>The deadlock scope is a <c>FILTER</c>, not a <c>WHERE</c>, so a day holding only sibling events still exists and counts
 /// its sources present. The blocked-process scope filters the report source, so sibling reports never reach the hourly wait
-/// chain (#7028). Names are <c>$5</c> (<c>text[]</c>). A master's DMV sees only its own sessions, so that CTE is left alone.</para>
+/// chain (#7028). Names are <c>$5</c> (<c>text[]</c>). The blocking snapshots hold every listed database's rows, so they take the same filter (#13667).</para>
 /// <para>Deadlocks naming an own database count in SQL. A row stamped NULL, <c>master</c> or a sibling may be a sibling-only
 /// graph, so <see cref="GraphDeadlocksByDayAsync"/> counts it unless every process ran in a listed database.</para>
 /// </summary>
@@ -46,6 +46,8 @@ public static class DailySummaryAzureMasterScope
     // as waits nor make an hour an XE hour (an hour with only such reports falls back to its DMV waits, as a day did).
     private const string BprWhereLine = DailySummarySql.BprSourceWhere;
 
+    private const string DmvWhereLine = DailySummarySql.DmvSourceWhere;
+
     /// <summary>The graphs the every-process rule still has to decide, one row per stored deadlock: the row's
     /// database is unknown, is master, or is a listed one. $1 server_id, $2/$3 the half-open window as
     /// <see cref="DailySummarySql.RangeSql"/> reads it, $4 the event-window floor for $2, $5 the list.</summary>
@@ -57,8 +59,8 @@ AND   collection_time >= $4
 AND   (database_name IS NULL OR lower(database_name) = 'master' OR lower(database_name) = ANY(SELECT lower(x) FROM unnest($5::text[]) x))";
 
     /// <summary>
-    /// <paramref name="routedSql"/> (any tier's <see cref="DailySummarySql.RangeSql"/> text) with the blocked-process and deadlock counts
-    /// scoped to the master's own events. Throws <see cref="InvalidOperationException"/> when either CTE is not found, so editing
+    /// <paramref name="routedSql"/> (any tier's <see cref="DailySummarySql.RangeSql"/> text) with the blocking and deadlock counts
+    /// scoped to the master's own events. Throws <see cref="InvalidOperationException"/> when one of the CTEs is not found, so editing
     /// <see cref="DailySummarySql.RangeSql"/> without updating this fails loudly. The caller binds the list as <c>$5</c>.
     /// </summary>
     public static string Scope(string routedSql)
@@ -68,6 +70,7 @@ AND   (database_name IS NULL OR lower(database_name) = 'master' OR lower(databas
         var scoped = ReplaceOnce(routedSql, DeadlockSelectLine,
             "SELECT date_trunc('day', deadlock_time) AS d, COUNT(*) FILTER (WHERE " + DeadlockOutsidePredicate + ") AS c");
         scoped = ReplaceOnce(scoped, BprWhereLine, BprWhereLine + " AND " + BprKeepPredicate);
+        scoped = ReplaceOnce(scoped, DmvWhereLine, DmvWhereLine + " AND " + BprKeepPredicate);
         return scoped;
     }
 

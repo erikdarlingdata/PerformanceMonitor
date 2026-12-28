@@ -182,6 +182,17 @@ public partial class ServerTab : UserControl
 
     private bool _awaitingFirstCollection = true;
 
+    /// <summary>The gap after the status text, and the "..." button that shows once a control of the row has moved into its menu.</summary>
+    private const double ToolbarRoomBesideStatus = 8 + 48;
+
+    /// <summary>
+    /// #13796: gives the status text the width its row has left beside the controls that never move into the "..." menu. The width comes from the
+    /// panel around the toolbar: a toolbar whose content is too wide reports its own width, not the room it has.
+    /// </summary>
+    private void FitStatusText(object sender, SizeChangedEventArgs e) =>
+        ConnectionStatusText.MaxWidth = Math.Max(0, ServerToolbarRows.ActualWidth - ToolbarRoomBesideStatus
+            - ServerNameText.DesiredSize.Width - RefreshDataButton.DesiredSize.Width - AutoRefreshPanel.DesiredSize.Width);
+
     /// <summary>The host's word that the first collection for this tab has run (or will not). The header is worded from the refresh at
     /// once, so a collection that fails with auto-refresh off does not leave it saying "Connecting".</summary>
     internal void FirstCollectionFinished()
@@ -189,6 +200,8 @@ public partial class ServerTab : UserControl
         _awaitingFirstCollection = false;
         if (ConnectionStatusText.Text == ConnectingStatusText)
             ConnectionStatusText.Text = LastRefreshText();
+        if (_statusUnderReadError == ConnectingStatusText)
+            _statusUnderReadError = LastRefreshText();
     }
 
     /// <summary>
@@ -225,6 +238,7 @@ public partial class ServerTab : UserControl
 
     public ServerTab(ServerConnection server, DuckDbInitializer duckDb, CredentialResolver credentialResolver, int utcOffsetMinutes = 0, bool hasMsdbAccess = true, int sqlEngineEdition = 0, Func<bool>? isLongQueryTraceEnabled = null, AwsRdsKind awsRdsKind = AwsRdsKind.None, Func<CollectorSchedule?>? queryStoreHealthSchedule = null, int sqlMajorVersion = 0, McpCollectorRunTimes? collectorRunTimes = null)
     {
+        (_activeQueriesReads, _queryStatsReads, _procStatsReads, _queryStoreGridReads) = (new(QueriesChoice), new(QueriesChoice), new(QueriesChoice), new(QueriesChoice));
         InitializeComponent();
         PerformanceMonitor.Ui.ChartPairLayout.Attach(CurrentWaitsScroll, CurrentWaitsGrid, CurrentWaitsFirstCard, CurrentWaitsSecondCard, CurrentWaitsGrid.RowDefinitions[2]); // #8219: side by side when the tab is too short for both stacked
         DataGridNumberHeaders.Apply(this); // #8223: a number column's header on the same edge as its values
@@ -275,6 +289,7 @@ public partial class ServerTab : UserControl
         ServerTimeHelper.ActiveServerClock = _serverClock;
 
         ShowServerName(server);
+        ShowMasterFiguresNote();
         ConnectionStatusText.Text = ConnectingStatusText;
 
         /* Apply default time range from settings */
@@ -461,7 +476,8 @@ public partial class ServerTab : UserControl
             }
         };
         /* Heatmap mouse events wired up in XAML */
-        var heatmapMenu = Helpers.ContextMenuHelper.SetupChartContextMenu(QueryHeatmapChart, "Query_Heatmap", revertAction: RevertChartAxes, displayZone: GetPickerZone);
+        var heatmapMenu = Helpers.ContextMenuHelper.SetupChartContextMenu(QueryHeatmapChart, "Query_Heatmap", revertAction: RevertChartAxes, displayZone: GetPickerZone,
+            exportRows: () => _lastHeatmapResult is { } shown ? ChartExportRows.OfHeatmap(shown.TimeBuckets, shown.BucketLabels, shown.Intensities) : []);
         var heatmapDrillDown = new MenuItem { Header = "Show _Active Queries at This Time" };
         heatmapMenu.Items.Insert(0, heatmapDrillDown);
         heatmapMenu.Items.Insert(1, new Separator());
@@ -599,9 +615,22 @@ public partial class ServerTab : UserControl
     /// </summary>
     private bool IsCustomRange => LiteTimeRange.HasExplicitInstants(CurrentRange());
 
+    /// <summary>#13667: the line under the toolbar on the tabs that show figures of the <c>master</c> database, such as the lock waits on Blocking.</summary>
+    private void ShowMasterFiguresNote()
+    {
+        var tab = MainTabControl.SelectedItem;
+        /* The first selection is raised while the constructor still builds the tab, before it has its server. */
+        MasterFiguresNote.Visibility = _server is not null && AzureMasterFigures.AppliesTo(_engineEdition, _server.DatabaseName)
+            && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab
+                || tab == DailySummaryTab || tab == LatchesTab || tab == BlockingTab)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+    }
+
     /// <summary>On a main tab or sub-tab switch, refreshes only the visible sub-tab. First load and manual refresh load them all.</summary>
     private async void MainTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (e.Source == MainTabControl) ShowMasterFiguresNote();
         if (!IsLoaded || _dataService == null) return;
         /* #5371: no bail on a refresh in flight any more. A switch that arrives during one is remembered (latest
            wins) and loaded when it ends, and the timer's refresh that follows a pending switch read joins it
@@ -671,6 +700,9 @@ public partial class ServerTab : UserControl
 
             /* #13019: the live rows own the grid, so an older read that ends later draws nothing over them. */
             _activeQueriesReads.DrawWithoutStrip();
+            /* #13796: the live rows answer for themselves, so the sentence of an emptied strip does not stand over them. First, because it puts
+               back the text the grid had before the failure, which can be a note of an earlier range. */
+            EndQueriesFailure(ActiveQueriesSubTabIndex, results.Count);
             /* Live rows come from the server itself, so a collector note from the last range read does not apply. */
             PerformanceMonitor.Ui.EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
             _querySnapshotsFilterMgr!.UpdateData(results);

@@ -124,6 +124,7 @@ public sealed class WebOverviewStripsBehaviourTests
         Assert.Contains("Blocking snapshot rows 3 per min", readout, StringComparison.Ordinal);
         Assert.DoesNotContain("reports", readout, StringComparison.Ordinal);
         Assert.Equal(new[] { "Blocked-process reports", "Deadlocks" }, r.GetProperty("reportsSeries").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal(new[] { "Blocking rows", "Deadlocks" }, r.GetProperty("bothSeries").EnumerateArray().Select(e => e.GetString()).ToArray());
     }
 
     /// <summary>

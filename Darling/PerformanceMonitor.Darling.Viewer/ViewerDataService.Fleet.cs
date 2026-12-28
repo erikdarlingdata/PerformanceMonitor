@@ -22,7 +22,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
 /// The fleet-wide roll-up. Every server shares one store, so one cross-server aggregate totals the fleet.
-/// <para>Blocking per server takes the XE count when it has any XE row this window, else the DMV count
+/// <para>Blocking is every report wait, plus the snapshot waits of each session scope without a report
 /// (<c>ServerSummaryBlockingSql</c>), so the total matches the card counts.</para>
 /// <para>Health bands, failures and worst-N (<see cref="FleetRollup.Build"/>) reduce in C# over the Overview's
 /// <see cref="ServerSummaryItem"/> list (#1426). Pass the cards' one-hour window.</para>
@@ -118,7 +118,7 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// Cross-server fleet totals. Blocking applies the XE-preferred, DMV-fallback rule per server before summing.
+    /// Cross-server fleet totals. Blocking is every report wait, plus the snapshot waits of each server and session scope without one.
     /// <c>total_deadlocks</c> is the SQL Server graph count plus PostgreSQL positive counter differences (#3539): never
     /// <c>SUM(deadlocks)</c>, a lifetime counter. $1 start, $2 end, $3 <see cref="EventWindowFloor"/> of $1 (naive UTC).
     /// <para>The PostgreSQL arm <c>LAG</c>s only pairs whose counter moved (#5526, <c>DarlingFleetReader.FleetPgDeadlockSql</c>).</para>
@@ -129,40 +129,19 @@ public sealed partial class ViewerDataService
     public static readonly string FleetTotalsSql = @"
 WITH " + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
-        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms
+        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_blocked_process_reports
     WHERE event_time > $1
     AND   event_time <= $2
-    AND   collection_time >= $3", new[] { "server_id" }) + "," + BlockingWaits.WaitsCteSql(
+    AND   collection_time >= $3", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms
+        @"SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_dmv_blocking_snapshots
     WHERE event_time > $1
     AND   event_time <= $2
-    AND   collection_time >= $3", new[] { "server_id" }) + @"
+    AND   collection_time >= $3", new[] { "server_id", "session_scope" }) + @"
 SELECT
-    (
-        SELECT COALESCE(SUM(CASE WHEN per_server.xe_count > 0 THEN per_server.xe_count ELSE per_server.dmv_count END), 0)
-        FROM
-        (
-            SELECT
-                COALESCE(xe.server_id, dmv.server_id) AS server_id,
-                COALESCE(xe.cnt, 0) AS xe_count,
-                COALESCE(dmv.cnt, 0) AS dmv_count
-            FROM
-            (
-                SELECT server_id, COUNT(*) AS cnt
-                FROM xe_waits
-                GROUP BY server_id
-            ) AS xe
-            FULL OUTER JOIN
-            (
-                SELECT server_id, COUNT(*) AS cnt
-                FROM dmv_waits
-                GROUP BY server_id
-            ) AS dmv ON xe.server_id = dmv.server_id
-        ) AS per_server
-    )
+    " + BlockingWaits.ChosenWaitCountSql("xe_waits", "dmv_waits", new[] { "server_id", "session_scope" }) + @"
     /* #7654: a PostgreSQL target adds the captures that saw blocking, the count its Fleet card shows (the service's fleet total adds
        the same). A server with no capture in the window adds nothing. collection_log is windowed on collection_time alone, like the
        pg_database_stats arm below. A SQL Server has no pg_blocking row, so it adds 0 here. */

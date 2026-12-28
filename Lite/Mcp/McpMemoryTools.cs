@@ -25,9 +25,9 @@ public sealed class McpMemoryTools
             var stats = await dataService.GetLatestMemoryStatsAsync(resolved.ServerId);
             if (stats == null)
             {
-                return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_stats", awsRdsKind: AwsRdsKind.None)
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_stats", awsRdsKind: AwsRdsKind.None)
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_stats")
-                    ?? McpHelpers.Status("unavailable", "No memory stats available.");
+                    ?? McpHelpers.Status("unavailable", "No memory stats available."));
             }
 
             /* ONE edition for the whole answer, read once from the source every Lite MCP engine gate reads (the newest
@@ -36,7 +36,7 @@ public sealed class McpMemoryTools
                own gate. The memory read carries no edition of its own. */
             var engineEdition = await McpEngineCapability.EngineEditionAsync(dataService, resolved.ServerId);
 
-            return MemoryStatsPayload(resolved.DisplayName, stats, engineEdition);
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, MemoryStatsPayload(resolved.DisplayName, stats, engineEdition));
         }
         catch (Exception ex)
         {
@@ -128,14 +128,14 @@ public sealed class McpMemoryTools
                 }
 
                 var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.MemoryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_stats");
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyMemoryStatAsync(resolved.ServerId)
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyMemoryStatAsync(resolved.ServerId)
                     ? McpHelpers.Status(
                         "empty",
                         McpQueryTools.QuietWindowMessage(emptyNotice, $"No memory samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server HAS collected memory stats before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."))
                     : McpHelpers.Status(
                         "unavailable",
                         $"No memory stats have EVER been recorded for {resolved.DisplayName}. This is not an empty window: the memory_stats collector has stored nothing at all for this server. Check that collection is running and that the server is enabled; get_memory_stats will be equally empty until it does."),
-                    dataService, emptyNotice, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd);
+                    dataService, emptyNotice, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd));
             }
 
             /* Joined from the memory-grant series (#3548), SUM(granted_memory_mb) across pools per snapshot — the
@@ -157,10 +157,11 @@ public sealed class McpMemoryTools
                kept and the reply says so (budget_truncated, budget_note with how many of how many fit, the first point returned, the bucket
                width that fits the window and the as_of that reads the points before it), as get_query_trend does. The bucket is not widened here:
                the note offers a wider bucket_minutes and the caller passes it. Darling's twin. */
-            return McpResponseBudget.CapArrayInReply(
+            var masterNote = await McpMasterFigures.NoteAsync(dataService, serverManager, resolved.ServerId);
+            return McpMasterFigures.With(McpResponseBudget.CapArrayInReply(
                 trendReply, "trend", "newest points kept, oldest first", "points",
                 kept => TrendBuckets.BudgetCutRemedy(hours_back, kept, 1, points[points.Count - kept].BucketStart),
-                "budget_truncated", "budget_note", McpResponseBudget.DefaultBytes, keepNewest: true);
+                "budget_truncated", "budget_note", McpMasterFigures.BudgetFor(masterNote), keepNewest: true), masterNote);
         }
         catch (Exception ex)
         {
@@ -191,11 +192,11 @@ public sealed class McpMemoryTools
                     NEVER a quiet period, because on a live SQL Server it cannot be. Same words as Darling's
                     twin.
                 */
-                return await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_clerks", awsRdsKind: AwsRdsKind.None)
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_clerks", awsRdsKind: AwsRdsKind.None)
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_clerks")
                     ?? McpHelpers.Status(
                         "unavailable",
-                        $"No memory-clerk snapshot is available for {resolved.DisplayName}. This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks. It means nothing the memory_clerks collector stored is still retained, either because it has not run for this server or because its rows have aged out. Check get_collection_health and get_collection_log for the memory_clerks collector.");
+                        $"No memory-clerk snapshot is available for {resolved.DisplayName}. This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks. It means nothing the memory_clerks collector stored is still retained, either because it has not run for this server or because its rows have aged out. Check get_collection_health and get_collection_log for the memory_clerks collector."));
 
             var result = rows.Select(r => new
             {
@@ -203,13 +204,13 @@ public sealed class McpMemoryTools
                 memory_mb = Math.Round(r.MemoryMb, 2)
             });
 
-            return JsonSerializer.Serialize(new
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 /* Every row shares this stamp by construction (the read is every clerk at MAX(collection_time)). */
                 captured_at = McpHelpers.FormatUtcInstant(rows[0].CollectionTime),
                 clerks = result
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions));
         }
         catch (Exception ex)
         {
@@ -362,11 +363,11 @@ public sealed class McpMemoryTools
             if (rows.Count == 0)
             {
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", awsRdsKind: AwsRdsKind.None)
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     ?? McpHelpers.Status("unavailable", "No memory grant data available."),
-                    dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats");
+                    dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats"));
             }
 
             /* #3541 A10: the window half, over the SAME window the latest read searched — its last_snapshot_at
@@ -403,7 +404,7 @@ public sealed class McpMemoryTools
                 interval_known = r.SampleIntervalSeconds is > 0
             });
 
-            return await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -415,7 +416,7 @@ public sealed class McpMemoryTools
                 window = window.Select(WindowShape),
                 window_note = WindowSamplingNote
             }, McpHelpers.JsonOptions),
-                dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats");
+                dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats"));
         }
         catch (Exception ex)
         {
@@ -446,11 +447,11 @@ public sealed class McpMemoryTools
             if (rows.Count == 0)
             {
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", awsRdsKind: AwsRdsKind.None)
                     ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                     ?? McpHelpers.Status("unavailable", "No memory grant data available."),
-                    dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats");
+                    dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats"));
             }
 
             /* grants[] is the latest snapshot in the window; window[] is the whole window (#3541 A10). */
@@ -471,7 +472,7 @@ public sealed class McpMemoryTools
                 forced_grant_count_delta = r.ForcedGrantCountDelta
             });
 
-            return await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -483,7 +484,7 @@ public sealed class McpMemoryTools
                 window = window.Select(WindowShape),
                 window_note = WindowSamplingNote
             }, McpHelpers.JsonOptions),
-                dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats");
+                dataService, QueryWindowRelation.MemoryGrantStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_grant_stats"));
         }
         catch (Exception ex)
         {

@@ -65,6 +65,11 @@ public sealed class ViewerFleetAzureMasterScopeLiveTests
                 await BprAsync(connection, MasterId, db, at, ct);
             }
 
+            /* A snapshot wait in a database of the master that has no report: it counts too, 4 in all. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms) VALUES ($1, $2, $3, 's', $2, 'THIRD', 82, 90, 5000)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), MasterId);
+
             /* The databases' own targets record their own events. */
             await BprAsync(connection, GpId, "GP", at, ct);
             await BprAsync(connection, GpId, "GP", at, ct);
@@ -86,7 +91,7 @@ public sealed class ViewerFleetAzureMasterScopeLiveTests
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
             var master = await viewer.GetServerSummaryAsync(MasterId, "master", null, ct);
-            Assert.Equal(3, master.BlockingCount);
+            Assert.Equal(4, master.BlockingCount);
             Assert.Equal(1, master.DeadlockCount);
 
             var plain = await viewer.GetServerSummaryAsync(PlainId, "plain", null, ct);
@@ -97,11 +102,59 @@ public sealed class ViewerFleetAzureMasterScopeLiveTests
             Assert.Equal(2, lone.BlockingCount);
             Assert.Equal(1, lone.DeadlockCount);
 
-            /* Each event once: master 3 + GP 2 + HS 1 + plain 2 + lone 2 blocking; master 1 + GP 1 + plain 1 + lone 1 deadlocks. */
+            /* Each event once: master 4 + GP 2 + HS 1 + plain 2 + lone 2 blocking; master 1 + GP 1 + plain 1 + lone 1 deadlocks. */
             var now = DateTime.UtcNow;
             var totals = await viewer.GetFleetTotalsAsync(now.AddHours(-1), now, ct);
-            Assert.Equal(10, totals.TotalBlockingEvents);
+            Assert.Equal(11, totals.TotalBlockingEvents);
             Assert.Equal(4, totals.TotalDeadlocks);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// #13667: two waits known only from snapshots, with the same session ids, one in the separately monitored GP and one in a
+    /// database of the master's own. The master's card, its longest wait and the fleet total hold only the second.
+    /// </summary>
+    [Fact]
+    public async Task ASnapshotWaitOfASeparatelyMonitoredDatabase_IsNotCountedForTheMaster()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Viewer scope pin.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await RegisterAsync(connection, MasterId, "host-a.example", "master", 5, ct);
+            await RegisterAsync(connection, GpId, "host-a.example", "GP", 5, ct);
+
+            /* GP's wait alone passes the snapshot gate (one snapshot far over the wait threshold). */
+            var at = DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-10));
+            foreach (var (db, waitMs) in new[] { ("GP", 3_000_000L), ("OTHER", 5000L) })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms) VALUES ($1, $2, $3, 's', $2, $4, 82, 90, $5)",
+                    CollectionIdGenerator.Next(), at, MasterId, db, waitMs);
+            }
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            var master = await viewer.GetServerSummaryAsync(MasterId, "master", null, ct);
+            Assert.Equal(1, master.BlockingCount);
+            Assert.Equal(5000, master.MaxBlockingWaitMs);
+            Assert.InRange(master.PeakSnapshotWaitMs, 0L, 5000L);
+
+            var now = DateTime.UtcNow;
+            Assert.Equal(1, (await viewer.GetFleetTotalsAsync(now.AddHours(-1), now, ct)).TotalBlockingEvents);
 
             bodySucceeded = true;
         }

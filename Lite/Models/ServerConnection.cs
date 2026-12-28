@@ -110,10 +110,14 @@ public class ServerConnection : INotifyPropertyChanged
     public AlertNotificationMode? AlertDeliveryModeOverride { get; set; }
 
     /// <summary>
-    /// Database for the initial connection. Required for Azure SQL Database (no connecting to master).
-    /// Empty on-premises defaults to master.
+    /// Database for the initial connection. Empty connects to master. On Azure SQL Database every database is then read,
+    /// but CPU, waits and memory are master's own (<see cref="PerformanceMonitor.Common.AzureMasterFigures"/>).
     /// </summary>
     public string? DatabaseName { get; set; }
+
+    /// <summary>The engine edition a connection test of these settings read, or 0 when none did. Never saved.</summary>
+    [JsonIgnore]
+    internal int TestedEngineEdition { get; set; }
 
     /// <summary>
     /// Optional database where community stored procedures (sp_IndexCleanup) are installed.

@@ -117,7 +117,7 @@ public sealed class WhoDroveItLiveTests
             CollectionIdGenerator.Next(), ServerId, ServerName, at);
     }
 
-    private static async Task BlockingAsync(NpgsqlDataSource postgres, CancellationToken ct, DateTime at, int blocked, int blocking, long waitMs, string blockerLogin)
+    private static async Task BlockingAsync(NpgsqlDataSource postgres, CancellationToken ct, DateTime at, int blocked, int blocking, long waitMs, string blockerLogin, string database = DbA)
     {
         await using var seed = await postgres.OpenConnectionAsync(ct);
         await DarlingMcpTestData.ExecAsync(seed, ct,
@@ -127,7 +127,7 @@ public sealed class WhoDroveItLiveTests
                                                   blocking_login_name, blocking_host_name, blocking_client_app)
               VALUES ($1,$2,$3,$4,1,$2,$5,$6,0,$2,$7,0,$2,$8,'KEY','sleeping','dbo.Orders','SELECT blocked','UPDATE dbo.Orders SET x = 1',
                       'victim','victimhost','victimapp',$9,'blockerhost','blockerapp')",
-            CollectionIdGenerator.Next(), at, ServerId, ServerName, DbA, blocked, blocking, waitMs, blockerLogin);
+            CollectionIdGenerator.Next(), at, ServerId, ServerName, database, blocked, blocking, waitMs, blockerLogin);
     }
 
     /* ───────────────────────── get_cpu_by_database ───────────────────────── */
@@ -643,6 +643,33 @@ public sealed class WhoDroveItLiveTests
         await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(postgres.ConnectionString);
         var (_, grid) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, End.AddHours(-1), End, cancellationToken: ct);
         Assert.Equal(heads, grid.Where(r => r.SessionId == 60).Select(r => r.DatabaseName + "|" + r.SessionId).Order(StringComparer.Ordinal));
+    });
+
+    /// <summary>#13667: session 60 waits for 50 in d1, session 50 waits for 70 in d2. On Azure SQL Database those are two chains, and the
+    /// longest wait names the head. On every other engine they are one chain under 70.</summary>
+    [Theory]
+    [InlineData(5, 50, 1, "d1")]
+    [InlineData(3, 70, 2, "d2")]
+    public Task Pileups_TheHeadBlocker_IsOfItsOwnDatabase_OnlyOnAzureSqlDatabase(int edition, int spid, int behind, string database) => RunAsync(async (postgres, ct) =>
+    {
+        await using (var seed = await postgres.OpenConnectionAsync(ct))
+        {
+            await DarlingMcpTestData.ExecAsync(seed, ct, "UPDATE servers SET sql_engine_edition = $2 WHERE server_id = $1", ServerId, edition);
+        }
+
+        var at = End.AddMinutes(-10);
+        for (var session = 101; session <= 105; session++)
+        {
+            await SnapshotAsync(postgres, ct, at, session, "0xAZ", "l", "h", "p", 10, 10, database: "d1");
+        }
+
+        await BlockingAsync(postgres, ct, at, 60, 50, 9_000, "l", "d1");
+        await BlockingAsync(postgres, ct, at, 50, 70, 5_000, "l", "d2");
+
+        using var doc = JsonDocument.Parse(await DarlingMcpWhoDroveItTools.GetQueryPileupsCore(postgres, ServerName, 4, 5, 10, AsOf, ct));
+        var head = Assert.Single(doc.RootElement.GetProperty("pileups").EnumerateArray()).GetProperty("head_blocker");
+        Assert.Equal((spid, behind, database),
+            (head.GetProperty("spid").GetInt32(), head.GetProperty("blocked_sessions").GetInt32(), head.GetProperty("database_name").GetString()));
     });
 
     [Fact]

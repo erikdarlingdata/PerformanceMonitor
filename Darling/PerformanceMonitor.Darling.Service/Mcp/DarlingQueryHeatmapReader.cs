@@ -557,24 +557,19 @@ internal static class DarlingQueryHeatmapReader
                 FROM base
             ),
             hashed AS (
-                SELECT
-                    time_bin,
-                    bucket_index,
-                    query_hash,
-                    delta_execution_count,
-                    ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index, query_hash ORDER BY delta_execution_count DESC) AS hash_rn
+                /* One row per hash of a cell before any ranking, so the window below sorts no other rows. */
+                SELECT time_bin, bucket_index, query_hash, MAX(delta_execution_count) AS delta_execution_count
                 FROM binned
+                GROUP BY time_bin, bucket_index, query_hash
             ),
             ranked AS (
                 SELECT
                     time_bin,
                     bucket_index,
                     query_hash,
-                    hash_rn,
-                    SUM(CASE WHEN hash_rn = 1 THEN 1 ELSE 0 END) OVER (PARTITION BY time_bin, bucket_index) AS query_count,
-                    /* A tie on the execution count is decided by the hash bytes, a NULL hash first: the viewer's rule (#10243), so a cell has one answer.
-                       Each hash's top row comes before all other rows, so the first places are the cell's first hashes. */
-                    ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index ORDER BY (hash_rn > 1), delta_execution_count DESC, query_hash COLLATE "C" DESC NULLS FIRST) AS rn
+                    COUNT(*) OVER (PARTITION BY time_bin, bucket_index) AS query_count,
+                    /* A tie on the execution count is decided by the hash bytes, a NULL hash first: the viewer's rule (#10243), so a cell has one answer. */
+                    ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index ORDER BY delta_execution_count DESC, query_hash COLLATE "C" DESC NULLS FIRST) AS rn
                 FROM hashed
             ),
             winners AS (
@@ -584,7 +579,6 @@ internal static class DarlingQueryHeatmapReader
                     SELECT time_bin, bucket_index, query_count, ARRAY_AGG(query_hash ORDER BY rn) AS hashes
                     FROM ranked
                     WHERE rn <= {hashesPerCell}
-                    AND   hash_rn = 1
                     GROUP BY time_bin, bucket_index, query_count
                     ORDER BY time_bin DESC, bucket_index
                     LIMIT $6

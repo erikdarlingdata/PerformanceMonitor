@@ -211,7 +211,7 @@ internal static partial class DarlingDataReader
         return rows;
     }
 
-    /// <param name="Source">Which arm answered (#5244): "blocked-process-report" or "DMV snapshot", the tags <c>get_blocking</c> rows carry.</param>
+    /// <param name="Source">What the row counts (#5244), a tag of <see cref="BlockingWaits"/>.</param>
     public sealed record BlockingDurationStatsRow(
         DateTime Time, long EventCount, long TotalDurationMs, long MaxDurationMs, double AvgDurationMs, string? Source = null);
 

@@ -209,6 +209,7 @@ ORDER BY SUM(delta_wait_time_ms) DESC";
     {
         if (context.ObservedDurationMs <= 0) return;
 
+        var sessionScope = await new Services.LocalDataService(_duckDb).SessionScopeAsync(context.ServerId);
         using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(context.CancellationToken);
@@ -220,14 +221,15 @@ ORDER BY SUM(delta_wait_time_ms) DESC";
            and the wait's derived start, the longest wait time kept), not blocked-process reports, which SQL
            Server writes for a still-blocked session every threshold seconds. The PG collector counts the same
            way, from the same definition. */
-        command.CommandText = (@"
+        command.CommandText = sessionScope(@"
 WITH " + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.DuckDb, "waits",
-            @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, blocking_status
-    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time <= $3 AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + "{SCOPE}") + @" AS ev") + @",
+            @"SELECT /*SCOPE:ev.*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms, blocking_status
+    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time <= $3 AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + "{SCOPE}") + @" AS ev", new[] { "session_scope" }) + @",
 reports AS (
     SELECT
         wait_time_ms,
+        session_scope,
         blocking_spid,
         blocking_status,
         time_bucket(INTERVAL '4 hours', event_time, $2) AS bucket_start
@@ -242,7 +244,7 @@ SELECT
     COUNT(*) AS event_count,
     AVG(wait_time_ms) AS avg_wait_time_ms,
     MAX(wait_time_ms) AS max_wait_time_ms,
-    COUNT(DISTINCT blocking_spid) AS distinct_head_blockers,
+    COUNT(DISTINCT (session_scope, blocking_spid)) FILTER (WHERE blocking_spid IS NOT NULL) AS distinct_head_blockers,
     COUNT(CASE WHEN blocking_status = 'sleeping' THEN 1 END) AS sleeping_blocker_count,
     /* #7895: the busiest FULL bucket, and the clipped tail bucket with its own span, so each is rated by its covered
        hours (FactCollectorHelpers.PeakBucketRate). With the window-start origin only the last bucket can be short. */
@@ -385,6 +387,7 @@ WHERE server_id = $1 AND deadlock_time >= $2 AND deadlock_time <= $3";
         {
             /* #7256: the snapshot fallback read below reads the hot table alone for a window newer than the archive. */
             var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.BlockingSnapshots, context.TimeRangeStart, context.CancellationToken);
+            var sessionScope = await new Services.LocalDataService(_duckDb).SessionScopeAsync(context.ServerId);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync(context.CancellationToken);
@@ -396,7 +399,7 @@ WHERE server_id = $1 AND deadlock_time >= $2 AND deadlock_time <= $3";
             var separate = context.SeparatelyMonitoredDatabases is { Count: > 0 } scopedList ? scopedList : null;
             // SpidFilter keeps this in lockstep with the drill-down + viewer fetch on the apex
             // (Lite maps a missing blocker to spid 0 — see BlockingPairRowQuery).
-            command.CommandText = $@"
+            command.CommandText = sessionScope($@"
 SELECT
     {BlockingPairRowQuery.LeadingColumns},
     blocked_sql_text,
@@ -406,7 +409,7 @@ SELECT
     {BlockingPairRowQuery.TrailingIdentityColumns}
 FROM {StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time <= $3 " + BlockingPairRowQuery.SpidFilter + " " + BlockingPairRowQuery.NotMonitorOnlyPairFilter + SeparatelyMonitoredScope.BprFilter(separate, 4))} AS ev
 ORDER BY event_time DESC
-LIMIT 5000";
+LIMIT 5000");
 
             command.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             command.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
@@ -426,7 +429,7 @@ LIMIT 5000";
                Both reads cut it inside the query, before their 5,000-row cap, so newer monitor-only rows cannot push real pairs out. */
             await BlockingPairRowQuery.AppendDmvSnapshotRowsAsync(
                 connection.CreateCommand, rows, context.ServerId, context.TimeRangeStart, context.TimeRangeEnd,
-                context.CancellationToken, plan: plan, excludeMonitorOnlyPairs: true, separateDatabases: separate);
+                sessionScope, context.CancellationToken, plan: plan, excludeMonitorOnlyPairs: true, separateDatabases: separate);
 
             if (rows.Count == 0) return;
 

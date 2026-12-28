@@ -185,7 +185,7 @@
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                 <TextBlock Text="Database:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="80"/>
                 <TextBox x:Name="DatabaseNameBox" Width="250"
-                         ToolTip="Required for Azure SQL Database. Leave empty for on-premises SQL Server."/>
+                         ToolTip="For Azure SQL Database, name one database. Without a name, every database is read, but CPU, waits and memory are those of master. Leave empty for other SQL Servers."/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                 <TextBlock Text="Utility DB:" Foreground="{DynamicResource ForegroundBrush}" VerticalAlignment="Center" Width="80"/>

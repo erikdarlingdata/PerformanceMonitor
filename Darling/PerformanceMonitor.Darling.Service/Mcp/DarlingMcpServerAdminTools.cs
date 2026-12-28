@@ -334,7 +334,8 @@ public sealed partial class DarlingMcpServerAdminTools
                     {
                         results.Add(new ServerResult(entry.Order, entry.DisplayName, AddStatus.Added,
                             DescribeProbe(probeResult, QueryStoreReplicaReply(entry.ProbeConfig, probeResult, logger, revealConnectError,
-                                entry.PlaintextPassword, entry.ProbeConfig.AwsExternalId)), entry.StorageKey));
+                                entry.PlaintextPassword, entry.ProbeConfig.AwsExternalId))
+                            + (MasterFiguresNote(probeResult, entry.ProbeConfig.Database) is { } masterNote ? " " + masterNote : ""), entry.StorageKey));
                     }
                     else if (rowsWritten == InsertKeyClaimed)
                     {
@@ -1807,6 +1808,10 @@ ON CONFLICT (server_id) DO NOTHING";
         $"Connected: {DarlingServerConnector.DescribeProbeFacts(probe)}." + (replicaLine is null ? "" : " " + replicaLine)
         /* #6472: the base grants the connecting login lacks, each with the statement that adds it. A note, never a refusal. */
         + (string.IsNullOrEmpty(probe.MissingGrantsNote) ? "" : " " + probe.MissingGrantsNote);
+
+    /// <summary>#13667: what an add or an edit says when the tested server's figures will be those of its <c>master</c> database, else null.</summary>
+    private static string? MasterFiguresNote(ConnectionProbeResult probe, string? database) =>
+        AzureMasterFigures.AppliesTo(probe.EngineEdition, database) ? AzureMasterFigures.Detail : null;
 
     /// <summary>
     /// #6254: what an add or an edit says about the Query Store replica its connection test also opened, or null when the server has none.

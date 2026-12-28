@@ -4,6 +4,7 @@
              xmlns:local="clr-namespace:PerformanceMonitor.Darling.Viewer"
              xmlns:scottplot="clr-namespace:ScottPlot.WPF;assembly=ScottPlot.WPF"
              xmlns:ui="clr-namespace:PerformanceMonitor.Ui;assembly=PerformanceMonitor.Ui"
+             xmlns:common="clr-namespace:PerformanceMonitor.Common;assembly=PerformanceMonitor.Common"
              Background="Transparent">
     <!--
         One monitored server's detail surface (headless-plan W0 IA inversion): an inner tab strip
@@ -601,6 +602,15 @@
                     <Button Style="{DynamicResource {x:Type Button}}" x:Name="ResourceUseByTagButton" Content="Use by tag" Click="ResourceUseByTagButton_Click"
                             Padding="12,4" Margin="0,0,0,0" ToolTip="Resource use rolled up by query tag, for this server or the fleet"/>
                 </ToolBar>
+                <!-- #13667: only on the tabs whose figures are the master database's own, so no other tab loses the height. -->
+                <TextBlock x:Name="MasterFiguresNote" Visibility="Collapsed" Text="{x:Static common:AzureMasterFigures.ScreenNote}"
+                           FontSize="11" Margin="0,2,0,4" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource ForegroundMutedBrush}">
+                    <TextBlock.ToolTip>
+                        <ToolTip>
+                            <TextBlock Text="{x:Static common:AzureMasterFigures.Detail}" TextWrapping="Wrap" MaxWidth="600"/>
+                        </ToolTip>
+                    </TextBlock.ToolTip>
+                </TextBlock>
                 <Popup x:Name="DatabaseFilterPopup" PlacementTarget="{Binding ElementName=DatabaseFilterButton}"
                        Placement="Bottom" StaysOpen="False" AllowsTransparency="True"
                        Closed="DatabaseFilterPopup_Closed">
@@ -650,7 +660,7 @@
                 ItemContainerStyle="{DynamicResource SubTabItemStyle}"
                 SelectionChanged="InnerTabs_SelectionChanged">
 
-        <TabItem Header="Overview">
+        <TabItem x:Name="OverviewTab" Header="Overview">
             <!-- Correlated timeline lanes (copied from Lite's Overview): five stacked, X-axis-synced
                  lanes — CPU %, total wait ms/sec, blocking + deadlocking, buffer pool MB, and file-I/O
                  latency — with baseline bands + anomaly markers and a shared correlated crosshair. -->
@@ -659,7 +669,7 @@
 
         <!-- Wait Stats Tab — copied from Lite's ServerTab.xaml (the 220px wait-type picker + metric
              combo + chart); reads rewired to Postgres, windowed on the per-server toolbar's settable range. -->
-        <TabItem Header="Wait Stats">
+        <TabItem x:Name="WaitStatsTab" Header="Wait Stats">
             <Grid Margin="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="220"/>
@@ -681,6 +691,7 @@
                                 <Button Content="Clear All" Click="WaitTypeClearAll_Click" Padding="6,2" FontSize="11"/>
                             </StackPanel>
                             <TextBlock x:Name="WaitTypeCountText" Text="0 / 30 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="WaitTypeNoteText" Visibility="Collapsed" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                         <Grid Grid.Row="2" Margin="0,0,0,4">
                             <TextBox x:Name="WaitTypeSearchBox" TextChanged="WaitTypeSearch_TextChanged" Padding="4,2"/>
@@ -2343,7 +2354,7 @@
              "CPU Scheduler" (the cpu_scheduler_stats parity surface: runnable/blocked/queued pressure
              trend + a latest-snapshot metric grid whose warning rows highlight). Both sub-tabs load on
              CPU-tab activation (LoadCpuAsync), so this sub-TabControl needs no SelectionChanged handler. -->
-        <TabItem Header="CPU">
+        <TabItem x:Name="CpuTab" Header="CPU">
             <TabControl x:Name="CpuSubTabControl" Background="Transparent" BorderThickness="0" ItemContainerStyle="{DynamicResource SubTabItemStyle}">
                 <TabItem Header="CPU Utilization">
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="8"><!-- #8220: scrolls when the chart cannot keep its minimum height with its legend -->
@@ -2412,7 +2423,7 @@
              BETWEEN CPU and File I/O, matching Lite's own tab order. Reads rewired to Postgres; the
              sub-tabs all (re)load on Memory-tab activation (Lite's full-refresh branch — the sub-tab-only
              optimization is deferred), so this sub-TabControl needs no SelectionChanged handler. -->
-        <TabItem Header="Memory">
+        <TabItem x:Name="MemoryTab" Header="Memory">
             <TabControl x:Name="MemorySubTabControl" Background="Transparent" BorderThickness="0" ItemContainerStyle="{DynamicResource SubTabItemStyle}">
                 <!-- Memory Overview Sub-Tab -->
                 <TabItem Header="Overview">
@@ -2796,7 +2807,7 @@
         <!-- tempdb Tab — copied from Lite's ServerTab.xaml tempdb tab: three stacked charts —
              space usage (user/internal/version-store), total allocated size, and per-file I/O
              latency. -->
-        <TabItem Header="tempdb">
+        <TabItem x:Name="TempDbTab" Header="tempdb">
             <ScrollViewer Margin="8" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><!-- #6652: scrolls when the charts cannot all keep their minimum height -->
             <Grid ui:ChartGroup.IsAligned="True" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}" MinHeight="450">
                 <Grid.RowDefinitions>
@@ -2847,7 +2858,7 @@
              context items ARE wired now (#1368 / V7 store the plans BEST-EFFORT alongside the report /
              deadlock graph, gated per row on presence), opening the stored plan in the Plan Viewer host —
              NO live SQL. Only Lite's "Get Actual Plan" (a live re-execution) stays omitted. -->
-        <TabItem Header="Blocking">
+        <TabItem x:Name="BlockingTab" Header="Blocking">
             <Grid Margin="8">
                 <TabControl x:Name="BlockingSubTabs"
                             Background="Transparent"
@@ -3272,7 +3283,7 @@
              + search + checkbox ListBox) and a full-bleed chart plotting each selected counter's delta
              value (max 12 series). Reads rewired to Postgres; windowed on the per-server toolbar's
              settable range. Placed BEFORE Running Jobs, matching Lite's own tab order. -->
-        <TabItem Header="Perfmon">
+        <TabItem x:Name="PerfmonTab" Header="Perfmon">
             <Grid Margin="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="220"/>
@@ -3297,6 +3308,7 @@
                                 <Button Content="Clear All" Click="PerfmonClearAll_Click" Padding="6,2" FontSize="11"/>
                             </StackPanel>
                             <TextBlock x:Name="PerfmonCountText" Text="0 / 12 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="PerfmonNoteText" Visibility="Collapsed" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                         <Grid Grid.Row="2" Margin="0,0,0,4">
                             <TextBox x:Name="PerfmonSearchBox" TextChanged="PerfmonSearch_TextChanged" Padding="4,2"/>
@@ -3891,7 +3903,7 @@
              clicking a day drills into its single-day roll-up in the detail grid below (the viewer's DarkGrid
              chrome, keeping the Memory Pressure column). Leads the diagnostics tail (Daily Summary -> System
              Events -> Latches & Spinlocks -> Collection Health). -->
-        <TabItem Header="Daily Summary">
+        <TabItem x:Name="DailySummaryTab" Header="Daily Summary">
             <Grid Margin="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -4371,7 +4383,7 @@
              away. Every grid column / binding is preserved verbatim from the former sub-tabs. Grouped into
              the diagnostics tail (after System Events, before Collection Health). Loads on parent-tab
              activation (mirrors the Memory tab), so no SelectionChanged handler is needed. -->
-        <TabItem Header="Latches &amp; Spinlocks">
+        <TabItem x:Name="LatchesTab" Header="Latches &amp; Spinlocks">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="8"><!-- #7385: scrolls when the charts cannot all keep their minimum height -->
             <Grid ui:ChartGroup.IsAligned="True" MinHeight="500"><!-- The page sizes to its rows and the scroll viewer stretches it to the viewport: the charts fill a tall window, and an opened snapshot expander makes the page taller, so the page scrolls to what is under it. -->
                 <Grid.RowDefinitions>

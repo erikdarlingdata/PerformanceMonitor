@@ -111,17 +111,17 @@ WITH " + BlockingWaits.WaitsCteSql(
            wait_time_ms, lock_mode,
            blocked_sql_text AS blocked_sql,
            blocking_sql_text AS blocking_sql,
-           contentious_object
+           contentious_object, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_blocked_process_reports
-    WHERE server_id = $1 AND event_time >= $2 AND event_time <= $3" + NotMonitorOnlyPair + bprWhere, reportCount: true) + "," + BlockingWaits.WaitsCteSql(
+    WHERE server_id = $1 AND event_time >= $2 AND event_time <= $3" + NotMonitorOnlyPair + bprWhere, new[] { "session_scope" }, reportCount: true) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
         @"SELECT collection_time, database_name, blocked_spid, blocking_spid, event_time,
            wait_time_ms, lock_mode,
            blocked_sql_text AS blocked_sql,
            blocking_sql_text AS blocking_sql,
-           contentious_object
+           contentious_object, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3" + NotMonitorOnlyPair + dmvWhere, reportCount: true) + @"
+    WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3" + NotMonitorOnlyPair + dmvWhere, new[] { "session_scope" }, reportCount: true) + @"
 SELECT collection_time, database_name, blocked_spid, blocking_spid,
        wait_time_ms, lock_mode, blocked_sql, blocking_sql, contentious_object, wait_reports
 FROM

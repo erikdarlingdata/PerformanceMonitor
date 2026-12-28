@@ -40,8 +40,8 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
 
     /// <summary>
     /// True when the per-database read on an Azure SQL Database logical server skips the databases monitored as
-    /// their own servers (<c>AzureMasterScope.SeparatelyMonitoredDatabases</c>) and <c>master</c>. The long-query
-    /// trace does, because those registrations own its session (<see cref="LongQueryTraceDatabases.CanHoldSession"/>).
+    /// their own servers (<c>AzureMasterScope.SeparatelyMonitoredDatabases</c>). Those registrations read them.
+    /// <c>master</c> stays in the list unless <see cref="SkipsMasterDatabase"/> is true.
     /// </summary>
     bool SkipsSeparatelyMonitoredDatabases { get; }
 
@@ -162,6 +162,19 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     /// Runs entirely in the SQL phase so hosts can time SQL and storage phases separately.
     /// </summary>
     ValueTask<List<TRow>> ReadAsync(DbDataReader reader, CollectorContext context, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Turns the rows of all databases of one per-database pass into the rows to store, for a table that has no database
+    /// column (#13667). Called only with <see cref="ICollectorSchemaInfo.StoresPassAsOneBatch"/>, and never with zero rows.
+    /// </summary>
+    List<TRow> MergePassRows(List<TRow> rows);
+
+    /// <summary>
+    /// True when the stored rows are a total of the whole server, so a pass that did not read every database adds the last rows of
+    /// the others from <see cref="PassRowMemory"/> (#13667). False for a collector whose old rows are not true now, such as
+    /// blocking. Used only with <see cref="ICollectorSchemaInfo.StoresPassAsOneBatch"/>.
+    /// </summary>
+    bool CompletesPartialPass { get; }
 
     /// <summary>
     /// Emits one row's payload through the writer in <see cref="PayloadColumns"/> order,

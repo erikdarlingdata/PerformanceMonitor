@@ -33,6 +33,9 @@ public partial class RemoteCollectorService
     /// <summary>Throws from directly before a database's store write, inside the loop's try. Null in production.</summary>
     internal Action<string>? PerDatabaseWriteFaultForTests { get; set; }
 
+    /* #13667: each database's last session rows, for a pass that did not read every database. */
+    private readonly PassRowMemory _passRowMemory = new();
+
     /// <summary>The clock a pass budget is measured on. Null in production: the system clock.</summary>
     internal TimeProvider? PassBudgetClockForTests { get; set; }
 
@@ -268,7 +271,8 @@ public partial class RemoteCollectorService
            master), read off the server itself: the credential resolver throws for an unconfirmed host, and that must not fail every
            collector's run. */
         var registeredAsLogicalServer = target.IsAzureSqlDb
-            && string.Equals(definition.Name, DeadlocksCollector.Instance.Name, StringComparison.Ordinal)
+            && (string.Equals(definition.Name, DeadlocksCollector.Instance.Name, StringComparison.Ordinal)
+                || string.Equals(definition.Name, SessionStatsCollector.Instance.Name, StringComparison.Ordinal))
             && AzureSweepScope.IsLogicalServerRegistration(
                 target, string.IsNullOrWhiteSpace(server.DatabaseName) ? "master" : server.DatabaseName);
 
@@ -328,17 +332,16 @@ public partial class RemoteCollectorService
                 ? await databaseListOverride(server, cancellationToken)
                 : await GetAzureDatabaseListAsync(server, cancellationToken);
 
-            /* The long-query trace leaves a database monitored as its own server to that registration, and never
-               keeps a session in master, so its read does too (LongQueryCompletionsCollector.SkipsSeparatelyMonitoredDatabases).
-               A logical server lists master beside its user databases. master goes first and is not counted as
-               listed: the note below speaks of user databases, and a list of master alone has none to blame it on
-               (#4961). Other collectors read the list as it came. */
+            /* A logical server lists master beside its user databases. A collector that skips master takes it out first
+               and does not count it as listed: the note below speaks of user databases, and a list of master alone has
+               none to blame it on (#4961). A collector that skips the databases monitored as their own servers leaves
+               them to those registrations. Mirrors Darling. */
             var listedDatabaseCount = databases.Count;
 
-            /* #6312: an XE read (attention, blocked_process_report) is of a database-scoped session, which an
+            /* #6312: an XE read (attention, blocked_process_report, long_query_completions) is of a database-scoped session, which an
                Azure SQL Database master cannot host. Reading it answered "XE session is not running" on every sweep and
                counted master as a failed database, so a healthy server carried a failure note and a real failure hid
-               behind it. Left out and not counted as listed, like the long-query read below. Mirrors Darling. */
+               behind it. Mirrors Darling. */
             if (definition.SkipsMasterDatabase)
             {
                 databases = AzureSweepScope.WithoutMaster(databases);
@@ -347,8 +350,6 @@ public partial class RemoteCollectorService
 
             if (definition.SkipsSeparatelyMonitoredDatabases)
             {
-                databases = databases.FindAll(LongQueryTraceDatabases.CanHoldSession);
-                listedDatabaseCount = databases.Count;
                 databases = WithoutSeparatelyMonitoredDatabases(server, databases);
             }
 
@@ -404,6 +405,10 @@ public partial class RemoteCollectorService
             string? passNote = null;
             List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
             var passReached = new List<string>();
+            var passRowsByDatabase = passRows is not null && definition.CompletesPartialPass
+                ? new Dictionary<string, List<TRow>>(StringComparer.OrdinalIgnoreCase)
+                : null;
+            var passStarted = new List<string>();
 
             foreach (var databaseName in databases)
             {
@@ -416,6 +421,7 @@ public partial class RemoteCollectorService
                 }
 
                 lastStarted = databaseName;
+                passStarted.Add(databaseName);
                 attempted++;
                 grantFanout.Attempted(databaseName);
 
@@ -635,6 +641,7 @@ public partial class RemoteCollectorService
                     if (passRows is not null)
                     {
                         passRows.AddRange(batch);
+                        passRowsByDatabase?.TryAdd(databaseName, batch);
                     }
                     else if (batch.Count > 0)
                     {
@@ -800,8 +807,16 @@ public partial class RemoteCollectorService
                 reach?.PartialPassWrites(serverId);
             }
 
+            if (passRows is not null && passRowsByDatabase is not null)
+            {
+                var (remembered, mayStore) = _passRowMemory.Complete(
+                    definition.Name, serverId, databases, passRowsByDatabase, passStarted.Except(passReached), collectionTime);
+                passRows = mayStore ? [.. passRows, .. remembered] : [];
+            }
+
             if (passRows is { Count: > 0 })
             {
+                passRows = definition.MergePassRows(passRows);
                 var passStorage = Stopwatch.StartNew();
                 rowsWritten += WriteBatch(duckConnection, definition, passRows, serverId, context.ServerName, collectionTime, context);
                 storageMs += passStorage.ElapsedMilliseconds;

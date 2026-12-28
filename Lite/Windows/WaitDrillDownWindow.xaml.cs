@@ -77,16 +77,19 @@ public partial class WaitDrillDownWindow : Window
             async (db, qt, est, iso, ct) => await LivePlanDisplay.FilterAsync(await ActualPlanExecutor.ExecuteForActualPlanAsync(
                 _connectionString ?? "", db, qt, est, iso, isAzureSqlDb: false, timeoutSeconds: 0, ct,
                 productName: "SQL Server Performance Monitor Lite")),
-            serverName);
+            serverName,
+            describeError: ex =>
+            {
+                AppLogger.Warn("WaitDrillDown", $"[{serverName}] The plan of a row could not be read: {ex.Message}");
+                return DuckDbMemoryLimitSetting.Describe(ex);
+            });
 
         _filterManager = new DataGridFilterManager<QuerySnapshotRow>(ResultsDataGrid);
 
         Title = $"Wait Drill-Down: {waitType}";
 
         var classification = Classify(waitType);
-        HeaderText.Text = classification.Category == WaitCategory.Correlated
-            ? $"Queries active during {waitType} spike"
-            : $"Queries experiencing {waitType}";
+        HeaderText.Text = WaitDrillDownHelper.HeaderText(waitType, classification.Category);
 
         Loaded += async (_, _) => await LoadDataAsync();
         ThemeManager.ThemeChanged += OnThemeChanged;
@@ -190,7 +193,7 @@ public partial class WaitDrillDownWindow : Window
             }
 
             _filterManager!.UpdateData(waiters);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(waiters, _displayZone)}, No blocking chains found, showing waiters" +
+            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {NoChainDescription}, {GetTimeRangeDescription(waiters, _displayZone)}, No blocking chains found, showing waiters" +
                                Appended(chains.CutText()) + Appended(RankedCutText("WaitTimeMs", waiters.Count, waiters[0].MatchedRowCount));
             return;
         }
@@ -251,19 +254,18 @@ public partial class WaitDrillDownWindow : Window
     {
         if (classification.Category == WaitCategory.Uncapturable)
         {
-            WarningText.Text = $"{_waitType} waiters may not appear in snapshots. Showing all queries in this range.";
+            WarningText.Text = BannerText(_waitType, classification.Category);
             WarningText.ToolTip = "These sessions may lack assigned worker threads.";
             WarningBanner.Visibility = Visibility.Visible;
         }
         else if (classification.Category == WaitCategory.Correlated)
         {
-            WarningText.Text = $"{_waitType} waits are too brief to appear in query snapshots. " +
-                               "Showing all queries active during this period, sorted by the most correlated metric.";
+            WarningText.Text = BannerText(_waitType, classification.Category);
             ShowInfoBanner();
         }
         else if (classification.Category == WaitCategory.Chain)
         {
-            WarningText.Text = $"Showing head blockers (the cause of {_waitType} waits), not the waiting sessions themselves.";
+            WarningText.Text = BannerText(_waitType, classification.Category);
             ShowInfoBanner();
         }
     }
@@ -420,7 +422,7 @@ public partial class WaitDrillDownWindow : Window
         if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not QuerySnapshotRow row) return;
         /* #4239: the plan is read before the prompt, not passed as null — it feeds ReproScriptBuilder's SET-options
            extraction (ActualPlanExecutor, #233). #5639: it also feeds the data-modification check; the controller
-           reads it (a stored-plan read, nothing runs) and counts a failed read as no plan, which shows the warning. */
+           reads it (a stored-plan read, nothing runs), says when the read failed (#13796) and then counts it as no plan, which shows the warning. */
         await _planActions.GetActualPlanAsync(row.QueryText, row.DatabaseName ?? "",
             $"Actual Plan - SPID {row.SessionId}",
             fetchPlanXml: () => FetchSnapshotPlanAsync(row),

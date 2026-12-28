@@ -92,7 +92,8 @@ public partial class ServerTab : UserControl
                     rows, maxDepth: 50, maxPairs: 5000, stepBudget: 100_000, scopeByMonitorLoop: true);
                 return (BlockingChainViewerProjection.BuildModelForSession(
                     reconstruction, monitorLoop, spid, ecid,
-                    t => ServerTimeHelper.ConvertForDisplay(t, ServerTimeHelper.CurrentDisplayMode)), rows.Count);
+                    t => ServerTimeHelper.ConvertForDisplay(t, ServerTimeHelper.CurrentDisplayMode),
+                    BlockingChainReconstructor.ScopeOf(rows, row.DatabaseName)), rows.Count);
             });
 
             if (model == null)

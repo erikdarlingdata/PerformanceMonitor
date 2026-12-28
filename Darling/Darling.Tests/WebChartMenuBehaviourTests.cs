@@ -82,6 +82,7 @@ public sealed class WebChartMenuBehaviourTests
         Assert.Equal(1 + 11 * 2, csv.Length);
         Assert.Equal("2026-01-01 00:03:00,Alpha,3", csv[7]);
         Assert.Equal("2026-01-01 00:03:00,\"Beta, two\",6", csv[8]);
+        Assert.Equal("2026-01-01 00:02:30,Alpha,3", Strings(Run().GetProperty("barsCsv"))[7]);
     }
 
     [Fact]

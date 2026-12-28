@@ -340,12 +340,12 @@ public sealed class DarlingAnalysisPipelineTests
             "''::text AS blocked_sql_text, ''::text AS blocking_sql_text", "blocked_sql_text, blocking_sql_text", StringComparison.Ordinal);
         Assert.Equal(PgBlockingPairRowQuery.DmvSnapshotSql, withTextRestored);
 
-        /* The level text reads: by event key (five parallel arrays, a missing spid or ecid read as 0 as Read maps it),
+        /* The level text reads: by event key (parallel arrays, a missing spid or ecid read as 0 as Read maps it),
            the row with the longest wait kept when a key repeats; the blocked-process-report one carries the pair read's
            collection_time floor, the DMV one has none. */
         foreach (var textSql in new[] { PgBlockingPairRowQuery.BprChainLevelTextSql, PgBlockingPairRowQuery.DmvChainLevelTextSql })
         {
-            Assert.Contains("unnest($2::timestamp[], $3::int[], $4::int[], $5::int[], $6::int[])", textSql, StringComparison.Ordinal);
+            Assert.Contains("unnest($2::timestamp[], $3::int[], $4::int[], $5::int[], $6::int[], $7::text[])", textSql, StringComparison.Ordinal);
             Assert.Contains("v.wait_time_ms DESC", textSql, StringComparison.Ordinal);
             Assert.Contains("v.blocked_sql_text", textSql, StringComparison.Ordinal);
             Assert.DoesNotContain("LEFT(", textSql, StringComparison.Ordinal);
@@ -353,9 +353,9 @@ public sealed class DarlingAnalysisPipelineTests
         }
 
         Assert.Contains("FROM v_blocked_process_reports AS v", PgBlockingPairRowQuery.BprChainLevelTextSql, StringComparison.Ordinal);
-        Assert.Contains("v.collection_time >= $7", PgBlockingPairRowQuery.BprChainLevelTextSql, StringComparison.Ordinal);
+        Assert.Contains("v.collection_time >= $8", PgBlockingPairRowQuery.BprChainLevelTextSql, StringComparison.Ordinal);
         Assert.Contains("FROM v_dmv_blocking_snapshots AS v", PgBlockingPairRowQuery.DmvChainLevelTextSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$7", PgBlockingPairRowQuery.DmvChainLevelTextSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("$8", PgBlockingPairRowQuery.DmvChainLevelTextSql, StringComparison.Ordinal);
     }
 
     /* ---------------- ungated: worker cadence + notification adapter pins ---------------- */

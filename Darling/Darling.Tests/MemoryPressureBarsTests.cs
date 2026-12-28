@@ -133,6 +133,7 @@ public sealed class MemoryPressureBarsTests
         Assert.Equal(eventMinutes.Select(m => Math.Floor(m / 60.0)).Distinct().Count(), hours.Count);
         var least = Math.Min(60, endMinute - startMinute) / 3.0 * 0.39 / 1440;
         var right = start.ToOADate();
+        var named = MemoryPressureBars.HourByPosition(hours);
         foreach (var hour in hours)
         {
             Assert.True(hour.BarSize >= least, $"a stack of {hour.HourStartUtc:HH:mm} is {hour.BarSize * 1440:F1} minutes wide");
@@ -140,12 +141,57 @@ public sealed class MemoryPressureBarsTests
             {
                 Assert.True(centre - hour.BarSize / 2 >= right - 1e-7, $"a stack of {hour.HourStartUtc:HH:mm} starts at {At(centre - hour.BarSize / 2)}, before {At(right)}");
                 right = centre + hour.BarSize / 2;
-                Assert.Equal(hour.HourStartUtc.Hour, DateTime.FromOADate(hour.HoverTime(centre)).Hour);
+                Assert.Equal(hour.HourStartUtc, DateTime.FromOADate(named[centre]));
             }
         }
 
         Assert.True(right <= end.ToOADate() + 1e-7, $"the last stack ends at {At(right)}, past the end of the axis");
     }
+
+    /// <summary>#13821: the two stacks of an hour stand beside each other, and the CSV gives both the hour they count.</summary>
+    [Fact]
+    public void BothStacksOfAnHour_AreExportedAtTheStartOfTheHour()
+    {
+        var hours = Place(TimeZoneInfo.Utc, (Hour14.AddMinutes(20), 2, 2));
+        var plot = new ScottPlot.Plot();
+        AddStacks(plot, Assert.Single(hours));
+
+        var rows = ChartExportRows.Of(plot, _ => MemoryPressureBars.HourByPosition(hours));
+
+        Assert.Equal(new[] { ("SQL Server", Hour14, 1.0), ("Operating System", Hour14, 1.0) }, rows.Select(r => (r.Series, DateTime.FromOADate(r.X), r.Value)).ToArray());
+    }
+
+    /// <summary>#13821: the hover over either stack names the same hour as the CSV.</summary>
+    [Fact]
+    public void HoverOverEitherStack_NamesTheStartOfTheHour()
+    {
+        var texts = StaTestThread.Run(() =>
+        {
+            var chart = new ScottPlot.WPF.WpfPlot();
+            var hover = new ChartHoverHelper(chart, "events", displayZone: () => TimeZoneInfo.Utc);
+            var hours = Place(TimeZoneInfo.Utc, (Hour14.AddMinutes(20), 2, 2));
+            var hour = Assert.Single(hours);
+            foreach (var bars in AddStacks(chart.Plot, hour))
+            {
+                hover.Add(bars, bars.LegendText, MemoryPressureBars.HourByPosition(hours));
+            }
+
+            chart.Plot.Axes.SetLimits(Hour14.AddHours(-1).ToOADate(), Hour14.AddHours(2).ToOADate(), 0, 2);
+            using var render = chart.Plot.GetImage(1000, 400);
+            return new[] { hour.SqlStackPosition, hour.OsStackPosition }.Select(x => hover.HoverTextAt(chart.Plot.GetPixel(new ScottPlot.Coordinates(x, 0.5)))).ToList();
+        });
+
+        Assert.All(texts, text => Assert.Contains("14:00:00", text, StringComparison.Ordinal));
+    }
+
+    /// <summary>The two stacks of <paramref name="hour"/>, one event high, where the chart draws them.</summary>
+    private static List<ScottPlot.Plottables.BarPlot> AddStacks(ScottPlot.Plot plot, MemoryPressureHour hour) =>
+        new[] { ("SQL Server", hour.SqlStackPosition), ("Operating System", hour.OsStackPosition) }.Select(stack =>
+        {
+            var bars = plot.Add.Bars(new[] { new ScottPlot.Bar { Position = stack.Item2, Value = 1, Size = hour.BarSize } });
+            bars.LegendText = stack.Item1;
+            return bars;
+        }).ToList();
 
     /// <summary>
     /// The first collection stores events from before it. The range starts at 10:50, collection began at 13:00 and the event was at 10:55: the
