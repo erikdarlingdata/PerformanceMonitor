@@ -1,0 +1,130 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitor.Alerting;
+using PerformanceMonitor.Notifications;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Tests;
+using Xunit;
+
+namespace Lite.Tests;
+
+/// <summary>#13880: the blocking alert's card, from the stored rows through the alert read, names a head blocker that is asleep with an open transaction.</summary>
+public sealed class BlockingAlertIdleBlockerTests : IClassFixture<SharedDuckDbFixture>
+{
+    private const string StateLabel = "Blocker State";
+    private const string Report = "blocked_process_reports";
+    private const string Snapshot = "dmv_blocking_snapshots";
+    private const int ServerId = -138801;
+    private const int OtherServerId = -138802;
+
+    private static readonly DateTime Now = new(DateTime.UtcNow.Ticks / TimeSpan.TicksPerMinute * TimeSpan.TicksPerMinute, DateTimeKind.Unspecified);
+
+    private readonly DuckDbInitializer _duckDb;
+    private long _nextId = 1;
+
+    public BlockingAlertIdleBlockerTests(SharedDuckDbFixture fixture)
+    {
+        fixture.ResetData();
+        _duckDb = fixture.DuckDb;
+    }
+
+    /// <summary>The head blocker 87 slept with one open transaction. "both" is a report without the count, whose snapshot twin has it.</summary>
+    [Theory]
+    [InlineData("report")]
+    [InlineData("snapshot")]
+    [InlineData("both")]
+    public async Task AnAsleepBlockerWithAnOpenTransaction_IsNamedOnTheCard(string source)
+    {
+        await SeedClockAsync();
+        var at = Now.AddMinutes(-5);
+        if (source != "snapshot") await SeedAsync(Report, at, 101, 87, "sleeping", source == "both" ? null : 1);
+        if (source != "report") await SeedAsync(Snapshot, at, 101, 87, "sleeping", 1);
+
+        var card = await CardAsync();
+
+        var fields = card.Details[0].Fields;
+        var state = Assert.Single(fields, f => f.Label == StateLabel).Value;
+        Assert.Equal(fields.FindIndex(f => f.Label == "Blocking Query") + 1, fields.FindIndex(f => f.Label == StateLabel));
+        Assert.Contains("87", state, StringComparison.Ordinal);
+        Assert.Contains("1 open transaction", state, StringComparison.Ordinal);
+        /* Stored on the server's clock, five hours behind UTC. */
+        Assert.Contains(at.AddMinutes(-1).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), state, StringComparison.Ordinal);
+        Assert.Contains(Assert.Single(card.Incidents!).DetailFields!, f => f.Label == StateLabel && f.Value == state);
+    }
+
+    /// <summary>The last case is an incident of two events: 87 slept at the older one and runs at the newest.</summary>
+    [Theory]
+    [InlineData("running", 1, false)]
+    [InlineData("sleeping", 0, false)]
+    [InlineData("running", 1, true)]
+    public async Task ABlockerThatRunsOrHoldsNoTransaction_GetsNoStateField(string status, int openTransactions, bool sleptBefore)
+    {
+        await SeedClockAsync();
+        await SeedAsync(Report, Now.AddMinutes(-2), 101, 87, status, openTransactions);
+        if (sleptBefore) await SeedAsync(Report, Now.AddMinutes(-10), 101, 87, "sleeping", 1);
+
+        var card = await CardAsync();
+
+        Assert.Equal(sleptBefore ? 2 : 1, Assert.Single(card.Incidents!).OccurrenceCount);
+        Assert.DoesNotContain(card.Details.SelectMany(d => d.Fields), f => f.Label == StateLabel);
+    }
+
+    /// <summary>87 (asleep) blocks 101, and 101 blocks 102. The report of the second pair is written a few milliseconds later.
+    /// The incident keeps the dedup key it has when no row carries the facts.</summary>
+    [Fact]
+    public async Task AChainOfThree_NamesTheAsleepHead_AndKeepsItsDedupKey()
+    {
+        await SeedClockAsync();
+        var at = Now.AddMinutes(-5);
+        await SeedAsync(Report, at, 101, 87, "sleeping", 1);
+        await SeedAsync(Report, at.AddMilliseconds(10), 102, 101, "suspended", 1);
+        await SeedAsync(Report, at, 101, 87, null, null, OtherServerId);
+
+        var card = await CardAsync();
+        var bare = await CardAsync(OtherServerId);
+
+        Assert.Contains("87", Assert.Single(card.Details[0].Fields, f => f.Label == StateLabel).Value, StringComparison.Ordinal);
+        Assert.DoesNotContain(bare.Details.SelectMany(d => d.Fields), f => f.Label == StateLabel);
+        Assert.Equal(Assert.Single(bare.Incidents!).DedupKey, Assert.Single(card.Incidents!).DedupKey);
+    }
+
+    private async Task<AlertContext> CardAsync(int serverId = ServerId) =>
+        AlertContextBuilders.BuildBlockingContext(
+            "TestSrv", await new LocalDataService(_duckDb).GetBlockingAlertWaitsAsync(serverId, hoursBack: 1), [])!;
+
+    private Task SeedClockAsync() => ExecAsync(
+        "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) "
+        + "VALUES ($1, $2, $3, 'TestSrv', 'E', '16.0.1000.6', 'RTM', 3, -300)",
+        _nextId++, Now.AddMinutes(-30), ServerId);
+
+    private Task SeedAsync(
+        string table, DateTime at, int blocked, int blocking, string? status, int? openTransactions, int serverId = ServerId) =>
+        ExecAsync($"INSERT INTO {table} ({(table == Report ? "blocked_report_id" : "collection_id")}, collection_time, server_id, server_name, event_time, database_name, "
+            + "blocked_spid, blocking_spid, wait_time_ms, lock_mode, contentious_object, blocked_sql_text, blocking_sql_text, blocking_status, blocking_open_transaction_count, "
+            + (table == Report ? "blocking_last_batch_completed" : "blocking_last_request_end_time")
+            + ") VALUES ($1, $2, $3, 'TestSrv', $2, 'Shop', $4, $5, 20000, 'X', 'Shop.dbo.Orders', 'UPDATE dbo.Orders SET a = 1', 'SELECT DB_NAME()', $6, $7, $8)",
+            _nextId++, at, serverId, blocked, blocking, status, openTransactions, status is null ? (DateTime?)null : at.AddMinutes(-301));
+
+    private async Task ExecAsync(string sql, params object?[] values)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var value in values) command.Parameters.Add(new DuckDBParameter { Value = value });
+        await command.ExecuteNonQueryAsync();
+    }
+}
