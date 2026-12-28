@@ -172,7 +172,7 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
     private object? _askedChoice;
     private bool _isLoading;
 
-    /// <summary>#13885: true while the strip says "Loading..." in place of the bars of another choice.</summary>
+    /// <summary>#13885: true while the strip says "Loading...": on a first read, or in place of the bars of another choice.</summary>
     public bool IsShowingLoading => _isLoading;
 
     /// <inheritdoc/>
@@ -180,7 +180,8 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
     {
         var another = _asked && !Equals(_askedChoice, choice);
         (_asked, _askedChoice) = (true, choice);
-        if (!another || (_data.Count == 0 && _emptyText is null)) return;
+        /* #13957: a strip that holds neither bars nor a sentence is on its first read, and says so too. */
+        if (!another && (_data.Count > 0 || _emptyText is not null)) return;
 
         _isLoading = true;
         if (_emptyText is { } text && EmptyMessage is { } host)

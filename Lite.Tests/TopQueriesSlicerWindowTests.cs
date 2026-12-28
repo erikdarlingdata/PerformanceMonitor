@@ -65,6 +65,7 @@ public sealed class TopQueriesSlicerWindowTests
             var host = new TextBlock { Visibility = Visibility.Collapsed };
             var slicer = new TimeRangeSlicerControl();
             slicer.ShowLoadingUntilRead("first range");
+            ReadChoice.Enter(slicer, _ => true);
             slicer.ShowEmpty(sentence, detail);
 
             slicer.EmptyMessage = host;
@@ -80,6 +81,21 @@ public sealed class TopQueriesSlicerWindowTests
             slicer.LoadData(Hourly(new DateTime(2026, 10, 22, 11, 0, 0, DateTimeKind.Utc), 23), "Total CPU (ms)", WindowStart, WindowEnd);
 
             Assert.Equal((Visibility.Collapsed, Visibility.Visible), (host.Visibility, slicer.Visibility));
+            return true;
+        });
+
+    /// <summary>#13957: the strip says "Loading..." on its first read, and a read that ends with no answer ends the text.</summary>
+    [Fact]
+    public void AFirstRead_SaysLoading_UntilItEnds()
+        => StaTestThread.Run(() =>
+        {
+            var slicer = new TimeRangeSlicerControl();
+
+            slicer.ShowLoadingUntilRead("first range");
+            Assert.True(slicer.IsShowingLoading);
+
+            slicer.EndUnread();
+            Assert.Equal((false, ComparisonBaselineNote.StripNotLoaded), (slicer.IsShowingLoading, slicer.EmptyText));
             return true;
         });
 
