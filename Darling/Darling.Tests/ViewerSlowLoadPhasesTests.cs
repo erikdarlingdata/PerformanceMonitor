@@ -612,7 +612,7 @@ public sealed class ViewerSlowLoadPhasesTests
     [InlineData("Database Resources", "database resources read")]
     [InlineData("Storage Growth", "storage growth read")]
     [InlineData("Locking & Contention", "locking databases read,index locking read,optimized locking note read,separately monitored read")]
-    [InlineData("Database Sizes", "database sizes read,table sizes read")]
+    [InlineData("Database Sizes", "database sizes read,table sizes read,fixed drives read")]
     [InlineData("Version Store (PVS)", "version store read,version store trend read")]
     [InlineData("High Impact", "high impact queries read")]
     [InlineData("Application Connections", "application connections read")]
