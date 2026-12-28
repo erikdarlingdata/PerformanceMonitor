@@ -127,7 +127,7 @@ public sealed partial class AlertEngine
     private EventAlertStanding.Verdict JudgeEventClear(
         string key, string metric, IReadOnlyList<string> collectors, DateTime now, string subject,
         Func<AlertEventSource, bool> stillCounts, Func<IReadOnlyList<AlertEventSource>, bool> holdsBar,
-        bool readsEachDatabase = false, IReadOnlyList<string>? excludedDatabases = null)
+        bool readsEachDatabase = false, IReadOnlyList<string>? excludedDatabases = null, IReadOnlyList<CollectorReads>? reads = null)
     {
         var sources = _openEventSources.GetValueOrDefault((key, metric), []).Where(stillCounts).ToList();
         if (sources.Count == 0 || !holdsBar(sources))
@@ -136,7 +136,7 @@ public sealed partial class AlertEngine
         }
 
         return EventAlertStanding.Judge(
-            sources, _readAdapter.GetCollectorReads(key, collectors), _eventClearDueSince.GetOrAdd((key, metric), now), now, subject,
+            sources, reads ?? _readAdapter.GetCollectorReads(key, collectors), _eventClearDueSince.GetOrAdd((key, metric), now), now, subject,
             readsEachDatabase, d => DatabaseNamePattern.MatchesAny(excludedDatabases ?? [], d));
     }
 
@@ -510,7 +510,8 @@ public sealed partial class AlertEngine
             && _openEventSources.GetValueOrDefault((key, BlockingWaitPersistenceMetric), []).Any(s => isAzureSqlDb || !s.Unknown))
         {
             var clear = JudgeEventClear(key, BlockingWaitPersistenceMetric, BlockingWaitCollectors, now, "blocked wait",
-                s => isAzureSqlDb || !s.Unknown, sources => sources.Any(s => s.WorstWaitMs >= thresholdMs), isAzureSqlDb);
+                s => isAzureSqlDb || !s.Unknown, sources => sources.Any(s => s.WorstWaitMs >= thresholdMs), isAzureSqlDb,
+                reads: snapshotReads is null ? null : [snapshotReads]);
             if (clear.StaysOpen)
             {
                 return;

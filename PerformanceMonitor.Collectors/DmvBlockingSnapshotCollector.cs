@@ -440,8 +440,12 @@ IF OBJECT_ID(N'tempdb..#blocking') IS NOT NULL DROP TABLE #blocking;";
 
         while (await reader.ReadAsync(cancellationToken))
         {
+            /* The blocked process reports carry the registered spelling, and Azure SQL Database accepts any case of a name (#13667). */
+            var databaseName = reader.IsDBNull(0) ? null : reader.GetString(0);
             rows.Add(new Row(
-                reader.IsDBNull(0) ? context.CurrentDatabaseName : reader.GetString(0),
+                databaseName is null || string.Equals(databaseName, context.CurrentDatabaseName, StringComparison.OrdinalIgnoreCase)
+                    ? context.CurrentDatabaseName
+                    : databaseName,
                 reader.IsDBNull(1) ? 0 : reader.GetInt32(1),
                 reader.IsDBNull(2) ? 0 : reader.GetInt32(2),
                 reader.IsDBNull(3) ? null : reader.GetDateTime(3),
