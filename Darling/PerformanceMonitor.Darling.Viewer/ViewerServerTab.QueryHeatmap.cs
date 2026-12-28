@@ -28,6 +28,9 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class ViewerServerTab
 {
     private HeatmapResult? _lastHeatmapResult;
+
+    /// <summary>The newest heatmap read that has drawn, so a failure after its draw leaves the chart.</summary>
+    private int _heatmapDrawnClaim;
     private ScottPlot.Plottables.Heatmap? _heatmapPlottable;
     private Popup? _heatmapPopup;
     private TextBlock? _heatmapPopupText;
@@ -138,6 +141,11 @@ public partial class ViewerServerTab
         {
             _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Query Heatmap", null, clock.ElapsedMilliseconds, ex, hasRange: true);
         }
+        catch (Exception ex) when (_heatmapDrawnClaim != gen && !ViewerReadScope.Current.IsCancellationRequested)
+        {
+            EmptyFailedQueryHeatmap(NotLoadedText("Queries > Query Heatmap", timer?.FailedRead(ex)?.Phase, ex));
+            throw;
+        }
     }
 
     private async Task ReadAndDrawQueryHeatmapAsync(int gen, HeatmapMetric metric, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
@@ -155,6 +163,7 @@ public partial class ViewerServerTab
             return;
         }
 
+        _heatmapDrawnClaim = gen;
         UpdateQueryHeatmapChart(result);
         ChartPanel.ShowUnwatched(QueryHeatmapChart, unwatched);
         await Task.WhenAny(dataStartTask);
@@ -164,6 +173,16 @@ public partial class ViewerServerTab
         }
 
         await ShowEventDataStartAsync(QueryHeatmapTruncationBanner, dataStartTask, "Query Heatmap", startUtc, result.TimeBuckets.Select(t => (DateTime?)t));
+    }
+
+    /// <summary>#13846: a failed read leaves no cell of the earlier range or metric, also not for the hover, the drill-down and the export.</summary>
+    private void EmptyFailedQueryHeatmap(string text)
+    {
+        _lastHeatmapResult = null;
+        _heatmapPlottable = null;
+        _heatmapPopup?.IsOpen = false;
+        MarkNotLoaded(QueryHeatmapChart, text);
+        QueryHeatmapTruncationBanner.Visibility = Visibility.Collapsed;
     }
 
     private async void HeatmapMetric_SelectionChanged(object sender, SelectionChangedEventArgs e)

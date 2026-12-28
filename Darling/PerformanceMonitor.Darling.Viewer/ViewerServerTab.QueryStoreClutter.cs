@@ -44,7 +44,19 @@ public partial class ViewerServerTab
 
         /* A read that throws skips the banner step below, so the probe would go unawaited: the helper watches it then, and a probe that
            fails later is a warning and not an unobserved-exception Error. */
-        await AwaitReadWatchingProbeAsync(readTask, dataStartTask, "Query Store Clutter");
+        try
+        {
+            await AwaitReadWatchingProbeAsync(readTask, dataStartTask, "Query Store Clutter");
+        }
+        catch (Exception) when (!ViewerReadScope.Current.IsCancellationRequested)
+        {
+            /* #13846: the grids are emptied with the page. These two texts stand outside them. */
+            PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreOverheadNote, null);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreClutterServerNote, null);
+            QueryStoreClutterServerNote.Visibility = Visibility.Collapsed;
+            throw;
+        }
+
         var result = readTask.Result;
 
         /* The read is done: end the declared width here, before the banner step below awaits the probe. */
