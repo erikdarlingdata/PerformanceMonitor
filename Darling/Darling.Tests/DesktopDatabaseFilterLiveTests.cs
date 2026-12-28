@@ -597,7 +597,7 @@ public sealed class DesktopDatabaseFilterTabLiveTests
                         serverTab.Dispose();
                     }
 
-                    /* #13967: the sub-tabs that show deadlocks say that the filter does not limit them. Blocked Process Reports does not. */
+                    /* #13967: the sub-tabs that chart deadlocks say that the filter does not limit them. The two lists, which it does limit, do not. */
                     foreach (var (store, line) in new[] { (filteredStore, DeadlockScopeNote.Screen), (unfilteredStore, "") })
                     {
                         var blockingTab = new ViewerServerTab(viewer, server, serverStore: store);
@@ -608,7 +608,7 @@ public sealed class DesktopDatabaseFilterTabLiveTests
                                 (0, "BlockingTrendsSeparatelyMonitoredNote", line),
                                 (1, "BlockingStatsSeparatelyMonitoredNote", line),
                                 (3, "BlockingSeparatelyMonitoredNote", ""),
-                                (4, "DeadlockSeparatelyMonitoredNote", line),
+                                (4, "DeadlockSeparatelyMonitoredNote", ""),
                             })
                             {
                                 Named<TabControl>(blockingTab, "BlockingSubTabs").SelectedIndex = index;

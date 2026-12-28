@@ -547,13 +547,13 @@ WITH file_totals AS (
     }
 
     /// <summary>
-    /// #13967: with a filter saved, the Blocking sub-tabs that show deadlocks say that it does not limit them. Blocked Process
-    /// Reports, which it does limit, says nothing, and neither does any sub-tab without a filter.
+    /// #13967: with a filter saved, the Blocking sub-tabs that chart deadlocks say that it does not limit them. The Blocked Process
+    /// Reports and Deadlocks lists, which it does limit, say nothing, and neither does any sub-tab without a filter.
     /// </summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task TheBlockingSubTabsWithDeadlocks_SayThatTheSavedFilterDoesNotLimitThem(bool filtered)
+    public async Task TheBlockingSubTabsThatChartDeadlocks_SayThatTheSavedFilterDoesNotLimitThem(bool filtered)
     {
         await SeedForTheTabsAsync();
 
@@ -568,7 +568,7 @@ WITH file_totals AS (
                 {
                     (0, "BlockingTrendsNoteText", line),
                     (2, "BlockedProcessReportNoteText", ""),
-                    (3, "DeadlockNoteText", line),
+                    (3, "DeadlockNoteText", ""),
                     (4, "BlockingStatsNoteText", line),
                 })
                 {

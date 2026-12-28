@@ -17,7 +17,7 @@ public static class DeadlockScopeNote
     /// <summary>The <c>deadlock_scope_note</c> of get_blocking_stats. It fits one chosen database and several.</summary>
     public const string Answer = "deadlock_severity covers every database on this server: only blocking_duration is limited by database_name.";
 
-    /// <summary>The line on a desktop sub-tab that shows deadlocks.</summary>
+    /// <summary>The line on a desktop sub-tab that charts deadlocks.</summary>
     public const string Screen = "Deadlocks here cover every database on this server: the database filter does not limit them.";
 
     /// <summary>The answer's note, or null when no database is chosen or the deadlock series has no rows.</summary>

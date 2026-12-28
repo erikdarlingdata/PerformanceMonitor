@@ -465,14 +465,15 @@ public partial class ViewerServerTab
     /// A master target's blocking and deadlock lists and charts keep its server-wide rows while its counts skip the databases
     /// monitored as their own servers; one line on each of the four sub-tabs says so. Shown only when the same resolver the card
     /// uses returns a non-empty list (<see cref="ViewerDataService.SeparatelyMonitoredListNoteFor"/>). With a database filter set, the
-    /// three sub-tabs that show deadlocks also say that the filter does not limit them (#13967).
+    /// two sub-tabs that chart deadlocks also say that the filter does not limit those charts (#13967). The Deadlocks list obeys it.
     /// </summary>
     private async Task ShowScopeNotesAsync(ViewerLoadTimer? timer = null)
     {
         var note = ViewerDataService.SeparatelyMonitoredListNoteFor(await Timed(timer, "separately monitored read", _dataService.GetSeparatelyMonitoredAsync(_server.ServerId)));
         foreach (var line in new[] { BlockingTrendsSeparatelyMonitoredNote, BlockingStatsSeparatelyMonitoredNote, BlockingSeparatelyMonitoredNote, DeadlockSeparatelyMonitoredNote })
         {
-            var text = line == BlockingSeparatelyMonitoredNote ? note : DeadlockScopeNote.WithScreenNote(note, SelectedDatabaseFilter is not null);
+            var chartsDeadlocks = line == BlockingTrendsSeparatelyMonitoredNote || line == BlockingStatsSeparatelyMonitoredNote;
+            var text = DeadlockScopeNote.WithScreenNote(note, chartsDeadlocks && SelectedDatabaseFilter is not null);
             line.Text = text ?? "";
             line.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
         }
