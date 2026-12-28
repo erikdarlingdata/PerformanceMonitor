@@ -424,7 +424,7 @@ ORDER BY total_worker_time DESC, query_hash";
             Assert.True(!wire["0xNOGRANTOLD"].TryGetProperty("peak_memory_mb", out var noGrantOld) || noGrantOld.ValueKind == JsonValueKind.Null, json);
         });
 
-    /// <summary>#13749: 20 equal hashes are 5% each on the hourly statement, though it keeps 5 of them, and a zero total has no share.</summary>
+    /// <summary>#13749: 20 equal hashes are 5% each on the hourly statement, though it keeps 6 of them, and a zero total has no share.</summary>
     [Fact]
     public Task Shares_OnTheHourlyRoute_AreOfEveryHashInTheWindow() =>
         WithStoreAsync(async (scratch, connection, ct) =>
@@ -446,7 +446,8 @@ ORDER BY total_worker_time DESC, query_hash";
             var (rows, route) = await DarlingFinOpsHighImpactReader.ReadRoutedAsync(source, ServerId, 168, 60, ct, topN: 5);
 
             Assert.NotNull(route);
-            Assert.Equal(5, rows.Count);
+            /* 0xAAA and four others lead five measures. Memory ranks the grants of the span, so its five places go to 0xEQ01 to 0xEQ05. */
+            Assert.Equal(6, rows.Count);
             Assert.All(rows, r =>
             {
                 Assert.Equal(new decimal?[] { 5m, 5m, 5m, null, 5m }, new decimal?[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.WritesShare, r.ExecutionsShare });
