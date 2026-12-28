@@ -940,7 +940,7 @@ namespace PerformanceMonitor.Common
             if (arms.Snapshot >= best && (qualifier is null || arms.Snapshot > best))
             {
                 best = arms.Snapshot;
-                qualifier = "peak snapshot " + DailyHealthBandCalculator.FormatDurationMs(SecondsToMs(peakSnapshotWaitSeconds ?? 0));
+                qualifier = DailyHealthBandCalculator.PeakSnapshotText(SecondsToMs(peakSnapshotWaitSeconds ?? 0));
             }
 
             if (arms.RatePerHour.HasValue && arms.Rate >= best && (qualifier is null || arms.Rate > best))

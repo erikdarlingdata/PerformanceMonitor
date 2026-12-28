@@ -588,9 +588,10 @@ namespace PerformanceMonitor.Common
                     + (signals.BlockingReports.HasValue ? " reports/hr" : " waits/hr"));
             if (peakBlockMs > 0)
                 qualifiers.Add("peak block " + FormatDurationMs(peakBlockMs));
-            /* #7028: the snapshot arm's value, when the producer carries one. */
+            /* #7028: the snapshot arm's value, when the producer carries one. The alert's gate counts a lone snapshot as a third of its
+               waits, so the text names the gate (#13898). */
             if (signals.PeakSnapshotWaitMs is > 0)
-                qualifiers.Add("peak snapshot " + FormatDurationMs(signals.PeakSnapshotWaitMs.Value));
+                qualifiers.Add(PeakSnapshotText(signals.PeakSnapshotWaitMs.Value));
             if (qualifiers.Count > 0)
                 line += " (" + string.Join(", ", qualifiers) + ")";
 
@@ -605,6 +606,10 @@ namespace PerformanceMonitor.Common
             var text = ratePerHour.ToString(format, CultureInfo.InvariantCulture);
             return ratePerHour > 0 && text == 0d.ToString(format, CultureInfo.InvariantCulture) ? "<0.1" : text;
         }
+
+        /// <summary>The snapshot arm's value in words, for the day's blocking line and the fleet card's reason.</summary>
+        internal static string PeakSnapshotText(long gatedWaitMs) =>
+            "peak snapshot " + FormatDurationMs(gatedWaitMs) + " by the alert's gate";
 
         /// <summary>Formats a millisecond duration compactly ("800 ms" / "12.5 s" / "3.2 min").</summary>
         internal static string FormatDurationMs(long ms)

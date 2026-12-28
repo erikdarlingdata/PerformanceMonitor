@@ -277,7 +277,7 @@ export const READ_FIELDS = {
   get_pg_wait_trend: {
     table: {
       rowsKey: "points",
-      emptyText: "No samples of this wait in this window.",
+      emptyText: "No waits of this kind recorded in this window.",
       columns: [
         { key: "collection_time", label: "Time", format: "time" },
         { key: "estimated_wait_ms_per_second", label: "Wait ms/sec", format: "num1" },
@@ -287,14 +287,14 @@ export const READ_FIELDS = {
       rowsKey: "points",
       xKey: "collection_time",
       format: "num1",
-      emptyText: "No samples of this wait in this window.",
+      emptyText: "No waits of this kind recorded in this window.",
       series: [{ key: "estimated_wait_ms_per_second", label: "Wait ms/sec" }],
     },
   },
   get_wait_trend: {
     table: {
       rowsKey: "trend",
-      emptyText: "No samples of this wait in this window.",
+      emptyText: "No waits of this kind recorded in this window.",
       columns: [
         { key: "time", label: "Time", format: "time" },
         { key: "wait_time_ms_per_second", label: "Wait ms/sec", format: "num1" },
@@ -304,7 +304,7 @@ export const READ_FIELDS = {
       rowsKey: "trend",
       xKey: "time",
       format: "num1",
-      emptyText: "No samples of this wait in this window.",
+      emptyText: "No waits of this kind recorded in this window.",
       series: [{ key: "wait_time_ms_per_second", label: "Wait ms/sec" }],
     },
   },
