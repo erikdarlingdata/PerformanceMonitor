@@ -1866,6 +1866,8 @@ public partial class MainWindow : Window
                 _overviewTotals = totals;
                 _overviewRegisteredCount = list.Count;
                 ApplyFleetRollup(OverviewCardView.BuildRollup(_overviewCards, totals, list.Count, OverviewSearchBox?.Text));
+                /* The first load knows the enabled count only here, and the line needs it to see that a server has no card. */
+                ApplyOverviewAttentionCount(OverviewItemsControl.Items.Count);
             },
             progressive ? _overviewFirstOpen.Take() : null,
             OverviewSlowLoadSink,
@@ -1990,7 +1992,7 @@ public partial class MainWindow : Window
     {
         var search = OverviewSearchBox?.Text;
         var stillReading = FleetStillReadingText.Text.Length > 0;
-        var notRead = FleetNotReadText.Text.Length > 0;
+        var notRead = OverviewCardView.NotAllRead(FleetNotReadText.Text.Length > 0, _overviewCards.Count, _overviewRegisteredCount);
         var text = OverviewCardView.CountText(_overviewCards, shown, _overviewAttentionOnly, search, stillReading, notRead);
         if (text is not null)
         {
