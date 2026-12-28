@@ -52,7 +52,7 @@ public static class CollectionHealthRollupSupport
         "error_message LIKE '%" + PartialDatabaseFailureNote.Marker + "%'";
 
     /// <summary>The work memory the fleet collection-health reads run with (#8570), raised to 64 MB with a transaction-local <c>set_config</c> inside
-    /// <see cref="OpenWorkMemReadAsync"/>'s transaction. At the 4 MB default the planner over-counts the two-level raw read's groups and picks a sort
+    /// the transaction of <see cref="OpenWorkMemReadAsync"/> or of the batch of <c>CreateWorkMemReadBatch</c>. At the 4 MB default the planner over-counts the two-level raw read's groups and picks a sort
     /// over a hash aggregate, two to three times slower. Same value as <c>PgFactCollector.PlanRegressionWorkMemSql</c> (#5812), which lives in an
     /// assembly the service and viewer reach only through this one. Raise-only: a session at 64 MB or more keeps its value, because lowering it could
     /// change the plan (at 128 MB the lab plan lost its parallel arm).</summary>
@@ -116,12 +116,30 @@ public static class CollectionHealthRollupSupport
         }
     }
 
-    /// <summary>Opens a connection, begins a transaction and runs <see cref="FleetReadWorkMemSql"/> in it, so the fleet
-    /// collection-health read the caller runs next gets its own work memory (#8570, as #5812 does for the plan regression
-    /// read). The caller disposes the scope after the reader has closed.</summary>
+    /// <summary>Opens a connection, begins a transaction and runs <see cref="FleetReadWorkMemSql"/> in it, so the
+    /// reads the caller runs next get their own work memory (#8570, as #5812 does for the plan regression
+    /// read). A single read takes <c>CreateWorkMemReadBatch</c>, which needs one trip. The caller disposes the scope after the reader has closed.</summary>
     public static Task<WorkMemReadScope> OpenWorkMemReadAsync(
         NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
         OpenScopeAsync(postgres, FleetReadWorkMemSql, commandTimeoutSeconds, cancellationToken);
+
+    /// <summary>#13938: a batch of <see cref="FleetReadWorkMemSql"/> and <paramref name="sql"/>, whose command is the last one. One batch is one
+    /// trip and one implicit transaction, which ends with it, so the larger work memory is the read's alone. The rows are the reader's second
+    /// result.</summary>
+    public static NpgsqlBatch CreateWorkMemReadBatch(NpgsqlDataSource postgres, string sql, int commandTimeoutSeconds) =>
+        WithWorkMemRead(postgres.CreateBatch(), sql, commandTimeoutSeconds);
+
+    /// <summary>The same batch on the caller's own connection, which must have no transaction open.</summary>
+    public static NpgsqlBatch CreateWorkMemReadBatch(NpgsqlConnection connection, string sql, int commandTimeoutSeconds) =>
+        WithWorkMemRead(connection.CreateBatch(), sql, commandTimeoutSeconds);
+
+    private static NpgsqlBatch WithWorkMemRead(NpgsqlBatch batch, string sql, int commandTimeoutSeconds)
+    {
+        batch.Timeout = commandTimeoutSeconds;
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(FleetReadWorkMemSql));
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(sql));
+        return batch;
+    }
 
     /// <summary>#10111: the same short transaction on a connection of its own, with <see cref="TopQueriesParallelTupleCostSql"/> run
     /// and work memory left alone, for the MCP Top Queries hourly read (a larger work memory changed its plan with no gain in the lab).
@@ -287,6 +305,30 @@ WHERE ca.user_view_schema = 'collect'
 AND   ca.user_view_name = '" + TimescaleSupport.CollectionHealthHourlyView + @"'
 AND   has_table_privilege(format('%I.%I', h.schema_name, h.table_name), 'SELECT')";
 
+    /// <summary>#13938: <see cref="RollupProbeSql"/>, <see cref="WatermarkSql"/> and <see cref="MaterializationNameSql"/> as one row, so they cost one
+    /// trip. The last two name TimescaleDB's catalog, which a plain PostgreSQL store cannot parse, so <c>query_to_xml</c> runs them and only
+    /// where the rollup exists.</summary>
+    public static readonly string RollupMarkSql = $@"
+SELECT p.present,
+       (xpath('/table/row/mark/text()', m.facts))[1]::text::timestamp AS mark,
+       (xpath('/table/row/materialization/text()', m.facts))[1]::text AS materialization
+FROM ({RollupProbeSql} AS present) AS p
+CROSS JOIN LATERAL
+(
+    SELECT CASE WHEN p.present
+                THEN query_to_xml('{$"SELECT ({WatermarkSql}) AS mark, ({MaterializationNameSql}) AS materialization".Replace("'", "''", StringComparison.Ordinal)}', false, false, '')
+           END AS facts
+) AS m";
+
+    /// <summary>The row of <see cref="RollupMarkSql"/>.</summary>
+    public readonly record struct RollupMark(bool Exists, DateTime? Watermark, string? Materialization);
+
+    /// <summary>Reads the row of <see cref="RollupMarkSql"/> from the reader's current result.</summary>
+    public static async Task<RollupMark> ReadRollupMarkAsync(NpgsqlDataReader reader, CancellationToken cancellationToken) =>
+        await reader.ReadAsync(cancellationToken)
+            ? new RollupMark(reader.GetBoolean(0), reader.IsDBNull(1) ? null : reader.GetDateTime(1), reader.IsDBNull(2) ? null : reader.GetString(2))
+            : default;
+
     /// <summary>
     /// <see cref="MissingHoursSql"/> answered from the materialization (<see cref="MaterializationNameSql"/>) instead of
     /// the aggregate (#6969), whose real-time arm forces a full read. Every hour asked about is below the watermark, so
@@ -451,54 +493,42 @@ GROUP BY server_id, collector_name";
     /// </summary>
     public static Task<RollupPlan> RollupPlanAsync(
         NpgsqlDataSource postgres, DateTime headEnd, CancellationToken cancellationToken) =>
-        RollupPlanAsync(postgres, headEnd, null, cancellationToken);
+        RollupPlanAsync(postgres.CreateCommand, headEnd, null, cancellationToken);
 
-    /// <summary>The same choice for a caller that has read <see cref="RollupProbeSql"/> with its own statements (#13938):
-    /// <paramref name="rollupExists"/> is that answer, and null reads it here.</summary>
-    public static async Task<RollupPlan> RollupPlanAsync(
-        NpgsqlDataSource postgres, DateTime headEnd, bool? rollupExists, CancellationToken cancellationToken)
+    /// <summary>The same choice on the caller's own connection. <paramref name="mark"/> is the answer of <see cref="RollupMarkSql"/> when the
+    /// caller has read it with its own statements (#13938), and null reads it here.</summary>
+    public static Task<RollupPlan> RollupPlanAsync(
+        NpgsqlConnection connection, DateTime headEnd, RollupMark? mark, CancellationToken cancellationToken) =>
+        RollupPlanAsync(sql => new NpgsqlCommand(sql, connection) { CommandTimeout = StorageCommandDeadlines.McpReadSeconds }, headEnd, mark, cancellationToken);
+
+    private static async Task<RollupPlan> RollupPlanAsync(
+        Func<string, NpgsqlCommand> createCommand, DateTime headEnd, RollupMark? knownMark, CancellationToken cancellationToken)
     {
-        if (rollupExists == false)
-        {
-            return RollupPlan.Unusable;
-        }
-
         try
         {
-            if (rollupExists is null)
+            if (knownMark is not { } rollup)
             {
-                await using var probe = postgres.CreateCommand(RollupProbeSql);
-                probe.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-                if (await probe.ExecuteScalarAsync(cancellationToken) is not true)
-                {
-                    return RollupPlan.Unusable;
-                }
+                await using var find = createCommand(RollupMarkSql);
+                find.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+                await using var found = await find.ExecuteReaderAsync(cancellationToken);
+                rollup = await ReadRollupMarkAsync(found, cancellationToken);
             }
 
-            DateTime? watermark;
-            await using (var read = postgres.CreateCommand(WatermarkSql))
+            if (!rollup.Exists)
             {
-                read.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-                watermark = await read.ExecuteScalarAsync(cancellationToken) is DateTime w ? w : null;
+                return RollupPlan.Unusable;
             }
 
-            if (watermark is not { } mark || mark <= headEnd)
+            if (rollup.Watermark is not { } mark || mark <= headEnd)
             {
                 return RollupPlan.Clean; // nothing whole below the watermark inside the window: all real-time, nothing to hole
             }
 
             /* #6969: the hour scan reads the materialization's bucket index when the catalog names it and this role may
                read it, the aggregate itself (the old, slower statement) when it does not. */
-            string? materialization;
-            await using (var find = postgres.CreateCommand(MaterializationNameSql))
-            {
-                find.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
-                materialization = await find.ExecuteScalarAsync(cancellationToken) as string;
-            }
-
             var holes = new List<DateTime>();
-            await using (var missing = postgres.CreateCommand(
-                materialization is null ? MissingHoursSql : MissingHoursFromMaterializationSql(materialization)))
+            await using (var missing = createCommand(
+                rollup.Materialization is { } materialization ? MissingHoursFromMaterializationSql(materialization) : MissingHoursSql))
             {
                 missing.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
                 AddTimestamp(missing, headEnd);

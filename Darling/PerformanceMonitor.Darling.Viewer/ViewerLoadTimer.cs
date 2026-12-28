@@ -114,8 +114,9 @@ public sealed class ViewerLoadTimer
     }
 
     /// <summary>One read inside a phase that makes many at once (#13938), in milliseconds on the load's clock. <paramref name="ConnectionMs"/> is
-    /// the wait for a connection, null where the read does not tell it apart.</summary>
-    internal sealed record LoadPart(string Phase, string Name, long StartedMs, long EndedMs, long? ConnectionMs = null, string? Note = null);
+    /// the wait for a connection, null where the read does not tell it apart. <paramref name="Steps"/> says where the read's own time went.</summary>
+    internal sealed record LoadPart(
+        string Phase, string Name, long StartedMs, long EndedMs, long? ConnectionMs = null, string? Note = null, string? Steps = null);
 
     /// <summary>#13938: books one read of a phase that makes many at once. The slow-load line names them after that phase's time.</summary>
     internal void BookPart(LoadPart part)
@@ -126,10 +127,11 @@ public sealed class ViewerLoadTimer
         }
     }
 
-    /// <summary>The slowest three of <paramref name="parts"/>, then each with its start and end on the load's clock, in the order they ended.</summary>
+    /// <summary>The slowest three of <paramref name="parts"/>, the first with its steps, then each with its start and end on the load's clock, in the order they ended.</summary>
     internal static string DescribeParts(IReadOnlyList<LoadPart> parts)
     {
-        var slowest = parts.OrderByDescending(p => p.EndedMs - p.StartedMs).Take(3).Select(p => $"{p.Name} {p.EndedMs - p.StartedMs} ms");
+        var slowest = parts.OrderByDescending(p => p.EndedMs - p.StartedMs).Take(3).Select((p, i) =>
+            $"{p.Name} {p.EndedMs - p.StartedMs} ms{(i == 0 && !string.IsNullOrEmpty(p.Steps) ? $" ({p.Steps})" : "")}");
         var all = parts.OrderBy(p => p.EndedMs).Select(p =>
             $"{p.Name} {p.StartedMs}-{p.EndedMs}{(p.ConnectionMs is { } wait ? $" connection {wait}" : "")}{(p.Note is { } note ? $" {note}" : "")}");
         return $"slowest {string.Join(", ", slowest)}; from-to {string.Join(", ", all)}";

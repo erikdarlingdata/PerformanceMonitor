@@ -233,7 +233,7 @@ CROSS JOIN LATERAL
     }
 
     /// <summary>Books <paramref name="read"/>, already started, as a part of the fleet read. Its wait for a connection is inside its time.</summary>
-    internal static async Task<T> BookFleetPartAsync<T>(ViewerLoadTimer? timer, string part, Task<T> read, Func<string>? note = null)
+    internal static async Task<T> BookFleetPartAsync<T>(ViewerLoadTimer? timer, string part, Task<T> read, Func<string>? note = null, Func<string?>? steps = null)
     {
         var started = timer?.ElapsedMs ?? 0;
         try
@@ -242,7 +242,7 @@ CROSS JOIN LATERAL
         }
         finally
         {
-            timer?.BookPart(new ViewerLoadTimer.LoadPart(FleetOverviewLoad.FleetPhase, part, started, timer.ElapsedMs, null, note?.Invoke()));
+            timer?.BookPart(new ViewerLoadTimer.LoadPart(FleetOverviewLoad.FleetPhase, part, started, timer.ElapsedMs, null, note?.Invoke(), steps?.Invoke()));
         }
     }
 
@@ -359,7 +359,8 @@ CROSS JOIN LATERAL
         var (healthRead, healthSource) = FleetHealthReadOverride is { } replaced
             ? (replaced(cancellationToken), static () => "replaced")
             : StartFleetCollectionHealthRead(cancellationToken);
-        var healthTask = BookFleetPartAsync(timer, "collector health", healthRead, healthSource);
+        var healthTask = BookFleetPartAsync(timer, "collector health", healthRead, healthSource,
+            () => healthSource() == "cached" ? null : FleetHealthReadSteps);
 
         await Task.WhenAll(
             cpuTask, pgCpuTask, memoryTask, pressureTask, threadsTask, blockingTask, deadlockTask, pgDeadlockTask, lastCollectionTask,

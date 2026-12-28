@@ -378,9 +378,8 @@ public sealed partial class ViewerDataService
         var sql = $"SELECT * FROM ({composedSql ?? FleetCollectionHealthByServerSql}) AS fleet WHERE fleet.server_id = ${serverParameter}";
 
         var rows = new List<CollectorHealthRow>();
-        await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-        await using var command = workMemScope.CreateCommand(sql);
-        command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        await using var batch = CollectionHealthRollupSupport.CreateWorkMemReadBatch(_dataSource, sql, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
+        var command = batch.BatchCommands[^1];
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
         if (plan.Usable)
         {
@@ -392,7 +391,8 @@ public sealed partial class ViewerDataService
         }
 
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        await reader.NextResultAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             var row = MapFleetByServerRow(reader);
@@ -842,8 +842,29 @@ LIMIT 1";
     public Task<Dictionary<int, List<CollectorHealthRow>>> GetFleetCollectionHealthByServerAsync(CancellationToken cancellationToken = default)
         => _fleetHealthByServerCache.GetOrStartAsync(FetchFleetCollectionHealthByServerAsync, cancellationToken);
 
-    /// <summary>Whether the batch of the newest fleet health read failed. A load that joined the read reports it too.</summary>
-    private volatile bool _fleetHealthReadOneByOne;
+    /// <summary>What the newest fleet health read books for the slow-load line. A load that joined the read reports it too.</summary>
+    private volatile FleetHealthReadLog _fleetHealthLog = new();
+
+    /// <summary>One fleet health read (#13938): whether its batch failed, and the milliseconds of each step.</summary>
+    private sealed class FleetHealthReadLog
+    {
+        private readonly List<string> _steps = new();
+        private readonly System.Diagnostics.Stopwatch _step = System.Diagnostics.Stopwatch.StartNew();
+
+        public bool OneByOne { get; set; }
+
+        public string Steps => string.Join(", ", _steps);
+
+        /// <summary>Books the time since the step before as <paramref name="step"/>.</summary>
+        public void EndStep(string step)
+        {
+            _steps.Add($"{step} {_step.ElapsedMilliseconds}");
+            _step.Restart();
+        }
+    }
+
+    /// <summary>The steps of the fleet health read that started last, in milliseconds.</summary>
+    internal string FleetHealthReadSteps => _fleetHealthLog.Steps;
 
     /// <summary><see cref="GetFleetCollectionHealthByServerAsync(CancellationToken)"/> for a load that books its reads (#13938). <c>Source</c>, asked once
     /// the read has ended, says whether this call started the read, joined a running one or got the cached answer, and whether its batch failed.</summary>
@@ -860,22 +881,26 @@ LIMIT 1";
         var answeredAtOnce = read.IsCompletedSuccessfully;
         return (read, () => answeredAtOnce && !Volatile.Read(ref startedHere)
             ? "cached"
-            : (Volatile.Read(ref startedHere) ? "started here" : "joined") + (_fleetHealthReadOneByOne ? " one by one" : ""));
+            : (Volatile.Read(ref startedHere) ? "started here" : "joined") + (_fleetHealthLog.OneByOne ? " one by one" : ""));
     }
 
-    /// <summary>What the fleet health read needs before its main statement. A null <paramref name="RollupExists"/> is not read yet.</summary>
+    /// <summary>What the fleet health read needs before its main statement. A null <paramref name="Rollup"/> is not read yet.</summary>
     private sealed record FleetHealthInputs(
-        IReadOnlyList<CollectorScheduleRow> Schedules, HashSet<int> AlwaysOnOff, Dictionary<int, HashSet<string>> EngineGated, bool? RollupExists);
+        IReadOnlyList<CollectorScheduleRow> Schedules, HashSet<int> AlwaysOnOff, Dictionary<int, HashSet<string>> EngineGated,
+        CollectionHealthRollupSupport.RollupMark? Rollup);
 
-    /// <summary>#13938: the six statements that need no other's answer, sent as one batch on one connection, so they cost one trip to the store. When one
-    /// fails, the batch gives no answer and each is read alone, because each has its own answer for a failure.</summary>
-    private async Task<FleetHealthInputs> ReadFleetHealthInputsAsync()
+    /// <summary>#13938: the six statements that need no other's answer, sent as one batch, so they cost one trip to the store. When one
+    /// fails, the batch gives no answer and each is read alone, because each has its own answer for a failure. The connection the batch ran on
+    /// is the caller's for the rest of the read, so a load that wants many connections cannot take it in between.</summary>
+    private async Task<(NpgsqlConnection Connection, FleetHealthInputs Inputs)> ReadFleetHealthInputsAsync(FleetHealthReadLog log)
     {
-        _fleetHealthReadOneByOne = false;
         var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        NpgsqlConnection? connection = null;
         try
         {
-            await using var batch = _dataSource.CreateBatch();
+            connection = await _dataSource.OpenConnectionAsync(CancellationToken.None);
+            log.EndStep("connection");
+            await using var batch = connection.CreateBatch();
             batch.Timeout = seconds;
             batch.BatchCommands.Add(new NpgsqlBatchCommand(CollectorSchedulesSelectSql));
             batch.BatchCommands.Add(new NpgsqlBatchCommand(CollectorRunTimesSelectSql));
@@ -884,7 +909,7 @@ LIMIT 1";
             ExtensionsNotOffered.AddParameters(extensions.Parameters, null);
             batch.BatchCommands.Add(extensions);
             batch.BatchCommands.Add(new NpgsqlBatchCommand(FleetEngineGatedCollectors.Sql));
-            batch.BatchCommands.Add(new NpgsqlBatchCommand(CollectionHealthRollupSupport.RollupProbeSql));
+            batch.BatchCommands.Add(new NpgsqlBatchCommand(CollectionHealthRollupSupport.RollupMarkSql));
 
             await using var reader = await batch.ExecuteReaderAsync(CancellationToken.None);
             var schedules = await ReadScheduleRowsAsync(reader, CancellationToken.None);
@@ -897,20 +922,25 @@ LIMIT 1";
             await reader.NextResultAsync(CancellationToken.None);
             var engineGated = await FleetEngineGatedCollectors.ReadRowsAsync(reader, notOffered, CancellationToken.None);
             await reader.NextResultAsync(CancellationToken.None);
-            var rollupExists = await reader.ReadAsync(CancellationToken.None) && reader.GetBoolean(0);
-            return new FleetHealthInputs(CollectorScheduleOverlay.WithRunTimes(schedules, runTimes), alwaysOnOff, engineGated, rollupExists);
+            var rollup = await CollectionHealthRollupSupport.ReadRollupMarkAsync(reader, CancellationToken.None);
+            return (connection, new FleetHealthInputs(CollectorScheduleOverlay.WithRunTimes(schedules, runTimes), alwaysOnOff, engineGated, rollup));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ViewerLogger.Warn("CollectionHealth", $"#13938 the fleet health read's first statements failed as one batch and are read one by one: {ex.GetType().Name}: {ex.Message}");
-            _fleetHealthReadOneByOne = true;
+            log.OneByOne = true;
+            if (connection is not null)
+            {
+                await connection.DisposeAsync();
+            }
         }
 
-        return new FleetHealthInputs(
+        var inputs = new FleetHealthInputs(
             await ReadScheduleOverridesForHealthAsync(CancellationToken.None),
             await FleetAlwaysOnOff.ReadAsync(_dataSource, seconds, CancellationToken.None),
             await FleetEngineGatedCollectors.ReadAsync(_dataSource, seconds, CancellationToken.None),
             null);
+        return (await _dataSource.OpenConnectionAsync(CancellationToken.None), inputs);
     }
 
     /// <summary>The fleet-wide fetch behind <see cref="GetFleetCollectionHealthByServerAsync"/>'s single-flight gate.
@@ -920,15 +950,28 @@ LIMIT 1";
     {
         /* #9194: shared work, so it does not take the ambient token of whichever tab load started it. */
         ViewerReadScope.Clear();
-        /* Read before the health statement's reader opens, so this read holds one connection at a time.
+        var log = new FleetHealthReadLog();
+        _fleetHealthLog = log;
+        /* Read before the health statement's reader opens, so this read holds one connection.
            #4999: the schedule rows give each server's collectors the interval they are scheduled at on THAT server.
            #6828, #6912: Always On collectors on a server with it off, and collectors the engine does not run, count as not collected. */
-        var (scheduleOverrides, alwaysOnOffServers, engineGatedServers, rollupExists) = await ReadFleetHealthInputsAsync();
+        var (connection, inputs) = await ReadFleetHealthInputsAsync(log);
+        await using var ownConnection = connection;
+        var (scheduleOverrides, alwaysOnOffServers, engineGatedServers, rollup) = inputs;
+        log.EndStep("inputs");
         var now = DateTime.UtcNow;
         /* #8533: the Collection Health window, so this covers the same days as the rows beside it. */
         var windowStart = DateTime.SpecifyKind(now.AddDays(-CollectionHealthWindow.Days), DateTimeKind.Unspecified);
         var headEnd = CollectionHealthRollupSupport.CeilingHour(windowStart);
-        var plan = await CollectionHealthRollupSupport.RollupPlanAsync(_dataSource, headEnd, rollupExists, CancellationToken.None);
+        var plan = await CollectionHealthRollupSupport.RollupPlanAsync(connection, headEnd, rollup, CancellationToken.None);
+        /* A failed plan means the raw read. An error that also ended the session (57P01) leaves no connection to run it on. */
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.CloseAsync();
+            await connection.OpenAsync(CancellationToken.None);
+        }
+
+        log.EndStep("plan");
 
         /* #4477: any hole hours below the watermark are read raw alongside the rollup instead of forcing this
            whole 7-day window to the raw scan — the shape that sent the Viewer's fleet health read to the raw
@@ -940,11 +983,11 @@ LIMIT 1";
             : null;
         var byServer = new Dictionary<int, List<CollectorHealthRow>>();
         {
-            /* #8570: the read runs in a short transaction of its own with a larger work_mem (as #5812 does), so a store left at the
-               4 MB default does not pick a sort-based aggregate for the grouping; the scope is disposed after the reader closes. */
-            await using var workMemScope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, CancellationToken.None);
-            await using var command = workMemScope.CreateCommand(composedSql ?? FleetCollectionHealthByServerSql);
-            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            /* #8570: the read runs with a larger work_mem in the transaction of its own batch (as #5812 does), so a store left at the
+               4 MB default does not pick a sort-based aggregate for the grouping. */
+            await using var batch = CollectionHealthRollupSupport.CreateWorkMemReadBatch(
+                connection, composedSql ?? FleetCollectionHealthByServerSql, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
+            var command = batch.BatchCommands[^1];
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
             if (plan.Usable)
             {
@@ -955,8 +998,9 @@ LIMIT 1";
                 }
             }
 
-            await using (var reader = await command.ExecuteReaderAsync(CancellationToken.None))
+            await using (var reader = await batch.ExecuteReaderAsync(CancellationToken.None))
             {
+                await reader.NextResultAsync(CancellationToken.None);
                 while (await reader.ReadAsync(CancellationToken.None))
                 {
                     var serverId = reader.GetInt32(0);
@@ -974,15 +1018,15 @@ LIMIT 1";
             }
         }
 
+        log.EndStep("main");
         foreach (var (serverId, rows) in byServer)
         {
             ApplyScheduledFrequencies(rows, serverId, scheduleOverrides.Where(o => o.ServerId is null || o.ServerId == serverId).ToList());
         }
 
         /* #5666: after the cadence is stamped (the ladder reads it) and after the aggregate's reader has closed. */
-        await ApplyTrailingSuccessRunsAsync(_dataSource, byServer, windowStart, CancellationToken.None);
-        await ApplyObservedQuietRunsAsync(_dataSource, byServer, windowStart, now, CancellationToken.None);
-
+        await ApplyNewestRunsAsync(connection, byServer, windowStart, now, CancellationToken.None);
+        log.EndStep("newest runs");
         return byServer;
     }
 
@@ -997,7 +1041,12 @@ LIMIT 1";
         Dictionary<int, List<CollectorHealthRow>> byServer,
         DateTime windowStart,
         DateTime nowUtc,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        SetObservedQuietRuns(byServer, await CollectorObservedQuietRuns.ReadAsync(
+            dataSource, ObservedQuietRequests(byServer, nowUtc), windowStart, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken));
+
+    private static List<(int ServerId, string CollectorName, DateTime? BreakTime)> ObservedQuietRequests(
+        Dictionary<int, List<CollectorHealthRow>> byServer, DateTime nowUtc)
     {
         var requests = new List<(int ServerId, string CollectorName, DateTime? BreakTime)>();
         foreach (var (serverId, serverRows) in byServer)
@@ -1011,13 +1060,12 @@ LIMIT 1";
             }
         }
 
-        if (requests.Count == 0)
-        {
-            return;
-        }
+        return requests;
+    }
 
-        var counts = await CollectorObservedQuietRuns.ReadAsync(
-            dataSource, requests, windowStart, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+    private static void SetObservedQuietRuns(
+        Dictionary<int, List<CollectorHealthRow>> byServer, Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps> counts)
+    {
         foreach (var (serverId, serverRows) in byServer)
         {
             foreach (var r in serverRows)
@@ -1034,13 +1082,14 @@ LIMIT 1";
     /// <summary>
     /// #5666: sets <see cref="CollectorHealthRow.TrailingSuccessRuns"/> on the fleet rows whose band the newest runs could change
     /// (<see cref="CollectorHealthClassifier.RecoveryCouldChangeBand"/>), so a recovered collector bands HEALTHY on the Overview
-    /// card as on its own tab. One follow-up statement through <see cref="CollectorTrailingRuns"/> (#3735), none when no row
-    /// needs it. A row left unset keeps 0.
+    /// card as on its own tab, and what <see cref="ApplyObservedQuietRunsAsync"/> sets. One follow-up trip through
+    /// <see cref="CollectorNewestRuns"/> (#3735, #13938), none when no row needs it. A row left unset keeps 0.
     /// </summary>
-    internal static async Task ApplyTrailingSuccessRunsAsync(
-        NpgsqlDataSource dataSource,
+    internal static async Task ApplyNewestRunsAsync(
+        NpgsqlConnection connection,
         Dictionary<int, List<CollectorHealthRow>> byServer,
         DateTime windowStart,
+        DateTime nowUtc,
         CancellationToken cancellationToken)
     {
         var pairs = new List<(int ServerId, string CollectorName)>();
@@ -1055,13 +1104,8 @@ LIMIT 1";
             }
         }
 
-        if (pairs.Count == 0)
-        {
-            return;
-        }
-
-        var streaks = await CollectorTrailingRuns.ReadAsync(
-            dataSource, pairs, windowStart, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+        var (streaks, quietGaps) = await CollectorNewestRuns.ReadAsync(
+            connection, pairs, ObservedQuietRequests(byServer, nowUtc), windowStart, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         foreach (var (serverId, serverRows) in byServer)
         {
             foreach (var r in serverRows)
@@ -1072,6 +1116,8 @@ LIMIT 1";
                 }
             }
         }
+
+        SetObservedQuietRuns(byServer, quietGaps);
     }
 
     /// <summary>Maps one row of <see cref="FleetCollectionHealthByServerSql"/> or its composed twin (ordinals 0-13) to a

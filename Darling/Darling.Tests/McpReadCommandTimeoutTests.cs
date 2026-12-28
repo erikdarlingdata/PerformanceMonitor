@@ -114,7 +114,7 @@ public sealed class McpReadCommandTimeoutTests
     /// <summary>
     /// The STORE receivers, and only these. <c>postgres</c> is the <c>NpgsqlDataSource</c> the MCP host and
     /// the web host inject into every reader and tool; <c>_dataSource</c> is <see cref="CustomViewStore"/>'s
-    /// field; <c>workMemScope</c> is the short transaction <c>CollectionHealthRollupSupport.OpenWorkMemReadAsync(postgres, ...)</c> opens on a store connection for the fleet collection-health reads (#8570); <c>parallelScope</c> is the same kind of short transaction from <c>OpenParallelTupleCostReadAsync</c>, which lowers <c>parallel_tuple_cost</c> and leaves work_mem alone, for the Top Queries hourly read (#10111); <c>owner</c> is the store owner pool from <c>StoreOwnerSource</c>, never a monitored target; <c>connection</c> is a connection opened from one of those two by
+    /// field; <c>workMemScope</c> is the short transaction <c>CollectionHealthRollupSupport.OpenWorkMemReadAsync(postgres, ...)</c> opens on a store connection for a read that needs a larger work_mem (#8570); <c>parallelScope</c> is the same kind of short transaction from <c>OpenParallelTupleCostReadAsync</c>, which lowers <c>parallel_tuple_cost</c> and leaves work_mem alone, for the Top Queries hourly read (#10111); <c>owner</c> is the store owner pool from <c>StoreOwnerSource</c>, never a monitored target; <c>connection</c> is a connection opened from one of those two by
     /// <c>postgres.OpenConnectionAsync</c>, asserted per file below.
     ///
     /// <para>A monitored-TARGET command matches none of these: the provider form carries a plan, a
