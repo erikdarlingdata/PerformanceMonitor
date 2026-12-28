@@ -143,7 +143,6 @@ public partial class FinOpsTab : UserControl
         if (string.IsNullOrEmpty(tableName)) return;
         var serverId = GetSelectedServerId();
         if (serverId == 0) return;
-        /* The row can be of the database drilled into before, while the newer one is still read: the drill follows the row. */
         _objDrillDb = databaseName;
         _objDrillSchema = schemaName;
         _objDrillTable = tableName;
@@ -156,7 +155,7 @@ public partial class FinOpsTab : UserControl
         if (_dataService == null) return;
 
         var gen = _loads.Claim(nameof(LoadObjectGrowthAsync));
-        ReadParts[ObjectGrowthDetailGrid].Reading((databaseName, ObjectHeatmapWindowPicker.Value));
+        ReadParts[ObjectGrowthDetailGrid].Reading((databaseName, ObjectHeatmapWindowPicker.Value), (serverId, databaseName));
         var (level, drilled) = (_storageLevel, (GetSelectedServerId(), _objDrillDb));
         /* The index level is a drill of these rows and Back returns to them, so they bind behind it. */
         bool Left() => (GetSelectedServerId(), _objDrillDb) != drilled || (_storageLevel != level && _storageLevel != StorageDrillLevel.Indexes);
@@ -208,12 +207,23 @@ public partial class FinOpsTab : UserControl
         _objHeatmapMatrix = _objHeatmapHandle.Matrix ?? _objHeatmapMatrix;
     }
 
+    /// <summary>Nothing is known of the drilled database, so the chart has no title and its hover text closes.</summary>
+    private void EmptyObjectHeatmap()
+    {
+        if (_objHeatmapPopup is not null) _objHeatmapPopup.IsOpen = false;
+        if (_objHeatmapHandle is null) return;
+        RenderObjectHeatmap("", [], []);
+        ObjectGrowthHeatmapChart.Plot.Title("");
+        ObjectGrowthHeatmapChart.Refresh();
+    }
+
     private async Task LoadObjectIndexDetailAsync(int serverId, string databaseName, string schemaName, string tableName)
     {
         if (_dataService == null) return;
 
         var gen = _loads.Claim(nameof(LoadObjectIndexDetailAsync));
-        ReadParts[ObjectIndexDetailGrid].Reading((databaseName, schemaName, tableName));
+        var table = (serverId, databaseName, schemaName, tableName);
+        ReadParts[ObjectIndexDetailGrid].Reading(table, table);
         var drilled = (GetSelectedServerId(), _storageLevel, _objDrillDb, _objDrillSchema, _objDrillTable);
         bool Left() => (GetSelectedServerId(), _storageLevel, _objDrillDb, _objDrillSchema, _objDrillTable) != drilled;
 

@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
@@ -168,6 +169,77 @@ public sealed class FinOpsFailedReadTests
 
             await CallAsync(tab, "DrillToObjectsAsync", "drilldb");
             Assert.NotNull(objects.ItemsSource);
+        }, db.DuckDb);
+    }
+
+    /// <summary>#13830: a drill into another database or table shows nothing of the one before while it is read, and a failed one says so.
+    /// A refresh keeps its rows.</summary>
+    [Theory]
+    [InlineData("DrillToObjectsAsync", "ObjectGrowthDetailGrid", "ObjectGrowthNoDataMessage")]
+    [InlineData("DrillToIndexesAsync", "ObjectIndexDetailGrid", "ObjectIndexNoDataMessage")]
+    public async Task ADrillIntoAnother_ShowsNothingOfTheOneBefore(string drill, string gridName, string messageName)
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            PickFirstOfTwo(tab);
+            var grid = (DataGrid)tab.FindName(gridName);
+            var message = (TextBlock)tab.FindName(messageName);
+            var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
+            var title = ((ScottPlot.WPF.WpfPlot)tab.FindName("ObjectGrowthHeatmapChart")).Plot.Axes.Title.Label;
+            var own = message.Text;
+            var objects = drill == "DrillToObjectsAsync";
+            Task Drill(string name) => objects ? CallAsync(tab, drill, name) : CallAsync(tab, drill, "db", "dbo", name);
+            object[] ShowRows(string name)
+            {
+                object[] rows = ["row"];
+                grid.ItemsSource = rows;
+                message.Visibility = Visibility.Collapsed;
+                count.Text = "1 row";
+                if (objects)
+                {
+                    Call(tab, "RenderObjectHeatmap", name, new List<string> { "dbo.orders" },
+                        new List<FinOpsObjectDaySample> { new("dbo.orders", new DateTime(2026, 5, 1), 10d) });
+                    Assert.Contains(name, title.Text, StringComparison.Ordinal);
+                }
+
+                return rows;
+            }
+
+            void HoldsNothing(string says)
+            {
+                Assert.Empty(grid.Items);
+                Assert.Equal("", count.Text);
+                Assert.Equal("", title.Text);
+                Assert.Null(typeof(FinOpsTab).GetField("_objHeatmapPlottable", Private)!.GetValue(tab));
+                Assert.Equal(Visibility.Visible, message.Visibility);
+                Assert.Equal(says, message.Text);
+            }
+
+            await Drill("older");
+            ShowRows("older");
+            Back(tab);
+
+            /* The answer needs this thread, so the read is still out here. */
+            var read = Drill("newer");
+            HoldsNothing(ReadPart.LoadingText);
+            await read;
+            Assert.Equal(own, message.Text);
+            Assert.Equal(Visibility.Visible, message.Visibility);
+
+            var rows = ShowRows("newer");
+            read = Drill("newer");
+            Assert.Same(rows, grid.ItemsSource);
+            Assert.Equal("1 row", count.Text);
+            Assert.Equal(Visibility.Collapsed, message.Visibility);
+            await read;
+
+            ShowRows("newer");
+            using var failing = StoreWithNoTables();
+            typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, new LocalDataService(failing));
+            await Drill("third");
+            HoldsNothing(ShownServer.EmptiedText);
         }, db.DuckDb);
     }
 

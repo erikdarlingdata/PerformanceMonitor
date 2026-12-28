@@ -62,10 +62,7 @@ public partial class FinOpsTab
         [ObjectGrowthDetailGrid] = new(ObjectGrowthNoDataMessage, StorageCount(StorageDrillLevel.Objects), () =>
         {
             ObjectGrowthDetailGrid.ItemsSource = null;
-            if (_objHeatmapHandle is not null)
-            {
-                RenderObjectHeatmap(_objDrillDb, [], []);
-            }
+            EmptyObjectHeatmap();
         }),
         [ObjectIndexDetailGrid] = new(ObjectIndexNoDataMessage, StorageCount(StorageDrillLevel.Indexes), () => ObjectIndexDetailGrid.ItemsSource = null),
         [LockingDbSelector] = new(null, null, () => BindLockingDbSelector([])),

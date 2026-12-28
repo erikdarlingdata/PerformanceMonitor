@@ -447,7 +447,81 @@ public sealed class ViewerFinOpsNewestAnswerTests
         });
     }
 
-    /// <summary>A row of the database on screen, opened while another database is read: a failed index read leaves the object rows behind it.</summary>
+    /// <summary>#13830: a drill into another database or table shows nothing of the one before while it is read, and a failed one says so.
+    /// A refresh keeps its rows, and an answer of an older drill draws nothing.</summary>
+    [Theory]
+    [InlineData("DrillFinOpsToObjectsAsync", "FinOpsObjectGrowthDetailGrid", "FinOpsObjectGrowthNoDataMessage")]
+    [InlineData("DrillFinOpsToIndexesAsync", "FinOpsObjectIndexDetailGrid", "FinOpsObjectIndexNoDataMessage")]
+    public void ADrillIntoAnother_ShowsNothingOfTheOneBefore(string method, string gridName, string messageName)
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore();
+            var tab = NewTab(store, 2);
+            var grid = (DataGrid)tab.FindName(gridName);
+            var message = (TextBlock)tab.FindName(messageName);
+            var count = (TextBlock)tab.FindName("FinOpsStorageGrowthCountIndicator");
+            var title = ((ScottPlot.WPF.WpfPlot)tab.FindName("FinOpsObjectGrowthHeatmapChart")).Plot.Axes.Title.Label;
+            var own = message.Text;
+            var objects = method == "DrillFinOpsToObjectsAsync";
+            Task Open(string name) => objects ? Drill(tab, method, name) : Drill(tab, method, "db", "dbo", name);
+            List<object> ShowRows()
+            {
+                message.Visibility = Visibility.Collapsed;
+                count.Text = "2 rows";
+                return Plant([grid]);
+            }
+
+            void HoldsNothing(string says)
+            {
+                Assert.Empty(grid.Items);
+                Assert.Equal("", count.Text);
+                Assert.Equal("", title.Text);
+                Assert.Equal(Visibility.Visible, message.Visibility);
+                Assert.Equal(says, message.Text);
+            }
+
+            await Open("first");
+            Assert.Equal(objects, title.Text.Contains("first", StringComparison.Ordinal));
+            ShowRows();
+
+            var older = store.Hold();
+            var olderRead = Open("older");
+            await Within(older.Reached);
+            typeof(FinOpsTab).GetMethod("FinOpsStorageGrowthBack_Click", Hidden)!.Invoke(tab, [tab, new RoutedEventArgs()]);
+            var newer = store.Hold();
+            var newerRead = Open("newer");
+            await Within(newer.Reached);
+            HoldsNothing(PerformanceMonitor.Ui.ReadPart.LoadingText);
+            store.LetThrough();
+            older.Open();
+            await Within(olderRead);
+            HoldsNothing(PerformanceMonitor.Ui.ReadPart.LoadingText);
+            newer.Open();
+            await Within(newerRead);
+            Assert.Equal(own, message.Text);
+            Assert.Equal(Visibility.Visible, message.Visibility);
+
+            var rows = ShowRows();
+            var refresh = store.Hold();
+            var refreshed = Load(tab);
+            await Within(refresh.Reached);
+            Assert.Same(rows, grid.ItemsSource);
+            Assert.Equal("2 rows", count.Text);
+            Assert.Equal(Visibility.Collapsed, message.Visibility);
+            store.LetThrough();
+            refresh.Open();
+            await Within(refreshed);
+
+            ShowRows();
+            store.Failing = "SELECT";
+            await Within(Open("third"));
+            HoldsNothing(PerformanceMonitor.Ui.ShownServer.EmptiedText);
+        });
+    }
+
+    /// <summary>An index list opened while its database is refreshed: a failed index read leaves the object rows behind it.</summary>
     [Fact]
     public void AFailedIndexRead_KeepsTheObjectRowsItWasOpenedFrom()
     {
@@ -460,16 +534,15 @@ public sealed class ViewerFinOpsNewestAnswerTests
             var rows = Plant([objects]);
 
             var held = store.Hold();
-            var another = Drill(tab, "DrillFinOpsToObjectsAsync", "another");
+            var refresh = Drill(tab, "DrillFinOpsToObjectsAsync", "shown");
             await held.Reached;
             store.LetThrough();
             store.Failing = "SELECT";
             await Drill(tab, "DrillFinOpsToIndexesAsync", "shown", "dbo", "orders");
+            Assert.Same(rows, objects.ItemsSource);
             store.Failing = null;
             held.Open();
-            await another;
-
-            Assert.Same(rows, objects.ItemsSource);
+            await refresh;
         });
     }
 
