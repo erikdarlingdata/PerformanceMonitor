@@ -315,8 +315,8 @@ public sealed partial class DarlingManagedPostgres
 
     private const int PasswordLength = 32;
 
-    /* Process budgets. pg_ctl start/stop get -w -t 60 of their own, so the outer budget only
-       has to outlive them; initdb on a cold disk can take tens of seconds. */
+    /* Process budgets. pg_ctl start and stop each get their own -w -t wait, so the outer budget only
+       has to outlive it. initdb on a cold disk can take tens of seconds. */
     private static readonly TimeSpan s_initDbTimeout = TimeSpan.FromSeconds(180);
 
     /* #2185: `--version` prints one line and exits, so this bounds a diagnostic probe, not real work. Short
@@ -325,8 +325,10 @@ public sealed partial class DarlingManagedPostgres
 
     private static readonly TimeSpan s_pgCtlTimeout = TimeSpan.FromSeconds(90);
 
+    private static readonly TimeSpan s_pgCtlStopTimeout = TimeSpan.FromSeconds(210);
+
     /// <summary>#11703: the longest the stop of the store waits for pg_ctl, which the Windows service's shutdown timeout has to cover.</summary>
-    internal static TimeSpan StopTimeout => s_pgCtlTimeout;
+    internal static TimeSpan StopTimeout => s_pgCtlStopTimeout;
 
     private static readonly TimeSpan s_statusTimeout = TimeSpan.FromSeconds(30);
 
@@ -335,6 +337,9 @@ public sealed partial class DarlingManagedPostgres
     private static readonly TimeSpan s_confValidateTimeout = TimeSpan.FromSeconds(15);
 
     private const int PgCtlWaitSeconds = 60;
+
+    /* #13888: the stop waits for the shutdown checkpoint, which takes minutes on a large store. */
+    private const int PgCtlStopWaitSeconds = 180;
 
     private readonly PostgresConfig _config;
 
@@ -1017,8 +1022,8 @@ public sealed partial class DarlingManagedPostgres
             var pgCtl = Path.Combine(binDirectory, "pg_ctl.exe");
             var (exitCode, output) = await RunToolAsync(
                 pgCtl,
-                $"stop -D \"{_dataDirectory}\" -m fast -w -t {PgCtlWaitSeconds}",
-                s_pgCtlTimeout,
+                $"stop -D \"{_dataDirectory}\" -m fast -w -t {PgCtlStopWaitSeconds}",
+                s_pgCtlStopTimeout,
                 CancellationToken.None);
 
             if (exitCode == 0)
