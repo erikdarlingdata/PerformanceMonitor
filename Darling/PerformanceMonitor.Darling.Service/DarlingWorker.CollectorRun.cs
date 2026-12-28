@@ -696,6 +696,12 @@ public sealed partial class DarlingWorker
         {
             throw;
         }
+        /* SqlClient can report a cancelled command as a SqlException. Every caller passes the service's stopping token, so only a
+           stop lands here: a command or per-item timeout leaves the token uncancelled. */
+        catch (Exception ex) when (ex is not OutOfMemoryException && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
+        }
         catch (DarlingXeSessionDeniedException ex)
         {
             /* #5378: the long-query session's create was denied (the login lacks ALTER ANY EVENT SESSION). A least-privilege

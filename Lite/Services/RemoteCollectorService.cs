@@ -1048,6 +1048,17 @@ public partial class RemoteCollectorService
             var elapsed = (int)(DateTime.UtcNow - startTime).TotalMilliseconds;
             AppLogger.Info("Collector", $"  [{server.DisplayName}] {collectorName} => {rowsCollected} rows in {elapsed}ms (sql:{telemetry.SqlMs}ms, duck:{telemetry.StorageMs}ms)");
         }
+        /* SqlClient can report a cancelled command as a SqlException, so this arm comes before every arm that classifies a fault.
+           Only the app closing cancels this token: a command timeout leaves it uncancelled. */
+        catch (Exception ex) when (ex is not OutOfMemoryException && cancellationToken.IsCancellationRequested)
+        {
+            status = "CANCELLED";
+            errorMessage = "Collection cancelled";
+            AppLogger.Debug("Collector", $"Collector '{collectorName}' cancelled for server '{server.DisplayName}'");
+
+            /* A fatal DuckDB error is not the stop's doing, so it is reported here as in the general arm below. */
+            _duckDb.ReportFailure(ex);
+        }
         catch (XeSessionEnsureException ex)
         {
             /* XE session couldn't be created/started — capture is dead even though
@@ -1168,12 +1179,6 @@ public partial class RemoteCollectorService
             status = "SKIPPED";
             errorMessage = "MFA authentication cancelled by user";
             AppLogger.Info("Collector", $"  [{server.DisplayName}] {collectorName} SKIPPED - {errorMessage}");
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            status = "CANCELLED";
-            errorMessage = "Collection cancelled";
-            AppLogger.Debug("Collector", $"Collector '{collectorName}' cancelled for server '{server.DisplayName}'");
         }
         catch (Exception ex)
         {
