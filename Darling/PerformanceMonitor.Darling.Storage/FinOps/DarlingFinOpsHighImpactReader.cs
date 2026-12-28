@@ -8,9 +8,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -35,6 +37,9 @@ public sealed class HighImpactQuery
     /// <summary>#13749: the totals of every hash of the window, set by a read that returns only the rows the scorer can keep.</summary>
     public HighImpactTotals? WindowTotals { get; private set; }
     public void SetWindowTotals(HighImpactTotals? totals) => WindowTotals = totals;
+
+    /// <summary>True when <see cref="PeakMemoryMb"/> was read from the hash's last hour, outside the grant span. The statements rank such a hash as 0 on memory.</summary>
+    internal bool GrantIsProbed { get; set; }
 
     /// <summary>The hash's last hour with an execution in the window, when the candidate statement measured it (the hourly route, #10095).
     /// The sample lookup reads that hour for a hash with no text or plan in the grant span.</summary>
@@ -756,20 +761,90 @@ ORDER BY d.position";
         CancellationToken cancellationToken, int topN = 10)
     {
         var cutoff = cutoffUtc;
-        var rows = await ReadRoutedCandidatesAsync(dataSource, serverId, cutoff, topN, commandTimeoutSeconds, route, nowUtc, cancellationToken);
+        var samples = new Dictionary<string, HighImpactQuery>(StringComparer.Ordinal);
+        DateTime? pickCeiling = null;
+        var ceilingResolved = false;
+        var limit = TopFill.FirstCandidates(topN);
+        for (var round = 1; ; round++)
+        {
+            var rows = await ReadRoutedCandidatesAsync(dataSource, serverId, cutoff, limit, commandTimeoutSeconds, route, nowUtc, cancellationToken);
+            List<HighImpactQuery> kept;
+            int fewest;
+            while (true)
+            {
+                (kept, fewest) = HighImpactPlaces.Cut(rows, s_measures, IsWaitFor, limit, topN);
+                var unread = kept.Where(r => !samples.ContainsKey(r.QueryHash)).ToList();
+                if (unread.Count == 0) break;
 
-        var kept = HighImpactScorer.Score(rows, topN);
-        if (kept.Count == 0)
-            return kept;
+                /* The text and plan lookups run for rows with a place only (#6803), over the sample span (#10095). #13836: a WAITFOR among them
+                   gives its places away, so the next pass looks up the few hashes that moved up. */
+                if (!ceilingResolved)
+                {
+                    pickCeiling = await ResolvePickRollupCeilingAsync(dataSource, route, SpanStart(cutoff, nowUtc), commandTimeoutSeconds, cancellationToken);
+                    ceilingResolved = true;
+                }
 
-        /* The text and plan lookups run for the kept rows only (#6803), over the sample span (#10095). */
-        var pickCeiling = await ResolvePickRollupCeilingAsync(dataSource, route, SpanStart(cutoff, nowUtc), commandTimeoutSeconds, cancellationToken);
-        await using var lookup = dataSource.CreateCommand(SampleLookupSqlFor(pickCeiling));
+                await ReadSamplesAsync(dataSource, serverId, cutoff, nowUtc, unread, pickCeiling, commandTimeoutSeconds, cancellationToken);
+                foreach (var row in unread) samples[row.QueryHash] = row;
+                if (!unread.Exists(IsWaitFor)) break;
+            }
+
+            if (TopFill.NextCandidates(topN, round, limit, fewest, rows.Count) is int next)
+            {
+                limit = next;
+                continue;
+            }
+
+            foreach (var row in kept)
+            {
+                var sample = samples[row.QueryHash];
+                row.SampleQueryText = sample.SampleQueryText;
+                row.FullQueryText = sample.FullQueryText;
+                row.QueryPlanXml = sample.QueryPlanXml;
+            }
+
+            LeaveOutOfTotals(rows, kept, IsWaitFor);
+            return HighImpactScorer.Score(kept, topN);
+        }
+
+        bool IsWaitFor(HighImpactQuery row) => samples.TryGetValue(row.QueryHash, out var sample) && WaitForText.StartsWithWaitFor(sample.FullQueryText);
+    }
+
+    /* The orders of the statements' six ranks. The rows arrive with more CPU first, then by hash, which breaks each tie as the ranks do. */
+    private static readonly Func<HighImpactQuery, decimal>[] s_measures =
+    [
+        r => r.TotalCpuMs, r => r.TotalDurationMs, r => r.TotalReads, r => r.TotalWrites, r => r.GrantIsProbed ? 0m : r.PeakMemoryMb ?? 0m, r => r.TotalExecutions
+    ];
+
+    /// <summary>#13836: takes the WAITFOR hashes that were found out of the window totals, and the probed grants of the spare rows: the
+    /// memory total counts a hash outside the grant span only when it is listed.</summary>
+    private static void LeaveOutOfTotals(List<HighImpactQuery> rows, List<HighImpactQuery> kept, Func<HighImpactQuery, bool> isWaitFor)
+    {
+        if (kept.Count == 0 || kept[0].WindowTotals is not HighImpactTotals all) return;
+
+        var waits = rows.Where(isWaitFor).ToList();
+        var keptRows = new HashSet<HighImpactQuery>(kept);
+        var unlistedGrants = rows.Where(r => r.GrantIsProbed && !keptRows.Contains(r) && !isWaitFor(r)).Sum(r => r.PeakMemoryMb ?? 0m);
+        var totals = new HighImpactTotals(
+            HighImpactPlaces.Without(all.Cpu, waits.Sum(r => r.TotalCpuMs)),
+            HighImpactPlaces.Without(all.Duration, waits.Sum(r => r.TotalDurationMs)),
+            HighImpactPlaces.Without(all.Reads, waits.Sum(r => (decimal)r.TotalReads)),
+            HighImpactPlaces.Without(all.Writes, waits.Sum(r => (decimal)r.TotalWrites)),
+            HighImpactPlaces.Without(all.Memory, waits.Sum(r => r.PeakMemoryMb ?? 0m) + unlistedGrants),
+            HighImpactPlaces.Without(all.Executions, waits.Sum(r => (decimal)r.TotalExecutions)));
+        kept.ForEach(r => r.SetWindowTotals(totals));
+    }
+
+    private static async Task ReadSamplesAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime cutoffUtc, DateTime nowUtc, List<HighImpactQuery> rows, DateTime? pickCeilingUtc,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var lookup = dataSource.CreateCommand(SampleLookupSqlFor(pickCeilingUtc));
         lookup.CommandTimeout = commandTimeoutSeconds;
-        BindSampleLookup(lookup, serverId, cutoff, nowUtc, kept, pickCeiling);
+        BindSampleLookup(lookup, serverId, cutoffUtc, nowUtc, rows, pickCeilingUtc);
 
-        var byHash = new Dictionary<string, HighImpactQuery>(kept.Count, StringComparer.Ordinal);
-        foreach (var q in kept) byHash[q.QueryHash] = q;
+        var byHash = new Dictionary<string, HighImpactQuery>(rows.Count, StringComparer.Ordinal);
+        foreach (var q in rows) byHash[q.QueryHash] = q;
         await using var found = await lookup.ExecuteReaderAsync(cancellationToken);
         while (await found.ReadAsync(cancellationToken))
         {
@@ -782,8 +857,6 @@ ORDER BY d.position";
                 found.IsDBNull(3) ? null : found.GetString(3),
                 found.IsDBNull(4) ? null : found.GetFieldValue<byte[]>(4));
         }
-
-        return kept;
     }
 
     /// <summary>
@@ -824,7 +897,8 @@ ORDER BY d.position";
         {
             totals ??= new HighImpactTotals(
                 Total("all_cpu_ms"), Total("all_duration_ms"), Total("all_reads"), Total("all_writes"), Total("all_memory_mb"), Total("all_executions"));
-            probedMb += Total("probed_memory_mb") ?? 0m;
+            var probedGrant = Total("probed_memory_mb");
+            probedMb += probedGrant ?? 0m;
             rows.Add(new HighImpactQuery
             {
                 QueryHash = reader.IsDBNull(0) ? "" : reader.GetString(0),
@@ -836,6 +910,7 @@ ORDER BY d.position";
                 TotalWrites = reader.IsDBNull(6) ? 0 : Convert.ToInt64(reader.GetValue(6)),
                 /* NULL when no grant was read: the picked row carries none (either statement), or the hourly statement found no stored row for the hash. */
                 PeakMemoryMb = reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)),
+                GrantIsProbed = probedGrant is not null,
                 DatabaseCount = reader.IsDBNull(8) ? 1 : Convert.ToInt32(reader.GetValue(8)),
                 LastHourUtc = route is not null && !reader.IsDBNull(9) ? reader.GetDateTime(9) : null
             });

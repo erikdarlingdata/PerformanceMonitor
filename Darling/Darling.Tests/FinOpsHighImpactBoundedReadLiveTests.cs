@@ -221,6 +221,42 @@ public sealed class FinOpsHighImpactBoundedReadLiveTests
     }
 
     /// <summary>
+    /// #13836: WAITFOR hashes that lead duration and executions, more of them than the first read ranks, change nothing: the list, the
+    /// shares and the scores are those of the window without them. A hash with no stored text keeps its place.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_AWaitForTakesNoPlaceAndNoShare_AndAHashWithoutTextStays()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live high-impact bounded-read test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SeedAsync(cs!, ct);
+        var expected = HighImpactScorer.Score(ExpectedAggregate(), TopN);
+        using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            for (var i = 0; i < 12; i++)
+            {
+                await Plant(connection, ct, DarlingMcpTestData.Naive(At), "0xWAIT" + i.ToString("D2"), "Db1", 5_000 + i, 10L, 900_000_000L + i, 1L, 1L, 1_024L);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE query_stats SET query_text = CASE WHEN query_hash = '0xWAIT03' THEN 'waitfor (receive 1)' ELSE 'WAITFOR (RECEIVE 1)' END WHERE server_id = $1 AND query_hash LIKE '0xWAIT%'", ServerId);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE query_stats SET query_text = NULL WHERE server_id = $1 AND query_hash = $2", ServerId, expected[0].QueryHash);
+        }
+
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var actual = await ReadHighImpactAsync(dataSource, TopN, ct);
+
+        Assert.Equal(expected.Select(Judged), actual.Select(Judged));
+        Assert.Equal("", actual[0].FullQueryText);
+        Assert.All(actual.Skip(1), r => Assert.Equal("SELECT " + r.QueryHash + ";", r.FullQueryText));
+
+        static (string, int, decimal?, decimal?, decimal?, decimal?, decimal?, decimal?) Judged(HighImpactQuery r) =>
+            (r.QueryHash, r.ImpactScore, r.CpuShare, r.DurationShare, r.ReadsShare, r.WritesShare, r.MemoryShare, r.ExecutionsShare);
+    }
+
+    /// <summary>
     /// The statement ships the scorer at most six times its keep count, however many hashes the window holds, and what
     /// it ships scores to the same result as every hash would. The candidate read is the raw statement (a null route) at
     /// <see cref="ReaderNow"/> (#11322): the statement ranks memory on the rows of the newest 24 hours before the reader's clock
