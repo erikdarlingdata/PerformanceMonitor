@@ -5696,6 +5696,27 @@ public sealed class DarlingSelfAlertTests
         Assert.Equal("AG Sync Recovered", Assert.Single(h.History.Records).MetricName);
     }
 
+    /* The node that does not judge can report the new id first. The group still has one judge after that. */
+    [Fact]
+    public async Task AGroupCreatedAgainUnderItsName_SeenFirstByTheOtherNode_KeepsOneJudge()
+    {
+        var h = new Harness();
+        var e = h.Build();
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: GroupA) }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(groupId: GroupA) }, Ct);
+
+        for (var sweep = 0; sweep < 3; sweep++)
+        {
+            await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
+            await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(groupId: GroupB) }, Ct);
+        }
+
+        await e.ApplyAgReplicaHealthAsync(ServerB, "B1", new[] { ReplicaRow(connected: "DISCONNECTED", groupId: GroupB) }, Ct);
+        await e.ApplyAgReplicaHealthAsync(ServerA, "A1", new[] { ReplicaRow(connected: "DISCONNECTED", groupId: GroupB) }, Ct);
+
+        Assert.Equal("AG Replica Disconnected", Assert.Single(h.Deliverer.Outcomes).MetricName);
+    }
+
     /// <summary>One group's connected-then-disconnected replica, read off a real fire.</summary>
     private static async Task<AlertOutcome> DisconnectOfAsync(string groupId)
     {
