@@ -110,6 +110,14 @@ public sealed class ViewerFailedReadPartsEventsTrendsTests
             await _reported.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
 
+        /// <summary>A pick that lost its place draws and reports nothing, so its end is read from the order of the reads.</summary>
+        internal Task PickEndedAsync()
+        {
+            var reads = typeof(ViewerServerTab).GetField(_deadlocks ? "_deadlockReads" : "_blockedProcessReads", Private)!.GetValue(Tab)!;
+            var ended = reads.GetType().GetField("_endedPick", Private)!;
+            return TestWait.UntilAsync(() => (int)ended.GetValue(reads)! > 0, "the end of the pick", TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        }
+
         internal Task ShowsItsRowAsync() =>
             TestWait.UntilAsync(() => Grid.Items.Count == 1, "the row of the good read", TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
     }
@@ -195,8 +203,7 @@ public sealed class ViewerFailedReadPartsEventsTrendsTests
         Assert.False(page.Strip.HasData);
 
         held.SetResult();
-        /* A pick that begins after the held one ends when that one's answer is through. */
-        await page.FailedPickAsync();
+        await page.PickEndedAsync();
         Assert.Empty(page.Grid.Items);
         page.Tab.Dispose();
     });
