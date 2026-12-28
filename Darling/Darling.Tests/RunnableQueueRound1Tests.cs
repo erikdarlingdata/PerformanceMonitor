@@ -179,6 +179,29 @@ public sealed class RunnableQueueRound1Tests
         Assert.Single(h.Resolutions);
     }
 
+    /// <summary>#13826: only an alert that ended without a new reading says that nothing looked again.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AResolution_SaysWhetherAReadingEndedTheAlert(bool readAgain, bool notRechecked)
+    {
+        var h = Armed();
+        var engine = h.Build();
+        h.Adapter.RunnableQueue = Enumerable.Range(0, 5).Select(i => S(h.Now.AddSeconds(-10).AddMinutes(-i), 20)).ToList();
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+        Assert.Single(h.Deliverer.Outcomes);
+
+        h.Now = h.Now.AddMinutes(31);
+        h.Adapter.RunnableQueue = readAgain
+            ? Enumerable.Range(0, 5).Select(i => S(h.Now.AddSeconds(-10).AddMinutes(-i), 0)).ToList()
+            : new List<RunnableQueueSample>();
+        await engine.EvaluateServerAsync(AlertEngineTests.Harness.Snapshot());
+
+        var resolution = Assert.Single(h.Resolutions);
+        Assert.Equal(notRechecked, resolution.NotRechecked);
+        Assert.Equal(notRechecked, resolution.Headline != resolution.Title);
+    }
+
     [Fact]
     public async Task AnEvaluatedReading_RestartsTheThirtyMinuteClock()
     {

@@ -180,6 +180,7 @@ public sealed class ViewerBlockingStatsLivePostgresTests
             /* The slicer draws the DMV arm too: its one real snapshot (9999 ms), none of the XE self-wait's 7000 ms or the DMV self-wait's 5555 ms. */
             var dmvSlicer = Assert.Single(await viewer.GetBlockingSlicerDataAsync(StatsServerId, start.AddMinutes(-1), end));
             Assert.Equal(1, dmvSlicer.SessionCount);
+            Assert.True(dmvSlicer.FromSnapshots);
             Assert.Equal(9.999, dmvSlicer.TotalCpu, 3);
 
             bodySucceeded = true;

@@ -110,6 +110,18 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
+    /// The runs for the strip of a blocking or deadlock grid, at every width: it ends where the chart beside it does (#13834). Null for an
+    /// empty strip and when the read fails.
+    /// </summary>
+    private async System.Threading.Tasks.Task<StripRuns?> EventStripRunsAsync(string[] collectors, int hoursBack, DateTime? fromDate, DateTime? toDate, int buckets)
+    {
+        if (buckets == 0 || StripReadsOverride is not null) return null;
+        var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+        var runs = await RunsOrNullAsync(collectors, startUtc, endUtc);
+        return StripRuns.Together([.. collectors.Select(c => runs?[c])]);
+    }
+
+    /// <summary>
     /// The spans the blocking and the deadlock charts draw no line over, because no collector looked (#13798). A chart without events needs
     /// none. One read serves both, because the first draw waits for it.
     /// </summary>

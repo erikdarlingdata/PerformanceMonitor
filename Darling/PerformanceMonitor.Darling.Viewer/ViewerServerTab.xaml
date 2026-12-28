@@ -1116,10 +1116,10 @@
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding AvgCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgElapsedMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120">
+                                    <DataGridTextColumn Binding="{Binding AvgElapsedMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgElapsedMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding ModuleName}" Width="200">
@@ -1134,7 +1134,7 @@
                                     <DataGridTextColumn Binding="{Binding PlanGenerationNum, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="90">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PlanGenerationNum" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Plan Gen" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding TotalClrMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding TotalClrMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TotalClrMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Total CLR (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTemplateColumn SortMemberPath="TotalLogicalReads" Width="100">
@@ -1158,16 +1158,16 @@
                                     <DataGridTextColumn Binding="{Binding TotalSpills, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="140">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TotalSpills" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Total Spilled Pages" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MinCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding MinCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MinCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Min CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MaxCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding MaxCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MaxCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Max CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MinElapsedMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120">
+                                    <DataGridTextColumn Binding="{Binding MinElapsedMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MinElapsedMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Min Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MaxElapsedMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120">
+                                    <DataGridTextColumn Binding="{Binding MaxElapsedMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MaxElapsedMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Max Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding MinPhysicalReads, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="110">
@@ -1283,19 +1283,19 @@
                                     <DataGridTextColumn Binding="{Binding ExecutionDeltaDisplay}" SortMemberPath="ExecutionDeltaPct" ElementStyle="{StaticResource ExecutionDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" ToolTip="{x:Static ui:ComparisonItemBase.ExecutionDeltaToolTip}" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding KnownDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg Dur (ms)" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownBaselineDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base Dur (ms)" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding DurationDeltaDisplay}" SortMemberPath="DurationDeltaPct" ElementStyle="{StaticResource DurationDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Dur &#x0394;" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
+                                    <DataGridTextColumn Binding="{Binding KnownCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownBaselineCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding CpuDeltaDisplay}" SortMemberPath="CpuDeltaPct" ElementStyle="{StaticResource CpuDeltaCell}" Width="80">
@@ -1405,13 +1405,13 @@
                                     <DataGridTextColumn Binding="{Binding TotalCpuMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TotalCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Total CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding AvgCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding TotalElapsedMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TotalElapsedMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Total Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgElapsedMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120">
+                                    <DataGridTextColumn Binding="{Binding AvgElapsedMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgElapsedMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding TotalLogicalReads, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100">
@@ -1432,16 +1432,16 @@
                                     <DataGridTextColumn Binding="{Binding AvgSpills, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="140">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgSpills" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg Spilled Pages" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MinCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding MinCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MinCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Min CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MaxCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding MaxCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MaxCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Max CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MinElapsedMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120">
+                                    <DataGridTextColumn Binding="{Binding MinElapsedMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MinElapsedMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Min Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MaxElapsedMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120">
+                                    <DataGridTextColumn Binding="{Binding MaxElapsedMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MaxElapsedMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Max Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding MinLogicalReads, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100">
@@ -1518,19 +1518,19 @@
                                     <DataGridTextColumn Binding="{Binding ExecutionDeltaDisplay}" SortMemberPath="ExecutionDeltaPct" ElementStyle="{StaticResource ExecutionDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" ToolTip="{x:Static ui:ComparisonItemBase.ExecutionDeltaToolTip}" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding KnownDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg Dur (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownBaselineDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base Dur (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding DurationDeltaDisplay}" SortMemberPath="DurationDeltaPct" ElementStyle="{StaticResource DurationDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Dur &#x0394;" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
+                                    <DataGridTextColumn Binding="{Binding KnownCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg CPU (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownBaselineCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base CPU (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding CpuDeltaDisplay}" SortMemberPath="CpuDeltaPct" ElementStyle="{StaticResource CpuDeltaCell}" Width="80">
@@ -1649,25 +1649,25 @@
                                     <DataGridTextColumn Binding="{Binding TotalDurationMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TotalDurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Total Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120">
+                                    <DataGridTextColumn Binding="{Binding AvgDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgDurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MinDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120">
+                                    <DataGridTextColumn Binding="{Binding MinDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MinDurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Min Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MaxDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120">
+                                    <DataGridTextColumn Binding="{Binding MaxDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MaxDurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Max Duration (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding TotalCpuMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="TotalCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Total CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgCpuTimeMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding AvgCpuTimeMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgCpuTimeMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MinCpuTimeMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding MinCpuTimeMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MinCpuTimeMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Min CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MaxCpuTimeMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding MaxCpuTimeMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MaxCpuTimeMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Max CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding AvgLogicalReads, Converter={x:Static ui:AverageReadsConverter.Instance}}" ElementStyle="{StaticResource NumericCell}" Width="90">
@@ -1679,7 +1679,7 @@
                                     <DataGridTextColumn Binding="{Binding MaxLogicalReads, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="90">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MaxLogicalReads" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Max Reads" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgLogicalWrites, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="90">
+                                    <DataGridTextColumn Binding="{Binding AvgLogicalWrites, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" ElementStyle="{StaticResource NumericCell}" Width="90">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgLogicalWrites" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg Writes" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding MinLogicalWrites, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="90">
@@ -1739,13 +1739,13 @@
                                     <DataGridTextColumn Binding="{Binding ExecutionTypeDesc}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="ExecutionTypeDesc" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Exec Type" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgClrTimeMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding AvgClrTimeMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgClrTimeMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg CLR (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MinClrTimeMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding MinClrTimeMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MinClrTimeMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Min CLR (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding MaxClrTimeMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding MaxClrTimeMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="MaxClrTimeMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Max CLR (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding AvgNumPhysicalIoReads, Converter={x:Static ui:AverageReadsConverter.Instance}, TargetNullValue='--'}" ElementStyle="{StaticResource VersionGatedNumericCell}" Width="120">
@@ -1828,19 +1828,19 @@
                                     <DataGridTextColumn Binding="{Binding ExecutionDeltaDisplay}" SortMemberPath="ExecutionDeltaPct" ElementStyle="{StaticResource ExecutionDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" ToolTip="{x:Static ui:ComparisonItemBase.ExecutionDeltaToolTip}" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding KnownDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg Dur (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownBaselineDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base Dur (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding DurationDeltaDisplay}" SortMemberPath="DurationDeltaPct" ElementStyle="{StaticResource DurationDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Dur &#x0394;" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
+                                    <DataGridTextColumn Binding="{Binding KnownCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg CPU (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding KnownBaselineCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base CPU (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding CpuDeltaDisplay}" SortMemberPath="CpuDeltaPct" ElementStyle="{StaticResource CpuDeltaCell}" Width="80">
@@ -1949,19 +1949,19 @@
                                     <DataGridTextColumn Binding="{Binding DurationRegressionPercent, StringFormat='{}{0:N2}%'}" ElementStyle="{StaticResource NumericCell}" Width="110" MinWidth="110">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DurationRegressionPercent" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Duration &#x0394;%" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100" MinWidth="100">
+                                    <DataGridTextColumn Binding="{Binding BaselineDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100" MinWidth="100">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="BaselineDurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Base Dur (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding RecentDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110" MinWidth="110">
+                                    <DataGridTextColumn Binding="{Binding RecentDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="110" MinWidth="110">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RecentDurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Recent Dur (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding CpuRegressionPercent, StringFormat='{}{0:N2}%'}" ElementStyle="{StaticResource NumericCell}" Width="100" MinWidth="100">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="CpuRegressionPercent" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="CPU &#x0394;%" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100" MinWidth="100">
+                                    <DataGridTextColumn Binding="{Binding BaselineCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100" MinWidth="100">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="BaselineCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Base CPU (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding RecentCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110" MinWidth="110">
+                                    <DataGridTextColumn Binding="{Binding RecentCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="110" MinWidth="110">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RecentCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Recent CPU (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding BaselineAbortedCount, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100" MinWidth="100">
@@ -1970,16 +1970,16 @@
                                     <DataGridTextColumn Binding="{Binding RecentAbortedCount, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100" MinWidth="100">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RecentAbortedCount" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Recent Timeouts" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAbortedCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
+                                    <DataGridTextColumn Binding="{Binding BaselineAbortedCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="BaselineAbortedCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Baseline Timeouts CPU (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding RecentAbortedCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
+                                    <DataGridTextColumn Binding="{Binding RecentAbortedCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RecentAbortedCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Recent Timeouts CPU (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAbortedDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
+                                    <DataGridTextColumn Binding="{Binding BaselineAbortedDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="BaselineAbortedDurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Baseline Timeouts Dur (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding RecentAbortedDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
+                                    <DataGridTextColumn Binding="{Binding RecentAbortedDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RecentAbortedDurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Recent Timeouts Dur (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding BaselineAbortedPerHour, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110" MinWidth="110">
@@ -1994,16 +1994,16 @@
                                     <DataGridTextColumn Binding="{Binding RecentExceptionCount, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100" MinWidth="100">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RecentExceptionCount" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Recent Errors" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineExceptionCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
+                                    <DataGridTextColumn Binding="{Binding BaselineExceptionCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="BaselineExceptionCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Baseline Errors CPU (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding RecentExceptionCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
+                                    <DataGridTextColumn Binding="{Binding RecentExceptionCpuMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RecentExceptionCpuMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Recent Errors CPU (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineExceptionDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
+                                    <DataGridTextColumn Binding="{Binding BaselineExceptionDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="BaselineExceptionDurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Baseline Errors Dur (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding RecentExceptionDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
+                                    <DataGridTextColumn Binding="{Binding RecentExceptionDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="130" MinWidth="130">
                                         <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="RecentExceptionDurationMs" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Recent Errors Dur (ms)" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding BaselineExceptionPerHour, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110" MinWidth="110">
@@ -2872,6 +2872,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
@@ -2887,20 +2888,22 @@
                                     <scottplot:WpfPlot x:Name="LockWaitTrendChart"/>
                                 </ui:ChartPanel>
                             </Border>
-                            <TextBlock Grid.Row="2" x:Name="BlockingTrendTruncationBanner" Visibility="Collapsed"
+                            <TextBlock x:Name="BlockingTrendsSeparatelyMonitoredNote" Grid.Row="2" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,2,10,4" FontSize="11"
+                                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                            <TextBlock Grid.Row="3" x:Name="BlockingTrendTruncationBanner" Visibility="Collapsed"
                                        Padding="8,4" FontWeight="Bold"
                                        Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                        Background="#22FFAA00"/>
-                            <Border Grid.Row="3" Margin="0,4,0,4">
+                            <Border Grid.Row="4" Margin="0,4,0,4">
                                 <ui:ChartPanel Title="Blocking">
                                     <scottplot:WpfPlot x:Name="BlockingTrendChart"/>
                                 </ui:ChartPanel>
                             </Border>
-                            <TextBlock Grid.Row="4" x:Name="DeadlockTrendTruncationBanner" Visibility="Collapsed"
+                            <TextBlock Grid.Row="5" x:Name="DeadlockTrendTruncationBanner" Visibility="Collapsed"
                                        Padding="8,4" FontWeight="Bold"
                                        Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                        Background="#22FFAA00"/>
-                            <Border Grid.Row="5" Margin="0,4,0,0">
+                            <Border Grid.Row="6" Margin="0,4,0,0">
                                 <ui:ChartPanel Title="Deadlocks">
                                     <scottplot:WpfPlot x:Name="DeadlockTrendChart"/>
                                 </ui:ChartPanel>
@@ -2931,6 +2934,7 @@
                         <Grid ui:ChartGroup.IsAligned="True" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}" MinHeight="480">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
@@ -2940,38 +2944,40 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="BlockingStatsSeparatelyMonitoredNote" Grid.Row="0" Grid.ColumnSpan="2" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,2,10,4" FontSize="11"
+                                       Foreground="{DynamicResource ForegroundMutedBrush}"/>
                             <!-- One "Showing since" banner per chart pair (#4966): the blocking pair draws from the blocked-process-report
                                  sources and the deadlock pair from deadlocks, which have different floors. The summary strip below is
                                  covered by these. -->
-                            <TextBlock Grid.Row="0" Grid.ColumnSpan="2" x:Name="BlockingStatsBlockingTruncationBanner" Visibility="Collapsed"
+                            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" x:Name="BlockingStatsBlockingTruncationBanner" Visibility="Collapsed"
                                        Padding="8,4" FontWeight="Bold"
                                        Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                        Background="#22FFAA00"/>
-                            <Border Grid.Row="1" Grid.Column="0" Margin="0,0,4,4">
+                            <Border Grid.Row="2" Grid.Column="0" Margin="0,0,4,4">
                                 <ui:ChartPanel Title="Block Duration">
                                     <scottplot:WpfPlot x:Name="BlockingDurationChart"/>
                                 </ui:ChartPanel>
                             </Border>
-                            <Border Grid.Row="1" Grid.Column="1" Margin="4,0,0,4">
+                            <Border Grid.Row="2" Grid.Column="1" Margin="4,0,0,4">
                                 <ui:ChartPanel Title="Total Block Duration">
                                     <scottplot:WpfPlot x:Name="BlockingTotalDurationChart"/>
                                 </ui:ChartPanel>
                             </Border>
-                            <TextBlock Grid.Row="2" Grid.ColumnSpan="2" x:Name="BlockingStatsDeadlockTruncationBanner" Visibility="Collapsed"
+                            <TextBlock Grid.Row="3" Grid.ColumnSpan="2" x:Name="BlockingStatsDeadlockTruncationBanner" Visibility="Collapsed"
                                        Padding="8,4" FontWeight="Bold"
                                        Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                        Background="#22FFAA00"/>
-                            <Border Grid.Row="3" Grid.Column="0" Margin="0,4,4,0">
+                            <Border Grid.Row="4" Grid.Column="0" Margin="0,4,4,0">
                                 <ui:ChartPanel Title="Deadlock Wait">
                                     <scottplot:WpfPlot x:Name="DeadlockWaitChart"/>
                                 </ui:ChartPanel>
                             </Border>
-                            <Border Grid.Row="3" Grid.Column="1" Margin="4,4,0,0">
+                            <Border Grid.Row="4" Grid.Column="1" Margin="4,4,0,0">
                                 <ui:ChartPanel Title="Total Deadlock Wait">
                                     <scottplot:WpfPlot x:Name="DeadlockTotalWaitChart"/>
                                 </ui:ChartPanel>
                             </Border>
-                            <Border Grid.Row="4" Grid.ColumnSpan="2" Background="{DynamicResource BackgroundDarkBrush}" CornerRadius="4" Padding="12,8" Margin="0,4,0,0">
+                            <Border Grid.Row="5" Grid.ColumnSpan="2" Background="{DynamicResource BackgroundDarkBrush}" CornerRadius="4" Padding="12,8" Margin="0,4,0,0">
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                     <TextBlock Text="Blocking Events:" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
                                     <TextBlock x:Name="BlockingStatsEventCountText" Text="--" VerticalAlignment="Center" Margin="0,0,20,0"/>
@@ -4593,7 +4599,7 @@
                                 <DataGridTextColumn Binding="{Binding FailureRatePercent, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="85" MinWidth="85">
                                     <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="FailureRatePercent" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Fail %" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
-                                <DataGridTextColumn Binding="{Binding AvgDurationFormatted}" Width="120" MinWidth="120" SortMemberPath="AvgDurationMs">
+                                <DataGridTextColumn Binding="{Binding AvgDurationFormatted}" ElementStyle="{StaticResource NumericCell}" Width="120" MinWidth="120" SortMemberPath="AvgDurationMs">
                                     <DataGridTextColumn.Header><DockPanel><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="AvgDurationFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Avg Duration" FontWeight="Bold" VerticalAlignment="Center" TextWrapping="Wrap"/></DockPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
                                 <DataGridTextColumn Binding="{Binding P95DurationFormatted}" ElementStyle="{StaticResource NumericCell}" Width="120" MinWidth="120" SortMemberPath="P95DurationMs">
@@ -4694,12 +4700,12 @@
                             <DataGrid Grid.Row="4" x:Name="HeaviestCollectorsGrid" Style="{StaticResource DarkGrid}">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Collector" Binding="{Binding Collector}" Width="200"/>
-                                    <DataGridTextColumn Header="Avg" Binding="{Binding Avg}" Width="90" SortMemberPath="AvgMs"/>
-                                    <DataGridTextColumn Header="p95" Binding="{Binding P95}" Width="90" SortMemberPath="P95Ms"/>
-                                    <DataGridTextColumn Header="Max" Binding="{Binding Max}" Width="90" SortMemberPath="MaxMs"/>
-                                    <DataGridTextColumn Header="Every (min)" Binding="{Binding EveryMinutes}" Width="90" SortMemberPath="Every"/>
-                                    <DataGridTextColumn Header="ms/min" Binding="{Binding MsPerMinute}" Width="90" SortMemberPath="PerMinute"/>
-                                    <DataGridTextColumn Header="% of run budget" Binding="{Binding PctOfRunBudget}" Width="120" SortMemberPath="PctBudget"/>
+                                    <DataGridTextColumn Header="Avg" Binding="{Binding Avg}" Width="90" SortMemberPath="AvgMs" ElementStyle="{StaticResource NumericCell}"/>
+                                    <DataGridTextColumn Header="p95" Binding="{Binding P95}" Width="90" SortMemberPath="P95Ms" ElementStyle="{StaticResource NumericCell}"/>
+                                    <DataGridTextColumn Header="Max" Binding="{Binding Max}" Width="90" SortMemberPath="MaxMs" ElementStyle="{StaticResource NumericCell}"/>
+                                    <DataGridTextColumn Header="Every (min)" Binding="{Binding EveryMinutes}" Width="90" SortMemberPath="Every" ElementStyle="{StaticResource NumericCell}"/>
+                                    <DataGridTextColumn Header="ms/min" Binding="{Binding MsPerMinute}" Width="90" SortMemberPath="PerMinute" ElementStyle="{StaticResource NumericCell}"/>
+                                    <DataGridTextColumn Header="% of run budget" Binding="{Binding PctOfRunBudget}" Width="120" SortMemberPath="PctBudget" ElementStyle="{StaticResource NumericCell}"/>
                                 </DataGrid.Columns>
                             </DataGrid>
                             <TextBlock Grid.Row="5" Text="Alerting Reads" FontWeight="SemiBold" Margin="0,8,0,4" Foreground="{DynamicResource ForegroundBrush}"/>
@@ -4733,20 +4739,20 @@
                                 <DataGridTextColumn Binding="{Binding Status}" Width="80">
                                     <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="Status" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Status" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
-                                <DataGridTextColumn Binding="{Binding DurationFormatted}" Width="90" SortMemberPath="DurationMs">
+                                <DataGridTextColumn Binding="{Binding DurationFormatted}" ElementStyle="{StaticResource NumericCell}" Width="90" SortMemberPath="DurationMs">
                                     <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DurationFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Duration" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
                                 <!-- #3192: "SQL (ms)" names the phase, not the side. #12805: "Store (in SQL)" is the part of it spent against the
                                      monitoring store (get_collection_log's sql_store_ms). Lite has no such fetch, so it has no such column. -->
-                                <DataGridTextColumn Binding="{Binding SqlDurationFormatted}" Width="90" SortMemberPath="SqlDurationMs">
+                                <DataGridTextColumn Binding="{Binding SqlDurationFormatted}" ElementStyle="{StaticResource NumericCell}" Width="90" SortMemberPath="SqlDurationMs">
                                     <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SqlDurationFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="SQL (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
-                                <DataGridTextColumn Binding="{Binding SqlStoreFormatted}" Width="120" SortMemberPath="SqlStoreMs">
+                                <DataGridTextColumn Binding="{Binding SqlStoreFormatted}" ElementStyle="{StaticResource NumericCell}" Width="120" SortMemberPath="SqlStoreMs">
                                     <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="SqlStoreFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Store (in SQL)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
                                 <!-- Store phase: the store column is duckdb_duration_ms, but on the Darling
                                      side it records the Postgres write time — labelled "Store (ms)". -->
-                                <DataGridTextColumn Binding="{Binding DuckDbDurationFormatted}" Width="120" SortMemberPath="DuckDbDurationMs">
+                                <DataGridTextColumn Binding="{Binding DuckDbDurationFormatted}" ElementStyle="{StaticResource NumericCell}" Width="120" SortMemberPath="DuckDbDurationMs">
                                     <DataGridTextColumn.Header><StackPanel Orientation="Horizontal"><Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="DuckDbDurationFormatted" Click="FilterButton_Click" Margin="0,0,4,0"/><TextBlock Text="Store (ms)" FontWeight="Bold" VerticalAlignment="Center"/></StackPanel></DataGridTextColumn.Header>
                                 </DataGridTextColumn>
                                 <DataGridTextColumn Binding="{Binding RowsCollected, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="80">

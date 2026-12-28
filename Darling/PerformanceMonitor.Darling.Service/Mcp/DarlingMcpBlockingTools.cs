@@ -964,16 +964,17 @@ public sealed class DarlingMcpBlockingTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both). The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (a snapshot sees only its own moment, and lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, or its runs over an hour apart). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both). The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (a snapshot sees only its own moment, and lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, its runs over an hour apart, or its newest run failed). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetBlockingTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Limit to one database. Omit for all databases.")] string? database_name = null,
+        MonitoredServerRegistryState? registryState = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetBlockingTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), logger, cancellationToken);
+        GetBlockingTrend(postgres, server_name, hours_back, as_of, DatabaseFilter.One(database_name), registryState, logger, cancellationToken);
 
     /// <summary>
     /// get_blocking_trend over a set of databases (#5244): both arms (XE reports and DMV fallback) count only the named databases' blocking.
@@ -982,7 +983,7 @@ public sealed class DarlingMcpBlockingTools
     /// </summary>
     internal static async Task<string> GetBlockingTrend(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, DatabaseFilter databases,
-        ILogger? logger = null, CancellationToken cancellationToken = default)
+        MonitoredServerRegistryState? registryState = null, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -1051,6 +1052,7 @@ public sealed class DarlingMcpBlockingTools
             var watched = await DarlingWatchedRunReader.TryReadAsync(
                 postgres, resolved.ServerId, start, now, logger, cancellationToken,
                 points.Exists(p => p.Source?.EndsWith("DMV snapshot", StringComparison.Ordinal) == true) ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]);
+            var separate = await SeparatelyMonitoredForAsync(postgres, registryState, resolved.ServerId, cancellationToken);
             var reply = new Dictionary<string, object?>
             {
                 ["server"] = resolved.DisplayName,
@@ -1063,6 +1065,8 @@ public sealed class DarlingMcpBlockingTools
                    reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 ["database_name"] = databases.Describe(),
                 ["source"] = source,
+                /* The snapshots skip the separate databases, so a trend from them alone includes none of their events (#13839). */
+                ["separately_monitored_note"] = source != BlockingWaits.SnapshotSource && DarlingMcpObjectStatsTools.SeparatelyMonitoredInScope(separate, databases) ? AzureMasterScope.SeparatelyMonitoredListNote : null,
                 ["watched_ranges"] = watched is null ? null : CoveredJson(watched),
                 /* A page of an older version draws 0 over the whole window without this field, so an unknown is an empty list there. */
                 ["covered"] = CoveredJson(watched ?? []),
@@ -1088,12 +1092,13 @@ public sealed class DarlingMcpBlockingTools
         covered.Select(c => new { start = McpHelpers.FormatUtcInstant(c.Start), end = McpHelpers.FormatUtcInstant(c.End) });
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_deadlock_trend"), Description("Gets a time-series of deadlock event counts per minute over time. Useful for identifying patterns or confirming whether deadlock issues are new, worsening, or resolved. The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, or its runs over an hour apart). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_deadlock_trend"), Description("Gets a time-series of deadlock event counts per minute over time. Useful for identifying patterns or confirming whether deadlock issues are new, worsening, or resolved. The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, its runs over an hour apart, or its newest run failed). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetDeadlockTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history. Default 24.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        MonitoredServerRegistryState? registryState = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
@@ -1151,6 +1156,7 @@ public sealed class DarlingMcpBlockingTools
                 start, now, "deadlocks", logger: logger, cancellationToken: cancellationToken);
             /* #13820: the page draws a 0 only inside these. */
             var watched = await DarlingWatchedRunReader.TryReadAsync(postgres, resolved.ServerId, start, now, logger, cancellationToken, "deadlocks");
+            var separate = await SeparatelyMonitoredForAsync(postgres, registryState, resolved.ServerId, cancellationToken);
             var reply = new Dictionary<string, object?>
             {
                 ["server"] = resolved.DisplayName,
@@ -1160,6 +1166,7 @@ public sealed class DarlingMcpBlockingTools
                 ["effective_start"] = notice.EffectiveStart,
                 ["window_truncated"] = notice.WindowTruncated,
                 ["truncation_note"] = notice.TruncationNote,
+                ["separately_monitored_note"] = separate is null ? null : AzureMasterScope.SeparatelyMonitoredListNote,
                 ["watched_ranges"] = watched is null ? null : CoveredJson(watched),
                 /* A page of an older version draws 0 over the whole window without this field, so an unknown is an empty list there. */
                 ["covered"] = CoveredJson(watched ?? []),

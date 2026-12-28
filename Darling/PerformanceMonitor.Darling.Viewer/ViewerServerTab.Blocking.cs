@@ -187,6 +187,7 @@ public partial class ViewerServerTab
                 UpdateTruncationBanner(LockWaitTrendTruncationBanner, await DataStartOrNullAsync(lockWaitStartTask, "Lock Wait Trend"), startUtc);
                 await ShowEventDataStartAsync(BlockingTrendTruncationBanner, blockingStartTask, "Blocking Trend", startUtc, ViewerBlockingChartsDataStart.BlockingTrendTimesDrawn(blocking));
                 await ShowEventDataStartAsync(DeadlockTrendTruncationBanner, deadlockStartTask, "Deadlock Trend", startUtc, ViewerBlockingChartsDataStart.BlockingTrendTimesDrawn(deadlocks));
+                await ShowSeparatelyMonitoredNotesAsync(timer);
                 break;
             }
             case BlockingStatsSubTabIndex:
@@ -246,6 +247,7 @@ public partial class ViewerServerTab
                 await ShowEventDataStartAsync(
                     BlockingStatsDeadlockTruncationBanner, deadlockStartTask, "Blocking Stats (deadlocks)", startUtc,
                     deadlockSeverity.Select(p => (DateTime?)p.Time));
+                await ShowSeparatelyMonitoredNotesAsync(timer);
                 break;
             }
             case BlockingCurrentWaitsSubTabIndex:
@@ -369,17 +371,18 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A master target's Blocking and Deadlocks lists keep its server-wide rows while its counts skip the databases
-    /// monitored as their own servers; one line above each grid says so. Shown only when the same resolver the card
+    /// A master target's blocking and deadlock lists and charts keep its server-wide rows while its counts skip the databases
+    /// monitored as their own servers; one line on each of the four sub-tabs says so. Shown only when the same resolver the card
     /// uses returns a non-empty list (<see cref="ViewerDataService.SeparatelyMonitoredListNoteFor"/>).
     /// </summary>
     private async Task ShowSeparatelyMonitoredNotesAsync(ViewerLoadTimer? timer = null)
     {
         var note = ViewerDataService.SeparatelyMonitoredListNoteFor(await Timed(timer, "separately monitored read", _dataService.GetSeparatelyMonitoredAsync(_server.ServerId)));
-        BlockingSeparatelyMonitoredNote.Text = note ?? "";
-        BlockingSeparatelyMonitoredNote.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
-        DeadlockSeparatelyMonitoredNote.Text = note ?? "";
-        DeadlockSeparatelyMonitoredNote.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var line in new[] { BlockingTrendsSeparatelyMonitoredNote, BlockingStatsSeparatelyMonitoredNote, BlockingSeparatelyMonitoredNote, DeadlockSeparatelyMonitoredNote })
+        {
+            line.Text = note ?? "";
+            line.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 
     /// <summary>
@@ -536,7 +539,7 @@ public partial class ViewerServerTab
     {
         var data = await Timed(timer, "Blocking slicer read", _dataService.GetBlockingSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         var emptyNote = data.Count == 0 ? await note.Value : null;
-        var runs = await StripRunsAsync("blocked_process_report", startUtc, endUtc, data.Count, timer);
+        var runs = await EventStripRunsAsync(EventSeries.BlockingCollectors(data.Exists(b => b.FromSnapshots)), startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -555,7 +558,7 @@ public partial class ViewerServerTab
     {
         var data = await Timed(timer, "Deadlock slicer read", _dataService.GetDeadlockSlicerDataAsync(_server.ServerId, startUtc, endUtc));
         var emptyNote = data.Count == 0 ? await note.Value : null;
-        var runs = await StripRunsAsync("deadlocks", startUtc, endUtc, data.Count, timer);
+        var runs = await EventStripRunsAsync(["deadlocks"], startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
         if (!mine.OwnsStrip)
         {

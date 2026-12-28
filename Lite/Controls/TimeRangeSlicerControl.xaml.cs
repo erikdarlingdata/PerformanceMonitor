@@ -99,7 +99,7 @@ public partial class TimeRangeSlicerControl : UserControl
     /// the correct span when data is sparse, with zero-value buckets for empty hours. Selection defaults to the full range. A
     /// narrowed selection survives a reload (<see cref="SlicerReloadSelection.Carry"/>) and is sent to the host again through
     /// <see cref="RangeChanged"/>, so the grid, loaded for the whole window, reads the range the highlight shows.
-    /// <paramref name="collectedUtc"/> holds the collector's runs over the window. A strip of minutes breaks only where it has none.
+    /// <paramref name="collectedUtc"/> holds the collector's runs over the window. A strip of minutes breaks only where it has none, and any strip ends at the last good run when the newest failed.
     /// </summary>
     public void LoadData(List<TimeSliceBucket> data, string metricLabel,
         DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60, StripRuns? collectedUtc = null)
@@ -115,7 +115,7 @@ public partial class TimeRangeSlicerControl : UserControl
         _requestedEndUtc = requestedStartUtc is { } from && requestedEndUtc is { } to ? StripSelection.WindowEnd(from, to, DateTime.UtcNow) : requestedEndUtc;
         _bucketMinutes = bucketMinutes;
         _data = FillEmptyBuckets(data, _requestedStartUtc, _requestedEndUtc, _bucketMinutes);
-        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc?.Looked, collectedUtc?.All);
+        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc?.Looked, collectedUtc?.All, _requestedEndUtc);
         _emptyText = null;
         ShowSlicer();
         _metricLabel = metricLabel;

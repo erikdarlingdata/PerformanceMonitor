@@ -248,6 +248,50 @@ ORDER BY total_worker_time DESC, query_hash";
         });
 
     /// <summary>
+    /// #13836: on the hourly route the list, the shares and the scores are those of the window without its WAITFOR hashes, one of which last
+    /// ran before the grant span. A spare hash with a large grant from before the span takes no memory place and adds nothing to the memory total.
+    /// </summary>
+    [Fact]
+    public Task AWaitForTakesNoPlaceAndNoShare_OnTheHourlyRoute() =>
+        WithStoreAsync(async (scratch, connection, ct) =>
+        {
+            await PlantSeedAsync(connection, ct);
+            await PlantAsync(connection, ct, At(9, 7, 0), "0xOLDMEM", "Db1", 1, 10, 10, 1, 0, 99_000_000);
+            await RefreshAsync(connection, RollupFrom, RollupCeiling, ct);
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var cutoff = At(8, 10, 20);
+            var route = FinOpsIoHourlyRoute.Resolve(RollupAvailability.All, Coverage(RollupFrom, RollupCeiling), cutoff);
+            Assert.NotNull(route);
+
+            var oneBefore = await JudgedAsync(1);
+            var twoBefore = await JudgedAsync(2);
+            Assert.DoesNotContain(oneBefore, r => r.Hash == "0xOLDMEM");
+            /* The grants of the span's eight hashes, and the probed 1024 KB of 0xREADS, which is listed. */
+            Assert.Equal(Math.Round(100m * 9_000_000m / 9_803_870m, 1), oneBefore.Single(r => r.Hash == "0xMEM").MemoryShare);
+
+            for (var i = 0; i < 12; i++)
+            {
+                await PlantAsync(connection, ct, i == 0 ? At(9, 6, 0) : At(11, 11, i), "0xWAIT" + i, "Db1", 5_000_000 + i, 1, 900_000_000 + i, 0, 0, 2_000_000);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE collect.query_stats SET query_text = 'WAITFOR (RECEIVE 1)' WHERE server_id = $1 AND query_hash LIKE '0xWAIT%'", ServerId);
+            await RefreshAsync(connection, RollupFrom, RollupCeiling, ct);
+
+            Assert.Equal(oneBefore, await JudgedAsync(1));
+            Assert.Equal(twoBefore, await JudgedAsync(2));
+
+            /* A listed hash with a larger grant from before the span does not take the place of the hash that leads the memory measure. */
+            await PlantAsync(connection, ct, At(9, 8, 0), "0xOLDREADS", "Db1", 1, 10, 10, 90_000_000, 0, 99_000_000);
+            await RefreshAsync(connection, RollupFrom, RollupCeiling, ct);
+            Assert.Superset(new HashSet<string> { "0xOLDREADS", "0xMEM" }, (await JudgedAsync(1)).Select(r => r.Hash).ToHashSet());
+
+            async Task<(string Hash, int Score, decimal? Cpu, decimal? Duration, decimal? Reads, decimal? Writes, decimal? MemoryShare, decimal? Executions)[]> JudgedAsync(int topN) =>
+                (await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(source, ServerId, cutoff, Now, route, 60, ct, topN))
+                    .Select(r => (r.QueryHash, r.ImpactScore, r.CpuShare, r.DurationShare, r.ReadsShare, r.WritesShare, r.MemoryShare, r.ExecutionsShare)).ToArray();
+        });
+
+    /// <summary>
     /// The two places the hourly route's numbers differ from the raw statement inside raw retention. (1) A sample with no execution delta that
     /// shares its hour, database and hash with a sample that ran adds its CPU on the hourly route and not on the raw one. (2) The memory rank
     /// reads the newest <see cref="DarlingFinOpsHighImpactReader.GrantSpanHours"/> hours: at limit 1 a grant leader that last ran before them is
@@ -380,7 +424,7 @@ ORDER BY total_worker_time DESC, query_hash";
             Assert.True(!wire["0xNOGRANTOLD"].TryGetProperty("peak_memory_mb", out var noGrantOld) || noGrantOld.ValueKind == JsonValueKind.Null, json);
         });
 
-    /// <summary>#13749: 20 equal hashes are 5% each on the hourly statement, though it keeps 5 of them, and a zero total has no share.</summary>
+    /// <summary>#13749: 20 equal hashes are 5% each on the hourly statement, though it keeps 6 of them, and a zero total has no share.</summary>
     [Fact]
     public Task Shares_OnTheHourlyRoute_AreOfEveryHashInTheWindow() =>
         WithStoreAsync(async (scratch, connection, ct) =>
@@ -402,7 +446,8 @@ ORDER BY total_worker_time DESC, query_hash";
             var (rows, route) = await DarlingFinOpsHighImpactReader.ReadRoutedAsync(source, ServerId, 168, 60, ct, topN: 5);
 
             Assert.NotNull(route);
-            Assert.Equal(5, rows.Count);
+            /* 0xAAA and four others lead five measures. Memory ranks the grants of the span, so its five places go to 0xEQ01 to 0xEQ05. */
+            Assert.Equal(6, rows.Count);
             Assert.All(rows, r =>
             {
                 Assert.Equal(new decimal?[] { 5m, 5m, 5m, null, 5m }, new decimal?[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.WritesShare, r.ExecutionsShare });
