@@ -84,6 +84,19 @@ public sealed class McpTopQueriesDistinctTextsTests : IClassFixture<SharedDuckDb
         Assert.Equal(JsonValueKind.Null, single.GetProperty("text_note").ValueKind);
     }
 
+    /// <summary>#13879: 21 us over 5 executions is 0.0042 ms each, not 0.</summary>
+    [Fact]
+    public async Task AnAveragePerExecution_BelowTheSecondDecimal_IsNotZero()
+    {
+        var collected = DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-90), DateTimeKind.Unspecified);
+        await SeedAsync(collected, "0xSMALL", "0xH1", 21, "SELECT small");
+
+        using var doc = JsonDocument.Parse(await McpQueryTools.GetTopQueriesByCpu(new LocalDataService(_duckDb), _serverManager, "TestServer"));
+        var query = Assert.Single(doc.RootElement.GetProperty("queries").EnumerateArray().ToList());
+        Assert.Equal(0.0042, query.GetProperty("avg_cpu_ms").GetDouble());
+        Assert.Equal(0.0042, query.GetProperty("avg_elapsed_ms").GetDouble());
+    }
+
     private async Task SeedAsync(DateTime collected, string queryHash, string sqlHandle, long elapsedUs, string queryText)
     {
         using var readLock = _duckDb.AcquireReadLock();
