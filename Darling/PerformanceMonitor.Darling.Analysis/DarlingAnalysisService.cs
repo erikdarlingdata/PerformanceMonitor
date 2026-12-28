@@ -178,6 +178,9 @@ public sealed class DarlingAnalysisService
     /// stored up to then are out of date (<see cref="QuietPass"/>). Null for every other pass.</summary>
     public DateTime? LastQuietPassUtc { get; private set; }
 
+    /// <summary>#13879: the last pass could not read more than half of its fact families, so it stored no finding and ended none.</summary>
+    public bool LastPassMostlyUnread { get; private set; }
+
     /// <summary>
     /// The time an on-demand pass gives its anomaly detectors (#9879), from the start of the pass. Null runs them without
     /// one. The scheduled pass never has one, whatever this holds.
@@ -515,6 +518,7 @@ public sealed class DarlingAnalysisService
         };
         LastPassLeftOutForTime = false;
         LastQuietPassUtc = null;
+        LastPassMostlyUnread = false;
         (Task<Fact?> Work, CancellationTokenSource Cancel, AnalysisContext Own)? attributionBeside = null;
         PassEndReads? passEndReads = null;
 
@@ -665,6 +669,8 @@ public sealed class DarlingAnalysisService
             LastRawDataClips = RawDataClips.For(context); /* #11406 */
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
+            context.MostFamiliesUnread = CollectionCaveats.MostFamiliesUnread(context.CollectionFailures, context.CollectionFamilyCount);
+            LastPassMostlyUnread = context.MostFamiliesUnread;
 
             /* #9879: the collector could not finish its opening reads (the coverage stamp, the latest-value bounds) by the
                pass's last instant, so it read no family. That is not an unobserved window and not a clean pass: the pass
@@ -943,7 +949,8 @@ public sealed class DarlingAnalysisService
             // 7. Insert the survivors in one batch with remediation_action_json, unless the window was anchored at a past instant (#2506): that
             // pass is exploratory and the row would claim a current observation. #5812 (L2): a current on-demand pass persists too, its
             // PLAN_REGRESSION findings possibly from a read up to PlanRegressionCandidateCache.RefreshAfter old. #9879: a pass that left
-            // anything out for time writes nothing, or the newest batch would miss findings. AnalysisContext.StoresFindings holds both rules.
+            // anything out for time writes nothing, or the newest batch would miss findings. #13879: nor does one that could not read most
+            // fact families. AnalysisContext.StoresFindings holds the rules.
             var storesFindings = context.StoresFindings;
             if (storesFindings)
             {
@@ -979,7 +986,9 @@ public sealed class DarlingAnalysisService
                 storesFindings
                     ? string.Empty
                     : context.PersistFindings
-                        ? " (left something out for time, not persisted)"
+                        ? context.MostFamiliesUnread
+                            ? " (most fact families could not be read, not persisted)"
+                            : " (left something out for time, not persisted)"
                         : " (anchored window, exploratory, not persisted)");
 
             return findings;

@@ -107,6 +107,9 @@ public class AnalysisService
     /// by the collector from its own type (#3691). 0 when the pass never reached collection.</summary>
     public int LastCollectionFamilyCount { get; private set; }
 
+    /// <summary>#13879: the last pass could not read more than half of its fact families, so it stored no finding and ended none.</summary>
+    public bool LastPassMostlyUnread { get; private set; }
+
     /// <summary>
     /// How many facts the last pass handed to the scorer (the collector's plus the anomaly detector's, #3691) and how many
     /// scored above zero. Both null when the pass never reached scoring. Beside <see cref="LastCollectionFailures"/> they let an
@@ -295,6 +298,7 @@ public class AnalysisService
         LastRawDataClips = [];
         LastCollectionFailures = [];
         LastCollectionFamilyCount = 0;
+        LastPassMostlyUnread = false;
         LastFactCount = null;
         LastFactsScored = null;
         LastSecondaryReplicaNote = null;
@@ -378,6 +382,8 @@ public class AnalysisService
             LastRawDataClips = RawDataClips.For(context); /* #11406 */
             LastCollectionFailures = context.CollectionFailures;
             LastCollectionFamilyCount = context.CollectionFamilyCount;
+            context.MostFamiliesUnread = CollectionCaveats.MostFamiliesUnread(context.CollectionFailures, context.CollectionFamilyCount);
+            LastPassMostlyUnread = context.MostFamiliesUnread;
 
             /* #3691 lane 45: the same two facts into the PROCESS-WIDE ledger, the twin of Darling's write.
                This SKU keeps one analysis service for the app's life, so the instance properties above are
@@ -585,8 +591,9 @@ public class AnalysisService
             }
 
             // 7. Insert the survivors in one batched pass, unless the window was anchored at a past instant (#2506):
-            //    the pass is exploratory and the row would claim a current observation. See AnalysisContext.PersistFindings.
-            if (context.PersistFindings)
+            //    the pass is exploratory and the row would claim a current observation. #13879: nor when most fact families could not be read,
+            //    because the batch would replace the findings of those families. See AnalysisContext.StoresFindings.
+            if (context.StoresFindings)
             {
                 await _findingStore.InsertFindingsAsync(findings, context);
             }
@@ -595,8 +602,13 @@ public class AnalysisService
             phases.ReachedFindings = true;
             LastAnalysisTime = DateTime.UtcNow;
 
+            if (context.PersistFindings && context.MostFamiliesUnread)
+            {
+                QuietPasses.For(_duckDb).RecordUnread(context.ServerId, WindowCoverage.NotAllClearNote(
+                    context.Coverage, CollectionCaveats.Describe(context.CollectionFailures, LastCollectionFamilyCount)));
+            }
             /* #13771: nothing is stored for a pass with no finding, so the tab learns here that the stored batch is out of date. */
-            if (context.PersistFindings && findings.Count == 0
+            else if (context.StoresFindings && findings.Count == 0
                 && context.TimeRangeEnd - context.TimeRangeStart >= TimeSpan.FromHours(QuietPasses.WindowHours)
                 && context.Coverage?.ReachesEnd(context.TimeRangeEnd) == true)
             {
@@ -607,7 +619,7 @@ public class AnalysisService
             // 8. Notify listeners. Gated with the insert for the same reason and not a weaker one:
             //    this event is how findings reach notification, and an alert about last Tuesday
             //    delivered today is the persistence problem with a shorter fuse.
-            if (context.PersistFindings)
+            if (context.StoresFindings)
             {
                 AnalysisCompleted?.Invoke(this, new AnalysisCompletedEventArgs
                 {
@@ -621,7 +633,9 @@ public class AnalysisService
             AppLogger.Info("AnalysisService",
                 $"Analysis complete for {context.ServerName}: {findings.Count} finding(s), " +
                 $"highest severity {(findings.Count > 0 ? findings.Max(f => f.Severity) : 0):F2}" +
-                (context.PersistFindings ? string.Empty : " (anchored window, exploratory, not persisted)"));
+                (context.StoresFindings ? string.Empty
+                    : context.PersistFindings ? " (most fact families could not be read, not persisted)"
+                    : " (anchored window, exploratory, not persisted)"));
 
             _passFailures.Succeeded(context.ServerId);
             return findings;
