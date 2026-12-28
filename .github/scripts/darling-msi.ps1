@@ -364,6 +364,22 @@ if ($Leg -eq 'M4-M6') {
     $storeBorn = (Get-Item -LiteralPath $pgVersion).CreationTimeUtc
     Write-Host "older package: version $oldVersion, darling.json $cfgSha"
 
+    # The folder check fails after the older package was removed, so the rollback has to put all of it back.
+    Say 'M4: an upgrade that the folder check stops rolls back to the older package, with its service running'
+    & icacls.exe $alt /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail-Leg "M4: icacls could not grant BUILTIN\Users Modify on $alt" }
+    $code = Invoke-Msi '/i' $MsiNew @() 'm4-upgrade-refused'
+    & icacls.exe $alt /remove:g '*S-1-5-32-545' | Out-Null
+    & icacls.exe $alt /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    if ($code -ne 1603) { Show-MsiLogErrors 'm4-upgrade-refused'; Fail-Leg "M4: msiexec /i of the newer package into a writable folder exited with $code, expected 1603" }
+    if (-not (Test-LogHas 'm4-upgrade-refused' 'Setup stopped before running install-darling.ps1')) { Show-MsiLogErrors 'm4-upgrade-refused'; Fail-Leg 'M4: the refused upgrade did not fail on the folder check' }
+    if ((Get-ArpVersion) -ne $oldVersion) { Fail-Leg "M4: Add/Remove Programs shows '$(Get-ArpVersion)' after the refused upgrade, expected '$oldVersion'" }
+    if (-not (Test-Path -LiteralPath $altExe)) { Fail-Leg "M4: the service exe is gone from $alt after the refused upgrade" }
+    Wait-StoreUp 'M4 refused upgrade'
+    if ((Get-FileSha $altConfig) -ne $cfgSha) { Fail-Leg 'M4: darling.json changed across the refused upgrade' }
+    if ((Get-Item -LiteralPath $pgVersion).CreationTimeUtc -ne $storeBorn) { Fail-Leg 'M4: the store was re-created across the refused upgrade' }
+    Write-Host 'M4: PASS (refused upgrade)'
+
     Say 'M4: a major upgrade to the newer package, with an INSTALLFOLDER= that must be ignored'
     $code = Invoke-Msi '/i' $MsiNew @("INSTALLFOLDER=`"$other`"") 'm4-upgrade'
     Assert-MsiOk $code 'M4: msiexec /i (newer package over the older)' 'm4-upgrade'

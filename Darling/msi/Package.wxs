@@ -35,7 +35,9 @@
   <Package Name="PerformanceMonitor Darling" Manufacturer="Darling Data, LLC" Version="$(ProductVersion)"
            UpgradeCode="06d73487-589e-4aaa-9a47-0cc24d656a2a" Scope="perMachine">
 
-    <MajorUpgrade DowngradeErrorMessage="A newer PerformanceMonitor Darling is already installed. Uninstall it from Settings > Apps first if you mean to go back." />
+    <!-- The old package is removed inside the new one's transaction, so an upgrade that fails puts it back. WiX's default
+         removes it before that transaction starts, and a failed upgrade then leaves neither version. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer PerformanceMonitor Darling is already installed. Uninstall it from Settings > Apps first if you mean to go back." />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- The setup wizard (Ui.wxs). A silent install (/qn) never shows it and takes the same public properties. -->
