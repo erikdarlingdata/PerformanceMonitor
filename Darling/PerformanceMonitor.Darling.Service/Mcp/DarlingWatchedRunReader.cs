@@ -120,9 +120,10 @@ internal static class DarlingWatchedRunReader
             }
         }
 
-        /* After a newest run that did not look, nobody has read the time since the last good one, whatever the schedule. */
+        /* While the newest run failed, nobody has read the time since the last good one, whatever the schedule. Only a range that ends now
+           tells: a run after the end of an earlier one can have read it. */
         var tail = endUtc - looked[^1];
-        var tailUnread = all[^1] > looked[^1].Ticks && tail.Ticks > GapFloorTicks;
+        var tailUnread = all[^1] > looked[^1].Ticks && tail.Ticks > GapFloorTicks && endUtc.Ticks > DateTime.UtcNow.Ticks - GapFloorTicks;
         ranges.Add(new CoveredRange(from, tailUnread || IsEdgeGap(tail, Place(looked[^1]), spacings.Length) ? looked[^1] : endUtc));
 
         /* One run between two gaps watched a moment, not a stretch. */

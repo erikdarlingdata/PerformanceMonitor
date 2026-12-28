@@ -104,9 +104,11 @@ public static class StripGaps
             }
         }
 
-        /* After a newest run that did not look, nobody has read the time since the last good one, whatever the schedule. */
+        /* While the newest run failed, nobody has read the time since the last good one, whatever the schedule. Only a range that ends now
+           tells: a run after the end of an earlier one can have read it. */
         var tail = endUtc.Ticks - looked[^1];
-        if ((all[^1] > looked[^1] && tail > GapFloorTicks) || IsGap(tail, Place(looked[^1]), spacings.Length))
+        var tailUnread = all[^1] > looked[^1] && tail > GapFloorTicks && endUtc.Ticks > DateTime.UtcNow.Ticks - GapFloorTicks;
+        if (tailUnread || IsGap(tail, Place(looked[^1]), spacings.Length))
         {
             spans.Add((Oa(looked[^1]), double.PositiveInfinity));
         }
