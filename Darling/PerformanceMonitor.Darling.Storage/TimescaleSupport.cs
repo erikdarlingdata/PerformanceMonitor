@@ -2020,6 +2020,32 @@ public sealed class RollupCoverage
     }
 
     /// <summary>
+    /// The whole UTC days [From, To) inside the io hourly's hours [<paramref name="hoursFrom"/>, <paramref name="hoursTo"/>) that the io daily of
+    /// <paramref name="intervalDaily"/> holds (#11206, #13613): between its measured floor and ceiling, where <see cref="IoDailyFor"/> names it.
+    /// Null when there is no such day.
+    /// </summary>
+    public (DateTime From, DateTime To)? IoWholeDays(string intervalDaily, DateTime hoursFrom, DateTime hoursTo)
+    {
+        static DateTime CeilingDay(DateTime t) => t == t.Date ? t : t.Date.AddDays(1);
+
+        var from = CeilingDay(hoursFrom);
+        if (TimescaleSupport.IoDailyOf(intervalDaily) is not string io
+            || !string.Equals(IoDailyFor(intervalDaily, from), io, StringComparison.Ordinal)
+            || FloorOf(io) is not DateTime floor
+            || CeilingOf(io) is not DateTime ceiling)
+        {
+            return null;
+        }
+
+        var floorDay = CeilingDay(floor);
+        from = floorDay > from ? floorDay : from;
+        var to = hoursTo.Date < ceiling.Date ? hoursTo.Date : ceiling.Date;
+        return to > from
+            ? (DateTime.SpecifyKind(from, DateTimeKind.Unspecified), DateTime.SpecifyKind(to, DateTimeKind.Unspecified))
+            : null;
+    }
+
+    /// <summary>
     /// The name a reader of <paramref name="legacyDaily"/> passes to <see cref="StitchedRelationSql"/> for a window
     /// starting at <paramref name="windowStartUtc"/> (#10226): the io daily when the interval daily alone serves it and
     /// <see cref="IoDailyFor"/> prefers it, otherwise <paramref name="legacyDaily"/>.

@@ -20,7 +20,8 @@ internal sealed record ComposeRollupLeg(string? FromClause, DateTime FromUtc, Da
 
 /// <summary>
 /// How a panel on the hourly or daily rollup covers its window (#13400): the rollup's whole buckets, then a finer rollup and the raw rows
-/// for the partial edges and for what the rollup does not hold yet. The legs never overlap, so each hour has one source.
+/// for the partial edges and for what the rollup does not hold yet. A panel with no bucket finer than a day reads the hourly's whole days from
+/// the io daily (#13613). The legs never overlap, so each hour has one source.
 /// </summary>
 /// <param name="Legs">The arms to read, or null when the route's own relation is read as it is.</param>
 /// <param name="KeepsUnmeasuredRows">The rollup keeps rows with an interval of 0 (the superseded hourly), so its raw rows do too.</param>
@@ -29,9 +30,14 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
 {
     private static readonly Regex s_collectRelation = new(@"\bcollect\.([a-z0-9_]+)", RegexOptions.CultureInvariant);
 
-    /// <summary>The edges of a rollup route over the window, or null for a route that is not a rollup.</summary>
+    /// <summary>The fewest whole days an hourly route reads from the io daily (#13613). For one day the hours are few enough to read.</summary>
+    internal const int MinWholeDays = 2;
+
+    /// <summary>The edges of a rollup route over the window, or null for a route that is not a rollup. <paramref name="dayGrain"/> is true for a
+    /// panel that draws nothing finer than a UTC day.</summary>
     public static ComposeRollupEdges? For(
-        string sourceTable, ComposeRoute route, DateTime startUtc, DateTime endUtc, DateTime nowUtc, RollupAvailability rollups, RollupCoverage coverage)
+        string sourceTable, ComposeRoute route, DateTime startUtc, DateTime endUtc, DateTime nowUtc, RollupAvailability rollups, RollupCoverage coverage,
+        bool dayGrain)
     {
         if (!route.IsCagg || route.CaggFromClause is null || ComposeCaggCatalog.For(sourceTable) is not { } cagg)
         {
@@ -83,6 +89,10 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
         }
 
         Split(route.CaggFromClause, ceiling, grain, startUtc, endUtc, t => t >= raw || (hourly is not null && t >= hourly.HeldFrom), Fill, finer);
+        if (dayGrain && splices && !daily)
+        {
+            ReadWholeDaysFromDaily(cagg, route, coverage, startUtc, finer);
+        }
 
         var legs = finer.OrderBy(l => l.FromUtc).ToList();
         var whole = legs is [{ } only] && only.FromClause == route.CaggFromClause;
@@ -91,6 +101,47 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
             legs.Count == 0 || whole ? null : legs,
             string.Equals(newest, cagg.HourlyView, StringComparison.Ordinal) || string.Equals(newest, cagg.DailyView, StringComparison.Ordinal),
             NoticeFor(legs, tier, unit, startUtc, endUtc));
+    }
+
+    /// <summary>#13613: cuts the hourly leg into hours, the whole days the io daily holds, and hours. Only days on which the route's relation reads the
+    /// io hourly, the io daily's own source, so both give the same numbers.</summary>
+    private static void ReadWholeDaysFromDaily(
+        ComposeCaggInfo cagg, ComposeRoute route, RollupCoverage coverage, DateTime startUtc, List<ComposeRollupLeg> legs)
+    {
+        var at = legs.FindIndex(l => l.FromClause == route.CaggFromClause);
+        if (at < 0
+            || TimescaleSupport.SuccessorOf(cagg.HourlyView) is not string intervalHourly
+            || TimescaleSupport.SuccessorDailyOf(intervalHourly) is not string intervalDaily
+            || !string.Equals(NewestRelation(route.CaggFromClause!), TimescaleSupport.IoSuccessorOf(intervalHourly), StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        /* A stitched relation reads the io hourly only from its last boundary up. */
+        var hours = legs[at];
+        var ioFrom = Later(hours.FromUtc, route.StitchBoundaryUtc ?? hours.FromUtc);
+        if (coverage.HourlyStitchIoLegOf(cagg.HourlyView, startUtc) is { } ioLeg)
+        {
+            ioFrom = Later(ioFrom, ioLeg.Boundary);
+        }
+
+        if (coverage.IoWholeDays(intervalDaily, ioFrom, hours.ToUtc) is not { } days || days.To - days.From < TimeSpan.FromDays(MinWholeDays))
+        {
+            return;
+        }
+
+        legs.RemoveAt(at);
+        if (hours.FromUtc < days.From)
+        {
+            legs.Add(hours with { ToUtc = days.From });
+        }
+
+        legs.Add(new ComposeRollupLeg(
+            $"{PgSchemaGenerator.CollectSchema}.{TimescaleSupport.IoDailyOf(intervalDaily)} AS {ComposeRoute.FactAlias}", days.From, days.To, TimeSpan.FromDays(1)));
+        if (days.To < hours.ToUtc)
+        {
+            legs.Add(hours with { FromUtc = days.To });
+        }
     }
 
     /// <summary>The whole buckets of one rollup inside <c>[from, to)</c> as a leg, with <paramref name="fill"/> asked for what is left at each side.
