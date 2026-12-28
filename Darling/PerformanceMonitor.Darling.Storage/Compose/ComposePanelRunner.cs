@@ -1880,11 +1880,13 @@ internal static class ComposePanelRunner
     }
 
     /// <summary>The sentence that says the first or last point of a series of sums or counts covers only part of its bucket, because
-    /// the window starts or ends inside it. Null when every point is whole, and for an average, extreme or ratio.</summary>
+    /// the window starts or ends inside it. Null when every point is whole, and for an average, an extreme or a ratio with a denominator.</summary>
     internal static string? PartialBucketNote(PanelPlan plan, ComposeTimeBucket bucket, JsonArray rows, DateTime windowStart, DateTime windowEnd)
     {
         static bool AddsUp(ComposeMeasure measure, ComposeAggregate aggregate) =>
-            measure.Kind != MeasureKind.Ratio && (aggregate is ComposeAggregate.Sum or ComposeAggregate.Count);
+            measure.Kind == MeasureKind.Ratio
+                ? measure.RatioMode == MeasureRatioMode.WeightedSum
+                : aggregate is ComposeAggregate.Sum or ComposeAggregate.Count;
 
         if (bucket == ComposeTimeBucket.None
             || !(AddsUp(plan.Measure, plan.Aggregate) || (plan.Overlay is { } overlay && AddsUp(overlay.Measure, overlay.Aggregate)))
