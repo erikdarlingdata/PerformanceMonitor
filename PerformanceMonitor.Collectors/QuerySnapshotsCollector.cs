@@ -958,9 +958,9 @@ OUTER APPLY
     public override CollectorQuery BuildQuery(CollectorContext context)
     {
         /* The clause sits inside the ranked request set, so an excluded database's request takes no plan from a stored one.
-           On Azure SQL Database the host leaves excluded databases out of its list (#13661): the clause would drop every row
-           there when d.name is NULL. */
-        var (exclusionClause, parameters) = DatabaseExclusionFilter.Build(
+           On Azure SQL Database the host leaves excluded databases out of its list (#13661): no row there is
+           filtered here. */
+        var (exclusionClause, parameters) = DatabaseExclusionFilter.BuildKeepingUnnamed(
             context.Target.IsAzureSqlDb ? Array.Empty<string>() : context.ExcludedDatabases, "d.name");
 
         var heldPlansPredicate = NoHeldPlansPredicate;

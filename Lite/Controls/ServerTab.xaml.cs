@@ -182,6 +182,17 @@ public partial class ServerTab : UserControl
 
     private bool _awaitingFirstCollection = true;
 
+    /// <summary>The gap after the status text, and the "..." button that shows once a control of the row has moved into its menu.</summary>
+    private const double ToolbarRoomBesideStatus = 8 + 48;
+
+    /// <summary>
+    /// #13796: gives the status text the width its row has left beside the controls that never move into the "..." menu. The width comes from the
+    /// panel around the toolbar: a toolbar whose content is too wide reports its own width, not the room it has.
+    /// </summary>
+    private void FitStatusText(object sender, SizeChangedEventArgs e) =>
+        ConnectionStatusText.MaxWidth = Math.Max(0, ServerToolbarRows.ActualWidth - ToolbarRoomBesideStatus
+            - ServerNameText.DesiredSize.Width - RefreshDataButton.DesiredSize.Width - AutoRefreshPanel.DesiredSize.Width);
+
     /// <summary>The host's word that the first collection for this tab has run (or will not). The header is worded from the refresh at
     /// once, so a collection that fails with auto-refresh off does not leave it saying "Connecting".</summary>
     internal void FirstCollectionFinished()
@@ -189,6 +200,8 @@ public partial class ServerTab : UserControl
         _awaitingFirstCollection = false;
         if (ConnectionStatusText.Text == ConnectingStatusText)
             ConnectionStatusText.Text = LastRefreshText();
+        if (_statusUnderReadError == ConnectingStatusText)
+            _statusUnderReadError = LastRefreshText();
     }
 
     /// <summary>
@@ -225,6 +238,7 @@ public partial class ServerTab : UserControl
 
     public ServerTab(ServerConnection server, DuckDbInitializer duckDb, CredentialResolver credentialResolver, int utcOffsetMinutes = 0, bool hasMsdbAccess = true, int sqlEngineEdition = 0, Func<bool>? isLongQueryTraceEnabled = null, AwsRdsKind awsRdsKind = AwsRdsKind.None, Func<CollectorSchedule?>? queryStoreHealthSchedule = null, int sqlMajorVersion = 0, McpCollectorRunTimes? collectorRunTimes = null)
     {
+        (_activeQueriesReads, _queryStatsReads, _procStatsReads, _queryStoreGridReads) = (new(QueriesChoice), new(QueriesChoice), new(QueriesChoice), new(QueriesChoice));
         InitializeComponent();
         PerformanceMonitor.Ui.ChartPairLayout.Attach(CurrentWaitsScroll, CurrentWaitsGrid, CurrentWaitsFirstCard, CurrentWaitsSecondCard, CurrentWaitsGrid.RowDefinitions[2]); // #8219: side by side when the tab is too short for both stacked
         DataGridNumberHeaders.Apply(this); // #8223: a number column's header on the same edge as its values
@@ -685,6 +699,9 @@ public partial class ServerTab : UserControl
 
             /* #13019: the live rows own the grid, so an older read that ends later draws nothing over them. */
             _activeQueriesReads.DrawWithoutStrip();
+            /* #13796: the live rows answer for themselves, so the sentence of an emptied strip does not stand over them. First, because it puts
+               back the text the grid had before the failure, which can be a note of an earlier range. */
+            EndQueriesFailure(ActiveQueriesSubTabIndex, results.Count);
             /* Live rows come from the server itself, so a collector note from the last range read does not apply. */
             PerformanceMonitor.Ui.EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
             _querySnapshotsFilterMgr!.UpdateData(results);

@@ -205,16 +205,23 @@
         <!-- #8219: two rows at most. Each row is a ToolBar: a control that does not fit moves into that row's "..." menu, so the
              toolbar never grows past two rows however narrow the window is. Refresh, Auto-refresh and the server name never move. -->
         <Border Grid.Row="0" Background="{DynamicResource BackgroundDarkBrush}" Padding="12,4,12,0">
-            <StackPanel>
+            <StackPanel x:Name="ServerToolbarRows" SizeChanged="FitStatusText">
                 <ToolBar x:Name="ServerToolbarMain" Style="{StaticResource ServerToolbarStyle}">
                     <StackPanel ToolBar.OverflowMode="Never" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
                     <TextBlock x:Name="ServerNameText" Text="Server Name" FontSize="16" FontWeight="SemiBold"
-                               Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,16,0"/>
-                    <TextBlock x:Name="ConnectionStatusText" Text="Collecting..." FontSize="12"
-                               Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center"/>
+                               Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,16,0" SizeChanged="FitStatusText"/>
+                    <!-- #13796: takes the room the row has left (FitStatusText), so no text of it can push Refresh past the edge. The tooltip has the whole text. -->
+                    <TextBlock x:Name="ConnectionStatusText" Text="Collecting..." FontSize="12" TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center">
+                        <TextBlock.ToolTip>
+                            <ToolTip MaxWidth="600">
+                                <TextBlock Text="{Binding PlacementTarget.Text, RelativeSource={RelativeSource AncestorType=ToolTip}}" TextWrapping="Wrap"/>
+                            </ToolTip>
+                        </TextBlock.ToolTip>
+                    </TextBlock>
                 </StackPanel>
                     <Button Style="{DynamicResource {x:Type Button}}" ToolBar.OverflowMode="Never" x:Name="RefreshDataButton" Content="Refresh" Click="RefreshDataButton_Click" Padding="12,4" Margin="0,0,8,0"/>
-                    <StackPanel ToolBar.OverflowMode="Never" Orientation="Horizontal">
+                    <StackPanel x:Name="AutoRefreshPanel" ToolBar.OverflowMode="Never" Orientation="Horizontal">
                     <CheckBox x:Name="AutoRefreshCheckBox" Content="_Auto-refresh" VerticalAlignment="Center" Margin="0,0,4,0"
                               IsChecked="True" Checked="AutoRefreshCheckBox_Changed" Unchecked="AutoRefreshCheckBox_Changed"/>
                     <ComboBox x:Name="AutoRefreshIntervalCombo" AutomationProperties.Name="Auto-refresh interval" SelectedIndex="1" Width="70" Margin="0,0,8,0"
@@ -344,6 +351,7 @@
                                     <Button Content="Clear All" Click="WaitTypeClearAll_Click" Padding="6,2" FontSize="11"/>
                                 </StackPanel>
                                 <TextBlock x:Name="WaitTypeCountText" Text="0 / 30 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="WaitTypeNoteText" Visibility="Collapsed" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                             <Grid Grid.Row="2" Margin="0,0,0,4">
                                 <TextBox x:Name="WaitTypeSearchBox" TextChanged="WaitTypeSearch_TextChanged" Padding="4,2"/>
@@ -2667,6 +2675,7 @@
                                     <Button Content="Clear All" Click="PerfmonClearAll_Click" Padding="6,2" FontSize="11"/>
                                 </StackPanel>
                                 <TextBlock x:Name="PerfmonCountText" Text="0 / 12 selected" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="PerfmonNoteText" Visibility="Collapsed" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                             <Grid Grid.Row="2" Margin="0,0,0,4">
                                 <TextBox x:Name="PerfmonSearchBox" TextChanged="PerfmonSearch_TextChanged" Padding="4,2"/>

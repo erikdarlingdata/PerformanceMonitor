@@ -81,7 +81,7 @@ OPTION(RECOMPILE);";
         /* #13667: on Azure SQL Database the host leaves excluded databases out of its list, and d.name can be NULL or another
            database's name there, because sys.databases can carry another database_id than sys.dm_exec_requests. */
         var isAzureSqlDb = context.Target.IsAzureSqlDb;
-        var (exclusionClause, exclusionParameters) = DatabaseExclusionFilter.Build(
+        var (exclusionClause, exclusionParameters) = DatabaseExclusionFilter.BuildKeepingUnnamed(
             isAzureSqlDb ? Array.Empty<string>() : context.ExcludedDatabases, "d.name");
         var text = isAzureSqlDb
             ? QueryText.Replace("database_name = d.name", "database_name = DB_NAME()", StringComparison.Ordinal)
