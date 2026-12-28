@@ -350,6 +350,25 @@ public sealed class DagLinkAlertTests
             h.History.Records.Select(r => r.MetricName));
     }
 
+    /* Two unrelated links with the same names: the second server learns its URL while the first one's alert is still under the names alone. */
+    [Fact]
+    public async Task AnAlertOpenedBeforeTheUrlIsKnown_IsNotEndedByAnotherLinkOfTheSameNames()
+    {
+        var h = new DarlingSelfAlertTests.Harness { AgLagAlertSeconds = 300 };
+        var e = h.Build();
+        await e.ApplyDagLagAsync(PrimaryServerId, "primary-server", Lag(900), Ct);
+        await e.ApplyDagLagAsync(ForwarderServerId, "other-server", Lag(1), Ct);
+
+        await e.ApplyDagLinkHealthAsync(ForwarderServerId, "other-server", PrimaryView(endpoint: OtherMemberUrl), Ct);
+        await e.ApplyDagLagAsync(ForwarderServerId, "other-server", Lag(1), Ct);
+        Assert.Empty(h.History.Records);
+
+        await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", PrimaryView(endpoint: MemberUrl), Ct);
+        await e.ApplyDagLagAsync(PrimaryServerId, "primary-server", Lag(1), Ct);
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(DagAlertPolicy.LagRecoveredMetric, Assert.Single(h.History.Records).MetricName);
+    }
+
     /// <summary>The views after the distributed group failed over: the old primary has only its own row, the new one has both.</summary>
     private static (DagLinkReading[] Old, DagLinkReading[] New) AfterFailover(string disconnectedMember) =>
     (
