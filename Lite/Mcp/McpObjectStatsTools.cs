@@ -328,8 +328,8 @@ public sealed class McpObjectStatsTools
                 truncated,
                 note = truncated
                     ? $"{matching:N0} indexes match and {rows.Count:N0} were returned. Rows are "
-                      + "ordered UNUSED FIRST across the whole server, so the ones omitted are the ACTIVE "
-                      + "indexes and they may be concentrated in databases with no rows here at all. This is "
+                      + "ordered UNUSED FIRST across the whole server, so active indexes are left out before unused "
+                      + "ones, and they may be concentrated in databases with no rows here at all. This is "
                       + "not evidence that a database was not collected: pass database_name to ask about "
                       + "one, or raise limit."
                     : "Complete: every index matching this filter at the latest snapshot is included.",

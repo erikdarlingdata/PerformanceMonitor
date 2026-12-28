@@ -370,13 +370,13 @@ public sealed class DarlingMcpObjectStatsTools
                 note = truncated
                     ? (scope is null
                         ? $"TRUNCATED: {matching:N0} indexes match and {rows.Count:N0} were returned. Rows are "
-                          + "ordered UNUSED FIRST across the whole server, so the ones omitted are the ACTIVE "
-                          + "indexes and they may be concentrated in databases with no rows here at all. This is "
+                          + "ordered UNUSED FIRST across the whole server, so active indexes are left out before unused "
+                          + "ones, and they may be concentrated in databases with no rows here at all. This is "
                           + "not evidence that a database was not collected: pass database_name to ask about "
                           + "one, or raise limit."
                         : $"TRUNCATED: {matching:N0} indexes match {scope} and {rows.Count:N0} were returned. Rows are "
-                          + $"ordered UNUSED FIRST across {scope}, so the ones omitted are the ACTIVE "
-                          + "indexes there. This says nothing about databases outside the filter: raise limit to see more.")
+                          + $"ordered UNUSED FIRST across {scope}, so active indexes are left out "
+                          + "before unused ones. This says nothing about databases outside the filter: raise limit to see more.")
                     : "Complete: every index matching this filter at the latest snapshot is included.",
                 indexes = result
             }, McpHelpers.JsonOptions), secondary.NoteFor(rows.Select(r => r.DatabaseName)));

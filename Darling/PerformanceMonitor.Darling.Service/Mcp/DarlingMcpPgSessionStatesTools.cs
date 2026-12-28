@@ -88,16 +88,16 @@ public sealed class DarlingMcpPgSessionStatesTools
                       + " that makes a hold: at most "
                       + r.PeakHorizonAge.ToString("N0", CultureInfo.InvariantCulture)
                       + (r.PeakHorizonAge == 1 ? " transaction's" : " transactions'")
-                      + " row versions waited behind it, "
+                      + " row versions waited behind it"
                       + (isShort
-                          ? "which is the shape of a short writer seen at each sample rather than a transaction VACUUM was stuck behind."
+                          ? ", which is the shape of a short writer seen at each sample."
                           : r.PeakXactDurationMs >= 0
-                              ? $"so VACUUM was not stuck behind it, though a transaction was open for {FormatDuration(r.PeakXactDurationMs)}."
-                              : "so VACUUM was not stuck behind it.")
+                              ? $", and a transaction was open for {FormatDuration(r.PeakXactDurationMs)}."
+                              : ".")
                       + " It becomes a finding if the age climbs.";
 
             return brief + LongIdleOtherAxis(r,
-                ", though what it pinned was small. A forgotten commit is still a forgotten commit.");
+                ", though its horizon age was small. A forgotten commit is still a forgotten commit.");
         }
 
         if (r.HorizonHolderSamples > 0 && r.PeakHorizonAge == 0)
