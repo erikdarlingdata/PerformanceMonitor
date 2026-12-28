@@ -271,7 +271,8 @@ public sealed class QueryStoreReplicaRunnerLiveTests
         await connection.OpenAsync(token);
         await using var log = new NpgsqlCommand(
             "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)"
-            + " VALUES (1, @s, 'h', 'query_store', @t, 60000, 'SUCCESS', 1, @n)", connection);
+            + " VALUES (@id, @s, 'h', 'query_store', @t, 60000, 'SUCCESS', 1, @n)", connection);
+        log.Parameters.AddWithValue("id", start.Ticks);
         log.Parameters.AddWithValue("s", LiveServerId);
         log.Parameters.AddWithValue("t", DateTime.SpecifyKind(start.AddMinutes(1), DateTimeKind.Unspecified));
         log.Parameters.AddWithValue("n", NpgsqlTypes.NpgsqlDbType.Text, (object?)note ?? DBNull.Value);
@@ -283,12 +284,14 @@ public sealed class QueryStoreReplicaRunnerLiveTests
     /// to the last hour, the range between is a hole. It starts at the row, or an hour before that run when the run read the database later.
     /// </summary>
     [Theory]
-    [InlineData(240, 240, false, 240)]
-    [InlineData(240, 10, false, null)]
-    [InlineData(600, 240, false, 300)]
-    [InlineData(240, 10, true, 240)]
+    [InlineData(240, 240, false, null, 240)]
+    [InlineData(240, 10, false, null, null)]
+    [InlineData(600, 240, false, null, 300)]
+    [InlineData(240, 10, true, null, 240)]
+    [InlineData(600, 10, true, 20, null)]
+    [InlineData(600, 10, true, 240, 300)]
     public async Task AfterAPause_TheSkippedRangeIsAHole_AndADatabaseReadSinceHasNone(
-        int rowMinutesAgo, int runMinutesAgo, bool runFailedToReadIt, int? holeStartMinutesAgo)
+        int rowMinutesAgo, int runMinutesAgo, bool runFailedToReadIt, int? earlierRunMinutesAgo, int? holeStartMinutesAgo)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13932 runner pins.");
         var token = TestContext.Current.CancellationToken;
@@ -315,6 +318,10 @@ public sealed class QueryStoreReplicaRunnerLiveTests
             ? string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, Db, "boom")
             : null;
         await LogGoodRunAsync(rig, now.AddMinutes(-runMinutesAgo), note, token);
+        if (earlierRunMinutesAgo is int earlier)
+        {
+            await LogGoodRunAsync(rig, now.AddMinutes(-earlier), note: null, token);
+        }
 
         target.Rows.Clear();
         target.Cutoffs.Clear();

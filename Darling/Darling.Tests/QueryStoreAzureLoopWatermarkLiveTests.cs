@@ -239,6 +239,24 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
     }
 
     /// <summary>
+    /// #13932: a database that fails every cycle and was never read has no older watermark. The search over all its history runs once,
+    /// and later cycles pay only the bounded read.
+    /// </summary>
+    [Fact]
+    public async Task ADatabaseThatFailsEveryCycle_SearchesItsWholeHistoryOnce()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13932 Azure loop pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+
+        await RunAsync(rig, writeFaultsOn: null, readFaultsOn: Zeta, token);
+        var afterTheFirst = rig.Runner.QueryStoreWatermarkSeedReader.EmptySideReads;
+        await RunAsync(rig, writeFaultsOn: null, readFaultsOn: Zeta, token);
+
+        Assert.InRange(rig.Runner.QueryStoreWatermarkSeedReader.EmptySideReads - afterTheFirst, 0, 1);
+    }
+
+    /// <summary>
     /// #13142: the loop holds the pool's only connection, so each database's watermark read and hole record must use that one. When the
     /// store drops it during alpha's read, zeta's watermark read must run again, or zeta's old watermark records no hole.
     /// </summary>
