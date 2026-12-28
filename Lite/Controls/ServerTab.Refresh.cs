@@ -1122,6 +1122,7 @@ public partial class ServerTab : UserControl
                     (mine, unreadStrip) = (statsMine, QueryStatsSlicer);
                     var statsComparison = BeginComparison(TopQueriesByDurationSubTabIndex, topQueriesStart, topQueriesEnd);
                     comparison = statsComparison;
+                    var (statsDatabases, statsTag) = (SelectedDatabaseFilter, _queryTagChoice);
                     var queryStats = await ReadTopQueriesAsync(0, topQueriesStart, topQueriesEnd);
                     var statsText = await WatchedGridTextAsync(statsMine, "query_stats", queryStats.Count, NoRowsInWindowText, (topQueriesStart, topQueriesEnd));
                     if (statsMine.TakeGrid())
@@ -1130,6 +1131,7 @@ public partial class ServerTab : UserControl
                         PerformanceMonitor.Ui.EmptyState.SetText(QueryStatsGrid, statsText);
                         _queryStatsFilterMgr!.UpdateData(queryStats);
                         KeepRowsRange(QueryStatsGrid, topQueriesStart, topQueriesEnd);
+                        RenewCpuByDatabase(topQueriesStart, topQueriesEnd, statsDatabases, statsTag);
                         UpdateQueryStatsEmptyMessage(queryStats.Count);
                     }
 

@@ -110,6 +110,63 @@ ORDER BY bucket";
         }
 
     /// <summary>
+    /// The rows and groups the Top Queries grid ranks. <see cref="CpuByDatabaseForGridSql"/> adds up the same ones (#13956). $1 server, $2 and $3 the
+    /// window, <paramref name="clock"/> the parameter that shifts its start into the server's clock.
+    /// </summary>
+    private static string TopQueriesGroupsSql(string dbClause, string clock) => @"
+    FROM v_query_stats
+    WHERE server_id = $1
+    AND   collection_time > $2
+    AND   collection_time <= $3
+    AND   last_execution_time >= $2 + " + clock + @" * INTERVAL '1' MINUTE" + dbClause + @"
+    GROUP BY database_name, query_hash, host_object_name
+    HAVING (SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0)";
+
+    internal static string CpuByDatabaseForGridSql(string dbClause) => @"
+SELECT COALESCE(g.database_name, '') AS database_name, CAST(SUM(g.cpu) AS DOUBLE) AS total_cpu_us
+FROM (
+    SELECT database_name, SUM(delta_worker_time) AS cpu" + TopQueriesGroupsSql(dbClause, "$4") + @"
+) AS g
+GROUP BY COALESCE(g.database_name, '')";
+
+    /// <summary>
+    /// #13956: the CPU of each database over the window and filters of a <see cref="GetTopQueriesByCpuAsync"/> read, from every group the grid ranks and
+    /// not the listed ones. Databases the server dropped are counted too. A WAITFOR shell, which the grid leaves out, is counted: it uses almost no CPU.
+    /// </summary>
+    public async Task<IReadOnlyList<PerformanceMonitor.Ui.DatabaseCpu>> GetCpuByDatabaseForGridAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, ServerClock? serverClock = null, IReadOnlyList<string>? databaseNames = null, QueryTagReadScope? tags = null)
+    {
+        using var _q = TimeQuery("GetCpuByDatabaseForGridAsync", "v_query_stats CPU per database");
+        return await ReadWindowSkippingEmptyArchiveAsync("query_stats", "collection_time", startUtc, ReadAsync, CancellationToken.None);
+
+        async Task<List<PerformanceMonitor.Ui.DatabaseCpu>> ReadAsync(string relation)
+        {
+            using var connection = await OpenConnectionAsync();
+            using var command = connection.CreateCommand();
+            var dbClause = BuildDbInClause(databaseNames, "database_name", 5, out var dbValues);
+            var sql = CpuByDatabaseForGridSql(tags is null ? dbClause : dbClause + QueryTagReadScope.HashToken("query_hash"));
+            command.CommandText = SwapArchiveView(tags?.Apply(sql, 5 + dbValues.Count) ?? sql, "query_stats", relation);
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = startUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+            command.Parameters.Add(new DuckDBParameter { Value = (serverClock ?? ServerClock.Utc).OffsetMinutesAt(startUtc) });
+            foreach (var value in dbValues)
+                command.Parameters.Add(new DuckDBParameter { Value = value });
+            foreach (var value in tags?.ParameterValues ?? [])
+                command.Parameters.Add(new DuckDBParameter { Value = value });
+
+            var rows = new List<PerformanceMonitor.Ui.DatabaseCpu>();
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                rows.Add(new(reader.GetString(0), reader.IsDBNull(1) ? 0 : reader.GetDouble(1) / 1000.0));
+            }
+
+            return rows;
+        }
+    }
+
+    /// <summary>
     /// The statement behind <see cref="GetTopQueriesByCpuAsync"/>, separate so a test can run it beside the pre-#5381 statement.
     /// <paramref name="dbClause"/> is the <see cref="BuildDbInClause"/> predicate (or empty). <paramref name="candidates"/> is the
     /// ranking cut TopFill asked for.
@@ -124,14 +181,7 @@ WITH winners AS (
     SELECT
         database_name AS win_database_name,
         query_hash AS win_query_hash,
-        host_object_name AS win_host_object_name
-    FROM v_query_stats
-    WHERE server_id = $1
-    AND   collection_time > $2
-    AND   collection_time <= $3
-    AND   last_execution_time >= $2 + $5 * INTERVAL '1' MINUTE" + dbClause + @"
-    GROUP BY database_name, query_hash, host_object_name
-    HAVING (SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0)
+        host_object_name AS win_host_object_name" + TopQueriesGroupsSql(dbClause, "$5") + @"
     /* #3541 A13: the parallelism floor is part of the QUERY, on the grouped population before the ranking
        and the cap - see the method's note. $6 = 0 admits every group; NULL max_dop (never captured) reads
        as 0 and stays out of a filtered page, as the C# arm it replaces did. */

@@ -239,6 +239,19 @@ public sealed partial class ViewerDataService
         )
         """;
 
+    /// <summary>The raw rows and groups the Top Queries grid ranks. <see cref="CpuByDatabaseSql"/> adds up the same ones (#13956). Binds as <see cref="TopQueriesSql"/>.</summary>
+    private static string TopQueriesGroupsSql => $"""
+        FROM query_stats
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            AND   ($5::text[] IS NULL OR database_name = ANY($5))
+           {DatabaseFilter.ExcludeClause("database_name", 7)}
+            /*TAG:hash:query_hash*/
+            GROUP BY database_name, query_hash, host_object_name
+            HAVING SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0
+        """;
+
     /// <summary>
     /// The Top-Queries read, ported from Lite. Ranks by summed <c>delta_elapsed_time</c> and groups by database, hash and host
     /// object (#2012). Sums are CAST back to bigint because <c>SUM(bigint)</c> is numeric in Postgres. WAITFOR shells are dropped by
@@ -258,15 +271,7 @@ public sealed partial class ViewerDataService
                 database_name AS win_database_name,
                 query_hash AS win_query_hash,
                 host_object_name AS win_host_object_name
-            FROM query_stats
-            WHERE server_id = $1
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            AND   ($5::text[] IS NULL OR database_name = ANY($5))
-           {DatabaseFilter.ExcludeClause("database_name", 7)}
-            /*TAG:hash:query_hash*/
-            GROUP BY database_name, query_hash, host_object_name
-            HAVING SUM(delta_execution_count) > 0 OR SUM(delta_elapsed_time) > 0
+            {TopQueriesGroupsSql}
             ORDER BY SUM(delta_elapsed_time) DESC, database_name, query_hash, host_object_name
             /* #5313: $6 is the candidate limit, not a fixed over-fetch of five. The caller starts at top plus five and, when the
                WAITFOR trim below leaves fewer than top rows while more candidates exist, asks again with a
@@ -529,49 +534,8 @@ public sealed partial class ViewerDataService
             throw new InvalidOperationException("The raw top-queries statement no longer starts with its winners step and carries its ranked step exactly once.");
         }
 
-        var unitFilters = $"""
-                AND   ($5::text[] IS NULL OR database_name = ANY($5))
-               {DatabaseFilter.ExcludeClause("database_name", 7)}
-                /*TAG:hash:query_hash*/
-            """;
         var head = $"""
-            WITH units AS MATERIALIZED (
-                /* The whole hours of the window, from the hourly host rollup: the interval-honest rows' sums. */
-                SELECT database_name, query_hash, host_object_name, total_executions AS executions, total_elapsed_us AS elapsed
-                FROM collect.query_stats_host_hourly
-                WHERE server_id = $1
-                AND   bucket >= $8
-                AND   bucket < $9
-            {unitFilters}
-                UNION ALL
-                /* The edges of the window, every row of them, one arm each (#11966): (start, $8) and [$9, end]. $8 < $9, so no raw row
-                   falls in both arms, and the winners step sums the units of a key whichever arm they came from. */
-                SELECT database_name, query_hash, host_object_name, SUM(delta_execution_count), SUM(delta_elapsed_time)
-                FROM query_stats
-                WHERE server_id = $1
-                AND   collection_time > $2
-                AND   collection_time < $8
-            {unitFilters}
-                GROUP BY database_name, query_hash, host_object_name
-                UNION ALL
-                SELECT database_name, query_hash, host_object_name, SUM(delta_execution_count), SUM(delta_elapsed_time)
-                FROM query_stats
-                WHERE server_id = $1
-                AND   collection_time >= $9
-                AND   collection_time <= $3
-            {unitFilters}
-                GROUP BY database_name, query_hash, host_object_name
-                UNION ALL
-                /* The zero-interval rows of the whole hours, which the rollup's sums leave out and raw's sum counts (the partial restart-row index serves it). */
-                SELECT database_name, query_hash, host_object_name, SUM(delta_execution_count), SUM(delta_elapsed_time)
-                FROM query_stats
-                WHERE server_id = $1
-                AND   collection_time >= $8
-                AND   collection_time < $9
-                AND   sample_interval_seconds = 0
-            {unitFilters}
-                GROUP BY database_name, query_hash, host_object_name
-            ),
+            WITH {HostHourlyUnitsSql(withCpu: false)},
             winners AS MATERIALIZED (
                 /* Pass 1 of the raw statement over the units: the same groups, the same HAVING, the same order with its tie-break. */
                 SELECT
@@ -579,8 +543,7 @@ public sealed partial class ViewerDataService
                     query_hash AS win_query_hash,
                     host_object_name AS win_host_object_name
                 FROM units
-                GROUP BY database_name, query_hash, host_object_name
-                HAVING SUM(executions) > 0 OR SUM(elapsed) > 0
+                {HostHourlyGroupsSql}
                 ORDER BY SUM(elapsed) DESC, database_name, query_hash, host_object_name
                 LIMIT $6
             ),
@@ -594,6 +557,62 @@ public sealed partial class ViewerDataService
 
         return head + TopQueriesHostHourlyRankedSql() + raw[latestTextAt..];
     }
+
+    /// <summary>The rows of the window as the hourly host rollup and the raw rows around it hold them, once each: what <see cref="TopQueriesHostHourlySql"/> ranks and <see cref="CpuByDatabaseHostHourlySql"/> adds up.</summary>
+    private static string HostHourlyUnitsSql(bool withCpu)
+    {
+        var rawCpu = withCpu ? ", SUM(delta_worker_time)" : "";
+        var unitFilters = $"""
+                AND   ($5::text[] IS NULL OR database_name = ANY($5))
+               {DatabaseFilter.ExcludeClause("database_name", 7)}
+                /*TAG:hash:query_hash*/
+            """;
+        return $"""
+            units AS MATERIALIZED (
+                /* The whole hours of the window, from the hourly host rollup: the interval-honest rows' sums. */
+                SELECT database_name, query_hash, host_object_name, total_executions AS executions, total_elapsed_us AS elapsed{(withCpu ? ", total_cpu_us AS cpu" : "")}
+                FROM collect.query_stats_host_hourly
+                WHERE server_id = $1
+                AND   bucket >= $8
+                AND   bucket < $9
+            {unitFilters}
+                UNION ALL
+                /* The edges of the window, every row of them, one arm each (#11966): (start, $8) and [$9, end]. $8 < $9, so no raw row
+                   falls in both arms, and the winners step sums the units of a key whichever arm they came from. */
+                SELECT database_name, query_hash, host_object_name, SUM(delta_execution_count), SUM(delta_elapsed_time){rawCpu}
+                FROM query_stats
+                WHERE server_id = $1
+                AND   collection_time > $2
+                AND   collection_time < $8
+            {unitFilters}
+                GROUP BY database_name, query_hash, host_object_name
+                UNION ALL
+                SELECT database_name, query_hash, host_object_name, SUM(delta_execution_count), SUM(delta_elapsed_time){rawCpu}
+                FROM query_stats
+                WHERE server_id = $1
+                AND   collection_time >= $9
+                AND   collection_time <= $3
+            {unitFilters}
+                GROUP BY database_name, query_hash, host_object_name
+                UNION ALL
+                /* The zero-interval rows of the whole hours, which the rollup's sums leave out and raw's sum counts (the partial restart-row index serves it). */
+                SELECT database_name, query_hash, host_object_name, SUM(delta_execution_count), SUM(delta_elapsed_time){rawCpu}
+                FROM query_stats
+                WHERE server_id = $1
+                AND   collection_time >= $8
+                AND   collection_time < $9
+                AND   sample_interval_seconds = 0
+            {unitFilters}
+                GROUP BY database_name, query_hash, host_object_name
+            )
+            """;
+    }
+
+    /// <summary>The raw statement's groups and HAVING over the units.</summary>
+    private const string HostHourlyGroupsSql = """
+        GROUP BY database_name, query_hash, host_object_name
+                HAVING SUM(executions) > 0 OR SUM(elapsed) > 0
+        """;
 
     /// <summary>
     /// The wide-row step of <see cref="TopQueriesHostHourlySql"/> built from the rollup plus the raw edges and zero-interval rows
@@ -777,13 +796,8 @@ public sealed partial class ViewerDataService
         return read;
     }
 
-    /// <summary>#4231 stage 3: the hourly-rollup arm — builds its FROM clause ONLY through
-    /// <see cref="RollupCoverage.StitchedRelationSql"/> (never a literal rollup name), groups by
-    /// <c>(database_name, query_hash)</c> (the rollup has no host_object_name), and resolves each row's
-    /// <c>query_text</c> with a follow-up lookup mirroring <see cref="DarlingDataReader"/>'s MCP twin, WAITFOR shells left out (#13804).</summary>
-    private async Task<ViewerRoutedRead<ViewerQueryStatsRow>> GetTopQueriesByCpuHourlyAsync(
-        RollupAvailability rollups, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc, int top,
-        IReadOnlyList<string>? databaseNames, DatabaseFilter databases, QueryTagFilter? tags, CancellationToken cancellationToken)
+    /// <summary>The rollup an hourly-routed Top Queries read of a window from <paramref name="startUtc"/> takes, and where that rollup ends.</summary>
+    private static (bool UseIo, string View, string FromClause, DateTime? Ceiling) HourlySource(RollupAvailability rollups, RollupCoverage coverage, DateTime startUtc)
     {
         /* #5329: when the io hourly rollup reaches the window's start, read it instead of the interval rollup (it
            carries every column the interval one does) and fill reads, physical reads and writes from its three sums.
@@ -797,6 +811,18 @@ public sealed partial class ViewerDataService
         /* #5329: bound the read at the materialization ceiling of the relation that answers the window's END, as the
            service's twin does (RollupCoverage.HourlyEndCeiling); null = no bound. */
         var ceiling = coverage.HourlyEndCeiling(answeringView, startUtc);
+        return (useIo, answeringView, fromClause, ceiling);
+    }
+
+    /// <summary>#4231 stage 3: the hourly-rollup arm — builds its FROM clause ONLY through
+    /// <see cref="RollupCoverage.StitchedRelationSql"/> (never a literal rollup name), groups by
+    /// <c>(database_name, query_hash)</c> (the rollup has no host_object_name), and resolves each row's
+    /// <c>query_text</c> with a follow-up lookup mirroring <see cref="DarlingDataReader"/>'s MCP twin, WAITFOR shells left out (#13804).</summary>
+    private async Task<ViewerRoutedRead<ViewerQueryStatsRow>> GetTopQueriesByCpuHourlyAsync(
+        RollupAvailability rollups, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc, int top,
+        IReadOnlyList<string>? databaseNames, DatabaseFilter databases, QueryTagFilter? tags, CancellationToken cancellationToken)
+    {
+        var (useIo, answeringView, fromClause, ceiling) = HourlySource(rollups, coverage, startUtc);
         var sql = QueryTagReadJoin.Apply(BuildTopQueriesHourlySql(fromClause, withIo: useIo, ceiling: ceiling), serverId, tags);
         /* #5329: the first bucket THIS server holds in the window, from the same per-server probe the service's tools run
            (RollupCoverage.GetHourlyFirstBucketAsync), beside the grid read. The store-wide floor belongs to the oldest
@@ -964,6 +990,18 @@ public sealed partial class ViewerDataService
             CAST(SUM(CAST(logical_writes_sum AS double precision)) AS bigint) AS total_logical_writes
         """;
 
+    /// <summary>The rollup rows and groups an hourly-routed Top Queries read ranks, and <see cref="CpuByDatabaseHourlySql"/> adds up.</summary>
+    private static string TopQueriesHourlyGroupsSql(string fromClause, DateTime? ceiling) => $"""
+        FROM {fromClause}
+        WHERE server_id = $1
+        AND   bucket >= $2
+        AND   bucket < $3{HourlyCeilingSql(ceiling, 7)}
+        AND   ($5::text[] IS NULL OR database_name = ANY($5)){DatabaseFilter.ExcludeClause("database_name", 6)}
+        /*TAG:hash:query_hash*/
+        GROUP BY database_name, query_hash
+        HAVING (SUM(CAST(execution_count_sum AS double precision)) > 0 OR SUM(CAST(elapsed_time_sum AS double precision)) > 0)
+        """;
+
     /// <summary>The hourly-rollup SQL over <paramref name="fromClause"/>. Buckets are stamped at their START, so the end is exclusive,
     /// and a <paramref name="ceiling"/> adds <c>bucket &lt; $7</c> (#5329, #7725).
     /// <para>#10111: sums add as double precision (exact to 2^53, much cheaper than numeric), and the order ends in
@@ -975,14 +1013,7 @@ public sealed partial class ViewerDataService
             CAST(SUM(CAST(execution_count_sum AS double precision)) AS bigint) AS total_executions,
             CAST(SUM(CAST(worker_time_sum AS double precision)) AS bigint) AS total_cpu_us,
             CAST(SUM(CAST(elapsed_time_sum AS double precision)) AS bigint) AS total_elapsed_us{(withIo ? QueryIoFloatSumsSelectSql : "")}
-        FROM {fromClause}
-        WHERE server_id = $1
-        AND   bucket >= $2
-        AND   bucket < $3{HourlyCeilingSql(ceiling, 7)}
-        AND   ($5::text[] IS NULL OR database_name = ANY($5)){DatabaseFilter.ExcludeClause("database_name", 6)}
-        /*TAG:hash:query_hash*/
-        GROUP BY database_name, query_hash
-        HAVING (SUM(CAST(execution_count_sum AS double precision)) > 0 OR SUM(CAST(elapsed_time_sum AS double precision)) > 0)
+        {TopQueriesHourlyGroupsSql(fromClause, ceiling)}
         ORDER BY SUM(CAST(elapsed_time_sum AS double precision)) DESC, database_name, query_hash
         LIMIT $4
         """;
@@ -994,13 +1025,12 @@ public sealed partial class ViewerDataService
     {
         /* #9164: a window with whole hours the hourly host rollup holds ranks them from the rollup (pass 1 only) and reads raw for
            the edges. The answer is the raw answer, row for row; a hole in the rollup, or a store below V287, reads the statement below. */
-        if (QueryStatsHostHourly.PlanMid(startUtc, endUtc, DateTime.UtcNow) is var (midStart, midEnd))
+        var routed = await TryReadHostHourlyAsync(serverId, startUtc, endUtc,
+            (connection, transaction, midStart, midEnd) => ReadTopQueriesHostHourlyAsync(connection, transaction, serverId, startUtc, endUtc, top, databaseNames, databases, tags, midStart, midEnd, cancellationToken),
+            cancellationToken);
+        if (routed is not null)
         {
-            var routed = await TryReadTopQueriesHostHourlyAsync(serverId, startUtc, endUtc, top, databaseNames, databases, tags, midStart, midEnd, cancellationToken);
-            if (routed is not null)
-            {
-                return routed;
-            }
+            return routed;
         }
 
         /* #5313: the WAITFOR trim can leave the page short; TopFill asks again with a larger candidate limit ($6)
@@ -1019,15 +1049,20 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// #9164: the Raw-tier read for a window with whole hours the hourly host rollup holds, or null when the read must run
-    /// <see cref="TopQueriesSql"/>: a store without the rollup (below V287), or an hour of the mid the rollup holds whole nowhere but at the end
+    /// #9164: runs <paramref name="read"/> for a window with whole hours the hourly host rollup holds, handed the first of them and the end of the last. Null when
+    /// the read must run its raw statement: no whole hour, a store without the rollup (below V287), or an hour of the mid the rollup holds whole nowhere but at the end
     /// (<see cref="QueryStatsHostHourly.UsableMidEndAsync"/>). Hours at the end the tick has not built move to the raw edge. The coverage check and the
     /// statement run in one repeatable-read transaction, so a build or a late row between them cannot change the check's answer.
     /// </summary>
-    private async Task<List<ViewerQueryStatsRow>?> TryReadTopQueriesHostHourlyAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, int top, IReadOnlyList<string>? databaseNames, DatabaseFilter databases, QueryTagFilter? tags,
-        DateTime midStart, DateTime midEnd, CancellationToken cancellationToken)
+    private async Task<T?> TryReadHostHourlyAsync<T>(
+        int serverId, DateTime startUtc, DateTime endUtc, Func<NpgsqlConnection, NpgsqlTransaction, DateTime, DateTime, Task<T>> read, CancellationToken cancellationToken)
+        where T : class
     {
+        if (QueryStatsHostHourly.PlanMid(startUtc, endUtc, DateTime.UtcNow) is not var (midStart, midEnd))
+        {
+            return null;
+        }
+
         await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         if (await QueryStatsHostHourly.UsableMidEndAsync(connection, transaction, serverId, midStart, midEnd, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken) is not DateTime usableEnd)
@@ -1035,6 +1070,13 @@ public sealed partial class ViewerDataService
             return null;
         }
 
+        return await read(connection, transaction, midStart, usableEnd);
+    }
+
+    private static async Task<List<ViewerQueryStatsRow>> ReadTopQueriesHostHourlyAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime startUtc, DateTime endUtc, int top,
+        IReadOnlyList<string>? databaseNames, DatabaseFilter databases, QueryTagFilter? tags, DateTime midStart, DateTime midEnd, CancellationToken cancellationToken)
+    {
         var sql = QueryTagReadJoin.Apply(TopQueriesHostHourlySql, serverId, tags);
         return await TopFill.RunAsync(top, async candidates =>
         {
@@ -1045,9 +1087,105 @@ public sealed partial class ViewerDataService
             command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = candidates });
             command.Parameters.Add(databases.ExcludeParameter());
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(midStart, DateTimeKind.Unspecified) });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(usableEnd, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(midEnd, DateTimeKind.Unspecified) });
             return await ReadTopQueriesPageAsync(command, cancellationToken);
         });
+    }
+
+    /// <summary>The raw read. $4 (top) and $6 (candidates) of <see cref="TopQueriesSql"/> are bound and unused, so the shared groups keep their numbers.</summary>
+    internal static string CpuByDatabaseSql => CpuByDatabaseOf($"""
+        SELECT database_name, SUM(delta_worker_time) AS cpu
+            {TopQueriesGroupsSql}
+        """);
+
+    /// <summary><see cref="CpuByDatabaseSql"/> with the whole hours read from the hourly host rollup. $8 and $9 as <see cref="TopQueriesHostHourlySql"/>.</summary>
+    internal static string CpuByDatabaseHostHourlySql => $"WITH {HostHourlyUnitsSql(withCpu: true)}\n" + CpuByDatabaseOf($"""
+        SELECT database_name, SUM(cpu) AS cpu
+            FROM units
+                {HostHourlyGroupsSql}
+        """);
+
+    /// <summary>The read of a window the grid takes from the hourly rollup. $4 is bound and unused.</summary>
+    internal static string CpuByDatabaseHourlySql(string fromClause, DateTime? ceiling) => CpuByDatabaseOf($"""
+        SELECT database_name, SUM(CAST(worker_time_sum AS double precision)) AS cpu
+        {TopQueriesHourlyGroupsSql(fromClause, ceiling)}
+        """);
+
+    private static string CpuByDatabaseOf(string groups) => $"""
+        SELECT COALESCE(g.database_name, '') AS database_name, CAST(SUM(g.cpu) AS double precision) AS total_cpu_us
+        FROM (
+            {groups}
+        ) AS g
+        GROUP BY COALESCE(g.database_name, '')
+        """;
+
+    /// <summary>
+    /// #13956: the CPU of each database over the window and filters of a <see cref="GetTopQueriesByCpuRoutedAsync"/> read, from the same tier. Databases the
+    /// server dropped are counted too. A WAITFOR shell, which the grid leaves out, is counted: telling one takes its text, and it uses almost no CPU.
+    /// </summary>
+    public async Task<IReadOnlyList<DatabaseCpu>> GetCpuByDatabaseAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null, QueryTagFilter? tags = null, CancellationToken cancellationToken = default)
+    {
+        var (rollups, coverage, tier) = await ResolveQueryStatsTierAsync(DateTime.UtcNow, startUtc, cancellationToken);
+        if (tier == RetentionTier.Hourly)
+        {
+            var (_, _, fromClause, ceiling) = HourlySource(rollups, coverage, startUtc);
+            /* The memory and the parallel setting of the grid's ranking (#10111): the groups are the same. */
+            var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            await using var scope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(_dataSource, seconds, ViewerReadScope.Effective(cancellationToken));
+            await scope.LowerTopQueriesParallelTupleCostAsync(seconds, ViewerReadScope.Effective(cancellationToken));
+            await using var hourly = scope.CreateCommand(QueryTagReadJoin.Apply(CpuByDatabaseHourlySql(fromClause, ceiling), serverId, tags));
+            hourly.CommandTimeout = seconds;
+            BindGroups(hourly);
+            hourly.Parameters.Add(DatabaseFilter.All.ExcludeParameter());
+            AddHourlyCeilingParameter(hourly, ceiling);
+            return await ReadCpuByDatabaseAsync(hourly, cancellationToken);
+        }
+
+        var routed = await TryReadHostHourlyAsync(serverId, startUtc, endUtc, async (connection, transaction, midStart, midEnd) =>
+        {
+            await using var command = new NpgsqlCommand(QueryTagReadJoin.Apply(CpuByDatabaseHostHourlySql, serverId, tags), connection, transaction);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            BindRawGroups(command);
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(midStart, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(midEnd, DateTimeKind.Unspecified) });
+            return await ReadCpuByDatabaseAsync(command, cancellationToken);
+        }, cancellationToken);
+        if (routed is not null)
+        {
+            return routed;
+        }
+
+        await using var raw = _dataSource.CreateCommand(QueryTagReadJoin.Apply(CpuByDatabaseSql, serverId, tags));
+        raw.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        BindRawGroups(raw);
+        return await ReadCpuByDatabaseAsync(raw, cancellationToken);
+
+        void BindGroups(NpgsqlCommand command)
+        {
+            AddServerWindowParameters(command, serverId, startUtc, endUtc);
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 0 });
+            command.Parameters.Add(DatabaseFilterParameter(databaseNames));
+        }
+
+        void BindRawGroups(NpgsqlCommand command)
+        {
+            BindGroups(command);
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 0 });
+            command.Parameters.Add(DatabaseFilter.All.ExcludeParameter());
+        }
+    }
+
+    private static async Task<List<DatabaseCpu>> ReadCpuByDatabaseAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
+        var rows = new List<DatabaseCpu>();
+        await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new DatabaseCpu(reader.GetString(0), reader.IsDBNull(1) ? 0 : reader.GetDouble(1) / 1000.0));
+        }
+
+        return rows;
     }
 
     /// <summary>Reads the rows of a <see cref="TopQueriesSql"/> page, or of its host-hourly twin (the same columns), and the candidate count that rides on a row of its own.</summary>

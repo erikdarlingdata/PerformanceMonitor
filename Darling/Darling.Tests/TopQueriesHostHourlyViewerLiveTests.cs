@@ -149,6 +149,50 @@ public sealed class TopQueriesHostHourlyViewerLiveTests
             Assert.Equal(routedJson, PageJson(await viewer.GetTopQueriesByCpuAsync(ServerId, start, end, 60, null, null, ct)));
         });
 
+    /// <summary>
+    /// #13956: "Show CPU by database" is the CPU of every query of a database, those the grid has no room for included, so a database's value is the
+    /// same alone and beside the others. It comes from the rollup when the grid does, and from raw with the same figures.
+    /// </summary>
+    [Fact]
+    public Task CpuByDatabase_IsTheSumOfAllItsQueries_WithAndWithoutTheDatabaseFilter() =>
+        WithStoreAsync(async (scratch, connection, start, end, ct) =>
+        {
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            await DarlingMcpTestData.ExecAsync(connection, ct, $"""
+                INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, delta_execution_count,
+                                                 delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+                SELECT 916450000000 + n, CASE WHEN n % 3 = 0 THEN $2::timestamp ELSE $1::timestamp END, {ServerId}, '{ServerName}', 'db' || (n % 2), 'CHEAP' || n, 1, 700000 + n, 1,
+                       CASE WHEN n % 3 = 0 THEN 0 ELSE 600 END
+                FROM generate_series(1, 120) AS n
+                """, start.AddMinutes(11), start.AddHours(12).AddMinutes(30));
+
+            var all = new Dictionary<string, long>();
+            await using (var sum = new NpgsqlCommand(
+                "SELECT COALESCE(database_name, ''), CAST(SUM(delta_worker_time) AS bigint) FROM collect.query_stats WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3 GROUP BY 1", connection))
+            {
+                sum.Parameters.AddWithValue(ServerId);
+                sum.Parameters.AddWithValue(start);
+                sum.Parameters.AddWithValue(end);
+                await using var reader = await sum.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct)) all.Add(reader.GetString(0), reader.GetInt64(1));
+            }
+
+            async Task<Dictionary<string, long>> BarsAsync(params string[] databases) =>
+                (await viewer.GetCpuByDatabaseAsync(ServerId, start, end, databases.Length == 0 ? null : databases, null, ct)).ToDictionary(d => d.DatabaseName, d => (long)Math.Round(d.CpuMs * 1000));
+
+            var listed = await viewer.GetTopQueriesByCpuAsync(ServerId, start, end, cancellationToken: ct);
+            Assert.Equal(ViewerDataService.TopQueriesPageSize, listed.Count);
+            Assert.Equal(4, all.Count);
+            Assert.Equal(all, await BarsAsync());
+            Assert.Equal(all.Where(d => d.Key == "db1"), await BarsAsync("db1"));
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_stats_host_hourly SET total_cpu_us = total_cpu_us + 1");
+            Assert.NotEqual(all, await BarsAsync());
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.query_stats_host_hourly_built");
+            Assert.Equal(all, await BarsAsync());
+            Assert.Equal(all.Where(d => d.Key == "db1"), await BarsAsync("db1"));
+        });
+
     /// <summary>The Viewer's Top Queries page as JSON, every column of every row, in page order.</summary>
     private static async Task<string> ViewerPageAsync(ViewerDataService viewer, DateTime start, DateTime end, CancellationToken ct) =>
         PageJson(await viewer.GetTopQueriesByCpuAsync(ServerId, start, end, 5, null, null, ct));
