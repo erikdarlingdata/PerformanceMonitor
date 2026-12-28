@@ -1803,10 +1803,10 @@ public partial class MainWindow : Window
                 .. list.Any(s => s.IsPostgres)
                     ? new[]
                     {
-                    new FleetOverviewLoad.ExtrasPart("extras pg instance", ids => service.ReadPgInstanceExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc),
-                        card => card.PgInstance = null, "PostgreSQL instance readings"),
-                    new FleetOverviewLoad.ExtrasPart("extras pg capacity", ids => service.ReadPgCapacityExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc),
-                        card => card.PgCapacity = null, "PostgreSQL capacity"),
+                        new FleetOverviewLoad.ExtrasPart("extras pg instance", ids => service.ReadPgInstanceExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc),
+                            card => card.PgInstance = null, "PostgreSQL instance readings"),
+                        new FleetOverviewLoad.ExtrasPart("extras pg capacity", ids => service.ReadPgCapacityExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc),
+                            card => card.PgCapacity = null, "PostgreSQL capacity"),
                     }
                     : [],
                 new FleetOverviewLoad.ExtrasPart("extras agent alerts", ids => service.ReadAgentAlertGapsExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),

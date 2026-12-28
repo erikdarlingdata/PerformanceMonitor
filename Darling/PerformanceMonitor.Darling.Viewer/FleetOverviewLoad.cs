@@ -155,7 +155,7 @@ internal static class FleetOverviewLoad
         IReadOnlyList<IReadOnlyList<DarlingServer>> lanes,
         ViewerReadFanOut.Scope readFanOut,
         List<Task<Action<ServerSummaryItem>?>> extras,
-        IReadOnlyList<KeptStep?> earlier,
+        List<KeptStep?> earlier,
         bool progressive,
         Action<IReadOnlyList<ServerSummaryItem>>? paint,
         Action<List<ServerSummaryItem>> cardsRead,
