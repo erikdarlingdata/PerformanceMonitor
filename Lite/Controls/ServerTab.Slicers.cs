@@ -601,7 +601,7 @@ public partial class ServerTab : UserControl
         {
             var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc, SelectedDatabaseFilter, tags: tags)), ReadScope.Current));
             if (!mine.TakeGrid()) return;
-            _queryStoreFilterMgr!.UpdateData(qsData);
+            BindQueryStoreRows(qsData);
             EndQueriesFailure(QueryStoreByDurationSubTabIndex, qsData.Count);
             KeepRowsRange(QueryStoreGrid, e.StartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();

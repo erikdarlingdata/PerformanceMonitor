@@ -960,7 +960,7 @@ public partial class ServerTab : UserControl
                     var qsRows = answer.Rows;
                     if (mine.TakeGrid())
                     {
-                        _queryStoreFilterMgr!.UpdateData(qsRows);
+                        BindQueryStoreRows(qsRows);
                         KeepRowsRange(QueryStoreGrid, answer.StartUtc, answer.EndUtc);
                         _queryStoreGridRows = qsRows.Count;
                         EndQueriesFailure(QueryStoreByDurationSubTabIndex, qsRows.Count);

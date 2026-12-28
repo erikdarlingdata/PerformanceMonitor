@@ -199,10 +199,26 @@ public partial class ServerTab : UserControl
         }, ReadScope.Pass);
     }
 
+    /// <summary>#13886: the token of the newest read of a selected Query Store row's line. Cancelled while a stopped or never started read owes the line.</summary>
+    private CancellationToken _queryStoreLineRead;
+
+    /// <summary>
+    /// Binds the Query Store rows. A kept answer brings the same row objects, for which the grid raises no SelectionChanged, so a line
+    /// that was stopped before it was drawn is read again here (#13886).
+    /// </summary>
+    private void BindQueryStoreRows(List<QueryStoreRow> rows)
+    {
+        var before = _queryStoreLineRead;
+        _queryStoreFilterMgr!.UpdateData(rows);
+        if (before.IsCancellationRequested && before == _queryStoreLineRead)
+            QueryStoreGrid_SelectionChanged(QueryStoreGrid, null!);
+    }
+
     private async void QueryStoreGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (QueryStoreGrid.SelectedItem is not QueryStoreRow row)
         {
+            _queryStoreLineRead = default;
             if (!_isRefreshing)
             {
                 _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
@@ -213,9 +229,11 @@ public partial class ServerTab : UserControl
         }
 
         var gen = _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
+        _queryStoreLineRead = new CancellationToken(canceled: true);
         /* A refresh selects the row again as it fills the grid, and nothing waits for this read (#13886). */
         await ReadWhileShownAsync(async () =>
         {
+            _queryStoreLineRead = ReadScope.Current;
             try
             {
                 var hoursBack = GetHoursBack();
@@ -227,8 +245,8 @@ public partial class ServerTab : UserControl
                    to the RIGHT of the bar describing the same work. The overlay read places AND windows on the
                    interval start, and dedups per interval, so both halves of "the overlay agrees with the bars"
                    hold. Plan-scoped in SQL now, so no client-side filtering. */
-                var timeline = await Task.Run(() => _dataService.GetQueryStoreItemTimelineAsync(
-                    _serverId, row.DatabaseName, row.QueryId, row.PlanId, hoursBack, fromDate, toDate));
+                var timeline = await StripReadAsync("QueryStoreOverlay", fromDate, () => Task.Run(() => _dataService.GetQueryStoreItemTimelineAsync(
+                    _serverId, row.DatabaseName, row.QueryId, row.PlanId, hoursBack, fromDate, toDate)));
 
                 // Query Store values are already per-interval averages, not cumulative
                 Func<LocalDataService.QueryStoreItemTimelinePoint, double> selector = _queryStoreSlicerMetric switch
@@ -249,6 +267,7 @@ public partial class ServerTab : UserControl
                     : $"Query {row.QueryId} / Plan {row.PlanId}";
                 if (_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) return;
                 QueryStoreSlicer.SetOverlay(points, qsLabel);
+                _queryStoreLineRead = default;
             }
             catch { if (!_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) QueryStoreSlicer.ClearOverlay(); }
         }, ReadScope.Pass);

@@ -1235,6 +1235,39 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await UntilAsync(() => ((TimeRangeSlicerControl)tab.FindName(strip)).HasData);
     });
 
+    /// <summary>#13886: the server tab is left before the selected row's line is drawn, and the refresh that follows binds the same row objects.</summary>
+    [Fact]
+    public Task AStoppedLineOfASelectedQueryStoreRow_IsReadAgain_WhenTheSameRowsAreBound() => WithTabAsync(async tab =>
+    {
+        var began = CancellationToken.None;
+        var reads = HoldReads(tab, "QueryStoreOverlay", () => began = ReadScope.Current);
+        var strip = (TimeRangeSlicerControl)tab.FindName("QueryStoreSlicer");
+        bool HasLine() => typeof(TimeRangeSlicerControl).GetField("_overlayData", Private)!.GetValue(strip) is not null;
+        QueryStoreRow row = new() { DatabaseName = "db", QueryId = 1, PlanId = 1 };
+        void Bind() => Call(tab, "BindQueryStoreRows", new List<QueryStoreRow> { row });
+
+        Bind();
+        ((DataGrid)tab.FindName("QueryStoreGrid")).SelectedItem = row;
+        Bind();
+        Assert.Single(reads);
+        tab.IsShown = () => false;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => began.IsCancellationRequested);
+        reads[0].SetException(new InvalidOperationException("INTERRUPT Error: Interrupted!"));
+        await SettleAsync();
+
+        tab.IsShown = () => true;
+        Bind();
+        Bind();
+        Assert.Equal(2, reads.Count);
+        reads[1].SetResult(new List<LocalDataService.QueryStoreItemTimelinePoint> { new(Day, 1, 1, 1, 1) });
+        await UntilAsync(HasLine);
+        Bind();
+        await SettleAsync();
+        Assert.Equal(2, reads.Count);
+        Assert.True(HasLine());
+    });
+
     /// <summary>#13886: on screen, the Blocking tab's own read raises the count. A hidden tab does not make that read.</summary>
     [Fact]
     public Task AHiddenServerTabOnBlocking_StillRaisesItsAlertCount() => WithTabAsync(async tab =>
