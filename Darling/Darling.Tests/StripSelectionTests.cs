@@ -296,6 +296,12 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 9]));
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 430, [7, 8, 9], [7, 9])); // the last run in the range was before an idle hour that a later run read
 
+        /* No run is known: its read failed, or the store holds none. The last row ends the strip. */
+        foreach (var none in new DateTime[]?[] { null, [] })
+        {
+            Assert.Equal(new[] { (0, 1) }, StripGaps.RunsOverFilledBuckets([DayStart.AddHours(9), DayStart.AddHours(10)], [DayStart.AddHours(9)], 60, none, none, intervalStartWindowUtc: DayStart.AddHours(9)));
+        }
+
         /* A strip of minutes over intervals of 5 minutes, with a run each minute: a point at each interval's start and none between. */
         var minutes = Enumerable.Range(0, 11).Select(i => DayStart.AddMinutes(i)).ToList();
         System.Collections.Generic.List<(int, int)> Minutes(DateTime? window) =>

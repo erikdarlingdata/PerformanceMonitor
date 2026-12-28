@@ -1219,7 +1219,7 @@ VALUES ($1, $2, $3, 'StripGridServer', 'TestDb', 1, 1, 'Regular', $2, 1, 1000, 2
 
         await (Task)typeof(ServerTab).GetMethod("LoadQueryStoreSlicerAsync", Private)!.Invoke(tab, [null, null, CancellationToken.None])!;
 
-        Assert.Equal(new[] { (1, 5) }, ((TimeRangeSlicerControl)tab.FindName("QueryStoreSlicer")).DrawnRuns);
+        Assert.Equal(new[] { (1, 4) }, ((TimeRangeSlicerControl)tab.FindName("QueryStoreSlicer")).DrawnRuns); // the store holds no run, so the last row ends it
     });
 
     private async Task WithTabAsync(Func<ServerTab, Task> body)

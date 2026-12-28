@@ -100,7 +100,7 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// The runs in which a strip's collector looked, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
-    /// of hours, and when the read fails: the strip then shows no gap. The Query Store strip (<paramref name="byIntervalStart"/>, #13905) needs them for hours only.
+    /// of hours, and when the read fails: the strip then shows no gap. The Query Store strip (<paramref name="byIntervalStart"/>, #13905) needs them for hours only, and ends at its last row without them.
     /// </summary>
     private async System.Threading.Tasks.Task<StripRuns?> StripRunsAsync(string collectorName, int hoursBack, DateTime? fromDate, DateTime? toDate, int buckets, bool byIntervalStart = false)
     {
