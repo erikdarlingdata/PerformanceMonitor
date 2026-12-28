@@ -1065,7 +1065,8 @@ public sealed class DarlingMcpBlockingTools
                    reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 ["database_name"] = databases.Describe(),
                 ["source"] = source,
-                ["separately_monitored_note"] = DarlingMcpObjectStatsTools.SeparatelyMonitoredInScope(separate, databases) ? AzureMasterScope.SeparatelyMonitoredListNote : null,
+                /* The snapshots skip the separate databases, so a trend from them alone includes none of their events (#13839). */
+                ["separately_monitored_note"] = source != BlockingWaits.SnapshotSource && DarlingMcpObjectStatsTools.SeparatelyMonitoredInScope(separate, databases) ? AzureMasterScope.SeparatelyMonitoredListNote : null,
                 ["watched_ranges"] = watched is null ? null : CoveredJson(watched),
                 /* A page of an older version draws 0 over the whole window without this field, so an unknown is an empty list there. */
                 ["covered"] = CoveredJson(watched ?? []),

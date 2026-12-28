@@ -661,6 +661,7 @@ public sealed class McpBlockingTools
             }
 
             var result = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count });
+            var source = BlockingWaits.Combine(points.Select(p => p.Source));
 
             /* #8146: the blocked-process-report collector's ring-buffer loss over the window, a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
@@ -670,8 +671,9 @@ public sealed class McpBlockingTools
                 /* #5244: the database the trend is limited to (null for all), and which collector answered: the blocked-process
                    reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 database_name = database,
-                source = BlockingWaits.Combine(points.Select(p => p.Source)),
-                separately_monitored_note = SeparatelyMonitoredScope.ListNote(resolved.ServerId, database),
+                source,
+                /* The snapshots skip the separate databases, so a trend from them alone includes none of their events (#13839). */
+                separately_monitored_note = source == BlockingWaits.SnapshotSource ? null : SeparatelyMonitoredScope.ListNote(resolved.ServerId, database),
                 trend = result
             }, McpHelpers.JsonOptions),
                 dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, anchorEnd.AddHours(-hours_back), anchorEnd, "blocked_process_report"),

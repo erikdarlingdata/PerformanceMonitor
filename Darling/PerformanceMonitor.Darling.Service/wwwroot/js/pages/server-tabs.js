@@ -359,6 +359,7 @@ export const SERVER_TABS = [
         atTimeItem: "blocking",
         sourceKey: "source",
         bySource: BLOCKING_BY_SOURCE,
+        noteKey: "separately_monitored_note",
         emptyText: "No blocked process reports in this window: an empty trend here means none were captured, not that nothing was collected.",
         /* #13750: with the blocked process threshold at 0 only the snapshots looked. The report panel below says why. */
         emptyTextFrom: (data) => (data && data.hints && data.hints.blocked_process_threshold_note ? "No blocking in the DMV snapshots of this window." : null),
@@ -366,6 +367,7 @@ export const SERVER_TABS = [
       linePanel("Deadlock Trend", "get_deadlock_trend", { server, hours: ctx.hours }, "trend", "time", COUNT_SERIES, {
         format: "int",
         atTimeItem: "deadlocks",
+        noteKey: "separately_monitored_note",
         emptyText: DEADLOCKS_EMPTY_TEXT,
         emptyWins: true,
       }),
