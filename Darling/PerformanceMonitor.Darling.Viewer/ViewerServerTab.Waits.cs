@@ -69,6 +69,9 @@ public partial class ViewerServerTab
     {
         _waitStatsHover ??= new ChartHoverHelper(WaitStatsChart, "ms/sec", displayZone: ViewerTimeHelper.CurrentDisplayZone);
 
+        /* The old note names another read's range, also when this list read fails (#13813). A chart read still running is of that range too. */
+        _waitStatsPickerGen++;
+        ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, []);
         var (startUtc, endUtc) = GetWindowUtc();
         var waitTypes = await Timed(timer, "Wait Stats picker read", WaitStatsReads.DistinctWaitTypes(startUtc, endUtc));
         ClientStep(timer, "Wait Stats picker build", () => PopulateWaitTypePicker(waitTypes));
@@ -197,6 +200,14 @@ public partial class ViewerServerTab
     /* Until the list is read, an empty list says nothing about the range. */
     private bool _waitTypeListLoaded;
 
+    /// <summary>Shows the ticked items with no line under their picker, all of them on hover, or hides the note (#13813).</summary>
+    private static void ShowNoLineNote(TextBlock note, string lead, List<string> names)
+    {
+        note.Text = PickerLimits.NoLineNote(lead, names);
+        note.ToolTip = names.Count > 0 ? string.Join("\n", names) : null;
+        note.Visibility = names.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private async Task UpdateWaitStatsChartFromPickerAsync(ViewerLoadTimer? timer = null)
     {
         /* Bump a generation on entry; after each (now genuinely async) query, bail if a newer
@@ -210,6 +221,7 @@ public partial class ViewerServerTab
             ClearChart(WaitStatsChart);
             ApplyTheme(WaitStatsChart);
             _waitStatsHover?.Clear();
+            ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, []);
 
             if (selected.Count == 0)
             {
@@ -239,6 +251,10 @@ public partial class ViewerServerTab
             var trendsByType = await Timed(timer, "Wait Stats trend read",
                 WaitStatsReads.TrendsByTypes(selected.Select(s => s.DisplayName).ToList(), startUtc, endUtc));
             if (gen != _waitStatsPickerGen) return;
+
+            /* Before the watched-range read, so a failed one does not take the note with it. */
+            ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, selected.Select(s => s.DisplayName)
+                .Where(name => !trendsByType.TryGetValue(name, out var points) || points.Count == 0).ToList());
 
             string? unwatched = null;
             if (!selected.Any(s => trendsByType.TryGetValue(s.DisplayName, out var points) && points.Count > 0))

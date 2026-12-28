@@ -27,8 +27,21 @@ namespace PerformanceMonitor.Common
         {
             if (ticked > limit) return $"{limit} of {ticked} ticked drawn (limit {limit})";
             var full = ticked == limit ? ", untick one first" : "";
-            if (notTicked > 0) return $"{ticked} of {limit} drawn, {notTicked} more not ticked{full}";
+            if (notTicked > 0) return $"{ticked} of {limit} selected, {notTicked} more not ticked{full}";
             return ticked == limit ? $"{limit} of {limit}{full}" : $"{ticked} / {limit} selected";
+        }
+
+        public const string NoWaitIntervalLead = "No measured interval in this range";
+        public const string NoCounterValueLead = "No rate or value to draw in this range";
+        /// <summary>The Perfmon chart's sentence when rows are stored and none of them makes a line.</summary>
+        public const string NoCounterLineText = "No line to draw in this range";
+
+        /// <summary>The note under a picker that names the ticked items with no line (#13813): three names, then a count. Empty for none.</summary>
+        public static string NoLineNote(string lead, IReadOnlyList<string> names)
+        {
+            if (names.Count == 0) return "";
+            var more = names.Count > 3 ? $" and {names.Count - 3} more" : "";
+            return $"{lead}: {string.Join(", ", names.Take(3))}{more}.";
         }
 
         /// <summary>The ticked items to draw, in their own order: at most <paramref name="limit"/>, the largest by <paramref name="largestFirst"/>.</summary>
