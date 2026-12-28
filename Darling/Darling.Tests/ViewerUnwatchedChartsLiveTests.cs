@@ -158,6 +158,19 @@ public sealed class ViewerUnwatchedChartsLiveTests
             }
         }
 
+        /* #13975: the drawn point that was read only in part has a ring. */
+        var at = DateTime.SpecifyKind(end.Date.AddHours(-5), DateTimeKind.Unspecified);
+        List<QueryTrendPoint> drawn = [.. Enumerable.Range(0, 3).Select(i => new QueryTrendPoint { CollectionTime = at.AddHours(i), Value = i + 1, Partial = i == 1 })];
+        Call(tab, "UpdateQueryStoreDurationTrendChart",
+            new QueryStoreTrendSeries(drawn, PerformanceMonitor.Darling.Storage.QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly, at, null, PartialPoints: 1),
+            at, at.AddHours(3), Array.Empty<PerformanceMonitor.Collectors.BaselineDiscontinuity>());
+        var rings = queryStore.Plot.GetPlottables<ScottPlot.Plottables.Scatter>().Where(s => s.MarkerShape == ScottPlot.MarkerShape.OpenCircle)
+            .SelectMany(s => s.Data.GetScatterPoints()).Select(p => p.X).ToList();
+        if (!rings.SequenceEqual([at.AddHours(1).ToOADate()]))
+        {
+            problems.Add($"{id} Query Store trend: {rings.Count} rings, not one on the partial point");
+        }
+
         await (Task)Call(tab, "LoadWaitStatsAsync", [null])!;
         Check("WaitStatsChart", "no type to pick", id == Failed);
 
