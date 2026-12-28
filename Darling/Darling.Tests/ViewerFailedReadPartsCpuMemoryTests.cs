@@ -93,6 +93,41 @@ public sealed class ViewerFailedReadPartsCpuMemoryTests
         tab.Dispose();
     });
 
+    [Fact]
+    public void AGridThatFailedOnce_HasNoTextOverItsRows_AfterTheNextGoodRead() => RunThemed(async () =>
+    {
+        var fails = true;
+        var time = DateTime.UtcNow.AddHours(-1);
+        Task<List<T>> Read<T>(T row) => fails ? Task.FromException<List<T>>(new TimeoutException("read")) : Task.FromResult(new List<T> { row });
+        var tab = OpenTab(FailingStore(), new DarlingServer(13846122, "failed-read", "failed-read", true, null), ViewerServerTab.MemoryInnerTabIndex, strip: null, subTab: 0);
+        tab.MemoryReadsOverride = new ViewerServerTab.MemoryTabReads(
+            () => Task.FromResult<MemoryStatsRow?>(null),
+            (_, _) => Task.FromResult(new List<MemoryTrendPoint>()),
+            (_, _) => Task.FromResult(new List<MemoryGrantTrendPoint>()),
+            (_, _) => Task.FromResult(new List<string>()),
+            (_, _) => Task.FromResult(new List<MemoryGrantChartPoint>()),
+            (_, _) => Task.FromResult((DateTime?)null),
+            (_, _) => Task.FromResult(new List<MemoryPressureEventRow>()),
+            (_, _, _) => Task.FromResult(new Dictionary<string, List<MemoryClerkTrendPoint>>()),
+            (_, _) => Task.FromResult(new List<PlanCacheTrendPoint>()),
+            (_, _) => Read(new PlanCacheGroupRow(time, "Compiled Plan", "Adhoc", 1, 1, 1, 1, 0, 0, 1m)),
+            (_, _) => Task.FromResult(new PlanCacheSummary(0, 0, null)),
+            (_, _) => Read(new MemoryGrantWindowRow(0, 2, 1, time, time, 0, time, 1, 1, 0, 0, time)),
+            (_, _) => Read(new ResourceSemaphoreRow(time, 0, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 60)));
+        var grids = new[] { "PlanCacheByTypeGrid", "ResourceSemaphorePressureGrid", "ResourceSemaphoreGrid" }.Select(name => (DataGrid)tab.FindName(name)).ToList();
+        static Visibility TextOver(DataGrid grid) =>
+            ((Grid)grid.Parent).Children.OfType<TextBlock>().Single(t => t.Name.EndsWith("_" + grid.Name, StringComparison.Ordinal)).Visibility;
+
+        await tab.LoadInnerTabAsync(ViewerServerTab.MemoryInnerTabIndex, new ViewerLoadTimer(0));
+        Assert.All(grids, grid => Assert.Equal(Visibility.Visible, TextOver(grid)));
+
+        fails = false;
+        await tab.LoadInnerTabAsync(ViewerServerTab.MemoryInnerTabIndex, new ViewerLoadTimer(0));
+        Assert.All(grids, grid => Assert.Single(grid.Items));
+        Assert.All(grids, grid => Assert.Equal(Visibility.Collapsed, TextOver(grid)));
+        tab.Dispose();
+    });
+
     [Theory]
     [InlineData(ViewerServerTab.CpuInnerTabIndex, "", "CpuChart")]
     [InlineData(ViewerServerTab.CpuInnerTabIndex, "", "CpuSchedulerChart")]
