@@ -205,24 +205,50 @@ public static class DarlingPgTrendReader
         """;
 
     /// <summary>
-    /// #8074: the engine_cumulative arm of the wait trend, over <c>pg_wait_stats</c>, one point per collection from the
-    /// collector's deltas. A row with no measured interval (first sighting, reset or gap) is the series' left edge, not a point.
-    /// The divisor is the collection's cadence, the shortest interval of its rated rows: a row back after a skipped cycle
-    /// carries the longer gap, which would under-report. $1 server_id, $2 wait_event, $3/$4 window (naive UTC).
+    /// #13893: CTEs <c>per_collection</c>, <c>counted</c> and <c>event_collections</c>: one row per collection of the server for event
+    /// <c>$2</c>, 0 where it has no row, because the collector writes none for an event with no new wait. The seconds are the shortest
+    /// measured interval of all the server's rows (a row back after a skipped cycle carries a longer one). A collection where the
+    /// event has only unmeasured rows is left out, and so is a window with no row of the event at all.
     /// </summary>
-    public const string WaitTrendEngineSql = """
+    private const string EngineEventCollectionsCtes = """
+        per_collection AS (
+            SELECT
+                collection_time,
+                MIN(sample_interval_seconds) FILTER (WHERE sample_interval_seconds > 0) AS cadence_seconds,
+                coalesce(SUM(delta_waits) FILTER (WHERE wait_event = $2 AND sample_interval_seconds > 0), 0) AS delta_waits,
+                coalesce(SUM(delta_wait_time_us) FILTER (WHERE wait_event = $2 AND sample_interval_seconds > 0), 0) / 1000.0 AS wait_ms,
+                COUNT(*) FILTER (WHERE wait_event = $2) AS event_rows,
+                COUNT(*) FILTER (WHERE wait_event = $2 AND sample_interval_seconds > 0) AS measured_event_rows
+            FROM pg_wait_stats
+            WHERE server_id = $1
+            AND   collection_time > $3
+            AND   collection_time <= $4
+            GROUP BY collection_time
+        ),
+        counted AS (
+            SELECT *, SUM(event_rows) OVER () AS window_event_rows
+            FROM per_collection
+        ),
+        event_collections AS (
+            SELECT collection_time, delta_waits, wait_ms, cadence_seconds
+            FROM counted
+            WHERE cadence_seconds IS NOT NULL
+            AND   window_event_rows > 0
+            AND   (event_rows = 0 OR measured_event_rows > 0)
+        )
+        """;
+
+    /// <summary>
+    /// #8074: the engine_cumulative arm of the wait trend, over <c>pg_wait_stats</c>, one point per collection from the
+    /// collector's deltas (<see cref="EngineEventCollectionsCtes"/>). $1 server_id, $2 wait_event, $3/$4 window (naive UTC).
+    /// </summary>
+    public const string WaitTrendEngineSql = $"""
+        WITH {EngineEventCollectionsCtes}
         SELECT
             collection_time,
-            CAST(SUM(delta_waits) FILTER (WHERE sample_interval_seconds > 0) AS bigint) AS delta_waits,
-            CAST(SUM(delta_wait_time_us) FILTER (WHERE sample_interval_seconds > 0) / 1000.0
-                 / NULLIF(MIN(sample_interval_seconds) FILTER (WHERE sample_interval_seconds > 0), 0) AS double precision) AS wait_ms_per_second
-        FROM pg_wait_stats
-        WHERE server_id = $1
-        AND   wait_event = $2
-        AND   collection_time > $3
-        AND   collection_time <= $4
-        AND   sample_interval_seconds > 0
-        GROUP BY collection_time
+            CAST(delta_waits AS bigint) AS delta_waits,
+            CAST(wait_ms / NULLIF(cadence_seconds, 0) AS double precision) AS wait_ms_per_second
+        FROM event_collections
         ORDER BY collection_time
         """;
 
@@ -292,32 +318,20 @@ public static class DarlingPgTrendReader
 
     /// <summary>
     /// #8319: <see cref="WaitTrendEngineSql"/>'s collections gathered into buckets of <c>$5</c> minutes. The bucket sums the waits and
-    /// wait time of its collections and rates the sum over their summed cadences (see WaitTrendEngineSql), so the rate is time-weighted,
-    /// never an average of rates. The peak is the busiest single collection. No point spans a reset, because the collector re-baselines.
+    /// wait time of its collections and rates the sum over their summed cadences (see <see cref="EngineEventCollectionsCtes"/>), so the
+    /// rate is time-weighted, never an average of rates. The peak is the busiest single collection. No point spans a reset, because
+    /// the collector re-baselines.
     /// <para>$1 server_id, $2 wait_event, $3/$4 window (naive UTC), $5 bucket width in minutes.</para>
     /// </summary>
     public const string WaitTrendEngineBucketedSql = $"""
-        WITH per_collection AS (
-            SELECT
-                collection_time,
-                SUM(delta_waits)                    AS delta_waits,
-                SUM(delta_wait_time_us) / 1000.0    AS wait_ms,
-                MIN(sample_interval_seconds)        AS cadence_seconds
-            FROM pg_wait_stats
-            WHERE server_id = $1
-            AND   wait_event = $2
-            AND   collection_time > $3
-            AND   collection_time <= $4
-            AND   sample_interval_seconds > 0
-            GROUP BY collection_time
-        )
+        WITH {EngineEventCollectionsCtes}
         SELECT
             GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}), $3) AS bucket_start,
             CAST(SUM(delta_waits) AS bigint)        AS delta_waits,
             CAST(SUM(wait_ms) / NULLIF(SUM(cadence_seconds), 0) AS double precision) AS estimated_wait_ms_per_second,
             COUNT(*)                                AS intervals,
             CAST(MAX(wait_ms / NULLIF(cadence_seconds, 0)) AS double precision) AS peak_estimated_wait_ms_per_second
-        FROM per_collection
+        FROM event_collections
         GROUP BY 1
         ORDER BY 1
         """;
