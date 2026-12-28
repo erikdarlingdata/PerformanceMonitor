@@ -655,7 +655,7 @@ public partial class ServerTab : UserControl
     /// interval of 0 plots NaN on a delta series, so a restart draws as a gap. A level ignores the interval. The Y
     /// ceiling ignores NaNs.
     /// </summary>
-    private async System.Threading.Tasks.Task UpdatePerfmonChartFromPickerAsync()
+    private async System.Threading.Tasks.Task<string?> UpdatePerfmonChartFromPickerAsync()
     {
         var gen = ++_perfmonPickerGen;
         try
@@ -664,18 +664,21 @@ public partial class ServerTab : UserControl
             var selected = _perfmonCounterItems.Where(i => i.IsSelected).Take(PickerLimits.PerfmonCounters).ToList();
 
             ClearChart(PerfmonChart);
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(PerfmonChart, null);
             _perfmonHover?.Clear();
             ApplyTheme(PerfmonChart);
 
-            if (selected.Count == 0) { _chartHelper.RefreshNothingToPlotChart(PerfmonChart, _perfmonCounterListLoaded, _perfmonCounterItems.Count, "Perfmon", "counters", ""); return; } // #8644, #8647
+            if (selected.Count == 0) { _perfmonReadFailure = null; SayPickOutcome(PerfmonTabIndex, null); _chartHelper.RefreshNothingToPlotChart(PerfmonChart, _perfmonCounterListLoaded, _perfmonCounterItems.Count, "Perfmon", "counters", ""); return null; } // #8644, #8647
 
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
             double globalMax = 0;
             var plottedBases = new List<DeltaBasis>();
 
             // Batched fetch: one query for all selected counters (was an N+1 query-per-counter loop).
-            var trendsByCounter = await Task.Run(() => _dataService.GetPerfmonTrendsByCountersAsync(_serverId, selected.Select(s => s.DisplayName).ToList(), hoursBack, fromDate, toDate));
-            if (gen != _perfmonPickerGen) return;
+            var trendsByCounter = await StripReadAsync("PerfmonChart", fromDate, () => Task.Run(() => _dataService.GetPerfmonTrendsByCountersAsync(_serverId, selected.Select(s => s.DisplayName).ToList(), hoursBack, fromDate, toDate)));
+            if (gen != _perfmonPickerGen) return _perfmonReadFailure;
+            _perfmonReadFailure = null;
+            SayPickOutcome(PerfmonTabIndex, null);
 
             for (int i = 0; i < selected.Count; i++)
             {
@@ -705,7 +708,7 @@ public partial class ServerTab : UserControl
 
             /* #8644: counters are ticked but none has a row in the window, so nothing was drawn: the empty look, not the default
                -10 to 10 axes with no legend and no message. */
-            if (plottedBases.Count == 0) { RefreshEmptyChart(PerfmonChart, "Perfmon", ""); return; }
+            if (plottedBases.Count == 0) { RefreshEmptyChart(PerfmonChart, "Perfmon", ""); return null; }
 
             PerfmonChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
             DateTime rangeStart, rangeEnd;
@@ -741,13 +744,15 @@ public partial class ServerTab : UserControl
             }
 
             PerfmonChart.Refresh();
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
-            var status = PickerChartReadFailure.StatusText("perfmon", ex, gen, _perfmonPickerGen);
-            if (status is not null)
-                ConnectionStatusText.Text = status;
+            /* A newer pick owns the chart and the status line. */
+            if (gen != _perfmonPickerGen) return _perfmonReadFailure;
+            var failure = FailPerfmonChart("the Perfmon counters", ex);
+            SayPickOutcome(PerfmonTabIndex, failure);
+            return failure;
         }
     }
 }

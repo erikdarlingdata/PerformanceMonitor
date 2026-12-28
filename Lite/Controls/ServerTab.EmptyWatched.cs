@@ -134,11 +134,12 @@ public partial class ServerTab : UserControl
     /// Puts the failed read over a panel's <c>NoDataMessage</c>; <c>ShowEngineGap</c> restores its own words on the next read. A panel
     /// this engine never fills keeps the note that says so.
     /// </summary>
-    private void ShowPanelReadFailed(TextBlock message, string collectorName, string what)
+    private void ShowPanelReadFailed(TextBlock message, string collectorName, string what, Exception? ex = null)
     {
-        if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is not null) return;
+        BeginEmptyLoad(message); // a late verdict of an older load leaves this alone
         message.Tag ??= message.Text;
-        EmptyState.SetMessage(message, ReadFailedText(what));
+        EmptyState.SetMessage(message, EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition)
+            ?? (ex is null ? ReadFailedText(what) : ReadFailedText(what, ex)));
         message.Visibility = Visibility.Visible;
     }
 

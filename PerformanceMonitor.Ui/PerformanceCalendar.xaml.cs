@@ -69,6 +69,29 @@ namespace PerformanceMonitor.Ui
             set => SetValue(IsLoadingProperty, value);
         }
 
+        private string? _readFailure;
+
+        /// <summary>The sentence of a month read that failed (#13806). It stands in place of the days until the host sets null.</summary>
+        public string? ReadFailure
+        {
+            get => _readFailure;
+            set
+            {
+                _readFailure = value;
+                ReadFailureText.Text = value ?? string.Empty;
+                ShowReadFailure();
+                RebuildTable();
+                UpdateDayDetailPanel();
+            }
+        }
+
+        private void ShowReadFailure()
+        {
+            // Hidden, not collapsed: the cells hold the height the sentence stands in.
+            DayCells.Visibility = _asTable ? Visibility.Collapsed : _readFailure is null ? Visibility.Visible : Visibility.Hidden;
+            ReadFailureText.Visibility = _readFailure is null || _asTable || IsLoading ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         private static void OnIsLoadingChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
             var calendar = (PerformanceCalendar)d;
@@ -76,6 +99,7 @@ namespace PerformanceMonitor.Ui
             calendar.DayCells.Opacity = loading ? 0.3 : 1.0;
             calendar.DayTable.Opacity = calendar.DayCells.Opacity;
             calendar.CalendarLoadingText.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+            calendar.ShowReadFailure();
             calendar.RebuildTable();
         }
 
@@ -302,7 +326,7 @@ namespace PerformanceMonitor.Ui
             }
 
             var saysEmpty = rows.Count == 0 && !IsLoading && !_awaitingDays;
-            EmptyState.Show(DayTable, saysEmpty, NoCollectedDaysText);
+            EmptyState.Show(DayTable, saysEmpty, _readFailure ?? NoCollectedDaysText);
         }
 
         private void TableButton_Click(object sender, RoutedEventArgs e)
@@ -310,7 +334,8 @@ namespace PerformanceMonitor.Ui
             _asTable = !_asTable;
             TableButton.Content = _asTable ? "Show as calendar" : "Show as table";
             TableButton.ToolTip = _asTable ? "Show the month as a calendar" : "Show the month as a table";
-            WeekdayRow.Visibility = DayCells.Visibility = _asTable ? Visibility.Collapsed : Visibility.Visible;
+            WeekdayRow.Visibility = _asTable ? Visibility.Collapsed : Visibility.Visible;
+            ShowReadFailure();
             DayTable.Visibility = _asTable ? Visibility.Visible : Visibility.Collapsed;
 
             // The table scrolls itself, so it needs the view's height; the calendar scrolls as a whole (#8532).
@@ -409,7 +434,7 @@ namespace PerformanceMonitor.Ui
             var selected = SelectedDate?.Date;
             var month = FirstOfMonth(DisplayMonth);
             var inMonth = selected.HasValue && selected.Value.Year == month.Year && selected.Value.Month == month.Month;
-            if (!inMonth || _asTable)
+            if (!inMonth || _asTable || _readFailure is not null)
             {
                 DayDetailPanel.Visibility = Visibility.Collapsed;
                 _detailDate = null;
