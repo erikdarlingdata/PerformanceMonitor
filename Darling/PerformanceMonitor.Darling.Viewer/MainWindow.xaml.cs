@@ -1055,6 +1055,10 @@ public partial class MainWindow : Window
         {
             JobHistoryContent.BeginFirstOpen();
         }
+        else if (ReferenceEquals(MainTabs.SelectedItem, AvailabilityGroupsTabItem))
+        {
+            AvailabilityGroupsContent.BeginFirstOpen();
+        }
         else if (ReferenceEquals(MainTabs.SelectedItem, StoreHealthTabItem))
         {
             /* #8819: the cue goes up now, not when the lane gets to the load: another tab's refresh can hold the lane for seconds. */
@@ -1349,6 +1353,7 @@ public partial class MainWindow : Window
                     await PerfCastContent.RefreshAsync(replay);
                     break;
                 case TabItem tab when ReferenceEquals(tab, AvailabilityGroupsTabItem):
+                    AvailabilityGroupsContent.FirstOpenRefreshStarted();
                     await RefreshAvailabilityGroupsAsync();
                     break;
                 case TabItem tab when ReferenceEquals(tab, FinOpsTab):

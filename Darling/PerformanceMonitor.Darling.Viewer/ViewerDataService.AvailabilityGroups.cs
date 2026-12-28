@@ -28,7 +28,12 @@ public sealed partial class ViewerDataService
     /// costs exactly one indexed read that returns nothing, because the database-grain read is skipped entirely
     /// when there are no replicas. This runs on the viewer's refresh timer, so that short-circuit matters.
     /// </summary>
-    public async Task<List<AgTopologyCard>> GetAvailabilityGroupsAsync(CancellationToken cancellationToken = default)
+    public Task<List<AgTopologyCard>> GetAvailabilityGroupsAsync(CancellationToken cancellationToken = default) =>
+        GetAvailabilityGroupsAsync(() => GetServersAsync(cancellationToken), cancellationToken);
+
+    /// <summary>The same read with the server list, wanted only for display names, from <paramref name="servers"/>. It is asked only when
+    /// there are groups, so the tab shares one list between this read and the links' read.</summary>
+    internal async Task<List<AgTopologyCard>> GetAvailabilityGroupsAsync(Func<Task<List<DarlingServer>>> servers, CancellationToken cancellationToken = default)
     {
         var nowUtc = DateTime.UtcNow;
         var replicas = await ReadAgReplicasAsync(nowUtc, cancellationToken);
@@ -39,7 +44,7 @@ public sealed partial class ViewerDataService
 
         /* One display-name lookup serves both uses (#6157, #6159): the card's "As reported by" server, and a primary learned from the
            stored column, which is shown by its display name when it is a monitored server. */
-        var byId = DisplayNamesByServerId(await GetServersAsync(cancellationToken));
+        var byId = DisplayNamesByServerId(await servers());
         Func<int, string?> displayNameOf = id => byId.TryGetValue(id, out var name) ? name : null;
         var cards = AgTopology.BuildCards(replicas, await ReadAgDatabasesAsync(nowUtc, cancellationToken), nowUtc, displayNameOf);
         ApplyNames(cards, byId);
@@ -51,7 +56,11 @@ public sealed partial class ViewerDataService
     /// <c>dag_link_states</c> and <c>dag_link_db_states</c> snapshots. A fleet with no distributed AG, the common case, costs one indexed
     /// read that returns nothing, and the database read is skipped. The reporting server shows by its display name, as the cards do.
     /// </summary>
-    public async Task<List<DagLinkView>> GetDagLinksAsync(CancellationToken cancellationToken = default)
+    public Task<List<DagLinkView>> GetDagLinksAsync(CancellationToken cancellationToken = default) =>
+        GetDagLinksAsync(() => GetServersAsync(cancellationToken), cancellationToken);
+
+    /// <summary>The same read with the server list from <paramref name="servers"/>, asked only when there are links.</summary>
+    internal async Task<List<DagLinkView>> GetDagLinksAsync(Func<Task<List<DarlingServer>>> servers, CancellationToken cancellationToken = default)
     {
         var nowUtc = DateTime.UtcNow;
         var rawLinks = await DarlingDagLinkReader.GetLinkStatesAsync(_dataSource, null, nowUtc, cancellationToken);
@@ -61,7 +70,7 @@ public sealed partial class ViewerDataService
         }
 
         var rawDatabases = await DarlingDagLinkReader.GetLinkDatabaseStatesAsync(_dataSource, null, nowUtc, cancellationToken);
-        var byId = DisplayNamesByServerId(await GetServersAsync(cancellationToken));
+        var byId = DisplayNamesByServerId(await servers());
         var views = DagLinkTopology.BuildLinks(MapDagLinks(rawLinks), MapDagDatabases(rawDatabases), nowUtc);
         foreach (var view in views)
         {
