@@ -76,7 +76,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
                     }
 
                     card.DatabaseProtectionChipValue = "stamped";
-                })),
+                }), _ => { }, "test"),
             ],
             (server, _, _) =>
             {
@@ -310,7 +310,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
             return fails
                 ? Task.FromException<Action<ServerSummaryItem>>(new InvalidOperationException("read failed"))
                 : Task.FromResult<Action<ServerSummaryItem>>(card => card.DatabaseProtectionChipValue = phase);
-        });
+        }, _ => { }, phase);
         var (reads, _, _) = FleetReads(servers, parts: [Part("one", false), Part("broken", true), Part("two", false)], fleet: held.Task);
         var painted = new Paints();
         var finished = new List<ServerSummaryItem>();
@@ -363,8 +363,8 @@ public sealed class ViewerFleetOverviewFirstPaintTests
         var held = new TaskCompletionSource<Action<ServerSummaryItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var parts = new[]
         {
-            new FleetOverviewLoad.ExtrasPart("quick", _ => Task.FromResult<Action<ServerSummaryItem>>(card => card.DatabaseProtectionChipValue = "quick")),
-            new FleetOverviewLoad.ExtrasPart("slow", _ => held.Task),
+            new FleetOverviewLoad.ExtrasPart("quick", _ => Task.FromResult<Action<ServerSummaryItem>>(card => card.DatabaseProtectionChipValue = "quick"), _ => { }, "quick"),
+            new FleetOverviewLoad.ExtrasPart("slow", _ => held.Task, _ => { }, "slow"),
         };
         var (reads, _, _) = FleetReads(servers, parts: parts);
         var shown = new List<List<ServerSummaryItem>>();
@@ -398,8 +398,8 @@ public sealed class ViewerFleetOverviewFirstPaintTests
         var held = new TaskCompletionSource<Action<ServerSummaryItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
         var parts = new[]
         {
-            new FleetOverviewLoad.ExtrasPart("quick", _ => Task.FromResult<Action<ServerSummaryItem>>(card => card.DatabaseProtectionChipValue = "quick")),
-            new FleetOverviewLoad.ExtrasPart("hung", _ => held.Task),
+            new FleetOverviewLoad.ExtrasPart("quick", _ => Task.FromResult<Action<ServerSummaryItem>>(card => card.DatabaseProtectionChipValue = "quick"), _ => { }, "quick"),
+            new FleetOverviewLoad.ExtrasPart("hung", _ => held.Task, _ => { }, "hung"),
         };
         var (reads, _, _) = FleetReads(servers, parts: parts);
         var shown = new List<List<ServerSummaryItem>>();
@@ -441,5 +441,145 @@ public sealed class ViewerFleetOverviewFirstPaintTests
 
         Assert.Equal(10, started);
         Assert.Equal(ViewerExtrasGate.MaxAtOnce, gate.Peak);
+    }
+
+    /// <summary>One load over one extras part whose read the test holds. <c>Shown</c> is what the page had at each showing of the cards: the protection
+    /// chip per server, and the parts named as still loading.</summary>
+    private static (Task Load, TaskCompletionSource<Action<ServerSummaryItem>> Read, List<(Dictionary<int, string?> Chips, int Attention, string[] Loading)> Shown)
+        HeldLoad(IReadOnlyList<DarlingServer> servers, FleetOverviewLoad.KeptFacts kept)
+    {
+        var read = new TaskCompletionSource<Action<ServerSummaryItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (reads, _, _) = FleetReads(servers, parts:
+        [
+            new FleetOverviewLoad.ExtrasPart("held", _ => read.Task, card => card.DatabaseProtectionChipValue = null, "database protection"),
+        ]);
+        var shown = new List<(Dictionary<int, string?>, int, string[])>();
+        string[] loading = [];
+        var load = FleetOverviewLoad.RunAsync(servers, reads, false, null,
+            cards => shown.Add((cards.ToDictionary(c => c.ServerId, c => c.DatabaseProtectionChipValue), FleetRollup.Build(cards, null).WorstServers.Count, loading)),
+            _ => { }, kept: kept, stillReading: parts => loading = parts.ToArray());
+        return (load, read, shown);
+    }
+
+    /// <summary>A part's answer: <paramref name="value"/> on the servers in <paramref name="overdue"/>, nothing on the others.</summary>
+    private static Action<ServerSummaryItem> Protection(string value, params int[] overdue) =>
+        card => card.DatabaseProtectionChipValue = overdue.Contains(card.ServerId) ? value : null;
+
+    private static async Task<FleetOverviewLoad.KeptFacts> AfterAFirstLoad(IReadOnlyList<DarlingServer> servers)
+    {
+        var kept = new FleetOverviewLoad.KeptFacts();
+        var (load, read, _) = HeldLoad(servers, kept);
+        read.SetResult(Protection("old", 1, 2));
+        await load;
+        return kept;
+    }
+
+    [Fact]
+    public async Task AReloadWithTheReadHeld_ShowsTheEarlierFactAndTheSameAttentionCount_ButNotOnAServerTheEarlierReadDidNotCover()
+    {
+        var servers = Fleet();
+        var kept = await AfterAFirstLoad(servers);
+        /* The same id with another registration: another server. */
+        servers[1] = new DarlingServer(2, "bravo.invalid", "bravo", true, null, registeredAt: new DateTime(2000, 1, 1));
+
+        var (load, read, shown) = HeldLoad(servers, kept);
+
+        Assert.False(load.IsCompleted);
+        Assert.Equal("old", shown[0].Chips[1]);
+        Assert.Null(shown[0].Chips[2]);
+        Assert.Null(shown[0].Chips[3]);
+        Assert.Equal(1, shown[0].Attention);
+        Assert.Equal(["database protection"], shown[0].Loading);
+        read.SetResult(Protection("old", 1, 2));
+        await load;
+        Assert.Equal(2, shown[^1].Attention);
+    }
+
+    [Fact]
+    public async Task AReloadsReadThatEndsWithAnotherAnswer_ShowsIt_AndTakesTheFactOffAServerNoLongerOverdue()
+    {
+        var servers = Fleet();
+        var kept = await AfterAFirstLoad(servers);
+
+        var (load, read, shown) = HeldLoad(servers, kept);
+        Assert.Equal(2, shown[0].Attention);
+        Assert.Empty(shown[0].Loading);
+        read.SetResult(Protection("new", 1));
+        await load;
+
+        Assert.Equal("new", shown[^1].Chips[1]);
+        Assert.Null(shown[^1].Chips[2]);
+        Assert.Equal(1, shown[^1].Attention);
+    }
+
+    [Fact]
+    public async Task AReloadsReadThatFails_TakesTheEarlierFactOff_AndTheNextReloadDoesNotBringItBack()
+    {
+        var servers = Fleet();
+        var kept = await AfterAFirstLoad(servers);
+
+        var (load, read, shown) = HeldLoad(servers, kept);
+        Assert.Equal("old", shown[0].Chips[1]);
+        read.SetException(new TimeoutException("the read ran to its deadline"));
+        await load;
+
+        Assert.All(shown[^1].Chips.Values, Assert.Null);
+        var (next, nextRead, nextShown) = HeldLoad(servers, kept);
+        Assert.All(nextShown[0].Chips.Values, Assert.Null);
+        nextRead.SetResult(Protection("new", 1));
+        await next;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnTheFirstOpen_ThePartStillBeingReadIsNamed_UntilItEndsOrFails(bool fails)
+    {
+        var (load, read, shown) = HeldLoad(Fleet(), new FleetOverviewLoad.KeptFacts());
+
+        Assert.Equal(["database protection"], shown[0].Loading);
+        if (fails)
+        {
+            read.SetException(new TimeoutException("the read ran to its deadline"));
+        }
+        else
+        {
+            read.SetResult(Protection("new", 1));
+        }
+
+        await load;
+        Assert.Empty(shown[^1].Loading);
+    }
+
+    [Fact]
+    public async Task OnTheFirstOpen_ThePartIsNamedBeforeTheReadCardsArePainted()
+    {
+        var servers = Fleet();
+        var read = new TaskCompletionSource<Action<ServerSummaryItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (reads, _, _) = FleetReads(servers, parts: [new FleetOverviewLoad.ExtrasPart("held", _ => read.Task, _ => { }, "database protection")]);
+        var paints = new List<(bool Read, int Loading)>();
+        var loading = 0;
+
+        var load = FleetOverviewLoad.RunAsync(servers, reads, true, cards => paints.Add((cards.All(c => !c.IsLoading), loading)), _ => { }, _ => { },
+            stillReading: parts => loading = parts.Count);
+        read.SetResult(_ => { });
+        await load;
+
+        Assert.Contains(paints, p => p.Read);
+        Assert.All(paints.Where(p => p.Read), p => Assert.Equal(1, p.Loading));
+    }
+
+    [Fact]
+    public async Task TheDatabaseProtectionStep_TakesAnEarlierChipOffACardWithNoneNow()
+    {
+        Assert.True(ViewerDataService.TryCreate("Host=store.invalid;Username=u;Database=d", 1, out var service, out _));
+        var step = await service!.ReadDatabaseProtectionExtraAsync([], DateTime.UtcNow);
+        var card = new ServerSummaryItem { ServerId = 1, DatabaseProtectionChipValue = "1 overdue", DatabaseProtectionOverdueCount = 1, DatabaseProtectionChipDetail = "d" };
+
+        step(card);
+
+        Assert.Null(card.DatabaseProtectionChipValue);
+        Assert.Null(card.DatabaseProtectionChipDetail);
+        Assert.Equal(0, card.DatabaseProtectionOverdueCount);
     }
 }

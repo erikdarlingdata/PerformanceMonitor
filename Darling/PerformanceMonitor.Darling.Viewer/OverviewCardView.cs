@@ -121,24 +121,28 @@ public static class OverviewCardView
     /// <summary>
     /// Whether the "All N enabled servers healthy" line is shown. <see cref="FleetRollup.IsAllClear"/> is vacuously true
     /// when a search matches nothing, which would print "All 0 enabled servers healthy". <see cref="CountText"/> covers
-    /// that state.
+    /// that state. While a part of the cards is still being read (<paramref name="stillReading"/>), nobody knows yet (#13911).
     /// </summary>
-    public static bool ShowsAllClear(FleetRollup rollup)
+    public static bool ShowsAllClear(FleetRollup rollup, bool stillReading = false)
     {
         ArgumentNullException.ThrowIfNull(rollup);
-        return rollup.TotalServers > 0 && rollup.IsAllClear;
+        return !stillReading && rollup.TotalServers > 0 && rollup.IsAllClear;
     }
 
     /// <summary>
     /// The line beside the toggle, or null when nothing narrows the grid. A search that emptied the grid says so and must
-    /// not fall through to the all-clear.
+    /// not fall through to the all-clear. Neither may an empty grid while a part of the cards is still being read (<paramref name="stillReading"/>).
     /// </summary>
     public static string? CountText(
-        IReadOnlyList<ServerSummaryItem> cards, int shown, bool attentionOnly, string? search)
+        IReadOnlyList<ServerSummaryItem> cards, int shown, bool attentionOnly, string? search, bool stillReading = false)
     {
         ArgumentNullException.ThrowIfNull(cards);
 
         var searching = ServerOverviewFilter.Normalize(search) is not null;
+        if (stillReading && attentionOnly && shown == 0 && !searching && cards.Count > 0)
+        {
+            return "No server needs attention so far.";
+        }
 
         if (!searching)
         {
@@ -162,7 +166,7 @@ public static class OverviewCardView
            whole fleet, so that case gets its own sentence. */
         if (attentionOnly && Project(cards, attentionOnly: false, search).Count > 0)
         {
-            return "No server matching the search needs attention.";
+            return stillReading ? "No server matching the search needs attention so far." : "No server matching the search needs attention.";
         }
 
         return ServerOverviewFilter.NoMatchText;

@@ -246,8 +246,8 @@ public sealed class McpQueryTools
                 execution_count = r.TotalExecutions,
                 total_cpu_ms = r.TotalCpuMs,
                 total_elapsed_ms = r.TotalElapsedMs,
-                avg_cpu_ms = Math.Round(r.AvgCpuMs, 2), // #8572
-                avg_elapsed_ms = Math.Round(r.AvgElapsedMs, 2),
+                avg_cpu_ms = TrendPayloads.RoundRate(r.AvgCpuMs, 2), // #8572
+                avg_elapsed_ms = TrendPayloads.RoundRate(r.AvgElapsedMs, 2),
                 min_cpu_ms = r.MinCpuMs,
                 max_cpu_ms = r.MaxCpuMs,
                 min_elapsed_ms = r.MinElapsedMs,
@@ -465,8 +465,8 @@ public sealed class McpQueryTools
                 execution_count = r.TotalExecutions,
                 total_cpu_ms = r.TotalCpuMs,
                 total_elapsed_ms = r.TotalElapsedMs,
-                avg_cpu_ms = Math.Round(r.AvgCpuMs, 2), // #8572
-                avg_elapsed_ms = Math.Round(r.AvgElapsedMs, 2),
+                avg_cpu_ms = TrendPayloads.RoundRate(r.AvgCpuMs, 2), // #8572
+                avg_elapsed_ms = TrendPayloads.RoundRate(r.AvgElapsedMs, 2),
                 min_cpu_ms = r.MinCpuMs,
                 max_cpu_ms = r.MaxCpuMs,
                 min_elapsed_ms = r.MinElapsedMs,
@@ -744,12 +744,12 @@ public sealed class McpQueryTools
                 execution_type = r.ExecutionTypeDesc,
                 module_name = r.ModuleName,
                 execution_count = r.TotalExecutions,
-                avg_duration_ms = Math.Round(r.AvgDurationMs, 2), // #8902: two places, as get_top_queries_by_cpu writes it
-                avg_cpu_ms = Math.Round(r.AvgCpuTimeMs, 2),
+                avg_duration_ms = TrendPayloads.RoundRate(r.AvgDurationMs, 2), // #8902: two places, as get_top_queries_by_cpu writes it
+                avg_cpu_ms = TrendPayloads.RoundRate(r.AvgCpuTimeMs, 2),
                 avg_logical_reads = TrendPayloads.RoundRate(r.AvgLogicalReads, 2),
-                avg_logical_writes = Math.Round(r.AvgLogicalWrites, 2),
+                avg_logical_writes = TrendPayloads.RoundRate(r.AvgLogicalWrites, 2),
                 avg_physical_reads = TrendPayloads.RoundRate(r.AvgPhysicalReads, 2),
-                avg_rowcount = Math.Round(r.AvgRowcount, 2),
+                avg_rowcount = TrendPayloads.RoundRate(r.AvgRowcount, 2),
                 last_execution_time = McpHelpers.FormatUtcInstant(r.LastExecutionTime),
                 query_text = full_text ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, QueryTextPreviewLength),
                 query_text_truncated = !full_text && r.QueryText != null && r.QueryText.Length > QueryTextPreviewLength

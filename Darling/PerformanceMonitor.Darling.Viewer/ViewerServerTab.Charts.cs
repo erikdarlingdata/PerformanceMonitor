@@ -426,11 +426,7 @@ public partial class ViewerServerTab : IDisposable
         }
 
         /* One series per tempdb data file (Lite groups on the file-name column). */
-        var files = data
-            .GroupBy(d => d.FileName)
-            .OrderByDescending(g => g.Sum(d => FileIoChartFiles.ReadPlusWrite(d.AvgReadLatencyMs, d.AvgWriteLatencyMs) ?? 0))
-            .Take(12)
-            .ToList();
+        var files = FileIoChartFiles.TempDbChartFiles(data, d => d.FileName, d => d.AvgReadLatencyMs, d => d.AvgWriteLatencyMs);
 
         double maxLatency = 0;
         int colorIdx = 0;

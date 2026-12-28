@@ -385,6 +385,7 @@ latest AS
         AND   collection_time >= $2
         AND   collection_time <= $3
         AND   delta_execution_count > 0
+        AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
         GROUP BY database_name, query_hash, query_plan_hash
     ) AS g, svr
 )

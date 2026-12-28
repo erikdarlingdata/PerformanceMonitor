@@ -16,6 +16,10 @@ public static class FleetOverviewLoadingText
 {
     public const string Loading = "Loading the fleet…";
 
+    /// <summary>#13911: the Needs attention line while <paramref name="parts"/> are still being read, empty when none are.</summary>
+    public static string StillReading(System.Collections.Generic.IReadOnlyList<string> parts) =>
+        parts.Count == 0 ? "" : "Still loading " + string.Join(", ", parts) + "…";
+
     /// <summary>Shown while a read is in flight and no card is drawn yet; once cards exist a refresh repaints them in place.</summary>
     public static bool Shows(bool readInFlight, int cardCount) => readInFlight && cardCount == 0;
 }

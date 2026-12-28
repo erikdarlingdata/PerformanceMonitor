@@ -144,6 +144,11 @@ public static class StripGaps
     /// <summary>The middle value, the smaller of two, so one outage beside another does not pass for the schedule.</summary>
     private static long LowerMedian(long[] values) => values.Order().ElementAt((values.Length - 1) / 2);
 
+    /// <summary>Where the stem of a lone bucket at <paramref name="x"/> stands on a strip <paramref name="width"/> wide: beside the selection handles, which
+    /// lie over the strip's ends and would hide it.</summary>
+    public static double StemX(double x, double width, double handleWidth) =>
+        width > 2 * (handleWidth + 1) ? Math.Clamp(x, handleWidth + 1, width - handleWidth - 1) : x;
+
     /// <summary>
     /// #6651: the pieces the strip's line and area are drawn in, as (first index, count) into the filled buckets. The gap is
     /// decided on the real buckets (<paramref name="realTimes"/>), because <c>FillEmptyBuckets</c> leaves no bucket
@@ -154,9 +159,12 @@ public static class StripGaps
     /// further apart than the threshold are left out. A shorter hole keeps its zeros. The time after a failed newest run is left out at any width, when the caller has the runs,
     /// up to <paramref name="windowEndUtc"/>, which can lie inside the last bucket. When no run looked, only the buckets with a row are drawn.
     /// On a strip of hours, the ones before <paramref name="storedStartUtc"/> are left out up to the first row: nothing is stored of them (#13851).
+    /// <paramref name="intervalStartWindowUtc"/> is the window's start on a strip whose read places a row at its interval's start (#13905): a bucket
+    /// without a row is left out when it starts before the window, which the read cannot fill whole, or after both the last row and the last good run (the last row alone when no run is known).
+    /// On a strip of minutes only the ones with a row are drawn, because a minute without one can lie inside an interval.
     /// </summary>
     public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null,
-        IReadOnlyList<DateTime>? allRunTimes = null, DateTime? windowEndUtc = null, DateTime? storedStartUtc = null)
+        IReadOnlyList<DateTime>? allRunTimes = null, DateTime? windowEndUtc = null, DateTime? storedStartUtc = null, DateTime? intervalStartWindowUtc = null)
     {
         /* A minute without a row is a quiet one unless the collector did not run, and only its runs tell. An hour without a row tells by itself. */
         var minutes = bucketMinutes < 60;
@@ -214,13 +222,16 @@ public static class StripGaps
         }
 
         var onlyRows = collectedTimes is { Count: 0 } && allRunTimes is { Count: > 0 } ? Buckets(realTimes).ToHashSet() : null;
+        var rows = intervalStartWindowUtc is null ? null : Buckets(realTimes).ToHashSet();
+        var readThrough = realTimes.Concat(collectedTimes ?? []).DefaultIfEmpty(DateTime.MinValue).Max();
         var runs = new List<(int Start, int Count)>();
         var start = -1;
         var count = 0;
         for (var i = 0; i < bucketTimes.Count; i++)
         {
             var t = SlicerBuckets.Floor(bucketTimes[i], bucketMinutes).Ticks;
-            var missing = onlyRows?.Contains(t) == false || gaps.Exists(g => t > g.Lo && t < g.Hi);
+            var missing = onlyRows?.Contains(t) == false || gaps.Exists(g => t > g.Lo && t < g.Hi)
+                || (rows?.Contains(t) == false && (minutes || bucketTimes[i] < intervalStartWindowUtc || bucketTimes[i] > readThrough));
             if (!missing)
             {
                 if (count == 0)

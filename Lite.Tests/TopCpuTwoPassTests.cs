@@ -184,7 +184,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 10, $10, 1, $11)";
             else
                 Assert.Equal(Convert.ToInt32(o[4], CultureInfo.InvariantCulture), s.GetProperty("max_dop").GetInt32());
             Assert.Equal(Convert.ToInt64(o[5], CultureInfo.InvariantCulture), s.GetProperty("spills").GetInt64());
-            Assert.Equal((string?)o[6] ?? "", s.GetProperty("query_text").GetString());
+            Assert.Equal(QueryHashIdentity.TextFor((string?)o[1], (string?)o[6] ?? ""), s.GetProperty("query_text").GetString());
             Assert.Equal(Convert.ToInt64(o[7], CultureInfo.InvariantCulture), s.GetProperty("plan_count").GetInt64());
             Assert.Equal(Convert.ToInt32(o[8], CultureInfo.InvariantCulture), s.GetProperty("max_dop_any_plan").GetInt32());
             Assert.Equal(DateTime.SpecifyKind((DateTime)o[9]!, DateTimeKind.Utc).ToString("o"), s.GetProperty("max_dop_any_plan_last_seen").GetString());
@@ -199,11 +199,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 10, $10, 1, $11)";
         Assert.Equal(6, shipped[3].GetProperty("max_dop").GetInt32());
         Assert.Equal(12, shipped[3].GetProperty("max_dop_any_plan").GetInt32());
 
-        /* The text is the greatest at the group's newest time, by value as well as against the reference: A, B and E show the newer text
-           though an older one sorts above it, and D's tie goes to the greater of the two texts at that time, the one whose row ranks last
+        /* The text is the greatest at the group's newest time, by value as well as against the reference: A and E show the newer text
+           though an older one sorts above it, B has no query hash and shows the sentence for several statements, and D's tie goes to the greater of the two texts at that time, the one whose row ranks last
            for the DOP. */
         Assert.Equal("A-aa new text", shipped[0].GetProperty("query_text").GetString());
-        Assert.Equal("B-aa new text", shipped[1].GetProperty("query_text").GetString());
+        Assert.Equal(QueryHashIdentity.SharedText, shipped[1].GetProperty("query_text").GetString());
         Assert.Equal("C-new text", shipped[2].GetProperty("query_text").GetString());
         Assert.Equal("D-z tie text", shipped[3].GetProperty("query_text").GetString());
         Assert.Equal("E-aa new text", shipped[4].GetProperty("query_text").GetString());

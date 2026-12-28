@@ -1795,12 +1795,29 @@ public partial class MainWindow : Window
                 return new FleetOverviewLoad.FleetCards(read.Cards, read.Whole);
             },
             [
-                new FleetOverviewLoad.ExtrasPart("extras identity capacity", ids => service.ReadIdentityCapacityExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras database states", ids => service.ReadDatabaseStatesExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras pg instance", ids => service.ReadPgInstanceExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras pg capacity", ids => service.ReadPgCapacityExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras agent alerts", ids => service.ReadAgentAlertGapsExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras database protection", ids => service.ReadDatabaseProtectionExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
+                new FleetOverviewLoad.ExtrasPart("extras identity capacity", ids => service.ReadIdentityCapacityExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card => card.IdentityCapacity = null, "identity capacity"),
+                new FleetOverviewLoad.ExtrasPart("extras database states", ids => service.ReadDatabaseStatesExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card => card.DatabaseStates = null, "database states"),
+                /* A fleet with no PostgreSQL server has neither part to read, or to name as still loading. */
+                .. list.Any(s => s.IsPostgres)
+                    ? new[]
+                    {
+                        new FleetOverviewLoad.ExtrasPart("extras pg instance", ids => service.ReadPgInstanceExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc),
+                            card => card.PgInstance = null, "PostgreSQL instance readings"),
+                        new FleetOverviewLoad.ExtrasPart("extras pg capacity", ids => service.ReadPgCapacityExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc),
+                            card => card.PgCapacity = null, "PostgreSQL capacity"),
+                    }
+                    : [],
+                new FleetOverviewLoad.ExtrasPart("extras agent alerts", ids => service.ReadAgentAlertGapsExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card => card.AgentAlertGaps = [], "agent alerts"),
+                new FleetOverviewLoad.ExtrasPart("extras database protection", ids => service.ReadDatabaseProtectionExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card =>
+                    {
+                        card.DatabaseProtectionChipValue = null;
+                        card.DatabaseProtectionOverdueCount = 0;
+                        card.DatabaseProtectionChipDetail = null;
+                    }, "database protection"),
             ],
             async (server, deadlockTiers, blockingTiers) =>
             {
@@ -1852,7 +1869,9 @@ public partial class MainWindow : Window
             },
             progressive ? _overviewFirstOpen.Take() : null,
             OverviewSlowLoadSink,
-            Dispatcher);
+            Dispatcher,
+            service.OverviewFacts,
+            parts => FleetStillReadingText.Text = FleetOverviewLoadingText.StillReading(parts));
 
         SetTabStatus(OverviewTab, $"overview: refreshed {ViewerTimeHelper.RefreshedStamp()}");
     }
@@ -1874,8 +1893,10 @@ public partial class MainWindow : Window
         /* #2753 review: the all-clear line must not claim "All N healthy" while some of those N have no
            summary this cycle at all (IsAllClear, not HasProblems, is the gate) — and that gap gets its own
            line rather than being silently absorbed into either the healthy or the all-clear text. */
+        var stillReading = FleetStillReadingText.Text.Length > 0;
+        FleetStillReadingText.Visibility = stillReading ? Visibility.Visible : Visibility.Collapsed;
         FleetUnknownStatusText.Visibility = rollup.UnknownCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-        FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup) ? Visibility.Visible : Visibility.Collapsed;
+        FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup, stillReading) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>#11954: shows the cards the first load has so far. The first set (all placeholders) paints at once; each filled card after that
@@ -1963,15 +1984,17 @@ public partial class MainWindow : Window
     private void ApplyOverviewAttentionCount(int shown)
     {
         var search = OverviewSearchBox?.Text;
-        var text = OverviewCardView.CountText(_overviewCards, shown, _overviewAttentionOnly, search);
+        var stillReading = FleetStillReadingText.Text.Length > 0;
+        var text = OverviewCardView.CountText(_overviewCards, shown, _overviewAttentionOnly, search, stillReading);
         if (text is not null)
         {
             OverviewAttentionCountText.Text = text;
             /* A search's own sentence ("No server matches the search.") is neither a count of problems nor an
-               all-clear, so it is neutral; the attention sentences keep their colour-follows-the-sentence rule. */
+               all-clear, so it is neutral, as is an empty grid whose facts are still being read. The attention sentences
+               keep their colour-follows-the-sentence rule. */
             OverviewAttentionCountText.SetResourceReference(
                 ForegroundProperty,
-                OverviewCardView.IsSearchLine(shown, _overviewAttentionOnly, search, _overviewCards.Count)
+                OverviewCardView.IsSearchLine(shown, _overviewAttentionOnly, search, _overviewCards.Count) || (stillReading && shown == 0)
                     ? "ForegroundMutedBrush"
                     : shown > 0 ? "WarningBrush" : "SuccessBrush");
             OverviewAttentionCountText.Visibility = Visibility.Visible;
@@ -2194,7 +2217,7 @@ public partial class MainWindow : Window
                 routingLens: _recommendationsRoutingLens,
                 noPassYet: analysisState is null,
                 stateReadFailed: analysisState?.ReadFailed == true,
-                unwatchedNote: unwatchedNote).WithReplicaNote(replicaNote));
+                unwatchedNote: unwatchedNote).WithReplicaNote(RecommendationsViewModel.NoteAboveCards(rows, analysisState, replicaNote)));
 
         /* #4766: the status line's time and the zone named after it both come from the selected server's clock in
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display

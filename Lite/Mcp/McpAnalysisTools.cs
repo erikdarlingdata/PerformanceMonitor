@@ -76,8 +76,10 @@ public sealed class McpAnalysisTools
                an anchored run returns a complete, correct set of findings that simply does not exist in
                analysis_findings, and an agent that assumed otherwise would tell someone to "check the
                persisted findings" for a run that never wrote any. */
+            var mostlyUnread = analysisService.LastPassMostlyUnread;
+            var storedFindings = anchor is null && !mostlyUnread;
             var persistenceNote = anchor is null
-                ? null
+                ? mostlyUnread ? CollectionCaveats.NotStored : null
                 : "as_of was supplied, so this analysis ran over a PAST window and is exploratory: the findings below are complete but were NOT written to the store. A finding row carries the time the analysis RAN, and the reads that consume those rows (get_analysis_findings, the viewer's Recommendations tab) treat the newest analysis_time as this server's CURRENT state, so persisting a backdated run would make last week's findings today's headline and would inflate the occurrence stats of any live incident sharing a story path. Re-run without as_of to analyze and persist the present.";
 
             if (analysisService.WindowEmptyMessage != null)
@@ -105,7 +107,7 @@ public sealed class McpAnalysisTools
                     unobservedCollection.Attach(new
                     {
                         analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
-                        persisted = anchor is null,
+                        persisted = storedFindings,
                         persistence_note = persistenceNote,
                         secondary_replica_note = secondaryReplicaNote
                     }, McpHelpers.JsonOptions));
@@ -168,7 +170,7 @@ public sealed class McpAnalysisTools
                     collection.Attach(new
                     {
                         analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
-                        persisted = anchor is null,
+                        persisted = storedFindings,
                         persistence_note = persistenceNote,
                         secondary_replica_note = secondaryReplicaNote,
                         coverage = coverage?.ToPayload(),
@@ -288,9 +290,9 @@ public sealed class McpAnalysisTools
                 finding_count = findings.Count,
                 findings_returned = packed.KeptCount,
                 truncated = packed.LeftOut.Count > 0 || packed.TrimmedCount > 0,
-                truncation_note = AnalysisFindingsBudget.TruncationNote(findings.Count, packed, persisted: anchor is null),
+                truncation_note = AnalysisFindingsBudget.TruncationNote(findings.Count, packed, persisted: storedFindings, mostlyUnread: anchor is null && mostlyUnread),
                 analysis_time = analysisService.LastAnalysisTime?.ToString("o"),
-                persisted = anchor is null,
+                persisted = storedFindings,
                 /* Null on the ordinary unanchored run — nothing needs saying when the answer is the
                    one every caller already assumed. */
                 persistence_note = persistenceNote,

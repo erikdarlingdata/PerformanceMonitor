@@ -164,7 +164,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0, $7)",
             await McpBlockingTools.GetBlockingTrend(Service(), _serverManager, ServerName, 24, as_of: AsOf),
         })
         {
-            Assert.Contains("were off in this range", reply, StringComparison.Ordinal);
+            Assert.Contains(BlockedProcessThresholdOffNote.SettingName, reply, StringComparison.Ordinal);
             Assert.DoesNotContain("sp_configure", reply, StringComparison.Ordinal);
         }
 

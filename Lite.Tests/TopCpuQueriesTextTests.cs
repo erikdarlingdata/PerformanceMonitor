@@ -142,11 +142,11 @@ LIMIT 5";
             Assert.Equal(DateTime.SpecifyKind((DateTime)o[9]!, DateTimeKind.Utc).ToString("o"), s.GetProperty("max_dop_any_plan_last_seen").GetString());
         }
 
-        /* The text cases, pinned by value: the text of each group's newest row (row 0). Group 2's newest row has none, so it prints empty,
-           though older rows of the group have text. */
+        /* The text cases, pinned by value: the text of each group's newest row (row 0). Groups 1 and 2 have no query hash, so they show the
+           sentence for a group of several statements. */
         Assert.Equal(Text(0, 0), shipped[0].GetProperty("query_text").GetString());
-        Assert.Equal(Text(1, 0), shipped[1].GetProperty("query_text").GetString());
-        Assert.Equal("", shipped[2].GetProperty("query_text").GetString());
+        Assert.Equal(QueryHashIdentity.SharedText, shipped[1].GetProperty("query_text").GetString());
+        Assert.Equal(QueryHashIdentity.SharedText, shipped[2].GetProperty("query_text").GetString());
         Assert.Equal(Text(3, 0)[..500], shipped[3].GetProperty("query_text").GetString());
         Assert.Equal(Text(4, 0), shipped[4].GetProperty("query_text").GetString());
     }

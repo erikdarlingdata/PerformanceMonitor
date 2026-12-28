@@ -56,6 +56,10 @@ public sealed record ComposeRunContext(
 {
     public static readonly IReadOnlyDictionary<string, string?> NoVariables =
         new Dictionary<string, string?>(StringComparer.Ordinal);
+
+    /// <summary>#13879: an alert rule windows on when a row was stored. A sample arrives minutes after it was measured, so a rule's short
+    /// window by measured time (<see cref="ComposeMeasure.MeasuredRows"/>) can hold none.</summary>
+    public bool ByStoredTime { get; init; }
 }
 
 /// <summary>The compiled SQL + its bound parameters (in <c>$1..$n</c> order), and the source route the
@@ -68,6 +72,9 @@ public sealed record ComposeCompiled(string Sql, IReadOnlyList<NpgsqlParameter> 
     /// PostgreSQL hashes only when it estimates the key set fits <c>work_mem</c> times <c>hash_mem_multiplier</c>. The panel runner
     /// raises that limit for this statement alone (<c>ComposePanelRunner.RaiseModuleKeyHashLimitAsync</c>).</summary>
     public bool FoldsAdHocHandles { get; init; }
+
+    /// <summary>#13897: the width of a time series row's bucket, with Auto resolved. 0 for a panel with no time axis.</summary>
+    public int BucketSeconds { get; init; }
 
     /// <summary>#10279: the <c>int[]</c> parameter that holds the registry ids of <see cref="ServerScopeNames"/>, or null when the statement
     /// does not scope by resolved ids (a fleet run, or a context whose <see cref="ComposeRunContext.ScopeByResolvedIds"/> is false). It is
@@ -176,7 +183,7 @@ public static class ComposeCompiler
         var bases = ComposeHybridColumns.Measures;
         var rollupCols = string.Join(", ", groups.Append(ComposeRoute.CaggTimeColumn)
             .Concat(bases.Values.SelectMany(b => new[] { b + "_sum", b + "_min", b + "_max" }))
-            .Append("sample_count").Select(c => $"{FactAlias}.{c}"));
+            .Select(c => $"{FactAlias}.{c}"));
         var byTime = readRollupByTime ? $" AND {FactAlias}.sample_count IS NOT NULL" : "";
         var arms = edges.Legs!.Select(leg =>
         {
@@ -184,7 +191,9 @@ public static class ComposeCompiler
             var to = paramFor(leg.ToUtc);
             if (leg.FromClause is not null)
             {
-                return $"SELECT {rollupCols} FROM {leg.FromClause} WHERE {FactAlias}.{ComposeRoute.CaggTimeColumn} >= {from} AND {FactAlias}.{ComposeRoute.CaggTimeColumn} < {to}{byTime}";
+                /* A daily sums the hourly's bigint count, which makes it numeric. */
+                var count = leg.Grain == TimeSpan.FromDays(1) ? $"CAST({FactAlias}.sample_count AS bigint) AS sample_count" : $"{FactAlias}.sample_count";
+                return $"SELECT {rollupCols}, {count} FROM {leg.FromClause} WHERE {FactAlias}.{ComposeRoute.CaggTimeColumn} >= {from} AND {FactAlias}.{ComposeRoute.CaggTimeColumn} < {to}{byTime}";
             }
 
             var measures = string.Join(", ", bases.Select(kv => $"CAST({kv.Key} AS numeric) AS {kv.Value}_sum, {kv.Key} AS {kv.Value}_min, {kv.Key} AS {kv.Value}_max"));
@@ -767,8 +776,11 @@ public static class ComposeCompiler
                 || string.Equals(f.Dimension.FallbackColumn, "query_hash", StringComparison.Ordinal));
         var readMiddleByTime = route.Tier == ComposeSourceTier.HourlyRawEdges && readRollupByTime;
 
-        /* #13400: the partial hours at both ends, and the hours the rollup does not hold yet, come from raw. */
-        var rollupEdges = ComposeRollupEdges.For(plan.Measure.SourceTable, route, context.StartUtc, context.EndUtc, context.NowUtc, context.Rollups, context.Coverage);
+        /* #13400: the partial hours at both ends, and the hours the rollup does not hold yet, come from raw. #13613: whole days of an hourly route
+           come from the io daily when the panel draws nothing finer than a day. */
+        var dayGrain = plan.Mode is PanelMode.Ranked or PanelMode.Scalar || effectiveBucket == ComposeTimeBucket.Day;
+        var rollupEdges = ComposeRollupEdges.For(
+            plan.Measure.SourceTable, route, context.StartUtc, context.EndUtc, context.NowUtc, context.Rollups, context.Coverage, dayGrain);
         if (rollupEdges?.Legs is not null)
         {
             var bound = new Dictionary<DateTime, string> { [context.StartUtc] = startParam, [context.EndUtc] = endParam };
@@ -996,6 +1008,8 @@ public static class ComposeCompiler
                     hasServerScope ? ServerScope("", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam) : null,
                     hasServerScope && unregisteredParam is null ? ServerScope("cv.", serverScopeParam, null, authorizedParam, serverIdsParam) : null,
                     catalogFactClauses, catalogKeyClauses)
+                : !route.IsCagg && !context.ByStoredTime && !plan.Measure.ReadsByStoredTime(context.StartUtc, context.EndUtc) && plan.Measure.MeasuredRows is { } measuredRows
+                ? measuredRows(startParam, endParam, hasServerScope ? FactScope() : null)
                 : BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, perCapture,
                 sharedQsDedupe ? QueryStoreSharedCte : null, readMiddleByTime));
 
@@ -1358,6 +1372,7 @@ public static class ComposeCompiler
         return (new ComposeCompiled(sql.ToString(), p.Parameters, route)
         {
             FoldsAdHocHandles = adHocFold,
+            BucketSeconds = plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries ? MeasureCatalog.BucketSeconds(effectiveBucket) : 0,
             Bucket = effectiveBucket,
             ServerIdsParameter = p.ServerIds,
             ServerScopeNames = p.ServerIds is null ? null : context.Servers,

@@ -210,7 +210,7 @@ LIMIT 5";
                 /* #3648: newest plan's reading, null when unknown, never 0. History fields follow. */
                 max_dop = maxDop,
                 spills = row[5] is null ? 0L : Convert.ToInt64(row[5]),
-                query_text = texts.TryGetValue((database, hash, Convert.ToDateTime(row[9])), out var queryText) ? McpHelpers.StatementPreview(queryText, 500) : "",
+                query_text = QueryHashIdentity.TextFor(hash, texts.TryGetValue((database, hash, Convert.ToDateTime(row[9])), out var queryText) ? McpHelpers.StatementPreview(queryText, 500) ?? "" : ""),
                 plan_count = planCount,
                 max_dop_any_plan = maxDopAnyPlan,
                 max_dop_any_plan_last_seen = McpHelpers.FormatUtcInstant(maxDopAnyPlanLastSeen),
@@ -258,7 +258,7 @@ LIMIT 5";
                 query_hash = reader.IsDBNull(1) ? "" : reader.GetString(1),
                 total_spills = reader.IsDBNull(2) ? 0L : Convert.ToInt64(reader.GetValue(2)),
                 execution_count = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
-                query_text = reader.IsDBNull(4) ? "" : McpHelpers.StatementPreview(reader.GetString(4), 500)
+                query_text = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(4) ? "" : McpHelpers.StatementPreview(reader.GetString(4), 500) ?? "")
             });
         }
 
@@ -353,6 +353,7 @@ latest AS
         AND   collection_time >= $2
         AND   collection_time <= $3
         AND   delta_execution_count > 0
+        AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
         GROUP BY database_name, query_hash, query_plan_hash
     ) AS g, svr
 )
@@ -658,6 +659,7 @@ psp_signature AS
             AND   collection_time >= $3
             AND   collection_time <= $4
             AND   delta_execution_count > 0
+            AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
             /*DB*/
             GROUP BY database_name, query_hash, query_plan_hash
         ) AS g, svr

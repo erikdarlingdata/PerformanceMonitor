@@ -135,6 +135,10 @@ internal static class ComposePanelRunner
         || (sqlState is { Length: 5 } && sqlState.StartsWith("22", StringComparison.Ordinal))
         || (sqlState is { Length: 5 } && sqlState.StartsWith("42", StringComparison.Ordinal) && sqlState != "42501");
 
+    /// <summary>What a bucketed panel says when its range is longer than <see cref="ComposeMeasure.MeasuredRowsLongestRange"/> (#13879).</summary>
+    internal const string StoredTimeNotice =
+        "Over a range this long, a sample counts at the time it was stored. After a collection gap, samples can stand in a later bucket than the one they were measured in.";
+
     /// <summary>#4605: the text for a read the role's <c>temp_file_limit</c> refused (53400). The store's own wording names a setting
     /// the panel author cannot change, so this names what they can.</summary>
     internal const string TempFileLimitExceededMessage =
@@ -650,6 +654,11 @@ internal static class ComposePanelRunner
                so a run resolves its scoped names once however many annotation sources it carries. */
             var annotations = await RunAnnotationsAsync(postgres, plan!, runContext, clientSeconds, compiled!.ServerIdsParameter?.Value as int[], cancellationToken);
             var payload = new JsonObject { ["sql"] = compiled!.Sql, ["rows"] = rows, ["annotations"] = annotations };
+            if (compiled.BucketSeconds > 0)
+            {
+                payload["bucket_minutes"] = compiled.BucketSeconds / 60;
+            }
+
             /* Partial window, and says so (#1665): when the route landed on a tier whose retention cannot
                reach the window's start on a retention-active store, tell the caller instead of quietly
                returning a short slice of what they asked for. Additive — absent when the window fits.
@@ -693,6 +702,7 @@ internal static class ComposePanelRunner
                     ComposeStoreAvailability.BuildRowCapNotice(plan.Mode, rows.Count, rows.Count >= ComposeLimits.HardRowCap ? EarliestBucket(rows) : null),
                     defaultTopNCut ? ComposeStoreAvailability.BuildDefaultTopNNotice(plan.TopN) : null,
                     HoldsNothing(rows) ? null : QueryStoreHourStraddleNotice(plan, compiled.Route),
+                    plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries && plan.Measure.ReadsByStoredTime(start, end) && !HoldsNothing(rows) ? StoredTimeNotice : null,
                     ComposeSourceRouter.FleetAutoHourNoteFor(plan, (end - start).TotalSeconds, fleetScope)) is string notice)
             {
                 payload["notice"] = notice;

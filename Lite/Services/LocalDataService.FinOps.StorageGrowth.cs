@@ -17,10 +17,36 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// Per-database size now, 7 days ago and 30 days ago. $1 server_id, $2 the 7-day mark, $3 the 30-day mark.
-    ///
-    /// <para>A baseline is the snapshot nearest its mark and only within one day of it, else NULL (n/a), so an old sample is
-    /// never labelled as that age.</para>
+    /// The CTEs <c>snaps</c> (every snapshot time <c>t</c> of server $1 in <paramref name="view"/>), <c>base_7d</c> and <c>base_30d</c>
+    /// (the snapshot nearest 7 and 30 days before the newest one, within <see cref="GrowthBaselineReach.SearchTolerance"/>, the later on a
+    /// tie, no row when none is that near). The marks count back from the newest snapshot, so growth spans 7 or 30 days however old
+    /// that snapshot is (#13890). The view is read once.
+    /// </summary>
+    private static string GrowthBaselineCtes(string view) => $@"snaps AS MATERIALIZED (
+    SELECT DISTINCT collection_time AS t
+    FROM {view}
+    WHERE server_id = $1
+),
+{GrowthBaselineCte("base_7d", GrowthBaselineReach.ShortWindowDays)},
+{GrowthBaselineCte("base_30d", GrowthBaselineReach.LongWindowDays)}";
+
+    private static string GrowthBaselineCte(string name, int windowDays) => $@"{name} AS (
+    SELECT s.t
+    FROM snaps AS s
+    CROSS JOIN (SELECT MAX(t) - INTERVAL {windowDays} DAY AS mark FROM snaps) AS m
+    WHERE abs(epoch_us(s.t) - epoch_us(m.mark)) <= {GrowthBaselineReach.SearchTolerance.Ticks / TimeSpan.TicksPerMicrosecond}
+    ORDER BY abs(epoch_us(s.t) - epoch_us(m.mark)), s.t DESC
+    LIMIT 1
+)";
+
+    /// <summary>The newest snapshot and the 7-day and 30-day baselines of server $1, NULL where there is none (n/a in the grid).</summary>
+    private static readonly string StorageGrowthSnapshotsSql = $@"
+WITH {GrowthBaselineCtes("v_database_size_stats")}
+SELECT (SELECT MAX(t) FROM snaps), (SELECT t FROM base_7d), (SELECT t FROM base_30d)";
+
+    /// <summary>
+    /// Per-database size at the newest snapshot, and 7 and 30 days before it. $1 server_id, $2 the newest snapshot, $3 the 7-day baseline, $4 the 30-day
+    /// baseline (<see cref="StorageGrowthSnapshotsSql"/>, either may be NULL).
     ///
     /// <para>A file with no size in the latest snapshot is left out of all three sums (the <c>NOT EXISTS</c> against
     /// <c>log_service_files</c>): the Azure SQL Database Hyperscale log
@@ -36,45 +62,19 @@ public partial class LocalDataService
     /// and <c>has_log_service_file</c> from the latest snapshot only, and the row's <c>Note</c> says which.</para>
     /// </summary>
     internal const string StorageGrowthSql = @"
-WITH snaps AS (
-    SELECT DISTINCT collection_time AS t
-    FROM v_database_size_stats
-    WHERE server_id = $1
-),
-base_7d AS (
-    SELECT t
-    FROM snaps
-    WHERE t < (SELECT MAX(t) FROM snaps)
-    AND   abs(epoch(t) - epoch(CAST($2 AS TIMESTAMP))) <= 86400
-    ORDER BY abs(epoch(t) - epoch(CAST($2 AS TIMESTAMP))), t DESC
-    LIMIT 1
-),
-base_30d AS (
-    SELECT t
-    FROM snaps
-    WHERE t < (SELECT MAX(t) FROM snaps)
-    AND   abs(epoch(t) - epoch(CAST($3 AS TIMESTAMP))) <= 86400
-    ORDER BY abs(epoch(t) - epoch(CAST($3 AS TIMESTAMP))), t DESC
-    LIMIT 1
-),
-log_service_files AS (
+WITH log_service_files AS (
     SELECT
         database_name,
         file_id
     FROM v_database_size_stats
     WHERE server_id = $1
-    AND   collection_time = (
-        SELECT MAX(collection_time)
-        FROM v_database_size_stats
-        WHERE server_id = $1
-    )
+    AND   collection_time = CAST($2 AS TIMESTAMP)
     AND   total_size_mb IS NULL
 ),
 latest AS (
     SELECT
         s.database_name,
         SUM(s.total_size_mb) AS current_size_mb,
-        MAX(s.collection_time) AS snap_time,
         bool_or(" + AzureSiblingDatabaseSize.RowPredicate + @") AS has_sibling_row,
         EXISTS (
             SELECT 1
@@ -83,11 +83,7 @@ latest AS (
         ) AS has_log_service_file
     FROM v_database_size_stats AS s
     WHERE s.server_id = $1
-    AND   s.collection_time = (
-        SELECT MAX(collection_time)
-        FROM v_database_size_stats
-        WHERE server_id = $1
-    )
+    AND   s.collection_time = CAST($2 AS TIMESTAMP)
     AND   NOT EXISTS (
         SELECT 1
         FROM log_service_files AS ls
@@ -100,11 +96,10 @@ latest AS (
 past_7d AS (
     SELECT
         s.database_name,
-        SUM(s.total_size_mb) AS size_mb,
-        MAX(s.collection_time) AS snap_time
+        SUM(s.total_size_mb) AS size_mb
     FROM v_database_size_stats AS s
     WHERE s.server_id = $1
-    AND   s.collection_time = (SELECT t FROM base_7d)
+    AND   s.collection_time = CAST($3 AS TIMESTAMP)
     AND   NOT EXISTS (
         SELECT 1
         FROM log_service_files AS ls
@@ -117,11 +112,10 @@ past_7d AS (
 past_30d AS (
     SELECT
         s.database_name,
-        SUM(s.total_size_mb) AS size_mb,
-        MAX(s.collection_time) AS snap_time
+        SUM(s.total_size_mb) AS size_mb
     FROM v_database_size_stats AS s
     WHERE s.server_id = $1
-    AND   s.collection_time = (SELECT t FROM base_30d)
+    AND   s.collection_time = CAST($4 AS TIMESTAMP)
     AND   NOT EXISTS (
         SELECT 1
         FROM log_service_files AS ls
@@ -138,13 +132,6 @@ SELECT
     p30.size_mb,
     l.current_size_mb - p7.size_mb AS growth_7d_mb,
     l.current_size_mb - p30.size_mb AS growth_30d_mb,
-    CASE
-        WHEN p30.size_mb IS NOT NULL
-        THEN (l.current_size_mb - p30.size_mb) / NULLIF(date_diff('second', p30.snap_time, l.snap_time) / 86400.0, 0)
-        WHEN p7.size_mb IS NOT NULL
-        THEN (l.current_size_mb - p7.size_mb) / NULLIF(date_diff('second', p7.snap_time, l.snap_time) / 86400.0, 0)
-        ELSE NULL
-    END AS daily_growth_rate_mb,
     CASE
         WHEN p30.size_mb IS NOT NULL AND p30.size_mb > 0
         THEN (l.current_size_mb - p30.size_mb) * 100.0 / p30.size_mb
@@ -166,33 +153,51 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
     public async Task<List<StorageGrowthRow>> GetStorageGrowthAsync(int serverId, IReadOnlyList<string>? databaseNames = null)
     {
         using var connection = await OpenConnectionAsync();
+        var items = new List<StorageGrowthRow>();
+
+        DateTime latest;
+        DateTime? past7d;
+        DateTime? past30d;
+        using (var snapshotsCommand = connection.CreateCommand())
+        {
+            snapshotsCommand.CommandText = StorageGrowthSnapshotsSql;
+            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
+            using var snapshots = await snapshotsCommand.ExecuteReaderAsync();
+            if (!await snapshots.ReadAsync() || snapshots.IsDBNull(0))
+            {
+                return items;
+            }
+
+            latest = snapshots.GetDateTime(0);
+            past7d = snapshots.IsDBNull(1) ? null : snapshots.GetDateTime(1);
+            past30d = snapshots.IsDBNull(2) ? null : snapshots.GetDateTime(2);
+        }
+
         using var command = connection.CreateCommand();
-
-        var now = DateTime.UtcNow;
-        var cutoff7d = now.AddDays(-7);
-        var cutoff30d = now.AddDays(-30);
-
         command.CommandText = StorageGrowthSql;
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = cutoff7d });
-        command.Parameters.Add(new DuckDBParameter { Value = cutoff30d });
+        command.Parameters.Add(new DuckDBParameter { Value = latest });
+        command.Parameters.Add(new DuckDBParameter { Value = past7d is DateTime p7 ? p7 : DBNull.Value });
+        command.Parameters.Add(new DuckDBParameter { Value = past30d is DateTime p30 ? p30 : DBNull.Value });
 
-        var items = new List<StorageGrowthRow>();
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
+            decimal? growth7d = reader.IsDBNull(4) ? null : Convert.ToDecimal(reader.GetValue(4));
+            decimal? growth30d = reader.IsDBNull(5) ? null : Convert.ToDecimal(reader.GetValue(5));
             items.Add(new StorageGrowthRow
             {
                 DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
                 CurrentSizeMb = reader.IsDBNull(1) ? 0m : Convert.ToDecimal(reader.GetValue(1)),
                 Size7dAgoMb = reader.IsDBNull(2) ? null : Convert.ToDecimal(reader.GetValue(2)),
                 Size30dAgoMb = reader.IsDBNull(3) ? null : Convert.ToDecimal(reader.GetValue(3)),
-                Growth7dMb = reader.IsDBNull(4) ? null : Convert.ToDecimal(reader.GetValue(4)),
-                Growth30dMb = reader.IsDBNull(5) ? null : Convert.ToDecimal(reader.GetValue(5)),
-                DailyGrowthRateMb = reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6)),
-                GrowthPct30d = reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)),
-                HasSiblingRow = !reader.IsDBNull(8) && reader.GetBoolean(8),
-                HasLogServiceFile = !reader.IsDBNull(9) && reader.GetBoolean(9)
+                Growth7dMb = growth7d,
+                Growth30dMb = growth30d,
+                DailyGrowthRateMb = growth30d is not null && past30d is DateTime from30d ? SnapshotGrowthRate.PerDay(growth30d, from30d, latest)
+                    : past7d is DateTime from7d ? SnapshotGrowthRate.PerDay(growth7d, from7d, latest) : null,
+                GrowthPct30d = reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6)),
+                HasSiblingRow = !reader.IsDBNull(7) && reader.GetBoolean(7),
+                HasLogServiceFile = !reader.IsDBNull(8) && reader.GetBoolean(8)
             });
         }
         if (databaseNames is { Count: > 0 })

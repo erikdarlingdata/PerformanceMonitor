@@ -137,7 +137,11 @@ AND   d.collection_time = (
     AND   n.role_desc IN ('PRIMARY', 'SECONDARY'))
 AND   d.is_local
 AND   d.role_desc = 'SECONDARY'
-AND   d.member_ag_name IS NOT NULL";
+AND   d.member_ag_name IS NOT NULL
+AND   NOT EXISTS (
+    SELECT 1 FROM collection_log AS g
+    WHERE g.server_id = $1 AND g.collection_time > d.collection_time AND g.collection_time <= $2 AND g.collection_time >= $3
+    AND   g.collector_name = 'dag_link_states' AND " + DistributedGroupRole.EmptyRunSql + @")";
 
     private static async Task<DateTime?> NewestAsync(
         NpgsqlConnection connection, string table, int serverId, DateTime asOf, CancellationToken cancellationToken)

@@ -689,36 +689,16 @@ ranked AS (
     /// #11206: the full-day range [From, To) read from the io daily for whole rollup hours [<paramref name="rollupFrom"/>,
     /// <paramref name="rollupTo"/>), or null to use the rollup. Only a read of the io hourly alone
     /// (<paramref name="relation"/>) has one, with a measured daily floor and ceiling
-    /// (<see cref="RollupCoverage.IoDailyFor"/>). The statement decides which days are full
+    /// (<see cref="RollupCoverage.IoWholeDays"/>). The statement decides which days are full
     /// (<see cref="PlanRiskRankDays"/>).
     /// </summary>
     internal static (DateTime From, DateTime To)? PlanRiskDayRange(RollupCoverage coverage, string? relation, DateTime rollupFrom, DateTime rollupTo)
     {
         ArgumentNullException.ThrowIfNull(coverage);
-        const string daily = TimescaleSupport.QueryStatsIoDailyView;
-        if (!string.Equals(relation, "collect." + TimescaleSupport.QueryStatsIoHourlyView + " AS f", StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        var from = CeilingDay(rollupFrom);
-        if (!string.Equals(coverage.IoDailyFor(TimescaleSupport.QueryStatsIntervalDailyView, from), daily, StringComparison.Ordinal)
-            || coverage.FloorOf(daily) is not DateTime floor
-            || coverage.CeilingOf(daily) is not DateTime ceiling)
-        {
-            return null;
-        }
-
-        var floorDay = CeilingDay(floor);
-        from = floorDay > from ? floorDay : from;
-        var to = rollupTo.Date < ceiling.Date ? rollupTo.Date : ceiling.Date;
-        return to > from
-            ? (DateTime.SpecifyKind(from, DateTimeKind.Unspecified), DateTime.SpecifyKind(to, DateTimeKind.Unspecified))
+        return string.Equals(relation, "collect." + TimescaleSupport.QueryStatsIoHourlyView + " AS f", StringComparison.Ordinal)
+            ? coverage.IoWholeDays(TimescaleSupport.QueryStatsIntervalDailyView, rollupFrom, rollupTo)
             : null;
     }
-
-    /// <summary><paramref name="t"/>'s midnight when it is one, else the next midnight.</summary>
-    private static DateTime CeilingDay(DateTime t) => t == t.Date ? t : t.Date.AddDays(1);
 
     /// <summary>
     /// The <paramref name="limit"/> query hashes with the most query_stats CPU at <paramref name="hoursUtc"/> inside [<paramref name="start"/>,

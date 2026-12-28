@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Alerting;
@@ -49,7 +50,7 @@ public sealed class DarlingMcpObjectStatsTools
     private const int ObjectLockingTop = 75;
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_table_index_sizes"), Description("Gets the 100 largest tables with per-table size, growth (7d/30d/daily rate), and row counts from the latest daily snapshot. Indexes are rolled up per table. Use to find storage hot-spots and fast-growing tables for capacity planning. Growth is measured only over history the store actually holds: each baseline is the snapshot nearest 7 or 30 days ago within a day, named in the history block (baseline_7d_snapshot / baseline_30d_snapshot, null when none lies that near) with the days of snapshots held and whether each is reachable; growth_7d_mb / growth_30d_mb / growth_pct_30d are null (with the reason in growth_note) when no snapshot lies within a day of the mark or its span to the latest snapshot is not 6 to 8 or 29 to 31 days, never re-labelled from another, and growth_over_available_history_* always spans exactly growth_window_days. A table absent from a baseline snapshot (created since) reports null growth for that window, not 0. tables_returned and truncated bound the page: truncated is true when more tables follow it, and next_offset is then the offset that reads on. The page is also held to the 32,768-byte response budget, whole tables only: budget_truncated = true says tables were left off the end for the budget, and budget_note says how many of how many fit.")]
+    [McpServerTool(Name = "get_table_index_sizes"), Description("Gets the 100 largest tables with per-table size, growth (7d/30d/daily rate), and row counts from the latest daily snapshot. Indexes are rolled up per table. Use to find storage hot-spots and fast-growing tables for capacity planning. Growth is measured only over history the store actually holds: each baseline is the snapshot nearest 7 or 30 days before the newest one, within a day, named in the history block (baseline_7d_snapshot / baseline_30d_snapshot, null when none lies that near) with the days of snapshots held and whether each is reachable; growth_7d_mb / growth_30d_mb / growth_pct_30d are null (with the reason in growth_note) when no snapshot lies within a day of the mark, never re-labelled from another, and growth_over_available_history_* always spans exactly growth_window_days. daily_growth_rate_mb is over the measured time from the earliest to the latest snapshot, null under half a day. A table absent from a baseline snapshot (created since) reports null growth for that window, not 0. tables_returned and truncated bound the page: truncated is true when more tables follow it, and next_offset is then the offset that reads on. The page is also held to the 32,768-byte response budget, whole tables only: budget_truncated = true says tables were left off the end for the budget, and budget_note says how many of how many fit.")]
     public static Task<string> GetTableIndexSizes(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -89,11 +90,10 @@ public sealed class DarlingMcpObjectStatsTools
 
         try
         {
-            var now = DateTime.UtcNow;
             /* Over-fetch by one so truncation is observed, not inferred from a full page (#3541 A3's rule). The read is
                largest first with a full tie-break, so the tables before the offset are the ones earlier pages listed. */
             var rows = await DarlingObjectStatsReader.GetObjectSizeGrowthAsync(
-                postgres, resolved.ServerId, now.AddDays(-7), now.AddDays(-30), offset + TableSizesTop + 1, databases, cancellationToken);
+                postgres, resolved.ServerId, offset + TableSizesTop + 1, databases, cancellationToken);
             if (rows.Count == 0)
             {
                 /* #5244: a filter that matches no table is a different answer from a server that collects no index stats.
@@ -175,7 +175,7 @@ public sealed class DarlingMcpObjectStatsTools
                     earliest_snapshot = McpHelpers.FormatUtcInstant(span.EarliestSnapshotTime),
                     latest_snapshot = McpHelpers.FormatUtcInstant(span.LatestSnapshotTime),
                     history_days_available = span.DaysOfData,
-                    /* The snapshot each nominal-window baseline was read from (the snapshot nearest its cutoff within a day either
+                    /* The snapshot each nominal-window baseline was read from (the snapshot nearest its mark within a day either
                        side), null when none lies within a day of it. Two figures that agree were measured from two snapshots or from one, and
                        a reader can see which, and how far apart the two baselines sit. */
                     baseline_7d_snapshot = McpHelpers.FormatUtcInstant(span.Snapshot7dTime),
@@ -206,7 +206,7 @@ public sealed class DarlingMcpObjectStatsTools
 
     /// <summary>
     /// The history block's note: why a nominal window is not covered. Null when both are. A window has no baseline when no
-    /// snapshot lies within a day of its cutoff (a young store, or a gap) or the nearest one sits outside the span its figure may
+    /// snapshot lies within a day of its mark (a young store, or a gap) or the nearest one sits outside the span its figure may
     /// cover (<see cref="GrowthBaselineReach"/>). Lite's twin words it identically.
     /// </summary>
     internal static string? HistoryNote(TableSizeGrowthRow span)
@@ -233,14 +233,14 @@ public sealed class DarlingMcpObjectStatsTools
             + " rather than measured from a snapshot outside its window. Read growth_over_available_history_*: it spans exactly growth_window_days.";
     }
 
-    /// <summary>Why one window has no covering baseline: no snapshot is that old, none lies within a day of the cutoff, or the nearest one is out of the window's reach.</summary>
+    /// <summary>Why one window has no covering baseline: no snapshot is that old, none lies within a day of the mark, or the nearest one is out of the window's reach.</summary>
     private static string BaselineClause(DateTime? snapshot, DateTime latest, int daysOfData, int windowDays) =>
         snapshot is null
-            ? GrowthBaselineReach.StoreYoungerThan(daysOfData, windowDays) ? $"no snapshot {windowDays}+ days old exists" : GrowthBaselineReach.NoneWithinToleranceClause(windowDays)
+            ? GrowthBaselineReach.StoreYoungerThan(daysOfData, windowDays) ? GrowthBaselineReach.NoneThatOldClause(windowDays) : GrowthBaselineReach.NoneWithinToleranceClause(windowDays)
             : GrowthBaselineReach.OutOfReachClause(snapshot, latest, windowDays)!;
 
     /// <summary>
-    /// Why a row's growth figures are null (#3541 A12): no snapshot old enough, none within a day of the cutoff, the nearest is
+    /// Why a row's growth figures are null (#3541 A12): no snapshot old enough, none within a day of the mark, the nearest is
     /// outside the span the figure may cover, the table was not in the snapshot (created since), or there is no span. Null when
     /// every figure is defined. Lite's twin words it identically.
     /// </summary>
@@ -250,35 +250,38 @@ public sealed class DarlingMcpObjectStatsTools
         if (r.DaysOfData < 1)
             notes.Add("the store holds a single day of snapshots for this server, so no growth is knowable yet: every growth figure is null, not 0");
         if (r.Snapshot7dTime is null)
-            notes.Add((GrowthBaselineReach.StoreYoungerThan(r.DaysOfData, GrowthBaselineReach.ShortWindowDays) ? "no snapshot 7+ days old exists" : GrowthBaselineReach.NoneWithinToleranceClause(GrowthBaselineReach.ShortWindowDays)) + ", so growth_7d_mb is null");
+            notes.Add((GrowthBaselineReach.StoreYoungerThan(r.DaysOfData, GrowthBaselineReach.ShortWindowDays) ? GrowthBaselineReach.NoneThatOldClause(GrowthBaselineReach.ShortWindowDays) : GrowthBaselineReach.NoneWithinToleranceClause(GrowthBaselineReach.ShortWindowDays)) + ", so growth_7d_mb is null");
         else if (!r.Covers7d)
             notes.Add("the 7-day baseline snapshot is outside the span a 7-day figure may cover (history.baseline_7d_snapshot names it and history.note says where it sits), so growth_7d_mb is null");
         else if (r.ReservedMb7dAgo is null)
-            notes.Add($"this table was not in the {r.Snapshot7dTime:o} snapshot (created since), so growth_7d_mb is null: its whole current size is newer than 7 days");
+            notes.Add($"this table was not in the {r.Snapshot7dTime:o} snapshot (created since), so growth_7d_mb is null: its whole current size is newer than that snapshot");
         if (r.Snapshot30dTime is null)
-            notes.Add((GrowthBaselineReach.StoreYoungerThan(r.DaysOfData, GrowthBaselineReach.LongWindowDays) ? "no snapshot 30+ days old exists" : GrowthBaselineReach.NoneWithinToleranceClause(GrowthBaselineReach.LongWindowDays)) + ", so growth_30d_mb and growth_pct_30d are null");
+            notes.Add((GrowthBaselineReach.StoreYoungerThan(r.DaysOfData, GrowthBaselineReach.LongWindowDays) ? GrowthBaselineReach.NoneThatOldClause(GrowthBaselineReach.LongWindowDays) : GrowthBaselineReach.NoneWithinToleranceClause(GrowthBaselineReach.LongWindowDays)) + ", so growth_30d_mb and growth_pct_30d are null");
         else if (!r.Covers30d)
             notes.Add("the 30-day baseline snapshot is outside the span a 30-day figure may cover (history.baseline_30d_snapshot names it and history.note says where it sits), so growth_30d_mb and growth_pct_30d are null");
         else if (r.ReservedMb30dAgo is null)
             notes.Add($"this table was not in the {r.Snapshot30dTime:o} snapshot (created since), so growth_30d_mb and growth_pct_30d are null");
         else if (r.ReservedMb30dAgo <= 0)
-            notes.Add("the table was empty 30 days ago, so growth_pct_30d has no denominator and is null (growth_30d_mb carries the absolute)");
+            notes.Add("the table was empty in the 30-day baseline snapshot, so growth_pct_30d has no denominator and is null (growth_30d_mb carries the absolute)");
         if (r.DaysOfData >= 1 && r.ReservedMbOldest is null)
             notes.Add($"this table was not in the earliest snapshot ({r.EarliestSnapshotTime:o}), so growth_over_available_history_* and daily_growth_rate_mb are null");
         else if (r.DaysOfData >= 1 && r.ReservedMbOldest <= 0)
             notes.Add("the table was empty at the earliest snapshot, so growth_over_available_history_pct has no denominator and is null");
+        if (r.GrowthOverAvailableHistoryMb is not null && r.DailyGrowthRateMb is null)
+            notes.Add("the earliest and latest snapshots are under half a day apart, so daily_growth_rate_mb is null");
         return notes.Count == 0 ? null : string.Join("; ", notes) + ".";
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_index_usage"), Description("Per-index usage (seeks, scans, lookups, updates) from the latest daily snapshot, classed Unused, Write-only, or Active. Unused/write-only sort first as drop candidates: on a server with many, results can be one database's unused indexes, hiding Active ones elsewhere. Counters reset at the last restart or index rebuild, so Write-only means no reads since then. last_user_access is UTC (de-skewed): compare directly with get_collection_log and list_servers. <<GUIDE>> Gets per-index usage (seeks, scans, lookups, updates) from the latest daily snapshot, classifying each index as Unused, Write-only, or Active. Unused and write-only indexes are listed FIRST because they are drop candidates - which means that on a server with many unused indexes the row limit can be filled entirely by one database's unused indexes, hiding every Active index elsewhere. Pass database_name to ask about one database, which is almost always what you want; the response carries matching_index_count and truncated so a short answer is never mistaken for an absent one. Counters are cumulative since they were last cleared, which is not always the instance restart (see the caveat below). last_user_access is UTC - the underlying sys.dm_db_index_usage_stats columns are in the monitored server's local clock and this read de-skews them - so it compares directly against get_collection_log and list_servers. Classification: Unused is zero seeks, scans and lookups AND zero updates; Write-only is zero of the first three but at least one update; everything else is Active. That is the rule for a nonclustered index; a heap or a clustered index (the table itself, never a drop candidate) with no reads is Table not read, with reads it is Active. sys.dm_db_index_usage_stats clears on an instance restart, a database restore, a detach and attach, the database going offline, and (for that index) a rebuild, so a heavily-used index that was just rebuilt can read as Unused until it accrues new activity - check the index's maintenance history before treating an Unused row as a drop candidate. Empty results are two different things here. If database_name is given and matches no rows there, but the server has index data in other databases, status is empty, not unavailable, with a note to check the name against get_database_sizes. If nothing matches anywhere on the server, whether or not database_name was given, the result is not_collected (if the engine's collection state says so) or unavailable instead - this tool never reports a truly empty server as empty. readable_secondary_note is present when a returned database is a readable secondary on this server, whose counters hold only its own reads, or was a secondary copy here in the 14 days before the snapshot. The note field says whether the answer is complete or truncated. Truncated means more indexes matched than the cap returned; every Active index that did not fit is among the omitted rows, since Active is never returned ahead of an Unused or write-only one, and if unused/write-only indexes alone outnumber the cap, none of them appear either - a truncated, all-Unused answer says nothing about how many Active indexes exist.")]
+    [McpServerTool(Name = "get_index_usage"), Description("Per-index usage (seeks, scans, lookups, updates) from the latest daily snapshot, classed Unused, Write-only, or Active. Unused/write-only sort first as drop candidates: on a server with many, results can be one database's unused indexes, hiding Active ones elsewhere. Counters reset at the last restart or index rebuild, so Write-only means no reads since then. last_user_access is UTC (de-skewed): compare directly with get_collection_log and list_servers. <<GUIDE>> Gets per-index usage (seeks, scans, lookups, updates) from the latest daily snapshot, classifying each index as Unused, Write-only, or Active. Unused and write-only indexes are listed FIRST because they are drop candidates - which means that on a server with many unused indexes the row limit can be filled entirely by one database's unused indexes, hiding every Active index elsewhere. Pass database_name to ask about one database, which is almost always what you want; the response carries matching_index_count and truncated so a short answer is never mistaken for an absent one. Counters are cumulative since they were last cleared, which is not always the instance restart (see the caveat below). last_user_access is UTC - the underlying sys.dm_db_index_usage_stats columns are in the monitored server's local clock and this read de-skews them - so it compares directly against get_collection_log and list_servers. Classification: Unused is zero seeks, scans and lookups AND zero updates; Write-only is zero of the first three but at least one update; everything else is Active. That is the rule for a nonclustered index; a heap or a clustered index (the table itself, never a drop candidate) with no reads is Table not read, with reads it is Active. sys.dm_db_index_usage_stats clears on an instance restart, a database restore, a detach and attach, the database going offline, and (for that index) a rebuild, so a heavily-used index that was just rebuilt can read as Unused until it accrues new activity - check the index's maintenance history before treating an Unused row as a drop candidate. Empty results are two different things here. If database_name is given and matches no rows there, but the server has index data in other databases, status is empty, not unavailable, with a note to check the name against get_database_sizes. If nothing matches anywhere on the server, whether or not database_name was given, the result is not_collected (if the engine's collection state says so) or unavailable instead - this tool never reports a truly empty server as empty. readable_secondary_note is present when a returned database is a readable secondary on this server, whose counters hold only its own reads, or was a secondary copy here in the 14 days before the snapshot, or when that role could not be read. The note field says whether the answer is complete or truncated. Truncated means more indexes matched than the cap returned; every Active index that did not fit is among the omitted rows, since Active is never returned ahead of an Unused or write-only one, and if unused/write-only indexes alone outnumber the cap, none of them appear either - a truncated, all-Unused answer says nothing about how many Active indexes exist.")]
     public static Task<string> GetIndexUsage(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Limit to one database. Strongly recommended: without it, unused-first ordering can fill the whole result from one database.")] string? database_name = null,
         [Description("Maximum rows to return. Default 75.")] int limit = IndexUsageTop,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetIndexUsage(postgres, server_name, DatabaseFilter.One(database_name), limit, cancellationToken);
+        GetIndexUsage(postgres, server_name, DatabaseFilter.One(database_name), limit, logger, cancellationToken);
 
     /// <summary>
     /// #5245: get_index_usage over a SET of databases (<see cref="DatabaseFilter.All"/> for every database). The page is the
@@ -289,7 +292,7 @@ public sealed class DarlingMcpObjectStatsTools
     /// </summary>
     internal static async Task<string> GetIndexUsage(
         NpgsqlDataSource postgres, string? server_name, DatabaseFilter databases, int limit = IndexUsageTop,
-        CancellationToken cancellationToken = default)
+        ILogger? logger = null, CancellationToken cancellationToken = default)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -358,8 +361,12 @@ public sealed class DarlingMcpObjectStatsTools
                 last_user_access = McpHelpers.FormatUtcInstant(r.LastUserAccessUtc)
             });
 
-            var secondary = await DarlingReadableSecondaryDatabases.ReadAsync(
-                postgres, resolved.ServerId, rows.Select(r => ((string?)r.DatabaseName, snapshotTime.Value)), McpCommandDeadlines.ReadSeconds, cancellationToken);
+            /* The role only explains the counters, so its failure never costs the rows (#13879). */
+            var secondary = await ExplainingRead.OrElseAsync(
+                ct => DarlingReadableSecondaryDatabases.ReadAsync(
+                    postgres, resolved.ServerId, rows.Select(r => ((string?)r.DatabaseName, snapshotTime.Value)), McpCommandDeadlines.ReadSeconds, ct),
+                SecondaryCopies.NotKnown,
+                ex => logger?.LogWarning(ex, "The readable-secondary role could not be read, so {Tool} answers that it is not known.", "get_index_usage"), cancellationToken);
             return McpHelpers.WithReadableSecondaryNote(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,

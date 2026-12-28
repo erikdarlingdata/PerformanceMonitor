@@ -63,18 +63,7 @@ public sealed class ComposeRollupEdgesLiveTests
             var panel = "\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[" + string.Join(",", columns.Select(c => "\"" + c + "\"")) + "],\"viz\":\"table\"";
             var answer = await PanelJsonAsync(source, panel, start, Anchor, ct);
 
-            var expected = new List<(string Group, double Value)>();
-            await using var command = source.CreateCommand(
-                $"SELECT concat_ws('|', {groupBy}), CAST(sum(delta_execution_count) AS double precision) FROM collect.query_stats "
-                + $"WHERE collection_time >= $1 AND collection_time <= $2 GROUP BY {groupBy}");
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
-            command.Parameters.AddWithValue(DateTime.SpecifyKind(Anchor, DateTimeKind.Unspecified));
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                expected.Add((reader.GetString(0), reader.GetDouble(1)));
-            }
-
+            var expected = await RawGroupsAsync(source, $"concat_ws('|', {groupBy})", "sum(delta_execution_count)", start, Anchor, ct);
             var actual = answer["rows"]!.AsArray()
                 .Select(r => (Group: string.Join("|", columns.Select(c => (string)r![c]!)), Value: r!["value"]!.GetValue<double>()));
             Assert.Contains("_hourly", (string)answer["sql"]!, StringComparison.Ordinal);
@@ -120,6 +109,190 @@ public sealed class ComposeRollupEdgesLiveTests
             Assert.Null(Value(answer));
             Assert.Contains("hourly", (string?)answer["notice"] ?? string.Empty, StringComparison.Ordinal);
         });
+
+    /// <summary>#13613: a table over a range with two whole days in the io daily reads them from it, and its numbers stay those of the raw rows. The second
+    /// range ends now, after a day the daily does not hold yet.</summary>
+    [Theory]
+    [InlineData("\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "sum(delta_execution_count)", "2026-01-04T10:30:00")]
+    [InlineData("\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "sum(delta_execution_count)", "2026-01-05T12:37:21")]
+    [InlineData("\"measure\":\"query_executions\",\"aggregate\":\"min\"", "min(delta_execution_count)", "2026-01-04T10:30:00")]
+    [InlineData("\"measure\":\"query_executions\",\"aggregate\":\"max\"", "max(delta_execution_count)", "2026-01-04T10:30:00")]
+    [InlineData("\"measure\":\"query_executions\",\"aggregate\":\"avg\"", "avg(delta_execution_count)", "2026-01-05T12:37:21")]
+    [InlineData("\"ratio\":\"query_avg_cpu_us\",\"unit\":\"us\"", "sum(delta_worker_time) / sum(delta_execution_count)", "2026-01-05T12:37:21")]
+    public async Task ATableWithTwoWholeDays_ReadsThemFromTheDaily_AndEqualsTheRawRows(string measure, string expected, string endText) =>
+        await RunAsync(async (source, ct) =>
+        {
+            var end = DateTime.SpecifyKind(DateTime.Parse(endText, CultureInfo.InvariantCulture), DateTimeKind.Utc);
+            var answer = await SpecAsync(source, "\"source\":\"query_stats\"," + measure + ",\"topN\":50,\"groupBy\":[\"query_hash\"],\"viz\":\"table\"", FirstEvening, end, ct);
+
+            Assert.True(ReadsTheIoDaily(answer), (string)answer["sql"]!);
+            Assert.Null((string?)answer["notice"]);
+            AssertClose(
+                await RawGroupsAsync(source, "query_hash", expected, FirstEvening, end, ct),
+                answer["rows"]!.AsArray().Select(r => ((string)r!["query_hash"]!, r["value"]!.GetValue<double>())));
+        });
+
+    /// <summary>#13613: a day the daily's refresh skipped, and a day whose hours changed after it, come from the hours. The other days still come from the
+    /// daily, and once it is refreshed so does that day.</summary>
+    [Theory]
+    [InlineData("skipped")]
+    [InlineData("changed")]
+    public async Task ADayTheDailyDoesNotHoldAsTheHoursDo_IsReadFromTheHours(string state) =>
+        await RunAsync(async (source, ct) =>
+        {
+            await ExecAsync(source, InsertHourSql("2026-01-01 10:05:00"), ct);
+            if (state == "changed")
+            {
+                await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoHourlyView, "2026-01-01", "2026-01-02"), ct);
+            }
+
+            await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoDailyView, "2025-12-29", state == "changed" ? "2026-01-02" : "2025-12-31"), ct);
+            await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoDailyView, "2026-01-02", "2026-01-04"), ct);
+            if (state == "changed")
+            {
+                await ExecAsync(source, InsertHourSql("2026-01-01 11:05:00"), ct);
+            }
+
+            await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoHourlyView, "2026-01-01", "2026-01-02"), ct);
+            var start = new DateTime(2025, 12, 31, 12, 0, 0, DateTimeKind.Utc);
+            const string Panel = "\"measure\":\"query_executions\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"query_hash\"],\"viz\":\"table\"";
+
+            for (var refreshed = false; ; refreshed = true)
+            {
+                var answer = await SpecAsync(source, "\"source\":\"query_stats\"," + Panel, start, Anchor, ct);
+                AssertClose(
+                    await RawGroupsAsync(source, "query_hash", "sum(delta_execution_count)", start, Anchor, ct),
+                    answer["rows"]!.AsArray().Select(r => ((string)r!["query_hash"]!, r["value"]!.GetValue<double>())));
+                Assert.True(ReadsTheIoDaily(answer), (string)answer["sql"]!);
+                var coverage = await TimescaleSupport.DetectRollupCoverageAsync(source, await TimescaleSupport.DetectRollupsAsync(source, ct), ct);
+                Assert.Equal(
+                    (new DateTime(2026, 1, refreshed ? 1 : 2), new DateTime(2026, 1, 4)),
+                    coverage.IoWholeDays(TimescaleSupport.QueryStatsIntervalDailyView, start, HourlyEnd));
+                if (refreshed)
+                {
+                    return;
+                }
+
+                await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoDailyView, "2026-01-01", "2026-01-02"), ct);
+            }
+        }, refreshIoDaily: false);
+
+    private static string InsertHourSql(string at) => $@"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+    execution_count, total_worker_time, total_elapsed_time, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+VALUES (1, TIMESTAMP '{at}', 2, 'EdgeServer2', 'AppDb1', '0xHASH1', '0xHANDLE1', 1, 1, 1, 100000, 7, 9, 1200)";
+
+    private static string RefreshSql(string view, string from, string to) =>
+        $"CALL refresh_continuous_aggregate('collect.{view}'::regclass, TIMESTAMP '{from}', TIMESTAMP '{to}')";
+
+    private static async Task ExecAsync(NpgsqlDataSource source, string sql, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>#13613: a series by day has one row per day either way. A series by hour needs the hours.</summary>
+    [Theory]
+    [InlineData("day", true)]
+    [InlineData("hour", false)]
+    public async Task ASeries_ReadsTheDailyOnlyWhenItsBucketIsADay(string bucket, bool daily) =>
+        await RunAsync(async (source, ct) =>
+        {
+            var answer = await PanelJsonAsync(source, "\"aggregate\":\"sum\",\"timeBucket\":\"" + bucket + "\",\"viz\":\"line\"", FirstEvening, Anchor, ct);
+
+            Assert.Equal(daily, ReadsTheIoDaily(answer));
+            var raw = await RawGroupsAsync(source, $"date_trunc('{bucket}', collection_time)", "sum(delta_execution_count)", FirstEvening, Anchor, ct);
+            Assert.Equal(raw.Select(r => r.Value).Order(), answer["rows"]!.AsArray().Select(r => r!["value"]!.GetValue<double>()).Order());
+        });
+
+    /// <summary>#13613: one whole day, or none, stays on the hours.</summary>
+    [Theory]
+    [InlineData(24)]
+    [InlineData(48)]
+    public async Task APanelWithFewerThanTwoWholeDays_DoesNotReadTheDaily(int hours) =>
+        await RunAsync(async (source, ct) =>
+        {
+            var end = FirstEvening.AddHours(hours);
+            var answer = await PanelAsync(source, "sum", FirstEvening, end, ct);
+
+            Assert.Contains("_hourly", (string)answer["sql"]!, StringComparison.Ordinal);
+            Assert.False(ReadsTheIoDaily(answer), (string)answer["sql"]!);
+            Assert.Equal(await RawAsync(source, "sum", FirstEvening, end, ct), Value(answer)!.Value, 6);
+        });
+
+    /// <summary>#13613: where the hours come from the frozen interval hourly below the io hourly's first hour, the daily answers from the first day the
+    /// io hourly holds whole.</summary>
+    [Theory]
+    [InlineData("query_stats", "query_executions")]
+    [InlineData("procedure_stats", "proc_executions")]
+    public void AStitchedHourlyRoute_TakesDaysOnlyAboveTheFirstWholeDayOfTheIoHourly(string source, string measure)
+    {
+        var now = new DateTime(2026, 1, 20, 12, 0, 0, DateTimeKind.Utc);
+        var old = now.AddDays(-30).Date;
+        var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
+        {
+            [source + "_hourly"] = old,
+            [source + "_interval_hourly"] = old,
+            [source + "_interval_daily"] = old,
+            [source + "_io_hourly"] = new DateTime(2026, 1, 15, 6, 0, 0, DateTimeKind.Utc),
+            [source + "_io_daily"] = new DateTime(2026, 1, 15, 0, 0, 0, DateTimeKind.Utc),
+        };
+        var ceilings = new Dictionary<string, DateTime>(StringComparer.Ordinal)
+        {
+            [source + "_hourly"] = now.AddHours(-4),
+            [source + "_interval_hourly"] = now.AddDays(-2),
+            [source + "_interval_daily"] = now.AddDays(-2).Date,
+            [source + "_io_hourly"] = now.AddHours(-4),
+            [source + "_io_daily"] = now.AddDays(-1).Date,
+        };
+        var coverage = new RollupCoverage(
+            floors, new Dictionary<string, DateTime>(StringComparer.Ordinal) { [source] = now.AddDays(-4) }, RollupAvailability.All, ceilings)
+        {
+            IoDailyUnsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal) { [source + "_io_daily"] = [] },
+        };
+        var (plan, error) = ComposeSpec.TryParsePanel(JsonNode.Parse(
+            "{\"source\":\"" + source + "\",\"measure\":\"" + measure + "\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"table\"}")!.AsObject(), []);
+        Assert.True(plan is not null, error);
+        var start = now.AddDays(-7);
+        var route = ComposeSourceRouter.Resolve(plan!, now, start, RollupAvailability.All, coverage);
+
+        var legs = ComposeRollupEdges.For(source, route, start, now, now, RollupAvailability.All, coverage, dayGrain: true)!.Legs!;
+
+        Assert.Equal(
+            [(start, new DateTime(2026, 1, 16)), (new DateTime(2026, 1, 16), new DateTime(2026, 1, 19)), (new DateTime(2026, 1, 19), now.AddHours(-4)), (now.AddHours(-4), now)],
+            legs.Select(l => (l.FromUtc, l.ToUtc)));
+        Assert.Equal(TimeSpan.FromDays(1), Assert.Single(legs, l => l.FromClause?.Contains(source + "_io_daily", StringComparison.Ordinal) == true).Grain);
+    }
+
+    /// <summary>Forty minutes into an hour raw still holds, and before the first whole day of the daily.</summary>
+    private static readonly DateTime FirstEvening = new(2026, 1, 1, 20, 40, 0, DateTimeKind.Utc);
+
+    private static bool ReadsTheIoDaily(JsonObject answer) => ((string)answer["sql"]!).Contains(TimescaleSupport.QueryStatsIoDailyView, StringComparison.Ordinal);
+
+    private static void AssertClose(IEnumerable<(string Group, double Value)> expected, IEnumerable<(string Group, double Value)> actual)
+    {
+        var left = expected.OrderBy(g => g.Group, StringComparer.Ordinal).ToList();
+        var right = actual.OrderBy(g => g.Group, StringComparer.Ordinal).ToList();
+        Assert.True(left.Count > 3, "the seed holds several groups");
+        Assert.Equal(left.Select(g => g.Group), right.Select(g => g.Group));
+        Assert.All(left.Zip(right), pair => Assert.Equal(pair.First.Value, pair.Second.Value, 9));
+    }
+
+    private static async Task<List<(string Group, double Value)>> RawGroupsAsync(
+        NpgsqlDataSource source, string group, string value, DateTime start, DateTime end, CancellationToken ct)
+    {
+        var groups = new List<(string Group, double Value)>();
+        await using var command = source.CreateCommand(
+            $"SELECT CAST({group} AS text), CAST({value} AS double precision) FROM collect.query_stats WHERE collection_time >= $1 AND collection_time <= $2 GROUP BY 1");
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(start, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(DateTime.SpecifyKind(end, DateTimeKind.Unspecified));
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            groups.Add((reader.GetString(0), reader.GetDouble(1)));
+        }
+
+        return groups;
+    }
 
     /// <summary>#13901: a series of sums says when its window starts or ends inside a bucket. An average is not lower for a shorter bucket.</summary>
     [Theory]
@@ -171,7 +344,7 @@ public sealed class ComposeRollupEdgesLiveTests
 
     /// <summary>Three rows an hour for six days, three on an old day, and the largest value in an hour no rollup holds. Two more servers add a row
     /// every 20 minutes for each of two databases and three hashes.</summary>
-    private static async Task RunAsync(Func<NpgsqlDataSource, CancellationToken, Task> check)
+    private static async Task RunAsync(Func<NpgsqlDataSource, CancellationToken, Task> check, bool refreshIoDaily = true)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), "Set DARLING_TEST_PG to run the #13400 live tests.");
         var ct = TestContext.Current.CancellationToken;
@@ -204,7 +377,7 @@ FROM generate_series(TIMESTAMP '2026-01-03 12:05:00', TIMESTAMP '2026-01-05 12:2
                 await seed.ExecuteNonQueryAsync(ct);
             }
 
-            foreach (var (view, end) in Hourlies.Select(v => (v, HourlyEnd)).Concat(Dailies.Select(v => (v, DailyEnd))))
+            foreach (var (view, end) in Hourlies.Select(v => (v, HourlyEnd)).Concat(Dailies.Where(v => refreshIoDaily || v != TimescaleSupport.QueryStatsIoDailyView).Select(v => (v, DailyEnd))))
             {
                 await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", rig.Connection);
                 refresh.Parameters.AddWithValue(new DateTime(2025, 9, 1));

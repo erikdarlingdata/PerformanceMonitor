@@ -118,11 +118,12 @@ public partial class TimeRangeSlicerControl : UserControl
     /// Loads slicer data. All timestamps must be UTC. The requested start and end set the span even when data is sparse.
     /// A narrowed selection survives a reload (<see cref="SlicerReloadSelection.Carry"/>) and is raised again through
     /// <see cref="RangeChanged"/>, because the host loaded the grid for the whole window.
-    /// <paramref name="collectedUtc"/> holds the collector's runs over the window. A strip of minutes breaks only where it has none, and any strip ends at the last good run when the newest failed.
+    /// <paramref name="collectedUtc"/> holds the collector's runs over the window. A strip of minutes breaks only where it has none (unless <paramref name="byIntervalStart"/>), and any strip ends at the last good run when the newest failed.
     /// <paramref name="storedStartUtc"/> is where the stored rows start when that is later than the window: a strip of hours has no line before it.
+    /// <paramref name="byIntervalStart"/> says that the read places a row at its interval's start, not its collection time: a strip of minutes then has only the minutes with a row (#13905).
     /// </summary>
     public void LoadData(List<TimeSliceBucket> data, string metricLabel,
-        DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60, StripRuns? collectedUtc = null, DateTime? storedStartUtc = null)
+        DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60, StripRuns? collectedUtc = null, DateTime? storedStartUtc = null, bool byIntervalStart = false)
     {
         // A narrowed selection is kept across a reload (auto-refresh) as its two instants, re-placed on the new span below.
         DateTime? prevStart = null, prevEnd = null;
@@ -135,7 +136,7 @@ public partial class TimeRangeSlicerControl : UserControl
         _requestedEndUtc = requestedStartUtc is { } from && requestedEndUtc is { } to ? StripSelection.WindowEnd(from, to, DateTime.UtcNow) : requestedEndUtc;
         _bucketMinutes = bucketMinutes;
         _data = FillEmptyBuckets(data, _requestedStartUtc, _requestedEndUtc, _bucketMinutes);
-        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc?.Looked, collectedUtc?.All, _requestedEndUtc, storedStartUtc);
+        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc?.Looked, collectedUtc?.All, _requestedEndUtc, storedStartUtc, byIntervalStart ? _requestedStartUtc : null);
         _emptyText = null;
         ShowSlicer();
         _metricLabel = metricLabel;
@@ -403,8 +404,9 @@ public partial class TimeRangeSlicerControl : UserControl
             foreach (var (start, count) in runs)
             {
                 /* One bucket between two gaps has no line of its own, so it is a stem from the baseline. */
-                ctx.BeginFigure(count == 1 ? new Point(linePoints[start].X, chartBottom) : linePoints[start], false, false);
-                if (count == 1) ctx.LineTo(linePoints[start], true, false);
+                var stemX = StripGaps.StemX(linePoints[start].X, w, HandleWidthPx);
+                ctx.BeginFigure(count == 1 ? new Point(stemX, chartBottom) : linePoints[start], false, false);
+                if (count == 1) ctx.LineTo(new Point(stemX, linePoints[start].Y), true, false);
                 for (int i = start + 1; i < start + count; i++) ctx.LineTo(linePoints[i], true, false);
             }
         }

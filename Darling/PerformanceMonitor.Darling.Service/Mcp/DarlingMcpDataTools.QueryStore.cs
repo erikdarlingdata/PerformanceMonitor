@@ -310,8 +310,7 @@ public sealed partial class DarlingMcpDataTools
             }
 
             var approximate = read.DailyDaysUsed > 0 && read.DailySpan is not null;
-            double Average(double value) => roundAverages ? Math.Round(value, 2) : value;
-            double AverageReads(double value) => roundAverages ? TrendPayloads.RoundRate(value, 2) : value;
+            double Average(double value) => roundAverages ? TrendPayloads.RoundRate(value, 2) : value;
             var result = rows.Select(r => new
             {
                 database_name = r.DatabaseName,
@@ -324,9 +323,9 @@ public sealed partial class DarlingMcpDataTools
                 execution_count = r.TotalExecutions,
                 avg_duration_ms = Average(r.AvgDurationMs), // #8902: two places for the MCP reply; the web route keeps full precision (roundAverages false)
                 avg_cpu_ms = Average(r.AvgCpuTimeMs),
-                avg_logical_reads = AverageReads(r.AvgLogicalReads),
+                avg_logical_reads = Average(r.AvgLogicalReads),
                 avg_logical_writes = Average(r.AvgLogicalWrites),
-                avg_physical_reads = AverageReads(r.AvgPhysicalReads),
+                avg_physical_reads = Average(r.AvgPhysicalReads),
                 avg_rowcount = Average(r.AvgRowcount),
                 last_execution_time = McpHelpers.FormatUtcInstant(r.LastExecutionTime),
                 query_text = full_text ? r.QueryText : McpHelpers.TruncateStatement(r.QueryText, previewLength),

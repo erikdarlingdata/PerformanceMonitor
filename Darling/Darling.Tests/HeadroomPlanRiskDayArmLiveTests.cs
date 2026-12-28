@@ -61,7 +61,7 @@ public sealed class HeadroomPlanRiskDayArmLiveTests
     /// A coverage with the interval and io hourlies over [<see cref="HourlyFloor"/>, <see cref="HourlyCeiling"/>) and the io daily from
     /// <see cref="DailyFloor"/> to below <paramref name="dailyCeiling"/>, so the route reads the io hourly alone and the io daily serves days.
     /// </summary>
-    private static RollupCoverage Coverage(DateTime? dailyFloor, DateTime dailyCeiling)
+    private static RollupCoverage Coverage(DateTime? dailyFloor, DateTime dailyCeiling, params (DateTime From, DateTime To)[] unsettled)
     {
         var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
         {
@@ -79,7 +79,10 @@ public sealed class HeadroomPlanRiskDayArmLiveTests
             [TimescaleSupport.QueryStatsIoHourlyView] = HourlyCeiling,
             [TimescaleSupport.QueryStatsIoDailyView] = dailyCeiling,
         };
-        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings);
+        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings)
+        {
+            IoDailyUnsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsIoDailyView] = unsettled },
+        };
     }
 
     /// <summary>
@@ -323,6 +326,18 @@ VALUES (90, $3, $1, $2, 'Sales', '0xC01', '0xC01_SQL', 0, 400, 400000000, 1000, 
             DarlingHeadroomReader.PlanRiskDayRange(Coverage(DailyFloor, new DateTime(2026, 11, 28)), IoHourly, RollupFrom, RollupTo));
         Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(coverage, "collect." + TimescaleSupport.QueryStatsHourlyView + " AS f", RollupFrom, RollupTo));
         Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(coverage, null, RollupFrom, RollupTo));
+
+        /* #13613: the longest run of days with nothing left to rebuild. */
+        Assert.Equal((new DateTime(2026, 11, 23), new DateTime(2026, 11, 26)),
+            DarlingHeadroomReader.PlanRiskDayRange(
+                Coverage(DailyFloor, DailyCeiling, (new DateTime(2026, 11, 22, 5, 0, 0), new DateTime(2026, 11, 22, 6, 0, 0)), (DailyCeiling, DateTime.MaxValue)),
+                IoHourly, RollupFrom, RollupTo));
+        Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(Coverage(DailyFloor, DailyCeiling, (DateTime.MinValue, DateTime.MaxValue)), IoHourly, RollupFrom, RollupTo));
+        var unmeasured = new RollupCoverage(
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsIoDailyView] = DailyFloor },
+            new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All,
+            new Dictionary<string, DateTime>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsIoDailyView] = DailyCeiling });
+        Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(unmeasured, IoHourly, RollupFrom, RollupTo));
         Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(Coverage(null, DailyCeiling), IoHourly, RollupFrom, RollupTo));
         Assert.Null(DarlingHeadroomReader.PlanRiskDayRange(coverage, IoHourly, new DateTime(2026, 11, 21, 3, 0, 0), new DateTime(2026, 11, 21, 20, 0, 0)));
     }
