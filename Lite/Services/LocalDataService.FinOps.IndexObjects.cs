@@ -248,7 +248,7 @@ AND   collection_time = (SELECT MAX(collection_time) FROM {indexRelation} WHERE 
 
     /// <summary>The server's newest capture in <paramref name="table"/> (one database's with <paramref name="databaseName"/>) and the
     /// relation to read it from: the live table when it has one, else the archive view (#13973). Null when neither has one. Archival moves
-    /// only older rows out. The caller gives the time to its statement as a value, so DuckDB skips the archive files outside it.</summary>
+    /// only older rows out. The caller gives the time to its statement as a value, so DuckDB skips the row data of archive files outside it.</summary>
     private static async Task<(string Relation, DateTime? Newest)> NewestCaptureAsync(
         LockedConnection connection, string table, string timeColumn, int serverId, string? databaseName = null)
     {
