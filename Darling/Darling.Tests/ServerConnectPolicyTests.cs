@@ -911,6 +911,56 @@ public sealed class ConnectionFaultDispositionTests
             worker, [server, NewRunner(), "wait_stats", null, TestContext.Current.CancellationToken, false, null, null, null])!;
     }
 
+    /// <summary>
+    /// #13969: SqlClient can report a cancelled command as a SqlException. A run whose own token is cancelled ends as a
+    /// cancellation whatever was thrown: no log line for the collector, no liveness probe and no dropped runtime.
+    /// 0 reaches the general arm, 229 the permission arm. Uncancelled, the same exception is logged as a failure.
+    /// </summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(229, true)]
+    [InlineData(0, false)]
+    public async Task ARunThatFails_IsACancellationOnlyWhenItsTokenWasCancelled(int errorNumber, bool stopping)
+    {
+        var log = new CapturingTestLogger();
+        var worker = NewWorker(LivenessProbeOutcome.TimedOut, new WorkerLog(log));
+        var probes = 0;
+        worker.LivenessProbeOverride = (_, _) =>
+        {
+            probes++;
+            return Task.FromResult(LivenessProbeOutcome.TimedOut);
+        };
+        var runtime = SqlRuntime();
+        var server = new DarlingWorker.ServerLoopState { Config = runtime.Config, Runtime = runtime };
+        using var stop = new CancellationTokenSource();
+        worker.DispatchOverrideForTests = (_, _, _) =>
+        {
+            if (stopping)
+            {
+                stop.Cancel();
+            }
+
+            throw SqlExceptionFactory.Create(errorNumber, 11);
+        };
+        var runOne = typeof(DarlingWorker).GetMethod("RunOneAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+        var thrown = await Record.ExceptionAsync(() => (Task<int>)runOne.Invoke(
+            worker, [server, NewRunner(), "wait_stats", null, stop.Token, false, null, null, null])!);
+
+        Assert.Same(runtime, server.Runtime);
+        if (stopping)
+        {
+            Assert.IsAssignableFrom<OperationCanceledException>(thrown);
+            Assert.DoesNotContain("wait_stats", log.Joined, StringComparison.Ordinal);
+            Assert.Equal(0, probes);
+        }
+        else
+        {
+            Assert.Null(thrown);
+            Assert.Contains("wait_stats => ERROR", log.Joined, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task TheWorker_KeepsTheRuntime_WhenTheProbesOwnLoginTimesOut_AndACompletedRunEndsTheStreak()
     {
