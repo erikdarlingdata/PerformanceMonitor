@@ -114,7 +114,8 @@ public sealed class ViewerFinOpsNewestAnswerTests
         });
     }
 
-    /// <summary>#13957: the first load of Utilization says "Loading" in the panels it has not bound.</summary>
+    /// <summary>#13957: the first load of Utilization says "Loading" in the panels it has not bound, and so does the load after an answer without a
+    /// utilization row, which reads none of them.</summary>
     [Fact]
     public void AFirstUtilizationLoad_SaysLoadingInItsListsAndTrend()
     {
@@ -122,18 +123,19 @@ public sealed class ViewerFinOpsNewestAnswerTests
         {
             using var store = new HeldStore();
             var tab = NewTab(store, 0);
-            var held = store.Hold();
-            var load = Load(tab);
-            await held.Reached;
-
-            foreach (var name in new[] { "FinOpsTopTotalMessage", "FinOpsTopAvgMessage", "FinOpsProvisioningTrendMessage" })
+            var messages = new[] { "FinOpsTopTotalMessage", "FinOpsTopAvgMessage", "FinOpsProvisioningTrendMessage" }.Select(n => (TextBlock)tab.FindName(n)).ToList();
+            for (var i = 0; i < 2; i++)
             {
-                var message = (TextBlock)tab.FindName(name);
-                Assert.Equal((Visibility.Visible, ReadPart.LoadingText), (message.Visibility, message.Text));
-            }
+                var held = store.Hold();
+                var load = Load(tab);
+                await held.Reached;
+                Assert.All(messages, m => Assert.Equal((Visibility.Visible, ReadPart.LoadingText), (m.Visibility, m.Text)));
 
-            held.Open();
-            await load;
+                store.LetThrough();
+                held.Open();
+                await load;
+                Assert.All(messages, m => Assert.Equal(Visibility.Collapsed, m.Visibility));
+            }
         });
     }
 

@@ -278,21 +278,13 @@ public partial class FinOpsTab
         UpdateUtilizationSummary(null);
         FinOpsNoUtilizationMessage.Visibility = Visibility.Visible;
         FinOpsSummaryContent.Visibility = Visibility.Collapsed;
-        EmptyTopConsumers();
         EmptyDatabaseSizeChart();
-        FinOpsProvisioningTrendGrid.ItemsSource = null;
-        FinOpsTopTotalMessage.Visibility = FinOpsTopAvgMessage.Visibility = FinOpsProvisioningTrendMessage.Visibility = Visibility.Collapsed;
         MarkShown(FinOpsSummaryContent, server);
-        MarkShown(FinOpsTopTotalGrid, server);
-        MarkShown(FinOpsTopAvgGrid, server);
         MarkShown(FinOpsDbSizeChart, server);
-        MarkShown(FinOpsProvisioningTrendGrid, server);
-    }
-
-    private void EmptyTopConsumers()
-    {
-        FinOpsTopTotalGrid.ItemsSource = null;
-        FinOpsTopAvgGrid.ItemsSource = null;
+        /* Their reads did not run, so the next load is their first. */
+        ReadParts[FinOpsTopTotalGrid].Clear();
+        ReadParts[FinOpsTopAvgGrid].Clear();
+        ReadParts[FinOpsProvisioningTrendGrid].Clear();
     }
 
     private void EmptyDatabaseSizeChart()
