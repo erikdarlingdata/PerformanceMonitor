@@ -187,7 +187,7 @@ public sealed class WebTileTruthsTests
     {
         var x = Run().GetProperty("masterFigures");
         Assert.False(x.TryGetProperty("error", out var error), "the master-figures cases of the tile-truths harness failed: " + error);
-        foreach (var tab in new[] { "overview", "waits", "cpu", "memory", "blocking", "io", "iotrends" })
+        foreach (var tab in new[] { "overview", "waits", "cpu", "memory", "blocking", "io", "iotrends", "activity" })
         {
             var strip = Assert.Single(x.GetProperty("marked").GetProperty(tab).EnumerateArray(), s => s.GetProperty("text").GetString()!.Contains("LINE", StringComparison.Ordinal));
             Assert.Equal("WHOLE", strip.GetProperty("title").GetString());

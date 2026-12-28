@@ -266,8 +266,8 @@ public partial class RemoteCollectorService
             }
         }
 
-        /* #8146: only the deadlocks collector reads this flag (it skips ring-buffer loss accounting for a logical-server
-           registration). The catalog is the one the connection string gets (ServerConnection.BuildConnectionString: DatabaseName, else
+        /* #8146, #13667: the deadlocks collector (no ring-buffer loss accounting for a logical-server registration) and the session collector (the time of
+           its first run over all databases) read this flag. The catalog is the one the connection string gets (ServerConnection.BuildConnectionString: DatabaseName, else
            master), read off the server itself: the credential resolver throws for an unconfirmed host, and that must not fail every
            collector's run. */
         var registeredAsLogicalServer = target.IsAzureSqlDb
