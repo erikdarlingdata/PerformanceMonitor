@@ -108,7 +108,7 @@ public sealed class WebBlockingSourceBehaviourTests
     public void ATrendThatCountsSeparateDatabases_SaysSo()
     {
         var noted = Run("separate").GetProperty("panels").EnumerateArray()
-            .Where(p => p.GetProperty("notices").EnumerateArray().Any(n => n.GetString()!.Contains("SEPARATE", System.StringComparison.Ordinal)))
+            .Where(p => p.GetProperty("notices").EnumerateArray().Any(n => n.GetString()!.Contains("included here", System.StringComparison.Ordinal)))
             .Select(p => p.GetProperty("title").GetString());
 
         Assert.Equal(["Blocked Process Report Trend", "Deadlock Trend"], noted);

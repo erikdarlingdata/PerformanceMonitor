@@ -140,8 +140,8 @@ VALUES ($1, $2, $3, $4, $5, 'p0', $6)", 3L, at, serverId, serverName, at,
         connection.Open();
         Exec(connection, "DELETE FROM blocked_process_reports WHERE server_id = $1", serverId);
         Exec(connection, @"
-INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status)
-VALUES ($1, $2, $3, $4, $5, 'HS', 70, 60, 12000, 'suspended')", 4L, at, serverId, serverName, at);
+INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, monitor_loop, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status)
+VALUES ($1, $2, $3, $4, 1, $5, 'HS', 70, 60, 12000, 'suspended')", 4L, at, serverId, serverName, at);
     }
 
     private static void Exec(DuckDBConnection connection, string sql, params object[] values)

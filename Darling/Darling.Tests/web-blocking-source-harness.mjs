@@ -107,9 +107,9 @@ const BODIES = {
   both: bodiesFor("blocked-process-report and DMV snapshot"),
   /* #13839: the lists are narrowed to a time without events, and the trends still count a separately monitored database. */
   separate: {
-    trend: { source: "blocked-process-report", separately_monitored_note: "SEPARATE", trend: ROWS },
+    trend: { source: "blocked-process-report", separately_monitored_note: "Separate databases are included here.", trend: ROWS },
     stats: { source: "blocked-process-report", blocking_duration: STAT_ROWS, deadlock_severity: [] },
-    deadlockTrend: { separately_monitored_note: "SEPARATE", trend: ROWS },
+    deadlockTrend: { separately_monitored_note: "Separate databases are included here.", trend: ROWS },
     blocking: { status: "empty", message: "No blocking." },
     deadlocks: { status: "empty", message: "No deadlocks." },
   },
