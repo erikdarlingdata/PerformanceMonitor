@@ -169,7 +169,7 @@ public partial class ServerTab : UserControl
 
     private int _waitStatsPickerGen;
 
-    private async System.Threading.Tasks.Task UpdateWaitStatsChartFromPickerAsync()
+    private async System.Threading.Tasks.Task DrawWaitStatsFromPickerAsync()
     {
         /* Bump a generation on entry; after each (now genuinely async) query, bail if a newer
            invocation has started — rapid checkbox toggling otherwise interleaves two runs and
@@ -260,15 +260,9 @@ public partial class ServerTab : UserControl
             ShowChartLegend(WaitStatsChart);
             WaitStatsChart.Refresh();
         }
-        catch (Exception ex) when (!ReadScope.IsCancelled)
+        catch (Exception) when (!ReadScope.IsCancelled && gen != _waitStatsPickerGen)
         {
-            /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
-            var status = PickerChartReadFailure.StatusText("wait-stats", ex, gen, _waitStatsPickerGen);
-            if (status is not null)
-            {
-                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, null);
-                ConnectionStatusText.Text = status;
-            }
+            /* A superseded run says nothing. The newest run's failure goes to UpdateWaitStatsChartFromPickerAsync. */
         }
     }
 
@@ -380,7 +374,7 @@ public partial class ServerTab : UserControl
 
     private int _memoryClerksPickerGen;
 
-    private async System.Threading.Tasks.Task UpdateMemoryClerksChartFromPickerAsync()
+    private async System.Threading.Tasks.Task DrawMemoryClerksFromPickerAsync()
     {
         var gen = ++_memoryClerksPickerGen;
         try
@@ -474,12 +468,9 @@ public partial class ServerTab : UserControl
                 MemoryClerksTopText.Text = "--";
             }
         }
-        catch (Exception ex) when (!ReadScope.IsCancelled)
+        catch (Exception) when (!ReadScope.IsCancelled && gen != _memoryClerksPickerGen)
         {
-            /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
-            var status = PickerChartReadFailure.StatusText("memory-clerks", ex, gen, _memoryClerksPickerGen);
-            if (status is not null)
-                ConnectionStatusText.Text = status;
+            /* A superseded run says nothing. The newest run's failure goes to UpdateMemoryClerksChartFromPickerAsync. */
         }
     }
 

@@ -758,7 +758,7 @@ public partial class ServerTab : UserControl
         switch (MainTabControl.SelectedIndex)
         {
             case 0: failedReads = await RefreshOverviewAsync(hoursBack, fromDate, toDate); break;
-            case 1: await RefreshWaitStatsAsync(hoursBack, fromDate, toDate); break;
+            case 1: failedReads = await RefreshWaitStatsAsync(hoursBack, fromDate, toDate); break;
             /* #11757: Query Store by Duration takes the pass's token, so a pass a newer request superseded stops; the other sub-tabs read as they always have. */
             case QueriesTabIndex:
                 failedReads = QueriesSubTabControl.SelectedIndex == QueryStoreByDurationSubTabIndex
@@ -766,10 +766,10 @@ public partial class ServerTab : UserControl
                     : await RefreshQueriesAsync(hoursBack, fromDate, toDate);
                 break;
             case 3: break; // Plan Viewer — no queries
-            case 4: await RefreshCpuAsync(hoursBack, fromDate, toDate); break;
-            case 5: await RefreshMemoryAsync(hoursBack, fromDate, toDate); break;
-            case 6: await RefreshFileIoAsync(hoursBack, fromDate, toDate); break;
-            case 7: await RefreshTempDbAsync(hoursBack, fromDate, toDate); break;
+            case 4: failedReads = await RefreshCpuAsync(hoursBack, fromDate, toDate); break;
+            case 5: failedReads = await RefreshMemoryAsync(hoursBack, fromDate, toDate); break;
+            case 6: failedReads = await RefreshFileIoAsync(hoursBack, fromDate, toDate); break;
+            case 7: failedReads = await RefreshTempDbAsync(hoursBack, fromDate, toDate); break;
             case BlockingTabIndex: await RefreshBlockingAsync(hoursBack, fromDate, toDate); break;
             case 9: await RefreshPerfmonAsync(hoursBack, fromDate, toDate); break;
             case 10: await RefreshRunningJobsAsync(hoursBack, fromDate, toDate); break;
@@ -852,18 +852,32 @@ public partial class ServerTab : UserControl
     /* ───────────────────────────── Per-tab refresh methods ───────────────────────────── */
 
     /// <summary>Tab 1 — Wait Stats</summary>
-    private async System.Threading.Tasks.Task RefreshWaitStatsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshWaitStatsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
         {
-            var waitTypesTask = Task.Run(() => _dataService.GetDistinctWaitTypesForPickerAsync(_serverId, hoursBack, fromDate, toDate));
-            await waitTypesTask;
-            PopulateWaitTypePicker(waitTypesTask.Result);
-            await UpdateWaitStatsChartFromPickerAsync();
+            var pick = _waitStatsPickerGen;
+            var (waitTypes, failure) = await ReadOrFailAsync("the wait types",
+                () => Task.Run(() => _dataService.GetDistinctWaitTypesForPickerAsync(_serverId, hoursBack, fromDate, toDate)));
+            if (ReadScope.IsCancelled) return null;
+            if (waitTypes is null)
+            {
+                /* A tick since this load began draws the new range itself. An older run is told that it is superseded. */
+                if (pick == _waitStatsPickerGen)
+                {
+                    _waitStatsPickerGen++;
+                    EmptyWaitStatsChart(failure!);
+                }
+
+                return failure;
+            }
+
+            PopulateWaitTypePicker(waitTypes);
+            return await UpdateWaitStatsChartFromPickerAsync();
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshWaitStatsAsync failed: {ex.Message}");
+            return LogReadFailure("the wait stats", ex);
         }
     }
 
@@ -1389,25 +1403,33 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>Tab 4 — CPU</summary>
-    private async System.Threading.Tasks.Task RefreshCpuAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshCpuAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
         {
             /* #8169: CPU Scheduler is a sub-tab of CPU now; both sub-tabs load when CPU is shown, as in the Viewer. #11847: their reads
                start together, each sub-tab paints when its own reads return. */
+            string? cpuFailure = null;
+            string? schedulerFailure = null;
             await LoadCpuTabAsync(
-                () => Task.Run(() => _dataService.GetCpuUtilizationAsync(_serverId, hoursBack, fromDate, toDate, frame: CpuTimeFrame.Utc)),
-                cpu => UpdateCpuChart(cpu, hoursBack, fromDate, toDate),
-                () => RefreshCpuSchedulerAsync(hoursBack, fromDate, toDate));
+                () => ReadOrFailAsync("the CPU utilization", () => Task.Run(() => _dataService.GetCpuUtilizationAsync(_serverId, hoursBack, fromDate, toDate, frame: CpuTimeFrame.Utc))),
+                cpu =>
+                {
+                    if (ReadScope.IsCancelled) return;
+                    UpdateCpuChart(cpu.Value ?? [], hoursBack, fromDate, toDate);
+                    ShowChartsRead(cpuFailure = cpu.Failure, CpuChart);
+                },
+                async () => schedulerFailure = await RefreshCpuSchedulerAsync(hoursBack, fromDate, toDate));
+            return JoinFailures(cpuFailure, schedulerFailure);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshCpuAsync failed: {ex.Message}");
+            return LogReadFailure("the CPU data", ex);
         }
     }
 
     /// <summary>Tab 5 — Memory</summary>
-    private async System.Threading.Tasks.Task RefreshMemoryAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshMemoryAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
         {
@@ -1416,95 +1438,149 @@ public partial class ServerTab : UserControl
             {
                 case 0: // Overview — memory stats + trend
                     /* #11847: the three reads start together and each part paints when its reads return. */
+                    var overview = new string?[3];
                     await LoadMemoryOverviewAsync(
-                        () => Task.Run(() => _dataService.GetLatestMemoryStatsAsync(_serverId)),
-                        () => Task.Run(() => _dataService.GetMemoryTrendAsync(_serverId, hoursBack, fromDate, toDate)),
-                        () => Task.Run(() => _dataService.GetMemoryGrantTrendAsync(_serverId, hoursBack, fromDate, toDate)),
-                        memStats => UpdateMemorySummary(memStats),
-                        (memTrend, memGrantTrend) => UpdateMemoryChart(memTrend, memGrantTrend, hoursBack, fromDate, toDate));
-                    break;
-                case 1: // Memory Clerks
-                    var clerkTypes = await Task.Run(() => _dataService.GetDistinctMemoryClerkTypesForPickerAsync(_serverId, hoursBack, fromDate, toDate));
+                        () => ReadOrFailAsync("the memory figures", () => Task.Run(() => _dataService.GetLatestMemoryStatsAsync(_serverId))),
+                        () => ReadOrFailAsync("the memory trend", () => Task.Run(() => _dataService.GetMemoryTrendAsync(_serverId, hoursBack, fromDate, toDate))),
+                        () => ReadOrFailAsync("the memory grant trend", () => Task.Run(() => _dataService.GetMemoryGrantTrendAsync(_serverId, hoursBack, fromDate, toDate))),
+                        memStats =>
+                        {
+                            if (ReadScope.IsCancelled) return;
+                            overview[0] = memStats.Failure;
+                            UpdateMemorySummary(memStats.Value);
+                            if (memStats.Failure is not null) MemoryCollectedText.Text = memStats.Failure;
+                        },
+                        (memTrend, memGrantTrend) =>
+                        {
+                            if (ReadScope.IsCancelled) return;
+                            (overview[1], overview[2]) = (memTrend.Failure, memGrantTrend.Failure);
+                            UpdateMemoryChart(memTrend.Value ?? [], memGrantTrend.Value, hoursBack, fromDate, toDate);
+                            ShowChartsRead(memTrend.Failure, MemoryChart);
+                            SetCardNote(MemoryChart, memGrantTrend.Failure, memGrantTrend.Failure);
+                        });
+                    return JoinFailures(overview);
+                case MemoryClerksSubTabIndex:
+                    var clerksPick = _memoryClerksPickerGen;
+                    var (clerkTypes, clerksFailure) = await ReadOrFailAsync("the memory clerk types",
+                        () => Task.Run(() => _dataService.GetDistinctMemoryClerkTypesForPickerAsync(_serverId, hoursBack, fromDate, toDate)));
+                    if (ReadScope.IsCancelled) return null;
+                    if (clerkTypes is null)
+                    {
+                        if (clerksPick == _memoryClerksPickerGen)
+                        {
+                            _memoryClerksPickerGen++;
+                            EmptyMemoryClerks(clerksFailure!);
+                        }
+
+                        return clerksFailure;
+                    }
+
                     PopulateMemoryClerkPicker(clerkTypes);
-                    await UpdateMemoryClerksChartFromPickerAsync();
-                    break;
+                    return await UpdateMemoryClerksChartFromPickerAsync();
                 case 2: // Memory Grants
-                    var grantChart = await Task.Run(() => _dataService.GetMemoryGrantChartDataAsync(_serverId, hoursBack, fromDate, toDate));
-                    UpdateMemoryGrantCharts(grantChart, hoursBack, fromDate, toDate);
-                    break;
+                    var (grantChart, grantsFailure) = await ReadOrFailAsync("the memory grants",
+                        () => Task.Run(() => _dataService.GetMemoryGrantChartDataAsync(_serverId, hoursBack, fromDate, toDate)));
+                    if (ReadScope.IsCancelled) return null;
+                    UpdateMemoryGrantCharts(grantChart ?? [], hoursBack, fromDate, toDate);
+                    ShowChartsRead(grantsFailure, MemoryGrantSizingChart, MemoryGrantActivityChart);
+                    return grantsFailure;
                 case 3: // Memory Pressure Events
-                    var pressureEvents = await Task.Run(() => _dataService.GetMemoryPressureEventsAsync(_serverId, hoursBack, fromDate, toDate));
+                    var (pressureEvents, pressureFailure) = await ReadOrFailAsync("the memory pressure events",
+                        () => Task.Run(() => _dataService.GetMemoryPressureEventsAsync(_serverId, hoursBack, fromDate, toDate)));
+                    if (ReadScope.IsCancelled) return null;
+                    if (pressureEvents is null)
+                    {
+                        EmptyMemoryPressureEvents(pressureFailure!, hoursBack, fromDate, toDate);
+                        return pressureFailure;
+                    }
+
                     UpdateMemoryPressureEventsChart(pressureEvents, hoursBack, fromDate, toDate);
                     /* #4966: where the stored events start, over the SAME UTC window the chart read. */
                     await ShowEmptyPanelWatchedAsync(MemoryPressureEventsNoDataMessage, MemoryPressureEventsWindowTruncatedBanner,
                         () => RefreshMemoryPressureEventsBannerAsync(pressureEvents.Count(e => e.MemoryIndicatorsProcess >= 2 || e.MemoryIndicatorsSystem >= 2), hoursBack, fromDate, toDate));
                     break;
                 case 4: // Plan Cache (#8169: under Memory, as in the Viewer)
-                    await RefreshPlanCacheAsync(hoursBack, fromDate, toDate);
-                    break;
+                    return await RefreshPlanCacheAsync(hoursBack, fromDate, toDate);
                 case 5: // Resource Semaphore
-                    await LoadResourceSemaphoreAsync(hoursBack, fromDate, toDate);
-                    break;
+                    return await LoadResourceSemaphoreAsync(hoursBack, fromDate, toDate);
             }
+
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshMemoryAsync failed: {ex.Message}");
+            return LogReadFailure("the memory data", ex);
         }
     }
 
     /// <summary>Tab 6 — File I/O</summary>
-    private async System.Threading.Tasks.Task RefreshFileIoAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshFileIoAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
         {
-            var fileIoTrendTask = Helpers.MethodProfiler.TimeAsync("FileIo.LatencyTrend", () => Task.Run(() => _dataService.GetFileIoLatencyTrendAsync(_serverId, hoursBack, fromDate, toDate, databaseNames: SelectedDatabaseFilter)));
-            var fileIoThroughputTask = Helpers.MethodProfiler.TimeAsync("FileIo.ThroughputTrend", () => Task.Run(() => _dataService.GetFileIoThroughputTrendAsync(_serverId, hoursBack, fromDate, toDate, databaseNames: SelectedDatabaseFilter)));
+            var fileIoTrendTask = Helpers.MethodProfiler.TimeAsync("FileIo.LatencyTrend", () => ReadOrFailAsync("the file I/O latency", () => Task.Run(() => _dataService.GetFileIoLatencyTrendAsync(_serverId, hoursBack, fromDate, toDate, databaseNames: SelectedDatabaseFilter))));
+            var fileIoThroughputTask = Helpers.MethodProfiler.TimeAsync("FileIo.ThroughputTrend", () => ReadOrFailAsync("the file I/O throughput", () => Task.Run(() => _dataService.GetFileIoThroughputTrendAsync(_serverId, hoursBack, fromDate, toDate, databaseNames: SelectedDatabaseFilter))));
 
             await System.Threading.Tasks.Task.WhenAll(fileIoTrendTask, fileIoThroughputTask);
 
-            UpdateFileIoCharts(fileIoTrendTask.Result, hoursBack, fromDate, toDate);
-            UpdateFileIoThroughputCharts(fileIoThroughputTask.Result, hoursBack, fromDate, toDate);
+            if (ReadScope.IsCancelled) return null;
+
+            var (latency, latencyFailure) = fileIoTrendTask.Result;
+            var (throughput, throughputFailure) = fileIoThroughputTask.Result;
+            UpdateFileIoCharts(latency ?? [], hoursBack, fromDate, toDate);
+            UpdateFileIoThroughputCharts(throughput ?? [], hoursBack, fromDate, toDate);
             /* #9099: a SQL Server older than the supported floor does not run file_io_stats, so the empty charts say why. */
-            ShowEngineGap(FileIoNoDataMessage, "file_io_stats", fileIoTrendTask.Result.Count, engineAxisOnly: true);
-            ShowEngineGap(FileIoThroughputNoDataMessage, "file_io_stats", fileIoThroughputTask.Result.Count, engineAxisOnly: true);
+            ShowEngineGap(FileIoNoDataMessage, "file_io_stats", latency?.Count ?? 0, engineAxisOnly: true);
+            ShowEngineGap(FileIoThroughputNoDataMessage, "file_io_stats", throughput?.Count ?? 0, engineAxisOnly: true);
+            ShowChartsRead(FileIoNoDataMessage.Visibility == System.Windows.Visibility.Visible ? null : latencyFailure, FileIoReadChart, FileIoWriteChart);
+            ShowChartsRead(FileIoThroughputNoDataMessage.Visibility == System.Windows.Visibility.Visible ? null : throughputFailure, FileIoReadThroughputChart, FileIoWriteThroughputChart);
             SilenceChartsUnder(FileIoNoDataMessage, FileIoReadChart, FileIoWriteChart);
             SilenceChartsUnder(FileIoThroughputNoDataMessage, FileIoReadThroughputChart, FileIoWriteThroughputChart);
+            return JoinFailures(latencyFailure, throughputFailure);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshFileIoAsync failed: {ex.Message}");
+            return LogReadFailure("the file I/O data", ex);
         }
     }
 
     /// <summary>Tab 7 — TempDB</summary>
-    private async System.Threading.Tasks.Task RefreshTempDbAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshTempDbAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
         {
-            var tempDbTask = Helpers.MethodProfiler.TimeAsync("TempDb.Trend", () => Task.Run(() => _dataService.GetTempDbTrendAsync(_serverId, hoursBack, fromDate, toDate)));
-            var tempDbFileIoTask = Helpers.MethodProfiler.TimeAsync("TempDb.FileIoTrend", () => Task.Run(() => _dataService.GetTempDbFileIoTrendAsync(_serverId, hoursBack, fromDate, toDate)));
+            var tempDbTask = Helpers.MethodProfiler.TimeAsync("TempDb.Trend", () => ReadOrFailAsync("the tempdb usage", () => Task.Run(() => _dataService.GetTempDbTrendAsync(_serverId, hoursBack, fromDate, toDate))));
+            var tempDbFileIoTask = Helpers.MethodProfiler.TimeAsync("TempDb.FileIoTrend", () => ReadOrFailAsync("the tempdb file latency", () => Task.Run(() => _dataService.GetTempDbFileIoTrendAsync(_serverId, hoursBack, fromDate, toDate))));
             /* #8881: who holds the oldest open tempdb log transaction as of the chart's newest collection. */
+            string? holderFailure = null;
             var tempDbHolderTask = TempDbLogHolderLine.CaptionOrUnreadAsync(
                 Helpers.MethodProfiler.TimeAsync("TempDb.LogHolder", () => Task.Run(() => _dataService.GetNewestTempDbLogHolderAsync(_serverId, hoursBack, fromDate, toDate))),
-                ex => AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The tempdb log holder could not be read, so it is shown as not known: {ex.Message}"),
+                ex => holderFailure = LogReadFailure("the tempdb log holder", ex),
                 ReadScope.Current);
 
             await System.Threading.Tasks.Task.WhenAll(tempDbTask, tempDbFileIoTask, tempDbHolderTask);
 
-            UpdateTempDbChart(tempDbTask.Result, hoursBack, fromDate, toDate);
+            if (ReadScope.IsCancelled) return null;
+
+            var (usage, usageFailure) = tempDbTask.Result;
+            var (tempDbLatency, tempDbLatencyFailure) = tempDbFileIoTask.Result;
+            UpdateTempDbChart(usage ?? [], hoursBack, fromDate, toDate);
             SetCardNote(TempDbChart, tempDbHolderTask.Result.Short, tempDbHolderTask.Result.Full);
-            UpdateTempDbSizeChart(tempDbTask.Result, hoursBack, fromDate, toDate);
-            UpdateTempDbFileIoChart(tempDbFileIoTask.Result, hoursBack, fromDate, toDate);
-            await ShowTempDbOutcomeAsync(tempDbTask.Result.Count, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
+            UpdateTempDbSizeChart(usage ?? [], hoursBack, fromDate, toDate);
+            UpdateTempDbFileIoChart(tempDbLatency ?? [], hoursBack, fromDate, toDate);
             (TempDbFileIoNoDataMessage.Text, TempDbFileIoNoDataMessage.Visibility) =
-                TempDbFileIoGapState(_server.DisplayName, _isAzureSqlDatabase, tempDbFileIoTask.Result.Count);
+                TempDbFileIoGapState(_server.DisplayName, _isAzureSqlDatabase, tempDbLatency?.Count ?? 0);
+            ShowChartsRead(usageFailure, TempDbChart, TempDbSizeChart);
+            ShowChartsRead(TempDbFileIoNoDataMessage.Visibility == System.Windows.Visibility.Visible ? null : tempDbLatencyFailure, TempDbFileIoChart);
+            /* The outcome note explains a range with no rows. A failed read (any count above 0) does not know that there are none. */
+            await ShowTempDbOutcomeAsync(usage?.Count ?? 1, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
             SilenceChartsUnder(TempDbNoDataMessage, TempDbChart);
             SilenceChartsUnder(TempDbFileIoNoDataMessage, TempDbFileIoChart);
+            return JoinFailures(usageFailure, tempDbLatencyFailure, holderFailure);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshTempDbAsync failed: {ex.Message}");
+            return LogReadFailure("the tempdb data", ex);
         }
     }
 

@@ -93,27 +93,33 @@ public partial class ServerTab : UserControl
         }
     }
 
-    internal async Task LoadResourceSemaphoreAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    internal async Task<string?> LoadResourceSemaphoreAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         try
         {
-            var window = Task.Run(() => _dataService.GetResourceSemaphoreWindowAsync(_serverId, hoursBack, fromDate, toDate));
-            var latest = Task.Run(() => _dataService.GetResourceSemaphoreSnapshotAsync(_serverId, hoursBack, fromDate, toDate));
-            await Task.WhenAll(window, latest);
-            EmptyState.SetText(ResourceSemaphorePressureGrid, "No resource semaphore data.");
-            EmptyState.SetText(ResourceSemaphoreGrid, "No resource semaphore data.");
-            _semaphorePressureFilterMgr!.UpdateData(window.Result.ConvertAll(r => new ResourceSemaphorePressureGridRow(r)));
-            _semaphoreFilterMgr!.UpdateData(latest.Result.ConvertAll(r => new ResourceSemaphoreSnapshotGridRow(r)));
-            ResourceSemaphoreCollectedText.Text = SnapshotCollectedText(latest.Result.Count > 0 ? latest.Result[0].CollectionTime : null, GetPickerZone(), "--");
+            var windowTask = ReadOrFailAsync("the resource semaphore pressure", () => Task.Run(() => _dataService.GetResourceSemaphoreWindowAsync(_serverId, hoursBack, fromDate, toDate)));
+            var latestTask = ReadOrFailAsync("the resource semaphore snapshot", () => Task.Run(() => _dataService.GetResourceSemaphoreSnapshotAsync(_serverId, hoursBack, fromDate, toDate)));
+            await Task.WhenAll(windowTask, latestTask);
+            if (ReadScope.IsCancelled) return null;
+
+            var (window, windowFailure) = windowTask.Result;
+            var (latest, latestFailure) = latestTask.Result;
+            EmptyState.SetText(ResourceSemaphorePressureGrid, windowFailure ?? "No resource semaphore data.");
+            EmptyState.SetText(ResourceSemaphoreGrid, latestFailure ?? "No resource semaphore data.");
+            _semaphorePressureFilterMgr!.UpdateData((window ?? []).ConvertAll(r => new ResourceSemaphorePressureGridRow(r)));
+            _semaphoreFilterMgr!.UpdateData((latest ?? []).ConvertAll(r => new ResourceSemaphoreSnapshotGridRow(r)));
+            ResourceSemaphoreCollectedText.Text = SnapshotCollectedText(latest?.Count > 0 ? latest[0].CollectionTime : null, GetPickerZone(), "--");
+            return JoinFailures(windowFailure, latestFailure);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] Resource Semaphore read failed: {ex.Message}");
-            EmptyState.SetText(ResourceSemaphorePressureGrid, "The resource semaphore data could not be read. See the log.");
-            EmptyState.SetText(ResourceSemaphoreGrid, "The resource semaphore data could not be read. See the log.");
+            var failure = LogReadFailure("the resource semaphore data", ex);
+            EmptyState.SetText(ResourceSemaphorePressureGrid, failure);
+            EmptyState.SetText(ResourceSemaphoreGrid, failure);
             _semaphorePressureFilterMgr!.UpdateData(new List<ResourceSemaphorePressureGridRow>());
             _semaphoreFilterMgr!.UpdateData(new List<ResourceSemaphoreSnapshotGridRow>());
             ResourceSemaphoreCollectedText.Text = "--";
+            return failure;
         }
     }
 
