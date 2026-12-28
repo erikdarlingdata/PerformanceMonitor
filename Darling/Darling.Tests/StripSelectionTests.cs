@@ -219,22 +219,22 @@ public sealed class StripSelectionTests
     }
 
     /// <summary>#13851: the reports keep failing. The strip goes on while the snapshots still look on their own slower schedule, as the chart does, and it
-    /// ends at the last good snapshot once those stopped too.</summary>
+    /// ends at the last good snapshot once those stopped too. The range ends at 00:08, eight minutes into an hour with no snapshot yet.</summary>
     [Fact]
     public void FailedReports_DoNotEndTheStrip_WhileTheSnapshotsStillLook()
     {
         var day = DayStart.Date;
-        var hours = Enumerable.Range(0, 24).Select(i => day.AddHours(i)).ToList();
+        var hours = Enumerable.Range(0, 25).Select(i => day.AddHours(i)).ToList();
         System.Collections.Generic.List<(int, int)> Runs(int lastSnapshotMinute)
         {
-            var failed = Enumerable.Range(0, 288).Select(i => day.AddMinutes(5 * i + 4)).ToList();
-            var snapshots = Enumerable.Range(0, 96).Select(i => day.AddMinutes(15 * i)).Where(t => t <= day.AddMinutes(lastSnapshotMinute)).ToList();
+            var failed = Enumerable.Range(0, 289).Select(i => day.AddMinutes(5 * i + 4)).ToList();
+            var snapshots = Enumerable.Range(0, 96).Select(i => day.AddMinutes(15 * i + 10)).Where(t => t <= day.AddMinutes(lastSnapshotMinute)).ToList();
             var runs = StripRuns.Together([new([], failed), new(snapshots, snapshots)])!;
-            return StripGaps.RunsOverFilledBuckets(hours, [hours[2]], 60, runs.Looked, runs.All, day.AddDays(1));
+            return StripGaps.RunsOverFilledBuckets(hours, [hours[2]], 60, runs.Looked, runs.All, day.AddMinutes(1448));
         }
 
-        Assert.Equal(new[] { (0, 24) }, Runs(1425));
-        Assert.Equal(new[] { (0, 21) }, Runs(1200));
+        Assert.Equal(new[] { (0, 25) }, Runs(1435));
+        Assert.Equal(new[] { (0, 21) }, Runs(1210));
     }
 
     /// <summary>#13851: a range that ends on the hour has no bucket at its end, and one that ends inside an hour keeps that hour.</summary>
