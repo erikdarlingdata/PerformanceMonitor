@@ -188,7 +188,7 @@ public sealed class FailedReadClearsOtherTabsTests : IDisposable
         {
             var at = At(Day.AddHours(6).AddMinutes(i));
             sql.Add($"INSERT INTO perfmon_stats (collection_id, collection_time, server_id, server_name, object_name, counter_name, cntr_value, delta_cntr_value, sample_interval_seconds) VALUES ({i + 1}, {at}, {id}, 'S', 'SQLServer:SQL Statistics', 'Batch Requests/sec', {1000 * i}, 1000, 60)");
-            sql.Add($"INSERT INTO latch_stats (collection_id, collection_time, server_id, server_name, latch_class, waiting_requests_count, wait_time_ms, max_wait_time_ms) VALUES ({i + 1}, {at}, {id}, 'S', 'ACCESS_METHODS_DATASET_PARENT', {i}, {i * 1000}, 1)");
+            sql.Add($"INSERT INTO latch_stats (collection_id, collection_time, server_id, server_name, latch_class, waiting_requests_count, wait_time_ms, max_wait_time_ms, delta_wait_time_ms) VALUES ({i + 1}, {at}, {id}, 'S', 'ACCESS_METHODS_DATASET_PARENT', {i}, {i * 1000}, 1, 1000)");
             sql.Add($"INSERT INTO session_summary_stats (collection_id, collection_time, server_id, server_name, total_sessions, running_sessions, sleeping_sessions, background_sessions, dormant_sessions, idle_sessions_over_30min, sessions_waiting_for_memory, databases_with_connections, top_application_name, top_application_connections, top_host_name, top_host_connections) VALUES ({i + 1}, {at}, {id}, 'S', 10, 2, 8, 0, 0, 0, 0, 1, 'App', 5, 'Host', 5)");
         }
 
