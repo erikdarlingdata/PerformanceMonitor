@@ -40,6 +40,7 @@ public sealed class ReadPartPickTests
         part.Reading("a, 7 days", "a");
         part.Bound(serverId: 1, at: 1);
         var before = emptied;
+        Assert.Equal(1, emptied);
 
         part.Reading("a, 30 days", "a");
         Assert.Equal(before, emptied);
