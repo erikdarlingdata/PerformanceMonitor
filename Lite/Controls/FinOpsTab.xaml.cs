@@ -920,7 +920,8 @@ public partial class FinOpsTab : UserControl
 
     /// <summary>
     /// Leaving the page stops its loads, and showing it is the one place that decides what loads again (#13891): the whole per-server load
-    /// when that is due (<see cref="FinOpsShowReloadPolicy"/>), then each load still owed because it was stopped, failed or found no rows.
+    /// when that is due (<see cref="FinOpsShowReloadPolicy"/>), then each load that was stopped, and the two size grids when their read
+    /// failed or found no rows.
     /// </summary>
     private void OnShownOrHidden()
     {

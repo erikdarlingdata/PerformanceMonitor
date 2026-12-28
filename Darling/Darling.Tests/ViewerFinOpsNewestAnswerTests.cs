@@ -293,6 +293,47 @@ public sealed class ViewerFinOpsNewestAnswerTests
         });
     }
 
+    /// <summary>#13891: an object growth read stopped behind the open index level is read again with it, because Back starts no read.</summary>
+    [Fact]
+    public void AnObjectGrowthReadStoppedBehindTheIndexes_IsReadAgainOnTheReturn()
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore();
+            var tab = NewTab(store, 2);
+            var window = new Window { Content = tab, Width = 1000, Height = 700, Left = 0, Top = 0 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                await Within(Drill(tab, "DrillFinOpsToObjectsAsync", "shown"));
+                var objects = (DataGrid)tab.FindName("FinOpsObjectGrowthDetailGrid");
+                var rows = Plant([objects]);
+                var held = store.Hold();
+                var objectRead = Drill(tab, "DrillFinOpsToObjectsAsync", "shown");
+                await Within(held.Reached);
+                var indexRead = Drill(tab, "DrillFinOpsToIndexesAsync", "shown", "dbo", "orders");
+
+                window.Content = null;
+                await Within(Task.WhenAll(objectRead, indexRead));
+                Assert.Same(rows, objects.ItemsSource);
+
+                store.LetThrough();
+                window.Content = tab;
+                await Within(tab.RefreshActiveSubTabAsync());
+                Assert.NotSame(rows, objects.ItemsSource);
+
+                rows = Plant([objects]);
+                await Within(tab.RefreshActiveSubTabAsync());
+                Assert.Same(rows, objects.ItemsSource);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
     /// <summary>#13891: leaving the page ends its running read, of one server or of the whole fleet, with no line and no rows. The load the shell
     /// asks for when the page is shown again reads once.</summary>
     [Theory]

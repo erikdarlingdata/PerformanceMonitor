@@ -203,6 +203,7 @@ public partial class MainWindow : Window
         PerfCastContent.StatusChanged += StatusWriterFor(PerfCastTabItem);
         AvailabilityGroupsContent.StatusChanged += StatusWriterFor(AvailabilityGroupsTabItem);
         FinOpsContent.StatusChanged += StatusWriterFor(FinOpsTab);
+        FinOpsContent.StoppedLoadDue += OnStoppedLoadDue;
         /* #8221: a calm card's border is read from the theme when the card is bound, so a theme change binds the cards again. */
         ThemeManager.ThemeChanged += _ => { if (_overviewCards.Count > 0) ApplyOverviewCardFilter(); };
         _preferences = _preferencesStore.Load();
@@ -1295,6 +1296,15 @@ public partial class MainWindow : Window
         await _refreshLanes.RunLaneWithReplayAsync(() => MainTabs.SelectedItem is TabItem { Content: ViewerServerTab }, LoadVisibleTabAsync);
     }
 
+    /// <summary>#13891: the tab on screen is back from the tray and hiding it stopped its load.</summary>
+    private async void OnStoppedLoadDue()
+    {
+        if (!_storeUnavailable)
+        {
+            await RefreshVisibleAsync();
+        }
+    }
+
     /// <summary>Loads the tab on screen. <paramref name="replay"/> is true on a lane pass a trigger asked for while an earlier pass ran
     /// (<see cref="ViewerRefreshLanes"/>): the PerfCast tab starts no load then when the earlier pass's load already answered its picks
     /// (#11075).</summary>
@@ -1418,6 +1428,7 @@ public partial class MainWindow : Window
         var serverTab = new ViewerServerTab(_dataService, server, _preferences, _serverStore);
         serverTab.ApplyTimeRangeRequested += OnApplyTimeRangeToAllRequested;
         serverTab.DisplayModeChanged += OnDisplayModeChanged;
+        serverTab.StoppedLoadDue += OnStoppedLoadDue;
 
         var tabItem = new TabItem
         {

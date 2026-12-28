@@ -42,12 +42,15 @@ internal sealed class PickedServerLoads
     }
 
     /// <summary>Cancels every load that runs now. The driver opens a connection for each cancel request, so CancelAsync keeps that off the UI thread.</summary>
-    internal void Leave()
+    /// <returns>True when a load ran.</returns>
+    internal bool Leave()
     {
         foreach (var (cancel, _) in _running)
         {
             _ = cancel.CancelAsync();
         }
+
+        return _running.Count > 0;
     }
 
     /// <summary>Ends when every cancelled load has ended, so the next server's reads do not run beside them. Null when there is none.</summary>

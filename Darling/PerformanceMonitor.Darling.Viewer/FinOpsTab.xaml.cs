@@ -111,20 +111,27 @@ public partial class FinOpsTab : UserControl
         };
         Unloaded += (_, _) => ThemeManager.ThemeChanged -= OnThemeChanged;
         /* A rebuild of the layout hides the tab for a moment, so the check waits until that has ended. */
-        IsVisibleChanged += (_, _) => _ = Dispatcher.InvokeAsync(StopLoadsIfHidden);
+        IsVisibleChanged += (_, _) => _ = Dispatcher.InvokeAsync(OnShownOrHidden);
     }
 
-    /// <summary>#13891: a page that was left reads nothing. The shell asks for the active sub-tab each time the page is shown, so a stopped load needs no note.</summary>
-    private void StopLoadsIfHidden()
-    {
-        if (IsVisible)
-        {
-            return;
-        }
+    /// <summary>#13891: the page is on screen again and hiding it stopped a load. A selection of the tab does not raise this, since the shell loads the
+    /// tab then. A window that comes back from the tray does.</summary>
+    internal event Action? StoppedLoadDue;
 
-        LeaveTheRefreshToTheShell();
-        _serverLoads.Leave();
-        _fleetLoads.Leave();
+    private bool _stoppedLoad;
+
+    private void OnShownOrHidden()
+    {
+        if (!IsVisible)
+        {
+            _stoppedLoad |= _refreshInFlight | _serverLoads.Leave() | _fleetLoads.Leave();
+            LeaveTheRefreshToTheShell();
+        }
+        else if (_stoppedLoad)
+        {
+            _stoppedLoad = false;
+            StoppedLoadDue?.Invoke();
+        }
     }
 
     /// <summary>#13798: the version store chart takes the colours of the theme in force. Its data, limits and ticks stay.</summary>
@@ -311,6 +318,7 @@ public partial class FinOpsTab : UserControl
             return;
         }
 
+        _stoppedLoad = false;
         if (_refreshInFlight)
         {
             _refreshRequested = true;
@@ -356,7 +364,11 @@ public partial class FinOpsTab : UserControl
     internal int FirstOpenSlowThresholdMs { get => _firstOpen.SlowThresholdMs; set => _firstOpen.SlowThresholdMs = value; }
 
     /// <summary>#8549: the shell calls this when it makes the tab visible, so a wait behind another tab's refresh counts in a slow first open's line.</summary>
-    internal void BeginFirstOpen() => _firstOpen.Begin();
+    internal void BeginFirstOpen()
+    {
+        _stoppedLoad = false; // the selection that calls this loads the tab
+        _firstOpen.Begin();
+    }
 
     /// <summary>#8549: the shell calls this when the fleet lane starts the tab's refresh.</summary>
     internal void FirstOpenRefreshStarted() => _firstOpen.RefreshStarted();

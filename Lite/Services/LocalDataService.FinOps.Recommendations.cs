@@ -111,7 +111,7 @@ SELECT @count;";
             var result = await command.ExecuteScalarAsync(ReadScope.Current);
             return result != null && result != DBNull.Value ? Convert.ToInt32(result) : 0;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Error("FinOps", $"Advanced AG detection failed: {ex.Message}", ex);
             onCheckFailed("Enterprise features", ex);

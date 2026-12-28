@@ -308,6 +308,7 @@ public partial class ViewerServerTab : UserControl
     /// the first load has begun. The tab's construction time is carried in as the clock's starting stretch.</summary>
     internal void BeginFirstOpen()
     {
+        _stoppedLoad = false; // the selection that calls this loads the tab
         if (_firstOpenTaken)
         {
             return;
@@ -483,6 +484,7 @@ public partial class ViewerServerTab : UserControl
     private async Task RefreshActiveInnerTabUnderDispatcherContextAsync()
     {
         _left = false;
+        _stoppedLoad = false;
         if (_refreshInFlight)
         {
             /* The pick is served by the load queued below, which has its own clock. */
@@ -565,7 +567,12 @@ public partial class ViewerServerTab : UserControl
                        (the reader switched tabs mid-load) is an ordinary load on its own clock. */
                     using (var pass = new CancellationTokenSource())
                     {
-                        if (_left) pass.Cancel();
+                        if (_left)
+                        {
+                            _stoppedLoad = true;
+                            pass.Cancel();
+                        }
+
                         _loadPass = pass;
                         _loadPassSurface = SubTabSurface();
                         _loadPassName = InnerTabLoadName(loadedTab, InnerTabHeaderAt(loadedTab));
