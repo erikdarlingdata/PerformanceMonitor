@@ -924,7 +924,8 @@ public static class DailySummarySql
     /// <summary>
     /// The daily that the hourly <paramref name="hourly"/> counts its closed days from (#10226), stitched at the io daily's
     /// <see cref="RollupCoverage.StitchFloor"/> where it starts after the window. <paramref name="ioDailyCut"/> splits an
-    /// interval hourly read at its cut (<see cref="RollupCoverage.DailyStitchIoLegOf"/>).
+    /// interval hourly read at its cut (<see cref="RollupCoverage.DailyStitchIoLegOf"/>). The io daily's newest days that are not
+    /// whole (<see cref="RollupCoverage.IoDailyNotWholeFrom"/>) are left out, so they are counted from the hourly.
     /// </summary>
     private static string HeldDailyFor(RollupCoverage coverage, string hourly, DateTime windowStartUtc, DateTime? ioDailyCut = null)
     {
@@ -940,6 +941,10 @@ public static class DailySummarySql
             return $"collect.{served}";
         }
 
+        /* #8604: invariant culture, so a host whose time separator is not a colon cannot spoil the literal. */
+        static string Literal(DateTime at) => string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss.ffffff}'");
+        var notWholeFrom = coverage.IoDailyNotWholeFrom(io);
+
         DateTime boundary;
         if (string.Equals(served, io, StringComparison.Ordinal) && ioDailyCut is DateTime cut)
         {
@@ -948,17 +953,19 @@ public static class DailySummarySql
         else if (!string.Equals(served, interval, StringComparison.Ordinal)
             || coverage.StitchFloor(io, RollupCoverage.StitchTier.Daily, windowStartUtc) is not DateTime ioBoundary)
         {
-            return $"collect.{served}";
+            return notWholeFrom is DateTime end && string.Equals(served, io, StringComparison.Ordinal)
+                ? $"(SELECT server_id, bucket, query_hash FROM collect.{io} WHERE bucket < {Literal(end)}) AS held_daily"
+                : $"collect.{served}";
         }
         else
         {
             boundary = ioBoundary;
         }
 
-        /* #8604: invariant culture, so a host whose time separator is not a colon cannot spoil the literal. */
-        var literal = string.Create(CultureInfo.InvariantCulture, $"TIMESTAMP '{boundary:yyyy-MM-dd HH:mm:ss.ffffff}'");
+        var literal = Literal(boundary);
+        var ioEnd = notWholeFrom is DateTime cutEnd ? $" AND bucket < {Literal(cutEnd)}" : string.Empty;
         return $"(SELECT server_id, bucket, query_hash FROM collect.{interval} WHERE bucket < {literal} "
-            + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{io} WHERE bucket >= {literal}) AS held_daily";
+            + $"UNION ALL SELECT server_id, bucket, query_hash FROM collect.{io} WHERE bucket >= {literal}{ioEnd}) AS held_daily";
     }
 
     /// <summary>

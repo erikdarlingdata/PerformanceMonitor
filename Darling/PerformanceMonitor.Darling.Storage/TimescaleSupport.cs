@@ -1871,9 +1871,34 @@ public sealed class RollupCoverage
     /// (<see cref="RollupMaterializationWatermark.GetAsync"/>), or null when unknown (#4605).
     /// <para>Buckets below it can still have holes (<see cref="TimescaleSupport.MaterializationHoleTargets"/>, #4301),
     /// so a caller needing a hole-free span calls <see cref="TimescaleSupport.HoleFreeThroughAsync"/>.</para>
+    /// <para>An io daily ends where its days stop being whole (<see cref="IoDailyNotWholeFrom"/>).</para>
     /// </summary>
     public DateTime? CeilingOf(string caggView) =>
-        _ceilingsByView.TryGetValue(caggView, out var ceiling) ? ceiling : null;
+        IoDailyNotWholeFrom(caggView) ?? (_ceilingsByView.TryGetValue(caggView, out var ceiling) ? ceiling : null);
+
+    /// <summary>
+    /// #13613: the first of the newest days that the io daily <paramref name="ioDaily"/> built before its io hourly had all of
+    /// their hours, or that changed since. Null when its newest day is whole, or when <see cref="IoDailyUnsettled"/> was not read.
+    /// </summary>
+    public DateTime? IoDailyNotWholeFrom(string ioDaily)
+    {
+        if (!IoDailyUnsettled.TryGetValue(ioDaily, out var unsettled)
+            || !_ceilingsByView.TryGetValue(ioDaily, out var ceiling)
+            || FloorOf(ioDaily) is not DateTime floor)
+        {
+            return null;
+        }
+
+        var hourly = TimescaleSupport.RollupCoverageProbeTargets.Single(t => string.Equals(t.View, ioDaily, StringComparison.Ordinal)).Source;
+        var hoursEnd = _ceilingsByView.TryGetValue(hourly, out var held) ? held : DateTime.MaxValue;
+        var end = ceiling.Date;
+        while (end > floor.Date && (hoursEnd < end || unsettled.Any(u => u.From < end && u.To > end.AddDays(-1))))
+        {
+            end = end.AddDays(-1);
+        }
+
+        return end < ceiling.Date ? end : null;
+    }
 
     /// <summary>
     /// The newest bucket holding a row in each legacy daily of <see cref="TimescaleSupport.SupersededDailyRollups"/>
