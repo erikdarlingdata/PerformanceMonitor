@@ -1350,6 +1350,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(stopped, end.AddSeconds(-1)), partial: false, wholeCovered: 3600);
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(end, to), partial: false);
         await AssertHourAsync(hole + ",x", partial: false);
+
+        /* #13932: a range the backfill gave up, beside a hole value that counts as none. */
+        await StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.LostKeyPrefix + Db, hole);
+        await AssertHourAsync(hole + ",x", partial: true);
     }
 
     /// <summary>

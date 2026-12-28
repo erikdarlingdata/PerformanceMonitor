@@ -296,10 +296,11 @@ SELECT state_key, state_value
 FROM collector_state
 WHERE server_id = $1
 AND   collector_name = $2
-AND   starts_with(state_key, $3)";
+AND   (starts_with(state_key, $3) OR starts_with(state_key, $4))";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.StateCollectorName });
         command.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.HoleKeyPrefix });
+        command.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.LostKeyPrefix });
 
         var holes = new List<(string, DateTime, DateTime)>();
         using var reader = await command.ExecuteReaderAsync();
