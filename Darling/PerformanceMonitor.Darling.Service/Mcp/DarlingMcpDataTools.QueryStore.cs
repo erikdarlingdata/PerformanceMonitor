@@ -562,7 +562,10 @@ public sealed partial class DarlingMcpDataTools
             return McpHelpers.FormatError("get_query_store_top", ex);
         }
 
-        var note = string.Join(" ", new[] { window.LeftOutNote, window.LateNote, window.SkippedNote }.Where(text => text.Length > 0));
+        /* A database without data has no figures that a skipped range could make too low. */
+        var late = window.Late.SelectMany(group => group.Databases).ToHashSet(StringComparer.Ordinal);
+        var withFigures = window with { Skipped = [.. window.Skipped.Where(name => !noData.Contains(name) && (!othersHaveNoData || late.Contains(name)))] };
+        var note = string.Join(" ", new[] { window.LeftOutNote, window.LateNote, withFigures.SkippedNote }.Where(text => text.Length > 0));
         var holder = reply;
         if ((string?)reply["status"] is "empty" or "unavailable")
         {
@@ -587,7 +590,7 @@ public sealed partial class DarlingMcpDataTools
 
         if (othersHaveNoData)
         {
-            holder["compared_databases"] = new JsonArray(window.Late.SelectMany(group => group.Databases).Except(noData).Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
+            holder["compared_databases"] = new JsonArray(late.Except(noData).Select(name => (JsonNode?)JsonValue.Create(name)).ToArray());
         }
 
         if (note.Length > 0 || noData.Count > 0)
