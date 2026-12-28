@@ -964,9 +964,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// The Critical tier is FIXED at 100: a job outrunning its own cadence compounds refresh lag.</summary>
     private readonly Func<int> _storeJobCadenceWarnPercent;
 
-    /* Availability Group edge state (#991), keyed by a COMPOSITE of serverId + the AG grain — an AG condition
-       is per replica (ag + replica) or per database (ag + database + replica), not per server, so one server's
-       two lagging databases must track (and recover) independently. Only the alert HISTORY is per server: every
+    /* Availability Group edge state (#991), keyed by the AG grain with no serverId (#1696) — an AG condition
+       is per replica (group id + replica) or per database (group id + database + replica), not per server, so one
+       server's two lagging databases must track (and recover) independently. Only the alert HISTORY is per server: every
        AG alert fires under the real server_id as its serverKey, so per-server delivery overrides (#1236), mute
        rules and history correlation keep working; the AG grain lives in the alert text. In-memory like every
        sibling condition — the restart replay protection is the deliverer's history-seeded cooldown. */
@@ -977,6 +977,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
        the open-disconnect history of every server, read once. */
     private readonly ConcurrentDictionary<string, bool> _agReplicaBaselined = new(StringComparer.Ordinal);
     private Lazy<Task<AlertHistoryStanding>>? _agDisconnectStanding;
+
+    /* #13872: per replica, the incident identity its open disconnect was sent under. An incident opened before the identity held
+       the group id is repeated and closed under the one it has. */
+    private readonly ConcurrentDictionary<string, string> _agOpenDisconnectIdentity = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activeAgSyncBehind = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _lastAgSyncBehindAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _agDatabaseSuspended = new(StringComparer.Ordinal);
@@ -998,7 +1002,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     internal const string DagLinkNotHealthyMetric = DagAlertPolicy.LinkNotHealthyMetric;
     internal const string DagLagMetric = DagAlertPolicy.LagMetric;
 
-    /// <summary>Which monitored server judges each Availability Group, and how good its view is (#1696). One owner per AG
+    /// <summary>Which monitored server judges each Availability Group, by the group's id (<c>AgGroupKey</c>), and how good its
+    /// view is (#1696). One owner per AG
     /// stops a fully-monitored 3-node AG reporting one failover three times, and a strictly better vantage (a secondary
     /// yielding to the primary) takes over. Fleet-level, so <see cref="Forget"/> deliberately does not drop it.</summary>
     private readonly ConcurrentDictionary<string, (int ServerId, AgVantage Vantage, DateTime SeenUtc)> _agAuthority =
