@@ -47,12 +47,6 @@ public partial class ServerTab : UserControl
         internal string? First => _all.TryPeek(out var first) ? ReadFailedText(first.What, first.Error) : null;
     }
 
-    private string LogReadFailure(string what, Exception ex)
-    {
-        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of {what} failed: {ex.Message}");
-        return ReadFailedText(what, ex);
-    }
-
     /// <summary>The status line after a read that a pick started on <paramref name="tabIndex"/>. Another tab's line is left alone.</summary>
     private void SayPickOutcome(int tabIndex, string? failure)
     {
