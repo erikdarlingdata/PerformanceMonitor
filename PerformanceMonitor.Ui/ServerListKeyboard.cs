@@ -114,7 +114,7 @@ public static class ServerListKeyboard
 
         /* The rows' containers exist only after layout, and layout can rebuild the rows once more (a rebuilt tag tree reports its selection then). */
         list.UpdateLayout();
-        if (FocusManager.GetFocusedElement(window) is Visual focused && focused != window && window.IsAncestorOf(focused) && !list.IsAncestorOf(focused))
+        if (FocusManager.GetFocusedElement(window) is Visual focused && IsOnAControlOf(window, focused) && !list.IsAncestorOf(focused))
         {
             return;
         }
@@ -132,6 +132,20 @@ public static class ServerListKeyboard
 
         list.Focus();
     }
+
+    /// <summary>Puts the focus back on <paramref name="before"/> after it was disabled. Focus that is on another control of the window stays there.</summary>
+    public static void RestoreFocus(Window window, UIElement? before)
+    {
+        if (before is not { IsVisible: true, IsEnabled: true }
+            || (FocusManager.GetFocusedElement(window) is Visual focused && focused != before && IsOnAControlOf(window, focused)))
+        {
+            return;
+        }
+
+        before.Focus();
+    }
+
+    private static bool IsOnAControlOf(Window window, Visual focused) => focused != window && window.IsAncestorOf(focused);
 
     private static UIElement? FirstFocusableIn(DependencyObject parent)
     {

@@ -509,6 +509,7 @@ public partial class ManageTagsWindow : Window
     internal async Task SaveAsync(Func<Task> write)
     {
         var focusedServer = FocusedServerId();
+        var focused = FocusManager.GetFocusedElement(this) as UIElement;
         TagWorkArea.IsEnabled = false;
         try
         {
@@ -517,7 +518,14 @@ public partial class ManageTagsWindow : Window
         finally
         {
             TagWorkArea.IsEnabled = true;
-            FocusServer(focusedServer);
+            if (focusedServer is null)
+            {
+                PerformanceMonitor.Ui.ServerListKeyboard.RestoreFocus(this, focused);
+            }
+            else
+            {
+                FocusServer(focusedServer);
+            }
         }
     }
 

@@ -529,6 +529,7 @@ public partial class ManageTagsWindow : Window
     private async Task<bool> WriteWhileWaitingAsync(string doing, string logAction, Func<Task> write, bool reloadAfterBusy = false, Action<string>? onBusy = null)
     {
         var focusedServer = FocusedServerId();
+        var focused = FocusManager.GetFocusedElement(this) as UIElement;
         TagWorkArea.IsEnabled = false;
         WriteWaitText.Text = StoreBusyReport.WaitingText(doing);
         WriteWaitText.Visibility = Visibility.Visible;
@@ -564,7 +565,14 @@ public partial class ManageTagsWindow : Window
         {
             WriteWaitText.Visibility = Visibility.Collapsed;
             TagWorkArea.IsEnabled = true;
-            FocusServer(focusedServer);
+            if (focusedServer is null)
+            {
+                PerformanceMonitor.Ui.ServerListKeyboard.RestoreFocus(this, focused);
+            }
+            else
+            {
+                FocusServer(focusedServer);
+            }
         }
     }
 
