@@ -589,7 +589,7 @@
                                                    Padding="8,4" FontWeight="Bold"
                                                    Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"/>
                                     </Border>
-                                    <Expander Header="Show CPU by database" IsExpanded="False" Margin="4,0,4,7">
+                                    <Expander x:Name="QueryStatsByDbPanel" Header="Show CPU by database" IsExpanded="False" Margin="4,0,4,7">
                                         <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
                                             <ui:MetricBarCards x:Name="QueryStatsByDbCards" Margin="4,4,4,8"/>
                                         </ScrollViewer>

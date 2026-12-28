@@ -106,6 +106,11 @@ public sealed class LiteQueryTagReadsTests : IClassFixture<SharedDuckDbFixture>
 
         Assert.Equal([TaggedHash, ChildHash], (await TopAsync("a", 10)).Select(r => r.Hash).ToArray());
         Assert.Equal([HotHash], (await TopAsync("untagged", 10)).Select(r => r.Hash).ToArray());
+
+        /* #13956: the CPU by database keeps to the same rows, beside a database filter too. */
+        async Task<double> CpuMsAsync(string tag) => Assert.Single(await _service.GetCpuByDatabaseForGridAsync(
+            Server, DateTime.UtcNow.AddHours(-24), DateTime.UtcNow, databaseNames: ["db1"], tags: await _service.GetQueryTagReadScopeAsync(Server, tag))).CpuMs;
+        Assert.Equal((6_000, 9_000), (await CpuMsAsync("a"), await CpuMsAsync("untagged")));
     }
 
     [Fact]

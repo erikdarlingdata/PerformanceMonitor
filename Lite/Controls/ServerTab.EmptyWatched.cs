@@ -397,6 +397,7 @@ public partial class ServerTab : UserControl
                 break;
             case TopQueriesByDurationSubTabIndex:
                 _queryStatsFilterMgr!.UpdateData([]);
+                _cpuByDatabase?.Fail(PerformanceMonitor.Ui.EmptyState.NotLoadedText);
                 _queryStatsRowCount = RowsNotKnown;
                 QueryStatsWindowTruncatedBanner.Visibility = Visibility.Collapsed;
                 break;

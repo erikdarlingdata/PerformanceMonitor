@@ -48,6 +48,7 @@ public sealed class ViewerOlderAnswerTests
         internal readonly TimeRangeSlicerControl Strip;
         internal readonly List<(Action Answer, Action Fail)> StripReads = [];
         internal readonly List<(DateTime Start, Action<object?> Answer, Action<Exception> Fail)> Reads = [];
+        internal readonly List<(DateTime Start, TaskCompletionSource<IReadOnlyList<DatabaseCpu>> Read)> CpuReads = [];
         internal readonly List<Action<object>> Comparisons = [];
         internal readonly List<Action> ComparisonFailures = [];
         internal readonly List<string> Statuses = [];
@@ -62,6 +63,11 @@ public sealed class ViewerOlderAnswerTests
             _tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
             {
                 TopQueriesGrid = (start, _) => Hold(start, row => new ViewerRoutedRead<ViewerQueryStatsRow>(Rows<ViewerQueryStatsRow>(row), "raw", null)),
+                TopQueriesCpuByDatabase = (start, _) =>
+                {
+                    CpuReads.Add((start, new()));
+                    return CpuReads[^1].Read.Task;
+                },
                 TopProceduresGrid = (start, _) => Hold(start, row => new ViewerRoutedRead<ViewerProcedureStatsRow>(Rows<ViewerProcedureStatsRow>(row), "raw", null)),
                 QueryStoreGrid = (start, _) => Hold(start, row => (Rows<ViewerQueryStoreRow>(row), (QueryStoreIntervalWide.WideReadPlan?)null)),
                 TopQueriesSlicer = holdStrip ? (start, _) => HoldStrip(start, buckets => buckets) : null,
@@ -83,6 +89,15 @@ public sealed class ViewerOlderAnswerTests
             _comparison = (DataGrid)_tab.FindName(comparisonName);
             Strip = (TimeRangeSlicerControl)_tab.FindName(stats ? "QueryStatsSlicer" : procedures ? "ProcStatsSlicer" : "QueryStoreSlicer");
         }
+
+        private MetricBarCards CpuCards => (MetricBarCards)_tab.FindName("QueryStatsByDbCards");
+
+        /// <summary>Opens or closes "Show CPU by database".</summary>
+        internal bool CpuPanelOpen { set => ((Expander)((FrameworkElement)CpuCards.Parent).Parent).IsExpanded = value; }
+
+        /// <summary>The databases with a bar, or the sentence in their place.</summary>
+        internal string CpuShown => ((Panel)CpuCards.Content).Children.OfType<TextBlock>().SingleOrDefault(t => t.Visibility == Visibility.Visible)?.Text
+            ?? string.Join(",", (CpuCards.Items ?? Array.Empty<MetricBarItem>()).Cast<MetricBarItem>().Select(bar => bar.Label));
 
         /// <summary>A strip read that answers a day of hourly buckets.</summary>
         private Task<T> HoldStrip<T>(DateTime start, Func<List<TimeSliceBucket>, T> answerOf)
@@ -250,6 +265,48 @@ public sealed class ViewerOlderAnswerTests
         held.Comparisons[0](held.NewItem());
         await SettleAsync();
         Assert.Same(newest, held.Compared);
+    });
+
+    /// <summary>#13956: the bars by database have a read of their own, which a closed panel never starts and a newer range outruns.</summary>
+    [Fact]
+    public void CpuByDatabase_IsReadOnlyWhileOpen_AndAnOlderRangesAnswerIsNotDrawn() => RunThemed(async () =>
+    {
+        var held = new HeldGrid("Top Queries", holdStrip: true);
+        var load = await held.LoadAsync(Day);
+        held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
+        await load;
+        Assert.Empty(held.CpuReads);
+
+        held.CpuPanelOpen = true;
+        await UntilAsync(() => held.CpuReads.Count == 1);
+        Assert.Equal(EmptyState.LoadingText, held.CpuShown);
+
+        await held.PickAsync(Day.AddHours(5));
+        held.Reads[1].Answer(held.NewRow());
+        await UntilAsync(() => held.CpuReads.Count == 2);
+        Assert.Equal(Day.AddHours(5), held.CpuReads[1].Start);
+        held.CpuReads[0].Read.SetResult([new DatabaseCpu("older", 1)]);
+        await SettleAsync();
+        Assert.Equal(EmptyState.LoadingText, held.CpuShown);
+        held.CpuReads[1].Read.SetResult([new DatabaseCpu("small", 1), new DatabaseCpu("large", 2)]);
+        await SettleAsync();
+        Assert.Equal("large,small", held.CpuShown);
+
+        await held.PickAsync(Day.AddHours(6));
+        held.Reads[2].Answer(held.NewRow());
+        await UntilAsync(() => held.CpuReads.Count == 3);
+        held.CpuReads[2].Read.SetException(new InvalidOperationException("cpu"));
+        await SettleAsync();
+        Assert.Equal(EmptyState.NotLoadedText, held.CpuShown);
+
+        held.CpuPanelOpen = false;
+        await held.PickAsync(Day.AddHours(7));
+        var closed = held.NewRow();
+        held.Reads[3].Answer(closed);
+        await UntilAsync(() => ReferenceEquals(closed, held.Row));
+        await SettleAsync();
+        Assert.Equal(3, held.CpuReads.Count);
     });
 
     /// <summary>Past raw's retention the rollup answers a range of one hour with one bucket of an hour: the strip draws that hour, not 60 minutes of which 59 are empty.</summary>

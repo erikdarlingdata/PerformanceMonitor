@@ -158,6 +158,12 @@ public sealed class TopQueriesGridFloatSumsLiveTests
                     Assert.Equal(oracle[i].Writes, rows[i].TotalLogicalWrites);
                 }
 
+                /* #13956: the CPU by database adds up every row of the whole order, whatever the limit, and no idle one. */
+                var everyRow = await ReadOracleAsync(connection, firstBucket, end, 50, ct);
+                Assert.Equal(
+                    everyRow.GroupBy(r => r.Database).ToDictionary(g => g.Key, g => g.Sum(r => r.CpuUs)),
+                    (await viewer.GetCpuByDatabaseAsync(ServerId, firstBucket, end, cancellationToken: ct)).ToDictionary(d => d.DatabaseName, d => (long)Math.Round(d.CpuMs * 1000)));
+
                 /* The large total leads the order, to the microsecond. */
                 Assert.Equal(LargeHash, rows[0].QueryHash);
                 Assert.Equal(LargeElapsedTotal, rows[0].TotalElapsedUs);

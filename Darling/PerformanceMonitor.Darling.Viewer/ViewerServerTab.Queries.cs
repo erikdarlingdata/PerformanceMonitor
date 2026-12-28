@@ -197,6 +197,7 @@ public partial class ViewerServerTab
     internal sealed record QueriesSubTabReads
     {
         public Func<DateTime, DateTime, Task<ViewerRoutedRead<ViewerQueryStatsRow>>>? TopQueriesGrid { get; init; }
+        public Func<DateTime, DateTime, Task<IReadOnlyList<DatabaseCpu>>>? TopQueriesCpuByDatabase { get; init; }
         public Func<DateTime, DateTime, Task<ViewerRoutedRead<ViewerProcedureStatsRow>>>? TopProceduresGrid { get; init; }
         public Func<DateTime, DateTime, Task<(List<ViewerQueryStoreRow> Rows, QueryStoreIntervalWide.WideReadPlan? Plan)>>? QueryStoreGrid { get; init; }
         public Func<DateTime, DateTime, Task<List<TimeSliceBucket>>>? TopQueriesSlicer { get; init; }
@@ -340,9 +341,11 @@ public partial class ViewerServerTab
         timer?.Surface = "Queries > Top Queries by Duration";
         var choice = CurrentComparisonChoice;
         var mine = _queryStatsReads.BeginLoad(startUtc, endUtc, choice);
+        using var bars = _cpuByDatabase?.WaitForPage();
         var tagFilter = await TagFilterOrEmptyGridAsync(mine, QueryStatsSlicer, () => EmptyFailedQueryStatsGrid(choice));
         var floorTask = Timed(timer, "data start", _dataService.GetQueryStatsWindowFloorAsync(_server.ServerId, startUtc, endUtc));
-        var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopQueriesGrid?.Invoke(startUtc, endUtc) ?? _dataService.GetTopQueriesByCpuRoutedAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter), read => read.Rows.Count);
+        var databases = SelectedDatabaseFilter;
+        var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopQueriesGrid?.Invoke(startUtc, endUtc) ?? _dataService.GetTopQueriesByCpuRoutedAsync(_server.ServerId, startUtc, endUtc, databaseNames: databases, tags: tagFilter), read => read.Rows.Count);
         /* Walk finding D15: the slicer's read does not depend on the grid's, so it starts beside it and is awaited after the grid
            is bound. It used to start only once the grid read was in, which put its whole round trip behind the grid's. */
         var slicerTask = Timed(timer, "slicer read", QueriesReadsOverride?.TopQueriesSlicer?.Invoke(startUtc, endUtc) ?? _dataService.GetQueryStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
@@ -359,6 +362,7 @@ public partial class ViewerServerTab
                 ClearNotLoadedText(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsEmptyText);
                 _queryStatsFilterMgr!.UpdateData(rows);
                 KeepRowsRange(QueryStatsGrid, startUtc, endUtc);
+                RenewCpuByDatabase(choice with { Compare = 0 }, startUtc, endUtc, databases, tagFilter);
                 _queryStatsRowCount = rows.Count;
             }
 
@@ -1027,6 +1031,7 @@ public partial class ViewerServerTab
         EmptyFailedGrid(QueryStatsGrid, QueryStatsComparisonGrid, choice, () =>
         {
             _queryStatsFilterMgr!.UpdateData([]);
+            _cpuByDatabase?.Fail(EmptyState.NotLoadedText);
             UpdateQueryStatsEmptyMessage(RowsNotKnown);
             QueryStatsTruncationBanner.Visibility = Visibility.Collapsed;
         });
@@ -1399,6 +1404,7 @@ public partial class ViewerServerTab
         }
 
         var choice = CurrentComparisonChoice;
+        using var bars = _cpuByDatabase?.WaitForPage();
         var begun = BeginComparison(QueryStatsGrid, QueryStatsComparisonGrid, e);
         var timer = new ViewerLoadTimer();
         ComparisonRead<QueryStatsComparisonItem>? comparison = null;
@@ -1411,7 +1417,8 @@ public partial class ViewerServerTab
             }
 
             var floorTask = _dataService.GetQueryStatsWindowFloorAsync(_server.ServerId, e.StartUtc, e.EndUtc);
-            var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopQueriesGrid?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.GetTopQueriesByCpuRoutedAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter));
+            var databases = SelectedDatabaseFilter;
+            var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopQueriesGrid?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.GetTopQueriesByCpuRoutedAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: databases, tags: tagFilter));
             /* #11493: the comparison read starts beside the grid's, not after it. */
             comparison = StartQueryStatsComparison(e.StartUtc, e.EndUtc, tagFilter)?.For(choice);
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Query Stats");
@@ -1426,6 +1433,7 @@ public partial class ViewerServerTab
             ClearNotLoadedText(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsEmptyText);
             _queryStatsFilterMgr!.UpdateData(rows);
             KeepRowsRange(QueryStatsGrid, e.ReadStartUtc, e.EndUtc);
+            RenewCpuByDatabase((choice with { Compare = 0 }, e.ReadStartUtc, e.EndUtc), e.ReadStartUtc, e.EndUtc, databases, tagFilter);
             UpdateQueryStatsEmptyMessage(rows.Count);
             var floor = await DataStartOrNullAsync(floorTask, "Query Stats");
             if (!mine.IsNewest)

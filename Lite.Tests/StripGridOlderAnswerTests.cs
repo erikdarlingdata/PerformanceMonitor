@@ -127,6 +127,9 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         /// <summary>Answers the Blocked Process Reports read with no rows.</summary>
         internal async Task AnswerBlockedEmptyAsync(int index) => (await ReadAsync(_grid, index)).SetResult(new BlockedProcessReportsRead([], null));
 
+        internal int CpuReads => Of(_reads, "CpuByDatabase").Count;
+        internal void AnswerCpu(int index, params DatabaseCpu[] databases) => Of(_reads, "CpuByDatabase")[index].SetResult(databases);
+
         internal int NoteReads => Of(_reads, "BlockedProcessNote").Count;
         internal void AnswerNote(int index, string note) => Of(_reads, "BlockedProcessNote")[index].SetResult(note);
 
@@ -402,6 +405,43 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await load;
         await SettleAsync();
         Assert.Equal((Visibility.Visible, false), (bars.Visibility, SaysLoading()));
+    });
+
+    /// <summary>#13956: the bars by database have a read of their own, which a closed panel never starts and a newer range outruns.</summary>
+    [Fact]
+    public Task CpuByDatabase_IsReadOnlyWhileOpen_AndAnOlderRangesAnswerIsNotDrawn() => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "QueryStats");
+        var cards = (MetricBarCards)tab.FindName("QueryStatsByDbCards");
+        var panel = (Expander)((FrameworkElement)cards.Parent).Parent;
+        string Shown() => ((Panel)cards.Content).Children.OfType<TextBlock>().SingleOrDefault(t => t.Visibility == Visibility.Visible)?.Text
+            ?? string.Join(",", (cards.Items ?? Array.Empty<MetricBarItem>()).Cast<MetricBarItem>().Select(bar => bar.Label));
+        async Task LoadAsync(int index, DateTime start)
+        {
+            var load = held.Load(start);
+            await held.AnswerStripAsync(index, start);
+            await load;
+            await SettleAsync();
+        }
+
+        await LoadAsync(0, Day);
+        Assert.Equal(0, held.CpuReads);
+        panel.IsExpanded = true;
+        await UntilAsync(() => held.CpuReads == 1);
+        Assert.Equal(EmptyState.LoadingText, Shown());
+
+        await LoadAsync(1, Day.AddDays(2));
+        await UntilAsync(() => held.CpuReads == 2);
+        held.AnswerCpu(0, new DatabaseCpu("older", 1));
+        await SettleAsync();
+        Assert.Equal(EmptyState.LoadingText, Shown());
+        held.AnswerCpu(1, new DatabaseCpu("small", 1), new DatabaseCpu("large", 2));
+        await SettleAsync();
+        Assert.Equal("large,small", Shown());
+
+        panel.IsExpanded = false;
+        await LoadAsync(2, Day.AddDays(4));
+        Assert.Equal(2, held.CpuReads);
     });
 
     /// <summary>#13934: the empty Blocked Process Reports grid gets its rows and its sentence together, after the check of whether the range was watched.</summary>

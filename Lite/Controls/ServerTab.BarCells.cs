@@ -10,11 +10,11 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
-using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
+using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Services;
 
 namespace PerformanceMonitorLite.Controls
@@ -66,6 +66,8 @@ namespace PerformanceMonitorLite.Controls
             _barCellMaxesWatch = LoadedValueWatch.Attach(
                 this, QueryStatsGrid, ItemsControl.ItemsSourceProperty, typeof(DataGrid), RecomputeBarCellMaxes, runAtLoad: true);
             QueryStatsByDbCards.Follow(QueryStatsGrid);
+            _cpuByDatabase = QueryStatsByDbCards.ReadWhileOpen(QueryStatsByDbPanel,
+                ex => AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] CPU by database did not load: {ex.Message}"));
         }
 
         private void RecomputeBarCellMaxes()
@@ -74,7 +76,6 @@ namespace PerformanceMonitorLite.Controls
             if (items == null || items.Count == 0)
             {
                 BarMaxExecutions = BarMaxTotalCpu = BarMaxTotalElapsed = BarMaxTotalReads = 1.0;
-                if (QueryStatsByDbCards != null) QueryStatsByDbCards.Items = null;
                 return;
             }
 
@@ -83,53 +84,23 @@ namespace PerformanceMonitorLite.Controls
             BarMaxTotalCpu = Math.Max(1.0, items.Max(i => i.TotalCpuMs));
             BarMaxTotalElapsed = Math.Max(1.0, items.Max(i => i.TotalElapsedMs));
             BarMaxTotalReads = Math.Max(1.0, items.Max(i => (double)i.TotalLogicalReads));
-
-            RefreshByDbCards(items);
         }
+
+        private OpenPanelRead<IReadOnlyList<DatabaseCpu>>? _cpuByDatabase;
 
         /// <summary>
-        /// Builds the per-database CPU bar-cards from the displayed query rows, with no new query. A database's color is a stable
-        /// alphabetical index so it survives re-ranking, and the bars are ordered by value. Mirror of Dashboard's.
+        /// #13956: the grid took the rows of this range and these filters, so an open "Show CPU by database" reads its bars for the same. A closed
+        /// one reads when it is opened. <paramref name="choice"/> says which range and filters the bars are for.
         /// </summary>
-        private void RefreshByDbCards(List<QueryStatsRow> items)
+        private void RenewCpuByDatabase(object choice, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databases, string? tag)
         {
-            if (QueryStatsByDbCards == null) return;
-
-            var byDb = items
-                .GroupBy(i => i.DatabaseName ?? string.Empty)
-                .Select(g => new { Db = g.Key, Cpu = g.Sum(x => x.TotalCpuMs) })
-                .Where(x => x.Cpu > 0)
-                .ToList();
-
-            if (byDb.Count == 0)
+            _ = _cpuByDatabase?.Renew(choice, async stop =>
             {
-                QueryStatsByDbCards.Items = null;
-                return;
-            }
-
-            var sortedNames = byDb.Select(x => x.Db)
-                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            double max = byDb.Max(x => x.Cpu);
-
-            QueryStatsByDbCards.Items = byDb
-                .OrderByDescending(x => x.Cpu)
-                .Select(x => new MetricBarItem
-                {
-                    Label = string.IsNullOrEmpty(x.Db) ? "(unknown)" : x.Db,
-                    Value = x.Cpu,
-                    Maximum = max,
-                    ValueText = x.Cpu.ToString("N0"),
-                    BarBrush = BrushFromHex(ChartPalette.CyclingColor(sortedNames.IndexOf(x.Db))),
-                })
-                .ToList();
-        }
-
-        private static SolidColorBrush BrushFromHex(string hex)
-        {
-            var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-            b.Freeze();
-            return b;
+                IReadOnlyList<DatabaseCpu>? answer = null;
+                await ReadWhileShownAsync(async () => answer = await StripReadAsync("CpuByDatabase", startUtc, () => Task.Run(async () =>
+                    await _dataService.GetCpuByDatabaseForGridAsync(_serverId, startUtc, endUtc, ServerClock, databases, await QueryTagGrid.ScopeAsync(_dataService, _serverId, tag)))), stop);
+                return answer ?? throw new OperationCanceledException();
+            });
         }
     }
 }

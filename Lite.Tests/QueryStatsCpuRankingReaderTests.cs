@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -108,9 +109,29 @@ public sealed class QueryStatsCpuRankingReaderTests : IClassFixture<SharedDuckDb
         Assert.Equal(new[] { "usp_CpuHog", "usp_WaitBound" }, page.Select(r => r.ObjectName));
     }
 
+    /// <summary>#13956: "Show CPU by database" is the CPU of every query of a database, those the grid has no room for included, so it is the same with the database filter.</summary>
+    [Fact]
+    public async Task CpuByDatabase_IsTheSumOfAllItsQueries_WithAndWithoutTheDatabaseFilter()
+    {
+        var service = new LocalDataService(_duckDb);
+        for (var i = 0; i < 70; i++)
+        {
+            await SeedQueryStatsAsync($"0xA{i}", $"SELECT {i}", cpuUs: 9_000 + i, elapsedUs: 10, database: "DbA");
+            await SeedQueryStatsAsync($"0xB{i}", $"SELECT {i}", cpuUs: 1_000 + i, elapsedUs: 10, database: "DbB");
+        }
+
+        var (from, to) = (Collected.AddHours(-1), Collected.AddHours(1));
+        async Task<List<(string, double)>> BarsAsync(params string[] databases) =>
+            [.. (await service.GetCpuByDatabaseForGridAsync(ServerId, from, to, databaseNames: databases)).Select(d => (d.DatabaseName, Math.Round(d.CpuMs, 3))).Order()];
+
+        Assert.Equal(50, (await service.GetTopQueriesByCpuAsync(ServerId, fromDate: from, toDate: to)).Count);
+        Assert.Equal([("DbA", 632.415), ("DbB", 72.415)], await BarsAsync());
+        Assert.Equal([("DbB", 72.415)], await BarsAsync("DbB"));
+    }
+
     // ── Seeding helpers (column-list INSERT; unset columns default to NULL) ──
 
-    private async Task SeedQueryStatsAsync(string queryHash, string queryText, long cpuUs, long elapsedUs)
+    private async Task SeedQueryStatsAsync(string queryHash, string queryText, long cpuUs, long elapsedUs, string database = "TestDb")
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -125,7 +146,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
         cmd.Parameters.Add(new DuckDBParameter { Value = Collected });
         cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
         cmd.Parameters.Add(new DuckDBParameter { Value = "TestSrv" });
-        cmd.Parameters.Add(new DuckDBParameter { Value = "TestDb" });
+        cmd.Parameters.Add(new DuckDBParameter { Value = database });
         cmd.Parameters.Add(new DuckDBParameter { Value = queryHash });
         cmd.Parameters.Add(new DuckDBParameter { Value = "0xH" + queryHash });
         cmd.Parameters.Add(new DuckDBParameter { Value = Collected });

@@ -433,10 +433,12 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task PickQueryStatsAsync(Controls.SlicerRangeEventArgs e, StripGridReads.Ticket mine)
     {
+        using var bars = _cpuByDatabase?.WaitForPage();
         var comparison = BeginComparison(TopQueriesByDurationSubTabIndex, e);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
+            var (databases, tag) = (SelectedDatabaseFilter, _queryTagChoice);
             var queryStats = await StripReadAsync("QueryStats", e.StartUtc, () => ReadTopQueriesAsync(0, e.ReadStartUtc, e.EndUtc));
             var emptyText = await WatchedGridTextAsync(mine, "query_stats", queryStats.Count, NoRowsInWindowText, (e.StartUtc, e.EndUtc));
             if (!mine.TakeGrid()) return;
@@ -444,6 +446,7 @@ public partial class ServerTab : UserControl
             PerformanceMonitor.Ui.EmptyState.SetText(QueryStatsGrid, emptyText);
             _queryStatsFilterMgr!.UpdateData(queryStats);
             KeepRowsRange(QueryStatsGrid, e.ReadStartUtc, e.EndUtc);
+            RenewCpuByDatabase((mine.Choice, e.ReadStartUtc, e.EndUtc), e.ReadStartUtc, e.EndUtc, databases, tag);
             TabFirstLoad.RowsHanded();
             UpdateQueryStatsEmptyMessage(queryStats.Count);
             /* #4284: the comparison reads UTC collection_time directly, with no offset conversion of its own
