@@ -66,57 +66,91 @@ public partial class ViewerServerTab
         _ = timer?.Track("spinlock trend read", spinlockTrendTask);
         _ = timer?.Track("spinlock snapshot read", spinlockSnapshotTask);
 
-        await Task.WhenAll(latchTrendTask, latchSnapshotTask, spinlockTrendTask, spinlockSnapshotTask);
+        await LoadParts.SettleAsync(Task.WhenAll(latchTrendTask, latchSnapshotTask, spinlockTrendTask, spinlockSnapshotTask));
 
         /* The join is over: free its width before the probes read again, so they are priced against two reads, not four finished ones. */
         readFanOut.Release();
 
-        var latchTrend = latchTrendTask.Result;
-        var latchSnapshot = latchSnapshotTask.Result;
-        var spinlockTrend = spinlockTrendTask.Result;
-        var spinlockSnapshot = spinlockSnapshotTask.Result;
+        var parts = new LoadParts(this, timer, "Latches & Spinlocks");
+        var latchTrend = parts.Answered(latchTrendTask, "latch trend read", LatchStatsChart, LatchStatsTruncationBanner) ? latchTrendTask.Result : null;
+        var latchSnapshot = parts.Answered(latchSnapshotTask, "latch snapshot read", LatchStatsGrid) ? latchSnapshotTask.Result : null;
+        var spinlockTrend = parts.Answered(spinlockTrendTask, "spinlock trend read", SpinlockStatsChart, SpinlockStatsTruncationBanner) ? spinlockTrendTask.Result : null;
+        var spinlockSnapshot = parts.Answered(spinlockSnapshotTask, "spinlock snapshot read", SpinlockStatsGrid) ? spinlockSnapshotTask.Result : null;
 
         /* #13021: read before the draw, because an empty chart's flat zero line is a claim that the range was watched. */
         string? latchUnwatched;
         string? spinlockUnwatched;
         using (ViewerReadFanOut.Of(2))
         {
-            var latchWatchedTask = latchTrend.Count > 0 && latchSnapshot.Count > 0 ? Task.FromResult<string?>(null)
-                : Timed(timer, "Latch watched range read", UnwatchedSentenceAsync("latch_stats", startUtc, endUtc));
-            var spinlockWatchedTask = spinlockTrend.Count > 0 && spinlockSnapshot.Count > 0 ? Task.FromResult<string?>(null)
-                : Timed(timer, "Spinlock watched range read", UnwatchedSentenceAsync("spinlock_stats", startUtc, endUtc));
+            var latchWatchedTask = latchTrend is { Count: 0 } || latchSnapshot is { Count: 0 }
+                ? Timed(timer, "Latch watched range read", UnwatchedSentenceAsync("latch_stats", startUtc, endUtc)) : Task.FromResult<string?>(null);
+            var spinlockWatchedTask = spinlockTrend is { Count: 0 } || spinlockSnapshot is { Count: 0 }
+                ? Timed(timer, "Spinlock watched range read", UnwatchedSentenceAsync("spinlock_stats", startUtc, endUtc)) : Task.FromResult<string?>(null);
             await Task.WhenAll(latchWatchedTask, spinlockWatchedTask);
             latchUnwatched = latchWatchedTask.Result;
             spinlockUnwatched = spinlockWatchedTask.Result;
         }
 
-        var latchChartUnwatched = latchTrend.Count > 0 ? null : latchUnwatched;
-        var spinlockChartUnwatched = spinlockTrend.Count > 0 ? null : spinlockUnwatched;
-        ClientStep(timer, "latch chart draw", () =>
+        var latchChartUnwatched = latchTrend is { Count: 0 } ? latchUnwatched : null;
+        var spinlockChartUnwatched = spinlockTrend is { Count: 0 } ? spinlockUnwatched : null;
+        if (latchTrend is not null)
         {
-            RenderLatchStatsChart(latchTrend);
-            ChartPanel.ShowUnwatched(LatchStatsChart, latchChartUnwatched);
-        });
-        ClientStep(timer, "latch grid bind", () => BindSnapshotGrid(LatchStatsGrid, latchSnapshot, latchUnwatched));
-        ClientStep(timer, "spinlock chart draw", () =>
+            ClientStep(timer, "latch chart draw", () =>
+            {
+                RenderLatchStatsChart(latchTrend);
+                ChartPanel.ShowUnwatched(LatchStatsChart, latchChartUnwatched);
+            });
+        }
+
+        if (latchSnapshot is not null)
         {
-            RenderSpinlockStatsChart(spinlockTrend);
-            ChartPanel.ShowUnwatched(SpinlockStatsChart, spinlockChartUnwatched);
-        });
-        ClientStep(timer, "spinlock grid bind", () => BindSnapshotGrid(SpinlockStatsGrid, spinlockSnapshot, spinlockUnwatched));
+            ClientStep(timer, "latch grid bind", () => BindSnapshotGrid(LatchStatsGrid, latchSnapshot, latchUnwatched));
+        }
+
+        if (spinlockTrend is not null)
+        {
+            ClientStep(timer, "spinlock chart draw", () =>
+            {
+                RenderSpinlockStatsChart(spinlockTrend);
+                ChartPanel.ShowUnwatched(SpinlockStatsChart, spinlockChartUnwatched);
+            });
+        }
+
+        if (spinlockSnapshot is not null)
+        {
+            ClientStep(timer, "spinlock grid bind", () => BindSnapshotGrid(SpinlockStatsGrid, spinlockSnapshot, spinlockUnwatched));
+        }
+
+        parts.Finish();
 
         /* #4966: each chart draws a flat zero over an empty stretch, so each says where its collector's coverage starts. The probes stay OUT
            of the join above: a probe that throws costs the chart's note (DataStartOrNullAsync catches it), never the rows. */
         using var probeFanOut = ViewerReadFanOut.Of(2);
-        var latchDataStartTask = _dataService.GetLatchStatsDataStartAsync(_server.ServerId, startUtc, endUtc);
-        var spinlockDataStartTask = _dataService.GetSpinlockStatsDataStartAsync(_server.ServerId, startUtc, endUtc);
-        _ = timer?.Track("latch data start read", latchDataStartTask);
-        _ = timer?.Track("spinlock data start read", spinlockDataStartTask);
-        /* #13021: a chart that carries the watched-range sentence needs no second note over it. */
-        var latchDataStart = await DataStartOrNullAsync(latchDataStartTask, "Latch Stats");
-        UpdateTruncationBanner(LatchStatsTruncationBanner, latchChartUnwatched is null ? latchDataStart : null, startUtc);
-        var spinlockDataStart = await DataStartOrNullAsync(spinlockDataStartTask, "Spinlock Stats");
-        UpdateTruncationBanner(SpinlockStatsTruncationBanner, spinlockChartUnwatched is null ? spinlockDataStart : null, startUtc);
+        var latchDataStartTask = latchTrend is null ? null : _dataService.GetLatchStatsDataStartAsync(_server.ServerId, startUtc, endUtc);
+        var spinlockDataStartTask = spinlockTrend is null ? null : _dataService.GetSpinlockStatsDataStartAsync(_server.ServerId, startUtc, endUtc);
+
+        if (latchDataStartTask is not null)
+        {
+            _ = timer?.Track("latch data start read", latchDataStartTask);
+        }
+
+        if (spinlockDataStartTask is not null)
+        {
+            _ = timer?.Track("spinlock data start read", spinlockDataStartTask);
+        }
+
+        if (latchDataStartTask is not null)
+        {
+            /* #13021: a chart that carries the watched-range sentence needs no second note over it. */
+            var latchDataStart = await DataStartOrNullAsync(latchDataStartTask, "Latch Stats");
+            UpdateTruncationBanner(LatchStatsTruncationBanner, latchChartUnwatched is null ? latchDataStart : null, startUtc);
+        }
+
+        if (spinlockDataStartTask is not null)
+        {
+            var spinlockDataStart = await DataStartOrNullAsync(spinlockDataStartTask, "Spinlock Stats");
+            UpdateTruncationBanner(SpinlockStatsTruncationBanner, spinlockChartUnwatched is null ? spinlockDataStart : null, startUtc);
+        }
     }
 
     /// <summary>Binds a snapshot grid; an empty one gives <paramref name="unwatched"/>, or the default text for a watched range (#13021).</summary>

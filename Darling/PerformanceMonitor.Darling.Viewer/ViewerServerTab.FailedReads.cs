@@ -35,7 +35,7 @@ public partial class ViewerServerTab
     private static string NotLoadedText(string surface, string? read, Exception failure, bool hasRange = true) =>
         (hasRange ? "This range did not load. " : "This did not load. ") + ViewerRefreshFailure.PlainText(surface, read, failure: failure, hasRange: hasRange);
 
-    /// <summary>Empties a chart, grid or calendar and shows <paramref name="text"/> in it until its next good read. A TextBlock (a truncation banner) is collapsed.</summary>
+    /// <summary>Empties a chart, grid or calendar and shows <paramref name="text"/> in it until its next good read. A truncation banner is collapsed, a count goes blank.</summary>
     private void MarkNotLoaded(FrameworkElement surface, string text)
     {
         string? ownText = null;
@@ -72,6 +72,10 @@ public partial class ViewerServerTab
             case PerformanceCalendar calendar:
                 calendar.ShowNotLoaded(text);
                 break;
+
+            case TextBlock count when IsCount(count):
+                count.Text = "";
+                return;
 
             default:
                 surface.Visibility = Visibility.Collapsed;
@@ -221,7 +225,7 @@ public partial class ViewerServerTab
         _ => true,
     };
 
-    /// <summary>The charts, grids, calendars and truncation banners a load of the tab reads: of a strip read per pick, only the picked page.</summary>
+    /// <summary>The charts, grids, calendars, truncation banners and row counts a load of the tab reads: of a strip read per pick, only the picked page.</summary>
     private List<FrameworkElement> LoadedSurfaces(int tabIndex)
     {
         var found = new List<FrameworkElement>();
@@ -232,6 +236,8 @@ public partial class ViewerServerTab
 
         return found;
     }
+
+    private static bool IsCount(TextBlock text) => text.Name.EndsWith("CountIndicator", StringComparison.Ordinal);
 
     private void CollectSurfaces(DependencyObject? node, List<FrameworkElement> found)
     {
@@ -245,7 +251,7 @@ public partial class ViewerServerTab
                 return;
 
             case TextBlock text:
-                if (text.Name.EndsWith("TruncationBanner", StringComparison.Ordinal))
+                if (text.Name.EndsWith("TruncationBanner", StringComparison.Ordinal) || IsCount(text))
                 {
                     found.Add(text);
                 }
@@ -269,8 +275,9 @@ public partial class ViewerServerTab
     /// <summary>
     /// The reads of one loader that joins several: the parts that answered are drawn, and <see cref="Finish"/> marks the ones that failed.
     /// Order: <see cref="SettleAsync"/> the join, ask <see cref="Answered"/> once per read, draw, <see cref="Finish"/>.
+    /// <c>hasRange</c> is false for a page that reads the newest state, not a range.
     /// </summary>
-    private sealed class LoadParts(ViewerServerTab tab, ViewerLoadTimer? timer, string surface)
+    private sealed class LoadParts(ViewerServerTab tab, ViewerLoadTimer? timer, string surface, bool hasRange = true)
     {
         private readonly List<(string Read, Exception Failure, FrameworkElement[] Surfaces)> _failed = [];
         private bool _anyAnswered;
@@ -312,7 +319,7 @@ public partial class ViewerServerTab
             foreach (var (name, failure, surfaces) in _failed)
             {
                 var read = timer?.FailedRead(failure);
-                var text = NotLoadedText(surface, read?.Phase ?? name, failure);
+                var text = NotLoadedText(surface, read?.Phase ?? name, failure, hasRange);
                 foreach (var fed in surfaces)
                 {
                     tab.MarkNotLoaded(fed, text);
@@ -320,7 +327,7 @@ public partial class ViewerServerTab
 
                 if (_anyAnswered)
                 {
-                    var report = ViewerRefreshFailure.Report($"{tab._server.DisplayName}: {surface}", read?.Phase ?? name, read?.Ms ?? 0, failure, hasRange: true);
+                    var report = ViewerRefreshFailure.Report($"{tab._server.DisplayName}: {surface}", read?.Phase ?? name, read?.Ms ?? 0, failure, hasRange: hasRange);
                     tab._partialFailureText ??= report;
                 }
             }

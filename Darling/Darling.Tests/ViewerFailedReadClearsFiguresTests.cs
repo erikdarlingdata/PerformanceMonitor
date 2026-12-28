@@ -158,7 +158,7 @@ public sealed class ViewerFailedReadClearsFiguresTests
             Assert.All([lockWaits, blocking, deadlocks], chart => Assert.False(Card(chart).IsEmpty));
             Assert.Null(tab.PartialFailureText);
 
-            /* A page whose loader joins its reads: the whole page is marked, then has its own texts back. */
+            /* The view feeds the latch chart and the latch grid: both are marked, then have their own texts back. */
             ((TabControl)tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.LatchSpinlockInnerTabIndex;
             var (latches, latchFigure) = Draw(tab, "LatchStatsChart");
             var (latchGrid, ownText) = Fill(tab, "LatchStatsGrid");
