@@ -336,8 +336,6 @@ SELECT
     transaction_isolation_level,
     dop,
     parallel_worker_count,
-    query_plan IS NOT NULL AS has_query_plan,
-    live_query_plan IS NOT NULL AS has_live_query_plan,
     collection_time,
     login_name,
     host_name,
@@ -345,7 +343,8 @@ SELECT
     open_transaction_count,
     percent_complete,
     query_hash,
-    request_id
+    request_id,
+    collection_id
 FROM v_query_snapshots AS w
 " + SnapshotHeadsJoin("(" + SnapshotHeadsSql + ")", "w") + @"
 WHERE w.server_id = $1
@@ -385,16 +384,17 @@ ORDER BY w.collection_time DESC, w.cpu_time_ms DESC";
                 TransactionIsolationLevel = reader.IsDBNull(15) ? "" : reader.GetString(15),
                 Dop = reader.IsDBNull(16) ? 0 : reader.GetInt32(16),
                 ParallelWorkerCount = reader.IsDBNull(17) ? 0 : reader.GetInt32(17),
-                HasQueryPlan = reader.IsDBNull(18) ? false : reader.GetBoolean(18),
-                HasLiveQueryPlan = reader.IsDBNull(19) ? false : reader.GetBoolean(19),
-                CollectionTime = reader.IsDBNull(20) ? DateTime.MinValue : reader.GetDateTime(20),
-                LoginName = reader.IsDBNull(21) ? "" : reader.GetString(21),
-                HostName = reader.IsDBNull(22) ? "" : reader.GetString(22),
-                ProgramName = reader.IsDBNull(23) ? "" : reader.GetString(23),
-                OpenTransactionCount = reader.IsDBNull(24) ? 0 : reader.GetInt32(24),
-                PercentComplete = reader.IsDBNull(25) ? 0m : Convert.ToDecimal(reader.GetValue(25)),
-                QueryHash = reader.IsDBNull(26) ? "" : reader.GetString(26),
-                RequestId = reader.IsDBNull(27) ? 0 : reader.GetInt32(27)
+                HasQueryPlan = true, // not asked: see QuerySnapshotRow.HasQueryPlan
+                HasLiveQueryPlan = true,
+                CollectionTime = reader.IsDBNull(18) ? DateTime.MinValue : reader.GetDateTime(18),
+                LoginName = reader.IsDBNull(19) ? "" : reader.GetString(19),
+                HostName = reader.IsDBNull(20) ? "" : reader.GetString(20),
+                ProgramName = reader.IsDBNull(21) ? "" : reader.GetString(21),
+                OpenTransactionCount = reader.IsDBNull(22) ? 0 : reader.GetInt32(22),
+                PercentComplete = reader.IsDBNull(23) ? 0m : Convert.ToDecimal(reader.GetValue(23)),
+                QueryHash = reader.IsDBNull(24) ? "" : reader.GetString(24),
+                RequestId = reader.IsDBNull(25) ? 0 : reader.GetInt32(25),
+                CollectionId = reader.IsDBNull(26) ? null : reader.GetInt64(26)
             });
         }
 
@@ -410,13 +410,14 @@ ORDER BY w.collection_time DESC, w.cpu_time_ms DESC";
     /// One snapshot's plan XML by capture key (#4239). Bulk reads skip the plan, which is megabytes of XML.
     /// Reads <c>v_query_snapshots</c> so archived snapshots have a plan.
     ///
-    /// <para>The key is unique by construction only, so <c>LIMIT 1</c> guards a duplicate. <c>request_id</c> is NULL
+    /// <para>One capture can hold two rows with the same key and different live plans, so a caller that has the row passes its
+    /// <paramref name="collectionId"/> (#13796). Without it <c>LIMIT 1</c> takes one of them. <c>request_id</c> is NULL
     /// before schema v34 and matches as 0.</para>
     ///
     /// <para>No <c>rowid</c> tie-break: DuckDB does not propagate <c>rowid</c> through this UNION view.
     /// <c>AND {column} IS NOT NULL</c> (#4297) stops a duplicate with no plan from winning.</para>
     /// </summary>
-    public async Task<string?> GetSnapshotPlanTextAsync(int serverId, DateTime collectionTime, int sessionId, int requestId, bool live, string? databaseName = null)
+    public async Task<string?> GetSnapshotPlanTextAsync(int serverId, DateTime collectionTime, int sessionId, int requestId, bool live, string? databaseName = null, long? collectionId = null)
     {
 
         /* #7256: the capture is one instant, so a capture newer than the newest archived row of query_snapshots is read from the hot table alone. The view opens every Parquet file of it (one per day). */
@@ -436,6 +437,7 @@ AND   collection_time = $2
 AND   session_id = $3
 AND   COALESCE(request_id, 0) = $4
 AND   ($5 IS NULL OR database_name = $5)
+AND   ($6 IS NULL OR collection_id = $6)
 AND   {column} IS NOT NULL
 LIMIT 1";
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
@@ -446,6 +448,7 @@ LIMIT 1";
         command.Parameters.Add(new DuckDBParameter { Value = requestId });
         /* #13661: on Azure SQL Database two databases can hold one session id, so the row's own database is part of its key. */
         command.Parameters.Add(new DuckDBParameter { Value = string.IsNullOrEmpty(databaseName) ? DBNull.Value : databaseName });
+        command.Parameters.Add(new DuckDBParameter { Value = collectionId is { } id ? id : DBNull.Value });
 
         var result = await command.ExecuteScalarAsync();
         return result is null or DBNull ? null : (string)result;
@@ -454,14 +457,14 @@ LIMIT 1";
 
     /// <summary>Estimated plan for a grid row: the in-row <see cref="QuerySnapshotRow.QueryPlan"/> when a
     /// caller (the Live Snapshot handler) already populated it, else a store fetch gated on
-    /// <see cref="QuerySnapshotRow.HasQueryPlan"/> so a row that never had a plan never reaches the store.</summary>
+    /// <see cref="QuerySnapshotRow.HasQueryPlan"/> so a live row without a plan never reaches the store.</summary>
     public Task<string?> ResolveSnapshotEstimatedPlanAsync(int serverId, QuerySnapshotRow row)
     {
         if (row.QueryPlan != null)
             return Task.FromResult<string?>(row.QueryPlan);
         if (!row.HasQueryPlan)
             return Task.FromResult<string?>(null);
-        return GetSnapshotPlanTextAsync(serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false, row.DatabaseName);
+        return GetSnapshotPlanTextAsync(serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false, row.DatabaseName, row.CollectionId);
     }
 
     /// <summary>The actual/live-captured plan counterpart of <see cref="ResolveSnapshotEstimatedPlanAsync"/>.</summary>
@@ -471,7 +474,7 @@ LIMIT 1";
             return Task.FromResult<string?>(row.LiveQueryPlan);
         if (!row.HasLiveQueryPlan)
             return Task.FromResult<string?>(null);
-        return GetSnapshotPlanTextAsync(serverId, row.CollectionTime, row.SessionId, row.RequestId, live: true, row.DatabaseName);
+        return GetSnapshotPlanTextAsync(serverId, row.CollectionTime, row.SessionId, row.RequestId, live: true, row.DatabaseName, row.CollectionId);
     }
 
     /// <summary>
@@ -1812,6 +1815,8 @@ public class QuerySnapshotRow
     /// so the menu item's binding falls back to Collapsed and the verb is hidden rather than silently no-op.</summary>
     public bool CanGetActualPlan => !string.IsNullOrEmpty(QueryText);
 
+    /// <summary>The stored row's own number, for the click that reads its plan (#13796). Null for a row that is not stored.</summary>
+    public long? CollectionId { get; set; }
     public int SessionId { get; set; }
     public string DatabaseName { get; set; } = "";
     public string ElapsedTimeFormatted { get; set; } = "";
@@ -1853,8 +1858,8 @@ public class QuerySnapshotRow
     public bool BlockerInPopulation { get; set; }
 
     /// <summary>
-    /// Whether a plan exists for this capture (#4239). Bulk reads set it from <c>query_plan IS NOT NULL</c> without
-    /// selecting the payload, which is fetched on click. A row built with the payload sets it too.
+    /// False when this capture is known to have no plan. A bulk read makes it true for every row, as DuckDB answers <c>query_plan IS NOT NULL</c> only by
+    /// loading the plans themselves, from the table as from Parquet (#13796). The click reads the plan (#4239), or says that none was stored.
     /// </summary>
     public bool HasQueryPlan { get; set; }
     /// <summary>See <see cref="HasQueryPlan"/> — the same independence, for <see cref="LiveQueryPlan"/>.</summary>
