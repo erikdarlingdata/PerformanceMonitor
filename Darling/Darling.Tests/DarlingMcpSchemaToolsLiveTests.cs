@@ -529,6 +529,10 @@ public sealed class DarlingMcpSchemaToolsLiveTests
             Assert.Equal(current, await GroupAsync());
             var all = await SchemaHistoryKeyResolver.ResolveAsync(s.Connection, secondary, null, DateTime.UtcNow, ct);
             Assert.Equal(new Guid?[] { null, current }, all.Keys.Select(k => k.AgGroupId));
+
+            /* A database with no history at all, such as an empty one, does not bring the group's id back. */
+            await DarlingMcpTestData.ExecAsync(s.Connection, ct, "UPDATE collect.schema_objects SET database_name = 'Another'");
+            Assert.Equal(current, await GroupAsync());
         });
     }
 
