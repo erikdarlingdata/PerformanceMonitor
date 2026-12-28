@@ -2061,23 +2061,27 @@ public partial class RemoteCollectorService
             return bounded;
         }
 
-        var (start, notRead) = newestRun.Value ??= await ReadNewestQueryStoreRunAsync(
-            serverId, collectionTime - WatermarkPolicy.WidenedWatermarkWindow, cancellationToken);
-        var databaseNotRead = notRead.Contains(databaseName, StringComparer.Ordinal)
-            || ConsecutiveQueryStoreItemFailures(serverId, databaseName) > 0;
-        if (!WatermarkPolicy.MayHaveSkipped(collectionTime, start, databaseNotRead))
+        var weekAgo = collectionTime - WatermarkPolicy.WidenedWatermarkWindow;
+        var (lastRead, notRead) = newestRun.Value ??= await ReadNewestQueryStoreRunAsync(serverId, null, weekAgo, cancellationToken);
+        if (notRead.Contains(databaseName, StringComparer.Ordinal) || ConsecutiveQueryStoreItemFailures(serverId, databaseName) > 0)
+        {
+            (lastRead, _) = await ReadNewestQueryStoreRunAsync(serverId, databaseName, weekAgo, cancellationToken);
+        }
+
+        if (!WatermarkPolicy.MayHaveSkipped(collectionTime, lastRead))
         {
             return null;
         }
 
         var stored = await GetLastCollectedTimeForDatabaseAsync(
             serverId, tableName, columnName, databaseColumnName, databaseName, cancellationToken, collectedSince: null);
-        return WatermarkPolicy.SkippedFrom(stored, start, databaseNotRead);
+        return WatermarkPolicy.SkippedFrom(stored, lastRead);
     }
 
-    /// <summary>The newest good Query Store run after <paramref name="floor"/>. The log holds a run's start. A failed read counts as no run.</summary>
+    /// <summary>The newest good Query Store run after <paramref name="floor"/>, of those that surely read <paramref name="databaseName"/> when it is
+    /// given. The log holds a run's start. A failed read counts as no run.</summary>
     private async Task<(DateTime? Start, IReadOnlyList<string> NotRead)> ReadNewestQueryStoreRunAsync(
-        int serverId, DateTime floor, CancellationToken cancellationToken)
+        int serverId, string? databaseName, DateTime floor, CancellationToken cancellationToken)
     {
         try
         {
@@ -2092,10 +2096,16 @@ WHERE server_id = $1
 AND   collector_name = 'query_store'
 AND   collection_time > $2
 AND   {CollectorWatchRules.GoodRunPredicateSql}
+{(databaseName is null ? "" : "AND   " + PartialDatabaseFailureNote.SurelyReadSql("$3"))}
 ORDER BY collection_time DESC
 LIMIT 1";
             cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
             cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = floor });
+            if (databaseName is not null)
+            {
+                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = databaseName });
+            }
+
             using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
             return await reader.ReadAsync(cancellationToken)
                 ? (reader.GetDateTime(0), PartialDatabaseFailureNote.NamedDatabases(reader.IsDBNull(1) ? null : reader.GetString(1)))

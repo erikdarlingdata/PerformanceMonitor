@@ -62,26 +62,18 @@ public static class WatermarkPolicy
         now == default ? null : now - MaxCatchup - ReadFloorMargin;
 
     /// <summary>
-    /// True when a NULL from the <see cref="ReadFloor"/> read can hide a range no run read (#13932): the newest good run is missing or
-    /// older than <see cref="MaxCatchup"/>, or <paramref name="databaseNotRead"/> says that it did not read this database.
+    /// True when a NULL from the <see cref="ReadFloor"/> read can hide a range no run read (#13932): the newest run that read the
+    /// database is missing or older than <see cref="MaxCatchup"/>.
     /// </summary>
-    public static bool MayHaveSkipped(DateTime now, DateTime? newestRunStart, bool databaseNotRead) =>
-        databaseNotRead || newestRunStart is not DateTime start || start < now - MaxCatchup;
+    public static bool MayHaveSkipped(DateTime now, DateTime? lastReadStart) =>
+        lastReadStart is not DateTime start || start < now - MaxCatchup;
 
     /// <summary>
-    /// Where the skipped range starts (#13932), null when the database was never read. A run that read the database covers all up to
-    /// its start except the interval still open then, so the range starts at most <see cref="MaxCatchup"/> before that run.
+    /// Where the skipped range starts (#13932), null when the database was never read. The last run that read the database covers all up
+    /// to its start except the interval still open then, so the range starts at most <see cref="MaxCatchup"/> before that run.
     /// </summary>
-    public static DateTime? SkippedFrom(DateTime? stored, DateTime? newestRunStart, bool databaseNotRead)
-    {
-        if (stored is null || databaseNotRead || newestRunStart is not DateTime start)
-        {
-            return stored;
-        }
-
-        var covered = start - MaxCatchup;
-        return stored.Value < covered ? covered : stored;
-    }
+    public static DateTime? SkippedFrom(DateTime? stored, DateTime? lastReadStart) =>
+        stored is DateTime value && lastReadStart is DateTime start && value < start - MaxCatchup ? start - MaxCatchup : stored;
 
     /// <summary>
     /// Probe-then-confirm for the unclamped server-scoped watermark reads (#4197), whose catch-up can span days.

@@ -936,6 +936,10 @@ RETURNING s.state_key";
            reaches this same path — see the remarks on ServerWatermarkCache.InvalidateServer). */
         _watermarkCache.InvalidateServer(serverId);
         _databaseWatermarkCache.InvalidateServer(serverId);
+        foreach (var key in _olderQueryStoreWatermarks.Keys.Where(key => key.ServerId == serverId))
+        {
+            _olderQueryStoreWatermarks.TryRemove(key, out _);
+        }
 
         /* #4961: the legacy session's record is read again at the next full pass, and the line about an older install's
            session is logged again, once per connect. */

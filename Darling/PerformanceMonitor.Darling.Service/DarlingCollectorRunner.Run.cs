@@ -254,41 +254,72 @@ public sealed partial class DarlingCollectorRunner
             server, table, column, dbColumn, database, readFloor, collectionTime, ct, lentConnection);
         if (bounded is not null)
         {
+            _olderQueryStoreWatermarks.TryRemove((server.ServerId, database), out _);
             return bounded;
         }
 
         var weekAgo = collectionTime - WatermarkPolicy.WidenedWatermarkWindow;
-        var (start, notRead) = newestRun.Value ??= await ReadNewestQueryStoreRunAsync(server.ServerId, weekAgo, lentConnection, ct);
-        var databaseNotRead = notRead.Contains(database, StringComparer.Ordinal)
-            || ConsecutiveQueryStoreItemFailures(server.ServerId, database) > 0;
-        if (!WatermarkPolicy.MayHaveSkipped(collectionTime, start, databaseNotRead))
+        var (lastRead, notRead) = newestRun.Value ??= await ReadNewestQueryStoreRunAsync(server.ServerId, null, weekAgo, lentConnection, ct);
+        if (notRead.Contains(database, StringComparer.Ordinal) || ConsecutiveQueryStoreItemFailures(server.ServerId, database) > 0)
+        {
+            (lastRead, _) = await ReadNewestQueryStoreRunAsync(server.ServerId, database, weekAgo, lentConnection, ct);
+        }
+
+        if (!WatermarkPolicy.MayHaveSkipped(collectionTime, lastRead))
         {
             return null;
         }
 
-        var (stored, _, _) = await ReadLastCollectedTimeAndWitnessForDatabaseAsync(
-            server.ServerId, table, column, dbColumn, database, weekAgo, ct, lentConnection);
-        if (stored is null)
+        if (_olderQueryStoreWatermarks.TryGetValue((server.ServerId, database), out var known))
         {
-            (stored, _, _) = await ReadLastCollectedTimeAndWitnessForDatabaseAsync(
+            return WatermarkPolicy.SkippedFrom(known, lastRead);
+        }
+
+        var (stored, _, succeeded) = await ReadLastCollectedTimeAndWitnessForDatabaseAsync(
+            server.ServerId, table, column, dbColumn, database, weekAgo, ct, lentConnection);
+        if (stored is null && succeeded)
+        {
+            (stored, _, succeeded) = await ReadLastCollectedTimeAndWitnessForDatabaseAsync(
                 server.ServerId, table, column, dbColumn, database, DateTime.UnixEpoch, ct, lentConnection);
         }
 
-        return WatermarkPolicy.SkippedFrom(stored, start, databaseNotRead);
+        if (succeeded)
+        {
+            _olderQueryStoreWatermarks[(server.ServerId, database)] = stored;
+        }
+
+        return WatermarkPolicy.SkippedFrom(stored, lastRead);
     }
 
-    /// <summary>The newest good Query Store run after <paramref name="floor"/>. A failed read counts as no run.</summary>
+    /// <summary>
+    /// The newest watermark of a database whose bounded read is NULL (#13932), null when it was never read. It holds until a new row
+    /// lands, so a database that fails every cycle does not search its whole history every cycle.
+    /// </summary>
+    private readonly ConcurrentDictionary<(int ServerId, string Database), DateTime?> _olderQueryStoreWatermarks = new();
+
+    /// <summary><see cref="QueryStoreFinishedIntervalReader.NewestRunSql"/> for the runs that surely read the database $3.</summary>
+    private static readonly string NewestRunOfDatabaseSql = QueryStoreFinishedIntervalReader.NewestRunSql.Replace(
+        "ORDER BY", $"AND {PartialDatabaseFailureNote.SurelyReadSql("$3")} ORDER BY", StringComparison.Ordinal);
+
+    /// <summary>The newest good Query Store run after <paramref name="floor"/>, of those that surely read <paramref name="database"/> when it is
+    /// given. A failed read counts as no run.</summary>
     private async Task<(DateTime? Start, IReadOnlyList<string> NotRead)> ReadNewestQueryStoreRunAsync(
-        int serverId, DateTime floor, NpgsqlConnection? lentConnection, CancellationToken ct)
+        int serverId, string? database, DateTime floor, NpgsqlConnection? lentConnection, CancellationToken ct)
     {
         try
         {
             return await OnStoreConnectionAsync<(DateTime? Start, IReadOnlyList<string> NotRead)>(lentConnection, async connection =>
             {
-                await using var command = new NpgsqlCommand(QueryStoreFinishedIntervalReader.NewestRunSql, connection);
+                await using var command = new NpgsqlCommand(
+                    database is null ? QueryStoreFinishedIntervalReader.NewestRunSql : NewestRunOfDatabaseSql, connection);
                 command.CommandTimeout = CommandTimeoutSeconds;
                 command.Parameters.AddWithValue(serverId);
                 command.Parameters.AddWithValue(DateTime.SpecifyKind(floor, DateTimeKind.Unspecified));
+                if (database is not null)
+                {
+                    command.Parameters.AddWithValue(database);
+                }
+
                 await using var reader = await command.ExecuteReaderAsync(ct);
                 return await reader.ReadAsync(ct)
                     ? (reader.GetDateTime(0), PartialDatabaseFailureNote.NamedDatabases(reader.IsDBNull(1) ? null : reader.GetString(1)))
@@ -899,8 +930,9 @@ public sealed partial class DarlingCollectorRunner
                     var dbPlan = plan;
                     if (dbPlan is null)
                     {
-                        /* Null (no rows for this database yet, or for query_store no skipped range) falls back to the definition's first-run window, per database. No
-                           clamp is applied here because this branch also serves the XE ring-buffer collectors (deadlocks / BPR),
+                        /* Null (no rows for this database yet, or for query_store no skipped range) falls back to the
+                           definition's first-run window, per database. No clamp is applied here because this branch
+                           also serves the XE ring-buffer collectors (deadlocks / BPR),
                            where flooring a stale watermark would wrongly truncate legitimate catch-up. query_store also runs on
                            this branch on Azure SQL DB (#1836) and applies WatermarkPolicy.ClampCatchup in its own cutoff
                            computation, so the clamp travels with the collector that needs it. */
