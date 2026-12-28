@@ -136,6 +136,30 @@ public class IndexObjectStatsTests : IClassFixture<SharedDuckDbFixture>, IDispos
         Assert.Equal("BigTable", objects[0].TableName);
     }
 
+    /// <summary>#13906: the drill measures from the snapshot the table sizes read uses, also when it lies before the window's first day or the
+    /// collection stopped inside the window. The daily sizes stay those of the window.</summary>
+    [Fact]
+    public async Task ObjectGrowthDrill_ThirtyDayGrowthIsTheTableSizesFigure_FromTheSnapshotNearestTheMark()
+    {
+        var latest = _latest.AddTicks(-(_latest.Ticks % TimeSpan.TicksPerSecond)); // the store keeps microseconds
+        foreach (var (database, newest) in new[] { ("AppDb", latest), ("StoppedDb", latest.AddDays(-20)) })
+        {
+            foreach (var (at, size) in new[] { (newest.AddDays(-30).AddHours(-3), 100m), (newest.AddDays(-30).AddHours(10), 110m), (newest, 200m) })
+                await InsertObjectStat(at, database, 100, 1, "dbo", "Orders", "PK_Orders", size, 1_000, 0, 0, 0, 0, 0, 0);
+        }
+
+        var sizes = Assert.Single(await _dataService.GetObjectSizeGrowthAsync(ServerId), r => r.DatabaseName == "AppDb");
+        Assert.Equal(100m, sizes.Growth30dMb);
+
+        foreach (var (database, newest, shown) in new[] { ("AppDb", latest, new[] { 110d, 200d }), ("StoppedDb", latest.AddDays(-20), [200d]) })
+        {
+            var drill = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, database);
+            Assert.Equal(sizes.Growth30dMb, Assert.Single(drill.Objects).Growth30dMb);
+            Assert.Equal((newest.AddDays(-30).AddHours(-3), newest), (drill.GrowthFrom, drill.GrowthTo));
+            Assert.Equal(shown, drill.Samples.OrderBy(s => s.Day).Select(s => s.ReservedMb).ToArray());
+        }
+    }
+
     /// <summary>#13890: the daily rate is over the time between the two snapshots compared, whatever window was asked for.</summary>
     [Fact]
     public async Task ObjectGrowthDrill_TheDailyRateIsOverTheTimeBetweenTheSnapshotsCompared()

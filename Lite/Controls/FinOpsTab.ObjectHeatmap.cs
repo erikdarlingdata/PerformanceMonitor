@@ -124,8 +124,7 @@ public partial class FinOpsTab : UserControl
     {
         if (!IsLoaded || _dataService == null) return;
         if (_storageLevel != StorageDrillLevel.Objects || string.IsNullOrEmpty(_objDrillDb)) return;
-        var serverId = GetSelectedServerId();
-        if (serverId != 0) await LoadObjectGrowthAsync(serverId, _objDrillDb);
+        await LoadShownObjectsAsync();
     }
 
     private async Task DrillToObjectsAsync(string databaseName)
@@ -135,8 +134,15 @@ public partial class FinOpsTab : UserControl
         if (serverId == 0) return;
         _objDrillDb = databaseName;
         ShowStorageView(StorageDrillLevel.Objects);
-        await LoadObjectGrowthAsync(serverId, databaseName);
+        await LoadShownObjectsAsync();
     }
+
+    /* A stopped drill reads again only while its level is still open (#13891). The objects stay behind the index level. */
+    private Task LoadShownObjectsAsync() => LoadShownAsync(nameof(LoadObjectGrowthAsync), serverId =>
+        _storageLevel == StorageDrillLevel.Parent ? Task.CompletedTask : LoadObjectGrowthAsync(serverId, _objDrillDb));
+
+    private Task LoadShownIndexesAsync() => LoadShownAsync(nameof(LoadObjectIndexDetailAsync), serverId =>
+        _storageLevel != StorageDrillLevel.Indexes ? Task.CompletedTask : LoadObjectIndexDetailAsync(serverId, _objDrillDb, _objDrillSchema, _objDrillTable));
 
     private async Task DrillToIndexesAsync(string databaseName, string schemaName, string tableName)
     {
@@ -147,7 +153,7 @@ public partial class FinOpsTab : UserControl
         _objDrillSchema = schemaName;
         _objDrillTable = tableName;
         ShowStorageView(StorageDrillLevel.Indexes);
-        await LoadObjectIndexDetailAsync(serverId, databaseName, schemaName, tableName);
+        await LoadShownIndexesAsync();
     }
 
     private async Task LoadObjectGrowthAsync(int serverId, string databaseName)
@@ -158,16 +164,17 @@ public partial class FinOpsTab : UserControl
         ReadParts[ObjectGrowthDetailGrid].Reading((databaseName, ObjectHeatmapWindowPicker.Value), (serverId, databaseName));
         var (level, drilled) = (_storageLevel, (GetSelectedServerId(), _objDrillDb));
         /* The index level is a drill of these rows and Back returns to them, so they bind behind it. */
-        bool Left() => (GetSelectedServerId(), _objDrillDb) != drilled || (_storageLevel != level && _storageLevel != StorageDrillLevel.Indexes);
+        bool Left() => (GetSelectedServerId(), _objDrillDb) != drilled || (_storageLevel != level && _storageLevel == StorageDrillLevel.Parent);
 
         try
         {
             var days = GetObjectHeatmapDaysBack();
             /* The heatmap's columns are days of the selected time display on the selected server's clock, the days the FinOps day tables count. */
             var dayZone = await SelectedServerDayZoneAsync(serverId);
-            var (objects, samples) = await Task.Run(() => _dataService.GetObjectGrowthHeatmapDataAsync(serverId, databaseName, days, dayZone: dayZone));
+            var heatmap = await Task.Run(() => _dataService.GetObjectGrowthHeatmapDataAsync(serverId, databaseName, days, dayZone: dayZone));
             if (_loads.Superseded(nameof(LoadObjectGrowthAsync), gen)) return;
             if (Left()) return;
+            var (objects, samples) = heatmap;
 
             // One canonical, deterministic top-of-chart-first ranking drives BOTH the companion grid and
             // the heatmap rows, so they can never disagree (and stay identical across Dashboard/Lite).
@@ -177,11 +184,18 @@ public partial class FinOpsTab : UserControl
             var orderedObjects = orderedKeys.Select(k => byKey[k]).ToList();
 
             ObjectGrowthDetailGrid.ItemsSource = orderedObjects;
-            StorageCount(StorageDrillLevel.Objects).Text = orderedObjects.Count > 0 ? CountText.Plural(orderedObjects.Count, "object") : "";
+            StorageCount(StorageDrillLevel.Objects).Text = ObjectGrowthText.Count(orderedObjects.Count);
+            ObjectGrowthSpan.Text = ObjectGrowthText.Span(heatmap.GrowthFrom, heatmap.GrowthTo,
+                at => ServerTimeHelper.FormatInstant(at, dayZone, "yyyy-MM-dd HH:mm"));
+            ObjectGrowthSpan.Visibility = ObjectGrowthSpan.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             ObjectGrowthNoDataMessage.Visibility = orderedObjects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             RenderObjectHeatmap(databaseName, orderedKeys, samples);
             MarkShown(ObjectGrowthDetailGrid, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
@@ -236,6 +250,10 @@ public partial class FinOpsTab : UserControl
             StorageCount(StorageDrillLevel.Indexes).Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") + (secondaryNote is null ? "" : ". " + secondaryNote) : "";
             ObjectIndexNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MarkShown(ObjectIndexDetailGrid, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {

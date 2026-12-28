@@ -751,4 +751,77 @@ public sealed class RefreshCoordinatorTests
         Assert.Single(tab.Reads);
         Assert.Equal(0, tab.Badges);
     }
+
+    /// <summary>#13891: a page whose panels load separately. A newer load of a panel stops the older one, and no other panel's.</summary>
+    [Fact]
+    public async Task APagesNewerRead_StopsTheOlderOfItsKey_AndOnlyThat()
+    {
+        var page = new Page();
+        var older = page.Load("a");
+        var other = page.Load("b");
+        var newer = page.Load("a");
+        Assert.Equal([true, false, false], page.Reads.Select(r => r.Token.IsCancellationRequested));
+
+        /* The stop can surface as the driver's own exception, and the older read ends after the newer one began. */
+        page.Reads[0].Gate.SetException(new InvalidOperationException("Interrupted!"));
+        await Completes(older);
+        page.Shown = false;
+        Assert.True(page.PageReads.StopIfHidden());
+        Assert.All(page.Reads, r => Assert.True(r.Token.IsCancellationRequested));
+        page.Reads[1].Gate.SetResult();
+        page.Reads[2].Gate.SetResult();
+        await Completes(Task.WhenAll(other, newer));
+    }
+
+    /// <summary>#13891: the next show runs what was stopped, came due while hidden or ended with nothing to keep, once each, and no read that ended.</summary>
+    [Fact]
+    public async Task APageShownAgain_RunsEachOwedReadOnce_AndNoReadThatEnded()
+    {
+        var page = new Page();
+        var ended = page.Load("ended");
+        page.Reads[0].Gate.SetResult();
+        await Completes(ended);
+        var empty = page.Load("empty");
+        page.PageReads.Owe("empty");
+        page.Reads[1].Gate.SetResult();
+        await Completes(empty);
+        var stopped = page.Load("stopped");
+        var answered = page.Load("answered");
+
+        page.Shown = false;
+        Assert.True(page.PageReads.StopIfHidden());
+        Assert.False(page.PageReads.StopIfHidden());
+        await Completes(page.Load("due"));
+        page.PageReads.RunOwed();
+        Assert.Equal(4, page.Reads.Count);
+
+        page.Shown = true;
+        _ = page.Load("answered");
+        page.PageReads.RunOwed();
+        page.PageReads.RunOwed();
+        Assert.Equal(["answered", "due", "empty", "stopped"], page.Reads.Skip(4).Select(r => r.Key).Order(StringComparer.Ordinal));
+        page.Reads.ForEach(r => r.Gate.TrySetResult());
+        await Completes(Task.WhenAll(stopped, answered));
+
+        /* A failure of a read that nothing stopped is the caller's. */
+        var failed = page.Load("failed");
+        page.Reads[^1].Gate.SetException(new InvalidOperationException("no such table"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failed);
+    }
+
+    private sealed class Page
+    {
+        internal bool Shown = true;
+        internal readonly List<(string Key, CancellationToken Token, TaskCompletionSource Gate)> Reads = [];
+        internal readonly ShownPageReads PageReads;
+
+        internal Page() => PageReads = new ShownPageReads(() => Shown);
+
+        internal Task Load(string key) => PageReads.ReadAsync(key, token =>
+        {
+            var gate = new TaskCompletionSource();
+            Reads.Add((key, token, gate));
+            return gate.Task;
+        }, () => Load(key));
+    }
 }

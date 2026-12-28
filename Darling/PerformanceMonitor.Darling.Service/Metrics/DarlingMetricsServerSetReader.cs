@@ -35,10 +35,10 @@ internal static class DarlingMetricsServerSetReader
        between samples instead of losing them while collection is healthy. The floors are the bounds for the shipped
        cadences: 15 minutes for the one-minute collectors, 30 for the five-minute session summary, 3 hours for the
        hourly database sizes. */
-    internal const int IntervalMultiplier = 3;
+    internal const int IntervalMultiplier = SizeSnapshotAge.IntervalMultiplier;
     internal const int OneMinuteFloorMinutes = 15;
     internal const int FiveMinuteFloorMinutes = 30;
-    internal const int HourlyFloorMinutes = 180;
+    internal const int HourlyFloorMinutes = SizeSnapshotAge.FloorMinutes;
 
     /* The statements are static readonly rather than const: the cutoffs come from CollectorFreshnessSql and the wait
        category CASE from WaitCategorySql, neither of which is a compile-time constant. */

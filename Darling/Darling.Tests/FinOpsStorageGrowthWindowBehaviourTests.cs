@@ -72,6 +72,16 @@ public sealed class FinOpsStorageGrowthWindowBehaviourTests
         Assert.Equal(0, d.GetProperty("selects").GetInt32());
     }
 
+    /// <summary>#13906: growth of a server whose collection stopped is dated on the page.</summary>
+    [Fact]
+    public void TheDatabasesLevelNamesTheTimeOfAnOldNewestSnapshot()
+    {
+        var dated = Run().GetProperty("dated");
+        var texts = dated.GetProperty("texts").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Contains("1 database. Growth is counted back from the newest snapshot, collected " + dated.GetProperty("when").GetString() + ".", texts[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("newest snapshot", texts[1], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheDatabasesLevelAsksForFiveHundredDatabases_AndTheObjectsLevelForTwenty()
     {

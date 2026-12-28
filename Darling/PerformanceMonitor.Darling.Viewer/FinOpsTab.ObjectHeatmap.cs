@@ -67,6 +67,10 @@ public partial class FinOpsTab
     /// <summary>Refresh-aware load: reloads whichever drill level is currently showing (server tab timer / Refresh).</summary>
     private async Task<bool> LoadFinOpsStorageGrowthActiveAsync() => await LoadFinOpsStorageGrowthActiveAsync(null);
 
+    /* #13891: the newest object growth read was stopped. Behind an open index level it is read again with that level, or by Back when that comes first. */
+    private bool _finopsObjectGrowthStopped;
+    private int _finopsObjectGrowthReads;
+
     /// <summary>#8549: each drill level books its reads on the load's clock by name.</summary>
     private async Task<bool> LoadFinOpsStorageGrowthActiveAsync(ViewerLoadTimer? timer)
     {
@@ -75,7 +79,10 @@ public partial class FinOpsTab
             case FinOpsStorageDrillLevel.Objects when !string.IsNullOrEmpty(_finopsObjDrillDb):
                 return await LoadFinOpsObjectGrowthTimedAsync(_finopsObjDrillDb, timer);
             case FinOpsStorageDrillLevel.Indexes when !string.IsNullOrEmpty(_finopsObjDrillTable):
-                return await LoadFinOpsObjectIndexDetailTimedAsync(_finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable, timer);
+                var applied = await LoadFinOpsObjectIndexDetailTimedAsync(_finopsObjDrillDb, _finopsObjDrillSchema, _finopsObjDrillTable, timer);
+                return _finopsObjectGrowthStopped && !ViewerReadScope.Current.IsCancellationRequested && _finopsStorageLevel != FinOpsStorageDrillLevel.Parent
+                    ? await LoadFinOpsObjectGrowthTimedAsync(_finopsObjDrillDb, timer) | applied
+                    : applied;
             default:
                 return await LoadFinOpsStorageGrowthAsync(timer);
         }
@@ -87,12 +94,19 @@ public partial class FinOpsTab
         var filter = BeginFilteredRead(server, db: null, FinOpsStorageGrowthDataGrid);
         /* The answer binds behind an open drill too: Back shows these rows and starts no read. */
         return await _finopsStorageGrowthLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, filter, cancellationToken: ViewerReadScope.Current)),
-            data => ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
+            async () =>
             {
+                var data = await ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, filter, cancellationToken: ViewerReadScope.Current));
+                if (data.Count == 0 || data[0].OldSnapshotUtc is not DateTime oldSnapshot) return (Data: data, OldSnapshot: (string?)null);
+                var zone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
+                return (Data: data, OldSnapshot: ViewerTimeHelper.FormatForDisplay(oldSnapshot, zone, "yyyy-MM-dd HH:mm"));
+            },
+            answer => ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
+            {
+                var data = answer.Data;
                 _finopsStorageGrowthFilterMgr!.UpdateData(data);
                 FinOpsNoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                FinOpsStorageCount(FinOpsStorageDrillLevel.Parent).Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
+                FinOpsStorageCount(FinOpsStorageDrillLevel.Parent).Text = PerformanceMonitor.Common.SizeSnapshotAge.CountLine(data.Count, answer.OldSnapshot);
 
                 /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets no
                    empty column. */
@@ -181,10 +195,16 @@ public partial class FinOpsTab
             await DrillFinOpsToIndexesAsync(row.DatabaseName, row.SchemaName, row.TableName);
     }
 
-    private void FinOpsStorageGrowthBack_Click(object sender, RoutedEventArgs e)
+    private async void FinOpsStorageGrowthBack_Click(object sender, RoutedEventArgs e)
     {
         if (_finopsStorageLevel == FinOpsStorageDrillLevel.Indexes)
+        {
             ShowFinOpsStorageView(FinOpsStorageDrillLevel.Objects);
+            if (_finopsObjectGrowthStopped)
+            {
+                await RunFinOpsLoad(() => LoadFinOpsObjectGrowthAsync(_finopsObjDrillDb));
+            }
+        }
         else
             ShowFinOpsStorageView(FinOpsStorageDrillLevel.Parent);
     }
@@ -223,25 +243,36 @@ public partial class FinOpsTab
         var server = _server;
         var days = GetFinOpsObjectHeatmapDaysBack();
         ReadParts[FinOpsObjectGrowthDetailGrid].Reading((databaseName, FinOpsObjectHeatmapWindowCombo.Value), (server.ServerId, databaseName));
-        var (level, drilledDb, rangePicked) = (_finopsStorageLevel, _finopsObjDrillDb, StillPicked(server, FinOpsObjectHeatmapWindowCombo));
-        return await _finopsObjectGrowthLoads.RunAsync(
+        var (drilledDb, rangePicked) = (_finopsObjDrillDb, StillPicked(server, FinOpsObjectHeatmapWindowCombo));
+        var read = ++_finopsObjectGrowthReads;
+        _finopsObjectGrowthStopped = false;
+        var applied = await _finopsObjectGrowthLoads.RunAsync(
             async () =>
             {
                 /* The heatmap's columns are days of the selected time display on this server's clock, the days the FinOps day tables count. The
                    heatmap read needs the zone, so these two reads follow each other. */
                 var dayZone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
-                return await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days, cancellationToken: ViewerReadScope.Current));
+                return (Zone: dayZone, Heatmap: await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days, cancellationToken: ViewerReadScope.Current)));
             },
             answer =>
             {
-                var (objects, samples) = answer;
+                var (objects, samples) = answer.Heatmap;
                 ViewerServerTab.ClientStep(timer, "object growth grid and heatmap", () => BindFinOpsObjectGrowth(databaseName, objects, samples));
-                FinOpsStorageCount(FinOpsStorageDrillLevel.Objects).Text = objects.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(objects.Count, "object") : "";
+                FinOpsStorageCount(FinOpsStorageDrillLevel.Objects).Text = ObjectGrowthText.Count(objects.Count);
+                FinOpsObjectGrowthSpan.Text = ObjectGrowthText.Span(answer.Heatmap.GrowthFrom, answer.Heatmap.GrowthTo,
+                    at => ViewerTimeHelper.FormatForDisplay(at, answer.Zone, "yyyy-MM-dd HH:mm"));
+                FinOpsObjectGrowthSpan.Visibility = FinOpsObjectGrowthSpan.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
                 MarkShown(FinOpsObjectGrowthDetailGrid, server);
             },
-            /* The index level is a drill of these rows and Back returns to them, so they bind behind it. */
-            () => rangePicked() && _finopsObjDrillDb == drilledDb && (_finopsStorageLevel == level || _finopsStorageLevel == FinOpsStorageDrillLevel.Indexes),
+            /* The index level is a drill of these rows and Back returns to them, so they bind behind it, and in front when Back comes first. */
+            () => rangePicked() && _finopsObjDrillDb == drilledDb && _finopsStorageLevel != FinOpsStorageDrillLevel.Parent,
             () => ShowFailedStorageRead(server, FinOpsStorageDrillLevel.Objects));
+        if (read == _finopsObjectGrowthReads)
+        {
+            _finopsObjectGrowthStopped = ViewerReadScope.Current.IsCancellationRequested;
+        }
+
+        return applied;
     }
 
     private void BindFinOpsObjectGrowth(string databaseName, List<ObjectSizeGrowthRow> objects, List<FinOpsObjectDaySample> samples)
@@ -275,6 +306,7 @@ public partial class FinOpsTab
     private void EmptyFinOpsObjectGrowth()
     {
         if (_finopsObjHeatmapPopup is not null) _finopsObjHeatmapPopup.IsOpen = false;
+        HideNote(FinOpsObjectGrowthSpan);
         if (FinOpsObjectGrowthDetailGrid.ItemsSource is null) return;
         BindFinOpsObjectGrowth("", [], []);
         FinOpsObjectGrowthHeatmapChart.Plot.Title("");

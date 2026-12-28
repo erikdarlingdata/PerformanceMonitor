@@ -203,6 +203,7 @@ public partial class MainWindow : Window
         PerfCastContent.StatusChanged += StatusWriterFor(PerfCastTabItem);
         AvailabilityGroupsContent.StatusChanged += StatusWriterFor(AvailabilityGroupsTabItem);
         FinOpsContent.StatusChanged += StatusWriterFor(FinOpsTab);
+        FinOpsContent.StoppedLoadDue += OnStoppedLoadDue;
         /* #8221: a calm card's border is read from the theme when the card is bound, so a theme change binds the cards again. */
         ThemeManager.ThemeChanged += _ => { if (_overviewCards.Count > 0) ApplyOverviewCardFilter(); };
         _preferences = _preferencesStore.Load();
@@ -1167,7 +1168,8 @@ public partial class MainWindow : Window
 
             /* The read succeeded, so a message put up by an earlier failed reload no longer describes the store. */
             _serverListReadFailed = false;
-            if (_storeUnavailable)
+            var storeIsBack = _storeUnavailable;
+            if (storeIsBack)
             {
                 ClearStoreUnavailable();
             }
@@ -1223,9 +1225,10 @@ public partial class MainWindow : Window
                 RestoreSidebarSelection(sidebarRow);
 
                 /* With no sidebar row the restore loads nothing, so a FinOps or Recommendations tab on screen that moved to another server asks
-                   for its load here. */
+                   for its load here, and so does any tab when the store is back. */
                 if (sidebarRow is null
-                    && ((finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
+                    && (storeIsBack
+                        || (finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
                         || (recommendationsMoved && ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))))
                 {
                     _ = RefreshVisibleAsync();
@@ -1299,6 +1302,15 @@ public partial class MainWindow : Window
         await _refreshLanes.RunLaneWithReplayAsync(() => MainTabs.SelectedItem is TabItem { Content: ViewerServerTab }, LoadVisibleTabAsync);
     }
 
+    /// <summary>#13891: the tab on screen is back from the tray and hiding it stopped its load.</summary>
+    private async void OnStoppedLoadDue()
+    {
+        if (!_storeUnavailable)
+        {
+            await RefreshVisibleAsync();
+        }
+    }
+
     /// <summary>Loads the tab on screen. <paramref name="replay"/> is true on a lane pass a trigger asked for while an earlier pass ran
     /// (<see cref="ViewerRefreshLanes"/>): the PerfCast tab starts no load then when the earlier pass's load already answered its picks
     /// (#11075).</summary>
@@ -1314,7 +1326,11 @@ public partial class MainWindow : Window
             {
                 case TabItem { Content: ViewerServerTab serverTab }:
                     /* The tab writes its own line, "<display name>: refreshed …" or its plain "did not load" line, through the writer wired in OpenServerTab. */
-                    await serverTab.RefreshActiveInnerTabAsync();
+                    if (!serverTab.OweWhileLeft())
+                    {
+                        await serverTab.RefreshActiveInnerTabAsync();
+                    }
+
                     break;
                 case TabItem tab when ReferenceEquals(tab, OverviewTab):
                     await LoadOverviewAsync();
@@ -1379,7 +1395,9 @@ public partial class MainWindow : Window
                     }
                     /* #13676: a pick made during the list read has its own load: a sidebar click asked for another pass of this lane, and the
                        tab's picker has begun one. A load here would read that server twice. */
-                    if (!_refreshLanes.FleetPassRequested && (moved || FinOpsContent.RefreshesBegun == begunBefore))
+                    /* #13891: a tab left during the list read loads on the return. */
+                    if (ReferenceEquals(MainTabs.SelectedItem, FinOpsTab) && !_refreshLanes.FleetPassRequested && (moved || FinOpsContent.RefreshesBegun == begunBefore)
+                        && !FinOpsContent.OweWhileLeft())
                     {
                         await FinOpsContent.RefreshActiveSubTabAsync();
                     }
@@ -1423,6 +1441,7 @@ public partial class MainWindow : Window
         var serverTab = new ViewerServerTab(_dataService, server, _preferences, _serverStore);
         serverTab.ApplyTimeRangeRequested += OnApplyTimeRangeToAllRequested;
         serverTab.DisplayModeChanged += OnDisplayModeChanged;
+        serverTab.StoppedLoadDue += OnStoppedLoadDue;
 
         var tabItem = new TabItem
         {

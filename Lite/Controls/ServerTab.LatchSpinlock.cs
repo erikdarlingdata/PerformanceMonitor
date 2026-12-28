@@ -63,10 +63,12 @@ public partial class ServerTab : UserControl
             await System.Threading.Tasks.Task.WhenAll(latchTrendTask, latchSnapshotTask, spinlockTrendTask, spinlockSnapshotTask);
 
             UpdateLatchStatsChart(latchTrendTask.Result ?? [], hoursBack, fromDate, toDate);
-            BlankUntilJudged(LatchStatsGrid, latchSnapshotTask.Result?.Count ?? 0);
+            var range = (hoursBack, fromDate, toDate);
+            BlankUntilJudged(LatchStatsGrid, latchSnapshotTask.Result?.Count ?? 0, range);
             _latchStatsFilterMgr!.UpdateData(latchSnapshotTask.Result ?? []);
             UpdateSpinlockStatsChart(spinlockTrendTask.Result ?? [], hoursBack, fromDate, toDate);
-            BlankUntilJudged(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count ?? 0);
+            BlankUntilJudged(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count ?? 0, range);
+            _latchRangeJudged = null;
             _spinlockStatsFilterMgr!.UpdateData(spinlockSnapshotTask.Result ?? []);
             /* Said before the coverage notes, whose reads can fail too, and again after them. */
             void Failed()
@@ -90,6 +92,7 @@ public partial class ServerTab : UserControl
             var spinlockWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.SpinlockStats, SpinlockStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, spinlockTrendRows);
             ShowEmptyChartWatched(SpinlockStatsChart, SpinlockStatsWindowTruncatedBanner, spinlockTrendRows == 0, spinlockWatched);
             ShowEmptySnapshotWatched(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count ?? 0, spinlockWatched);
+            _latchRangeJudged = range;
             Failed();
             return failed.First;
         }
@@ -110,10 +113,14 @@ public partial class ServerTab : UserControl
 
     private const string NotJudgedText = " ";
 
-    /// <summary>#13934: an empty snapshot grid says nothing until <see cref="ShowEmptySnapshotWatched"/> knows whether the range was watched.</summary>
-    private static void BlankUntilJudged(DataGrid grid, int rowCount)
+    /* The picked range that both grids' sentences were last judged for. */
+    private (int, DateTime?, DateTime?)? _latchRangeJudged;
+
+    /// <summary>#13934: an empty snapshot grid says nothing until <see cref="ShowEmptySnapshotWatched"/> knows whether the range was watched. A refresh
+    /// of the same range keeps the sentence of an empty grid.</summary>
+    private void BlankUntilJudged(DataGrid grid, int rowCount, (int, DateTime?, DateTime?) range)
     {
-        if (rowCount == 0)
+        if (rowCount == 0 && (grid.Items.Count > 0 || _latchRangeJudged != range))
         {
             PerformanceMonitor.Ui.EmptyState.SetText(grid, NotJudgedText);
         }

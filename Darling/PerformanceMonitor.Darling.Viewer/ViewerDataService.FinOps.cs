@@ -739,8 +739,12 @@ public sealed class StorageGrowthRow
         DailyGrowthRateMb = d.DailyGrowthRateMb,
         GrowthPct30d = d.GrowthPct30d,
         HasSiblingRow = d.HasSiblingRow,
-        HasLogServiceFile = d.HasLogServiceFile
+        HasLogServiceFile = d.HasLogServiceFile,
+        OldSnapshotUtc = d.SnapshotIsOld ? d.SnapshotTime : null
     };
+
+    /// <summary>The server's newest snapshot (naive UTC) when it is older than the collection should leave it, else null.</summary>
+    public DateTime? OldSnapshotUtc { get; set; }
 
     /// <summary>What the grid's Note column says: the log is not in this size, and why. Null when it is.</summary>
     public string? Note => AzureSiblingDatabaseSize.StorageGrowthNote(HasLogServiceFile, HasSiblingRow);

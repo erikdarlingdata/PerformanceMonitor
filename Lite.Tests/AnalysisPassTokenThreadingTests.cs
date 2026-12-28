@@ -85,14 +85,13 @@ public sealed class AnalysisPassTokenThreadingTests
     /// wildcard on purpose: the exemption list this repo spent a day removing was a wildcard, and the
     /// way that one grew was that nobody ever had to name a new entry.
     ///
-    /// <para>The four read-back surfaces are OFF the pass — the viewer, the MCP and the retention sweep
+    /// <para>The read-back surfaces are OFF the pass — the viewer, the MCP and the retention sweep
     /// have no per-pass budget and no wedged analysis to abandon, so there is no token to thread.
     /// <c>InsertFindingAsync</c> is the other kind: ON the pass, token deliberately withheld, because a
     /// finding set cut in half is an outcome that reads like a healthy one.</para>
     /// </summary>
     private static readonly Dictionary<string, string> s_exempt = new(StringComparer.Ordinal)
     {
-        ["GetRecentFindingsAsync"] = "read-back: the recommendations reader + MCP findings read",
         ["GetStoryPathsAsync"] = "read-back: the analysis page hold's wider-path seed (#8012)",
         ["GetLatestFindingsAsync"] = "read-back: the viewer's latest-run findings",
         ["MuteStoryAsync"] = "off-pass write: the MCP/viewer mute verb",
@@ -184,8 +183,8 @@ public sealed class AnalysisPassTokenThreadingTests
         Assert.Equal(s_exempt.Keys.OrderBy(k => k, StringComparer.Ordinal), untokenedBy.Keys.OrderBy(k => k, StringComparer.Ordinal));
 
         /* Stated so a NEW untokened call inside an already-exempt method cannot ride in on the
-           exemption: 18 read-back calls across five methods, plus the one finding INSERT. */
-        Assert.Equal(19, untokenedBy.Values.Sum());
+           exemption: 14 read-back calls across four methods, plus the one finding INSERT. */
+        Assert.Equal(15, untokenedBy.Values.Sum());
         Assert.Equal(1, untokenedBy["InsertFindingAsync"]);
     }
 

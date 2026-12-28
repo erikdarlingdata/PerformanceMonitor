@@ -62,16 +62,6 @@ public partial class FinOpsTab
         return filter;
     }
 
-    /// <summary>The panels that no filter changes say that they are loading until the first answer for <paramref name="serverId"/> (#13934).</summary>
-    private void SayFirstLoad(int serverId)
-    {
-        foreach (var panel in new[] { DatabaseResourcesDataGrid, ApplicationConnectionsDataGrid, IdleDatabasesDataGrid, TempdbPressureDataGrid,
-            WaitCategorySummaryDataGrid, ExpensiveQueriesDataGrid, MemoryGrantEfficiencyDataGrid, HighImpactDataGrid })
-        {
-            ReadParts[panel].Loading(serverId);
-        }
-    }
-
     private string? _loadedFilter;
 
     /// <summary>True when the picked server's database filter is another one than the last whole load read with.</summary>
@@ -109,6 +99,7 @@ public partial class FinOpsTab
         [ObjectGrowthDetailGrid] = new(ObjectGrowthNoDataMessage, StorageCount(StorageDrillLevel.Objects), () =>
         {
             ObjectGrowthDetailGrid.ItemsSource = null;
+            HideNote(ObjectGrowthSpan);
             EmptyObjectHeatmap();
         }),
         [ObjectIndexDetailGrid] = new(ObjectIndexNoDataMessage, StorageCount(StorageDrillLevel.Indexes), () => ObjectIndexDetailGrid.ItemsSource = null),

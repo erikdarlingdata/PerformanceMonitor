@@ -127,6 +127,7 @@ public sealed class FinOpsFailedReadTests
         var servers = (ComboBox)tab.FindName("ServerSelector");
         servers.ItemsSource = new[] { new ServerConnection { ServerName = "first", DisplayName = "first" } };
         servers.SelectedIndex = 0;
+        tab.IsShown = () => true;
         var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
         var title = (TextBlock)tab.FindName("StorageBreadcrumb");
         count.Text = "12 databases";
@@ -157,6 +158,7 @@ public sealed class FinOpsFailedReadTests
             var servers = (ComboBox)tab.FindName("ServerSelector");
             servers.ItemsSource = new[] { new ServerConnection { ServerName = "first", DisplayName = "first" } };
             servers.SelectedIndex = 0;
+            tab.IsShown = () => true;
             var objects = (DataGrid)tab.FindName("ObjectGrowthDetailGrid");
             var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
             count.Text = "12 databases";
@@ -185,6 +187,7 @@ public sealed class FinOpsFailedReadTests
         WithTab(async tab =>
         {
             PickFirstOfTwo(tab);
+            tab.IsShown = () => true;
             var grid = (DataGrid)tab.FindName(gridName);
             var message = (TextBlock)tab.FindName(messageName);
             var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
@@ -541,6 +544,52 @@ public sealed class FinOpsFailedReadTests
         await read;
     });
 
+    /// <summary>#13934: a grid read of the old filter that ends while the new filter's database list is read binds nothing.</summary>
+    [Fact]
+    public async Task ALockingReadOfTheOldFilter_DoesNotAnswerForTheNewOne()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            var server = (ServerConnection)PickFirstOfTwo(tab).SelectedItem;
+            var message = (TextBlock)tab.FindName("NoIndexLockingMessage");
+            var service = (LocalDataService)typeof(FinOpsTab).GetField("_dataService", Private)!.GetValue(tab)!;
+            using var oldRead = new ManualResetEventSlim();
+            using var newList = new ManualResetEventSlim();
+            var opened = 0;
+            var reached = new[] { new TaskCompletionSource(), new TaskCompletionSource() };
+            service.ConnectionOpened = _ =>
+            {
+                var at = Interlocked.Increment(ref opened);
+                if (at > 2) return;
+                reached[at - 1].SetResult();
+                (at == 1 ? oldRead : newList).Wait(TimeSpan.FromSeconds(60));
+            };
+            try
+            {
+                var old = LoadAsync(tab, "LoadIndexLockingGridAsync", First);
+                await reached[0].Task.WaitAsync(TimeSpan.FromSeconds(60));
+                server.ViewFilterDatabases = ["another"];
+                var whole = LoadAsync(tab, "LoadIndexLockingAsync", First);
+                await reached[1].Task.WaitAsync(TimeSpan.FromSeconds(60));
+
+                oldRead.Set();
+                await old;
+                Assert.Equal((Visibility.Visible, ReadPart.LoadingText), (message.Visibility, message.Text));
+
+                newList.Set();
+                await whole;
+                Assert.NotEqual(ReadPart.LoadingText, message.Text);
+            }
+            finally
+            {
+                oldRead.Set();
+                newList.Set();
+            }
+        }, db.DuckDb);
+    }
+
     /// <summary>#13934: the filter is picked on the server tab, so FinOps reads again on its next show however new its last read is.</summary>
     [Fact]
     public void AShowAfterAnotherDatabaseFilter_ReadsAgain() => WithTab(async tab =>
@@ -572,6 +621,147 @@ public sealed class FinOpsFailedReadTests
             window.Close();
         }
     });
+
+    /// <summary>#13891: leaving the page stops a drill that still reads. It leaves no loading text and no rows, and the next show reads it once.</summary>
+    [Fact]
+    public async Task ADrillStoppedByLeavingThePage_ReadsOnceWhenThePageIsShownAgain()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            PickFirstOfTwo(tab);
+            Set(tab, "_firstShowPending", false);
+            Set(tab, "_inventoryFirstShowPending", false);
+            Set(tab, "_lastPerServerLoadUtc", DateTime.UtcNow);
+            var objects = (DataGrid)tab.FindName("ObjectGrowthDetailGrid");
+            var message = (TextBlock)tab.FindName("ObjectGrowthNoDataMessage");
+            var service = (LocalDataService)typeof(FinOpsTab).GetField("_dataService", Private)!.GetValue(tab)!;
+            using var release = new ManualResetEventSlim();
+            var opened = 0;
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var window = new Window { Content = tab, Width = 1000, Height = 700, WindowStyle = WindowStyle.None };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                /* The first read is held on its open connection. */
+                service.ConnectionOpened = _ =>
+                {
+                    if (Interlocked.Increment(ref opened) != 1) return;
+                    reached.SetResult();
+                    release.Wait(TimeSpan.FromSeconds(60));
+                };
+                var drill = CallAsync(tab, "DrillToObjectsAsync", "drilldb");
+                Assert.Equal(ReadPart.LoadingText, message.Text);
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(60));
+
+                await SetVisibilityAsync(tab, Visibility.Collapsed);
+                Assert.NotEqual(ReadPart.LoadingText, message.Text);
+                Assert.Equal(Visibility.Collapsed, message.Visibility);
+                release.Set();
+                await drill;
+                Assert.Null(objects.ItemsSource);
+                Assert.Equal(1, opened);
+
+                await SetVisibilityAsync(tab, Visibility.Visible);
+                var binds = new TaskCompletionSource();
+                System.ComponentModel.DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))
+                    .AddValueChanged(objects, (_, _) => binds.TrySetResult());
+                if (objects.ItemsSource is null) await binds.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                /* The rows bind before the read has ended, and a page left in between owes it. */
+                await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+
+                /* The drill has its rows, so another round trip reads nothing. */
+                var read = Volatile.Read(ref opened);
+                await SetVisibilityAsync(tab, Visibility.Collapsed);
+                await SetVisibilityAsync(tab, Visibility.Visible);
+                Assert.Equal(read, Volatile.Read(ref opened));
+            }
+            finally
+            {
+                release.Set();
+                window.Close();
+            }
+        }, db.DuckDb);
+    }
+
+    /// <summary>#13891: a Locking refresh that was stopped runs again on the return, and the index detail opened since stays open.</summary>
+    [Fact]
+    public async Task ALockingRefreshStoppedByLeavingThePage_KeepsTheDetailOpenedSince()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            PickFirstOfTwo(tab);
+            Set(tab, "_firstShowPending", false);
+            Set(tab, "_inventoryFirstShowPending", false);
+            Set(tab, "_lastPerServerLoadUtc", DateTime.UtcNow);
+            var grid = (DataGrid)tab.FindName("IndexLockingDataGrid");
+            var detail = (UIElement)tab.FindName("LockingDetailView");
+            var service = (LocalDataService)typeof(FinOpsTab).GetField("_dataService", Private)!.GetValue(tab)!;
+            using var release = new ManualResetEventSlim();
+            var opened = 0;
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var window = new Window { Content = tab, Width = 1000, Height = 700, WindowStyle = WindowStyle.None };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                service.ConnectionOpened = _ =>
+                {
+                    if (Interlocked.Increment(ref opened) != 1) return;
+                    reached.SetResult();
+                    release.Wait(TimeSpan.FromSeconds(60));
+                };
+                Call(tab, "RefreshIndexLocking_Click", tab, new RoutedEventArgs());
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                Call(tab, "ShowLockingDetail", new IndexLockingRow());
+                await SetVisibilityAsync(tab, Visibility.Collapsed);
+
+                var binds = new TaskCompletionSource();
+                System.ComponentModel.DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))
+                    .AddValueChanged(grid, (_, _) => binds.TrySetResult());
+                release.Set();
+                await SetVisibilityAsync(tab, Visibility.Visible);
+                await binds.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                Assert.Equal(Visibility.Visible, detail.Visibility);
+            }
+            finally
+            {
+                release.Set();
+                window.Close();
+            }
+        }, db.DuckDb);
+    }
+
+    private static async Task SetVisibilityAsync(FinOpsTab tab, Visibility visibility)
+    {
+        tab.Visibility = visibility;
+        /* The page looks again at the end of the turn, for a move that only hides it for a moment. */
+        await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+    }
+
+    private static void Set(FinOpsTab tab, string field, object value) => typeof(FinOpsTab).GetField(field, Private)!.SetValue(tab, value);
+
+    /// <summary>#13891: a recommendations read that was stopped ends as a stop. It is no read whose checks all failed.</summary>
+    [Fact]
+    public async Task AStoppedRecommendationsRead_IsNoFailedRead()
+    {
+        using var store = StoreWithNoTables();
+        using var stop = new CancellationTokenSource();
+        var opened = 0;
+        /* The first connection reads the database list, the second one is a check's. */
+        var service = new LocalDataService(store)
+        {
+            ConnectionOpened = _ =>
+            {
+                if (++opened == 2) stop.Cancel();
+            },
+        };
+        ReadScope.Enter(stop.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.GetRecommendationsWithNoteAsync(First, "", "", 0m));
+        Assert.Equal(2, opened);
+    }
 
     [Fact]
     public async Task Recommendations_AreAFailedRead_WhenNoCheckCouldBeRead()
