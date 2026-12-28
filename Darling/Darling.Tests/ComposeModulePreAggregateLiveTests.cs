@@ -51,16 +51,13 @@ public sealed class ComposeModulePreAggregateLiveTests
     private const string AdHocFold = "k.sql_handle";
 
     /// <summary>How the plan of the ad hoc fold reports its hash of the module keys (<c>EXPLAIN ANALYZE</c>).</summary>
-    private static readonly System.Text.RegularExpressions.Regex s_keyHash = new(@"Batches: (\d+)[^\n]*\n[^\n]*Function Scan on [^\n]*\bk\b");
+    private static readonly System.Text.RegularExpressions.Regex s_keyHash = new(@"Batches: (\d+)[^\n]*\n(?:[^\n]*Buffers:[^\n]*\n)?[^\n]*Function Scan on [^\n]*\bk\b");
 
     /// <summary>The batches the hash of the module keys took: over 1, fact rows went to temporary files.</summary>
     private static int KeyHashBatches(string plan)
     {
         var matches = s_keyHash.Matches(plan);
-        Assert.True(matches.Count == 1, $"the module keys are hashed {matches.Count} times:\n"
-            + string.Join('\n', plan.Split('\n').Where(line => line.Contains("Join", StringComparison.Ordinal) || line.Contains("Loop", StringComparison.Ordinal)
-                || line.Contains("Cond", StringComparison.Ordinal) || line.Contains("Batches", StringComparison.Ordinal) || line.Contains("Function Scan", StringComparison.Ordinal)
-                || line.Contains("Aggregate", StringComparison.Ordinal) || line.Contains("Sort", StringComparison.Ordinal)).Select(line => line.Trim()).TakeLast(30)));
+        Assert.True(matches.Count == 1, $"the module keys are hashed {matches.Count} times:\n{plan}");
         return int.Parse(matches[0].Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
