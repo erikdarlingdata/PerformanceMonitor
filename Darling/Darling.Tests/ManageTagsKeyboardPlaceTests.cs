@@ -102,6 +102,21 @@ public sealed class ManageTagsKeyboardPlaceTests
         Assert.Same(window.ServerCheckList, FocusManager.GetFocusedElement(window));
     });
 
+    [Fact]
+    public void TheAddAllButton_KeepsTheKeyboard_AfterItsSave() => OnWindow(async window =>
+    {
+        var save = new TaskCompletionSource();
+        window.SaveAssignment = (_, _, _) => save.Task;
+        window.CheckAllButton.Focus();
+        window.CheckAllButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        await Idle(window);
+        FocusManager.SetFocusedElement(window, null);
+        save.SetResult();
+        await Idle(window);
+
+        Assert.Same(window.CheckAllButton, FocusManager.GetFocusedElement(window));
+    });
+
     /// <summary>Close stays on during a save, so the keyboard can be there when the save ends.</summary>
     [Fact]
     public void AKeyboardMovedToCloseDuringTheSave_StaysThere() => OnWindow(async window =>
