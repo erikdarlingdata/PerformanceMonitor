@@ -25,20 +25,25 @@ public sealed class DagLinkAlertTests
     private const int ForwarderServerId = 200;
     private const string Dag = "dag-one";
     private const string Member = "ag-forwarder";
+    private const string LocalUrl = "tcp://primary.one.test:5022";
+    private const string MemberUrl = "tcp://forwarder.one.test:5022";
+    private const string OtherMemberUrl = "tcp://forwarder.two.test:5022";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     /// <summary>The global primary's view: its own row is local and PRIMARY, and it also carries the forwarder's row.</summary>
-    private static DagLinkReading[] PrimaryView(string connected = "CONNECTED", string health = "HEALTHY") => new[]
+    private static DagLinkReading[] PrimaryView(
+        string connected = "CONNECTED", string health = "HEALTHY", string? endpoint = null) => new[]
     {
-        new DagLinkReading(Dag, "ag-primary", "PRIMARY", "CONNECTED", "HEALTHY", true),
-        new DagLinkReading(Dag, Member, "SECONDARY", connected, health, false),
+        new DagLinkReading(Dag, "ag-primary", "PRIMARY", "CONNECTED", "HEALTHY", true, EndpointUrl: endpoint is null ? null : LocalUrl),
+        new DagLinkReading(Dag, Member, "SECONDARY", connected, health, false, EndpointUrl: endpoint),
     };
 
     /// <summary>The forwarder's view: only its own side, local and SECONDARY.</summary>
-    private static DagLinkReading[] ForwarderView(string connected = "CONNECTED", string health = "HEALTHY") => new[]
+    private static DagLinkReading[] ForwarderView(
+        string connected = "CONNECTED", string health = "HEALTHY", string? endpoint = null) => new[]
     {
-        new DagLinkReading(Dag, Member, "SECONDARY", connected, health, true),
+        new DagLinkReading(Dag, Member, "SECONDARY", connected, health, true, EndpointUrl: endpoint),
     };
 
     private static DagLagReading[] Lag(long seconds, long other = 1) => new[]
@@ -244,5 +249,101 @@ public sealed class DagLinkAlertTests
         await e.ApplyDagLagAsync(PrimaryServerId, "primary-server", Lag(900), Ct);
 
         Assert.Empty(h.Deliverer.Outcomes);
+    }
+
+    /* #13882: two unrelated distributed groups can have the same names. */
+    [Fact]
+    public async Task TwoUnrelatedGroupsWithTheSameNames_EachRaiseTheirOwnDisconnectAlert()
+    {
+        var h = new DarlingSelfAlertTests.Harness();
+        var e = h.Build();
+
+        await e.ApplyDagLinkHealthAsync(PrimaryServerId, "server-one", PrimaryView("DISCONNECTED", endpoint: MemberUrl), Ct);
+        await e.ApplyDagLinkHealthAsync(ForwarderServerId, "server-two", PrimaryView("DISCONNECTED", endpoint: OtherMemberUrl), Ct);
+
+        Assert.Equal(new[] { "server-one", "server-two" }, h.Deliverer.Outcomes.Select(o => o.ServerName));
+        Assert.All(h.Deliverer.Outcomes, o => Assert.Equal(DagAlertPolicy.LinkDisconnectedMetric, o.MetricName));
+    }
+
+    [Fact]
+    public async Task TwoUnrelatedGroupsWithTheSameNames_EachRaiseTheirOwnLagAlert()
+    {
+        var h = new DarlingSelfAlertTests.Harness { AgLagAlertSeconds = 300 };
+        var e = h.Build();
+
+        await e.ApplyDagLinkHealthAsync(PrimaryServerId, "server-one", PrimaryView(endpoint: MemberUrl), Ct);
+        await e.ApplyDagLinkHealthAsync(ForwarderServerId, "server-two", PrimaryView(endpoint: OtherMemberUrl), Ct);
+        await e.ApplyDagLagAsync(PrimaryServerId, "server-one", Lag(600), Ct);
+        await e.ApplyDagLagAsync(ForwarderServerId, "server-two", Lag(600), Ct);
+
+        Assert.Equal(new[] { "server-one", "server-two" }, h.Deliverer.Outcomes.Select(o => o.ServerName));
+        Assert.All(h.Deliverer.Outcomes, o => Assert.Equal(DagAlertPolicy.LagMetric, o.MetricName));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneLinkSeenFromBothSides_WithTheEndpointInAnotherLetterCase_AlertsOnce(bool forwarderFirst)
+    {
+        var h = new DarlingSelfAlertTests.Harness();
+        var e = h.Build();
+
+        for (var i = 0; i < 4; i++)
+        {
+            if ((i % 2 == 0) == forwarderFirst)
+            {
+                await e.ApplyDagLinkHealthAsync(ForwarderServerId, "forwarder-server",
+                    ForwarderView("DISCONNECTED", endpoint: MemberUrl.ToUpperInvariant()), Ct);
+            }
+            else
+            {
+                await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", PrimaryView("DISCONNECTED", endpoint: MemberUrl), Ct);
+            }
+        }
+
+        Assert.Single(h.Deliverer.Outcomes);
+    }
+
+    [Fact]
+    public async Task ADisconnectFromAWrongUrl_EndsWhenTheUrlIsCorrected()
+    {
+        var h = new DarlingSelfAlertTests.Harness();
+        var e = h.Build();
+
+        await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", PrimaryView("DISCONNECTED", endpoint: OtherMemberUrl), Ct);
+        await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", PrimaryView(endpoint: MemberUrl), Ct);
+
+        Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal(DagAlertPolicy.LinkReconnectedMetric, Assert.Single(h.History.Records).MetricName);
+    }
+
+    /// <summary>The views after the distributed group failed over: the old primary has only its own row, the new one has both.</summary>
+    private static (DagLinkReading[] Old, DagLinkReading[] New) AfterFailover(string disconnectedMember) =>
+    (
+        new[] { new DagLinkReading(Dag, "ag-primary", "SECONDARY", "CONNECTED", "HEALTHY", true, EndpointUrl: LocalUrl) },
+        new[]
+        {
+            new DagLinkReading(Dag, "ag-primary", "SECONDARY", disconnectedMember == Member ? "CONNECTED" : "DISCONNECTED", "HEALTHY", false, EndpointUrl: LocalUrl),
+            new DagLinkReading(Dag, Member, "PRIMARY", disconnectedMember == Member ? "DISCONNECTED" : "CONNECTED", "HEALTHY", true, EndpointUrl: MemberUrl),
+        });
+
+    [Theory]
+    [InlineData("ag-primary")]
+    [InlineData(Member)]
+    public async Task AfterAFailover_TheNewPrimaryAlertsOnItsFirstSweep(string disconnectedMember)
+    {
+        var h = new DarlingSelfAlertTests.Harness();
+        var e = h.Build();
+        var (oldPrimary, newPrimary) = AfterFailover(disconnectedMember);
+
+        await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", PrimaryView(endpoint: MemberUrl), Ct);
+        await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", oldPrimary, Ct);
+        Assert.Empty(h.Deliverer.Outcomes);
+
+        await e.ApplyDagLinkHealthAsync(ForwarderServerId, "forwarder-server", newPrimary, Ct);
+
+        var fired = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Equal("forwarder-server", fired.ServerName);
+        Assert.Contains(disconnectedMember, fired.DetailText, StringComparison.Ordinal);
     }
 }

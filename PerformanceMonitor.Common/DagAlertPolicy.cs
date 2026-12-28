@@ -21,7 +21,8 @@ public readonly record struct DagLinkReading(
     string? ConnectedStateDesc,
     string? SynchronizationHealthDesc,
     bool? IsLocal,
-    string? LastConnectErrorDescription = null);
+    string? LastConnectErrorDescription = null,
+    string? EndpointUrl = null);
 
 /// <summary>One row of a server's newest <c>dag_link_db_states</c> snapshot (#12342): one database of one DAG link.</summary>
 public readonly record struct DagLagReading(

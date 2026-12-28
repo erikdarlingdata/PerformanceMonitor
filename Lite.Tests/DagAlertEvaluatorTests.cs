@@ -24,16 +24,21 @@ public class DagAlertEvaluatorTests
     private const int ForwarderServerId = 200;
     private const string Dag = "dag-one";
     private const string Member = "ag-forwarder";
+    private const string LocalUrl = "tcp://primary.one.test:5022";
+    private const string MemberUrl = "tcp://forwarder.one.test:5022";
+    private const string OtherMemberUrl = "tcp://forwarder.two.test:5022";
 
-    private static DagLinkReading[] PrimaryView(string connected = "CONNECTED", string health = "HEALTHY") => new[]
+    private static DagLinkReading[] PrimaryView(
+        string connected = "CONNECTED", string health = "HEALTHY", string? endpoint = null) => new[]
     {
-        new DagLinkReading(Dag, "ag-primary", "PRIMARY", "CONNECTED", "HEALTHY", true),
-        new DagLinkReading(Dag, Member, "SECONDARY", connected, health, false),
+        new DagLinkReading(Dag, "ag-primary", "PRIMARY", "CONNECTED", "HEALTHY", true, EndpointUrl: endpoint is null ? null : LocalUrl),
+        new DagLinkReading(Dag, Member, "SECONDARY", connected, health, false, EndpointUrl: endpoint),
     };
 
-    private static DagLinkReading[] ForwarderView(string connected = "CONNECTED", string health = "HEALTHY") => new[]
+    private static DagLinkReading[] ForwarderView(
+        string connected = "CONNECTED", string health = "HEALTHY", string? endpoint = null) => new[]
     {
-        new DagLinkReading(Dag, Member, "SECONDARY", connected, health, true),
+        new DagLinkReading(Dag, Member, "SECONDARY", connected, health, true, EndpointUrl: endpoint),
     };
 
     private static DagLagReading[] Lag(long seconds, long other = 1) => new[]
@@ -258,5 +263,88 @@ public class DagAlertEvaluatorTests
 
         now = now.AddMinutes(1);
         Assert.Empty(e.EvaluateLinks(PrimaryServerId, PrimaryView("DISCONNECTED"), every, null));
+    }
+
+    /* #13882: two unrelated distributed groups can have the same names. */
+    [Fact]
+    public void TwoUnrelatedGroupsWithTheSameNames_EachRaiseTheirOwnDisconnectAlert()
+    {
+        var e = new DagAlertEvaluator();
+
+        var alerts = Links(e, PrimaryServerId, PrimaryView("DISCONNECTED", endpoint: MemberUrl), null, null)
+            .Concat(Links(e, ForwarderServerId, PrimaryView("DISCONNECTED", endpoint: OtherMemberUrl), null, null))
+            .ToList();
+
+        Assert.Equal(new[] { PrimaryServerId, ForwarderServerId }, alerts.Select(a => a.ServerId));
+        Assert.All(alerts, a => Assert.Equal(DagAlertPolicy.LinkDisconnectedMetric, a.MetricName));
+    }
+
+    [Fact]
+    public void TwoUnrelatedGroupsWithTheSameNames_EachRaiseTheirOwnLagAlert()
+    {
+        var e = new DagAlertEvaluator();
+        Links(e, PrimaryServerId, PrimaryView(endpoint: MemberUrl), null, null);
+        Links(e, ForwarderServerId, PrimaryView(endpoint: OtherMemberUrl), null, null);
+
+        var alerts = LagSweep(e, PrimaryServerId, Lag(600), 300, null)
+            .Concat(LagSweep(e, ForwarderServerId, Lag(600), 300, null))
+            .ToList();
+
+        Assert.Equal(new[] { PrimaryServerId, ForwarderServerId }, alerts.Select(a => a.ServerId));
+        Assert.All(alerts, a => Assert.Equal(DagAlertPolicy.LagMetric, a.MetricName));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OneLinkSeenFromBothSides_WithTheEndpointInAnotherLetterCase_AlertsOnce(bool forwarderFirst)
+    {
+        var e = new DagAlertEvaluator();
+        var fired = 0;
+        for (var i = 0; i < 4; i++)
+        {
+            fired += (i % 2 == 0) == forwarderFirst
+                ? Links(e, ForwarderServerId, ForwarderView("DISCONNECTED", endpoint: MemberUrl.ToUpperInvariant()), null, null).Count
+                : Links(e, PrimaryServerId, PrimaryView("DISCONNECTED", endpoint: MemberUrl), null, null).Count;
+        }
+
+        Assert.Equal(1, fired);
+    }
+
+    [Fact]
+    public void ADisconnectFromAWrongUrl_EndsWhenTheUrlIsCorrected()
+    {
+        var e = new DagAlertEvaluator();
+
+        Assert.False(Assert.Single(Links(e, PrimaryServerId, PrimaryView("DISCONNECTED", endpoint: OtherMemberUrl), null, null)).IsResolution);
+        var ended = Assert.Single(Links(e, PrimaryServerId, PrimaryView(endpoint: MemberUrl), null, null));
+
+        Assert.Equal(DagAlertPolicy.LinkReconnectedMetric, ended.MetricName);
+    }
+
+    /// <summary>The views after the distributed group failed over: the old primary has only its own row, the new one has both.</summary>
+    private static (DagLinkReading[] Old, DagLinkReading[] New) AfterFailover(string disconnectedMember) =>
+    (
+        new[] { new DagLinkReading(Dag, "ag-primary", "SECONDARY", "CONNECTED", "HEALTHY", true, EndpointUrl: LocalUrl) },
+        new[]
+        {
+            new DagLinkReading(Dag, "ag-primary", "SECONDARY", disconnectedMember == Member ? "CONNECTED" : "DISCONNECTED", "HEALTHY", false, EndpointUrl: LocalUrl),
+            new DagLinkReading(Dag, Member, "PRIMARY", disconnectedMember == Member ? "DISCONNECTED" : "CONNECTED", "HEALTHY", true, EndpointUrl: MemberUrl),
+        });
+
+    [Theory]
+    [InlineData("ag-primary")]
+    [InlineData(Member)]
+    public void AfterAFailover_TheNewPrimaryAlertsOnItsFirstSweep(string disconnectedMember)
+    {
+        var e = new DagAlertEvaluator();
+        var (oldPrimary, newPrimary) = AfterFailover(disconnectedMember);
+
+        Assert.Empty(Links(e, PrimaryServerId, PrimaryView(endpoint: MemberUrl), null, null));
+        Assert.Empty(Links(e, PrimaryServerId, oldPrimary, null, null));
+
+        var fired = Assert.Single(Links(e, ForwarderServerId, newPrimary, null, null));
+        Assert.Equal(ForwarderServerId, fired.ServerId);
+        Assert.Contains(disconnectedMember, fired.DetailText, StringComparison.Ordinal);
     }
 }
