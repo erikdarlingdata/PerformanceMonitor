@@ -203,6 +203,7 @@ public partial class MainWindow : Window
         PerfCastContent.StatusChanged += StatusWriterFor(PerfCastTabItem);
         AvailabilityGroupsContent.StatusChanged += StatusWriterFor(AvailabilityGroupsTabItem);
         FinOpsContent.StatusChanged += StatusWriterFor(FinOpsTab);
+        FinOpsContent.StoppedLoadDue += OnStoppedLoadDue;
         /* #8221: a calm card's border is read from the theme when the card is bound, so a theme change binds the cards again. */
         ThemeManager.ThemeChanged += _ => { if (_overviewCards.Count > 0) ApplyOverviewCardFilter(); };
         _preferences = _preferencesStore.Load();
@@ -1167,7 +1168,8 @@ public partial class MainWindow : Window
 
             /* The read succeeded, so a message put up by an earlier failed reload no longer describes the store. */
             _serverListReadFailed = false;
-            if (_storeUnavailable)
+            var storeIsBack = _storeUnavailable;
+            if (storeIsBack)
             {
                 ClearStoreUnavailable();
             }
@@ -1223,9 +1225,10 @@ public partial class MainWindow : Window
                 RestoreSidebarSelection(sidebarRow);
 
                 /* With no sidebar row the restore loads nothing, so a FinOps or Recommendations tab on screen that moved to another server asks
-                   for its load here. */
+                   for its load here, and so does any tab when the store is back. */
                 if (sidebarRow is null
-                    && ((finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
+                    && (storeIsBack
+                        || (finOpsMoved && ReferenceEquals(MainTabs.SelectedItem, FinOpsTab))
                         || (recommendationsMoved && ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))))
                 {
                     _ = RefreshVisibleAsync();
@@ -1299,6 +1302,15 @@ public partial class MainWindow : Window
         await _refreshLanes.RunLaneWithReplayAsync(() => MainTabs.SelectedItem is TabItem { Content: ViewerServerTab }, LoadVisibleTabAsync);
     }
 
+    /// <summary>#13891: the tab on screen is back from the tray and hiding it stopped its load.</summary>
+    private async void OnStoppedLoadDue()
+    {
+        if (!_storeUnavailable)
+        {
+            await RefreshVisibleAsync();
+        }
+    }
+
     /// <summary>Loads the tab on screen. <paramref name="replay"/> is true on a lane pass a trigger asked for while an earlier pass ran
     /// (<see cref="ViewerRefreshLanes"/>): the PerfCast tab starts no load then when the earlier pass's load already answered its picks
     /// (#11075).</summary>
@@ -1314,7 +1326,11 @@ public partial class MainWindow : Window
             {
                 case TabItem { Content: ViewerServerTab serverTab }:
                     /* The tab writes its own line, "<display name>: refreshed …" or its plain "did not load" line, through the writer wired in OpenServerTab. */
-                    await serverTab.RefreshActiveInnerTabAsync();
+                    if (!serverTab.OweWhileLeft())
+                    {
+                        await serverTab.RefreshActiveInnerTabAsync();
+                    }
+
                     break;
                 case TabItem tab when ReferenceEquals(tab, OverviewTab):
                     await LoadOverviewAsync();
@@ -1379,7 +1395,9 @@ public partial class MainWindow : Window
                     }
                     /* #13676: a pick made during the list read has its own load: a sidebar click asked for another pass of this lane, and the
                        tab's picker has begun one. A load here would read that server twice. */
-                    if (!_refreshLanes.FleetPassRequested && (moved || FinOpsContent.RefreshesBegun == begunBefore))
+                    /* #13891: a tab left during the list read loads on the return. */
+                    if (ReferenceEquals(MainTabs.SelectedItem, FinOpsTab) && !_refreshLanes.FleetPassRequested && (moved || FinOpsContent.RefreshesBegun == begunBefore)
+                        && !FinOpsContent.OweWhileLeft())
                     {
                         await FinOpsContent.RefreshActiveSubTabAsync();
                     }
@@ -1423,6 +1441,7 @@ public partial class MainWindow : Window
         var serverTab = new ViewerServerTab(_dataService, server, _preferences, _serverStore);
         serverTab.ApplyTimeRangeRequested += OnApplyTimeRangeToAllRequested;
         serverTab.DisplayModeChanged += OnDisplayModeChanged;
+        serverTab.StoppedLoadDue += OnStoppedLoadDue;
 
         var tabItem = new TabItem
         {
@@ -1744,8 +1763,9 @@ public partial class MainWindow : Window
         }
 
         /* The registry's facts and the freshness band on a card, however it was read (the fleet read and the per-server one stamp the same way). */
-        void StampCard(ServerSummaryItem summary, DarlingServer server, BlockingBandThresholds blockingTiers)
+        void StampCard(ServerSummaryItem summary, DarlingServer server, DeadlockRateThresholds deadlockTiers, BlockingBandThresholds blockingTiers)
         {
+            summary.DeadlockRateThresholds = deadlockTiers;
             summary.BlockingBandThresholds = blockingTiers;
             summary.ServerName = server.ServerName;
             /* #3029: the engine discriminator comes from the REGISTRY row, which already carries it
@@ -1777,22 +1797,26 @@ public partial class MainWindow : Window
             summary.ApplyFreshness(nowUtc);
         }
 
+        var timer = progressive ? _overviewFirstOpen.Take() : null;
         /* #12948: one read for the page. It never throws but for a cancel, and every path that builds a card stamps from it. */
-        var cardsWatched = service.ReadCardsWatchedAsync(
-            list.Select(s => s.ServerId).ToList(), list.Where(s => s.IsPostgres).Select(s => s.ServerId).ToHashSet(), nowUtc);
+        var cardsWatched = ViewerDataService.BookFleetPartAsync(timer, "cards watched", service.ReadCardsWatchedAsync(
+            list.Select(s => s.ServerId).ToList(), list.Where(s => s.IsPostgres).Select(s => s.ServerId).ToHashSet(), nowUtc));
         var reads = new FleetOverviewLoad.Reads(
             () => service.GetDeadlockRateThresholdsAsync(),
             () => service.GetBlockingBandThresholdsAsync(),
             /* #11968: every card from one fleet read, not one summary read per server. The facts that read leaves off come from Extras, each read for the whole fleet beside it. */
-            async (fleetServers, deadlockTiers, blockingTiers) =>
+            async (fleetServers, deadlockRead, blockingRead) =>
             {
-                var read = await service.GetServerSummariesAsync(fleetServers, nowUtc, deadlockTiers);
+                /* #13938: the statements start beside the tier reads, and the tiers are stamped on the cards here. */
+                var read = await service.GetServerSummariesAsync(fleetServers, nowUtc, null, timer, default);
+                var deadlockTiers = await deadlockRead;
+                var blockingTiers = await blockingRead;
                 var stampWatched = await cardsWatched;
                 foreach (var server in fleetServers)
                 {
                     if (read.Cards.TryGetValue(server.ServerId, out var card))
                     {
-                        StampCard(card, server, blockingTiers);
+                        StampCard(card, server, deadlockTiers, blockingTiers);
                         stampWatched(card);
                     }
                 }
@@ -1827,7 +1851,7 @@ public partial class MainWindow : Window
             async (server, deadlockTiers, blockingTiers) =>
             {
                 var summary = await service.GetServerSummaryAsync(server.ServerId, server.DisplayName, deadlockTiers);
-                StampCard(summary, server, blockingTiers);
+                StampCard(summary, server, deadlockTiers, blockingTiers);
                 (await cardsWatched)(summary);
                 return summary;
             },
@@ -1874,7 +1898,7 @@ public partial class MainWindow : Window
                 /* The first load knows the enabled count only here, and the line needs it to see that a server has no card. */
                 ApplyOverviewAttentionCount(OverviewItemsControl.Items.Count);
             },
-            progressive ? _overviewFirstOpen.Take() : null,
+            timer,
             OverviewSlowLoadSink,
             Dispatcher,
             service.OverviewFacts,

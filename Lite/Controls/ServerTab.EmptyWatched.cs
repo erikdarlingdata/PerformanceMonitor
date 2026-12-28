@@ -390,7 +390,6 @@ public partial class ServerTab : UserControl
         switch (subTab)
         {
             case ActiveQueriesSubTabIndex:
-                _snapshotGridNotes++; // a note still being read describes the rows that go
                 _querySnapshotsFilterMgr!.UpdateData([]);
                 ActiveQueriesWindowTruncatedBanner.Visibility = Visibility.Collapsed;
                 LiveLine.StoredRows(mine);

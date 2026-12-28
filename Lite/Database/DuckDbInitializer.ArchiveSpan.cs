@@ -355,7 +355,7 @@ public partial class DuckDbInitializer
         {
             var connection = CreateConnection();
             await connection.OpenAsync(cancellationToken);
-            return new LockedConnection(connection, readLock);
+            return new LockedConnection(connection, readLock, scope: cancellationToken);
         }
         catch
         {

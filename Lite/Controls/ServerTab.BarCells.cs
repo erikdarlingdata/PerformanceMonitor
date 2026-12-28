@@ -65,6 +65,7 @@ namespace PerformanceMonitorLite.Controls
         {
             _barCellMaxesWatch = LoadedValueWatch.Attach(
                 this, QueryStatsGrid, ItemsControl.ItemsSourceProperty, typeof(DataGrid), RecomputeBarCellMaxes, runAtLoad: true);
+            QueryStatsByDbCards.Follow(QueryStatsGrid);
         }
 
         private void RecomputeBarCellMaxes()

@@ -44,7 +44,8 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
     public void Reading(object pick) => _readingPick = pick;
 
     /// <summary>
-    /// A read of <paramref name="pick"/> begins on a panel that is named after <paramref name="drill"/>, the database or table drilled into.
+    /// A read of <paramref name="pick"/> begins on a panel that is named after <paramref name="drill"/>, the database or table drilled into, or read under
+    /// the database filter in it (#13934).
     /// The panel says that it is loading unless it holds that drill already (#13830): a refresh or another range keeps its rows.
     /// </summary>
     public void Reading(object pick, object drill)
@@ -114,6 +115,19 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
 
         Empty(LoadingText);
         return true;
+    }
+
+    /// <summary>#13891: the page was left and its reads stopped: the loading text gives way to the panel's own message, hidden.</summary>
+    public void Stopped()
+    {
+        if (message is null || _ownMessage is null || message.Text != LoadingText)
+        {
+            return;
+        }
+
+        message.Text = _ownMessage;
+        _ownMessage = null;
+        message.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>

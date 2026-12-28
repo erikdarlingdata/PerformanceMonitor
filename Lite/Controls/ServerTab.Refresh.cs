@@ -41,10 +41,11 @@ public partial class ServerTab : UserControl
         await RefreshAllDataAsync(LoadStarter.TabPick);
     }
 
-    private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range, PerformanceMonitor.Ui.StripGridReads.Ticket mine) =>
-        ShowGridNoteAsync(BlockedProcessReportGrid, rowCount, NoBlockedProcessReportsText, () =>
-            BlockedProcessGridNoteAsync(_dataService, _serverId, _server.DisplayName, () => GridNoteAsync("blocked_process_report", range),
-                range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion, _isCloudSql), () => mine.IsNewest);
+    private System.Threading.Tasks.Task<string> BlockedProcessGridTextAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range, PerformanceMonitor.Ui.StripGridReads.Ticket mine) =>
+        !mine.IsNewest ? Task.FromResult(NoBlockedProcessReportsText) : EmptyGridTextAsync(rowCount, NoBlockedProcessReportsText, () =>
+            StripReadAsync("BlockedProcessNote", range.StartUtc, () =>
+                BlockedProcessGridNoteAsync(_dataService, _serverId, _server.DisplayName, () => GridNoteAsync("blocked_process_report", range),
+                    range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion, _isCloudSql)));
 
     /// <summary>
     /// The note of the empty Blocked Process Reports grid, or null. The grid also lists DMV snapshot rows, so either collector watches
@@ -107,20 +108,18 @@ public partial class ServerTab : UserControl
         }
     }
 
-    private int _snapshotGridNotes;
-
-    private System.Threading.Tasks.Task ShowSnapshotGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range, DateTime? readStartUtc = null)
+    private System.Threading.Tasks.Task<string> SnapshotGridTextAsync(
+        PerformanceMonitor.Ui.StripGridReads.Ticket mine, int rowCount, (DateTime StartUtc, DateTime EndUtc) range, DateTime? readStartUtc = null)
     {
         const string ownText = "No active queries in this window.";
-        /* The words name the picked databases, so an older note must not land over a newer pick's. A strip selection hands the start its rows
-           were read from, so a run at the left edge counts for the note as it does for the rows. */
-        var mine = ++_snapshotGridNotes;
+        if (!mine.IsNewest) return Task.FromResult(ownText);
+        /* A strip selection hands the start its rows were read from, so a run at the left edge counts for the note as it does for the rows. */
         var picked = SelectedDatabaseFilter ?? [];
-        return ShowGridNoteAsync(QuerySnapshotsGrid, rowCount, ownText, async () =>
+        return EmptyGridTextAsync(rowCount, ownText, async () =>
         {
             var note = await GridNoteAsync("query_snapshots", range) ?? (await JudgeCollectorAsync("query_snapshots", range.StartUtc, range.EndUtc))?.Sentence;
             return (await SnapshotRangeReachAsync(readStartUtc ?? range.StartUtc, range.EndUtc, picked)).EmptyText(note, ownText);
-        }, () => mine == _snapshotGridNotes);
+        });
     }
 
     /// <summary>#13720: what the snapshot runs of the range did not read. Only an Azure SQL Database server is read database by database, and
@@ -141,8 +140,11 @@ public partial class ServerTab : UserControl
         }
     }
 
-    private System.Threading.Tasks.Task ShowProcStatsGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
-        ShowWatchedGridNoteAsync(ProcedureStatsGrid, "procedure_stats", rowCount, "No procedure executions in this window.", range);
+    private System.Threading.Tasks.Task<string> ProcStatsGridTextAsync(PerformanceMonitor.Ui.StripGridReads.Ticket mine, int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
+        WatchedGridTextAsync(mine, "procedure_stats", rowCount, "No procedure executions in this window.", range);
+
+    /// <summary>The own text of the Top Queries and the Query Store grid.</summary>
+    private const string NoRowsInWindowText = "No rows in this window.";
 
     /* Deadlock-graph XML parsing (XElement.Parse + deep Descendants traversal per row) is heavy
        enough to hitch the dispatcher on the Blocking tab; run it on the thread pool so only the
@@ -972,22 +974,29 @@ public partial class ServerTab : UserControl
             var windowStart = default(DateTime);
             var windowEnd = default(DateTime);
             System.Threading.Tasks.Task<DateTime?>? storedStart = null;
+            var emptyText = NoRowsInWindowText;
             /* #11757: the grid read goes through the kept answer. An answer served again skips the read gate and the read; a read goes through the gate as before. */
             var queryTagChoice = _queryTagChoice;
             var databases = SelectedDatabaseFilter;
             var key = QueryStoreGridKey.For(_serverId, hoursBack, fromDate, toDate, queryTagChoice, databases, top: 50);
             await RunQueryStoreByDurationStagesAsync(
-                () => Task.Run(() => _queryStoreKept.ReadAsync(_dataService, key,
-                    asOf => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, hoursBack, 50, fromDate, toDate, databases, asOfUtc: asOf, tags: tags, ct: ct)), ct), ct)),
+                async () =>
+                {
+                    var read = await Task.Run(() => _queryStoreKept.ReadAsync(_dataService, key,
+                    asOf => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, hoursBack, 50, fromDate, toDate, databases, asOfUtc: asOf, tags: tags, ct: ct)), ct), ct));
+                    emptyText = await WatchedGridTextAsync(mine, "query_store", read.Rows.Count, NoRowsInWindowText, (pickedStart, pickedEnd));
+                    return read;
+                },
                 answer =>
                 {
                     var qsRows = answer.Rows;
                     if (mine.TakeGrid())
                     {
+                        EndQueriesFailure(QueryStoreByDurationSubTabIndex, qsRows.Count);
+                        PerformanceMonitor.Ui.EmptyState.SetText(QueryStoreGrid, emptyText);
                         BindQueryStoreRows(qsRows);
                         KeepRowsRange(QueryStoreGrid, answer.StartUtc, answer.EndUtc);
                         _queryStoreGridRows = qsRows.Count;
-                        EndQueriesFailure(QueryStoreByDurationSubTabIndex, qsRows.Count);
                     }
 
                     TabFirstLoad.RowsHanded();
@@ -1084,10 +1093,12 @@ public partial class ServerTab : UserControl
                     (mine, unreadStrip) = (activeMine, ActiveQueriesSlicer);
                     var includeMonitor = ActiveQueriesIncludeMonitor;
                     var snapshots = await StripReadAsync("ActiveQueries", fromDate, () => Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, includeMonitor: includeMonitor)));
+                    var snapshotsText = await SnapshotGridTextAsync(activeMine, snapshots.Count, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
                     if (activeMine.TakeGrid())
                     {
-                        _querySnapshotsFilterMgr!.UpdateData(snapshots);
                         EndQueriesFailure(ActiveQueriesSubTabIndex, snapshots.Count);
+                        PerformanceMonitor.Ui.EmptyState.SetText(QuerySnapshotsGrid, snapshotsText);
+                        _querySnapshotsFilterMgr!.UpdateData(snapshots);
                         LiveLine.StoredRows(activeMine);
                         LiveSnapshotIndicator.Text = LiveLine.Text;
                     }
@@ -1103,7 +1114,6 @@ public partial class ServerTab : UserControl
                         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, windowStart4, windowEnd4, overRows: snapshots.Count > 0, mine: activeMine, storedStartRead: snapshotsStart);
                         if (activeMine.IsNewest) HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
                     }
-                    if (activeMine.IsNewest) await ShowSnapshotGridNoteAsync(snapshots.Count, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
                     break;
                 case TopQueriesByDurationSubTabIndex: // Top Queries by Duration
                     /* One pair of instants for the grid read, the strip load, the comparison and the banner. */
@@ -1113,10 +1123,12 @@ public partial class ServerTab : UserControl
                     var statsComparison = BeginComparison(TopQueriesByDurationSubTabIndex, topQueriesStart, topQueriesEnd);
                     comparison = statsComparison;
                     var queryStats = await ReadTopQueriesAsync(0, topQueriesStart, topQueriesEnd);
+                    var statsText = await WatchedGridTextAsync(statsMine, "query_stats", queryStats.Count, NoRowsInWindowText, (topQueriesStart, topQueriesEnd));
                     if (statsMine.TakeGrid())
                     {
-                        _queryStatsFilterMgr!.UpdateData(queryStats);
                         EndQueriesFailure(TopQueriesByDurationSubTabIndex, queryStats.Count);
+                        PerformanceMonitor.Ui.EmptyState.SetText(QueryStatsGrid, statsText);
+                        _queryStatsFilterMgr!.UpdateData(queryStats);
                         KeepRowsRange(QueryStatsGrid, topQueriesStart, topQueriesEnd);
                         UpdateQueryStatsEmptyMessage(queryStats.Count);
                     }
@@ -1146,10 +1158,12 @@ public partial class ServerTab : UserControl
                     var procComparison = BeginComparison(TopProceduresSubTabIndex, topProcsStart, topProcsEnd);
                     comparison = procComparison;
                     var (procStats, procLeftOut) = await ReadTopProceduresAsync(0, topProcsStart, topProcsEnd);
+                    var procText = await ProcStatsGridTextAsync(procMine, procStats.Count, (topProcsStart, topProcsEnd));
                     if (procMine.TakeGrid())
                     {
-                        _procStatsFilterMgr!.UpdateData(procStats);
                         EndQueriesFailure(TopProceduresSubTabIndex, procStats.Count);
+                        PerformanceMonitor.Ui.EmptyState.SetText(ProcedureStatsGrid, procText);
+                        _procStatsFilterMgr!.UpdateData(procStats);
                         KeepRowsRange(ProcedureStatsGrid, topProcsStart, topProcsEnd);
                     }
 
@@ -1171,7 +1185,6 @@ public partial class ServerTab : UserControl
                         HideBannerSaidByStrip(ProcStatsSlicer, ProcStatsWindowTruncatedBanner, procStats.Count);
                         await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, windowStart, windowEnd, procMine);
                     }
-                    if (procMine.IsNewest) await ShowProcStatsGridNoteAsync(procStats.Count, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
                     break;
                 case 4: // Query Store by Duration: the pass reads it through RefreshQueryStoreByDurationAsync (#11757), never through this switch
                     break;
@@ -1731,21 +1744,21 @@ public partial class ServerTab : UserControl
                     mine = blockedMine;
                     var bprRead = await StripReadAsync("BlockedProcess", fromDate, () => Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
                     var bpr = bprRead.Rows;
-                    if (blockedMine.TakeGrid())
-                    using (Helpers.MethodProfiler.StartTiming("Locking.BindBlockedGrid"))
-                    {
-                        EndBlockingFailure(subTab, bpr.Count, NoBlockedProcessReportsText);
-                        _blockedProcessFilterMgr!.UpdateData(bpr);
-                    }
-                    ApplySeparatelyMonitoredListNote(BlockedProcessReportNoteText);
                     /* Where the stored blocked-process coverage starts (#4966), over the SAME UTC window the grid read
                        resolves from GetTimeRange. */
                     var (windowStart6, windowEnd6) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                    var blockedText = await BlockedProcessGridTextAsync(bpr.Count, (windowStart6, windowEnd6), blockedMine);
+                    if (blockedMine.TakeGrid())
+                    using (Helpers.MethodProfiler.StartTiming("Locking.BindBlockedGrid"))
+                    {
+                        EndBlockingFailure(subTab, bpr.Count, blockedText);
+                        _blockedProcessFilterMgr!.UpdateData(bpr);
+                    }
+                    ApplySeparatelyMonitoredListNote(BlockedProcessReportNoteText);
                     var blockedStart = ReadStoredStartAsync(QueryWindowRelation.BlockedProcessReports, windowStart6, windowEnd6);
                     if (blockedMine.IsNewest)
                     {
                         await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, windowStart6, windowEnd6, bpr, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: blockedMine, storedStartRead: blockedStart);
-                        if (blockedMine.IsNewest) await ShowBlockedProcessGridNoteAsync(bpr.Count, (windowStart6, windowEnd6), blockedMine);
                     }
                     failure = await LoadBlockingSlicerAsync(blockedMine, blockedStart);
                     break;
@@ -1754,21 +1767,21 @@ public partial class ServerTab : UserControl
                     mine = deadlockMine;
                     var dlr = await StripReadAsync("Deadlock", fromDate, () => Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, hoursBack, fromDate, toDate)));
                     var (dlrDetails, deadlockOwnText) = await ParseDeadlocksOffUiThreadAsync(dlr);
-                    if (deadlockMine.TakeGrid())
-                    using (Helpers.MethodProfiler.StartTiming("Locking.BindDeadlockGrid"))
-                    {
-                        EndBlockingFailure(subTab, dlrDetails.Count, deadlockOwnText);
-                        _deadlockFilterMgr!.UpdateData(dlrDetails);
-                    }
-                    ApplySeparatelyMonitoredListNote(DeadlockNoteText);
                     /* Where the stored deadlock coverage starts (#4966), over the SAME UTC window the grid read
                        resolves from GetTimeRange. */
                     var (windowStart7, windowEnd7) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                    var deadlockText = await WatchedGridTextAsync(deadlockMine, "deadlocks", dlr.Count, deadlockOwnText, (windowStart7, windowEnd7));
+                    if (deadlockMine.TakeGrid())
+                    using (Helpers.MethodProfiler.StartTiming("Locking.BindDeadlockGrid"))
+                    {
+                        EndBlockingFailure(subTab, dlrDetails.Count, deadlockText);
+                        _deadlockFilterMgr!.UpdateData(dlrDetails);
+                    }
+                    ApplySeparatelyMonitoredListNote(DeadlockNoteText);
                     var deadlocksStart = ReadStoredStartAsync(QueryWindowRelation.Deadlocks, windowStart7, windowEnd7);
                     if (deadlockMine.IsNewest)
                     {
                         await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, windowStart7, windowEnd7, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: deadlockMine, storedStartRead: deadlocksStart);
-                        if (deadlockMine.IsNewest) await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, deadlockOwnText, (windowStart7, windowEnd7), () => deadlockMine.IsNewest);
                     }
                     failure = await LoadDeadlockSlicerAsync(deadlockMine, deadlocksStart);
                     break;

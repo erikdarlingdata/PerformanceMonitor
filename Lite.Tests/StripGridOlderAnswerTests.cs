@@ -9,6 +9,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -122,6 +123,12 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         /// <summary>Answers the strip's read with a day of hourly buckets.</summary>
         internal async Task AnswerStripAsync(int index, DateTime start) => (await ReadAsync(StripName, index)).SetResult(
             Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = start.AddHours(hour), Value = 1 }).ToList());
+
+        /// <summary>Answers the Blocked Process Reports read with no rows.</summary>
+        internal async Task AnswerBlockedEmptyAsync(int index) => (await ReadAsync(_grid, index)).SetResult(new BlockedProcessReportsRead([], null));
+
+        internal int NoteReads => Of(_reads, "BlockedProcessNote").Count;
+        internal void AnswerNote(int index, string note) => Of(_reads, "BlockedProcessNote")[index].SetResult(note);
 
         internal int StripReads => Of(_reads, StripName).Count;
         internal DateTime? StripReadStart(int index) => Of(_starts, StripName)[index];
@@ -354,6 +361,77 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await load;
         await SettleAsync();
         Assert.Equal((0, false, false), Shown());
+    });
+
+    /// <summary>#13934: the bars over the Top Queries grid are drawn from its rows, so another range hides both until its answer.</summary>
+    [Fact]
+    public Task AnotherRange_HidesTheBarsByDatabase_UntilItsAnswer() => WithTabAsync(async tab =>
+    {
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = ServerTab.QueriesTabIndex;
+        var held = new HeldGrid(tab, "QueryStats");
+        var grid = (DataGrid)tab.FindName("QueryStatsGrid");
+        var cards = (MetricBarCards)tab.FindName("QueryStatsByDbCards");
+        IEnumerable<FrameworkElement> parts = cards.Content is Panel panel ? panel.Children.OfType<FrameworkElement>() : [(FrameworkElement)cards.Content];
+        var bars = parts.OfType<ItemsControl>().Single();
+        bool SaysLoading() => parts.OfType<TextBlock>().Any(t => t.Visibility == Visibility.Visible && t.Text == EmptyState.LoadingText);
+
+        /* The tab is not loaded, so the picker's handler starts no read. */
+        var suppress = typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!;
+        void Pick(DateTime start)
+        {
+            suppress.SetValue(tab, false);
+            tab.SetTimeRange(TimeRangeSpec.FixedRange(start, start.AddDays(1)));
+            suppress.SetValue(tab, true);
+        }
+
+        Pick(Day);
+        var load = held.Load(Day);
+        await held.AnswerStripAsync(0, Day);
+        await load;
+        await SettleAsync();
+        cards.Items = new List<MetricBarItem> { new() { Label = "old database", Value = 1 } };
+        Assert.Equal((Visibility.Visible, false), (bars.Visibility, SaysLoading()));
+
+        Pick(Day.AddDays(2));
+        await SettleAsync();
+        Assert.True(EmptyState.IsShowingLoading(grid));
+        Assert.Equal((Visibility.Collapsed, true), (bars.Visibility, SaysLoading()));
+
+        load = held.Load(Day.AddDays(2));
+        await held.AnswerStripAsync(1, Day.AddDays(2));
+        await load;
+        await SettleAsync();
+        Assert.Equal((Visibility.Visible, false), (bars.Visibility, SaysLoading()));
+    });
+
+    /// <summary>#13934: the empty Blocked Process Reports grid gets its rows and its sentence together, after the check of whether the range was watched.</summary>
+    [Fact]
+    public Task AnEmptyBlockedGrid_SaysNothing_UntilTheWatchedCheckAnswers() => WithTabAsync(async tab =>
+    {
+        const string Note = "Nothing watched this window.";
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = ServerTab.BlockingTabIndex;
+        var held = new HeldGrid(tab, "BlockedProcess");
+        var grid = (DataGrid)tab.FindName("BlockedProcessReportGrid");
+        var saidAtBind = new List<string>();
+        void Bound(object? sender, EventArgs e) => saidAtBind.Add(EmptyState.GetText(grid) ?? "");
+        var rows = DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid));
+        rows.AddValueChanged(grid, Bound);
+        try
+        {
+            var load = held.Load(Day);
+            await held.AnswerBlockedEmptyAsync(0);
+            await UntilAsync(() => held.NoteReads + held.StripReads > 0);
+            Assert.Empty(saidAtBind);
+
+            held.AnswerNote(0, Note);
+            await held.AnswerStripAsync(0, Day);
+            await load;
+            Assert.Equal(Note, Assert.Single(saidAtBind));
+        }
+        finally
+        {
+            rows.RemoveValueChanged(grid, Bound);
+        }
     });
 
     /// <summary>#13885: an alert's link opens the grid that is on screen already, so no tab switch says "Loading..." for it.</summary>

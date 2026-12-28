@@ -22,7 +22,7 @@ using Xunit;
 
 namespace PerformanceMonitor.Darling.Tests;
 
-/* #1776 own-store: the one live fact mints its own scratch database through ScratchPostgres. */
+/* #1776 own-store: each live fact mints its own scratch database through ScratchPostgres. */
 /// <summary>#12862: the fleet Overview's independent reads start together, and PerfCast draws its projection before the plan risks.</summary>
 public sealed class ViewerParallelLoadTests
 {
@@ -31,7 +31,7 @@ public sealed class ViewerParallelLoadTests
     private static TaskCompletionSource<T> Held<T>() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     [Fact]
-    public async Task WithTheTiersHeld_TheOtherTierAndTheTotalsHaveStarted_AndTheFleetReadHasNot()
+    public async Task WithTheTiersHeld_TheFleetReadHasStarted_AndItsCardsShowOnlyWithTheTiers()
     {
         var servers = new List<DarlingServer> { new(1, "a.invalid", "a", true, null) };
         var deadlock = Held<DeadlockRateThresholds>();
@@ -41,26 +41,147 @@ public sealed class ViewerParallelLoadTests
         var reads = new FleetOverviewLoad.Reads(
             () => { started.Add("deadlock"); return deadlock.Task; },
             () => { started.Add("blocking"); return blocking.Task; },
-            (_, _, _) =>
+            async (_, deadlockRead, blockingRead) =>
             {
                 started.Add("fleet");
-                return Task.FromResult(new FleetOverviewLoad.FleetCards(new Dictionary<int, ServerSummaryItem>(), new HashSet<int>()));
+                var card = new ServerSummaryItem { ServerId = 1, DisplayName = "a", DeadlockCount = 2, DeadlockWindow = TimeSpan.FromHours(1) };
+                card.DeadlockRateThresholds = await deadlockRead;
+                card.BlockingBandThresholds = await blockingRead;
+                return new FleetOverviewLoad.FleetCards(new Dictionary<int, ServerSummaryItem> { [1] = card }, new HashSet<int>());
             },
             [],
             (_, _, _) => Task.FromResult(new ServerSummaryItem()),
             () => { started.Add("totals"); return totals.Task; });
+        var painted = new List<ServerSummaryItem>();
+        var cards = new List<ServerSummaryItem>();
         FleetTotals? shown = null;
 
-        var load = FleetOverviewLoad.RunAsync(servers, reads, false, null, _ => { }, t => shown = t);
+        var load = FleetOverviewLoad.RunAsync(servers, reads, true, painted.AddRange, cards.AddRange, t => shown = t);
 
-        Assert.Equal(["deadlock", "blocking", "totals"], started);
-        deadlock.SetResult(DeadlockRateThresholds.Default);
+        Assert.Equal(["blocking", "deadlock", "fleet", "totals"], started.Order());
+        Assert.All(painted, c => Assert.True(c.IsLoading));
+        Assert.Empty(cards);
+
+        /* Two deadlocks an hour are healthy on the shipped tiers and critical on these. The failed read gives the shipped blocking tiers. */
+        deadlock.SetResult(new DeadlockRateThresholds(1, 1.5));
         blocking.SetException(new InvalidOperationException("tiers failed"));
         var answer = new FleetTotals();
         totals.SetResult(answer);
         await load;
-        Assert.Equal("fleet", started[^1]);
+
+        var card = Assert.Single(cards);
+        Assert.Equal(HealthSeverity.Critical, card.DeadlockSeverity);
+        Assert.Equal(BlockingBandThresholds.Default, card.BlockingBandThresholds);
         Assert.Same(answer, shown);
+    }
+
+    [Fact]
+    public void ThePartsOfAPhase_NameTheSlowestThreeFirst_ThenEachWithItsStartAndEnd()
+    {
+        var text = ViewerLoadTimer.DescribeParts(
+        [
+            new("p", "quick", 5, 10),
+            new("p", "slow", 0, 900, 300),
+            new("p", "health", 10, 2000, null, "joined"),
+            new("p", "middle", 100, 500),
+        ]);
+
+        Assert.Equal(
+            "slowest health 1990 ms, slow 900 ms, middle 400 ms; from-to quick 5-10, middle 100-500, slow 0-900 connection 300, health 10-2000 joined",
+            text);
+    }
+
+    [Fact]
+    public async Task TheFleetRead_BooksEachOfItsReads_AndWhereTheHealthAnswerCameFrom()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the fleet summary live test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+            async Task<string> LineAsync()
+            {
+                var timer = new ViewerLoadTimer(0);
+                await timer.Track(
+                    FleetOverviewLoad.FleetPhase, viewer.GetServerSummariesAsync([new DarlingServer(1, "s1", "s1", true, null)], DateTime.UtcNow, null, timer, ct));
+                return timer.Finish("Overview")!;
+            }
+
+            var first = await LineAsync();
+            foreach (var part in new[]
+            {
+                "scoped masters", "cpu", "pg cpu", "memory", "memory grants", "threads", "blocking", "deadlocks", "pg deadlocks", "last collection",
+                "pg blocking", "availability groups", "server clocks", "collector health",
+            })
+            {
+                Assert.Matches($@"(from-to|,) {part} \d+-\d+", first);
+            }
+
+            Assert.Matches(@" cpu \d+-\d+ connection \d+", first);
+            Assert.Matches(@"collector health \d+-\d+ started here", first);
+            Assert.Matches(@"collector health \d+-\d+ cached", await LineAsync());
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#13938: a store without the run time table fails the health read's batch, and the statements read one by one give the same rows.</summary>
+    [Fact]
+    public async Task TheFleetHealthRead_GivesTheSameAnswer_WhenOneOfItsFirstStatementsFails()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the fleet health live test (it mints its own scratch database).");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            foreach (var server in new[] { 1, 2 })
+            {
+                await DarlingMcpTestData.RegisterServerAsync(connection, server, "s" + server, ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected)
+VALUES ($1, $2, $3, 's', 'memory_clerks', 'SUCCESS', 20, 10)",
+                    (long)server, DateTime.SpecifyKind(DateTime.UtcNow.AddHours(-6), DateTimeKind.Unspecified), server);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO config_collector_schedules (server_id, collector_name, frequency_minutes, retention_days, enabled)
+VALUES (1, 'memory_clerks', 720, NULL, TRUE)");
+
+            /* A viewer each time, because the answer is kept for 20 s. Server 1 has a schedule row, server 2 has none. */
+            async Task<string[]> ReadAsync(string source)
+            {
+                await using var viewer = new ViewerDataService(scratch.ConnectionString);
+                var (read, from) = viewer.StartFleetCollectionHealthRead(ct);
+                var byServer = await read;
+                Assert.Equal(source, from());
+                return byServer.OrderBy(s => s.Key).SelectMany(s => s.Value.Select(r => $"{s.Key} {r.CollectorName} {r.EffectiveFrequencyMinutes} {r.HealthStatus}")).ToArray();
+            }
+
+            string[] expected = [$"1 memory_clerks 720 {CollectorHealthClassifier.Healthy}", $"2 memory_clerks 5 {CollectorHealthClassifier.Stale}"];
+            Assert.Equal(expected, await ReadAsync("started here"));
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DROP TABLE config.config_collector_run_times CASCADE");
+            Assert.Equal(expected, await ReadAsync("started here one by one"));
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
     }
 
     [Fact]

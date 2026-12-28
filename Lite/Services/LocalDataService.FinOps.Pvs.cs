@@ -235,7 +235,7 @@ AND   d.database_name IS NOT NULL";
             while (await reader.ReadAsync()) names.Add(reader.GetString(0));
             return names;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Warn("LocalDataService", $"Distributed availability group lookup failed for server {serverId}; the version store note leaves its databases out: {ex.Message}");
             return [];
@@ -273,7 +273,7 @@ AND   capture_time = (SELECT MAX(x.capture_time) FROM v_database_config AS x WHE
 
             return listed;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Warn("LocalDataService", $"Database list lookup failed for server {serverId}: {ex.Message}");
             return [];

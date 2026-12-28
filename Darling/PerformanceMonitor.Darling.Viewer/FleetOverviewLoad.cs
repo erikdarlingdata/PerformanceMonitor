@@ -92,14 +92,15 @@ internal static class FleetOverviewLoad
     }
 
     /// <summary>
-    /// The reads the Overview waits for. <see cref="Fleet"/> reads every server's card in one set-based pass (#11968).
+    /// The reads the Overview waits for. <see cref="Fleet"/> reads every server's card in one set-based pass (#11968). It starts with the
+    /// tier reads and awaits them only to stamp the cards (#13938), so a card it returns carries both. A tier read that fails gives the shipped tiers.
     /// <see cref="Extras"/> are facts the pass leaves off, each read for the whole fleet beside it. <see cref="Summary"/>
     /// reads one server whole and is the fallback when the fleet read fails.
     /// </summary>
     internal sealed record Reads(
         Func<Task<DeadlockRateThresholds>> DeadlockTiers,
         Func<Task<BlockingBandThresholds>> BlockingTiers,
-        Func<IReadOnlyList<DarlingServer>, DeadlockRateThresholds, BlockingBandThresholds, Task<FleetCards>> Fleet,
+        Func<IReadOnlyList<DarlingServer>, Task<DeadlockRateThresholds>, Task<BlockingBandThresholds>, Task<FleetCards>> Fleet,
         IReadOnlyList<ExtrasPart> Extras,
         Func<DarlingServer, DeadlockRateThresholds, BlockingBandThresholds, Task<ServerSummaryItem>> Summary,
         Func<Task<FleetTotals>> Totals);
@@ -112,6 +113,9 @@ internal static class FleetOverviewLoad
         ServerName = server.ServerName,
         DisplayName = server.DisplayName,
     };
+
+    /// <summary>The phase name of the fleet read in the slow-load line.</summary>
+    internal const string FleetPhase = "fleet summaries";
 
     /// <summary>The phase name of one server's summary read in the slow-load line.</summary>
     internal static string SummaryPhase(DarlingServer server) => $"server summary {server.DisplayName}";
@@ -215,17 +219,18 @@ internal static class FleetOverviewLoad
            and the cards stay in fleet order. */
         /* #3368, #6927: the band tiers, read once for the whole refresh, so every card agrees on the same numbers. A failed read falls back to
            the shipped pair rather than emptying the panel. */
-        /* #12862: the two tiers and the fleet totals need no other read's answer, so they start together. The summaries stamp the tiers
-           on every card, so they wait for both tiers. */
+        /* #12862, #13938: the tiers, the fleet totals and the fleet read start together. No card shows before both tiers have ended,
+           as the bands come from them. */
         var deadlockRead = ReadOrAsync(timer, "deadlock tiers", reads.DeadlockTiers, DeadlockRateThresholds.Default);
         var blockingRead = ReadOrAsync(timer, "blocking tiers", reads.BlockingTiers, BlockingBandThresholds.Default);
         var totalsReading = ReadTotalsAsync(timer, reads.Totals);
+        var fleetRead = ReadFleetAsync(timer, () => reads.Fleet(servers, deadlockRead, blockingRead));
         var deadlockTiers = await deadlockRead;
         var blockingTiers = await blockingRead;
 
         /* #11968: every card from one fleet read, then the remaining facts from the extras read beside it. A failed fleet read is the per-server reads
            this load used to make, so one failure blanks nothing and a server whose read fails is an absent card, as before. */
-        FleetCards? fleet = null;
+        var fleet = await fleetRead;
         IReadOnlySet<int> wholeIds = new HashSet<int>();
         var stamped = new HashSet<Task<ExtrasRead?>>();
 
@@ -314,15 +319,6 @@ internal static class FleetOverviewLoad
             stillReading?.Invoke(reading);
             notRead?.Invoke(missing);
             return differs;
-        }
-
-        try
-        {
-            fleet = await Tracked(timer, "fleet summaries", reads.Fleet(servers, deadlockTiers, blockingTiers));
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ViewerLogger.Warn("Overview", $"fleet summary read failed, reading each server instead: {ex.Message}");
         }
 
         if (fleet is not null)
@@ -437,6 +433,20 @@ internal static class FleetOverviewLoad
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return fallback;
+        }
+    }
+
+    /// <summary>The fleet read's cards, null when it failed. A cancellation is not caught.</summary>
+    private static async Task<FleetCards?> ReadFleetAsync(ViewerLoadTimer? timer, Func<Task<FleetCards>> read)
+    {
+        try
+        {
+            return await Tracked(timer, FleetPhase, read());
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Overview", $"fleet summary read failed, reading each server instead: {ex.Message}");
+            return null;
         }
     }
 

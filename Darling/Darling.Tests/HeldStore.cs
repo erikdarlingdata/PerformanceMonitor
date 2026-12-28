@@ -47,6 +47,9 @@ internal sealed class HeldStore : IDisposable
     /// <summary>A statement that fails does not wait at the gate.</summary>
     public bool FailsAtOnce { get; set; }
 
+    /// <summary>Only a statement whose text holds this waits at the gate. Null: every one does.</summary>
+    public string? Holding { get; set; }
+
     /// <summary>A cancelled statement ends with a lost connection, not with the error a server answers a cancel with.</summary>
     public bool HangsUpOnCancel { get; set; }
 
@@ -136,7 +139,7 @@ internal sealed class HeldStore : IDisposable
                     var statement = Encoding.UTF8.GetString(body);
                     var fails = Failing is { } failing && statement.Contains(failing, StringComparison.Ordinal);
                     var cancelled = false;
-                    if (_gate is { } gate && !(fails && FailsAtOnce))
+                    if (_gate is { } gate && !(fails && FailsAtOnce) && (Holding is not { } held || statement.Contains(held, StringComparison.Ordinal)))
                     {
                         var cancel = _cancels[process] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                         cancelled = await Task.WhenAny(gate.PassAsync(), cancel.Task) == cancel.Task;

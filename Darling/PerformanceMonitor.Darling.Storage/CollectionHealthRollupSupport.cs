@@ -449,13 +449,25 @@ GROUP BY server_id, collector_name";
     /// raw alongside the rollup (#4477), unless there are more than <see cref="MaxRepairableHoleHours"/>, which means raw. A guard read that fails
     /// is a failed guard, availability-first: raw is always exact, only slower. That includes a value the client cannot convert (#3973).
     /// </summary>
+    public static Task<RollupPlan> RollupPlanAsync(
+        NpgsqlDataSource postgres, DateTime headEnd, CancellationToken cancellationToken) =>
+        RollupPlanAsync(postgres, headEnd, null, cancellationToken);
+
+    /// <summary>The same choice for a caller that has read <see cref="RollupProbeSql"/> with its own statements (#13938):
+    /// <paramref name="rollupExists"/> is that answer, and null reads it here.</summary>
     public static async Task<RollupPlan> RollupPlanAsync(
-        NpgsqlDataSource postgres, DateTime headEnd, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, DateTime headEnd, bool? rollupExists, CancellationToken cancellationToken)
     {
+        if (rollupExists == false)
+        {
+            return RollupPlan.Unusable;
+        }
+
         try
         {
-            await using (var probe = postgres.CreateCommand(RollupProbeSql))
+            if (rollupExists is null)
             {
+                await using var probe = postgres.CreateCommand(RollupProbeSql);
                 probe.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
                 if (await probe.ExecuteScalarAsync(cancellationToken) is not true)
                 {

@@ -42,7 +42,7 @@ public partial class FinOpsTab : UserControl
     private DateTime _serverInventoryCacheTime;
 
     /* True until the tab's first show after start-up has re-read the Server Inventory's collected overlay (see
-       ReloadUnfinishedSizeGridsOnShow). */
+       OnShownOrHidden). */
     private bool _inventoryFirstShowPending = true;
 
     /* When the last read of that overlay began (UTC), by a whole inventory load or by a re-read. The re-read is gated on the
@@ -98,9 +98,12 @@ public partial class FinOpsTab : UserControl
        _perfmonPickerGen); this is that idiom with the key spelled once. */
     private readonly ScopedLoadGenerations _loads = new();
 
-    /* #9058: a whole-tab load (a server reselect, the first show, a collection refresh) cancels the one before it, so the reads the
-       older load started stop and give back their store read locks instead of running to the end for a paint nobody will see. */
-    private readonly WholeLoadScope _wholeLoads = new();
+    /* Every load of this page runs through here, so its reads give back their store read locks when a newer load of the same panel begins
+       (#9058) and when the page is left (#13891). */
+    private readonly ShownPageReads _pageReads;
+
+    /// <summary>Whether this page is on screen. A test sets it for a page that is in no window.</summary>
+    internal Func<bool> IsShown { get; set; }
 
     /// <summary>The Server Inventory grid's filters, for the tests that drive a column filter the way the funnel does.</summary>
     internal DataGridFilterManager<ServerPropertyRow>? ServerInventoryFilters => _serverInventoryFilterMgr;
@@ -118,6 +121,8 @@ public partial class FinOpsTab : UserControl
 
     public FinOpsTab()
     {
+        IsShown = () => IsVisible;
+        _pageReads = new ShownPageReads(() => IsShown());
         InitializeComponent();
         /* The analysis' own empty message covers both grids, so the detail grid adds none of its own. */
         PerformanceMonitor.Ui.EmptyState.SetText(IndexAnalysisDetailGrid, "");
@@ -139,7 +144,7 @@ public partial class FinOpsTab : UserControl
         HighImpactTimeRangePicker.Value = day;
         ObjectHeatmapWindowPicker.Value = TimeRangePresets.FromLegacyHours(720)!;
         InitializeFilterManagers();
-        IsVisibleChanged += (_, _) => ReloadUnfinishedSizeGridsOnShow();
+        IsVisibleChanged += (_, _) => OnShownOrHidden();
         Loaded += (_, _) =>
         {
             ServerTimeHelper.DisplayModeChanged -= OnDisplayModeChanged;
@@ -175,9 +180,9 @@ public partial class FinOpsTab : UserControl
         _openTabClock = openTabClock;
         _credentialResolver = serverManager.CredentialResolver;
 
-        /* #9233: the per-server load (fifteen store reads, High Impact the heaviest) runs only while the tab is shown. Window start used to run
-           it twice for a tab nobody had opened (the selector's first selection, then RefreshData), against a store the first collection
-           has not written to yet, and the first show re-runs it whole anyway (FinOpsShowReloadPolicy). Start-up keeps the fleet inventory. */
+        /* #9233: the per-server load (High Impact is its heaviest read) runs only while the tab is shown. At window start the store holds
+           nothing newer than the last run of Lite, and the first show runs the load whole (FinOpsShowReloadPolicy). Start-up loads the
+           fleet inventory, which leaving the page does not stop. */
         PopulateServerSelector();
         _ = LoadServerInventoryAsync();
     }
@@ -302,6 +307,10 @@ public partial class FinOpsTab : UserControl
                 IndexAnalysisDatabaseInput.ItemContainerStyle = entryStyle;
             }
             MarkShown(IndexAnalysisDatabaseInput, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
@@ -442,18 +451,33 @@ public partial class FinOpsTab : UserControl
         return null;
     }
 
-    /// <summary>
-    /// Refreshes all FinOps data.
-    /// </summary>
     private decimal _currentServerMonthlyCost;
 
-    public async void RefreshData()
+    #region Data Loading
+
+    /// <summary>
+    /// Runs one load of this page in a <see cref="ReadScope"/> that ends when the page is left, or when <paramref name="load"/> starts again.
+    /// The next show runs a stopped one with <paramref name="again"/> (#13891).
+    /// </summary>
+    private System.Threading.Tasks.Task ReadShownAsync(
+        string load, Func<System.Threading.CancellationToken, System.Threading.Tasks.Task> run, Func<System.Threading.Tasks.Task> again) =>
+        _pageReads.ReadAsync(load, async token =>
+        {
+            ReadScope.Enter(token);
+            await run(token);
+        }, again);
+
+    /// <summary><see cref="ReadShownAsync"/> for a load of the picked server. A later run reads the server that is picked then.</summary>
+    private System.Threading.Tasks.Task LoadShownAsync(string load, Func<int, System.Threading.CancellationToken, System.Threading.Tasks.Task> run)
     {
-        await LoadServerInventoryAsync();
-        await LoadPerServerDataAsync();
+        var serverId = GetSelectedServerId();
+        return serverId == 0 || _dataService == null
+            ? System.Threading.Tasks.Task.CompletedTask
+            : ReadShownAsync(load, token => run(serverId, token), () => LoadShownAsync(load, run));
     }
 
-    #region Data Loading
+    private System.Threading.Tasks.Task LoadShownAsync(string load, Func<int, System.Threading.Tasks.Task> run) =>
+        LoadShownAsync(load, (serverId, _) => run(serverId));
 
     private async System.Threading.Tasks.Task LoadPerServerDataAsync()
     {
@@ -461,6 +485,7 @@ public partial class FinOpsTab : UserControl
         var serverId = GetSelectedServerId();
         if (serverId == 0 || _dataService == null) return;
         _lastPerServerLoadUtc = DateTime.UtcNow;
+        _loadedFilter = DatabaseFilterSelection.Key(SelectedDatabaseFilter());
 
         // Re-read monthly cost from server manager in case user edited the server config
         if (ServerSelector.SelectedItem is Models.ServerConnection selectedServer && _serverManager != null)
@@ -469,24 +494,22 @@ public partial class FinOpsTab : UserControl
             _currentServerMonthlyCost = fresh?.MonthlyCostUsd ?? selectedServer.MonthlyCostUsd;
         }
 
-        using var load = _wholeLoads.Begin();
-        var token = load.Token;
         await System.Threading.Tasks.Task.WhenAll(
-            LoadRecommendationsAsync(serverId),
-            LoadUtilizationAsync(serverId, token),
-            LoadDatabaseResourcesAsync(serverId, token),
-            LoadApplicationConnectionsAsync(serverId, token),
-            LoadDatabaseSizesAsync(serverId),
-            LoadPvsStatsAsync(serverId),
-            LoadStorageGrowthAsync(serverId),
-            LoadIndexLockingAsync(serverId),
-            LoadIdleDatabasesAsync(serverId),
-            LoadTempdbSummaryAsync(serverId),
-            LoadWaitCategorySummaryAsync(serverId, token),
-            LoadExpensiveQueriesAsync(serverId, token),
-            LoadMemoryGrantEfficiencyAsync(serverId, token),
-            LoadHighImpactQueriesAsync(serverId, token),
-            PopulateIndexAnalysisDatabasesAsync(serverId)
+            LoadShownAsync(nameof(LoadRecommendationsAsync), LoadRecommendationsAsync),
+            LoadShownAsync(nameof(LoadUtilizationAsync), LoadUtilizationAsync),
+            LoadShownAsync(nameof(LoadDatabaseResourcesAsync), LoadDatabaseResourcesAsync),
+            LoadShownAsync(nameof(LoadApplicationConnectionsAsync), LoadApplicationConnectionsAsync),
+            LoadShownAsync(nameof(LoadDatabaseSizesAsync), LoadDatabaseSizesAsync),
+            LoadShownAsync(nameof(LoadPvsStatsAsync), LoadPvsStatsAsync),
+            LoadShownAsync(nameof(LoadStorageGrowthAsync), LoadStorageGrowthAsync),
+            LoadShownLockingAsync(),
+            LoadShownAsync(nameof(LoadIdleDatabasesAsync), LoadIdleDatabasesAsync),
+            LoadShownAsync(nameof(LoadTempdbSummaryAsync), LoadTempdbSummaryAsync),
+            LoadShownAsync(nameof(LoadWaitCategorySummaryAsync), LoadWaitCategorySummaryAsync),
+            LoadShownAsync(nameof(LoadExpensiveQueriesAsync), LoadExpensiveQueriesAsync),
+            LoadShownAsync(nameof(LoadMemoryGrantEfficiencyAsync), LoadMemoryGrantEfficiencyAsync),
+            LoadShownAsync(nameof(LoadHighImpactQueriesAsync), LoadHighImpactQueriesAsync),
+            LoadShownAsync(nameof(PopulateIndexAnalysisDatabasesAsync), PopulateIndexAnalysisDatabasesAsync)
         );
     }
 
@@ -549,6 +572,10 @@ public partial class FinOpsTab : UserControl
             RecommendationsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "recommendation") + ", High severity first." : "";
             MarkShown(RecommendationsDataGrid, serverId, gen);
         }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
+        }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load recommendations: {ex.Message}", ex);
@@ -571,6 +598,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadUtilizationAsync));
+        var sizeChartFilter = BeginFilteredRead(serverId, DbSizeChart);
         if (ReadParts[SummaryContent].Loading(serverId))
         {
             ProvisioningStatusBorder.Visibility = Visibility.Collapsed;
@@ -614,7 +642,6 @@ public partial class FinOpsTab : UserControl
                 topAvg = byAvg;
                 if (_loads.Superseded(nameof(LoadUtilizationAsync), gen)) return;
 
-                var sizeChartFilter = SelectedDatabaseFilter();
                 dbSizeSummary = await Task.Run(() => _dataService.GetDatabaseSizeSummaryAsync(serverId, 10, sizeChartFilter));
                 if (_loads.Superseded(nameof(LoadUtilizationAsync), gen)) return;
 
@@ -639,15 +666,16 @@ public partial class FinOpsTab : UserControl
             DbSizeChartCaption.Visibility = chartCaption is null ? Visibility.Collapsed : Visibility.Visible;
             ProvisioningTrendGrid.ItemsSource = provisioningTrend;
             MarkShown(SummaryContent, serverId, gen);
+            MarkShown(DbSizeChart, serverId, gen);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (ReadScope.IsCancelled)
         {
-            /* #9058: a newer whole-tab load cancelled this read. It paints nothing, and a cancellation is not an error to log. */
+            /* A newer load or leaving the page stopped this read (#9058, #13891). It paints nothing, and a stop is not an error to log. */
         }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load utilization: {ex.Message}", ex);
-            ShowFailedRead(nameof(LoadUtilizationAsync), gen, serverId, SummaryContent);
+            ShowFailedRead(nameof(LoadUtilizationAsync), gen, serverId, SummaryContent, DbSizeChart);
         }
     }
 
@@ -815,15 +843,14 @@ public partial class FinOpsTab : UserControl
     private async void ResourceUsageTimeRange_RangeChanged(object? sender, TimeRangeChangedEventArgs e)
     {
         if (!IsLoaded || _dataService == null) return;
-        var serverId = GetSelectedServerId();
-        if (serverId == 0) return;
-        await LoadDatabaseResourcesAsync(serverId);
+        await LoadShownAsync(nameof(LoadDatabaseResourcesAsync), LoadDatabaseResourcesAsync);
     }
 
     private async System.Threading.Tasks.Task LoadDatabaseResourcesAsync(int serverId, System.Threading.CancellationToken cancellationToken = default)
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadDatabaseResourcesAsync));
+        ReadParts[DatabaseResourcesDataGrid].Loading(serverId);
 
         try
         {
@@ -836,9 +863,9 @@ public partial class FinOpsTab : UserControl
             DbResourcesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "database") : "";
             MarkShown(DatabaseResourcesDataGrid, serverId, gen);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (ReadScope.IsCancelled)
         {
-            /* #9058: a newer whole-tab load cancelled this read. It paints nothing, and a cancellation is not an error to log. */
+            /* A newer load or leaving the page stopped this read (#9058, #13891). It paints nothing, and a stop is not an error to log. */
         }
         catch (Exception ex)
         {
@@ -864,6 +891,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadApplicationConnectionsAsync));
+        ReadParts[ApplicationConnectionsDataGrid].Loading(serverId);
 
         try
         {
@@ -884,9 +912,9 @@ public partial class FinOpsTab : UserControl
             AppConnectionsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "application") : "";
             MarkShown(ApplicationConnectionsDataGrid, serverId, gen);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (ReadScope.IsCancelled)
         {
-            /* #9058: a newer whole-tab load cancelled this read. It paints nothing, and a cancellation is not an error to log. */
+            /* A newer load or leaving the page stopped this read (#9058, #13891). It paints nothing, and a stop is not an error to log. */
         }
         catch (Exception ex)
         {
@@ -895,45 +923,62 @@ public partial class FinOpsTab : UserControl
         }
     }
 
-    /* True from the moment a Database Sizes / Storage Growth load starts until it completes for the current
-       generation with rows. So an empty result, a load that threw, and a load a newer one superseded all leave
-       it true. A server added while this tab was already on it loads once, before its first collection, and
-       nothing else re-runs that load, so showing the tab again re-reads just the grids still flagged. */
-    private bool _dbSizesNeedReload;
-    private bool _storageGrowthNeedReload;
-
-    private void ReloadUnfinishedSizeGridsOnShow()
+    /// <summary>
+    /// Leaving the page stops its loads, and showing it is the one place that decides what loads again (#13891): the whole per-server load
+    /// when that is due (<see cref="FinOpsShowReloadPolicy"/>), then each load that was stopped, and the two size grids when their read
+    /// failed or found no rows.
+    /// </summary>
+    private void OnShownOrHidden()
     {
-        if (!IsVisible || _dataService == null) return;
-
-        /* The Server Inventory lists every server, so it does not wait for a selected one. Its start-up load read the collected
-           overlay (Status, Health, Avg CPU, Storage, Idle DBs) before any collection, against a store whose newest CPU sample
-           may be days old. The first show reads that overlay again whatever its age, and a later show once the last read is
-           old enough (FinOpsShowReloadPolicy). Only the overlay: the live read of every server stays with start-up and the
-           Refresh button. */
-        var firstInventoryShow = _inventoryFirstShowPending;
-        _inventoryFirstShowPending = false;
-        ReReadServerInventoryOverlay(firstInventoryShow);
-
-        var serverId = GetSelectedServerId();
-        if (serverId == 0) return;
-
-        /* The first show: the start-up load ran before any collection, against a store that may be days old, so every grid on this
-           tab (and the recommendations built from them) can still be that empty window. Re-run the same whole load a server
-           reselect runs, for the server already selected; the per-grid generations drop any paint it supersedes. Filters stay: no
-           server switch happened. It covers both size grids, so the flagged reloads below are for a recent load. */
-        var firstShow = _firstShowPending;
-        _firstShowPending = false;
-        if (FinOpsShowReloadPolicy.ShouldReloadOnShow(_lastPerServerLoadUtc, DateTime.UtcNow, firstShow))
+        if (!IsShown())
         {
-            _ = LoadPerServerDataAsync();
+            /* A move to another parent hides the page for a moment, so it looks again once the move is over. */
+            Dispatcher.InvokeAsync(StopReadsIfHidden);
             return;
         }
 
-        /* A show while a flagged load is still in flight starts a second load that supersedes the first: one
-           extra local read, and the generation check keeps only the newest paint. */
-        if (_dbSizesNeedReload) _ = LoadDatabaseSizesAsync(serverId);
-        if (_storageGrowthNeedReload) _ = LoadStorageGrowthAsync(serverId);
+        if (_dataService == null) return;
+
+        /* The first show always loads: the store may hold nothing newer than the last run of Lite. Filters stay, since no server switch
+           happened. */
+        if (GetSelectedServerId() != 0)
+        {
+            var firstShow = _firstShowPending;
+            _firstShowPending = false;
+            if (FinOpsShowReloadPolicy.ShouldReloadOnShow(_lastPerServerLoadUtc, DateTime.UtcNow, firstShow || FilterChangedSinceLoad))
+            {
+                _ = LoadPerServerDataAsync();
+            }
+        }
+
+        _pageReads.RunOwed();
+
+        /* The Server Inventory lists every server, so it does not wait for a selected one. Start-up reads its collected overlay before any
+           collection, so the first show reads that again whatever its age. The live read of every server stays with start-up and Refresh. */
+        var firstInventoryShow = _inventoryFirstShowPending;
+        _inventoryFirstShowPending = false;
+        ReReadServerInventoryOverlay(firstInventoryShow);
+    }
+
+    private void StopReadsIfHidden()
+    {
+        if (!_pageReads.StopIfHidden()) return;
+
+        /* A read that ended just before the stop still has to bind: it finds a newer claim and draws nothing. An index analysis goes on. */
+        foreach (var load in PerServerLoads.Where(l => l != nameof(RunIndexAnalysis_Click)))
+        {
+            _loads.Claim(load);
+        }
+
+        foreach (var part in ReadParts.Values)
+        {
+            part.Stopped();
+        }
+
+        if (RecommendationsCountIndicator.Text == RecommendationsLoadingText)
+        {
+            RecommendationsCountIndicator.Text = "";
+        }
     }
 
     /// <summary>
@@ -943,7 +988,7 @@ public partial class FinOpsTab : UserControl
     /// </summary>
     public void NoteCollection(int serverId, DateTime? lastCollectionUtc)
     {
-        if (!IsVisible || _dataService == null || lastCollectionUtc is not DateTime collected) return;
+        if (!IsShown() || _dataService == null || lastCollectionUtc is not DateTime collected) return;
         if (serverId == 0 || GetSelectedServerId() != serverId) return;
 
         if (FinOpsShowReloadPolicy.ShouldReloadAfterCollection(_lastPerServerLoadUtc, collected, DateTime.UtcNow))
@@ -962,11 +1007,10 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadDatabaseSizesAsync));
-        _dbSizesNeedReload = true;
 
         try
         {
-            var sizesFilter = SelectedDatabaseFilter();
+            var sizesFilter = BeginFilteredRead(serverId, DatabaseSizesDataGrid);
             var sizesServerName = (ServerSelector.SelectedItem as ServerConnection)?.DisplayName ?? "";
             var (sizesMajorVersion, sizesAwsRdsKind) = _serverManager is null
                 ? (0, AwsRdsKind.None)
@@ -979,7 +1023,8 @@ public partial class FinOpsTab : UserControl
             if (_loads.Superseded(nameof(LoadDatabaseSizesAsync), gen)) return;
 
             _dbSizesFilterMgr!.UpdateData(data);
-            _dbSizesNeedReload = data.Count == 0;
+            /* Before the first collection there is nothing to read, and no other rule reads this grid again soon. */
+            if (data.Count == 0) _pageReads.Owe(nameof(LoadDatabaseSizesAsync));
 
             /* #9099: a SQL Server older than the supported floor does not run database_size_stats, and the grid says so instead of "not collected yet".
                The version is the connection check's, since that collector's own server_properties read does not run there either. */
@@ -1024,9 +1069,15 @@ public partial class FinOpsTab : UserControl
             /* A grid that holds a row for another database says so here and drops the scope note: see Caption. */
             DbSizeCountIndicator.Text = DatabaseSizeRow.Caption(data, scopeNote);
         }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
+        }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load database sizes: {ex.Message}", ex);
+            if (_loads.Superseded(nameof(LoadDatabaseSizesAsync), gen)) return;
+            _pageReads.Owe(nameof(LoadDatabaseSizesAsync));
             ShowFailedRead(nameof(LoadDatabaseSizesAsync), gen, serverId, DatabaseSizesDataGrid);
         }
     }
@@ -1038,7 +1089,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
-            var pvsFilter = SelectedDatabaseFilter();
+            var pvsFilter = BeginFilteredRead(serverId, PvsStatsDataGrid, PvsTrendChart);
             var serverManager = _serverManager!;
             var (data, secondaryNote) = await Task.Run(() => _dataService.GetPvsStatsLatestWithNoteAsync(serverId, serverManager, pvsFilter));
             if (_loads.Superseded(nameof(LoadPvsStatsAsync), gen)) return;
@@ -1074,6 +1125,10 @@ public partial class FinOpsTab : UserControl
             var clock = ServerTimeHelper.ClockForServer(collected, openTab);
             RenderPvsTrendChart(trend, () => ServerTimeHelper.DisplayZoneFor(ServerTimeHelper.CurrentDisplayMode, clock));
             MarkShown(PvsTrendChart, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
@@ -1136,8 +1191,11 @@ public partial class FinOpsTab : UserControl
     {
         if (!ServerInventoryReload.IsCompleted) return;
         if (!FinOpsShowReloadPolicy.ShouldReloadOnShow(_inventoryOverlayReadStartedUtc, DateTime.UtcNow, firstShow)) return;
-        ServerInventoryReload = ReReadServerInventoryOverlayAsync();
+        _ = StartServerInventoryReload();
     }
+
+    private System.Threading.Tasks.Task StartServerInventoryReload() =>
+        ServerInventoryReload = ReadShownAsync(nameof(ReReadServerInventoryOverlayAsync), _ => ReReadServerInventoryOverlayAsync(), StartServerInventoryReload);
 
     /// <summary>One store read (the fleet overlay) laid onto the cached rows. Each row raises a change for the cells that moved,
     /// so the grid keeps its rows, selection and scroll position. A failed read is logged by
@@ -1151,7 +1209,7 @@ public partial class FinOpsTab : UserControl
 
         _inventoryOverlayReadStartedUtc = DateTime.UtcNow;
         var (overlay, readFailed) = await FinOpsServerInventory.TryReadCollectedMetricsAsync(async () => await Task.Run(() => dataService.GetServerMetricsAsync()));
-        if (!ReferenceEquals(rows, _serverInventoryCache)) return;
+        if (ReadScope.IsCancelled || !ReferenceEquals(rows, _serverInventoryCache)) return;
 
         FinOpsServerInventory.ReapplyCollectedMetrics(rows, overlay, readFailed);
     }
@@ -1176,11 +1234,8 @@ public partial class FinOpsTab : UserControl
     private void RedrawTimes()
     {
         _timesShownIn = ServerTimeHelper.CurrentDisplayMode;
-        if (GetSelectedServerId() is var serverId and not 0)
-        {
-            if (_storageGrowthNamesATime) _ = LoadStorageGrowthAsync(serverId);
-            if (_storageLevel != StorageDrillLevel.Parent) _ = LoadObjectGrowthAsync(serverId, _objDrillDb);
-        }
+        if (_storageGrowthNamesATime) _ = LoadShownAsync(nameof(LoadStorageGrowthAsync), LoadStorageGrowthAsync);
+        if (_storageLevel != StorageDrillLevel.Parent) _ = LoadShownObjectsAsync();
 
         if (_serverInventoryCache is not { } rows) return;
         foreach (var row in rows)
@@ -1233,7 +1288,7 @@ public partial class FinOpsTab : UserControl
 
             var build = await FinOpsServerInventory.BuildAsync(
                 servers,
-                server => LocalDataService.GetServerPropertiesLiveAsync(_credentialResolver.GetConnectionString(server)),
+                server => LocalDataService.GetServerPropertiesLiveAsync(_credentialResolver.GetConnectionString(server), ReadScope.Current),
                 server => Task.Run(() => _dataService!.GetLatestServerPropertiesAsync(
                     RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server)))),
                 async () => await Task.Run(() => _dataService!.GetServerMetricsAsync()),
@@ -1246,6 +1301,7 @@ public partial class FinOpsTab : UserControl
                 /* #9769: a server left out for want of a collected row is logged with the sidebar's connection state for it. */
                 readStatus: server => _serverManager.GetConnectionStatus(server.Id));
             if (_loads.Superseded(nameof(LoadServerInventoryAsync), gen)) return;
+            if (ReadScope.IsCancelled) return;
             var data = build.Rows;
 
             /* The Health column comes with the collected overlay (FinOpsServerInventory.ApplyCollectedMetrics): the same score the Utilization
@@ -1258,6 +1314,10 @@ public partial class FinOpsTab : UserControl
             if (build.EmptyText is { } emptyText) NoServerInventoryMessage.Text = emptyText;
             NoServerInventoryMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             ServerInventoryCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "server") : "";
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
@@ -1283,11 +1343,10 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadStorageGrowthAsync));
-        _storageGrowthNeedReload = true;
 
         try
         {
-            var storageGrowthFilter = SelectedDatabaseFilter();   // #5312: UI thread, before the read goes to the pool
+            var storageGrowthFilter = BeginFilteredRead(serverId, StorageGrowthDataGrid);   // #5312: UI thread, before the read goes to the pool
             var data = await Task.Run(() => _dataService.GetStorageGrowthAsync(serverId, storageGrowthFilter));
             string? oldSnapshot = null;
             if (data.Count > 0 && data[0].OldSnapshotUtc is DateTime oldSnapshotUtc)
@@ -1298,7 +1357,7 @@ public partial class FinOpsTab : UserControl
             if (_loads.Superseded(nameof(LoadStorageGrowthAsync), gen)) return;
             _storageGrowthNamesATime = oldSnapshot is not null;
             _storageGrowthFilterMgr!.UpdateData(data);
-            _storageGrowthNeedReload = data.Count == 0;
+            if (data.Count == 0) _pageReads.Owe(nameof(LoadStorageGrowthAsync));
             NoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             StorageCount(StorageDrillLevel.Parent).Text = SizeSnapshotAge.CountLine(data.Count, oldSnapshot);
 
@@ -1307,9 +1366,15 @@ public partial class FinOpsTab : UserControl
             StorageGrowthNoteColumn.Visibility = data.Any(r => r.Note != null) ? Visibility.Visible : Visibility.Collapsed;
             MarkShown(StorageGrowthDataGrid, serverId, gen);
         }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
+        }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load storage growth: {ex.Message}", ex);
+            if (_loads.Superseded(nameof(LoadStorageGrowthAsync), gen)) return;
+            _pageReads.Owe(nameof(LoadStorageGrowthAsync));
             ShowFailedRead(nameof(LoadStorageGrowthAsync), gen, serverId, StorageGrowthDataGrid);
         }
     }
@@ -1322,14 +1387,14 @@ public partial class FinOpsTab : UserControl
 
     private async void RefreshIndexLocking_Click(object sender, RoutedEventArgs e)
     {
-        var serverId = GetSelectedServerId();
-        if (serverId != 0) await LoadIndexLockingAsync(serverId);
+        await LoadShownLockingAsync();
     }
 
     private async System.Threading.Tasks.Task LoadIdleDatabasesAsync(int serverId)
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadIdleDatabasesAsync));
+        ReadParts[IdleDatabasesDataGrid].Loading(serverId);
 
         try
         {
@@ -1347,6 +1412,10 @@ public partial class FinOpsTab : UserControl
             IdleDatabasesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "idle database") : "";
             MarkShown(IdleDatabasesDataGrid, serverId, gen);
         }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
+        }
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load idle databases: {ex.Message}", ex);
@@ -1358,6 +1427,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadTempdbSummaryAsync));
+        ReadParts[TempdbPressureDataGrid].Loading(serverId);
 
         try
         {
@@ -1366,6 +1436,10 @@ public partial class FinOpsTab : UserControl
             _tempdbFilterMgr!.UpdateData(data);
             TempdbPressureNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MarkShown(TempdbPressureDataGrid, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
@@ -1392,6 +1466,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadHighImpactQueriesAsync));
+        ReadParts[HighImpactDataGrid].Loading(serverId);
 
         try
         {
@@ -1408,9 +1483,9 @@ public partial class FinOpsTab : UserControl
             HighImpactCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "high-impact query", "high-impact queries") : "";
             MarkShown(HighImpactDataGrid, serverId, gen);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (ReadScope.IsCancelled)
         {
-            /* #9058: a newer whole-tab load cancelled this read. It paints nothing, and a cancellation is not an error to log. */
+            /* A newer load or leaving the page stopped this read (#9058, #13891). It paints nothing, and a stop is not an error to log. */
         }
         catch (Exception ex)
         {
@@ -1423,6 +1498,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadWaitCategorySummaryAsync));
+        ReadParts[WaitCategorySummaryDataGrid].Loading(serverId);
 
         try
         {
@@ -1451,9 +1527,9 @@ public partial class FinOpsTab : UserControl
             WaitCategorySummaryNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MarkShown(WaitCategorySummaryDataGrid, serverId, gen);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (ReadScope.IsCancelled)
         {
-            /* #9058: a newer whole-tab load cancelled this read. It paints nothing, and a cancellation is not an error to log. */
+            /* A newer load or leaving the page stopped this read (#9058, #13891). It paints nothing, and a stop is not an error to log. */
         }
         catch (Exception ex)
         {
@@ -1466,6 +1542,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadExpensiveQueriesAsync));
+        ReadParts[ExpensiveQueriesDataGrid].Loading(serverId);
 
         try
         {
@@ -1486,9 +1563,9 @@ public partial class FinOpsTab : UserControl
             ExpensiveQueriesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "query", "queries") : "";
             MarkShown(ExpensiveQueriesDataGrid, serverId, gen);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (ReadScope.IsCancelled)
         {
-            /* #9058: a newer whole-tab load cancelled this read. It paints nothing, and a cancellation is not an error to log. */
+            /* A newer load or leaving the page stopped this read (#9058, #13891). It paints nothing, and a stop is not an error to log. */
         }
         catch (Exception ex)
         {
@@ -1501,6 +1578,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadMemoryGrantEfficiencyAsync));
+        ReadParts[MemoryGrantEfficiencyDataGrid].Loading(serverId);
 
         try
         {
@@ -1512,9 +1590,9 @@ public partial class FinOpsTab : UserControl
             MemoryGrantEfficiencyNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             MarkShown(MemoryGrantEfficiencyDataGrid, serverId, gen);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (Exception) when (ReadScope.IsCancelled)
         {
-            /* #9058: a newer whole-tab load cancelled this read. It paints nothing, and a cancellation is not an error to log. */
+            /* A newer load or leaving the page stopped this read (#9058, #13891). It paints nothing, and a stop is not an error to log. */
         }
         catch (Exception ex)
         {
@@ -1554,7 +1632,7 @@ public partial class FinOpsTab : UserControl
 
         /* #9233: a selection that moves while the tab is hidden (the first one at start-up, a server list that changed) loads nothing. The
            next show runs the whole load, as the first show always does. */
-        if (!FinOpsShowReloadPolicy.ShouldLoadOnSelectionChange(IsVisible))
+        if (!FinOpsShowReloadPolicy.ShouldLoadOnSelectionChange(IsShown()))
         {
             _firstShowPending = true;
             return;
@@ -1618,60 +1696,52 @@ public partial class FinOpsTab : UserControl
 
     private async void RefreshRecommendations_Click(object sender, RoutedEventArgs e)
     {
-        var serverId = GetSelectedServerId();
-        if (serverId != 0) await LoadRecommendationsAsync(serverId);
+        await LoadShownAsync(nameof(LoadRecommendationsAsync), LoadRecommendationsAsync);
     }
 
     private async void RefreshUtilization_Click(object sender, RoutedEventArgs e)
     {
-        var serverId = GetSelectedServerId();
-        if (serverId != 0) await LoadUtilizationAsync(serverId);
+        await LoadShownAsync(nameof(LoadUtilizationAsync), LoadUtilizationAsync);
     }
 
     private async void RefreshDatabaseResources_Click(object sender, RoutedEventArgs e)
     {
-        var serverId = GetSelectedServerId();
-        if (serverId != 0) await LoadDatabaseResourcesAsync(serverId);
+        await LoadShownAsync(nameof(LoadDatabaseResourcesAsync), LoadDatabaseResourcesAsync);
     }
 
     private async void RefreshApplicationConnections_Click(object sender, RoutedEventArgs e)
     {
-        var serverId = GetSelectedServerId();
-        if (serverId != 0) await LoadApplicationConnectionsAsync(serverId);
+        await LoadShownAsync(nameof(LoadApplicationConnectionsAsync), LoadApplicationConnectionsAsync);
     }
 
     private async void RefreshDatabaseSizes_Click(object sender, RoutedEventArgs e)
     {
-        var serverId = GetSelectedServerId();
-        if (serverId != 0) await LoadDatabaseSizesAsync(serverId);
+        await LoadShownAsync(nameof(LoadDatabaseSizesAsync), LoadDatabaseSizesAsync);
     }
 
     private async void RefreshPvsStats_Click(object sender, RoutedEventArgs e)
     {
-        var serverId = GetSelectedServerId();
-        if (serverId != 0) await LoadPvsStatsAsync(serverId);
+        await LoadShownAsync(nameof(LoadPvsStatsAsync), LoadPvsStatsAsync);
     }
 
-    private async void RefreshServerInventory_Click(object sender, RoutedEventArgs e)
-    {
-        await LoadServerInventoryAsync(forceRefresh: true);
-    }
+    private async void RefreshServerInventory_Click(object sender, RoutedEventArgs e) => await RefreshServerInventoryAsync();
+
+    private System.Threading.Tasks.Task RefreshServerInventoryAsync() =>
+        ReadShownAsync(nameof(LoadServerInventoryAsync), _ => LoadServerInventoryAsync(forceRefresh: true), RefreshServerInventoryAsync);
 
     private async void RefreshStorageGrowth_Click(object sender, RoutedEventArgs e)
     {
-        var serverId = GetSelectedServerId();
-        if (serverId == 0) return;
         // Refresh the view the user is actually looking at (#1138 drill), not just the parent grid.
         switch (_storageLevel)
         {
             case StorageDrillLevel.Objects when !string.IsNullOrEmpty(_objDrillDb):
-                await LoadObjectGrowthAsync(serverId, _objDrillDb);
+                await LoadShownObjectsAsync();
                 break;
             case StorageDrillLevel.Indexes when !string.IsNullOrEmpty(_objDrillTable):
-                await LoadObjectIndexDetailAsync(serverId, _objDrillDb, _objDrillSchema, _objDrillTable);
+                await LoadShownIndexesAsync();
                 break;
             default:
-                await LoadStorageGrowthAsync(serverId);
+                await LoadShownAsync(nameof(LoadStorageGrowthAsync), LoadStorageGrowthAsync);
                 break;
         }
     }
@@ -1679,45 +1749,35 @@ public partial class FinOpsTab : UserControl
     private async void WaitStatsTimeRange_RangeChanged(object? sender, TimeRangeChangedEventArgs e)
     {
         if (!IsLoaded || _dataService == null) return;
-        var serverId = GetSelectedServerId();
-        if (serverId == 0) return;
-        await LoadWaitCategorySummaryAsync(serverId);
+        await LoadShownAsync(nameof(LoadWaitCategorySummaryAsync), LoadWaitCategorySummaryAsync);
     }
 
     private async void ExpensiveQueriesTimeRange_RangeChanged(object? sender, TimeRangeChangedEventArgs e)
     {
         if (!IsLoaded || _dataService == null) return;
-        var serverId = GetSelectedServerId();
-        if (serverId == 0) return;
-        await LoadExpensiveQueriesAsync(serverId);
+        await LoadShownAsync(nameof(LoadExpensiveQueriesAsync), LoadExpensiveQueriesAsync);
     }
 
     private async void RefreshHighImpact_Click(object sender, RoutedEventArgs e)
     {
-        var serverId = GetSelectedServerId();
-        if (serverId != 0) await LoadHighImpactQueriesAsync(serverId);
+        await LoadShownAsync(nameof(LoadHighImpactQueriesAsync), LoadHighImpactQueriesAsync);
     }
 
     private async void HighImpactTimeRange_RangeChanged(object? sender, TimeRangeChangedEventArgs e)
     {
         if (!IsLoaded || _dataService == null) return;
-        var serverId = GetSelectedServerId();
-        if (serverId == 0) return;
-        await LoadHighImpactQueriesAsync(serverId);
+        await LoadShownAsync(nameof(LoadHighImpactQueriesAsync), LoadHighImpactQueriesAsync);
     }
 
     private async void OptimizationRefresh_Click(object sender, RoutedEventArgs e)
     {
         using var _profiler = Helpers.MethodProfiler.StartTiming("FinOps-OptimizationRefresh");
-        var serverId = GetSelectedServerId();
-        if (serverId == 0 || _dataService == null) return;
-
         await System.Threading.Tasks.Task.WhenAll(
-            LoadIdleDatabasesAsync(serverId),
-            LoadTempdbSummaryAsync(serverId),
-            LoadWaitCategorySummaryAsync(serverId),
-            LoadExpensiveQueriesAsync(serverId),
-            LoadMemoryGrantEfficiencyAsync(serverId)
+            LoadShownAsync(nameof(LoadIdleDatabasesAsync), LoadIdleDatabasesAsync),
+            LoadShownAsync(nameof(LoadTempdbSummaryAsync), LoadTempdbSummaryAsync),
+            LoadShownAsync(nameof(LoadWaitCategorySummaryAsync), LoadWaitCategorySummaryAsync),
+            LoadShownAsync(nameof(LoadExpensiveQueriesAsync), LoadExpensiveQueriesAsync),
+            LoadShownAsync(nameof(LoadMemoryGrantEfficiencyAsync), LoadMemoryGrantEfficiencyAsync)
         );
     }
 

@@ -17,6 +17,11 @@ namespace PerformanceMonitor.Ui;
 /// </summary>
 public static class DatabaseFilterSelection
 {
+    /// <summary>One value for the same set of databases in any order, "" for all of them, to tell whether rows were read under the filter of now (#13934).</summary>
+    public static string Key(IEnumerable<string>? databases) =>
+        databases is null ? "" : string.Concat(System.Linq.Enumerable.Select(
+            System.Linq.Enumerable.Order(databases, System.StringComparer.Ordinal), name => $"{name.Length}:{name}")); // a name can hold any character
+
     /// <summary>
     /// The names to store: the ticked names, or none when every COLLECTED database is ticked. The comparison is against the
     /// collected names the read returned, not the list on screen, which also holds the sticky names of a filter for databases not

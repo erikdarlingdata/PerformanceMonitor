@@ -1469,6 +1469,7 @@ ORDER BY event_time";
     /// </summary>
     internal async Task<double?> TryGetTotalDataSpanHoursAsync(int serverId, DateTime? windowEndUtc = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken = ReadScope.Effective(cancellationToken);
         try
         {
             using var readLock = _duckDb.AcquireReadLock(cancellationToken);
@@ -1563,6 +1564,7 @@ AND   collection_time <= $2" : "");
     internal static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> ReadForcePlanTargetStatesAsync(
         DuckDbInitializer duckDb, int serverId, IEnumerable<AnalysisFinding> findings, CancellationToken cancellationToken = default)
     {
+        cancellationToken = ReadScope.Effective(cancellationToken);
         var targets = new List<ForcePlanTarget>();
         foreach (var finding in findings)
         {

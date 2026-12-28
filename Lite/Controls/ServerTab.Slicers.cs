@@ -118,7 +118,7 @@ public partial class ServerTab : UserControl
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         if (buckets == 0 || StripReadsOverride is not null || (SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) != byIntervalStart) return null;
-        return (await RunsOrNullAsync([collectorName], startUtc, endUtc))?[collectorName];
+        return (await RunsOrNullAsync([collectorName], startUtc, byIntervalStart ? StripGaps.RunsEnd(endUtc) : endUtc))?[collectorName];
     }
 
     /// <summary>
@@ -242,14 +242,14 @@ public partial class ServerTab : UserControl
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
             var bprRead = await StripReadAsync("BlockedProcess", e.StartUtc, () => Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc, SelectedDatabaseFilter)));
+            var emptyText = await BlockedProcessGridTextAsync(bprRead.Rows.Count, (e.StartUtc, e.EndUtc), mine);
             if (!mine.TakeGrid()) return;
-            EndBlockingFailure(BlockedProcessReportsSubTabIndex, bprRead.Rows.Count, NoBlockedProcessReportsText);
+            EndBlockingFailure(BlockedProcessReportsSubTabIndex, bprRead.Rows.Count, emptyText);
             _blockedProcessFilterMgr!.UpdateData(bprRead.Rows);
             TabFirstLoad.RowsHanded();
             /* A slicer drag re-reads the grid over a narrower window, which can itself start after the stored coverage does
                (#4966): the banner follows the SAME UTC pair the read took, as the Queries grids' slicer handlers do. */
             await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, e.StartUtc, e.EndUtc, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: mine);
-            if (mine.IsNewest) await ShowBlockedProcessGridNoteAsync(bprRead.Rows.Count, (e.StartUtc, e.EndUtc), mine);
         }),
             ex => FailBlockingPick(BlockedProcessReportsSubTabIndex, mine, ex));
     }
@@ -262,8 +262,9 @@ public partial class ServerTab : UserControl
         {
             var dlr = await StripReadAsync("Deadlock", e.StartUtc, () => Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc)));
             var (details, ownText) = await ParseDeadlocksOffUiThreadAsync(dlr);
+            var emptyText = await WatchedGridTextAsync(mine, "deadlocks", dlr.Count, ownText, (e.StartUtc, e.EndUtc));
             if (!mine.TakeGrid()) return;
-            EndBlockingFailure(DeadlocksSubTabIndex, details.Count, ownText);
+            EndBlockingFailure(DeadlocksSubTabIndex, details.Count, emptyText);
             _deadlockFilterMgr!.UpdateData(details);
             TabFirstLoad.RowsHanded();
             /* Same as OnBlockingSlicerChanged (#4966): the banner follows the UTC pair this read took. */
@@ -337,9 +338,11 @@ public partial class ServerTab : UserControl
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
             var snapshots = await StripReadAsync("ActiveQueries", e.StartUtc, () => Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, e.ReadStartUtc, e.EndUtc, SelectedDatabaseFilter, includeMonitor: includeMonitor)));
+            var emptyText = await SnapshotGridTextAsync(mine, snapshots.Count, (e.StartUtc, e.EndUtc), e.ReadStartUtc);
             if (!mine.TakeGrid()) return;
-            _querySnapshotsFilterMgr!.UpdateData(snapshots);
             EndQueriesFailure(ActiveQueriesSubTabIndex, snapshots.Count);
+            PerformanceMonitor.Ui.EmptyState.SetText(QuerySnapshotsGrid, emptyText);
+            _querySnapshotsFilterMgr!.UpdateData(snapshots);
             TabFirstLoad.RowsHanded();
             LiveLine.StoredRows(mine, carried: e.Carried);
             LiveSnapshotIndicator.Text = LiveLine.Text;
@@ -347,7 +350,6 @@ public partial class ServerTab : UserControl
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, e.StartUtc, e.EndUtc, overRows: snapshots.Count > 0, mine: mine);
             if (!mine.IsNewest) return;
             HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
-            await ShowSnapshotGridNoteAsync(snapshots.Count, (e.StartUtc, e.EndUtc), e.ReadStartUtc);
         }),
             ex => FailQueriesPick(ActiveQueriesSubTabIndex, mine, ex));
     }
@@ -436,9 +438,11 @@ public partial class ServerTab : UserControl
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
             var queryStats = await StripReadAsync("QueryStats", e.StartUtc, () => ReadTopQueriesAsync(0, e.ReadStartUtc, e.EndUtc));
+            var emptyText = await WatchedGridTextAsync(mine, "query_stats", queryStats.Count, NoRowsInWindowText, (e.StartUtc, e.EndUtc));
             if (!mine.TakeGrid()) return;
-            _queryStatsFilterMgr!.UpdateData(queryStats);
             EndQueriesFailure(TopQueriesByDurationSubTabIndex, queryStats.Count);
+            PerformanceMonitor.Ui.EmptyState.SetText(QueryStatsGrid, emptyText);
+            _queryStatsFilterMgr!.UpdateData(queryStats);
             KeepRowsRange(QueryStatsGrid, e.ReadStartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             UpdateQueryStatsEmptyMessage(queryStats.Count);
@@ -607,9 +611,11 @@ public partial class ServerTab : UserControl
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
             var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc, SelectedDatabaseFilter, tags: tags)), ReadScope.Current));
+            var emptyText = await WatchedGridTextAsync(mine, "query_store", qsData.Count, NoRowsInWindowText, (e.StartUtc, e.EndUtc));
             if (!mine.TakeGrid()) return;
-            BindQueryStoreRows(qsData);
             EndQueriesFailure(QueryStoreByDurationSubTabIndex, qsData.Count);
+            PerformanceMonitor.Ui.EmptyState.SetText(QueryStoreGrid, emptyText);
+            BindQueryStoreRows(qsData);
             KeepRowsRange(QueryStoreGrid, e.StartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
@@ -685,9 +691,11 @@ public partial class ServerTab : UserControl
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
             var (procStats, procLeftOut) = await StripReadAsync("ProcStats", e.StartUtc, () => ReadTopProceduresAsync(0, e.ReadStartUtc, e.EndUtc));
+            var emptyText = await ProcStatsGridTextAsync(mine, procStats.Count, (e.StartUtc, e.EndUtc));
             if (!mine.TakeGrid()) return;
-            _procStatsFilterMgr!.UpdateData(procStats);
             EndQueriesFailure(TopProceduresSubTabIndex, procStats.Count);
+            PerformanceMonitor.Ui.EmptyState.SetText(ProcedureStatsGrid, emptyText);
+            _procStatsFilterMgr!.UpdateData(procStats);
             KeepRowsRange(ProcedureStatsGrid, e.ReadStartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */

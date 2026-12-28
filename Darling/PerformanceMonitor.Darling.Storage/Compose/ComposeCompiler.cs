@@ -68,9 +68,8 @@ public sealed record ComposeRunContext(
 /// requested window on a retention-active store (#1665).</summary>
 public sealed record ComposeCompiled(string Sql, IReadOnlyList<NpgsqlParameter> Parameters, ComposeRoute Route)
 {
-    /// <summary>#9960: the statement folds the ad hoc handles of its module pre-aggregate, an uncorrelated IN over m's keys that
-    /// PostgreSQL hashes only when it estimates the key set fits <c>work_mem</c> times <c>hash_mem_multiplier</c>. The panel runner
-    /// raises that limit for this statement alone (<c>ComposePanelRunner.RaiseModuleKeyHashLimitAsync</c>).</summary>
+    /// <summary>#9960: the statement hash joins its fact rows to m's keys. The planner cannot estimate how many keys there are, so
+    /// the hash limit is raised for this statement alone (<c>ComposePanelRunner.RaiseModuleKeyHashLimitAsync</c>).</summary>
     public bool FoldsAdHocHandles { get; init; }
 
     /// <summary>#13897: the width of a time series row's bucket, with Auto resolved. 0 for a panel with no time axis.</summary>
@@ -108,8 +107,11 @@ public static class ComposeCompiler
 
     private const char ModuleAlias = 'm';
 
-    /// <summary>The alias of the module CTE where the pre-aggregate reads only its keys (#9960, the ad hoc fold).</summary>
-    private const string ModuleKeyAlias = "mk";
+    /// <summary>The CTE that holds m's keys as two arrays, for the ad hoc fold of the pre-aggregate (#13613).</summary>
+    private const string ModuleKeyCte = "mk";
+
+    /// <summary>The alias of those keys, unnested, where the pre-aggregate joins them.</summary>
+    private const char ModuleKeyAlias = 'k';
 
     /// <summary>The one source table whose RAW rows need a per-interval dedup before aggregation (#1841).</summary>
     private const string QueryStoreTable = "query_store_stats";
@@ -951,7 +953,6 @@ public static class ComposeCompiler
            column runs inside the pre-aggregate and needs no column outside. */
         var moduleKeyColumns = new List<string> { "server_name", "sql_handle" };
         var handleReadOutsideJoin = false;
-        var adHocFold = false;
         if (modulePartials is not null)
         {
             void Keep(string? column)
@@ -976,6 +977,9 @@ public static class ComposeCompiler
                 }
             }
         }
+
+        /* A statement that reads the fact's handle outside the join keeps the raw handle. */
+        var foldsAdHocHandles = modulePartials is not null && !handleReadOutsideJoin;
 
         /* In stamp mode every value is the combine form over the relation's partial columns (single scan: over rank_base's);
            a pre-aggregated module join combines its own partials. */
@@ -1076,31 +1080,11 @@ public static class ComposeCompiler
             var inner = indent + "    ";
             var keys = moduleKeyColumns.Select(column => FactAlias + "." + column).ToList();
             var selects = new List<string>(keys);
-            if (!handleReadOutsideJoin)
+            if (foldsAdHocHandles)
             {
-                /* The ad hoc fold. A handle with no row in m joins nothing, so its rows need no group of their own: the handle key
-                   is the fact's handle only when m holds its (server_name, sql_handle), and NULL otherwise. The join then matches
-                   the kept handles exactly as before, and a NULL handle matches no m row, as an unmatched handle does, so every
-                   folded row reads the same '(ad hoc)' name and the same fallback columns (each is a kept column of its own). On a
-                   field-size fleet nearly every handle is ad hoc, so the pre-aggregated rows drop from one per handle to about one
-                   per module handle plus one per (server, other kept columns).
-
-                   The membership test is an uncorrelated IN over m's keys, which the planner runs as a hashed SubPlan (one hash
-                   probe per fact row) only when it estimates the key set fits its hash limit (work_mem times hash_mem_multiplier),
-                   and otherwise as a per-row scan of the materialized keys for every fact row. No statement shape makes the planner
-                   hash; only that size test decides. m holds one row per (server_name, module handle) with a procedure_stats row in
-                   the window: it grows with servers times stored modules, never with ad hoc traffic, and on a field-size fleet the
-                   key set can pass the limit of a small work_mem. The compiled statement says it carries the fold
-                   (ComposeCompiled.FoldsAdHocHandles), and the panel runner raises hash_mem_multiplier for that statement alone so
-                   the limit is at least 64 MB, never lowering it. m is read twice (here and by the join), so the planner
-                   materializes it and computes it once.
-
-                   A statement that reads the fact's handle outside the join (a group, a filter or a fallback column on
-                   sql_handle) keeps the raw handle; no catalog dimension does. */
-                var folded = $"CASE WHEN ({FactAlias}.server_name, {FactAlias}.sql_handle) IN (SELECT {ModuleKeyAlias}.server_name, {ModuleKeyAlias}.sql_handle FROM {ModuleAlias} AS {ModuleKeyAlias}) THEN {FactAlias}.sql_handle END";
-                keys[1] = folded;
-                selects[1] = folded + " AS sql_handle";
-                adHocFold = true;
+                /* A handle that m does not hold reads '(ad hoc)' whatever it is, so all of them share one NULL key: about one row
+                   per module handle is left, instead of one per handle (#9960). */
+                keys[1] = selects[1] = ModuleKeyAlias + ".sql_handle";
             }
 
             if (bucketed)
@@ -1114,6 +1098,17 @@ public static class ComposeCompiler
             sql.Append(inner).Append("SELECT ").Append(string.Join(", ", selects)).Append('\n');
             sql.Append(inner).Append("FROM ").Append(BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, perCapture,
                 null, readMiddleByTime)).Append(" AS ").Append(FactAlias).Append('\n');
+            if (foldsAdHocHandles)
+            {
+                /* PostgreSQL never scans a CTE in a parallel worker, so reading m here would keep the grouping in one process. An
+                   uncorrelated scalar subquery is evaluated once and its value is passed to the workers (#13613).
+                   https://www.postgresql.org/docs/current/parallel-safety.html */
+                sql.Append(inner).Append("LEFT JOIN unnest((SELECT ").Append(ModuleKeyCte).Append(".server_names FROM ").Append(ModuleKeyCte)
+                    .Append("), (SELECT ").Append(ModuleKeyCte).Append(".sql_handles FROM ").Append(ModuleKeyCte).Append(")) AS ")
+                    .Append(ModuleKeyAlias).Append("(server_name, sql_handle) ON ").Append(ModuleKeyAlias).Append(".sql_handle = ").Append(FactAlias)
+                    .Append(".sql_handle AND ").Append(ModuleKeyAlias).Append(".server_name = ").Append(FactAlias).Append(".server_name\n");
+            }
+
             sql.Append(inner).Append("WHERE ").Append(FactAlias).Append('.').Append(timeColumn).Append(" >= ").Append(startParam).Append('\n');
             sql.Append(inner).Append("  AND ").Append(FactAlias).Append('.').Append(timeColumn).Append(" <= ").Append(endParam).Append('\n');
             if (hasServerScope)
@@ -1190,6 +1185,13 @@ public static class ComposeCompiler
                 sql.Append("    ) ranked_modules\n");
                 sql.Append("    WHERE rn = 1\n");
                 sql.Append(")\n");
+            }
+
+            if (foldsAdHocHandles)
+            {
+                sql.Append(", ").Append(ModuleKeyCte).Append(" AS MATERIALIZED (\n");
+                sql.Append("    SELECT array_agg(").Append(ModuleAlias).Append(".server_name) AS server_names, array_agg(").Append(ModuleAlias)
+                    .Append(".sql_handle) AS sql_handles FROM ").Append(ModuleAlias).Append("\n)\n");
             }
         }
 
@@ -1371,7 +1373,7 @@ public static class ComposeCompiler
 
         return (new ComposeCompiled(sql.ToString(), p.Parameters, route)
         {
-            FoldsAdHocHandles = adHocFold,
+            FoldsAdHocHandles = foldsAdHocHandles,
             BucketSeconds = plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries ? MeasureCatalog.BucketSeconds(effectiveBucket) : 0,
             Bucket = effectiveBucket,
             ServerIdsParameter = p.ServerIds,
@@ -1431,19 +1433,12 @@ public static class ComposeCompiler
     {
         var schema = PgSchemaGenerator.CollectSchema;
 
-        /* m_last holds each server's overlay: one short backward index scan per server finds its last collection in the window, and a
-           LATERAL range read by (server_id, collection_time) from LEAST(that collection, the floor) takes the rows. The OFFSET 0 keeps
-           that read a LATERAL subquery the planner cannot flatten into a join, and MATERIALIZED keeps the anti-join on the map over
-           m_last's rows only. Measured on the plant (10 servers, 2.88 million rows): flattened, the planner hash-joined a seq scan of the
-           window's whole procedure_stats (0.9 s for 2.88 million rows when collect.servers had no statistics), and with the anti-join
-           inlined it estimated that at one row and seq-scanned the window before joining (0.52 to 0.70 s). The window-start bound is
-           repeated beside the LEAST so the planner can exclude chunks before the window when it plans the read.
-
-           #9960: the range read holds every collection of every handle in the overlay (on a large store about 27 rows per handle
-           over a 55-minute overlay), and one global DISTINCT ON over all of it sorted that whole set and spilled to disk. Each
-           server's read now keeps only its newest row per (server_name, sql_handle) before it joins the rest. The outer DISTINCT ON
-           stays over the much smaller result: two registry rows that share a historical server_name still collapse to one row per
-           pair, newest first, so m_last holds the same rows as before. */
+        /* OFFSET 0 and MATERIALIZED are planner fences: without them a sequential scan of the window's whole procedure_stats
+           replaces the per-server index reads (#5811). The window start is repeated beside the LEAST so that the planner can
+           exclude chunks before the window. */
+        /* The overlay holds every collection of a handle, so each server's read is grouped before its sort: only one row per
+           name is sorted (#13613, as DarlingModuleMap.SourceGroupBy does). The outer DISTINCT ON still merges two registry rows
+           that share a historical server_name (#9960). */
         sql.Append("WITH m_last AS MATERIALIZED (\n");
         sql.Append("    SELECT DISTINCT ON (rows_ps.server_name, rows_ps.sql_handle)\n");
         sql.Append("           rows_ps.server_name, rows_ps.sql_handle, rows_ps.object_name, rows_ps.schema_name, rows_ps.database_name\n");
@@ -1459,7 +1454,7 @@ public static class ComposeCompiler
         sql.Append("    ) AS last_ps\n");
         sql.Append("    CROSS JOIN LATERAL (\n");
         sql.Append("        SELECT DISTINCT ON (ps.server_name, ps.sql_handle)\n");
-        sql.Append("               ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, ps.collection_time\n");
+        sql.Append("               ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, max(ps.collection_time) AS collection_time\n");
         sql.Append("        FROM ").Append(schema).Append(".procedure_stats AS ps\n");
         sql.Append("        WHERE ps.server_id = srv.server_id\n");
         sql.Append("          AND ps.collection_time >= LEAST(last_ps.collection_time, ").Append(overlayFloorParam).Append(")\n");
@@ -1467,7 +1462,8 @@ public static class ComposeCompiler
         sql.Append("          AND ps.collection_time <= ").Append(endParam).Append('\n');
         sql.Append("          AND ps.sql_handle IS NOT NULL\n");
         sql.Append("          AND ps.sql_handle <> ''\n");
-        sql.Append("        ORDER BY ps.server_name, ps.sql_handle, ps.collection_time DESC\n");
+        sql.Append("        GROUP BY ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name\n");
+        sql.Append("        ORDER BY ps.server_name, ps.sql_handle, max(ps.collection_time) DESC\n");
         sql.Append("        OFFSET 0\n");
         sql.Append("    ) AS rows_ps\n");
         if (serverScopeParam is not null)

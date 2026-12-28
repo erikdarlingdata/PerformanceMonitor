@@ -1422,6 +1422,14 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
             if (shape == Stopped)
             {
                 await CheckAsync(from.AddHours(12), watched: true);
+
+                /* #13934: an empty answer for another range after a failed read says nothing until it is judged. */
+                var grid = (System.Windows.Controls.DataGrid)tab.FindName("LatchStatsGrid");
+                void Read(int? rows) => typeof(ServerTab).GetMethod("ShowGridReadFailure", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.Invoke(null, [grid, rows, "The read failed."]);
+                Read(null);
+                typeof(ServerTab).GetMethod("BlankUntilJudged", Private)!.Invoke(tab, [grid, 0, (24, (DateTime?)from.AddHours(-24), (DateTime?)from)]);
+                Read(0);
+                Assert.True(string.IsNullOrWhiteSpace(PerformanceMonitor.Ui.EmptyState.GetText(grid) ?? PerformanceMonitor.Ui.EmptyState.DefaultGridText));
             }
 
             Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));

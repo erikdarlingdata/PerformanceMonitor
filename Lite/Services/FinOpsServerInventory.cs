@@ -84,7 +84,7 @@ internal static class FinOpsServerInventory
             {
                 item = await readLive(server);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ReadScope.IsCancelled)
             {
                 AppLogger.Error("FinOps", $"Failed to query {server.DisplayName}: {ex.Message}", ex);
                 var (lastKnown, readFailed) = await ReadLastKnownAsync(server, readCollected, ex, readStatus?.Invoke(server));
@@ -139,7 +139,7 @@ internal static class FinOpsServerInventory
             }
             return (FromCollected(collected), false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Error("FinOps", $"Failed to read the collected server properties for {server.DisplayName}, so it is left out of the Server Inventory: {ex.Message}", ex);
             return (null, true);
@@ -214,7 +214,7 @@ internal static class FinOpsServerInventory
         {
             item.Clock = await readClock(server);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Error("FinOps", $"Failed to read the clock of {server.DisplayName}, so its Last Updated is not shown on its own clock: {ex.Message}", ex);
         }
@@ -239,7 +239,7 @@ internal static class FinOpsServerInventory
         {
             return (await readCollectedMetrics(), false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Error("FinOps", $"Failed to read collected server metrics; the Server Inventory overlay stays blank: {ex.Message}", ex);
             return (new Dictionary<int, LocalDataService.ServerMetricsRow>(), true);

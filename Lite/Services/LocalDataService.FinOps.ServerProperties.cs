@@ -112,19 +112,19 @@ SELECT
     /// best-effort read of sys.dm_os_sys_info, so a login without VIEW DATABASE STATE still gets the inventory row with
     /// <see cref="ServerPropertyRow.HardwareUnavailableReason"/> set. Works from any database context.
     /// </summary>
-    public static async Task<ServerPropertyRow> GetServerPropertiesLiveAsync(string connectionString)
+    public static async Task<ServerPropertyRow> GetServerPropertiesLiveAsync(string connectionString, System.Threading.CancellationToken cancellationToken = default)
     {
         using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync();
+        await connection.OpenAsync(cancellationToken);
 
         ServerPropertyRow result;
 
         // Inventory read. Scoped closed in a using(...) block BEFORE the hardware read opens: the
         // connection has no MARS, so an overlapping second reader would throw (#1535/#1589).
         using (var command = new SqlCommand(InventoryQueryText, connection) { CommandTimeout = 30 })
-        using (var reader = await command.ExecuteReaderAsync())
+        using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            if (!await reader.ReadAsync())
+            if (!await reader.ReadAsync(cancellationToken))
                 return new ServerPropertyRow();
 
             var version = reader.IsDBNull(1) ? "" : reader.GetString(1);
@@ -159,8 +159,8 @@ SELECT
         try
         {
             using var hardwareCommand = new SqlCommand(HardwareQueryText, connection) { CommandTimeout = 30 };
-            using var hardwareReader = await hardwareCommand.ExecuteReaderAsync();
-            if (await hardwareReader.ReadAsync())
+            using var hardwareReader = await hardwareCommand.ExecuteReaderAsync(cancellationToken);
+            if (await hardwareReader.ReadAsync(cancellationToken))
             {
                 result.CpuCount = hardwareReader.IsDBNull(0) ? 0 : Convert.ToInt32(hardwareReader.GetValue(0));
                 result.PhysicalMemoryMb = hardwareReader.IsDBNull(1) ? 0L : Convert.ToInt64(hardwareReader.GetValue(1));
@@ -171,7 +171,7 @@ SELECT
                 result.SqlServerStartUtc = hardwareReader.IsDBNull(5) ? null : StartUtcFromUptimeSeconds(Convert.ToDouble(hardwareReader.GetValue(5)), DateTime.UtcNow);
             }
         }
-        catch (SqlException ex)
+        catch (SqlException ex) when (!cancellationToken.IsCancellationRequested)
         {
             result.HardwareUnavailableReason = HardwareUnavailableNote;
             AppLogger.Warn("FinOps", $"Hardware inventory unavailable for '{connection.DataSource}': {ex.Message}");
