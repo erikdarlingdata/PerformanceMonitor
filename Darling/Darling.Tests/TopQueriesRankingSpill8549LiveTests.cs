@@ -126,7 +126,8 @@ CROSS JOIN generate_series(0, 1599) AS r", ct);
         Assert.Equal(new[] { collections * 9_000_000, collections * 8_000_000, collections * 7_000_000 }, rows.Take(3).Select(r => r.TotalElapsedUs).ToArray());
         Assert.Equal(new string?[] { null, "dbo.a", "dbo.b" }, rows.Take(3).Select(r => r.HostObjectName).ToArray());
         Assert.Equal(5, rows.Count);
-        Assert.StartsWith("SELECT col0, ", rows[0].QueryText, StringComparison.Ordinal);
+        Assert.StartsWith("-- no text", rows[0].QueryText, StringComparison.Ordinal);
+        Assert.StartsWith("SELECT col1, ", rows[1].QueryText, StringComparison.Ordinal);
 
         /* The spill: both statements run at the smallest work_mem, so a hash aggregate of more than a few hundred groups goes to disk. */
         await ExecuteAsync(connection, "SET work_mem = '64kB'; SET max_parallel_workers_per_gather = 0", ct);
