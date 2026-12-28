@@ -10,6 +10,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -169,6 +170,81 @@ public sealed class IoDailyRefreshSlotLiveTests
         {
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
         }
+    }
+
+    /// <summary>
+    /// The daily ran while its hourly still lacked the day's last hour. The day then counts as not held: before and after the
+    /// hourly has caught up, and until the daily has run again. The Daily Summary takes that day's queries from the hours.
+    /// </summary>
+    [Fact]
+    public async Task ADayBuiltBeforeItsLastHour_CountsAsNotHeld_UntilTheDailyRunsAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString(), ct);
+        await using var connection = await OpenAsync(scratch, ct);
+        var bodySucceeded = false;
+        try
+        {
+            Assert.SkipWhen(!await PrepareAsync(connection, scratch.ConnectionString, ct), "The live #13613 tests need TimescaleDB.");
+
+            var day = NewestFinishedDay(await NowAsync(connection, ct));
+            var next = day.AddDays(1);
+            await SeedTwoDaysAsync(connection, day.AddDays(-1), ct);
+            await using (var late = new NpgsqlCommand(@"
+INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+    delta_worker_time, delta_elapsed_time, delta_execution_count, sample_interval_seconds)
+VALUES (1361300100, $1, $2, $3, 'db', 'LAST_HOUR_ONLY', '0x02', 10, 10, 1, 120)", connection))
+            {
+                late.Parameters.AddWithValue(next.AddMinutes(-20));
+                late.Parameters.AddWithValue(ServerId);
+                late.Parameters.AddWithValue(ServerName);
+                await late.ExecuteNonQueryAsync(ct);
+            }
+
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, day.AddDays(-1), next.AddHours(-1), ct);
+            await RefreshAsync(connection, QueryDaily, day.AddDays(-1), next, ct);
+            Assert.Equal(day, (await CoverageAsync(scratch, ct)).CeilingOf(QueryDaily));
+
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIoHourlyView, next.AddHours(-1), next, ct);
+            var behind = await CoverageAsync(scratch, ct);
+            Assert.Equal(day, behind.CeilingOf(QueryDaily));
+            Assert.Equal(2L, await UniqueQueriesAsync(connection, behind, day, next, ct));
+
+            await RefreshAsync(connection, QueryDaily, day.AddDays(-1), next, ct);
+            var whole = await CoverageAsync(scratch, ct);
+            Assert.Equal(next, whole.CeilingOf(QueryDaily));
+            Assert.Equal(2L, await UniqueQueriesAsync(connection, whole, day, next, ct));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static async Task RefreshAsync(NpgsqlConnection connection, string view, DateTime from, DateTime to, CancellationToken ct)
+    {
+        await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", connection);
+        refresh.Parameters.AddWithValue(from);
+        refresh.Parameters.AddWithValue(to);
+        await refresh.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task<RollupCoverage> CoverageAsync(ScratchPostgres scratch, CancellationToken ct)
+    {
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        return await TimescaleSupport.DetectRollupCoverageAsync(dataSource, await TimescaleSupport.DetectRollupsAsync(dataSource, ct), ct);
+    }
+
+    /// <summary>The Daily Summary's unique queries of <paramref name="day"/>, over the hourly rollup.</summary>
+    private static async Task<long> UniqueQueriesAsync(NpgsqlConnection connection, RollupCoverage coverage, DateTime day, DateTime end, CancellationToken ct)
+    {
+        await ExecuteAsync(connection, "DROP TABLE IF EXISTS pg_temp.slot_days; DEALLOCATE ALL", ct);
+        await ExecuteAsync(connection, $"PREPARE slot_days_q({DailySummaryRunBinder.PrepareTypes}) AS {DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage, day)}", ct);
+        await ExecuteAsync(connection, $"CREATE TEMP TABLE slot_days AS EXECUTE slot_days_q({await DailySummaryRunBinder.ExecuteArgsAsync(connection, ServerId, day, end, ct)})", ct);
+        await using var read = new NpgsqlCommand("SELECT coalesce(sum(unique_queries), 0)::bigint FROM slot_days", connection);
+        return Convert.ToInt64(await read.ExecuteScalarAsync(ct));
     }
 
     private static DateTime NewestFinishedDay(DateTime nowUtc) => nowUtc.AddHours(-1).Date.AddDays(-1);
