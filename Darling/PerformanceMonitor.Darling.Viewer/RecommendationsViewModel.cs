@@ -715,8 +715,8 @@ public sealed class RecommendationsViewModel
     /// <summary>The note above the list. Findings that a later pass left standing because it could not judge the server carry that pass's
     /// message (#13879). With no finding, the list itself shows it. A newer pass on demand stores its findings and leaves the state row.</summary>
     internal static string? NoteAboveCards(IReadOnlyList<ViewerFindingRow> rows, AnalysisStateMarker? state, string? replicaNote) =>
-        rows.Count > 0 && state is { WindowEmpty: true, QuietPassUtc: null } && !rows.Any(r => IsOfAPass(r) && r.Finding.AnalysisTime > state.AnalysisTimeUtc)
-            ? replicaNote is null ? state.Message : state.Message + " " + replicaNote
+        rows.Count > 0 && state is { WindowEmpty: true, Message: { } message } && !rows.Any(r => IsOfAPass(r) && r.Finding.AnalysisTime > state.AnalysisTimeUtc)
+            ? replicaNote is null ? message.TrimEnd() : message.TrimEnd() + " " + replicaNote
             : replicaNote;
 
     /// <summary>
