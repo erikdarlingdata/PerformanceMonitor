@@ -301,7 +301,7 @@ SELECT
 FROM latest l
 LEFT JOIN past_7d p7 ON p7.database_name = l.database_name
 LEFT JOIN past_30d p30 ON p30.database_name = l.database_name
-ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.database_name";
+ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_size_mb DESC NULLS LAST, l.database_name";
 
     public static async Task<List<StorageGrowthDto>> GetStorageGrowthAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -384,7 +384,7 @@ SELECT
     l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0) AS growth_mb
 FROM latest l
 LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table_name
-ORDER BY growth_mb DESC NULLS LAST, l.schema_name, l.table_name
+ORDER BY growth_mb DESC NULLS LAST, l.cur_reserved_mb DESC NULLS LAST, l.schema_name, l.table_name
 LIMIT $5";
 
     /// <summary>Daily reserved-MB series for the ranked top-N objects (heatmap). $1 server_id, $2 database, $3 window start, $4 latest instant, $5 earliest instant, $6 topN — the two instants come from <see cref="ObjectGrowthBoundsSql"/> — $7 the days' labels (date[]), $8 their starts and $9 their ends (timestamp[], naive UTC, half-open): one element per <see cref="DayBucket"/>. Each snapshot lands in the day whose range holds it, and a day shows its last snapshot of the database, so a table missing from that one has no value that day (#13332). A column is a day of the caller's calendar: UTC, or the selected time display's.</summary>
@@ -406,7 +406,7 @@ ranked AS (
         l.cur_reserved_mb - COALESCE(e.e_reserved_mb, 0) AS growth_mb
     FROM latest l
     LEFT JOIN earliest e ON e.schema_name = l.schema_name AND e.table_name = l.table_name
-    ORDER BY growth_mb DESC NULLS LAST, l.schema_name, l.table_name
+    ORDER BY growth_mb DESC NULLS LAST, l.cur_reserved_mb DESC NULLS LAST, l.schema_name, l.table_name
     LIMIT $6
 ),
 days AS (
