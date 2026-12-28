@@ -190,7 +190,13 @@ public partial class RecommendationsTab : UserControl
             do
             {
                 _reloadRequested = false;
-                await _pageReads.ReadAsync(nameof(LoadCardsAsync), LoadCardsAsync, RefreshDataAsync);
+                LiteRecommendationsViewModel? answer = null;
+                await _pageReads.ReadAsync(nameof(ReadCardsAsync), async stop => answer = await ReadCardsAsync(stop), RefreshDataAsync);
+                /* Drawn here, so the spinner ends in the same step that starts the next pass or frees the page for a click. */
+                if (answer is not null)
+                {
+                    ApplyViewModel(answer);
+                }
             }
             while (_reloadRequested);
         }
@@ -202,15 +208,14 @@ public partial class RecommendationsTab : UserControl
 
     /// <summary>
     /// One read of the stored cards. Shows the insufficient-data state when there are no findings and the server lacks the history the
-    /// analysis needs (<see cref="AnalysisHistoryGate"/>). A stop throws out of here before anything is drawn.
+    /// analysis needs (<see cref="AnalysisHistoryGate"/>). A stop throws out of here.
     /// </summary>
-    private async Task LoadCardsAsync(CancellationToken stop)
+    private async Task<LiteRecommendationsViewModel> ReadCardsAsync(CancellationToken stop)
     {
         ReadScope.Enter(stop);
         if (ServerSelector.SelectedItem is not ServerConnection server)
         {
-            ApplyViewModel(LiteRecommendationsViewModel.FromItems(Array.Empty<LiteRecommendationItem>()));
-            return;
+            return LiteRecommendationsViewModel.FromItems(Array.Empty<LiteRecommendationItem>());
         }
 
         try
@@ -230,8 +235,7 @@ public partial class RecommendationsTab : UserControl
                     is { Length: > 0 } insufficientMessage)
             {
                 stop.ThrowIfCancellationRequested();
-                ApplyViewModel(LiteRecommendationsViewModel.InsufficientData(insufficientMessage));
-                return;
+                return LiteRecommendationsViewModel.InsufficientData(insufficientMessage);
             }
 
             /* #4766: the cards' clock is the selected server's own, since this page's selector can name a server other than the one
@@ -246,13 +250,13 @@ public partial class RecommendationsTab : UserControl
                 ? await UnwatchedNoteAsync(_dataService!, serverId, serverClock) ?? last?.UnreadNote ?? last?.Note
                 : last?.UnreadNote;
             stop.ThrowIfCancellationRequested();
-            ApplyViewModel(LiteRecommendationsViewModel.FromGenerated(items, serverClock, note, replicaNote));
+            return LiteRecommendationsViewModel.FromGenerated(items, serverClock, note, replicaNote);
         }
         catch (Exception ex) when (!stop.IsCancellationRequested)
         {
             AppLogger.Error("Recommendations", $"Failed to load recommendations: {ex.Message}", ex);
             // The failed notice replaces the spinner. The empty state is the all-clear, which a failed read cannot give (#11994).
-            ApplyViewModel(LiteRecommendationsViewModel.Failed());
+            return LiteRecommendationsViewModel.Failed();
         }
     }
 

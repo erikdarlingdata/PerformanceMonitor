@@ -422,8 +422,8 @@ public sealed class ViewerServerTabFirstRefreshTests
         RunThemed(async () =>
         {
             using var patience = LongReads();
-            /* A list read that fails keeps the picker. */
-            using var store = new HeldStore { Failing = ViewerDataService.ServersSql, FailsAtOnce = true };
+            /* A list read that fails keeps the picker. The page's own read waits at the gate, not the shell's reads before it. */
+            using var store = new HeldStore { Failing = ViewerDataService.ServersSql, Holding = ViewerDataService.ApplicationConnectionsSql };
             var service = new ViewerDataService(store.ConnectionString);
             var w = Shell();
             var host = Host(w, 1000, 700);

@@ -261,17 +261,27 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
                 {
                     void Settle() => StaTestThread.WaitForIdle(tab.Dispatcher, StaTestThread.IdleLimit);
                     void Note(string step) => steps.Add($"{step}: {reads.Count} reads, loading {tab.LoadingOverlay.IsLoading}, cards {tab.SectionsList.ItemsSource is not null}");
-                    void WaitForRead(int count) => Assert.True(SpinWait.SpinUntil(() => { lock (reads) return reads.Count == count; }, TimeSpan.FromSeconds(60)));
+                    void WaitFor(Func<bool> done, string what)
+                    {
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        while (!done())
+                        {
+                            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), what);
+                            Settle();
+                        }
+                    }
+
+                    void WaitForRead(int count) => WaitFor(() => { lock (reads) return reads.Count == count; }, $"read {count} did not start");
+                    var busy = typeof(RecommendationsTab).GetField("_isBusy", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
 
                     tab.Initialize(_duckDb, _serverManager, scheduleManager: null, openTabClock: _ => null);
                     WaitForRead(1);
                     tab.Visibility = Visibility.Collapsed;
                     Settle();
                     Note("left");
-                    var running = tab.RefreshDataAsync();
+                    _ = tab.RefreshDataAsync();
                     reads[0].SetResult([Card("stopped")]);
-                    while (!running.IsCompleted) Settle();
-                    Settle();
+                    WaitFor(() => !(bool)busy.GetValue(tab)!, "the stopped load did not end");
                     Note("answered while away");
 
                     tab.Visibility = Visibility.Visible;
