@@ -172,6 +172,7 @@ public partial class ViewerServerTab
                 _suppressDrillDownAutoRefresh = false;
             }
 
+            ShowPickedChoice();
             switch (e.Target)
             {
                 case DayDrillTarget.Deadlocks:

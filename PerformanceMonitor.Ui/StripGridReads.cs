@@ -43,7 +43,10 @@ internal sealed class StripGridReads(Func<object?>? choice = null)
     internal Ticket BeginLoad(DateTime startUtc, DateTime endUtc, ComparisonChoice? choice = null)
     {
         _loadChoice = choice;
-        return new(this, _newestLoad = ++_newest, isPick: false, startUtc, endUtc);
+        var load = new Ticket(this, _newestLoad = ++_newest, isPick: false, startUtc, endUtc);
+        /* #13885: a refresh pass has marked its flow already, with the choice its window was read under. */
+        if (!ReadChoice.IsEntered) EnterRead(load);
+        return load;
     }
 
     /// <summary>#13800: true when the newest load is for another choice than <paramref name="now"/>. A selection its strip raises then starts nothing:
@@ -64,7 +67,15 @@ internal sealed class StripGridReads(Func<object?>? choice = null)
 
         var pick = new Ticket(this, _newestPick, isPick: true, default, default);
         _newestPickChoice = pick.Choice;
+        EnterRead(pick);
         return pick;
+    }
+
+    private void EnterRead(Ticket read)
+    {
+        if (_choice is null) return;
+        var choice = read.Choice;
+        ReadChoice.Enter(this, reads => Equals(choice, reads._choice!()));
     }
 
     /// <summary>

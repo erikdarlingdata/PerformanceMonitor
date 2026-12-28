@@ -58,6 +58,12 @@ public static class EmptyState
     /// </summary>
     public static void Show(FrameworkElement surface, bool isEmpty, string? text = null, bool clearOfBaseline = false)
     {
+        /* #13885: an answer for a choice that another pick replaced says nothing about the one picked now. */
+        if (IsWaiting(surface) && ReadChoice.IsOutdated)
+        {
+            return;
+        }
+
         /* #8647: a read came back, so the sentence that held the place until it did is done, whichever answer the read gave. */
         ShowLoading(surface, false);
 
@@ -84,7 +90,7 @@ public static class EmptyState
                 Name = ElementName + "_" + SurfaceKey(surface),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = clearOfBaseline ? VerticalAlignment.Top : VerticalAlignment.Center,
-                Margin = clearOfBaseline ? new Thickness(0, 36, 0, 0) : new Thickness(0),
+                Margin = clearOfBaseline ? new Thickness(0, 36, 0, 0) : TextMargin(parent),
                 TextAlignment = TextAlignment.Center,
                 TextWrapping = TextWrapping.Wrap,
                 IsHitTestVisible = false,
@@ -109,6 +115,7 @@ public static class EmptyState
         SetMessage(existing, text ?? GetText(surface) ?? DefaultGridText);
         existing.IsHitTestVisible = existing.ToolTip is not null; // a tooltip needs the mouse
         existing.SetValue(SurfaceEmptyProperty, isEmpty);
+        surface.ClearValue(SaysNotLoadedProperty);
         if (!BindingOperations.IsDataBound(existing, UIElement.VisibilityProperty))
         {
             existing.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
@@ -254,6 +261,7 @@ public static class EmptyState
                 Text = LoadingText,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
+                Margin = TextMargin(parent),
                 TextAlignment = TextAlignment.Center,
                 TextWrapping = TextWrapping.Wrap,
                 IsHitTestVisible = false,
@@ -269,6 +277,13 @@ public static class EmptyState
         }
 
         existing.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        if (!loading && surface is DataGrid)
+        {
+            foreach (var message in MessagesBeside(surface, parent).Where(m => m.Clip == Geometry.Empty))
+            {
+                message.ClearValue(UIElement.ClipProperty);
+            }
+        }
     }
 
     /// <summary>True when <see cref="ShowLoading"/> has ever put its text on <paramref name="surface"/>, shown or since hidden.</summary>
@@ -282,40 +297,192 @@ public static class EmptyState
             && parent.Children.OfType<TextBlock>().Any(t => t.Name == LoadingElementName + "_" + SurfaceKey(surface) && t.Visibility == Visibility.Visible);
 
     /// <summary>
-    /// #8647: puts <see cref="LoadingText"/> over a grid whose <see cref="ItemsControl.ItemsSource"/> is null and removes it
-    /// when a read assigns one, rows or none. A grid that already carries the text is left alone, so a tab picked again
-    /// never says "Loading..." over rows it holds. Returns true when it put the text up.
+    /// #8647, #13885: puts <see cref="LoadingText"/> over a grid that has no rows for <paramref name="choice"/>, and removes it when
+    /// a read of that choice assigns some. Rows read for another choice are hidden until then, with their sort and column filters kept.
+    /// Asked again for the same choice it does nothing. Returns true when it put the text up.
     /// </summary>
-    public static bool ShowLoadingUntilRead(DataGrid grid)
+    public static bool ShowLoadingUntilRead(DataGrid grid, object? choice = null)
     {
-        if (grid.ItemsSource is not null || HasLoadingText(grid))
+        var asked = (AskedChoice?)grid.GetValue(AskedChoiceProperty);
+        if (asked is not null && Equals(asked.Choice, choice))
         {
             return false;
         }
 
+        grid.SetValue(AskedChoiceProperty, new AskedChoice(choice));
+        if (asked is null && grid.ItemsSource is not null)
+        {
+            return false;
+        }
+
+        EnsureCell(grid);
         ShowLoading(grid, true);
-        if (!HasLoadingText(grid))
+        if (!IsWaiting(grid))
         {
-            return false;
+            /* #8535: a binding, because its listener stays on the grid and is collected with it. DependencyPropertyDescriptor.AddValueChanged
+               keeps the grid, and with it the closed server tab, in a table that lives as long as the process. */
+            BindingOperations.SetBinding(grid, RowsArrivedWatchProperty, new Binding
+            {
+                Source = grid,
+                Path = new PropertyPath(ItemsControl.ItemsSourceProperty),
+                Mode = BindingMode.OneWay,
+            });
+            /* After the binding, which reports the rows the grid already has. */
+            grid.SetValue(IsWaitingProperty, true);
         }
 
-        /* #8535: the grid's own binding watches its ItemsSource, not DependencyPropertyDescriptor.AddValueChanged. That one records the
-           grid in a table that lives as long as the process until RemoveValueChanged runs, and it ran only when rows arrived. A grid
-           whose read never assigned any (a sub-tab never picked, a read that failed, a tab closed first) stayed in that table, and
-           through the grid's column templates the whole closed server tab stayed with it: every chart's device-pixel bitmap, 600 to
-           700 MB a tab at 250% display scaling. A binding keeps its listener on the grid itself, so it is collected with the grid. */
-        BindingOperations.SetBinding(grid, RowsArrivedWatchProperty, new Binding
+        if (asked is not null)
         {
-            Source = grid,
-            Path = new PropertyPath(ItemsControl.ItemsSourceProperty),
-            Mode = BindingMode.OneWay,
-        });
-        return true;
+            HideOlderAnswer(grid);
+        }
+
+        return HasLoadingText(grid);
+    }
+
+    /// <summary>#13885: true while <paramref name="grid"/> holds rows of a choice another pick replaced, hidden, and no answer for the new one.</summary>
+    public static bool HidesOlderRows(DataGrid grid) => IsWaiting(grid) && (bool)grid.GetValue(RowsHiddenProperty);
+
+    /// <summary>What a grid says when the pass that should have read it failed as a whole.</summary>
+    public const string NotLoadedText = "This did not load.";
+
+    private static readonly DependencyProperty SaysNotLoadedProperty = DependencyProperty.RegisterAttached(
+        "SaysNotLoaded", typeof(bool), typeof(EmptyState), new PropertyMetadata(false));
+
+    /// <summary>#13885: ends "Loading..." on a grid whose pass failed. A grid on screen says <see cref="NotLoadedText"/> until its next answer.</summary>
+    internal static void EndUnread(DataGrid grid)
+    {
+        var older = Anchor(grid).Parent is Grid cell ? MessagesBeside(grid, cell).Where(m => m.Clip == Geometry.Empty).ToList() : [];
+        ShowLoading(grid, false);
+        if (grid.Visibility == Visibility.Visible)
+        {
+            foreach (var message in older)
+            {
+                message.SetCurrentValue(UIElement.VisibilityProperty, Visibility.Collapsed); // about the earlier pick, its next read sets it again
+            }
+
+            Show(grid, isEmpty: true, NotLoadedText);
+            grid.SetValue(SaysNotLoadedProperty, true);
+        }
+    }
+
+    private static readonly DependencyProperty IsOwnCellProperty = DependencyProperty.RegisterAttached(
+        "IsOwnCell", typeof(bool), typeof(EmptyState), new PropertyMetadata(false));
+
+    /// <summary>A cell made by <see cref="EnsureCell"/> is as high as its grid, so the text keeps clear of the column headers.</summary>
+    private static Thickness TextMargin(Grid cell) => (bool)cell.GetValue(IsOwnCellProperty) ? new Thickness(0, 36, 0, 8) : new Thickness(0);
+
+    /// <summary>#13885: a grid in a StackPanel, an Expander or another parent that is no <see cref="Grid"/> gets a cell of its own in its place,
+    /// so every grid has a place for the texts.</summary>
+    private static void EnsureCell(DataGrid grid)
+    {
+        var anchor = Anchor(grid);
+        var cell = new Grid();
+        cell.SetValue(IsOwnCellProperty, true);
+        switch (anchor.Parent)
+        {
+            case Grid:
+                return;
+
+            case Panel panel:
+                var index = panel.Children.IndexOf(anchor);
+                panel.Children.RemoveAt(index);
+                DockPanel.SetDock(cell, DockPanel.GetDock(anchor));
+                cell.Children.Add(anchor);
+                panel.Children.Insert(index, cell);
+                return;
+
+            case Decorator decorator:
+                decorator.Child = null;
+                cell.Children.Add(anchor);
+                decorator.Child = cell;
+                return;
+
+            case ContentControl control when ReferenceEquals(control.Content, anchor):
+                control.Content = null;
+                cell.Children.Add(anchor);
+                control.Content = cell;
+                return;
+        }
+    }
+
+    private sealed record AskedChoice(object? Choice);
+
+    /// <summary>The choice the grid was last asked to show, null before the first time.</summary>
+    private static readonly DependencyProperty AskedChoiceProperty = DependencyProperty.RegisterAttached(
+        "AskedChoice", typeof(AskedChoice), typeof(EmptyState), new PropertyMetadata(null));
+
+    /// <summary>True from <see cref="ShowLoadingUntilRead"/> until rows of the asked choice arrive, also after a failed read ended the text.</summary>
+    private static readonly DependencyProperty IsWaitingProperty = DependencyProperty.RegisterAttached(
+        "IsWaiting", typeof(bool), typeof(EmptyState), new PropertyMetadata(false));
+
+    private static readonly DependencyProperty RowsHiddenProperty = DependencyProperty.RegisterAttached(
+        "RowsHidden", typeof(bool), typeof(EmptyState), new PropertyMetadata(false));
+
+    private static bool IsWaiting(DependencyObject surface) => (bool)surface.GetValue(IsWaitingProperty);
+
+    /// <summary>Hides the rows, the sentence and the cell's messages of the choice before. The view's filter hides rows from a copy and an export too.</summary>
+    private static void HideOlderAnswer(DataGrid grid)
+    {
+        HideRows(grid);
+
+        if (Anchor(grid).Parent is not Grid parent)
+        {
+            return;
+        }
+
+        foreach (var text in parent.Children.OfType<TextBlock>())
+        {
+            if (text.Name == ElementName + "_" + SurfaceKey(grid))
+            {
+                text.SetValue(SurfaceEmptyProperty, false);
+                if (!BindingOperations.IsDataBound(text, UIElement.VisibilityProperty))
+                {
+                    text.Visibility = Visibility.Collapsed;
+                }
+            }
+            else if (text.Name == FilteredOutElementName + "_" + SurfaceKey(grid))
+            {
+                text.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        /* While a comparison stands in the cell, the message is the comparison's. */
+        var anchor = Anchor(grid);
+        if (!parent.Children.OfType<DataGrid>().Any(other => other != grid && other.Visibility == Visibility.Visible
+            && Grid.GetRow(other) == Grid.GetRow(anchor) && Grid.GetColumn(other) == Grid.GetColumn(anchor)))
+        {
+            foreach (var message in MessagesBeside(grid, parent))
+            {
+                message.Clip = Geometry.Empty; // the message's owner sets its Visibility
+            }
+        }
+    }
+
+    private static void HideRows(DataGrid grid)
+    {
+        if (!grid.Items.CanFilter)
+        {
+            return;
+        }
+
+        if (((System.ComponentModel.IEditableCollectionView)grid.Items).IsEditingItem)
+        {
+            grid.CancelEdit(DataGridEditingUnit.Row);
+        }
+
+        grid.SetValue(RowsHiddenProperty, true);
+        grid.Items.Filter = static _ => false;
+    }
+
+    private static System.Collections.Generic.IEnumerable<TextBlock> MessagesBeside(FrameworkElement surface, Grid parent)
+    {
+        var anchor = Anchor(surface);
+        return parent.Children.OfType<TextBlock>().Where(t => t.Name.EndsWith("Message", StringComparison.Ordinal)
+            && Grid.GetRow(t) == Grid.GetRow(anchor) && Grid.GetColumn(t) == Grid.GetColumn(anchor));
     }
 
     /// <summary>
-    /// Bound to a grid's own <see cref="ItemsControl.ItemsSource"/> by <see cref="ShowLoadingUntilRead"/> while its "Loading..." text
-    /// is up: the first non-null value takes the text away and ends the binding.
+    /// Bound to a grid's own <see cref="ItemsControl.ItemsSource"/> by <see cref="ShowLoadingUntilRead"/> while the grid waits for rows.
     /// </summary>
     private static readonly DependencyProperty RowsArrivedWatchProperty = DependencyProperty.RegisterAttached(
         "RowsArrivedWatch",
@@ -325,13 +492,61 @@ public static class EmptyState
 
     private static void OnRowsArrived(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (e.NewValue is null || d is not DataGrid grid)
+        if (e.NewValue is not null && d is DataGrid grid)
+        {
+            EndWaiting(grid);
+        }
+    }
+
+    private static void EndWaiting(DataGrid grid)
+    {
+        if (!IsWaiting(grid))
         {
             return;
         }
 
+        if (ReadChoice.IsOutdated)
+        {
+            HideRows(grid);
+            return;
+        }
+
+        grid.SetValue(IsWaitingProperty, false);
         BindingOperations.ClearBinding(grid, RowsArrivedWatchProperty);
+        if ((bool)grid.GetValue(RowsHiddenProperty))
+        {
+            grid.SetValue(RowsHiddenProperty, false);
+            grid.Items.Filter = null;
+        }
+
         ShowLoading(grid, false);
+        if ((bool)grid.GetValue(SaysNotLoadedProperty))
+        {
+            Show(grid, isEmpty: false);
+        }
+    }
+
+    /// <summary>
+    /// #13885: gives <paramref name="grid"/> its rows. <paramref name="fromRead"/> false: the rows it has under other column filters, which
+    /// ends no wait. A read can answer with the list the grid already holds, which no property change reports.
+    /// </summary>
+    internal static void SetRows(DataGrid grid, System.Collections.IEnumerable? rows, bool fromRead)
+    {
+        if (fromRead)
+        {
+            grid.ItemsSource = rows;
+            EndWaiting(grid);
+            return;
+        }
+
+        var waiting = IsWaiting(grid);
+        grid.SetValue(IsWaitingProperty, false);
+        grid.ItemsSource = rows;
+        grid.SetValue(IsWaitingProperty, waiting);
+        if (waiting)
+        {
+            HideRows(grid);
+        }
     }
 
     /// <summary>The name given to the filtered-out element, so it is found again and never doubled.</summary>
@@ -357,6 +572,7 @@ public static class EmptyState
             return;
         }
 
+        allHidden = allHidden && !IsWaiting(surface); // #13885: filters set before the read answers apply to its rows
         var name = FilteredOutElementName + "_" + SurfaceKey(surface);
         var existing = parent.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == name);
 

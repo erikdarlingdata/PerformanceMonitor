@@ -284,6 +284,12 @@ public partial class ViewerServerTab
                 EmptyStrip(strip, StripNotLoadedText);
                 break;
         }
+
+        /* #13885: no newer load reads the strip for this choice, so it does not go on saying "Loading...". */
+        if (strip.IsShowingLoading && mine.OwnsStrip && ReadChoice.IsCurrent)
+        {
+            EmptyStrip(strip, StripNotLoadedText);
+        }
     }
 
     private void EmptyStrip(TimeRangeSlicerControl strip, string text)
@@ -1054,9 +1060,30 @@ public partial class ViewerServerTab
             return;
         }
 
+        _notLoadedChoices[grid] = PickedChoice;
         HideComparison(grid, comparisonGrid);
         ShowComparisonEmptyText(comparisonGrid, GridNotLoadedText);
         EmptyState.SetTextsHidden(grid, true); // the sentence shows once
+    }
+
+    /// <summary>The choice whose read failed, for each grid <see cref="EmptyFailedGrid"/> emptied.</summary>
+    private readonly Dictionary<DataGrid, ComparisonChoice> _notLoadedChoices = [];
+
+    /// <summary>#13885: <see cref="GridNotLoadedText"/> is about the choice whose read failed, so another choice takes it off before it says "Loading...".</summary>
+    private void ClearOlderNotLoadedTexts()
+    {
+        void Clear(DataGrid grid, DataGrid comparisonGrid, string? ownText)
+        {
+            if (_notLoadedChoices.TryGetValue(grid, out var failed) && failed != PickedChoice)
+            {
+                _notLoadedChoices.Remove(grid);
+                ClearNotLoadedText(grid, comparisonGrid, ownText);
+            }
+        }
+
+        Clear(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsEmptyText);
+        Clear(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcedureStatsEmptyText);
+        Clear(QueryStoreGrid, QueryStoreComparisonGrid, null);
     }
 
     /// <summary>#13010: takes <see cref="GridNotLoadedText"/> off a sub-tab once a read of its grid has answered. Call it before the rows are bound.</summary>

@@ -839,6 +839,7 @@ public partial class ViewerServerTab
             _suppressDrillDownAutoRefresh = false;
         }
 
+        ShowPickedChoice();
         /* This server's clock, so the picker draws the held window in the tab's display zone. */
         await RefreshServerClockAsync();
         ApplyServerClockToHelper();
@@ -860,6 +861,7 @@ public partial class ViewerServerTab
         try
         {
             await LoadPgActivityAsync();
+            if (!pass.IsCancellationRequested) FirstPaint.Resolve(PgActivityTab.Content as DependencyObject);
         }
         catch (Exception) when (pass.IsCancellationRequested)
         {
@@ -894,6 +896,7 @@ public partial class ViewerServerTab
             Section("kernel statistics", PgKernelStatsNote, 2, () => LoadPgKernelStatsAsync(startUtc, endUtc, timer), PgKernelStatsGrid),
             Section("captured plans", PgCapturedPlansNote, 2, () => LoadPgPlanCaptureAsync(startUtc, endUtc, timer), PgCapturedPlansGrid),
             Section("deadlocks", PgDeadlocksNote, 2, () => LoadPgDeadlocksAsync(startUtc, endUtc, timer), PgDeadlocksGrid),
+            Section("log summary", PgLogSummaryNote, 1, () => LoadPgLogSummaryAsync(startUtc, endUtc, timer), PgLogSummaryGrid),
             Section("log events", PgLogEventsNote, 2, () => LoadPgLogEventsAsync(startUtc, endUtc, timer), PgLogEventsGrid),
             Section("instance events", PgInstanceEventsNote, () => LoadPgInstanceEventsAsync(startUtc, endUtc, timer), PgInstanceEventsGrid),
             TrendSection("database trend", PgDatabaseTrendNote, PgDatabaseTrendHost, 1, () => LoadPgDatabaseTrendAsync(startUtc, endUtc, timer)),
@@ -1282,14 +1285,20 @@ public partial class ViewerServerTab
         }
 
         _pgLogWindow = (startUtc, endUtc);
-        /* Not awaited: a slow summary never holds the events grid. It catches its own failures. */
-        _ = ShowPgLogSummaryAsync(startUtc, endUtc);
+        _pgLogChoice = PickedChoice;
         await ShowPgLogEventsAsync(startUtc, endUtc, timer);
     }
 
+    /// <summary>A section of its own: a slow summary never holds the events grid, and the load ends after both (#13885).</summary>
+    private Task LoadPgLogSummaryAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
+        PgCollectorIsGatedOff("pg_log_events") ? Task.CompletedTask : ShowPgLogSummaryAsync(startUtc, endUtc, timer);
+
     private PgLogFilterChoice? _pgLogFilter;
     private (DateTime Start, DateTime End) _pgLogWindow;
+    private ComparisonChoice? _pgLogChoice;
     private bool _pgLogSelecting;
+    /* Every lock wait row carries the same choice, so the picked row is found again by its name. The grid drops its selection while it loads. */
+    private string? _pgLogPickedRow;
     private readonly PgLogLatestRead _pgLogSummaryReads = new();
     private readonly PgLogLatestRead _pgLogEventReads = new();
 
@@ -1367,14 +1376,14 @@ public partial class ViewerServerTab
     }
 
     /// <summary>The Log Summary grid (#12817). With nothing logged it is collapsed, and the Log Events note says why.</summary>
-    private async Task ShowPgLogSummaryAsync(DateTime startUtc, DateTime endUtc)
+    private async Task ShowPgLogSummaryAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
         var ticket = _pgLogSummaryReads.Begin();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var from = PgLogSummaryRows.ReadStart(startUtc, endUtc);
-            var summary = await _dataService.GetPgLogSummaryAsync(_server.ServerId, from, endUtc);
+            var summary = await Timed(timer, "PostgreSQL log summary read", _dataService.GetPgLogSummaryAsync(_server.ServerId, from, endUtc));
             if (!_pgLogSummaryReads.IsLatest(ticket))
             {
                 return;
@@ -1385,11 +1394,9 @@ public partial class ViewerServerTab
             var cleared = kept != _pgLogFilter;
             _pgLogFilter = kept;
 
-            /* Every lock wait row carries the same choice, so the row picked before is found by its name. */
-            var picked = (PgLogSummaryGrid.SelectedItem as PgLogSummaryRow)?.Name;
             _pgLogSelecting = true;
             PgLogSummaryGrid.ItemsSource = rows;
-            PgLogSummaryGrid.SelectedItem = kept is null ? null : rows.Where(r => r.Filter == kept).OrderByDescending(r => r.Name == picked).First();
+            PgLogSummaryGrid.SelectedItem = kept is null ? null : rows.Where(r => r.Filter == kept).OrderByDescending(r => r.Name == _pgLogPickedRow).First();
             _pgLogSelecting = false;
 
             PgLogSummaryNote.Text = from == startUtc ? string.Empty : "Newest 7 days of the range.";
@@ -1430,7 +1437,13 @@ public partial class ViewerServerTab
 
     private async void PgLogSummaryGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_pgLogSelecting || PgLogSummaryGrid.SelectedItem is not PgLogSummaryRow { Filter: { } filter } || filter == _pgLogFilter)
+        if (_pgLogSelecting || PgLogSummaryGrid.SelectedItem is not PgLogSummaryRow { Filter: { } filter } row)
+        {
+            return;
+        }
+
+        _pgLogPickedRow = row.Name;
+        if (filter == _pgLogFilter)
         {
             return;
         }
@@ -1442,6 +1455,7 @@ public partial class ViewerServerTab
     private async void PgLogClearFilter_Click(object sender, RoutedEventArgs e)
     {
         _pgLogFilter = null;
+        _pgLogPickedRow = null;
         _pgLogSelecting = true;
         PgLogSummaryGrid.SelectedItem = null;
         _pgLogSelecting = false;
@@ -1450,6 +1464,12 @@ public partial class ViewerServerTab
 
     private async Task ReloadPgLogEventsAsync()
     {
+        if (_pgLogChoice is not { } read || read != PickedChoice)
+        {
+            return; // #13885: the first load, or the load of the newer pick, reads with this filter
+        }
+
+        EnterPickedRead();
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
