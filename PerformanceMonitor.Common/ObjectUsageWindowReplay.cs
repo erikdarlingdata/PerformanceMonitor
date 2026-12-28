@@ -155,7 +155,7 @@ internal sealed class ObjectUsageWindowReplay
 
             if (step.IsBaseline)
             {
-                replay._ledger.Record(step, step.Reasons, null);
+                replay._ledger.Record(step, step.Reasons, null, 0);
             }
             else
             {
@@ -169,7 +169,7 @@ internal sealed class ObjectUsageWindowReplay
                 {
                     /* The window has not seen this instance: the chain's step was decided against state the window does not have. The step is
                        recomputed from the snapshot's own rows. A node first seen here counts nothing or everything. */
-                    replay._ledger.Record(step, step.Reasons, null);
+                    replay._ledger.Record(step, step.Reasons, null, 0);
                     replay._boundaries.Add(new ObjectUsageBoundaryStep(fact.CollectionTime, step.Decision == ObjectUsageNodeDecision.AllWhole));
                 }
                 else
@@ -189,7 +189,7 @@ internal sealed class ObjectUsageWindowReplay
                     }
 
                     replay.IndexResets += fact.IndexResets;
-                    replay._ledger.Record(step, fact.Reasons, fact.BlindFrom);
+                    replay._ledger.Record(step, fact.Reasons, fact.BlindFrom, fact.IndexResets);
                 }
             }
 

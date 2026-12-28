@@ -279,7 +279,7 @@ public sealed class ObjectUsageWindowReplayTests
 
     [Theory]
     [InlineData(2, 2)]
-    [InlineData(3, 1)]
+    [InlineData(3, 2)]
     public void AnIndexClearedOnItsOwnWhileAnotherInstanceAnswered_KeepsTheTimeBlind_InTheFoldTheChainAndAPrefix(int lastDay, int blindDays)
     {
         /* A, B, A, B, one snapshot a day. At day 2 one of A's four indexes was cleared on its own (#13879). */

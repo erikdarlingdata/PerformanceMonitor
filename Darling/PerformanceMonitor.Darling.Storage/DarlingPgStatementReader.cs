@@ -112,7 +112,7 @@ public static class DarlingPgStatementReader
 
     /// <summary>
     /// #12244: one stored row that carries a cumulative WAL figure above zero. Both statements that splice <see cref="WalBytesWindowSql"/>
-    /// take <c>window_reports_wal</c> from it: top-queries as <c>bool_or</c> over the statements its rank pass keeps, the drill-down
+    /// take <c>window_reports_wal</c> from it: top-queries as <c>bool_or</c> over every statement of the window, the drill-down
     /// as an <c>EXISTS</c> over every statement row of the server in the window.
     /// </summary>
     public const string WalReportedRowSql = "(coalesce(wal_bytes, 0) > 0 OR coalesce(wal_records, 0) > 0)";
@@ -407,7 +407,8 @@ public static class DarlingPgStatementReader
 
     /// <summary>
     /// The keys of the page, one row per (queryid, database_id) with the window's total and its WAL flag. <paramref name="tail"/>
-    /// is what follows <c>grp</c>: the pin, order and cap of one read. HAVING and the service filter run before that cap.
+    /// is what follows <c>grp</c>: the pin, order and cap of one read. A page takes the keys with <c>is_kept</c>: measured time above
+    /// zero and past the service filter. The others count for the WAL flag only (#13879).
     /// <para>It reads only the stored <c>delta_total_exec_time_ms</c>, which needs no LAG, over six narrow columns (#10418).</para>
     /// <para>$1 server_id, $2/$3 window (naive UTC), $4 whether the service's own statements stay in.</para>
     /// </summary>
@@ -417,8 +418,9 @@ public static class DarlingPgStatementReader
                 differenced.queryid AS queryid,
                 differenced.database_id AS database_id,
                 SUM(differenced.delta_total_exec_time_ms) AS total_ms,
-                /* #12244: whether any row of this key carries a cumulative WAL figure above zero. The tail reduces it to one flag over the keys grp kept. */
-                bool_or({WalReportedRowSql}) AS reports_wal
+                /* #12244: whether any row of this key carries a cumulative WAL figure above zero. The tail reduces it to one flag over every key. */
+                bool_or({WalReportedRowSql}) AS reports_wal,
+                coalesce(SUM(differenced.delta_total_exec_time_ms) > 0, false) AND ($4 OR NOT {IsServiceStatementSql}) AS is_kept
             FROM (SELECT queryid, database_id, user_id, delta_total_exec_time_ms, wal_bytes, wal_records
                   FROM pg_statement_stats
                   WHERE server_id = $1
@@ -432,15 +434,13 @@ public static class DarlingPgStatementReader
                    ON  t.server_id = $1
                    AND t.queryid = differenced.queryid
             GROUP BY differenced.queryid, differenced.database_id
-            HAVING SUM(differenced.delta_total_exec_time_ms) > 0
-            AND   ($4 OR NOT {IsServiceStatementSql})
         )
         {tail}
         """;
 
-    /// <summary>The window total and the WAL flag, window aggregates over every key <c>grp</c> kept, so a statement that is not on the page still counts (#12244).</summary>
+    /// <summary>The window total over the kept keys and the WAL flag over every key, so a statement that is not on the page still counts (#12244).</summary>
     private const string RankTotalsSql =
-        "CAST(SUM(total_ms) OVER () AS bigint) AS window_total_exec_time_ms, bool_or(reports_wal) OVER () AS window_reports_wal";
+        "coalesce(CAST(SUM(total_ms) FILTER (WHERE is_kept) OVER () AS bigint), 0) AS window_total_exec_time_ms, bool_or(reports_wal) OVER () AS window_reports_wal";
 
     /// <summary>
     /// The rows of the kept keys, over <c>pg_statement_stats AS p</c>. The ANY is implied by the pair test and is there for the scan,
@@ -452,8 +452,9 @@ public static class DarlingPgStatementReader
 
     /// <summary>The page's keys: the window's first <c>$5</c> by execution time. Other parameters: <see cref="BuildRankSql"/>.</summary>
     public static readonly string PgTopQueriesRankSql = BuildRankSql($"""
-        SELECT queryid, database_id, {RankTotalsSql}
-        FROM grp
+        SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal, is_kept
+        FROM (SELECT queryid, database_id, total_ms, is_kept, {RankTotalsSql} FROM grp) AS windowed
+        WHERE is_kept
         ORDER BY total_ms DESC, queryid, database_id
         LIMIT $5
         """);
@@ -464,17 +465,18 @@ public static class DarlingPgStatementReader
     /// <c>window_total_exec_time_ms</c> and the WAL flag stay the whole window's. <c>$4</c> still applies.
     /// </summary>
     public static readonly string PgTopQueriesPinnedRankSql = BuildRankSql($"""
-        SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal
-        FROM (SELECT queryid, database_id, total_ms, {RankTotalsSql} FROM grp) AS windowed
-        WHERE queryid = $6
+        SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal, is_kept
+        FROM (SELECT queryid, database_id, total_ms, is_kept, {RankTotalsSql} FROM grp) AS windowed
+        WHERE is_kept AND queryid = $6
         ORDER BY total_ms DESC
         LIMIT $5
         """);
 
-    /// <summary>#12291: every database that ran the queryid in <c>$5</c>, with no cap: <see cref="PgQueryDetailStatementsSql"/> counts them all.</summary>
+    /// <summary>#12291: every database that ran the queryid in <c>$5</c>, with no cap: <see cref="PgQueryDetailStatementsSql"/> counts them all.
+    /// A database without measured time comes back with <c>is_kept</c> false, for the WAL flag alone.</summary>
     public static readonly string PgQueryDetailRankSql = BuildRankSql($"""
-        SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal
-        FROM (SELECT queryid, database_id, {RankTotalsSql} FROM grp) AS windowed
+        SELECT queryid, database_id, window_total_exec_time_ms, window_reports_wal, is_kept
+        FROM (SELECT queryid, database_id, is_kept, {RankTotalsSql} FROM grp) AS windowed
         WHERE queryid = $5
         """);
 
@@ -556,7 +558,7 @@ public static class DarlingPgStatementReader
         var kept = await ReadKeptKeysAsync(connection, transaction, PgQueryDetailRankSql, SecondsLeft(clock), serverId, startUtc, endUtc, true, [queryId], cancellationToken);
         if (kept.QueryIds.Length == 0)
         {
-            return new PgQueryDetailStatementsPage(rows, 0, 0, false, 0, totals, false);
+            return new PgQueryDetailStatementsPage(rows, 0, 0, false, 0, totals, kept.WindowReportsWal);
         }
 
         await using var command = FiguresCommand(connection, transaction, PgQueryDetailStatementsSql, SecondsLeft(clock), serverId, startUtc, endUtc, limit, kept);
@@ -608,7 +610,7 @@ public static class DarlingPgStatementReader
             windowTotal = reader.GetInt64(2);
             reportsWal = reader.GetBoolean(3);
             /* A NULL queryid can take a place of the cap but matches no row. */
-            if (!reader.IsDBNull(0))
+            if (reader.GetBoolean(4) && !reader.IsDBNull(0))
             {
                 queryIds.Add(reader.GetInt64(0));
                 databaseIds.Add(reader.IsDBNull(1) ? null : reader.GetInt64(1));
