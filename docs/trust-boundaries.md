@@ -2,7 +2,7 @@
 
 Audience: security reviewers and operators.
 
-Part of the [Performance Monitor documentation](README.md#documentation).
+Part of the [Performance Monitor documentation](../README.md#documentation).
 
 This page names each place where Performance Monitor takes input from outside itself, says who can reach it, and says what check stands there. It also says what each check does not stop. The configuration pages say how to turn each surface on. This page says what you trust when you do.
 
