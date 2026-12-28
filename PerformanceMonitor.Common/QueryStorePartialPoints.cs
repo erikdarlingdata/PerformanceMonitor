@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// #13950: the note of the Query Store duration trend chart, on the web, in the Viewer and in Lite, that counts the points that were read only in part.
-/// An interval that is still running, or that ended a short while ago, is nearly always partial, so it is not counted.
+/// An interval that is still running, or that ended a short while ago, can be partial with no pause at all, so it is not counted.
 /// </summary>
 public static class QueryStorePartialPoints
 {
