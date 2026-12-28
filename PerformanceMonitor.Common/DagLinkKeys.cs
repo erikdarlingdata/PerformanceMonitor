@@ -26,7 +26,8 @@ public sealed class DagLinkKeys
         For(serverId, dagName, memberAgName, endpointUrl, out _);
 
     /// <summary>The same, with the key this server used until now when its new URL is one that another server already reports: an alert that
-    /// is open under <paramref name="replacedKey"/> belongs to the returned key from here on. Null when the key did not change.</summary>
+    /// is open under <paramref name="replacedKey"/> belongs to the returned key from here on. So it is with the names alone, once the server
+    /// reports a URL. Null when the key did not change.</summary>
     public string For(int serverId, string dagName, string memberAgName, string? endpointUrl, out string? replacedKey)
     {
         replacedKey = null;
@@ -38,7 +39,7 @@ public sealed class DagLinkKeys
         var nameKey = DagAlertPolicy.LinkKey(dagName, memberAgName);
         var linkId = nameKey + DagAlertPolicy.KeySeparator + endpointUrl.ToLowerInvariant();
         var last = _lastKey.GetValueOrDefault((serverId, nameKey));
-        var key = _keyOfLinkId.GetOrAdd(linkId, id => last ?? id);
+        var key = _keyOfLinkId.GetOrAdd(linkId, id => last is null || last == nameKey ? id : last);
         if (last is not null && last != key)
         {
             replacedKey = last;
@@ -53,6 +54,6 @@ public sealed class DagLinkKeys
     public string Last(int serverId, string dagName, string memberAgName)
     {
         var nameKey = DagAlertPolicy.LinkKey(dagName, memberAgName);
-        return _lastKey.GetValueOrDefault((serverId, nameKey), nameKey);
+        return _lastKey.GetOrAdd((serverId, nameKey), nameKey);
     }
 }
