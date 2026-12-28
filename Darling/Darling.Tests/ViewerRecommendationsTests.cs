@@ -926,7 +926,7 @@ public sealed class ViewerRecommendationGroupingTests
         Assert.Equal("most facts unread a copy", RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(false, "most facts unread", at), "a copy"));
         Assert.Equal("a copy", RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(false, null, at), "a copy"));
         Assert.Equal("a copy", RecommendationsViewModel.NoteAboveCards([], new AnalysisStateMarker(false, "most facts unread", at), "a copy"));
-        Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(false, QuietPass.NoteMark + "partly unread", at), null));
+        Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(false, "partly unread" + QuietPass.NoteMark, at), null));
         Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(true, "still collecting", at), null));
         Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, null, null));
     }

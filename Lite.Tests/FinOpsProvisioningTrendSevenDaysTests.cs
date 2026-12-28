@@ -263,10 +263,11 @@ VALUES ($1, $2, $3, 'trend-seven-days', '{group}', '{replica}', '{replicaRole}',
         string local, string? other, int groupMinutesBack, string? linkBefore, string? otherLink, string role, string inventoryVerdict, string verdict) =>
         AssertGroupRolesAsync(local, other, [groupMinutesBack], linkBefore, "SECONDARY", otherLink, "Primary", role, inventoryVerdict, verdict);
 
-    /// <summary>#13879: a later run that found no distributed group ends the role the server had through one.</summary>
+    /// <summary>#13879: a later run that found no distributed group ends the role the server had through one. The last 24 hours still hold the
+    /// time as a forwarder, so their load is not judged.</summary>
     [Fact]
     public Task AForwarderWhoseDistributedGroupWasRemoved_IsAPrimaryAgain() =>
-        AssertGroupRolesAsync("PRIMARY", null, [1], null, "SECONDARY", null, "Primary", "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedRoleChanged, linksGone: true);
+        AssertGroupRolesAsync("PRIMARY", null, [1], null, "SECONDARY", null, "Primary", "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedSecondary, linksGone: true);
 
     /// <summary><paramref name="liveRole"/> is what the inventory's own read of the server says now: the role in the local group.</summary>
     private async Task AssertGroupRolesAsync(

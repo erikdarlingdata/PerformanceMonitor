@@ -347,10 +347,11 @@ public sealed class FinOpsProvisioningTrendSevenDaysLiveTests
         Assert.Equal((role, inventoryVerdict, role, verdict), (row.AgReplicaRole, metrics[ServerId].ProvisioningStatus, facts?.AgReplicaRole, utilization!.ProvisioningStatus));
     });
 
-    /// <summary>#13879: a later run that found no distributed group ends the role the server had through one.</summary>
+    /// <summary>#13879: a later run that found no distributed group ends the role the server had through one. The last 24 hours still hold the
+    /// time as a forwarder, so their load is not judged.</summary>
     [Fact]
     public Task AForwarderWhoseDistributedGroupWasRemoved_IsAPrimaryAgain() =>
-        AssertGroupRolesAsync("PRIMARY", null, [1], null, "SECONDARY", null, "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedRoleChanged, linksGone: true);
+        AssertGroupRolesAsync("PRIMARY", null, [1], null, "SECONDARY", null, "Primary", ProvisioningVerdict.RightSized, ProvisioningVerdict.NotJudgedSecondary, linksGone: true);
 
     /// <summary>#13748: a day takes the role in the distributed group too. The global primary became the forwarder three days ago.</summary>
     [Fact]
