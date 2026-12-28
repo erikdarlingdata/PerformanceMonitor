@@ -682,7 +682,7 @@ VALUES (1, $1, $2, $3, 'Db', 'nullreads_log', NULL, 7, NULL, 7, NULL, 7)", conne
             var rows = await viewer.GetBlockedSessionTrendAsync(BlockedSessionServerId, collectionTime.AddMinutes(-1), collectionTime.AddMinutes(1));
 
             /* Ordered by database_name, the session without one last, under a name the legend can show. */
-            Assert.Equal(new[] { 2, 1, 1 }, rows.Select(r => r.BlockedCount).ToArray());
+            Assert.Equal(new[] { 2.0, 1.0, 1.0 }, rows.Select(r => r.BlockedCount).ToArray());
             Assert.Equal(new[] { "AppDb", "ReportDb" }, rows.Take(2).Select(r => r.DatabaseName).ToArray());
             Assert.False(string.IsNullOrWhiteSpace(rows[2].DatabaseName));
 

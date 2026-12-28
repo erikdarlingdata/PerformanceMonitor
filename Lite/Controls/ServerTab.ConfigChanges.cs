@@ -33,11 +33,12 @@ public partial class ServerTab : UserControl
     /// Tab 19 — Configuration Changes. Loads the ACTIVE sub-tab only (Server Config / Database Config / Trace
     /// Flag changes), mirroring the System Events tab's visible-only load.
     /// </summary>
-    private async System.Threading.Tasks.Task RefreshConfigChangesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshConfigChangesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
+        var subTab = ConfigChangesSubTabControl.SelectedIndex;
         try
         {
-            switch (ConfigChangesSubTabControl.SelectedIndex)
+            switch (subTab)
             {
                 case ConfigChangesDatabaseSubTabIndex:
                     await LoadDatabaseConfigChangesAsync(hoursBack, fromDate, toDate);
@@ -50,10 +51,12 @@ public partial class ServerTab : UserControl
                     await LoadServerConfigChangesAsync(hoursBack, fromDate, toDate);
                     break;
             }
+
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshConfigChangesAsync failed: {ex.Message}");
+            return FailConfigChanges(subTab, ex);
         }
     }
 
@@ -63,7 +66,7 @@ public partial class ServerTab : UserControl
         _serverConfigChangesFilterMgr!.UpdateData(data);
         ShowEngineGap(ServerConfigChangesNoDataMessage, "server_config", data.Count, keepsOwnEmptyText: true);
         ServerConfigChangesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "change") : "";
-        await ShowEmptyPanelWatchedAsync(ServerConfigChangesNoDataMessage, ServerConfigChangesWindowTruncatedBanner,
+        await ShowPanelNoteAsync(ServerConfigChangesNoDataMessage, ServerConfigChangesWindowTruncatedBanner,
             () => RefreshStoredWindowBannerAsync(QueryWindowRelation.ServerConfig, ServerConfigChangesWindowTruncatedBanner, hoursBack, fromDate, toDate, data.Count));
     }
 
@@ -73,7 +76,7 @@ public partial class ServerTab : UserControl
         _databaseConfigChangesFilterMgr!.UpdateData(data);
         ShowEngineGap(DatabaseConfigChangesNoDataMessage, "database_config", data.Count, keepsOwnEmptyText: true);
         DatabaseConfigChangesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "change") : "";
-        await ShowEmptyPanelWatchedAsync(DatabaseConfigChangesNoDataMessage, DatabaseConfigChangesWindowTruncatedBanner,
+        await ShowPanelNoteAsync(DatabaseConfigChangesNoDataMessage, DatabaseConfigChangesWindowTruncatedBanner,
             () => RefreshStoredWindowBannerAsync(QueryWindowRelation.DatabaseConfig, DatabaseConfigChangesWindowTruncatedBanner, hoursBack, fromDate, toDate, data.Count));
     }
 
@@ -83,7 +86,7 @@ public partial class ServerTab : UserControl
         _traceFlagChangesFilterMgr!.UpdateData(data);
         ShowEngineGap(TraceFlagChangesNoDataMessage, "trace_flags", data.Count, keepsOwnEmptyText: true);
         TraceFlagChangesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "change") : "";
-        await ShowEmptyPanelWatchedAsync(TraceFlagChangesNoDataMessage, TraceFlagChangesWindowTruncatedBanner,
+        await ShowPanelNoteAsync(TraceFlagChangesNoDataMessage, TraceFlagChangesWindowTruncatedBanner,
             () => RefreshStoredWindowBannerAsync(QueryWindowRelation.TraceFlags, TraceFlagChangesWindowTruncatedBanner, hoursBack, fromDate, toDate, data.Count));
     }
 

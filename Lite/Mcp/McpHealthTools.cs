@@ -1626,7 +1626,7 @@ public sealed class McpHealthTools
             var filter = string.IsNullOrWhiteSpace(database_name) ? null : new[] { database_name };
 
             /* #7877: bucketed and sized as get_wait_trend is (TrendBuckets.WaitMaxPoints), for the wait types plus the databases the window holds.
-               The desktop chart's readers (GetWaitingTaskTrendAsync, GetBlockedSessionTrendAsync) are not this read: the first SUMS a bucket. */
+               The desktop chart's readers (GetWaitingTaskTrendAsync, GetBlockedSessionTrendAsync) run the same statements and size their buckets for the chart. */
             var budget = TrendBudget.Mcp(TrendBuckets.WaitMaxPoints);
             var seriesCount = await dataService.CountCurrentWaitsSeriesAsync(resolved.ServerId, hours, asOfUtc: windowEnd, databaseNames: filter);
             var bucketError = TrendBuckets.Resolve(
@@ -1863,6 +1863,8 @@ public sealed class McpHealthTools
                 /* #5244: which collector the blocking series came from (null when it has no rows): the blocked-process reports, or the
                    DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 source = BlockingWaits.Combine(blocking.Select(b => b.Source)),
+                /* Not limited to the chosen database: the deadlock series never is. */
+                separately_monitored_note = PerformanceMonitorLite.Analysis.SeparatelyMonitoredScope.ListNote(resolved.ServerId),
                 blocking_duration = blocking.Select(b => new
                 {
                     time = McpHelpers.FormatUtcInstant(b.Time),

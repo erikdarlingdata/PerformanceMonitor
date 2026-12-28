@@ -870,6 +870,17 @@ SELECT EXISTS
     public static readonly string IntervalStartFirstExecMarginSql =
         $"interval '{(long)Math.Ceiling(IntervalStartFirstExecMargin.TotalMinutes)} minutes'";
 
+    /// <summary>
+    /// <see cref="IntervalStartFirstExecMarginSql"/> for a window that ends on an interval border and a server whose longest interval is known (#13853):
+    /// a first execution lies in its own interval, so it is before the window's end, with one interval (an hour at least) of slack.
+    /// Never wider than <see cref="FirstExecUpperSlack"/>.
+    /// </summary>
+    public static string FinishedFirstExecMarginSql(TimeSpan longestSpan)
+    {
+        var margin = longestSpan < IntervalStartSlack ? IntervalStartSlack : longestSpan;
+        return EdgeMarginSqlFor(margin < FirstExecUpperSlack ? margin : FirstExecUpperSlack);
+    }
+
     /// <summary>The expression an interval-start-placed Query Store read windows on (#7776, #7814): the interval's own start, which is
     /// the expression the duration strip's bars are keyed on (#1892). Legacy rows have no interval start and keep <c>collection_time</c>.
     /// The Viewer's grid and the MCP top and aborts reads place their window with it, so a window's rows are the intervals its bars draw.</summary>

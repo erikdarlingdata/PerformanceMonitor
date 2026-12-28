@@ -239,6 +239,7 @@ public partial class ServerTab : UserControl
     public ServerTab(ServerConnection server, DuckDbInitializer duckDb, CredentialResolver credentialResolver, int utcOffsetMinutes = 0, bool hasMsdbAccess = true, int sqlEngineEdition = 0, Func<bool>? isLongQueryTraceEnabled = null, AwsRdsKind awsRdsKind = AwsRdsKind.None, Func<CollectorSchedule?>? queryStoreHealthSchedule = null, int sqlMajorVersion = 0, McpCollectorRunTimes? collectorRunTimes = null)
     {
         (_activeQueriesReads, _queryStatsReads, _procStatsReads, _queryStoreGridReads) = (new(QueriesChoice), new(QueriesChoice), new(QueriesChoice), new(QueriesChoice));
+        (_blockedProcessReads, _deadlockReads) = (new(QueriesChoice), new(QueriesChoice));
         InitializeComponent();
         PerformanceMonitor.Ui.ChartPairLayout.Attach(CurrentWaitsScroll, CurrentWaitsGrid, CurrentWaitsFirstCard, CurrentWaitsSecondCard, CurrentWaitsGrid.RowDefinitions[2]); // #8219: side by side when the tab is too short for both stacked
         DataGridNumberHeaders.Apply(this); // #8223: a number column's header on the same edge as its values

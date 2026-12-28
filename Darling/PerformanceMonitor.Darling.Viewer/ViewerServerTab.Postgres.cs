@@ -992,7 +992,7 @@ public partial class ViewerServerTab
         /* #12201: the Top Waits read feeds the per-query grid, which the ticked box hides, so it runs only while that grid is shown. */
         var statementsTask = statementsGatedOff
             ? Task.FromResult(new ViewerDataService.PgTopQueriesRead(new List<DarlingPgStatementReader.PgStatementRow>(), null))
-            : Timed(timer, "PostgreSQL top queries read", _dataService.GetPgTopQueriesAsync(_server.ServerId, startUtc, endUtc, withWaits: !byStatement));
+            : _dataService.GetPgTopQueriesAsync(_server.ServerId, startUtc, endUtc, withWaits: !byStatement, timer);
 
         var fingerprintsTask = byStatement && !statementsGatedOff
             ? Timed(timer, "PostgreSQL top statements by fingerprint read", _dataService.GetPgTopFingerprintsAsync(_server.ServerId, startUtc, endUtc, PgGridRowLimit))

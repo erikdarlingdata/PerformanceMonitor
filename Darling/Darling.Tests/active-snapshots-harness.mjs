@@ -72,8 +72,14 @@ const SNAPSHOTS = [
   { collection_time: "2026-10-21T12:02:00.0000000", row_count: 2 },
   { collection_time: "2026-10-21T12:01:00.0000000", row_count: 1 },
 ];
+/* A request over a day old, one at the counter's largest value, and one under a day. */
+const ELAPSED = [
+  { elapsed_time_formatted: "01  02:03:04.005" },
+  { elapsed_time_formatted: null, elapsed_time_note: "a long sentence about the counter" },
+  { elapsed_time_formatted: "00:05:12.345" },
+];
 const rowsAt = (time, n) =>
-  Array.from({ length: n }, (_, i) => ({ collection_time: time, session_id: 50 + i, database_name: "db1", status: "running", query_text: "select " + i, has_query_plan: true }));
+  Array.from({ length: n }, (_, i) => ({ collection_time: time, session_id: 50 + i, database_name: "db1", status: "running", query_text: "select " + i, has_query_plan: true, ...ELAPSED[i] }));
 
 const asks = [];
 const answerFor = (name, q) => {
@@ -137,6 +143,10 @@ const draw = async () => {
 const cardOf = (root) =>
   all(root).find((n) => n.className && /\bpanel\b/.test(n.className) && all(n).some((c) => c.tag === "h3" && c.textContent.startsWith("Active Queries"))) || null;
 const selectOf = (root) => all(root).find((n) => n.tag === "select" && n.attrs["aria-label"] === "Snapshot") || null;
+const cellsUnder = (card, label) => {
+  const at = all(card).filter((n) => n.tag === "th").findIndex((n) => n.textContent.startsWith(label));
+  return all(card).filter((n) => n.tag === "tr" && n.children[0]?.tag === "td").map((tr) => tr.children[at].textContent);
+};
 const report = (root) => {
   const select = selectOf(root);
   const card = cardOf(root);
@@ -147,6 +157,7 @@ const report = (root) => {
     selected: select ? select.value : null,
     subtitle: card ? card.textContent : "",
     headers: card ? all(card).filter((n) => n.tag === "th").map((n) => n.textContent) : [],
+    elapsed: card ? cellsUnder(card, "Elapsed") : [],
     asks: asks.splice(0),
   };
 };

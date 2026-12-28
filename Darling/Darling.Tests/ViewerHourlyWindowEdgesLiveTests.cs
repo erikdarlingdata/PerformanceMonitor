@@ -199,6 +199,15 @@ public sealed class ViewerHourlyWindowEdgesLiveTests
                 var first = await viewer.GetTopQueriesByCpuRoutedAsync(ServerId, WindowStart, end, cancellationToken: ct);
                 Assert.Equal(H0, first.HourlyFirstBucket);
 
+                /* #13851: a range from H1 that finds its first bucket hours later is a quiet start for server A, which has a bucket before H1, and
+                   a cut one for server B, which has none. A first bucket at the start asks nothing. */
+                foreach (var view in new[] { TimescaleSupport.QueryStatsHourlyView, TimescaleSupport.ProcedureStatsHourlyView })
+                {
+                    Assert.True(await viewer.RollupReachesBackAsync(coverage, view, ServerId, H1, H1.AddHours(3), ct));
+                    Assert.False(await viewer.RollupReachesBackAsync(coverage, view, OtherServerId, H1, H1.AddHours(3), ct));
+                    Assert.False(await viewer.RollupReachesBackAsync(coverage, view, ServerId, H1, H1, ct));
+                }
+
                 /* The probe's window end is exclusive, as the grids' is: server B's ONLY bucket is H1, so a window that ENDS at H1
                    reads nothing, and its note and banner must not name a start for that empty grid. */
                 var emptyEnd = await viewer.GetTopQueriesByCpuRoutedAsync(OtherServerId, WindowStart, H1, cancellationToken: ct);

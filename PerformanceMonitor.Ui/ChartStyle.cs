@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Media;
@@ -216,6 +217,13 @@ namespace PerformanceMonitor.Ui
 
         /// <inheritdoc cref="UseCountAxis(WpfPlot)"/>
         public static void UseCountAxis(ScottPlot.Plot plot) => plot.Axes.Left.TickGenerator = new CountTickGenerator();
+
+        /// <summary>
+        /// The left axis of a chart of average counts (#13858): whole numbers while every value is whole, and decimals as soon as one is
+        /// a fraction, so a bar of 0.2 has a labelled tick near it.
+        /// </summary>
+        public static void UseAverageCountAxis(ScottPlot.Plot plot, IEnumerable<double> values) =>
+            plot.Axes.Left.TickGenerator = values.All(v => v == Math.Floor(v)) ? new CountTickGenerator() : new MinimumTickGenerator();
 
         private static void HandleChartFirstLoaded(object sender, RoutedEventArgs e)
         {

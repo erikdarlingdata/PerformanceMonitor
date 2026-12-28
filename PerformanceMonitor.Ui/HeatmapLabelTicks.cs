@@ -14,6 +14,7 @@ namespace PerformanceMonitor.Ui
     /// #8220: the labels of a heatmap axis whose cells are numbered 0..count-1 and named by <c>labelOf</c>. Every cell is
     /// labelled when the labels fit, else every n-th cell, with n taken from the axis length at each render, so a resize
     /// or a longer range thins the labels. A fixed label count touched at the app's minimum window.
+    /// #13855: an axis of time cells (<c>timeOf</c>) labels the cells where a round step of the clock starts instead.
     /// </summary>
     public sealed class HeatmapLabelTicks : ScottPlot.ITickGenerator
     {
@@ -26,12 +27,17 @@ namespace PerformanceMonitor.Ui
         private readonly int _count;
         private readonly Func<int, string> _labelOf;
         private readonly bool _horizontal;
+        private readonly Func<int, DateTime>? _timeOf;
+
+        private static readonly int[] StepMinutes = [5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 4320, 7200, 10080, 20160];
 
         /// <param name="count">How many cells the axis holds.</param>
         /// <param name="labelOf">The label of a cell.</param>
         /// <param name="horizontal">True for the X axis (labels side by side), false for the Y axis (labels stacked).</param>
-        public HeatmapLabelTicks(int count, Func<int, string> labelOf, bool horizontal)
+        /// <param name="timeOf">The time a cell starts, as the labels word it, for an axis of time cells.</param>
+        public HeatmapLabelTicks(int count, Func<int, string> labelOf, bool horizontal, Func<int, DateTime>? timeOf = null)
         {
+            _timeOf = timeOf;
             _count = count;
             _labelOf = labelOf;
             _horizontal = horizontal;
@@ -55,12 +61,54 @@ namespace PerformanceMonitor.Ui
             var pixelsPerCell = span > 0 && size.Length > 0 ? size.Length / span : double.PositiveInfinity;
             var stride = StrideFor(WidestLabel(labelStyle, paint), pixelsPerCell, _horizontal ? GapPixels : StackedGapPixels);
             var ticks = new System.Collections.Generic.List<ScottPlot.Tick>();
-            for (var i = 0; i < _count; i += stride)
+            foreach (var i in Cells(stride))
             {
                 ticks.Add(ScottPlot.Tick.Major(i, _labelOf(i)));
             }
 
             Ticks = ticks.ToArray();
+        }
+
+        /// <summary>The cells to label: every <paramref name="stride"/>-th, or on a time axis those where a round step starts,
+        /// with the finest step at least <paramref name="stride"/> cells long. Few cells far apart can miss every round step: an axis that
+        /// would keep fewer than two labels takes every <paramref name="stride"/>-th cell.</summary>
+        private System.Collections.Generic.List<int> Cells(int stride)
+        {
+            var step = 0;
+            if (_timeOf is not null)
+            {
+                /* The cells' own width is the smallest gap between two of them: a time with no sample has no cell. */
+                var width = double.MaxValue;
+                for (var i = 1; i < _count; i++)
+                {
+                    var gap = (_timeOf(i) - _timeOf(i - 1)).TotalMinutes;
+                    if (gap > 0) width = Math.Min(width, gap);
+                }
+
+                step = width == double.MaxValue ? 0 : Array.Find(StepMinutes, m => m >= width * stride);
+            }
+
+            var cells = new System.Collections.Generic.List<int>();
+            var ticksPerStep = TimeSpan.TicksPerMinute * step;
+            var last = -stride;
+            for (var i = 0; step > 0 && i < _count; i++)
+            {
+                var time = _timeOf!(i);
+                var starts = i == 0 ? time.Ticks % ticksPerStep == 0 : time.Ticks / ticksPerStep != _timeOf(i - 1).Ticks / ticksPerStep;
+                if (starts && i - last >= stride)
+                {
+                    last = i;
+                    cells.Add(i);
+                }
+            }
+
+            if (cells.Count < 2)
+            {
+                cells.Clear();
+                for (var i = 0; i < _count; i += stride) cells.Add(i);
+            }
+
+            return cells;
         }
 
         /// <summary>Every n-th cell: the smallest n for which labels <paramref name="labelPixels"/> long keep <paramref name="gapPixels"/> clear

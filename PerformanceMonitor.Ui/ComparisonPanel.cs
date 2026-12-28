@@ -133,7 +133,9 @@ public sealed class ComparisonPanel
         }
         else if (_comparison.HasItems)
         {
-            ComparisonBaselineNote.ShowEmpty(_message, _stripMessage, _stripNote, null, hasRows: true, rangeHasRows: true);
+            /* Rows that ran only in the baseline leave the strip's sentence about the range true. */
+            ComparisonBaselineNote.ShowEmpty(_message, _stripMessage, _stripNote, null, hasRows: true,
+                ComparisonBaselineNote.RangeHasRows(_comparison.ItemsSource.OfType<ComparisonItemBase>()));
         }
     }
 

@@ -1704,6 +1704,11 @@ export const FORMATTERS = {
   mb: fmtMb,
   bytes: fmtBytes,
   mbfit: fmtMbFit,
+  /* #13855: an elapsed time ("dd hh:mm:ss.fff") with a day count of one or more gets its unit; other text is drawn as it is. */
+  elapsed: (v) => {
+    const m = /^(\d+) +(\d\d:\d\d:\d\d)/.exec(v || "");
+    return m && Number(m[1]) > 0 ? Number(m[1]) + " d " + m[2] : v || "\u2014";
+  },
   time: localTime,
   reltime: relTime,
   bool: fmtBool,

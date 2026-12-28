@@ -1033,6 +1033,8 @@ public partial class MainWindow : Window
         if (MainTabs.SelectedItem is TabItem { Content: ViewerServerTab activated })
         {
             activated.ApplyServerClockToHelper();
+            /* #13806: a range can have been applied while the tab was hidden, and its load may wait behind another tab's. */
+            activated.BeginPickedComparison();
             /* #8549: the tab's first-open clock starts here, so a wait behind another tab's refresh counts in a slow first open's line. */
             activated.BeginFirstOpen();
         }

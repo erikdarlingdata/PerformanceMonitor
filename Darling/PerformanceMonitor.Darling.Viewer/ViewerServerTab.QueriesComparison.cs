@@ -230,6 +230,11 @@ public partial class ViewerServerTab
         : ReferenceEquals(comparisonGrid, ProcStatsComparisonGrid) ? ProcStatsEmptyMessage
         : QueryStoreEmptyMessage;
 
+    private TextBlock ComparisonEmptyTextOf(DataGrid comparisonGrid) =>
+        ReferenceEquals(comparisonGrid, QueryStatsComparisonGrid) ? QueryStatsComparisonEmptyText
+        : ReferenceEquals(comparisonGrid, ProcStatsComparisonGrid) ? ProcStatsComparisonEmptyText
+        : QueryStoreComparisonEmptyText;
+
     private void ShowComparisonEmptyText(DataGrid comparisonGrid, string? text, bool hasRows = false, bool rangeHasRows = false)
     {
         var (message, stripMessage, stripNote) =
@@ -598,29 +603,32 @@ public partial class ViewerServerTab
         QueryStoreFinishedIntervals.Window? finished = null;
 
         /* #13342: both windows hold finished intervals only, so the border is read before the rows. */
-        async Task<List<QueryStatsComparisonItem>> ReadFinishedAsync()
-        {
-            var window = await _dataService.ResolveFinishedQueryStoreWindowAsync(
-                _server.ServerId, currentStart, currentEnd, (currentStart - baseline.From).Days, databases);
-            finished = window;
-            if (!window.HasInterval)
-            {
-                return [];
-            }
+        Task<List<QueryStatsComparisonItem>> ReadFinishedAsync() => ReadFinishedComparisonAsync(
+            timer,
+            () => _dataService.ResolveFinishedQueryStoreWindowAsync(_server.ServerId, currentStart, currentEnd, (currentStart - baseline.From).Days, databases),
+            window => finished = window,
+            window => _dataService.GetFinishedQueryStoreComparisonAsync(
+                _server.ServerId, window, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, at => rawStart = at, default, read => dataStart = read, tags));
 
-            return await _dataService.GetFinishedQueryStoreComparisonAsync(
-                _server.ServerId, window, (start, end) => ShiftComparisonRange(pick, start, end)!.Value, databases, at => rawStart = at, default, read => dataStart = read, tags);
-        }
-
-        return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, Timed(timer, "comparison read",
+        return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To,
             QueriesReadsOverride?.QueryStoreComparison is { } overridden
-                ? WithWindowLengths(currentStart, currentEnd, baseline, overridden(currentStart, currentEnd, baseline.From, baseline.To))
-                : ReadFinishedAsync()))
+                ? Timed(timer, "comparison read", WithWindowLengths(currentStart, currentEnd, baseline, overridden(currentStart, currentEnd, baseline.From, baseline.To)))
+                : ReadFinishedAsync())
         {
             RawStart = () => rawStart,
             BaselineDataStart = () => dataStart,
             Finished = () => finished is { } window ? (window, ShiftComparisonRange(pick, window.Start, window.End)!.Value) : null,
         };
+    }
+
+    /// <summary>#13853: finds the window of finished intervals, then reads its rows. The slow-load line times each under its own name.</summary>
+    internal static async Task<List<QueryStatsComparisonItem>> ReadFinishedComparisonAsync(
+        ViewerLoadTimer? timer, Func<Task<QueryStoreFinishedIntervals.Window>> resolve, Action<QueryStoreFinishedIntervals.Window> resolved,
+        Func<QueryStoreFinishedIntervals.Window, Task<List<QueryStatsComparisonItem>>> read)
+    {
+        var window = await Timed(timer, "comparison window read", resolve());
+        resolved(window);
+        return window.HasInterval ? await Timed(timer, "comparison read", read(window)) : [];
     }
 
     private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, StripGridReads.Ticket mine)

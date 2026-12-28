@@ -72,21 +72,22 @@ public partial class ServerTab
         await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 
-    /// <summary>A failed read is no quiet period (#13508). Rows of an earlier read stay, under a line that says they are old.</summary>
-    private void ShowLongQueriesReadFailed()
+    /* The failure that stands on the grid, until a read answers. */
+    private string? _longQueriesReadFailure;
+
+    /// <summary>A failed read is no quiet period (#13508), and leaves no rows of an earlier read (#13806).</summary>
+    private void ShowLongQueriesReadFailed(string failure)
     {
         BeginEmptyLoad(LongQueryCompletionsGrid);
-        var rowsStay = _longQueryFilterMgr!.UnfilteredRows is { Count: > 0 }; // rows a column filter hides count too
-        LongQueriesWindowTruncatedBanner.Text = rowsStay ? "The read of long query completions failed, so these rows are from an earlier read." : "";
-        LongQueriesWindowTruncatedBanner.Visibility = rowsStay ? Visibility.Visible : Visibility.Collapsed;
-        if (!rowsStay)
-        {
-            EmptyState.SetText(LongQueryCompletionsGrid, ReadFailedText("long query completions"));
-            EmptyState.Show(LongQueryCompletionsGrid, isEmpty: true);
-        }
+        _longQueriesReadFailure = failure;
+        _longQueryFilterMgr!.UpdateData([]);
+        LongQueriesWindowTruncatedBanner.Text = "";
+        LongQueriesWindowTruncatedBanner.Visibility = Visibility.Collapsed;
+        EmptyState.SetText(LongQueryCompletionsGrid, failure);
+        EmptyState.Show(LongQueryCompletionsGrid, isEmpty: true);
     }
 
-    private async Task RefreshLongQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async Task<string?> RefreshLongQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         EmptyState.SetShortened(LongQueriesDisabledWarning, LongQueriesDisabledText(_isAzureSqlDatabase), null);
         var traceEnabled = _isLongQueryTraceEnabled();
@@ -94,18 +95,26 @@ public partial class ServerTab
             ? Visibility.Collapsed
             : Visibility.Visible;
         /* The banner says the trace is off and where its switch is, so an empty grid shows no second message then (#8307, #12805). */
-        EmptyState.SetText(LongQueryCompletionsGrid, traceEnabled ? LongQueriesEmptyText.Text(traceEnabled: true) : "");
+        var ownText = traceEnabled ? LongQueriesEmptyText.Text(traceEnabled: true) : "";
+        if (_longQueriesReadFailure is null) EmptyState.SetText(LongQueryCompletionsGrid, ownText);
 
         var includeMonitor = LongQueriesIncludeMonitorCheckBox.IsChecked == true;
         try
         {
+            var failed = new TabReadFailures();
             var task = Task.Run(() => SafeQueryAsync(() =>
-                QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetRecentLongQueryCompletionsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, tags: tags, includeMonitor: includeMonitor))));
+                QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetRecentLongQueryCompletionsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, tags: tags, includeMonitor: includeMonitor)), failed.Of("long query completions")));
             await task;
             if (task.Result is null)
             {
-                ShowLongQueriesReadFailed();
-                return;
+                ShowLongQueriesReadFailed(failed.Text("long query completions"));
+                return failed.First;
+            }
+
+            if (_longQueriesReadFailure is not null)
+            {
+                _longQueriesReadFailure = null;
+                EmptyState.SetText(LongQueryCompletionsGrid, ownText);
             }
 
             _longQueryFilterMgr!.UpdateData(task.Result);
@@ -121,10 +130,12 @@ public partial class ServerTab
                     () => LossSentenceAsync("long_query_completions", LongQueriesEmptyText.Text(traceEnabled: true), windowStart, windowEnd));
             else
                 await BannerAsync();
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshLongQueriesAsync failed: {ex.Message}");
+            LongQueriesWindowTruncatedBanner.Visibility = Visibility.Collapsed; // it can describe an earlier range
+            return LogReadFailure("the watched range of the long queries", ex);
         }
     }
 }
