@@ -315,7 +315,7 @@ public partial class FinOpsTab : UserControl
     /// <summary>
     /// Loads the active FinOps sub-tab. A sub-tab switch or a request mid-load bounces off the guard and the running loop loads once more.
     /// Every control that switches the server asks for a load itself, so the loop does not watch the server: it would read the new one twice.
-    /// A switch cancels the running load (#13676), so the next one waits only for the cancel.
+    /// A switch of the server or the sub-tab cancels the running load (#13676, #13974), so the next one waits only for the cancel.
     /// </summary>
     public async Task RefreshActiveSubTabAsync()
     {
