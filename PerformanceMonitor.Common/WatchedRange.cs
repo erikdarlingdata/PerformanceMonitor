@@ -433,7 +433,8 @@ public sealed record WatchedRange(
         }
 
         var hole = CountedHole();
-        if (from <= StartUtc + StartGap && ends && hole is null)
+        var whole = from <= StartUtc + StartGap && ends;
+        if (whole && hole is null)
         {
             /* Rows in the range show that something looked, so a banner above rows keeps the all-clear. */
             if (LiesBetweenRuns && !CatchesUp && !overRows)
@@ -451,14 +452,17 @@ public sealed record WatchedRange(
 
         /* One good run, or two that read the same on this screen, is one time and not a span (#13041). */
         var span = time(from) == time(to) ? time(from) : $"{time(from)} to {time(to)}";
-        return new(
-            WatchKind.PartlyWatched,
-            (historyEdge
+        /* A whole range apart from its gaps is told by the gap: its own two ends would read as watched throughout (#13971). */
+        var sentence = whole && hole is { } only
+            ? $"Nothing was watched from {time(only.From)} to {time(only.To)}"
+                + (only.Count > 1 ? $", the longest of {only.Count} gaps in this range." : ".")
+                + (overRows ? "" : " Nothing was found in the rest of the range.")
+            : (historyEdge
                 ? $"The run history starts at {time(LogFromUtc!.Value)}, so only {span} is known to have been watched"
                 : $"Only {span} was watched")
                 + (overRows ? "." : ", and nothing was found in it.")
-                + (hole is { } h ? $" The longest gap in it is {time(h.From)} to {time(h.To)}." : ""),
-            from, to)
+                + (hole is { } h ? $" The longest gap in it is {time(h.From)} to {time(h.To)}." : "");
+        return new(WatchKind.PartlyWatched, sentence, from, to)
         {
             StoppedAtUtc = ends ? null : lastOk,
             OnlyOlderPartUnknown = historyEdge && ends && hole is null,
@@ -469,9 +473,9 @@ public sealed record WatchedRange(
 
     /// <summary>The longest hole that no run caught up on, or null. When runs catch up, only one that ends at a fresh run is left (#13020).
     /// <c>Total</c> is the length of all the holes it is the longest of (#13522).</summary>
-    private (DateTime From, DateTime To, TimeSpan Total)? CountedHole() =>
-        HoleCount > 0 && HoleFromUtc is { } from && HoleToUtc is { } to && !CaughtUp(from, to) && OutlastsPace(from, to) ? (from, to, HoleTotal)
-        : FreshHoleCount > 0 && FreshHoleFromUtc is { } freshFrom && FreshHoleToUtc is { } freshTo && OutlastsPace(freshFrom, freshTo) ? (freshFrom, freshTo, FreshHoleTotal)
+    private (DateTime From, DateTime To, TimeSpan Total, long Count)? CountedHole() =>
+        HoleCount > 0 && HoleFromUtc is { } from && HoleToUtc is { } to && !CaughtUp(from, to) && OutlastsPace(from, to) ? (from, to, HoleTotal, HoleCount)
+        : FreshHoleCount > 0 && FreshHoleFromUtc is { } freshFrom && FreshHoleToUtc is { } freshTo && OutlastsPace(freshFrom, freshTo) ? (freshFrom, freshTo, FreshHoleTotal, FreshHoleCount)
         : null;
 
     /// <summary>The hole is longer than the collector's own pace over the range explains.</summary>
