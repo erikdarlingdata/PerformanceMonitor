@@ -120,7 +120,7 @@ public sealed class AvailabilityGroupsTabSlowLoadTests
     }
 
     [Fact]
-    public void AnOpenWhileTheStartupLoadRuns_GetsALoadOfItsOwn()
+    public void AnOpenWhileTheStartupLoadRuns_GetsALoadOfItsOwn_AndLaterRequestsJoinIt()
     {
         var lines = new List<string>();
         RunThemed(async () =>
@@ -130,8 +130,7 @@ public sealed class AvailabilityGroupsTabSlowLoadTests
             tab.Initialize(viewer);
             var startup = tab.RefreshAgAsync();
             tab.BeginFirstOpen();
-            await tab.RefreshAgAsync();
-            await startup;
+            await Task.WhenAll(startup, tab.RefreshAgAsync(), tab.RefreshAgAsync(), tab.RefreshAgAsync());
         });
 
         Assert.Equal(2, lines.Count);
