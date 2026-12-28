@@ -449,8 +449,9 @@ SELECT
                 WorkerTimePerSecond = reader.IsDBNull(39) ? 0 : ToDouble(reader.GetValue(39)),
                 DistinctTexts = reader.IsDBNull(40) ? 0 : reader.GetInt64(40),
                 HostObjectName = reader.IsDBNull(41) ? null : reader.GetString(41),
-                QueryText = reader.IsDBNull(42) ? "" : reader.GetString(42),
-                QueryPlan = reader.IsDBNull(43) ? null : reader.GetString(43),
+                QueryText = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? "" : reader.GetString(1), reader.IsDBNull(42) ? "" : reader.GetString(42)),
+                /* #13865: a plan of one statement is not the row's plan when the row is several. */
+                QueryPlan = reader.IsDBNull(43) || QueryHashIdentity.IsUnknown(reader.IsDBNull(1) ? "" : reader.GetString(1)) ? null : reader.GetString(43),
                 ModuleObjectName = reader.IsDBNull(44) ? "" : reader.GetString(44),
                 ModuleSchemaName = reader.IsDBNull(45) ? "" : reader.GetString(45),
                 ModuleDatabaseName = reader.IsDBNull(46) ? "" : reader.GetString(46)
@@ -583,7 +584,7 @@ FULL OUTER JOIN baseline_period b
             {
                 DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
                 QueryHash = reader.IsDBNull(1) ? "" : reader.GetString(1),
-                QueryText = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                QueryText = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? "" : reader.GetString(1), reader.IsDBNull(2) ? "" : reader.GetString(2)),
                 ExecutionCount = reader.IsDBNull(3) ? 0 : ToInt64(reader.GetValue(3)),
                 AvgDurationMs = reader.IsDBNull(4) ? 0 : ToDouble(reader.GetValue(4)),
                 AvgCpuMs = reader.IsDBNull(5) ? 0 : ToDouble(reader.GetValue(5)),
@@ -2218,7 +2219,7 @@ public class QueryStatsRow
     public bool CanAssignQueryTag => Helpers.QueryTagGrid.TargetOf(this) != null;
 
     /// <summary>Gates "Get Actual Plan (re-run)" — see <see cref="QuerySnapshotRow.CanGetActualPlan"/>.</summary>
-    public bool CanGetActualPlan => !string.IsNullOrEmpty(QueryText);
+    public bool CanGetActualPlan => !string.IsNullOrEmpty(QueryText) && QueryText != QueryHashIdentity.SharedText;
 
     public string DatabaseName { get; set; } = "";
     /// <summary>#7725: true for a row from a database the server no longer lists (the ranking puts the listed databases first and fills what the limit leaves from the dropped ones).</summary>

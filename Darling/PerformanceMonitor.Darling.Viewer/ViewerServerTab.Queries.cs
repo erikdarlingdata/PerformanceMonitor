@@ -333,6 +333,15 @@ public partial class ViewerServerTab
                 UpdateTruncationBanner(QueryStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote), served);
             }
 
+            /* #13865: read once, after the rows and the banner are up, and used by the banner and the strip. */
+            var reachesBack = served is null ? false : await read.RollupReachesBack();
+            if (reachesBack == true && mine.IsNewest)
+            {
+                var quiet = read.AsQuietStart();
+                UpdateTruncationBanner(QueryStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdgesNote),
+                    QueryStatsHourlyServedOnLoad(quiet, startUtc, endUtc, out _));
+            }
+
             if (!mine.OwnsStrip)
             {
                 _ = ViewerDataService.ObserveAsync(slicerTask);
@@ -341,7 +350,7 @@ public partial class ViewerServerTab
             }
 
             _queryStatsSlicerReadsRollup = slicerReadsRollup;
-            await LoadQueryStatsSlicerAsync(mine, startUtc, endUtc, slicerReadsRollup && await read.RollupReachesBack() ? null : StripSourceStart(floor, served), slicerTask,
+            await LoadQueryStatsSlicerAsync(mine, startUtc, endUtc, slicerReadsRollup && reachesBack != false ? null : StripSourceStart(floor, served), slicerTask,
                 () => Timed(timer, "slicer read (retry)", _dataService.GetQueryStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)), timer);
             if (mine.GridNeedsWholeRange(QueryStatsSlicer.IsNarrowed))
             {
@@ -490,6 +499,15 @@ public partial class ViewerServerTab
                 await UpdateProcStatsLeftOutBannerAsync(read, startUtc, endUtc, mine, timer);
             }
 
+            /* #13865: read once, after the rows and the banner are up, and used by the banner and the strip. */
+            var reachesBack = served is null ? false : await read.RollupReachesBack();
+            if (reachesBack == true && mine.IsNewest)
+            {
+                var quiet = read.AsQuietStart();
+                UpdateTruncationBanner(ProcStatsTruncationBanner, floor, startUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdgesNote),
+                    ProcStatsHourlyServedOnLoad(quiet, startUtc, endUtc, out _));
+            }
+
             if (!mine.OwnsStrip)
             {
                 _ = ViewerDataService.ObserveAsync(slicerTask);
@@ -498,7 +516,7 @@ public partial class ViewerServerTab
             }
 
             _procStatsSlicerReadsRollup = slicerReadsRollup;
-            await LoadProcStatsSlicerAsync(mine, startUtc, endUtc, slicerReadsRollup && await read.RollupReachesBack() ? null : StripSourceStart(floor, served), slicerTask,
+            await LoadProcStatsSlicerAsync(mine, startUtc, endUtc, slicerReadsRollup && reachesBack != false ? null : StripSourceStart(floor, served), slicerTask,
                 () => Timed(timer, "slicer read (retry)", _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)), timer);
             if (mine.GridNeedsWholeRange(ProcStatsSlicer.IsNarrowed))
             {
@@ -1272,6 +1290,14 @@ public partial class ViewerServerTab
             /* #10111: the strip in view was read for the tab's window, so its source is the one that load recorded. */
             UpdateTruncationBanner(QueryStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote),
                 QueryStatsHourlyServedOnSlicerChange(read, _queryStatsSlicerReadsRollup));
+            /* #13865: the same quiet-start answer as the load's. */
+            if (read.Tier == "hourly" && await read.RollupReachesBack() == true && mine.IsNewest)
+            {
+                var quiet = read.AsQuietStart();
+                UpdateTruncationBanner(QueryStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdgesNote),
+                    QueryStatsHourlyServedOnSlicerChange(quiet, _queryStatsSlicerReadsRollup));
+            }
+
             await ApplyQueryStatsComparisonAsync(comparison, mine);
         }
         catch (Exception ex)
@@ -1371,6 +1397,14 @@ public partial class ViewerServerTab
             UpdateTruncationBanner(ProcStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(read.Tier, read.IoRoute, read.HourlyEdgesNote),
                 ProcStatsHourlyServedOnSlicerChange(read, _procStatsSlicerReadsRollup));
             await UpdateProcStatsLeftOutBannerAsync(read, e.StartUtc, e.EndUtc, mine);
+            /* #13865: the same quiet-start answer as the load's. */
+            if (read.Tier == "hourly" && await read.RollupReachesBack() == true && mine.IsNewest)
+            {
+                var quiet = read.AsQuietStart();
+                UpdateTruncationBanner(ProcStatsTruncationBanner, floor, e.StartUtc, HourlyBannerSuffix(quiet.Tier, quiet.IoRoute, quiet.HourlyEdgesNote),
+                    ProcStatsHourlyServedOnSlicerChange(quiet, _procStatsSlicerReadsRollup));
+            }
+
             await ApplyProcStatsComparisonAsync(comparison, mine);
         }
         catch (Exception ex)

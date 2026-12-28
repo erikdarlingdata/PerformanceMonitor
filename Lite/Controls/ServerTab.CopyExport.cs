@@ -69,7 +69,7 @@ public partial class ServerTab : UserControl
                 databaseName = stats.DatabaseName;
                 source = "Top Queries (dm_exec_query_stats)";
                 /* Fetch plan on-demand from SQL Server */
-                if (!string.IsNullOrEmpty(stats.QueryHash))
+                if (!PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(stats.QueryHash))
                 {
                     try
                     {

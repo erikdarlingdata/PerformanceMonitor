@@ -33,7 +33,7 @@ public partial class ServerTab : UserControl
     private async void DownloadQueryStatsPlan_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.DataContext is not QueryStatsRow row) return;
-        if (string.IsNullOrEmpty(row.QueryHash)) return;
+        if (PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(row.QueryHash)) return;
 
         btn.IsEnabled = false;
         btn.Content = "...";
@@ -673,7 +673,8 @@ public partial class ServerTab : UserControl
 
     private async Task<string?> FetchPlanByHash(string queryHash, string? databaseName)
     {
-        if (string.IsNullOrEmpty(queryHash)) return null;
+        /* #13865: a zero hash is several statements, so there is no one plan to fetch. */
+        if (PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(queryHash)) return null;
 
         // Try DuckDB cache first
         try

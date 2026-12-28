@@ -429,7 +429,8 @@ public sealed partial class DarlingMcpDataTools
                 // null = ad-hoc/prepared text (literal-collapse behavior unchanged). History rows
                 // predating the column read as null and age out with raw retention.
                 host_object = r.HostObjectName,
-                query_text = r.QueryText is null ? null : McpHelpers.TruncateStatement(r.QueryText, queryTextLength),
+                query_text = !rollUp && QueryHashIdentity.IsUnknown(r.QueryHash) ? QueryHashIdentity.SharedText
+                    : r.QueryText is null ? null : McpHelpers.TruncateStatement(r.QueryText, queryTextLength),
                 /* #8568: the row's own cut flag, measured on the text as it is printed (a statement judged sensitive
                    prints as its placeholder, which is never cut). */
                 query_text_truncated = (SensitiveStatements.Text(r.QueryText)?.Length ?? 0) > queryTextLength,

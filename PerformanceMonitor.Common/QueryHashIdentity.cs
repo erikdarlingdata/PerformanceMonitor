@@ -26,6 +26,13 @@ public static class QueryHashIdentity
     /// <summary>Prefix on a text fingerprint, so a fingerprint can never read as, or collide with, a hash.</summary>
     public const string FingerprintPrefix = "text:";
 
+    /// <summary>#13865: what a grouped row shows in place of a text when <see cref="IsUnknown"/> is true for its hash: statements that
+    /// have nothing in common add up in it. The Query Heatmap's sentence (#13856).</summary>
+    public const string SharedText = "-- no text: statements without a query hash of their own share this one";
+
+    /// <summary>#13865: <paramref name="text"/>, or <see cref="SharedText"/> for a hash that is no statement's identity.</summary>
+    public static string TextFor(string? hash, string text) => IsUnknown(hash) ? SharedText : text;
+
     /// <summary>True for NULL, empty, and any all-zero value (<c>0</c>, <c>0x0000000000000000</c>): no usable hash.</summary>
     public static bool IsUnknown(string? hash)
     {

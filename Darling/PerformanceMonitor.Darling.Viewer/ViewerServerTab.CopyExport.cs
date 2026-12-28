@@ -58,7 +58,7 @@ public partial class ViewerServerTab
         {
             switch (row)
             {
-                case ViewerQueryStatsRow stats when !string.IsNullOrEmpty(stats.QueryHash):
+                case ViewerQueryStatsRow stats when !PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(stats.QueryHash):
                     enrichedPlanXml = await _dataService.GetQueryStatsPlanXmlAsync(_server.ServerId, stats.DatabaseName, stats.QueryHash);
                     break;
                 case ViewerQueryStoreRow qs:
