@@ -124,7 +124,8 @@ internal static class FleetOverviewLoad
     /// Runs the load. <paramref name="paint"/> gets the cards in fleet order (placeholders and finished) when
     /// <paramref name="progressive"/>, at the start and after every finished read. <paramref name="cardsRead"/> gets the
     /// finished cards once every summary read is in, without servers whose read failed. <paramref name="totalsRead"/> gets
-    /// the fleet totals (null when that read failed). Callbacks run on the caller's context, one at a time.
+    /// the fleet totals (null when that read failed). <paramref name="layOut"/> builds and lays out the cards, so the slow-load line names that
+    /// apart from the drawing (#13958). Callbacks run on the caller's context, one at a time.
     /// </summary>
     internal static async Task RunAsync(
         IReadOnlyList<DarlingServer> servers,
@@ -138,7 +139,8 @@ internal static class FleetOverviewLoad
         Dispatcher? dispatcher = null,
         KeptFacts? kept = null,
         Action<IReadOnlyList<string>>? stillReading = null,
-        Action<IReadOnlyList<string>>? notRead = null)
+        Action<IReadOnlyList<string>>? notRead = null,
+        Action? layOut = null)
     {
         /* #13911: taken before the reads start, as a read that ends replaces or drops its entry. */
         kept?.KeepOnly(reads.Extras.Select(part => part.Phase));
@@ -151,7 +153,7 @@ internal static class FleetOverviewLoad
         var extras = reads.Extras.Select(part => ReadPartAsync(timer, part, servers, kept)).ToList();
         try
         {
-            await RunLoadAsync(servers, reads, lanes, readFanOut, extras, earlier, progressive, paint, cardsRead, totalsRead, timer, slowLoadSink, dispatcher, stillReading, notRead);
+            await RunLoadAsync(servers, reads, lanes, readFanOut, extras, earlier, progressive, paint, cardsRead, totalsRead, timer, slowLoadSink, dispatcher, stillReading, notRead, layOut);
         }
         finally
         {
@@ -194,7 +196,8 @@ internal static class FleetOverviewLoad
         Action<string>? slowLoadSink,
         Dispatcher? dispatcher,
         Action<IReadOnlyList<string>>? stillReading,
-        Action<IReadOnlyList<string>>? notRead)
+        Action<IReadOnlyList<string>>? notRead,
+        Action? layOut)
     {
         var slots = new ServerSummaryItem?[servers.Count];
         if (progressive)
@@ -274,6 +277,12 @@ internal static class FleetOverviewLoad
                     Stamp(reads.Extras[i].Clear);
                     changed = true;
                 }
+            }
+
+            /* #13958: a card on screen keeps its container, so it reads the new facts only when its item says so. */
+            if (changed)
+            {
+                Stamp(card => card.NotifyStamped());
             }
 
             return changed;
@@ -395,6 +404,11 @@ internal static class FleetOverviewLoad
 
         if (timer is not null)
         {
+            if (layOut is not null)
+            {
+                timer.Step("build and lay out the cards", layOut);
+            }
+
             if (dispatcher is not null)
             {
                 await timer.SettleLayoutAsync(dispatcher);
