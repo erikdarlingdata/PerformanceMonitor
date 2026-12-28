@@ -485,6 +485,7 @@ public partial class FinOpsTab : UserControl
         var serverId = GetSelectedServerId();
         if (serverId == 0 || _dataService == null) return;
         _lastPerServerLoadUtc = DateTime.UtcNow;
+        _loadedFilter = DatabaseFilterSelection.Key(SelectedDatabaseFilter());
 
         // Re-read monthly cost from server manager in case user edited the server config
         if (ServerSelector.SelectedItem is Models.ServerConnection selectedServer && _serverManager != null)
@@ -597,6 +598,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadUtilizationAsync));
+        var sizeChartFilter = BeginFilteredRead(serverId, DbSizeChart);
         if (ReadParts[SummaryContent].Loading(serverId))
         {
             ProvisioningStatusBorder.Visibility = Visibility.Collapsed;
@@ -640,7 +642,6 @@ public partial class FinOpsTab : UserControl
                 topAvg = byAvg;
                 if (_loads.Superseded(nameof(LoadUtilizationAsync), gen)) return;
 
-                var sizeChartFilter = SelectedDatabaseFilter();
                 dbSizeSummary = await Task.Run(() => _dataService.GetDatabaseSizeSummaryAsync(serverId, 10, sizeChartFilter));
                 if (_loads.Superseded(nameof(LoadUtilizationAsync), gen)) return;
 
@@ -665,6 +666,7 @@ public partial class FinOpsTab : UserControl
             DbSizeChartCaption.Visibility = chartCaption is null ? Visibility.Collapsed : Visibility.Visible;
             ProvisioningTrendGrid.ItemsSource = provisioningTrend;
             MarkShown(SummaryContent, serverId, gen);
+            MarkShown(DbSizeChart, serverId, gen);
         }
         catch (Exception) when (ReadScope.IsCancelled)
         {
@@ -673,7 +675,7 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load utilization: {ex.Message}", ex);
-            ShowFailedRead(nameof(LoadUtilizationAsync), gen, serverId, SummaryContent);
+            ShowFailedRead(nameof(LoadUtilizationAsync), gen, serverId, SummaryContent, DbSizeChart);
         }
     }
 
@@ -848,6 +850,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadDatabaseResourcesAsync));
+        ReadParts[DatabaseResourcesDataGrid].Loading(serverId);
 
         try
         {
@@ -888,6 +891,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadApplicationConnectionsAsync));
+        ReadParts[ApplicationConnectionsDataGrid].Loading(serverId);
 
         try
         {
@@ -941,7 +945,7 @@ public partial class FinOpsTab : UserControl
         {
             var firstShow = _firstShowPending;
             _firstShowPending = false;
-            if (FinOpsShowReloadPolicy.ShouldReloadOnShow(_lastPerServerLoadUtc, DateTime.UtcNow, firstShow))
+            if (FinOpsShowReloadPolicy.ShouldReloadOnShow(_lastPerServerLoadUtc, DateTime.UtcNow, firstShow || FilterChangedSinceLoad))
             {
                 _ = LoadPerServerDataAsync();
             }
@@ -1006,7 +1010,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
-            var sizesFilter = SelectedDatabaseFilter();
+            var sizesFilter = BeginFilteredRead(serverId, DatabaseSizesDataGrid);
             var sizesServerName = (ServerSelector.SelectedItem as ServerConnection)?.DisplayName ?? "";
             var (sizesMajorVersion, sizesAwsRdsKind) = _serverManager is null
                 ? (0, AwsRdsKind.None)
@@ -1085,7 +1089,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
-            var pvsFilter = SelectedDatabaseFilter();
+            var pvsFilter = BeginFilteredRead(serverId, PvsStatsDataGrid, PvsTrendChart);
             var serverManager = _serverManager!;
             var (data, secondaryNote) = await Task.Run(() => _dataService.GetPvsStatsLatestWithNoteAsync(serverId, serverManager, pvsFilter));
             if (_loads.Superseded(nameof(LoadPvsStatsAsync), gen)) return;
@@ -1342,7 +1346,7 @@ public partial class FinOpsTab : UserControl
 
         try
         {
-            var storageGrowthFilter = SelectedDatabaseFilter();   // #5312: UI thread, before the read goes to the pool
+            var storageGrowthFilter = BeginFilteredRead(serverId, StorageGrowthDataGrid);   // #5312: UI thread, before the read goes to the pool
             var data = await Task.Run(() => _dataService.GetStorageGrowthAsync(serverId, storageGrowthFilter));
             string? oldSnapshot = null;
             if (data.Count > 0 && data[0].OldSnapshotUtc is DateTime oldSnapshotUtc)
@@ -1390,6 +1394,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadIdleDatabasesAsync));
+        ReadParts[IdleDatabasesDataGrid].Loading(serverId);
 
         try
         {
@@ -1422,6 +1427,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadTempdbSummaryAsync));
+        ReadParts[TempdbPressureDataGrid].Loading(serverId);
 
         try
         {
@@ -1460,6 +1466,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadHighImpactQueriesAsync));
+        ReadParts[HighImpactDataGrid].Loading(serverId);
 
         try
         {
@@ -1491,6 +1498,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadWaitCategorySummaryAsync));
+        ReadParts[WaitCategorySummaryDataGrid].Loading(serverId);
 
         try
         {
@@ -1534,6 +1542,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadExpensiveQueriesAsync));
+        ReadParts[ExpensiveQueriesDataGrid].Loading(serverId);
 
         try
         {
@@ -1569,6 +1578,7 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadMemoryGrantEfficiencyAsync));
+        ReadParts[MemoryGrantEfficiencyDataGrid].Loading(serverId);
 
         try
         {

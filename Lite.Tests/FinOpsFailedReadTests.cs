@@ -59,10 +59,13 @@ public sealed class FinOpsFailedReadTests
 
         /* A newer load of the same panel is under way, so this one's failure touches nothing. */
         var superseded = LoadAsync(tab, load, Second);
+        (int, string, string, Visibility) Shown() => (grid.Items.Count, count.Text, message.Text, message.Visibility);
+        var during = Shown();
         var loads = typeof(FinOpsTab).GetField("_loads", Private)!.GetValue(tab)!;
         loads.GetType().GetMethod("Claim", Private | BindingFlags.Public, [typeof(string)])!.Invoke(loads, [load]);
         await superseded;
-        Assert.Single(grid.Items);
+        Assert.Equal(during, Shown());
+        Assert.DoesNotContain("failed", message.Text, StringComparison.Ordinal);
 
         await LoadAsync(tab, load, Second);
         Assert.Empty(grid.Items);
@@ -507,6 +510,121 @@ public sealed class FinOpsFailedReadTests
 
         Assert.Equal(Visibility.Visible, message.Visibility);
         Assert.Contains("failed", message.Text, StringComparison.Ordinal);
+    });
+
+    /// <summary>#13934: a panel that follows the database filter says "Loading" for the first read and for a read of another filter. The same one keeps its rows.</summary>
+    [Theory]
+    [InlineData("LoadStorageGrowthAsync", "_storageGrowthFilterMgr", "NoStorageGrowthMessage")]
+    [InlineData("LoadDatabaseSizesAsync", "_dbSizesFilterMgr", "NoDbSizesMessage")]
+    [InlineData("LoadIndexLockingGridAsync", "_indexLockingFilterMgr", "NoIndexLockingMessage")]
+    public void AReadOfAnotherDatabaseFilter_ShowsLoading_NotTheOldRows(string load, string managerName, string messageName) => WithTab(async tab =>
+    {
+        var server = (ServerConnection)PickFirstOfTwo(tab).SelectedItem;
+        server.ViewFilterDatabases = ["a", "b"];
+        var grid = GridOf(tab, managerName);
+        var message = (TextBlock)tab.FindName(messageName);
+        void SaysLoading()
+        {
+            Assert.Empty(grid.Items);
+            Assert.Equal((Visibility.Visible, ReadPart.LoadingText), (message.Visibility, message.Text));
+        }
+
+        /* Every read fails, but only after the panel said what it is doing. */
+        var read = LoadAsync(tab, load, First);
+        SaysLoading();
+        await read;
+
+        ShowOneRow(tab, managerName);
+        message.Visibility = Visibility.Collapsed;
+        tab.MarkShown(grid, First, 0);
+        read = LoadAsync(tab, load, First);
+        Assert.Single(grid.Items);
+        await read;
+        Assert.Single(grid.Items);
+
+        server.ViewFilterDatabases = ["a\nb"]; // one database, not the two
+        read = LoadAsync(tab, load, First);
+        SaysLoading();
+        await read;
+    });
+
+    /// <summary>#13934: a grid read of the old filter that ends while the new filter's database list is read binds nothing.</summary>
+    [Fact]
+    public async Task ALockingReadOfTheOldFilter_DoesNotAnswerForTheNewOne()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            var server = (ServerConnection)PickFirstOfTwo(tab).SelectedItem;
+            var serverId = (int)typeof(FinOpsTab).GetMethod("GetSelectedServerId", Private)!.Invoke(tab, null)!;
+            var message = (TextBlock)tab.FindName("NoIndexLockingMessage");
+            var service = (LocalDataService)typeof(FinOpsTab).GetField("_dataService", Private)!.GetValue(tab)!;
+            using var oldRead = new ManualResetEventSlim();
+            using var newList = new ManualResetEventSlim();
+            var opened = 0;
+            var reached = new[] { new TaskCompletionSource(), new TaskCompletionSource() };
+            service.ConnectionOpened = _ =>
+            {
+                var at = Interlocked.Increment(ref opened);
+                if (at > 2) return;
+                reached[at - 1].SetResult();
+                (at == 1 ? oldRead : newList).Wait(TimeSpan.FromSeconds(60));
+            };
+            try
+            {
+                var old = LoadAsync(tab, "LoadIndexLockingGridAsync", serverId);
+                await reached[0].Task.WaitAsync(TimeSpan.FromSeconds(60));
+                server.ViewFilterDatabases = ["another"];
+                var whole = LoadAsync(tab, "LoadIndexLockingAsync", serverId);
+                await reached[1].Task.WaitAsync(TimeSpan.FromSeconds(60));
+
+                oldRead.Set();
+                await old;
+                Assert.Equal((Visibility.Visible, ReadPart.LoadingText), (message.Visibility, message.Text));
+
+                newList.Set();
+                await whole;
+                Assert.NotEqual(ReadPart.LoadingText, message.Text);
+            }
+            finally
+            {
+                oldRead.Set();
+                newList.Set();
+            }
+        }, db.DuckDb);
+    }
+
+    /// <summary>#13934: the filter is picked on the server tab, so FinOps reads again on its next show however new its last read is.</summary>
+    [Fact]
+    public void AShowAfterAnotherDatabaseFilter_ReadsAgain() => WithTab(async tab =>
+    {
+        var server = (ServerConnection)PickFirstOfTwo(tab).SelectedItem;
+        var lastLoad = typeof(FinOpsTab).GetField("_lastPerServerLoadUtc", Private)!;
+        var window = new Window { Content = tab, Width = 1200, Height = 800 };
+        try
+        {
+            StaTestThread.ShowOffScreen(window);
+            await CallAsync(tab, "LoadPerServerDataAsync");
+            var recent = DateTime.UtcNow.AddSeconds(-5);
+            bool ReadsOnShow()
+            {
+                lastLoad.SetValue(tab, recent);
+                window.Hide();
+                StaTestThread.ShowOffScreen(window);
+                return !Equals(recent, lastLoad.GetValue(tab));
+            }
+
+            Assert.False(ReadsOnShow());
+            server.ViewFilterDatabases = ["another"];
+            Assert.True(ReadsOnShow());
+            Assert.False(ReadsOnShow());
+            await CallAsync(tab, "LoadPerServerDataAsync");
+        }
+        finally
+        {
+            window.Close();
+        }
     });
 
     /// <summary>#13891: leaving the page stops a drill that still reads. It leaves no loading text and no rows, and the next show reads it once.</summary>

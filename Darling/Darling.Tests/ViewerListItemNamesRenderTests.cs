@@ -317,7 +317,7 @@ public sealed class ViewerListItemNamesRenderTests
                 },
             };
             LayOut(cards, 500, 200);
-            return NamesOf((ItemsControl)cards.Content);
+            return NamesOf(((Panel)cards.Content).Children.OfType<ItemsControl>().Single());
         });
 
         AssertReads(new[] { "Sales, 30%", "Archive, 10%" }, names);
