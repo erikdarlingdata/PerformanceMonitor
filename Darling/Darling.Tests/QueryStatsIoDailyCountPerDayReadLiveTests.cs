@@ -81,7 +81,7 @@ public sealed class QueryStatsIoDailyCountPerDayReadLiveTests
 
     internal static async Task<string> StatementAsync(NpgsqlDataSource source, RetentionTier tier, DateTime start, CancellationToken ct)
     {
-        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(source, await TimescaleSupport.DetectRollupsAsync(source, ct), ct);
+        var coverage = await QueryStatsIoDailyCountLiveTests.SettledCoverageAsync(source, ct);
         return DailySummarySql.RangeSqlFor(tier, coverage, start);
     }
 

@@ -222,7 +222,7 @@ public sealed class QueryStatsIoDailyCountReadLiveTests
     /// </summary>
     private static async Task<(string NewSql, string OldSql)> StatementsAsync(NpgsqlDataSource source, DateTime start, CancellationToken ct)
     {
-        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(source, await TimescaleSupport.DetectRollupsAsync(source, ct), ct);
+        var coverage = await QueryStatsIoDailyCountLiveTests.SettledCoverageAsync(source, ct);
         var newSql = DailySummarySql.RangeSqlFor(RetentionTier.Hourly, coverage, start);
         Assert.True(newSql.Contains("queries_daily_cnt AS (", StringComparison.Ordinal),
             "the hourly tier over the io hourly must count its closed days from the plain io daily's stored counts. The statement read:\n" + newSql);

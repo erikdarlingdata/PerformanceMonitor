@@ -480,6 +480,25 @@ ANALYZE collect.{QueryStatsIoDailyCount.Table};", connection)
     internal static Task SeedIoHourlyAsync(NpgsqlConnection connection, int server, DateTime hour, string? hash, CancellationToken ct) =>
         SeedMaterializationAsync(connection, IoHourly, server, hour, hash, "Sales", ct);
 
+    /// <summary>The store's coverage with the io daily's invalidation log as its own refresh leaves it: only today and later are open. The seeds write the
+    /// materializations past the refresh, so without this every seeded day reads as not built yet.</summary>
+    internal static async Task<RollupCoverage> SettledCoverageAsync(NpgsqlDataSource source, CancellationToken ct)
+    {
+        await using (var settle = source.CreateCommand($@"
+DELETE FROM _timescaledb_catalog.continuous_aggs_hypertable_invalidation_log AS g USING _timescaledb_catalog.continuous_agg AS ca
+WHERE ca.user_view_name = '{IoDaily}' AND g.hypertable_id = ca.raw_hypertable_id;
+DELETE FROM _timescaledb_catalog.continuous_aggs_materialization_invalidation_log AS g USING _timescaledb_catalog.continuous_agg AS ca
+WHERE ca.user_view_name = '{IoDaily}' AND g.materialization_id = ca.mat_hypertable_id;
+INSERT INTO _timescaledb_catalog.continuous_aggs_materialization_invalidation_log (materialization_id, lowest_modified_value, greatest_modified_value)
+SELECT ca.mat_hypertable_id, _timescaledb_functions.to_unix_microseconds(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'), 9223372036854775807
+FROM _timescaledb_catalog.continuous_agg AS ca WHERE ca.user_view_name = '{IoDaily}'"))
+        {
+            await settle.ExecuteNonQueryAsync(ct);
+        }
+
+        return await TimescaleSupport.DetectRollupCoverageAsync(source, await TimescaleSupport.DetectRollupsAsync(source, ct), ct);
+    }
+
     /// <summary>One row of a rollup's materialization: every column filled from its type, the key columns from the arguments.</summary>
     internal static async Task SeedMaterializationAsync(
         NpgsqlConnection connection, string view, int server, DateTime bucket, string? hash, string database, CancellationToken ct)

@@ -1888,16 +1888,20 @@ public sealed class RollupCoverage
     public DateTime? IoDailyNotWholeFrom(string ioDaily)
     {
         if (!IoDailyUnsettled.TryGetValue(ioDaily, out var unsettled)
-            || !_ceilingsByView.TryGetValue(ioDaily, out var ceiling)
-            || FloorOf(ioDaily) is not DateTime floor)
+            || !_ceilingsByView.TryGetValue(ioDaily, out var ceiling))
         {
             return null;
         }
 
         var hourly = TimescaleSupport.RollupCoverageProbeTargets.Single(t => string.Equals(t.View, ioDaily, StringComparison.Ordinal)).Source;
+        if (FloorOf(hourly) is not DateTime hoursStart)
+        {
+            return null;
+        }
+
         var hoursEnd = _ceilingsByView.TryGetValue(hourly, out var held) ? held : DateTime.MaxValue;
         var end = ceiling.Date;
-        while (end > floor.Date && (hoursEnd < end || unsettled.Any(u => u.From < end && u.To > end.AddDays(-1))))
+        while (end.AddDays(-1) >= hoursStart && (hoursEnd < end || unsettled.Any(u => u.From < end && u.To > end.AddDays(-1))))
         {
             end = end.AddDays(-1);
         }
