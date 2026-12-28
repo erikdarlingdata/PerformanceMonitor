@@ -432,9 +432,11 @@ FROM collect.query_store_stats
 WHERE server_id = @server_id AND query_hash = ANY(@hashes)
 ON CONFLICT (server_id, database_name, query_id) DO UPDATE SET query_sql_text = EXCLUDED.query_sql_text", ct, ("server_id", ServerId), ("hashes", shells));
         var queries = every.Where(i => !shells.Contains(i.Hash)).ToList();
-        IEnumerable<string> First100(Func<Item, long> executions) => queries.Where(i => executions(i) > 0)
-            .OrderByDescending(executions).ThenBy(i => i.Hash, StringComparer.Ordinal).Take(100).Select(i => i.Hash);
-        Assert.Equal(First100(i => i.Exec).Union(First100(i => i.BExec)).Order(StringComparer.Ordinal), (await ReadAsync(null)).Select(i => i.Hash).Order(StringComparer.Ordinal));
+        IEnumerable<Item> First100(Func<Item, long> executions) => queries.Where(i => executions(i) > 0)
+            .OrderByDescending(executions).ThenBy(i => i.Hash, StringComparer.Ordinal).ThenBy(i => i.Db, StringComparer.Ordinal).Take(100);
+        /* A NULL and an empty hash read the same, so the counts tell the two rows apart. */
+        static IEnumerable<string> Keys(IEnumerable<Item> items) => items.Select(i => $"{i.Db}|{i.Hash}|{i.Exec}|{i.BExec}").Order(StringComparer.Ordinal);
+        Assert.Equal(Keys(First100(i => i.Exec).Union(First100(i => i.BExec))), Keys(await ReadAsync(null)));
         Assert.Null(viewer.LastComparisonTableReadFailure);
     }
 
