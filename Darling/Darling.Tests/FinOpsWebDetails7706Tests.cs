@@ -104,7 +104,7 @@ public sealed class FinOpsWebDetails7706Tests
         var cells = run.GetProperty("cells").EnumerateArray().Select(c => c.GetString()).ToArray();
         Assert.Contains("648.0 MB", cells);
         Assert.Contains("256.0 MB", cells);
-        Assert.DoesNotContain("No sample from 30 days ago", cells);
+        Assert.DoesNotContain("No sample from 30 days before the newest", cells);
         Assert.Equal("—", run.GetProperty("dashHint").GetString());
 
         var headers = run.GetProperty("headers").EnumerateArray().ToDictionary(h => h[0].GetString()!, h => h[1].GetBoolean());

@@ -17,15 +17,17 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
-/// <summary>One database's size now against 7 and 30 days ago. The past sizes, growth, daily rate and percent are
-/// null when the database has no past snapshot to compare with, never 0.</summary>
+/// <summary>One database's size at the server's newest snapshot against 7 and 30 days before it. The past sizes, growth, daily rate and percent are
+/// null when the database has no past snapshot to compare with, never 0. The rate is over the 30-day baseline, or the 7-day one
+/// without it (<see cref="SnapshotGrowthRate"/>).</summary>
 public sealed record StorageGrowthDto(
     string DatabaseName, decimal CurrentSizeMb, decimal? Size7dAgoMb, decimal? Size30dAgoMb, decimal? Growth7dMb,
     decimal? Growth30dMb, decimal? DailyGrowthRateMb, decimal? GrowthPct30d, bool HasSiblingRow, bool HasLogServiceFile);
 
 /// <summary>One table in the ranked object-growth summary. The growth figures are null when the database has only one
 /// snapshot in the window, so there is nothing to compare with. A table missing from the earliest snapshot was created
-/// since, and counts its whole current size as growth (its percent stays null, because it grew from nothing).</summary>
+/// since, and counts its whole current size as growth (its percent stays null, because it grew from nothing). The daily rate
+/// is over the time between the two snapshots (<see cref="SnapshotGrowthRate"/>).</summary>
 public sealed record ObjectSizeGrowthDto(
     string SchemaName, string TableName, decimal CurrentReservedMb, decimal CurrentUsedMb, long TotalRows, int IndexCount,
     decimal? Growth30dMb, decimal? DailyGrowthRateMb, decimal? GrowthPct30d);
@@ -76,11 +78,11 @@ public static class DarlingFinOpsStorageGrowthReader
         return unbounded is DateTime unboundedStamp ? unboundedStamp : null;
     }
 
-    /// <summary>The words for a blank baseline cell (shown as n/a): no snapshot within a day of <paramref name="days"/> days ago. Null when there is a baseline.</summary>
+    /// <summary>The words for a blank baseline cell (shown as n/a): no snapshot within a day of <paramref name="days"/> days before the newest one. Null when there is a baseline.</summary>
     public static string? NoBaselineNote(int days, decimal? baselineSizeMb) =>
-        baselineSizeMb == null ? $"No sample from {days} days ago" : null;
+        baselineSizeMb == null ? $"No sample from {days} days before the newest" : null;
 
-    /// <summary>The note for a database row's blank baselines: "No sample from 7 days ago", "No sample from 30 days ago", both joined by a semicolon, or null when both exist.</summary>
+    /// <summary>The note for a database row's blank baselines: "No sample from 7 days before the newest", "No sample from 30 days before the newest", both joined by a semicolon, or null when both exist.</summary>
     public static string? BaselineNote(decimal? size7dAgoMb, decimal? size30dAgoMb)
     {
         var parts = new[] { NoBaselineNote(7, size7dAgoMb), NoBaselineNote(30, size30dAgoMb) }.Where(n => n != null);
@@ -88,15 +90,15 @@ public static class DarlingFinOpsStorageGrowthReader
         return joined.Length == 0 ? null : joined;
     }
 
-    /// <summary>How far from its mark (7 or 30 days ago) a baseline snapshot may be: one day either side. Beyond that the baseline
-    /// is not "N days ago" and the grid says there is no sample from that long ago. The table-size read judges its baselines by
-    /// the same day (<see cref="GrowthBaselineReach"/>), so a database's "7 days ago" and a table's are one span.</summary>
+    /// <summary>How far from its mark (7 or 30 days before the newest snapshot) a baseline snapshot may be: one day either side. Beyond that (and
+    /// an hour of run drift) the grid says there is no sample from that many days before the newest. The table-size read judges its baselines by
+    /// the same day (<see cref="GrowthBaselineReach"/>), so a database's 7 days and a table's are one span.</summary>
     public static readonly TimeSpan BaselineTolerance = GrowthBaselineReach.Tolerance;
 
     /// <summary>
-    /// The snapshot NEAREST <paramref name="mark"/> (7 or 30 days before now), only when it is within <see cref="BaselineTolerance"/>
+    /// The snapshot NEAREST <paramref name="mark"/> (7 or 30 days before the latest snapshot), only when it is within <see cref="GrowthBaselineReach.SearchTolerance"/>
     /// of the mark and strictly older than <paramref name="latestSnapshot"/>, otherwise null, so Growth % is never measured against a sample far from the mark.
-    /// With no snapshot near the mark the grid shows n/a with "No sample from N days ago".
+    /// With no snapshot near the mark the grid shows n/a with "No sample from N days before the newest".
     /// </summary>
     public static async Task<DateTime?> GetDatabaseSizeSnapshotNearestAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime mark, DateTime latestSnapshot, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -106,7 +108,7 @@ public static class DarlingFinOpsStorageGrowthReader
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(mark, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(latestSnapshot, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = BaselineTolerance.TotalSeconds });
+        command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = GrowthBaselineReach.SearchTolerance.TotalSeconds });
         return await command.ExecuteScalarAsync(cancellationToken) is DateTime nearest ? nearest : null;
     }
 
@@ -198,9 +200,9 @@ WHERE server_id = $1";
 
 
     /// <summary>Per-database storage growth vs 7d/30d ago (Storage Growth parent grid). #4245: the three snapshot times are resolved
-    /// first (<see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>) and bound as
-    /// literal <c>collection_time</c> values, so no chunk scan is bound-free. A cutoff with no snapshot binds NULL: "no prior snapshot".
-    /// $1 server_id, $2 latest collection_time, $3 at or before 7d ago, $4 at or before 30d ago (either may be null).
+    /// first (<see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <see cref="GetDatabaseSizeSnapshotNearestAsync"/>) and bound as
+    /// literal <c>collection_time</c> values, so no chunk scan is bound-free. A mark with no snapshot binds NULL: "no prior snapshot".
+    /// $1 server_id, $2 latest collection_time, $3 the 7-day baseline, $4 the 30-day baseline (either may be null).
     /// <para>A file with no size in the latest snapshot is left out of all three sums (<c>NOT EXISTS</c> against
     /// <c>log_service_files</c>, which binds the same <c>$2</c>). That is the log of an Azure SQL Database Hyperscale database
     /// (<see cref="HyperscaleLogSize"/>), whose older rows can hold a bogus size. A file gone from the latest snapshot still counts on
@@ -285,13 +287,6 @@ SELECT
     l.current_size_mb - p7.size_mb AS growth_7d_mb,
     l.current_size_mb - p30.size_mb AS growth_30d_mb,
     CASE
-        WHEN p30.size_mb IS NOT NULL
-        THEN (l.current_size_mb - p30.size_mb) / NULLIF(EXTRACT(EPOCH FROM ($2::timestamp - $4::timestamp)) / 86400.0, 0)
-        WHEN p7.size_mb IS NOT NULL
-        THEN (l.current_size_mb - p7.size_mb) / NULLIF(EXTRACT(EPOCH FROM ($2::timestamp - $3::timestamp)) / 86400.0, 0)
-        ELSE NULL
-    END AS daily_growth_rate_mb,
-    CASE
         WHEN p30.size_mb IS NOT NULL AND p30.size_mb > 0
         THEN (l.current_size_mb - p30.size_mb) * 100.0 / p30.size_mb
         ELSE NULL
@@ -304,10 +299,9 @@ LEFT JOIN past_30d p30 ON p30.database_name = l.database_name
 ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_size_mb DESC NULLS LAST, l.database_name";
 
     public static async Task<List<StorageGrowthDto>> GetStorageGrowthAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var items = new List<StorageGrowthDto>();
-        var now = nowUtc;
 
         var latestSnapshot = await GetLatestDatabaseSizeSnapshotAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
         if (latestSnapshot is null)
@@ -315,11 +309,11 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
             return items;
         }
 
-        /* Each baseline is the snapshot nearest its mark and within a day of it, and strictly older than the latest one (the probe
-           bounds it): comparing the latest snapshot with itself would read as growth 0 over zero days. With none that near, the
-           baseline is null (n/a, "No sample from N days ago"). */
-        var past7Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, now.AddDays(-7), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
-        var past30Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, now.AddDays(-30), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
+        /* The marks count back from the latest snapshot, not from now, so growth spans 7 or 30 days however old that snapshot is
+           (#13890). Each baseline is the snapshot nearest its mark and within a day of it. With none that near it is null (n/a, "No
+           sample from N days before the newest"). */
+        var past7Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, latestSnapshot.Value.AddDays(-GrowthBaselineReach.ShortWindowDays), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
+        var past30Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, latestSnapshot.Value.AddDays(-GrowthBaselineReach.LongWindowDays), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
 
         await using var command = dataSource.CreateCommand(StorageGrowthSql);
         command.CommandTimeout = commandTimeoutSeconds;
@@ -331,17 +325,20 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
+            decimal? growth7d = reader.IsDBNull(4) ? null : Convert.ToDecimal(reader.GetValue(4));
+            decimal? growth30d = reader.IsDBNull(5) ? null : Convert.ToDecimal(reader.GetValue(5));
             items.Add(new StorageGrowthDto(
                 DatabaseName: reader.IsDBNull(0) ? "" : reader.GetString(0),
                 CurrentSizeMb: reader.IsDBNull(1) ? 0m : Convert.ToDecimal(reader.GetValue(1)),
                 Size7dAgoMb: reader.IsDBNull(2) ? null : Convert.ToDecimal(reader.GetValue(2)),
                 Size30dAgoMb: reader.IsDBNull(3) ? null : Convert.ToDecimal(reader.GetValue(3)),
-                Growth7dMb: reader.IsDBNull(4) ? null : Convert.ToDecimal(reader.GetValue(4)),
-                Growth30dMb: reader.IsDBNull(5) ? null : Convert.ToDecimal(reader.GetValue(5)),
-                DailyGrowthRateMb: reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6)),
-                GrowthPct30d: reader.IsDBNull(7) ? null : Convert.ToDecimal(reader.GetValue(7)),
-                HasSiblingRow: !reader.IsDBNull(8) && reader.GetBoolean(8),
-                HasLogServiceFile: !reader.IsDBNull(9) && reader.GetBoolean(9)));
+                Growth7dMb: growth7d,
+                Growth30dMb: growth30d,
+                DailyGrowthRateMb: growth30d is not null && past30Snapshot is DateTime from30d ? SnapshotGrowthRate.PerDay(growth30d, from30d, latestSnapshot.Value)
+                    : past7Snapshot is DateTime from7d ? SnapshotGrowthRate.PerDay(growth7d, from7d, latestSnapshot.Value) : null,
+                GrowthPct30d: reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6)),
+                HasSiblingRow: !reader.IsDBNull(7) && reader.GetBoolean(7),
+                HasLogServiceFile: !reader.IsDBNull(8) && reader.GetBoolean(8)));
         }
         return items;
     }
@@ -447,17 +444,17 @@ ORDER BY schema_name, table_name, the_day";
         NpgsqlDataSource dataSource, int serverId, string databaseName, DateTime windowStart, int daysBack, int topN,
         int commandTimeoutSeconds, CancellationToken cancellationToken) =>
         GetObjectGrowthHeatmapDataAsync(
-            dataSource, serverId, databaseName, windowStart, daysBack,
+            dataSource, serverId, databaseName, windowStart,
             DarlingFinOpsUtilizationReader.UtcDays(windowStart, windowStart.AddDays(daysBack)), topN, commandTimeoutSeconds, cancellationToken);
 
     /// <summary>
     /// Object-growth heatmap data for one database (#1138 §3A): the ranked top-N summary rows and the long-form daily reserved-MB samples (pivoted
     /// by FinOpsHeatmapBuilder). Two pooled commands, as Lite splits them for DuckDB's one-result-set-per-command limit.
-    /// <paramref name="windowStart"/> is the naive-UTC window start from <paramref name="daysBack"/>.
+    /// <paramref name="windowStart"/> is the naive-UTC window start.
     /// <paramref name="days"/> are the days the samples are bucketed by (<see cref="DayBucket"/>): UTC days for a caller with no display, the selected time display's days for the Viewer.
     /// </summary>
     public static async Task<(List<ObjectSizeGrowthDto> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
-        NpgsqlDataSource dataSource, int serverId, string databaseName, DateTime windowStart, int daysBack, IReadOnlyList<DayBucket> days, int topN,
+        NpgsqlDataSource dataSource, int serverId, string databaseName, DateTime windowStart, IReadOnlyList<DayBucket> days, int topN,
         int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var objects = new List<ObjectSizeGrowthDto>();
@@ -514,7 +511,7 @@ ORDER BY schema_name, table_name, the_day";
                     TotalRows: reader.IsDBNull(4) ? 0L : Convert.ToInt64(reader.GetValue(4)),
                     IndexCount: reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
                     Growth30dMb: growth,
-                    DailyGrowthRateMb: growth is decimal g && daysBack > 0 ? g / daysBack : null,
+                    DailyGrowthRateMb: SnapshotGrowthRate.PerDay(growth, earliest, latest),
                     GrowthPct30d: growth is decimal g2 && current - g2 > 0 ? g2 * 100m / (current - g2) : null));
             }
         }

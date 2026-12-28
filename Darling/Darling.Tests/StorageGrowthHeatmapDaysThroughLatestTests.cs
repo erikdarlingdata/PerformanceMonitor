@@ -56,7 +56,7 @@ public sealed class StorageGrowthHeatmapDaysThroughLatestTests
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var (objects, samples) = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(
-            dataSource, ServerId, DatabaseName, windowStart, 30, days, 20, 30, ct);
+            dataSource, ServerId, DatabaseName, windowStart, days, 20, 30, ct);
 
         var orders = Assert.Single(objects);
         Assert.Equal(110m, orders.CurrentReservedMb);

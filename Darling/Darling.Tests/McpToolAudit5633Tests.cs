@@ -126,7 +126,7 @@ public sealed class McpToolAudit5633LiveTests
             await PlantAsync(connection, ct, serverId, serverName, now, "#usage_______0000001", 1, "CLUSTERED", "900", 0, 0);
 
             var rows = await DarlingObjectStatsReader.GetObjectSizeGrowthAsync(
-                postgres, serverId, now.AddDays(-7), now.AddDays(-30), 50, DatabaseFilter.One(Db), ct);
+                postgres, serverId, 50, DatabaseFilter.One(Db), ct);
 
             Assert.Equal(["Big", "Small", "Unsized"], rows.Select(r => r.TableName).ToArray());
             Assert.Null(rows[2].CurrentReservedMb);

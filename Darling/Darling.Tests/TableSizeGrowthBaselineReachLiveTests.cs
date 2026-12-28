@@ -59,8 +59,8 @@ public sealed class TableSizeGrowthBaselineReachLiveTests
 
             /* Snapshots for the last five days and from 30 days back to 84; nothing in between. TableA grows 3 MB a
                day from 100 MB at the earliest snapshot; Young was created 20 days ago, so it is in no snapshot older
-               than that. No snapshot lies within a day of the 7-day cutoff, so that baseline is null; the 30-day-old
-               snapshot is two hours before the 30-day cutoff and is the 30-day baseline. */
+               than that. No snapshot lies within a day of the 7-day mark, so that baseline is null; the snapshot
+               30 days before the latest is the 30-day baseline. */
             await SeedAsync(connection, ct, latest, Enumerable.Range(0, 85).Where(age => age < 5 || age >= 30));
 
             using (var doc = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetTableIndexSizes(postgres, ServerName, database_name: Db, cancellationToken: ct)))
@@ -75,7 +75,7 @@ public sealed class TableSizeGrowthBaselineReachLiveTests
                 var note = history.GetProperty("note").GetString();
                 Assert.NotNull(note);
                 Assert.Contains("84 days of index snapshots", note, StringComparison.Ordinal);
-                Assert.Contains("no snapshot lies within a day of 7 days ago", note, StringComparison.Ordinal);
+                Assert.Contains("no snapshot lies within a day of 7 days before the newest", note, StringComparison.Ordinal);
                 Assert.Contains("growth_7d_mb is null", note, StringComparison.Ordinal);
 
                 var a = Table(doc, "TableA");
@@ -89,7 +89,7 @@ public sealed class TableSizeGrowthBaselineReachLiveTests
                 Assert.Equal(JsonValueKind.Null, young.GetProperty("growth_7d_mb").ValueKind);
                 Assert.Equal(JsonValueKind.Null, young.GetProperty("growth_30d_mb").ValueKind);
                 var youngNote = young.GetProperty("growth_note").GetString()!;
-                Assert.DoesNotContain("newer than 7 days", youngNote, StringComparison.Ordinal);
+                Assert.DoesNotContain("newer than that snapshot", youngNote, StringComparison.Ordinal);
                 Assert.Contains("created since", youngNote, StringComparison.Ordinal);
             }
 
@@ -130,6 +130,48 @@ public sealed class TableSizeGrowthBaselineReachLiveTests
                 Assert.Null(BaselineSnapshot(history, "baseline_7d_snapshot"));
                 Assert.Null(BaselineSnapshot(history, "baseline_30d_snapshot"));
             }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13890: the marks count back from the newest snapshot, so a server that stopped 60 hours ago keeps its 7-day and 30-day growth.</summary>
+    [Fact]
+    public async Task AServerThatStopped60HoursAgo_KeepsItsGrowthOverExactly7And30Days()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live growth-reach test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var latest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-60);
+            await SeedAsync(connection, ct, latest, Enumerable.Range(0, 41));
+
+            using var doc = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetTableIndexSizes(postgres, ServerName, database_name: Db, cancellationToken: ct));
+            var history = doc.RootElement.GetProperty("history");
+            Assert.Equal(Utc(latest.AddDays(-7)), BaselineSnapshot(history, "baseline_7d_snapshot"));
+            Assert.Equal(Utc(latest.AddDays(-30)), BaselineSnapshot(history, "baseline_30d_snapshot"));
+            Assert.Equal(JsonValueKind.Null, history.GetProperty("note").ValueKind);
+
+            var a = Table(doc, "TableA");
+            Assert.Equal(21, a.GetProperty("growth_7d_mb").GetDouble());
+            Assert.Equal(90, a.GetProperty("growth_30d_mb").GetDouble());
+            Assert.Equal(3, a.GetProperty("daily_growth_rate_mb").GetDouble());
+            Assert.Equal(JsonValueKind.Null, a.GetProperty("growth_note").ValueKind);
 
             bodySucceeded = true;
         }

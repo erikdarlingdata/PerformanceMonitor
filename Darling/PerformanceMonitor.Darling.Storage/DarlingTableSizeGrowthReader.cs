@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// One table's size and growth row, indexes rolled up, with raw baselines (#3541 A12). A window the store cannot reach is no
 /// measurement, not a smaller one, so a baseline is null with no old enough snapshot or no table in it.
 /// </summary>
-/// <param name="ReservedMb7dAgo">Reserved MB at the snapshot nearest the 7-day cutoff within
+/// <param name="ReservedMb7dAgo">Reserved MB at the snapshot nearest 7 days before the latest one, within
 /// <see cref="GrowthBaselineReach.Tolerance"/>, else null.</param>
 /// <param name="ReservedMb30dAgo">Same for 30 days.</param>
 /// <param name="ReservedMbOldest">Reserved MB at the earliest snapshot, null when the table was not in it.</param>
@@ -35,8 +35,8 @@ public sealed record TableSizeGrowthRow(
     DateTime? Snapshot7dTime, DateTime? Snapshot30dTime, DateTime EarliestSnapshotTime, DateTime LatestSnapshotTime, int DaysOfData)
 {
     /// <summary>Whether the 7-day baseline snapshot exists and sits within reach of its window (<see cref="GrowthBaselineReach"/>):
-    /// the span from it to the latest snapshot is 6 to 8 days to the nearest day. A collector whose latest snapshot is itself
-    /// days old finds its baseline only a day or two before it, and a figure measured over that is not a 7-day figure.</summary>
+    /// the span from it to the latest snapshot is 6 to 8 days to the nearest day. <see cref="DarlingTableSizeGrowthReader"/> only
+    /// returns such a baseline, or none.</summary>
     public bool Covers7d => GrowthBaselineReach.Covers(Snapshot7dTime, LatestSnapshotTime, GrowthBaselineReach.ShortWindowDays);
 
     /// <summary>Same for the 30-day baseline: the span is 29 to 31 days.</summary>
@@ -51,7 +51,7 @@ public sealed record TableSizeGrowthRow(
     public double? Growth30dMb => Covers30d && ReservedMb30dAgo is { } b ? CurrentReservedMb - b : null;
 
     /// <summary>Percent growth over the 30-day baseline; null without a baseline, and null when the baseline
-    /// is 0 (no denominator — a table that was empty 30 days ago has no ratio, not an infinite one).</summary>
+    /// is 0 (no denominator — a table that was empty then has no ratio, not an infinite one).</summary>
     public double? GrowthPct30d => Covers30d && ReservedMb30dAgo is > 0 ? (CurrentReservedMb - ReservedMb30dAgo.Value) * 100.0 / ReservedMb30dAgo.Value : null;
 
     /// <summary>Growth since the store's earliest snapshot — the honest figure when the nominal windows
@@ -63,8 +63,8 @@ public sealed record TableSizeGrowthRow(
     public double? GrowthOverAvailableHistoryPct =>
         DaysOfData >= 1 && ReservedMbOldest is > 0 ? (CurrentReservedMb - ReservedMbOldest.Value) * 100.0 / ReservedMbOldest.Value : null;
 
-    /// <summary>MB per day over the available span; null when there is no span to divide by.</summary>
-    public double? DailyGrowthRateMb => GrowthOverAvailableHistoryMb is { } g ? g / DaysOfData : null;
+    /// <summary>MB per day of the time between the earliest and latest snapshots (<see cref="SnapshotGrowthRate"/>); null when they are under half a day apart.</summary>
+    public double? DailyGrowthRateMb => SnapshotGrowthRate.PerDay(GrowthOverAvailableHistoryMb, EarliestSnapshotTime, LatestSnapshotTime);
 }
 
 public static class DarlingTableSizeGrowthReader
@@ -72,25 +72,31 @@ public static class DarlingTableSizeGrowthReader
     /// <summary>The page the web tool and the Viewer grid show: the largest tables by reserved size. Callers ask for one more row to observe truncation.</summary>
     public const int TopTables = 100;
 
+    /// <summary>The server's newest snapshot, an index probe. $1 server_id. No row when the server has none.</summary>
+    public const string LatestSnapshotSql = """
+        SELECT collection_time
+        FROM v_index_object_stats
+        WHERE server_id = $1
+        ORDER BY collection_time DESC
+        LIMIT 1
+        """;
+
     /// <summary>
     /// Per-table size and growth over the daily snapshots, indexes rolled up at the latest. $1 server_id, $2/$3 the 7 and 30-day
-    /// cutoffs, $4 cap, $6 tolerance seconds (<see cref="GrowthBaselineReach.Tolerance"/>, later on a tie). Ranked by reserved size.
+    /// marks, $4 cap, $6 tolerance seconds (<see cref="GrowthBaselineReach.SearchTolerance"/>, later on a tie), $7 the latest snapshot
+    /// (<see cref="LatestSnapshotSql"/>). Ranked by reserved size.
+    /// <para>#13890: the marks count back from $7, so the figures stand however old it is. They are bound as values because the
+    /// planner leaves out chunks only for a bound it knows, not for one worked out inside the statement.</para>
     /// <para>#5244: $5 is the database filter (text[], NULL = all, <see cref="DatabaseFilter.Clause"/>), on the snapshot CTEs not
     /// <c>boundaries</c>, so anchors and baselines stay the server's. The cap applies after it.</para>
     /// <para>Baselines are never folded through COALESCE, which would label a nearer baseline with a farther window's name (#3541
-    /// A12). Cutoff snapshots resolve once so CTEs and times agree. #8570: each snapshot time is an index probe on
+    /// A12). Baseline snapshots resolve once so CTEs and times agree. #8570: each snapshot time is an index probe on
     /// <c>idx_index_object_stats_server_time</c>, not MIN/MAX. <c>collection_time</c> is never NULL, so DESC puts none first.</para>
     /// </summary>
     public const string Sql = """
         WITH span AS (
             SELECT
-            (
-                SELECT collection_time
-                FROM v_index_object_stats
-                WHERE server_id = $1
-                ORDER BY collection_time DESC
-                LIMIT 1
-            ) AS latest_time,
+            $7::timestamp AS latest_time,
             (
                 SELECT collection_time
                 FROM v_index_object_stats
@@ -213,18 +219,23 @@ public static class DarlingTableSizeGrowthReader
     /// databases only, capped after the filter; the snapshot anchors stay the server's.
     /// </summary>
     public static async Task<List<TableSizeGrowthRow>> GetAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime cutoff7dUtc, DateTime cutoff30dUtc, int top, DatabaseFilter databases,
+        NpgsqlDataSource postgres, int serverId, int top, DatabaseFilter databases,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         var rows = new List<TableSizeGrowthRow>();
-        await using var command = postgres.CreateCommand(Sql);
-        command.CommandTimeout = commandTimeoutSeconds;
+        await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+        await using var latestCommand = new NpgsqlCommand(LatestSnapshotSql, connection) { CommandTimeout = commandTimeoutSeconds };
+        latestCommand.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        if (await latestCommand.ExecuteScalarAsync(cancellationToken) is not DateTime latest) return rows;
+
+        await using var command = new NpgsqlCommand(Sql, connection) { CommandTimeout = commandTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff7dUtc, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff30dUtc, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = latest.AddDays(-GrowthBaselineReach.ShortWindowDays) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = latest.AddDays(-GrowthBaselineReach.LongWindowDays) });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = top });
         command.Parameters.Add(databases.Parameter());
-        command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = GrowthBaselineReach.Tolerance.TotalSeconds });
+        command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = GrowthBaselineReach.SearchTolerance.TotalSeconds });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = latest });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {

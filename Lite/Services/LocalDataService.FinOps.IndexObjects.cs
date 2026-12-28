@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -23,8 +22,8 @@ public partial class LocalDataService
     // ============================================
 
     /// <summary>
-    /// Per-table size and growth: the latest snapshot beside those nearest 7 and 30 days ago
-    /// (<see cref="GrowthBaselineReach.Tolerance"/>) and the earliest, projected RAW (#3541). Growth is derived on
+    /// Per-table size and growth: the latest snapshot beside those nearest 7 and 30 days before it
+    /// (<see cref="GrowthBaselineCtes"/>) and the earliest, projected RAW (#3541). Growth is derived on
     /// <see cref="ObjectSizeGrowthBaselineRow"/>, which can refuse: a <c>COALESCE</c> fallback would label nearer growth as
     /// 30-day growth and report 0 for a new table. Twin: Darling's <c>DarlingObjectStatsReader.ObjectSizeGrowthSql</c>.
     /// <para>#5244: <paramref name="databaseNames"/> (null or empty = all) filters the snapshot CTEs, NOT <c>boundaries</c>,
@@ -35,41 +34,18 @@ public partial class LocalDataService
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
-
-        var now = DateTime.UtcNow;
-        var cutoff7d = now.AddDays(-7);
-        var cutoff30d = now.AddDays(-30);
-        /* Each baseline is the snapshot nearest its cutoff within this many seconds either side (GrowthBaselineReach.Tolerance, the
-           storage-growth read's rule); the later one on a tie, NULL when none lies within it. Darling's twin binds it as $6. */
-        var toleranceSeconds = GrowthBaselineReach.Tolerance.TotalSeconds.ToString("0", CultureInfo.InvariantCulture);
+        var dbClause = BuildDbInClause(databaseNames, "database_name", 2, out var dbValues);
 
         command.CommandText = $@"
-WITH span AS (
-    SELECT
-        MAX(collection_time) AS latest_time,
-        MIN(collection_time) AS earliest_time,
-        MAX(collection_time) FILTER (WHERE collection_time <= CAST($2 AS TIMESTAMP) AND epoch(CAST($2 AS TIMESTAMP)) - epoch(collection_time) <= {toleranceSeconds}) AS before_7d,
-        MIN(collection_time) FILTER (WHERE collection_time > CAST($2 AS TIMESTAMP) AND epoch(collection_time) - epoch(CAST($2 AS TIMESTAMP)) <= {toleranceSeconds}) AS after_7d,
-        MAX(collection_time) FILTER (WHERE collection_time <= CAST($3 AS TIMESTAMP) AND epoch(CAST($3 AS TIMESTAMP)) - epoch(collection_time) <= {toleranceSeconds}) AS before_30d,
-        MIN(collection_time) FILTER (WHERE collection_time > CAST($3 AS TIMESTAMP) AND epoch(collection_time) - epoch(CAST($3 AS TIMESTAMP)) <= {toleranceSeconds}) AS after_30d
-    FROM v_index_object_stats
-    WHERE server_id = $1
-),
+WITH {GrowthBaselineCtes("v_index_object_stats")},
 boundaries AS (
     SELECT
-        latest_time,
-        earliest_time,
-        CAST(latest_time AS DATE) - CAST(earliest_time AS DATE) AS days_of_data,
-        CASE WHEN before_7d IS NULL THEN after_7d
-             WHEN after_7d IS NULL THEN before_7d
-             WHEN epoch(after_7d) - epoch(CAST($2 AS TIMESTAMP)) <= epoch(CAST($2 AS TIMESTAMP)) - epoch(before_7d) THEN after_7d
-             ELSE before_7d END AS snapshot_7d_time,
-        CASE WHEN before_30d IS NULL THEN after_30d
-             WHEN after_30d IS NULL THEN before_30d
-             WHEN epoch(after_30d) - epoch(CAST($3 AS TIMESTAMP)) <= epoch(CAST($3 AS TIMESTAMP)) - epoch(before_30d) THEN after_30d
-             ELSE before_30d END AS snapshot_30d_time
-    FROM span
+        MAX(t) AS latest_time,
+        MIN(t) AS earliest_time,
+        CAST(MAX(t) AS DATE) - CAST(MIN(t) AS DATE) AS days_of_data,
+        (SELECT t FROM base_7d) AS snapshot_7d_time,
+        (SELECT t FROM base_30d) AS snapshot_30d_time
+    FROM snaps
 ),
 latest AS (
     SELECT database_name, schema_name, table_name,
@@ -125,8 +101,6 @@ ORDER BY l.current_reserved_mb DESC NULLS LAST, l.database_name, l.schema_name, 
 LIMIT {topN}";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = cutoff7d });
-        command.Parameters.Add(new DuckDBParameter { Value = cutoff30d });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
 
@@ -552,7 +526,7 @@ LIMIT {topN}";
                     TotalRows = reader.IsDBNull(4) ? 0L : Convert.ToInt64(reader.GetValue(4)),
                     IndexCount = reader.IsDBNull(5) ? 0 : Convert.ToInt32(reader.GetValue(5)),
                     Growth30dMb = growth,
-                    DailyGrowthRateMb = growth is decimal g && daysBack > 0 ? g / daysBack : null,
+                    DailyGrowthRateMb = SnapshotGrowthRate.PerDay(growth, oldest, newest),
                     GrowthPct30d = growth is decimal g2 && current - g2 > 0 ? g2 * 100m / (current - g2) : null
                 });
             }
@@ -741,9 +715,9 @@ public class ObjectSizeGrowthBaselineRow
     public long TotalRows { get; set; }
     public int IndexCount { get; set; }
 
-    /// <summary>Reserved MB at the newest snapshot at/before the 7-day cutoff; null when no such snapshot exists or the table was not in it.</summary>
+    /// <summary>Reserved MB at the 7-day baseline snapshot; null when no such snapshot exists or the table was not in it.</summary>
     public decimal? ReservedMb7dAgo { get; set; }
-    /// <summary>Same for the 30-day cutoff.</summary>
+    /// <summary>Same for the 30-day baseline.</summary>
     public decimal? ReservedMb30dAgo { get; set; }
     /// <summary>Reserved MB at the store's EARLIEST snapshot; null when the table was not in it (created since).</summary>
     public decimal? ReservedMbOldest { get; set; }
@@ -757,8 +731,7 @@ public class ObjectSizeGrowthBaselineRow
     public int DaysOfData { get; set; }
 
     /// <summary>Whether the 7-day baseline snapshot exists and sits within reach of its window (<see cref="GrowthBaselineReach"/>):
-    /// the span from it to the latest snapshot is 6 to 8 days to the nearest day. A collector whose latest snapshot is itself
-    /// days old finds its baseline only a day or two before it, and a figure measured over that is not a 7-day figure.</summary>
+    /// the span from it to the latest snapshot is 6 to 8 days to the nearest day. The read only returns such a baseline, or none.</summary>
     public bool Covers7d => GrowthBaselineReach.Covers(Snapshot7dTime, LatestSnapshotTime, GrowthBaselineReach.ShortWindowDays);
 
     /// <summary>Same for the 30-day baseline: the span is 29 to 31 days.</summary>
@@ -773,7 +746,7 @@ public class ObjectSizeGrowthBaselineRow
     public decimal? Growth30dMb => Covers30d && ReservedMb30dAgo is { } b ? CurrentReservedMb - b : null;
 
     /// <summary>Percent growth over the 30-day baseline; null without a baseline, and null on a 0 baseline
-    /// (no denominator — a table that was empty 30 days ago has no ratio, not an infinite one).</summary>
+    /// (no denominator — a table that was empty then has no ratio, not an infinite one).</summary>
     public decimal? GrowthPct30d => Covers30d && ReservedMb30dAgo is > 0 ? (CurrentReservedMb - ReservedMb30dAgo.Value) * 100m / ReservedMb30dAgo.Value : null;
 
     /// <summary>Growth since the store's earliest snapshot — the honest figure when the nominal windows are out
@@ -784,8 +757,8 @@ public class ObjectSizeGrowthBaselineRow
     public decimal? GrowthOverAvailableHistoryPct =>
         DaysOfData >= 1 && ReservedMbOldest is > 0 ? (CurrentReservedMb - ReservedMbOldest.Value) * 100m / ReservedMbOldest.Value : null;
 
-    /// <summary>MB per day over the available span; null when there is no span to divide by.</summary>
-    public decimal? DailyGrowthRateMb => GrowthOverAvailableHistoryMb is { } g ? g / DaysOfData : null;
+    /// <summary>MB per day of the time between the earliest and latest snapshots (<see cref="SnapshotGrowthRate"/>); null when they are under half a day apart.</summary>
+    public decimal? DailyGrowthRateMb => SnapshotGrowthRate.PerDay(GrowthOverAvailableHistoryMb, EarliestSnapshotTime, LatestSnapshotTime);
 }
 
 /// <summary>Per-index usage with unused/write-only classification.</summary>

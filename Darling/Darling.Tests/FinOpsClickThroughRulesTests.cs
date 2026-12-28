@@ -157,10 +157,10 @@ public class FinOpsClickThroughRulesTests
     [Fact]
     public void StorageGrowth_ABlankBaseline_NamesTheMissingSample()
     {
-        Assert.Equal("No sample from 7 days ago", DarlingFinOpsStorageGrowthReader.NoBaselineNote(7, null));
-        Assert.Equal("No sample from 30 days ago", DarlingFinOpsStorageGrowthReader.NoBaselineNote(30, null));
+        Assert.Equal("No sample from 7 days before the newest", DarlingFinOpsStorageGrowthReader.NoBaselineNote(7, null));
+        Assert.Equal("No sample from 30 days before the newest", DarlingFinOpsStorageGrowthReader.NoBaselineNote(30, null));
         Assert.Null(DarlingFinOpsStorageGrowthReader.NoBaselineNote(7, 10m));
-        Assert.Equal("No sample from 7 days ago; No sample from 30 days ago", DarlingFinOpsStorageGrowthReader.BaselineNote(null, null));
+        Assert.Equal("No sample from 7 days before the newest; No sample from 30 days before the newest", DarlingFinOpsStorageGrowthReader.BaselineNote(null, null));
         Assert.Null(DarlingFinOpsStorageGrowthReader.BaselineNote(1m, 2m));
     }
 
