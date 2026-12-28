@@ -39,7 +39,7 @@ public sealed class FileIoCollectorDefinitionTests
             ExcludedDatabases = new[] { "AdventureWorks", "StackOverflow" },
         });
 
-        Assert.Contains("AND d.name NOT IN (@excl_db_0, @excl_db_1)", plan.Text, StringComparison.Ordinal);
+        Assert.Contains("NOT IN (@excl_db_0, @excl_db_1)", plan.Text, StringComparison.Ordinal);
         Assert.DoesNotContain("/*EXCLUSION_FILTER*/", plan.Text, StringComparison.Ordinal);
         Assert.Contains("sys.master_files", plan.Text, StringComparison.Ordinal);
         Assert.Equal(2, plan.Parameters.Count);
@@ -146,6 +146,45 @@ public sealed class FileIoCollectorDefinitionTests
         Assert.Equal("Unknown", row.DatabaseName);
         Assert.Equal("", row.PhysicalName);
         Assert.Equal(0L, row.NumOfReads);
+    }
+
+    /// <summary>
+    /// #13835: a login that cannot see a database's name cannot see its file names either, so two such databases both
+    /// have a "File_1". Each keeps its own row and its own delta under the stored name, which is what a restart seeds from.
+    /// A database with a name keeps its key.
+    /// </summary>
+    [Fact]
+    public async Task ReadAsync_TwoDatabasesWithoutAName_KeepSeparateRowsAndDeltas()
+    {
+        static object[] FileRow(object database, string file, long reads, int databaseId) =>
+            new object[] { database, file, "UNKNOWN", "", 8m, reads, 0L, 0L, 0L, 0L, 0L, 0L, 0L, databaseId, 1 };
+
+        var deltas = new CollectorDeltaCalculator();
+        var start = new DateTime(2026, 11, 2, 12, 0, 0, DateTimeKind.Utc);
+
+        async Task<(string Name, long Delta)[]> RunAsync(DateTime at, long first, long second, long named)
+        {
+            var context = new CollectorContext { ServerId = 42, ServerName = "test-server", CollectionTime = at, Deltas = deltas };
+            using var reader = new FakeCollectorDataReader(
+                FileRow(DBNull.Value, "File_1", first, 7), FileRow(DBNull.Value, "File_1", second, 8), FileRow("SO", "SO_data", named, 9));
+            var stored = new System.Collections.Generic.List<(string, long)>();
+            foreach (var row in await FileIoStatsCollector.Instance.ReadAsync(reader, context, CancellationToken.None))
+            {
+                var writer = new RecordingCollectorRowWriter();
+                FileIoStatsCollector.Instance.WritePayload(row, writer, context);
+                Assert.Equal($"{writer.Values[0]}|{writer.Values[1]}", FileIoStatsCollector.DeltaKey(row));
+                stored.Add(((string)writer.Values[0]!, (long)writer.Values[13]!));
+            }
+
+            return stored.ToArray();
+        }
+
+        await RunAsync(start, first: 1000, second: 50, named: 300);
+        var rows = await RunAsync(start.AddMinutes(1), first: 1010, second: 53, named: 307);
+
+        Assert.Equal(new[] { 10L, 3L, 7L }, rows.Select(r => r.Delta).ToArray());
+        Assert.Equal(3, rows.Select(r => r.Name).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal("SO", rows[2].Name);
     }
 
     /// <summary>
