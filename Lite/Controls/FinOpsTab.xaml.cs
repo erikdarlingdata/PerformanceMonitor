@@ -1251,10 +1251,8 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load server inventory: {ex.Message}", ex);
-            if (_serverInventoryCache == null && !_loads.Superseded(nameof(LoadServerInventoryAsync), gen))
-            {
-                ShowServerInventoryMessage(FinOpsServerInventoryText.ReadFailed);
-            }
+            if (_loads.Superseded(nameof(LoadServerInventoryAsync), gen)) return;
+            if (_serverInventoryCache == null) ShowServerInventoryMessage(FinOpsServerInventoryText.ReadFailed);
         }
     }
 
