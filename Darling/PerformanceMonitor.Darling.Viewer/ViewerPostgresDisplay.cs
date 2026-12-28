@@ -2497,8 +2497,8 @@ internal static class PgDisplay
     internal static string ReplicationStatsEmptyNote(string? engineKind) => MonitoredEngineKind.IsAurora(engineKind)
         ? "No standby was streaming from this server in this window. Aurora readers use the shared storage "
           + "volume instead of streaming replication, so they never appear in pg_stat_replication and this "
-          + "grid is always empty on an Aurora writer. That is not a replication fault. Each reader's "
-          + "lag, from CloudWatch, is in Instance Signals on the Activity tab."
+          + "grid is always empty on an Aurora writer. That is not a replication fault. For a server added "
+          + "by its cluster endpoint, each reader's lag, from CloudWatch, is in Instance Signals on the Activity tab."
         : "No standby was streaming from this server in this window. On a REPLICA that is the expected "
           + "answer: pg_stat_replication is the primary-side view and reports nothing unless this "
           + "server is cascading to a downstream of its own. On a primary it means nothing is "

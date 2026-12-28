@@ -39,7 +39,7 @@ public sealed class DarlingMcpPgReplicationStatsTools
             ". On an Aurora target that is the expected answer.",
             " Aurora readers use the shared storage volume instead of streaming replication, so they never appear in "
             + "pg_stat_replication and this read is always empty on an Aurora writer. That is not a replication fault. "
-            + "get_pg_instance_events has each reader's lag, from CloudWatch (AuroraReplicaLag).")
+            + "For a server added by its cluster endpoint, get_pg_instance_events has each reader's lag, from CloudWatch (AuroraReplicaLag).")
         : ($"No replica was connected to {displayName} {window}",
             ". On a server with no replicas that is the expected answer.",
             " If a "

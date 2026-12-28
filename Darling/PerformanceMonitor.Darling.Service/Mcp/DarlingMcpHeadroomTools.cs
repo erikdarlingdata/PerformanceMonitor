@@ -547,7 +547,7 @@ public sealed class DarlingMcpHeadroomTools
     }
 
     /// <summary>The <c>note</c> every page of the answer carries. A quiet projection lists no day, and the note says why (#13898).</summary>
-    private static string AnswerNote(CpuProjection projection) => AnswerNoteLead + (projection.Hours.Count > 0 ? DaysListedNote : DaysEmptyNote) + BandFieldsNote;
+    private static string AnswerNote(CpuProjection projection) => AnswerNoteLead + (projection.Summary.Headroom.State == PerfCastHeadroomState.Quiet ? DaysEmptyNote : DaysListedNote) + BandFieldsNote;
 
     private const string AnswerNoteLead = "A projection, not a forecast of plan changes: plan_risk names risks, never the plan that will be chosen. Times are UTC. CPU figures are percent of today's CPU count. ";
 

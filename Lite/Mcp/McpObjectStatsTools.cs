@@ -327,7 +327,7 @@ public sealed class McpObjectStatsTools
                 matching_index_count = matching,
                 truncated,
                 note = truncated
-                    ? $"TRUNCATED: {matching:N0} indexes match and {rows.Count:N0} were returned. Rows are "
+                    ? $"{matching:N0} indexes match and {rows.Count:N0} were returned. Rows are "
                       + "ordered UNUSED FIRST across the whole server, so the ones omitted are the ACTIVE "
                       + "indexes and they may be concentrated in databases with no rows here at all. This is "
                       + "not evidence that a database was not collected: pass database_name to ask about "
