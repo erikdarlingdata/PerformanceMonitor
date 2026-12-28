@@ -67,6 +67,7 @@ public sealed class ManageQueryTagsWindowTests
                 await UntilAsync(() => Cells(window.RuleGrid).Any(), "the rows to show");
                 Assert.True((inList ? Cells(window.RuleGrid).First() : (UIElement)save).Focus());
                 save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Assert.False(window.WorkArea.IsEnabled);
                 System.Windows.Input.FocusManager.SetFocusedElement(window, null);
                 await UntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny, "the save to finish");
                 Assert.Same(end, System.Windows.Input.FocusManager.GetFocusedElement(window));

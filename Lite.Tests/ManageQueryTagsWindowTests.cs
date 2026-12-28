@@ -63,6 +63,7 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
                 Assert.True(await PumpUntilAsync(() => Cells(window.RuleGrid).Any()), "the rows did not show");
                 Assert.True((inList ? Cells(window.RuleGrid).First() : (UIElement)save).Focus());
                 save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Assert.False(window.WorkArea.IsEnabled);
                 System.Windows.Input.FocusManager.SetFocusedElement(window, null);
                 Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.ChangedAny), "the save did not finish");
                 Assert.Same(end, System.Windows.Input.FocusManager.GetFocusedElement(window));

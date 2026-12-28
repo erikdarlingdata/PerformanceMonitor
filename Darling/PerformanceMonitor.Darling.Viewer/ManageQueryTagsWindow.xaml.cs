@@ -251,6 +251,7 @@ public partial class ManageQueryTagsWindow : Window
                 {
                     ChangedAny = true;
                     await ReloadAsync();
+                    focused = list ?? focused;
                     StatusText.Text = outcome.Message;
                 }
 
@@ -259,6 +260,7 @@ public partial class ManageQueryTagsWindow : Window
 
             ChangedAny = true;
             await ReloadAsync();
+            focused = list ?? focused;
             return null;
         }
         catch (Exception ex)
@@ -271,7 +273,7 @@ public partial class ManageQueryTagsWindow : Window
         finally
         {
             WorkArea.IsEnabled = true;
-            PerformanceMonitor.Ui.ServerListKeyboard.RestoreFocus(this, focused is { IsVisible: false } ? list : focused);
+            PerformanceMonitor.Ui.ServerListKeyboard.RestoreFocus(this, focused);
         }
     }
 
