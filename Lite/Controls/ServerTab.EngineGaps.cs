@@ -285,9 +285,9 @@ public partial class ServerTab : UserControl
 
     /// <summary>The same for a grid whose own text is an all-clear: a range that was not watched says so in its place (#13447).</summary>
     private System.Threading.Tasks.Task ShowWatchedGridNoteAsync(
-        DataGrid grid, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range) =>
+        DataGrid grid, string collectorName, int rowCount, string ownText, (DateTime StartUtc, DateTime EndUtc) range, Func<bool>? isNewest = null) =>
         ShowGridNoteAsync(grid, rowCount, ownText, async () =>
-            await GridNoteAsync(collectorName, range) ?? (await JudgeCollectorAsync(collectorName, range.StartUtc, range.EndUtc))?.Sentence);
+            await GridNoteAsync(collectorName, range) ?? (await JudgeCollectorAsync(collectorName, range.StartUtc, range.EndUtc))?.Sentence, isNewest);
 
     /// <summary>The note of an empty grid, or null. The whole-server note wins over everything but the engine's.</summary>
     private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName, (DateTime StartUtc, DateTime EndUtc)? range)
