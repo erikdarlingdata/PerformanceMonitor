@@ -182,6 +182,8 @@ public static class DataGridExport
         var path = CellPath(column, item, out var binding);
         if (path is null) return string.Empty;
         var value = ResolvePath(item, path);
+        /* #13800: a comparison writes its changes as text, dash included, so a baseline that was not measured is the same dash. */
+        if (value is null && item is ComparisonItemBase && binding?.TargetNullValue is string dash) return dash;
         return format(shown && binding is not null ? AsShown(binding, value) : value);
     }
 

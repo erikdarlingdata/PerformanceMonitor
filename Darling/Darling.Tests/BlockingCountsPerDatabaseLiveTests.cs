@@ -169,6 +169,28 @@ public sealed class BlockingCountsPerDatabaseLiveTests
         }
     });
 
+    /// <summary>The reports answer the first minute and the snapshots a later one, so both collectors watch the trend.</summary>
+    [Fact]
+    public async Task AMixedTrend_WasWatchedByTheSnapshotsToo() => await WithChartsAsync(5, async (cs, at, ct) =>
+    {
+        await using (var connection = new NpgsqlConnection(cs))
+        {
+            await connection.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM dmv_blocking_snapshots WHERE server_id = $1", Charts);
+            await SnapshotAsync(connection, Charts, ChartMinute(at).AddMinutes(3), "beta", 4000, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) SELECT row_number() OVER (), $1, $2, 'dmv_blocking_snapshot', t, 12, 'SUCCESS', 0 FROM generate_series($3::timestamp, $4::timestamp, interval '1 minute') AS t",
+                Charts, Name(Charts), DarlingMcpTestData.Naive(ChartMinute(at).AddMinutes(-20)), DarlingMcpTestData.Naive(ChartMinute(at).AddMinutes(4)));
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(cs);
+        using var answer = JsonDocument.Parse(await DarlingMcpBlockingTools.GetBlockingTrend(
+            postgres, Name(Charts), 1, at.AddMinutes(5).ToString("o"), DatabaseFilter.All, cancellationToken: ct));
+        Assert.Equal(Both, answer.RootElement.GetProperty("source").GetString());
+        Assert.Equal(JsonValueKind.Array, answer.RootElement.GetProperty("watched_ranges").ValueKind);
+        Assert.NotEqual(0, answer.RootElement.GetProperty("watched_ranges").GetArrayLength());
+    });
+
     /// <summary>Every read is compared at once, so a failure names each read that is wrong.</summary>
     private static void AssertCounts(long expected, List<(string Read, long Count)> counts) =>
         Assert.Equal(counts.Select(c => c.Read + "=" + expected), counts.Select(c => c.Read + "=" + c.Count));

@@ -305,6 +305,9 @@ export function compareRows(kind, currentRows, baselineRows, currentMissing = nu
     const unknown = noNow || noBefore;
     const now = c || (noNow ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
     const before = b || (noBefore ? { execs: null, avgDuration: null, avgCpu: null } : { execs: 0, avgDuration: 0, avgCpu: 0 });
+    /* #13800: a query that did not run in a window has no average there, and shows a dash. A measured 0 stays 0. */
+    const ranNow = now.execs > 0;
+    const ranBefore = before.execs > 0;
     const src = c || b;
     const onlyNow = !unknown && now.execs > 0 && before.execs === 0;
     const onlyBefore = !unknown && now.execs === 0 && before.execs > 0;
@@ -324,11 +327,11 @@ export function compareRows(kind, currentRows, baselineRows, currentMissing = nu
       execution_count: now.execs,
       baseline_execution_count: before.execs,
       execution_delta_pct: execPct,
-      avg_duration_ms: now.avgDuration,
-      baseline_avg_duration_ms: before.avgDuration,
+      avg_duration_ms: ranNow ? now.avgDuration : null,
+      baseline_avg_duration_ms: ranBefore ? before.avgDuration : null,
       duration_delta_pct: durationPct,
-      avg_cpu_ms: now.avgCpu,
-      baseline_avg_cpu_ms: before.avgCpu,
+      avg_cpu_ms: ranNow ? now.avgCpu : null,
+      baseline_avg_cpu_ms: ranBefore ? before.avgCpu : null,
       cpu_delta_pct: cpuPct,
       duration_delta_sev: band(durationPct, 25, 25),
       cpu_delta_sev: band(cpuPct, 25, 25),
@@ -531,6 +534,7 @@ const pctCell = (key, sevKey) => ({
   label: null,
   align: "right",
   sevKey,
+  nullDash: true,
   render: (r) => document.createTextNode(formatDelta(r[key])),
   sortValue: (r) => r[key],
 });
@@ -549,14 +553,14 @@ function deltaColumns(kind, statement) {
     },
     { key: "database_name", label: "Database", name: true, cellClass: () => "compare-db" },
     { key: "name", label: k.nameLabel, valueList: false, cellClass: () => "compare-name", ...(kind === "procedures" ? { name: true } : { wrap: true, render: (r) => statement(r.name), copyValue: (r) => withheldDisplayText(r.name) }) },
-    { key: "execution_count", label: "Execs", format: "int" },
-    { key: "baseline_execution_count", label: "Before Execs", format: "int" },
+    { key: "execution_count", label: "Execs", format: "int", nullDash: true },
+    { key: "baseline_execution_count", label: "Before Execs", format: "int", nullDash: true },
     col(pctCell("execution_delta_pct", "execution_delta_sev"), "Execs Δ"),
-    { key: "avg_duration_ms", label: "Avg Duration", format: "ms" },
-    { key: "baseline_avg_duration_ms", label: "Before Avg Duration", format: "ms" },
+    { key: "avg_duration_ms", label: "Avg Duration", format: "ms", nullDash: true },
+    { key: "baseline_avg_duration_ms", label: "Before Avg Duration", format: "ms", nullDash: true },
     col(pctCell("duration_delta_pct", "duration_delta_sev"), "Duration Δ"),
-    { key: "avg_cpu_ms", label: "Avg CPU", format: "ms" },
-    { key: "baseline_avg_cpu_ms", label: "Before Avg CPU", format: "ms" },
+    { key: "avg_cpu_ms", label: "Avg CPU", format: "ms", nullDash: true },
+    { key: "baseline_avg_cpu_ms", label: "Before Avg CPU", format: "ms", nullDash: true },
     col(pctCell("cpu_delta_pct", "cpu_delta_sev"), "CPU Δ"),
   ].map((c) => ({ ...c, wrapHead: true }));
 }

@@ -964,7 +964,7 @@ public sealed class DarlingMcpBlockingTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both). The covered list gives the stretches of the window the blocked-process-report collector's successful runs read, as start and end times: a minute outside them has no row because nobody was looking (the service was stopped, the server unreachable, the collector off), not because there was no blocking, and a minute inside them with no row is a count of 0. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both). The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (a snapshot sees only its own moment, and lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, or its runs over an hour apart). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetBlockingTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -1046,15 +1046,15 @@ public sealed class DarlingMcpBlockingTools
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, BlockingPageSources, resolved.ServerName, start, now, cancellationToken),
                 start, now, BlockingPageTables, logger: logger, cancellationToken: cancellationToken);
-            /* #7850: the time the blocked-process-report collector's runs read, so the page draws a 0 only inside it. */
-            var covered = await DarlingBlockingTrendReader.TryGetCoveredRangesAsync(
-                postgres, resolved.ServerId, resolved.DisplayName, start, now, "blocked_process_report", logger, cancellationToken);
+            var source = BlockingWaits.Combine(points.Select(p => p.Source));
+            /* #13820: the page draws a 0 only inside these. The snapshots watch the trend only when they answered it, as in get_blocking_stats. */
+            var watched = await DarlingWatchedRunReader.TryReadAsync(
+                postgres, resolved.ServerId, start, now, logger, cancellationToken,
+                source?.EndsWith("DMV snapshot", StringComparison.Ordinal) == true ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]);
             var reply = new Dictionary<string, object?>
             {
                 ["server"] = resolved.DisplayName,
                 ["hours_back"] = hours_back,
-                /* #7850: the trend's SQL buckets by minute (DATE_TRUNC('minute', ...)), so the reply says so. The page lays its zero fill on
-                   this step and breaks the line at a jump longer than it; without the field it guessed the step from the events' spacing. */
                 ["bucket_minutes"] = TrendBucketMinutes,
                 ["effective_start"] = notice.EffectiveStart,
                 ["window_truncated"] = notice.WindowTruncated,
@@ -1062,15 +1062,12 @@ public sealed class DarlingMcpBlockingTools
                 /* #5244: which databases the trend is limited to (null for all), and which collector answered: the blocked-process
                    reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 ["database_name"] = databases.Describe(),
-                ["source"] = BlockingWaits.Combine(points.Select(p => p.Source)),
+                ["source"] = source,
+                ["watched_ranges"] = watched is null ? null : CoveredJson(watched),
+                /* A page of an older version draws 0 over the whole window without this field, so an unknown is an empty list there. */
+                ["covered"] = CoveredJson(watched ?? []),
                 ["trend"] = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count })
             };
-            /* #7850: a covered read that failed leaves the field out, and the page keeps its whole-window fill. */
-            if (covered != null)
-            {
-                reply["covered"] = CoveredJson(covered);
-            }
-
             /* #8146: the blocked-process-report collector's ring-buffer loss over the window, a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(
                 DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(reply, McpHelpers.JsonOptions), notice),
@@ -1082,16 +1079,16 @@ public sealed class DarlingMcpBlockingTools
         }
     }
 
-    /// <summary>#7850: the reply's <c>covered</c> list, ending in Z like every other time in the trend replies uses.</summary>
     /// <summary>#7850: the width of a bucket of the blocking and deadlock trends, in minutes. <see cref="DarlingBlockingTrendReader"/> groups by
-    /// <c>DATE_TRUNC('minute', ...)</c>; the replies state it so the page's zero fill needs no guess.</summary>
+    /// <c>DATE_TRUNC('minute', ...)</c>; the replies state it.</summary>
     internal const int TrendBucketMinutes = 1;
 
+    /// <summary>A reply's list of watched stretches, each time ending in Z like the trend's own.</summary>
     internal static IEnumerable<object> CoveredJson(List<DarlingBlockingTrendReader.CoveredRange> covered) =>
         covered.Select(c => new { start = McpHelpers.FormatUtcInstant(c.Start), end = McpHelpers.FormatUtcInstant(c.End) });
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_deadlock_trend"), Description("Gets a time-series of deadlock event counts per minute over time. Useful for identifying patterns or confirming whether deadlock issues are new, worsening, or resolved. The covered list gives the stretches of the window the deadlock collector's successful runs read, as start and end times: a minute outside them has no row because nobody was looking (the service was stopped, the server unreachable, the collector off), not because there was no deadlock, and a minute inside them with no row is a count of 0. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_deadlock_trend"), Description("Gets a time-series of deadlock event counts per minute over time. Useful for identifying patterns or confirming whether deadlock issues are new, worsening, or resolved. The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, or its runs over an hour apart). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetDeadlockTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -1152,9 +1149,8 @@ public sealed class DarlingMcpBlockingTools
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, start, now, cancellationToken),
                 start, now, "deadlocks", logger: logger, cancellationToken: cancellationToken);
-            /* #7850: the time the deadlock collector's runs read, so the page draws a 0 only inside it. */
-            var covered = await DarlingBlockingTrendReader.TryGetCoveredRangesAsync(
-                postgres, resolved.ServerId, resolved.DisplayName, start, now, "deadlocks", logger, cancellationToken);
+            /* #13820: the page draws a 0 only inside these. */
+            var watched = await DarlingWatchedRunReader.TryReadAsync(postgres, resolved.ServerId, start, now, logger, cancellationToken, "deadlocks");
             var reply = new Dictionary<string, object?>
             {
                 ["server"] = resolved.DisplayName,
@@ -1164,14 +1160,11 @@ public sealed class DarlingMcpBlockingTools
                 ["effective_start"] = notice.EffectiveStart,
                 ["window_truncated"] = notice.WindowTruncated,
                 ["truncation_note"] = notice.TruncationNote,
+                ["watched_ranges"] = watched is null ? null : CoveredJson(watched),
+                /* A page of an older version draws 0 over the whole window without this field, so an unknown is an empty list there. */
+                ["covered"] = CoveredJson(watched ?? []),
                 ["trend"] = points.Select(p => new { time = McpHelpers.FormatUtcInstant(p.Time), count = p.Count })
             };
-            /* #7850: a covered read that failed leaves the field out, and the page keeps its whole-window fill. */
-            if (covered != null)
-            {
-                reply["covered"] = CoveredJson(covered);
-            }
-
             /* #8146: the deadlock collector's ring-buffer loss over the window, a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(
                 DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(reply, McpHelpers.JsonOptions), notice),
