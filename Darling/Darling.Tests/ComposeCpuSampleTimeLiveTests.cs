@@ -87,6 +87,36 @@ public sealed class ComposeCpuSampleTimeLiveTests
         Assert.Equal([("2026-06-10 11", 70d)], await RunAsync("avg", Hour.AddSeconds(-30)));
     }
 
+    /// <summary>A sample is stored minutes after it was measured, so a short alert window by measured time would hold none.</summary>
+    [Fact]
+    public async Task AnAlertRule_ReadsASampleStoredInItsWindow_MeasuredBeforeIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var baseConnection = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnection), "Set DARLING_TEST_PG to a Postgres connection string to run the composed CPU panel live tests.");
+
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnection!, ct);
+        var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString;
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO servers (server_id, server_name, display_name, is_enabled, engine_kind, created_date, modified_date) VALUES ($1, $2, $2, TRUE, $3, $4, $4)",
+                ServerId, Server, "postgres", Hour.AddDays(-30));
+            await SeedAsync(connection, "pg_cpu_utilization", Hour.AddSeconds(-30), Hour.AddMinutes(-4), 95, ct);
+        }
+
+        var (rule, error) = CustomAlertRuleDefinition.TryParse(
+            "{\"metric\":{\"source\":\"pg_cpu_utilization\",\"measure\":\"pg_cpu_pct\",\"aggregate\":\"max\",\"hours\":0.05},"
+            + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":90},\"hysteresis\":{\"breachSamples\":1,\"clearSamples\":1},\"scope\":{\"mode\":\"all\"}}");
+        Assert.True(rule is not null, error);
+
+        await using var data = NpgsqlDataSource.Create(connectionString);
+        Assert.Equal(95d, await CustomAlertEvaluator.EvaluateScalarNowAsync(
+            data, rule!, Server, Hour, RollupAvailability.None, RollupCoverage.Unknown, 30, null, ct));
+    }
+
     private static Task SeedAsync(NpgsqlConnection connection, string source, DateTime collected, DateTime sampled, int cpu, CancellationToken ct) =>
         source == "cpu_utilization_stats"
             ? DarlingMcpTestData.ExecAsync(connection, ct,
