@@ -1747,7 +1747,7 @@ public sealed partial class ViewerDataService
     /// longest interval, which reads the rows with an interval start apart with narrow bounds (#13853). Null reads all rows in one arm, for a store without
     /// <see cref="QueryStoreBackgroundIndexes.WideNullStartFirstExec"/>.</summary>
     private static string ComparisonWideWindowCte(
-        string name, string lo, string hi, TimeSpan edgeMargin, TimeSpan? splitSpan = null, IReadOnlyList<(string Time, string Start)>? firstArmTimes = null)
+        string name, string lo, string hi, TimeSpan edgeMargin, TimeSpan? splitSpan = null, IReadOnlyList<(string Time, string Start, string? End)>? firstArmTimes = null)
     {
         var margin = QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin);
         var upperSlack = QueryStoreIntervalWide.FirstExecUpperSlackSql;
@@ -1771,8 +1771,11 @@ public sealed partial class ViewerDataService
                 /*SELFKEY:stats*/
             """;
 
-        string Arm(string? time, string start)
+        string Arm(string? time, string start, string? end)
         {
+            /* #13853: a range that ends before the window's end reads no row that ran later than its last collection, with the slack for a server
+               clock that runs ahead. The first range then does not walk the window. */
+            time = end is null ? time : $"{time} AND first_execution_time < {end} + {upperSlack}";
             var floor = $"first_execution_time >= {start} - {margin}";
             if (splitSpan is not { } span)
             {
@@ -1788,8 +1791,8 @@ public sealed partial class ViewerDataService
         }
 
         var arms = firstArmTimes is null
-            ? Arm(null, lo)
-            : string.Join("\n                UNION ALL\n                (\n                    ", firstArmTimes.Select((t, i) => i == 0 ? Arm(t.Time, t.Start) : Arm(t.Time, t.Start) + "\n                )"));
+            ? Arm(null, lo, null)
+            : string.Join("\n                UNION ALL\n                (\n                    ", firstArmTimes.Select((t, i) => i == 0 ? Arm(t.Time, t.Start, t.End) : Arm(t.Time, t.Start, t.End) + "\n                )"));
         return $$"""
             {{name}} AS (
                 {{arms}}

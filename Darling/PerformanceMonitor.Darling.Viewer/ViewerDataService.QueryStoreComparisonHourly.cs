@@ -275,14 +275,14 @@ ORDER BY h.hour";
                 return $"${next++}::timestamp";
             }
 
-            var times = new List<(string Time, string Start)>();
+            var times = new List<(string Time, string Start, string? End)>();
             foreach (var range in plan.WideRanges)
             {
                 /* The first range starts at the window's lo and the last ends at its hi: neither bounds the collection time on that side (#13342). */
                 var start = Bound(range.Start, !range.StartInclusive, lo);
                 var end = Bound(range.End, range.EndInclusive, hi);
                 /* The range's own start is its first-execution lower bound (minus the margin) in ComparisonWideWindowCte (#11493). */
-                times.Add((string.Join(" AND ", new[] { range.StartInclusive ? $"collection_time >= {start}" : null, range.EndInclusive ? null : $"collection_time < {end}" }.OfType<string>()), start));
+                times.Add((string.Join(" AND ", new[] { range.StartInclusive ? $"collection_time >= {start}" : null, range.EndInclusive ? null : $"collection_time < {end}" }.OfType<string>()), start, range.EndInclusive ? null : end));
             }
 
             return (ComparisonWideWindowCte(name, lo, hi, margin, splitSpan, times), ComparisonHourlyIdsCte(idsName, name, hoursParameter, daysParameter));

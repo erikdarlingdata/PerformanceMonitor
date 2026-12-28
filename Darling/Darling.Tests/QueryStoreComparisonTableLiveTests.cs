@@ -375,9 +375,9 @@ GROUP BY database_name, query_hash", connection);
     }
 
     /// <summary>
-    /// #13853: once the index over the rows without an interval start is built, the read bounds the other rows by their own interval. The rows stay the ones it read
-    /// before the index, with a late group, a database that is left out, an interval still open at the window's end, and rows at the wide bounds that have no start.
-    /// The last two rows have a first execution hours outside their own interval, which Query Store does not store: they show which bounds the read has.
+    /// #13853: once the index over the rows without an interval start is built, the read has narrower bounds and returns the same rows: a late group, a left out database,
+    /// an open interval and rows at the wide bounds. The rows written last show the bounds: two run hours outside their own interval, which Query Store does not store, and
+    /// one of a server whose clock runs further ahead than <see cref="QueryStoreIntervalWide.FirstExecUpperSlack"/>, collected before the rollup's first hour.
     /// </summary>
     [Theory]
     [InlineData(true)]
@@ -408,10 +408,22 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
         await ExecAsync(connection, "UPDATE collect.query_store_interval_wide SET interval_start_time_utc = NULL, interval_end_time_utc = NULL WHERE server_id = @server_id AND query_id IN (73001, 73002)", ct, ("server_id", ServerId));
         await WriteAsync("dbA", 73003, "0xE3000003", lo, lo.AddMinutes(30), 1_300_000);
         await WriteAsync("dbA", 73004, "0xE3000004", hi.AddSeconds(-1), hi.AddMinutes(5), 1_400_000, intervalStart: hi.AddHours(-1));
+        await WriteAsync("dbA", 73008, "0xE3000008", lo.AddHours(12), lo.AddMinutes(33), 1_450_000);
         await WriteAsync("dbC", 73005, "0xE3000005", hi.AddHours(-1), hi.AddMinutes(6), 1_500_000);
         if (!rollup)
         {
             await ExecAsync(connection, "DELETE FROM collect.query_store_compose_stamp_hours", ct);
+        }
+
+        await using (var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct))
+        {
+            var hour = TimeSpan.FromHours(1);
+            foreach (var day in new[] { 0, -1 })
+            {
+                var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(
+                    connection, transaction, ServerId, lo.AddDays(day), hi.AddDays(day), QueryStoreIntervalWide.EdgeMarginFor(hour), ct, useDailyTable: true, longestSpan: hour);
+                Assert.Equal(rollup, plan?.SummaryHours.Contains(lo.AddDays(day).AddHours(1)) ?? false);
+            }
         }
 
         var window = new PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window(lo, hi, true)
@@ -428,7 +440,7 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
         }
 
         var wide = await ReadAsync();
-        foreach (var (hash, executions) in new[] { ("0xE3000001", 1_100_000L), ("0xE3000002", 1_200_000L), ("0xE3000003", 1_300_000L), ("0xE3000004", 1_400_000L) })
+        foreach (var (hash, executions) in new[] { ("0xE3000001", 1_100_000L), ("0xE3000002", 1_200_000L), ("0xE3000003", 1_300_000L), ("0xE3000004", 1_400_000L), ("0xE3000008", 1_450_000L) })
         {
             Assert.Contains(wide, i => i.Hash == hash && i.Exec == executions);
         }
@@ -443,6 +455,11 @@ CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 h
 
         await WriteAsync("dbA", 73006, "0xE3000006", lo.AddHours(-3), lo.AddMinutes(31), 1_600_000, intervalStart: lo);
         await WriteAsync("dbA", 73007, "0xE3000007", hi.AddHours(3), hi.AddMinutes(7), 1_700_000, intervalStart: hi.AddHours(-1));
+        if (rollup)
+        {
+            await WriteAsync("dbA", 73009, "0xE3000009", lo.AddHours(14), lo.AddMinutes(32), 1_800_000);
+        }
+
         Assert.Equal(wide, await ReadAsync());
     }
 
