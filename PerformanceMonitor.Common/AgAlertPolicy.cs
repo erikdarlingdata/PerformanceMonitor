@@ -151,9 +151,9 @@ public static class AgAlertPolicy
 
     /// <summary>Whether <paramref name="groupId"/> is only a hash of the group's name (#13889): SQL Server makes it so for a group with
     /// CLUSTER_TYPE = NONE, so two unrelated groups that share their name share the id.</summary>
-    public static bool IdSaysOnlyTheName(string agName, string? groupId)
+    public static bool IdSaysOnlyTheName(string? agName, string? groupId)
     {
-        if (!Guid.TryParse(groupId, out var id))
+        if (!agName is not null && Guid.TryParse(groupId, out var id))
         {
             return false;
         }

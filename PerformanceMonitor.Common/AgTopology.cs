@@ -317,7 +317,7 @@ public static class AgTopology
                 Replicas: new HashSet<string>(
                     m.ReplicaServerNames.Select(n => (n ?? "").ToUpperInvariant()).Where(n => n.Length > 0),
                     StringComparer.Ordinal),
-                GroupId: string.IsNullOrWhiteSpace(m.GroupId) || AgAlertPolicy.IdSaysOnlyTheName(m.AgName ?? "", m.GroupId) ? null : m.GroupId.Trim().ToUpperInvariant()))
+                GroupId: string.IsNullOrWhiteSpace(m.GroupId) || AgAlertPolicy.IdSaysOnlyTheName(m.AgName, m.GroupId) ? null : m.GroupId.Trim().ToUpperInvariant()))
             .ToList();
 
         var parent = new int[items.Count];
