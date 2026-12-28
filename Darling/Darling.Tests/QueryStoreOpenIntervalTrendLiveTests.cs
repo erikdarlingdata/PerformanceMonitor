@@ -225,6 +225,74 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         await AssertEveryStatementAsync(postgres, Newest, Newest.AddHours(1), ct, (3_000_001 / 3067d, 3067, 3_000_001));
     });
 
+    /// <summary>
+    /// #13927: collection stopped at 11:10 and began again at 14:00, one hour back. The 11:00 hour is partial while a hole of the database holds its end, whatever
+    /// the later runs and the stamp say, and whole once the hole is cut below its end. The hours before and after the hole, and a database without one, are whole.
+    /// </summary>
+    [Fact]
+    public Task AnIntervalThatEndedInARecordedHole_IsPartial_UntilTheHoleIsCutBelowItsEnd() => WithStoreAsync(async (connection, postgres, ct) =>
+    {
+        /* A session far from UTC: a time in a hole is UTC with and without a Z. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DO $do$ BEGIN EXECUTE format('ALTER DATABASE %I SET timezone = %L', current_database(), 'Asia/Tokyo'); END $do$");
+
+        var stopped = Newest.AddMinutes(10);
+        var end = Newest.AddHours(1);
+        var resumed = Newest.AddHours(3);
+        await SeedAsync(connection, ct, Newest.AddMinutes(5), 91, Newest.AddHours(-1), 3600, 1000);
+        await SeedAsync(connection, ct, stopped, 92, Newest, 600, 1000);
+        await SeedAsync(connection, ct, end.AddMinutes(1), 93, Newest, 7200, 1000, "Other");
+        await SeedAsync(connection, ct, resumed.AddSeconds(30), 94, resumed.AddHours(-1), 3600, 1000);
+        await CopyToIntervalTableAsync(connection, ct);
+        await LogRunAsync(connection, ct, resumed.AddMinutes(5), "SUCCESS");
+        await StampAsync(connection, ct, Db, StampOf(resumed.AddMinutes(4)));
+
+        async Task AssertHourAsync(string? hole, bool partial)
+        {
+            await HoleAsync(connection, ct, Db, hole);
+            await AssertEveryStatementAsync(postgres, Newest.AddHours(-1), resumed, ct,
+                (1, null, 3600), (partial ? 1 + 2 : 7800 / 3600d, partial ? 600 : null, 7800), (1, null, 3600));
+        }
+
+        var to = resumed.AddHours(-1);
+        var hole = HoleOf(stopped, to);
+        await AssertHourAsync(hole, partial: true);
+        await AssertHourAsync(HoleOf(DateTime.SpecifyKind(stopped, DateTimeKind.Utc), DateTime.SpecifyKind(to, DateTimeKind.Utc)), partial: true);
+        await AssertHourAsync(HoleOf(resumed.AddHours(2), resumed.AddHours(3)) + "," + hole, partial: true);
+        await AssertHourAsync(HoleOf(stopped, end), partial: true);
+
+        foreach (var whole in new[] { HoleOf(stopped, end.AddSeconds(-1)), HoleOf(end, to), hole + ",x", hole + "," + HoleOf(to, stopped), hole.Replace("2026-03-10", "2026-02-30", StringComparison.Ordinal), null })
+        {
+            await AssertHourAsync(whole, partial: false);
+        }
+    });
+
+    /// <summary>#13927: a stamp later than now is no read, as for the collector, so it does not close the interval that the last run left open.</summary>
+    [Fact]
+    public Task AStampInTheFuture_DoesNotCloseAnOpenInterval() => WithStoreAsync(async (connection, postgres, ct) =>
+    {
+        await SeedAsync(connection, ct, Newest.AddMinutes(10), 95, Newest, 600, 1000);
+        await CopyToIntervalTableAsync(connection, ct);
+        await LogRunAsync(connection, ct, Newest.AddMinutes(11), "SUCCESS");
+        await StampAsync(connection, ct, Db, StampOf(new DateTime(2200, 1, 1)));
+        await AssertEveryStatementAsync(postgres, Newest, Newest.AddHours(1), ct, (1, 600, 600));
+    });
+
+    private static string HoleOf(DateTime from, DateTime to) => PerformanceMonitor.Collectors.QueryStoreBackfillState.EncodeHole(from, to);
+
+    /// <summary>Stores the ranges a run skipped for a database, or removes them for null.</summary>
+    private static async Task HoleAsync(NpgsqlConnection connection, CancellationToken ct, string database, string? value)
+    {
+        var key = QueryStoreBackfillState.HoleKeyPrefix + database;
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3",
+            ServerId, QueryStoreBackfillState.StateCollectorName, key);
+        if (value is not null)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5)",
+                ServerId, QueryStoreBackfillState.StateCollectorName, key, value, DarlingMcpTestData.Naive(Newest));
+        }
+    }
+
     private static string StampOf(DateTime utc) => PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.Format(utc);
 
     /// <summary>Stores a database's stamp of the last read of its running interval. Nothing for null.</summary>

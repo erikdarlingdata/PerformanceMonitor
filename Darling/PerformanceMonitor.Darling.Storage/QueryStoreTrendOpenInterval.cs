@@ -18,6 +18,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para>A run stores no row for a database with nothing new, and leaves the running interval out when it read it less than
 /// <see cref="QueryStoreOpenIntervalState.RefreshEvery"/> before. The stamp of <see cref="QueryStoreOpenIntervalState"/> says when the last run that read it
 /// began. A database without a stamp, such as one read from a replica, was read at most that long before the last good run began.</para>
+/// <para>#13927: after a pause a run reads at most <see cref="WatermarkPolicy.MaxCatchup"/> back. An interval that ended in the skipped range is open while the
+/// hole of <see cref="QueryStoreBackfillState"/> holds its end, and is covered to its newest stored row.</para>
 /// </summary>
 public static class QueryStoreTrendOpenInterval
 {
@@ -100,7 +102,7 @@ failed_reads AS MATERIALIZED
 open_reads AS MATERIALIZED
 (
     /* Per database, the start of the last run that read its running interval, on the clock of query_store_stats.collection_time. The collector reads a
-       value that is no unix time as no stamp, and so does this. */
+       value that is no unix time, or a later one than now, as no stamp, and so does this. */
     SELECT
         substr(c.state_key, {QueryStoreOpenIntervalState.WatermarkKeyPrefix.Length + 1}) AS name,
         timezone('UTC', to_timestamp(c.state_value::bigint)) AS began
@@ -108,8 +110,29 @@ open_reads AS MATERIALIZED
     WHERE c.server_id = $1
     AND   c.collector_name = '{QueryStoreOpenIntervalState.StateCollectorName}'
     AND   starts_with(c.state_key, '{QueryStoreOpenIntervalState.WatermarkKeyPrefix}')
-    AND   c.state_value ~ '^[0-9]+$'
-    AND   length(c.state_value) <= 10
+    AND   CASE WHEN c.state_value ~ '^[0-9]+$' AND length(c.state_value) <= 10 THEN to_timestamp(c.state_value::bigint) <= now() ELSE false END
+),
+holes AS MATERIALIZED
+(
+    /* #13927: per database, the ranges a run skipped and the backfill has not read yet. An interval that ends after a hole was read after it,
+       but for plans that last ran in the hole, so only an end in (from, to] counts. A malformed part voids the value, as in QueryStoreBackfillState.TryDecodeHoles. */
+    SELECT
+        v.name,
+        range_agg(CASE WHEN v.from_time < v.to_time THEN tsrange(v.from_time, v.to_time, '(]') END) AS ranges
+    FROM
+    (
+        SELECT
+            substr(c.state_key, {QueryStoreBackfillState.HoleKeyPrefix.Length + 1}) AS name,
+            {HoleTimeSql("p.hole", 1)} AS from_time,
+            {HoleTimeSql("p.hole", 2)} AS to_time
+        FROM collect.collector_state AS c
+        CROSS JOIN LATERAL unnest(string_to_array(c.state_value, '{QueryStoreBackfillState.HoleSeparator}')) AS p(hole)
+        WHERE c.server_id = $1
+        AND   c.collector_name = '{QueryStoreBackfillState.StateCollectorName}'
+        AND   starts_with(c.state_key, '{QueryStoreBackfillState.HoleKeyPrefix}')
+    ) AS v
+    GROUP BY v.name
+    HAVING bool_and(COALESCE(v.from_time < v.to_time, false))
 )
 """;
 
@@ -142,11 +165,12 @@ per_database AS
             SELECT
                 d.*,
                 extract(epoch FROM (date_trunc('second', d.interval_end_time_utc) - date_trunc('second', d.point_time))) AS own_seconds,
-                /* NULL for an interval that was read after its end. With no known read an interval is over at its end. GREATEST leaves a NULL out. */
-                CASE WHEN d.interval_end_time_utc > GREATEST(COALESCE(d.last_read, now() AT TIME ZONE 'UTC'), d.open_read)
+                /* NULL for an interval that was read after its end. With no known read an interval is over at its end. GREATEST leaves a NULL out.
+                   No run read the end of one in a hole, so there the reads say nothing. */
+                CASE WHEN d.in_hole OR d.interval_end_time_utc > GREATEST(COALESCE(d.last_read, now() AT TIME ZONE 'UTC'), d.open_read)
                      THEN extract(epoch FROM
                      (
-                         date_trunc('second', GREATEST(d.snapshot_time, d.open_read, d.last_read - interval '{RefreshMinutes} minutes'))
+                         date_trunc('second', CASE WHEN d.in_hole THEN d.snapshot_time ELSE GREATEST(d.snapshot_time, d.open_read, d.last_read - interval '{RefreshMinutes} minutes') END)
                          - date_trunc('second', d.point_time)
                      ))
                 END AS covered_seconds
@@ -156,7 +180,8 @@ per_database AS
                 SELECT
                     g.*,
                     COALESCE(f.began, (SELECT began FROM read_through)) AS last_read,
-                    o.began AS open_read
+                    o.began AS open_read,
+                    COALESCE(multirange_contains_elem(h.ranges, g.interval_end_time_utc), false) AS in_hole
                 FROM
                 (
                     SELECT
@@ -171,11 +196,21 @@ per_database AS
                 ) AS g
                 LEFT JOIN failed_reads AS f ON f.name = g.database_name
                 LEFT JOIN open_reads AS o ON o.name = g.database_name
+                LEFT JOIN holes AS h ON h.name = g.database_name
             ) AS d
         ) AS c
     ) AS w
 )
 """;
+
+    /// <summary>The first or second time of a hole as a timestamp, or NULL where it is not the round-trip text of <see cref="QueryStoreBackfillState.EncodeHole"/>.
+    /// The cast leaves the Z at its end out, so the session's time zone plays no part.</summary>
+    private static string HoleTimeSql(string hole, int part)
+    {
+        const string Time = "[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][.][0-9]{7}Z?";
+        var text = $"split_part({hole}, '|', {part})";
+        return $"CASE WHEN {hole} ~ '^{Time}[|]{Time}$' AND pg_input_is_valid({text}, 'timestamp') THEN {text}::timestamp END";
+    }
 
     private static string RefreshMinutes => QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes.ToString(CultureInfo.InvariantCulture);
 }

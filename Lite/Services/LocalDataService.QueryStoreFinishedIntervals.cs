@@ -218,6 +218,54 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
     }
 
     /// <summary>
+    /// #13927: per database, the ranges a run skipped after a pause and the backfill has not read yet. An interval that ends after a hole was
+    /// read after it, but for plans that last ran in the hole, so only an end in (From, To] counts.
+    /// </summary>
+    private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadQueryStoreHolesAsync(LockedConnection connection, int serverId)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT state_key, state_value
+FROM collector_state
+WHERE server_id = $1
+AND   collector_name = $2
+AND   starts_with(state_key, $3)";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.StateCollectorName });
+        command.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.HoleKeyPrefix });
+
+        var holes = new List<(string, DateTime, DateTime)>();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            if (QueryStoreBackfillState.TryDecodeHoles(reader.IsDBNull(1) ? null : reader.GetString(1), out var ranges))
+            {
+                var database = reader.GetString(0)[QueryStoreBackfillState.HoleKeyPrefix.Length..];
+                holes.AddRange(ranges.Select(range => (database, range.FromUtc, range.ToUtc)));
+            }
+        }
+
+        return holes;
+    }
+
+    /// <summary>The SELECT that gives <paramref name="holes"/> as rows, with parameters from <paramref name="firstIndex"/>.</summary>
+    private static string HolesSql(List<(string Database, DateTime From, DateTime To)> holes, int firstIndex, out List<object> values)
+    {
+        values = [];
+        var rows = new List<string>();
+        foreach (var (database, from, to) in holes)
+        {
+            var index = firstIndex + values.Count;
+            rows.Add(string.Create(CultureInfo.InvariantCulture, $"(${index}, CAST(${index + 1} AS TIMESTAMP), CAST(${index + 2} AS TIMESTAMP))"));
+            values.AddRange([database, DateTime.SpecifyKind(from, DateTimeKind.Unspecified), DateTime.SpecifyKind(to, DateTimeKind.Unspecified)]);
+        }
+
+        return rows.Count == 0
+            ? "SELECT CAST(NULL AS VARCHAR) AS name, CAST(NULL AS TIMESTAMP) AS from_time, CAST(NULL AS TIMESTAMP) AS to_time WHERE false"
+            : $"SELECT * FROM (VALUES {string.Join(", ", rows)}) AS v(name, from_time, to_time)";
+    }
+
+    /// <summary>
     /// When the newest good Query Store run after <paramref name="floor"/> began, which is the time Lite logs, and the databases its note says it failed to read.
     /// A run that found nothing new stores no row, and still shows that every interval that ended before it is whole.
     /// </summary>

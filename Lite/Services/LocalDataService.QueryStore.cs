@@ -1601,11 +1601,15 @@ OPTION(RECOMPILE);',
         var floorIndex = 4 + dbValues.Count;
         var reads = await ReadQueryStoreReadThroughAsync(connection, serverId, startTime, endTime);
         var readThroughSql = ReadThroughSql(reads, floorIndex + 1, out var readThroughValues);
+        var nowIndex = floorIndex + 1 + readThroughValues.Count;
+        var holesSql = HolesSql(await ReadQueryStoreHolesAsync(connection, serverId), nowIndex + 1, out var holeValues);
         /* A run leaves the running interval out when it read it less than RefreshEvery before, and stores no row for a quiet database. The database's stamp
            says when the last run that read it began. One without a stamp, such as one read from a replica, was read at most RefreshEvery before the last run. */
-        var coveredThroughSql = reads.Known
+        var readsThroughSql = reads.Known
             ? string.Create(CultureInfo.InvariantCulture, $"GREATEST(snapshot_time, open_read, last_read - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes')")
             : "GREATEST(snapshot_time, open_read)";
+        /* #13927: no run read the end of an interval in a hole, so it is covered to its newest stored row alone. */
+        var coveredThroughSql = $"CASE WHEN in_hole THEN snapshot_time ELSE {readsThroughSql} END";
 
         command.CommandText = @"
 WITH placed AS
@@ -1678,14 +1682,18 @@ WITH placed AS
 open_reads AS MATERIALIZED
 (
     -- Per database, the start of the last run that read its running interval, on the clock of collection_time. The collector reads a value that is
-    -- no unix time as no stamp, and so does this.
+    -- no unix time, or a later one than now, as no stamp, and so does this.
     SELECT
         substr(state_key, " + (QueryStoreOpenIntervalState.WatermarkKeyPrefix.Length + 1).ToString(CultureInfo.InvariantCulture) + @") AS name,
-        CASE WHEN TRY_CAST(state_value AS BIGINT) BETWEEN 1 AND 9999999999 THEN make_timestamp(TRY_CAST(state_value AS BIGINT) * 1000000) END AS began
+        CASE WHEN TRY_CAST(state_value AS BIGINT) BETWEEN 1 AND CAST($" + nowIndex + @" AS BIGINT) THEN make_timestamp(TRY_CAST(state_value AS BIGINT) * 1000000) END AS began
     FROM collector_state
     WHERE server_id = $1
     AND   collector_name = '" + QueryStoreOpenIntervalState.StateCollectorName + @"'
     AND   starts_with(state_key, '" + QueryStoreOpenIntervalState.WatermarkKeyPrefix + @"')
+),
+holes AS MATERIALIZED
+(
+    " + holesSql + @"
 ),
 per_database AS
 (
@@ -1714,7 +1722,7 @@ per_database AS
                 executions,
                 extract(epoch FROM (date_trunc('second', interval_end_time_utc) - date_trunc('second', point_time))) AS own_seconds,
                 -- NULL for an interval that was read after its end.
-                CASE WHEN interval_end_time_utc > GREATEST(last_read, open_read)
+                CASE WHEN in_hole OR interval_end_time_utc > GREATEST(last_read, open_read)
                      THEN extract(epoch FROM (date_trunc('second', " + coveredThroughSql + @") - date_trunc('second', point_time)))
                 END AS covered_seconds
             FROM
@@ -1722,7 +1730,15 @@ per_database AS
                 SELECT
                     g.*,
                     " + readThroughSql + @" AS last_read,
-                    COALESCE(o.began, TIMESTAMP '1970-01-01') AS open_read
+                    COALESCE(o.began, TIMESTAMP '1970-01-01') AS open_read,
+                    EXISTS
+                    (
+                        SELECT 1
+                        FROM holes AS h
+                        WHERE h.name = g.database_name
+                        AND   g.interval_end_time_utc > h.from_time
+                        AND   g.interval_end_time_utc <= h.to_time
+                    ) AS in_hole
                 FROM
                 (
                     SELECT
@@ -1796,6 +1812,9 @@ ORDER BY point_time";
             command.Parameters.Add(new DuckDBParameter { Value = db });
         command.Parameters.Add(new DuckDBParameter { Value = collectionFloor });
         foreach (var value in readThroughValues)
+            command.Parameters.Add(new DuckDBParameter { Value = value });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        foreach (var value in holeValues)
             command.Parameters.Add(new DuckDBParameter { Value = value });
 
         var items = new List<QueryTrendPoint>();

@@ -16,6 +16,7 @@ using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Tests;
 using Xunit;
+using QueryStoreBackfillState = PerformanceMonitor.Collectors.QueryStoreBackfillState;
 
 namespace Lite.Tests;
 
@@ -1311,23 +1312,68 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await AssertTrendAsync(newest, newest.AddHours(1), (24_700 / 3600d, null, 24_700));
     }
 
+    /// <summary>
+    /// #13927: collection stopped at 11:10 and began again at 14:00, one hour back. The 11:00 hour is partial while a hole of the database holds its end, whatever
+    /// the later runs and the stamp say, and whole once the hole is cut below its end. The hours before and after the hole, and a database without one, are whole.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_AnIntervalThatEndedInARecordedHole_IsPartial_UntilTheHoleIsCutBelowItsEnd()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        var stopped = newest.AddMinutes(10);
+        var end = newest.AddHours(1);
+        var resumed = newest.AddHours(3);
+        await SeedTrendAsync(newest.AddMinutes(5), 8601, newest.AddHours(-1), 3600, Db);
+        await SeedTrendAsync(stopped, 8602, newest, 600, Db);
+        await SeedTrendAsync(end.AddMinutes(1), 8603, newest, 7200, "Other");
+        await SeedTrendAsync(resumed.AddSeconds(30), 8604, resumed.AddHours(-1), 3600, Db);
+        await LogQueryStoreRunAsync(resumed.AddMinutes(4), "SUCCESS");
+        await StampAsync(Db, StampOf(resumed.AddMinutes(4)));
+
+        async Task AssertHourAsync(string hole, bool partial)
+        {
+            await StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + Db, hole);
+            await AssertTrendAsync(newest.AddHours(-1), resumed,
+                (1, null, 3600), (partial ? 1 + 2 : 7800 / 3600d, partial ? 600 : null, 7800), (1, null, 3600));
+        }
+
+        var to = resumed.AddHours(-1);
+        var hole = QueryStoreBackfillState.EncodeHole(stopped, to);
+        await AssertHourAsync(hole, partial: true);
+        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(DateTime.SpecifyKind(stopped, DateTimeKind.Utc), DateTime.SpecifyKind(to, DateTimeKind.Utc)), partial: true);
+        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(resumed.AddHours(2), resumed.AddHours(3)) + "," + hole, partial: true);
+        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(stopped, end), partial: true);
+        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(stopped, end.AddSeconds(-1)), partial: false);
+        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(end, to), partial: false);
+        await AssertHourAsync(hole + ",x", partial: false);
+    }
+
+    /// <summary>#13927: a stamp later than now is no read, as for the collector, so it does not close the interval that the last run left open.</summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_AStampInTheFuture_DoesNotCloseAnOpenInterval()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        await SeedTrendAsync(newest.AddMinutes(10), 8701, newest, 600, Db);
+        await LogQueryStoreRunAsync(newest.AddMinutes(10), "SUCCESS");
+        await StampAsync(Db, StampOf(new DateTime(2200, 1, 1)));
+        await AssertTrendAsync(newest, newest.AddHours(1), (1, 600, 600));
+    }
+
     private static string StampOf(DateTime utc) => PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.Format(utc);
 
     /// <summary>Stores a database's stamp of the last read of its running interval. Nothing for null.</summary>
-    private async Task StampAsync(string database, string? value)
-    {
-        if (value is null)
-        {
-            return;
-        }
+    private Task StampAsync(string database, string? value) => value is null
+        ? Task.CompletedTask
+        : StateAsync(PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.StateCollectorName, PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.KeyFor(database), value);
 
+    private async Task StateAsync(string owner, string key, string value)
+    {
         using var readLock = _duckDb.AcquireReadLock();
         using var command = (await SeedConnectionAsync()).CreateCommand();
         command.CommandText = "INSERT OR REPLACE INTO collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5)";
         foreach (var parameter in new object[]
         {
-            ServerId, PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.StateCollectorName,
-            PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.KeyFor(database), value, new DateTime(2026, 3, 10, 11, 0, 0),
+            ServerId, owner, key, value, new DateTime(2026, 3, 10, 11, 0, 0),
         })
         {
             command.Parameters.Add(new DuckDBParameter { Value = parameter });
