@@ -32,6 +32,9 @@ public partial class AvailabilityGroupsTab : UserControl
     /// <summary>The newest load, running or ended.</summary>
     private Task? _running;
 
+    /// <summary>The load that starts when the running one ends, null when none waits.</summary>
+    private Task? _waiting;
+
     /// <summary>The one long-lived card collection AgCards is ever bound to (#4238) — a refresh reconciles this
     /// in place through <see cref="AgTopology.Reconcile{TItem,TKey}"/> rather than replacing it, so an unchanged
     /// AG's realized container survives the refresh.</summary>
@@ -111,28 +114,34 @@ public partial class AvailabilityGroupsTab : UserControl
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await LoadAsync();
 
-    /// <summary>One load at a time. A load asked for while another runs waits for it and then reads again, with the wait on its own clock.</summary>
-    private async Task LoadAsync()
+    /// <summary>One load at a time. A load asked for while another runs waits for it and then reads again, with the wait on its own clock. At most one
+    /// load waits: it reads after every request that joins it, so quick clicks on Refresh cost one more load and not one each.</summary>
+    private Task LoadAsync()
     {
         if (_dataService is not { } dataService)
         {
-            return;
+            return Task.CompletedTask;
+        }
+
+        if (_waiting is { } waiting)
+        {
+            return waiting;
         }
 
         /* The shell loads the hidden tab once at startup. That load leaves the first-open clock for the reader's own open. */
         var timer = (_shown ? _firstOpen.Take() : null) ?? new ViewerLoadTimer(_firstOpen.SlowThresholdMs);
-        if (_running is { IsCompleted: false })
-        {
-            var asked = timer.ElapsedMs;
-            while (_running is { IsCompleted: false } running)
-            {
-                await running;
-            }
+        return _running is { IsCompleted: false } running
+            ? _waiting = LoadAfterAsync(running, dataService, timer)
+            : _running = LoadOnceAsync(dataService, timer);
+    }
 
-            timer.BookPhaseEndingNow("waited for the load already running", asked);
-        }
-
+    private async Task LoadAfterAsync(Task running, ViewerDataService dataService, ViewerLoadTimer timer)
+    {
+        var asked = timer.ElapsedMs;
+        await running;
+        timer.BookPhaseEndingNow("waited for the load already running", asked);
         _running = LoadOnceAsync(dataService, timer);
+        _waiting = null;
         await _running;
     }
 
