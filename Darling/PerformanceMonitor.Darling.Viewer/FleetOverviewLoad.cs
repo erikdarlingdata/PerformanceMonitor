@@ -27,8 +27,46 @@ internal static class FleetOverviewLoad
     internal sealed record FleetCards(IReadOnlyDictionary<int, ServerSummaryItem> Cards, IReadOnlySet<int> Whole);
 
     /// <summary>One kind of fact the fleet read leaves off a card (#11968), read for every listed server at once. <see cref="Read"/> returns the step that
-    /// stamps the fact on a card. A part that fails leaves only its own fact off the cards, and the others stand.</summary>
-    internal sealed record ExtrasPart(string Phase, Func<IReadOnlyList<DarlingServer>, Task<Action<ServerSummaryItem>>> Read);
+    /// stamps the fact on a card, or takes it off a card that has none. <see cref="Clear"/> takes it off when the read fails. A part that fails leaves only
+    /// its own fact off the cards, and the others stand. <see cref="Label"/> names the part while it is still being read.</summary>
+    internal sealed record ExtrasPart(
+        string Phase, Func<IReadOnlyList<DarlingServer>, Task<Action<ServerSummaryItem>>> Read, Action<ServerSummaryItem> Clear, string Label);
+
+    /// <summary>One part's last good step, and the registrations its read covered. A server added or re-added since is not in them.</summary>
+    internal sealed record KeptStep(Action<ServerSummaryItem> Step, IReadOnlySet<(int ServerId, DateTime? RegisteredAt)> Covered)
+    {
+        internal bool Covers(DarlingServer server) => Covered.Contains((server.ServerId, server.RegisteredAt));
+    }
+
+    /// <summary>#13911: each part's last good step, by <see cref="ExtrasPart.Phase"/>, stamped on a reload's cards until that part's new read ends. One
+    /// per store (<see cref="ViewerDataService.OverviewFacts"/>), so a fact of one store never reaches another's cards.</summary>
+    internal sealed class KeptFacts
+    {
+        private readonly Dictionary<string, KeptStep> _steps = new(StringComparer.Ordinal);
+
+        internal KeptStep? Get(string phase)
+        {
+            lock (_steps)
+            {
+                return _steps.GetValueOrDefault(phase);
+            }
+        }
+
+        internal void Set(string phase, KeptStep? step)
+        {
+            lock (_steps)
+            {
+                if (step is null)
+                {
+                    _steps.Remove(phase);
+                }
+                else
+                {
+                    _steps[phase] = step;
+                }
+            }
+        }
+    }
 
     /// <summary>
     /// The reads the Overview waits for. <see cref="Fleet"/> reads every server's card in one set-based pass (#11968).
@@ -70,16 +108,21 @@ internal static class FleetOverviewLoad
         Action<FleetTotals?> totalsRead,
         ViewerLoadTimer? timer = null,
         Action<string>? slowLoadSink = null,
-        Dispatcher? dispatcher = null)
+        Dispatcher? dispatcher = null,
+        KeptFacts? kept = null,
+        Action<IReadOnlyList<string>>? stillReading = null)
     {
+        /* #13911: taken before the reads start, as a read that ends replaces or drops its entry. */
+        var earlier = reads.Extras.Select(part => kept?.Get(part.Phase)).ToList();
+
         /* #11968: the extras start with the load, beside the tiers and the fleet read. The cards and the totals do not wait for them, and the load
            does not end before they have: a part that is slow stamps its own fact when it lands. */
         var lanes = ViewerReadFanOut.Lanes(servers);
         using var readFanOut = ViewerReadFanOut.Of(lanes.Count);
-        var extras = reads.Extras.Select(part => ReadPartAsync(timer, part, servers)).ToList();
+        var extras = reads.Extras.Select(part => ReadPartAsync(timer, part, servers, kept)).ToList();
         try
         {
-            await RunLoadAsync(servers, reads, lanes, readFanOut, extras, progressive, paint, cardsRead, totalsRead, timer, slowLoadSink, dispatcher);
+            await RunLoadAsync(servers, reads, lanes, readFanOut, extras, earlier, progressive, paint, cardsRead, totalsRead, timer, slowLoadSink, dispatcher, stillReading);
         }
         finally
         {
@@ -89,15 +132,19 @@ internal static class FleetOverviewLoad
 
     /// <summary>One extras part's read. A failure is logged and is a null step: that part's fact stays off the cards and nothing else changes.
     /// A cancellation is not caught, so a cancelled load still ends.</summary>
-    private static async Task<Action<ServerSummaryItem>?> ReadPartAsync(ViewerLoadTimer? timer, ExtrasPart part, IReadOnlyList<DarlingServer> servers)
+    private static async Task<Action<ServerSummaryItem>?> ReadPartAsync(
+        ViewerLoadTimer? timer, ExtrasPart part, IReadOnlyList<DarlingServer> servers, KeptFacts? kept)
     {
         try
         {
-            return await Tracked(timer, part.Phase, part.Read(servers));
+            var step = await Tracked(timer, part.Phase, part.Read(servers));
+            kept?.Set(part.Phase, new KeptStep(step, servers.Select(s => (s.ServerId, s.RegisteredAt)).ToHashSet()));
+            return step;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ViewerLogger.Warn("Overview", $"{part.Phase} read failed, leaving it off the cards: {ex.Message}");
+            kept?.Set(part.Phase, null);
             return null;
         }
     }
@@ -108,13 +155,15 @@ internal static class FleetOverviewLoad
         IReadOnlyList<IReadOnlyList<DarlingServer>> lanes,
         ViewerReadFanOut.Scope readFanOut,
         List<Task<Action<ServerSummaryItem>?>> extras,
+        IReadOnlyList<KeptStep?> earlier,
         bool progressive,
         Action<IReadOnlyList<ServerSummaryItem>>? paint,
         Action<List<ServerSummaryItem>> cardsRead,
         Action<FleetTotals?> totalsRead,
         ViewerLoadTimer? timer,
         Action<string>? slowLoadSink,
-        Dispatcher? dispatcher)
+        Dispatcher? dispatcher,
+        Action<IReadOnlyList<string>>? stillReading)
     {
         var slots = new ServerSummaryItem?[servers.Count];
         if (progressive)
@@ -153,43 +202,55 @@ internal static class FleetOverviewLoad
         IReadOnlySet<int> wholeIds = new HashSet<int>();
         var stamped = new HashSet<Task<Action<ServerSummaryItem>?>>();
 
-        /* Stamps the parts that have finished and were not stamped yet. Returns whether any part stamped something. */
-        bool StampFinishedParts()
+        void Stamp(Action<ServerSummaryItem> step, Func<DarlingServer, bool>? only = null)
         {
-            var steps = new List<Action<ServerSummaryItem>>();
-            foreach (var part in extras.Where(t => t.IsCompletedSuccessfully && stamped.Add(t)))
-            {
-                if (part.Result is { } step)
-                {
-                    steps.Add(step);
-                }
-            }
-
-            if (steps.Count == 0)
-            {
-                return false;
-            }
-
-            foreach (var server in servers.Where(s => !wholeIds.Contains(s.ServerId)))
+            foreach (var server in servers.Where(s => !wholeIds.Contains(s.ServerId) && only?.Invoke(s) != false))
             {
                 if (slots[indexOf[server.ServerId]] is { } shown)
                 {
-                    foreach (var step in steps)
+                    try
                     {
-                        try
-                        {
-                            step(shown);
-                        }
-                        catch (Exception ex)
-                        {
-                            ViewerLogger.Warn("Overview", $"stamping extras on {server.DisplayName} failed: {ex.Message}");
-                        }
+                        step(shown);
+                    }
+                    catch (Exception ex)
+                    {
+                        ViewerLogger.Warn("Overview", $"stamping extras on {server.DisplayName} failed: {ex.Message}");
                     }
                 }
             }
-
-            return true;
         }
+
+        /* Stamps the parts that have finished and were not stamped yet. A failed part takes off the earlier fact its cards were given.
+           Returns whether any card changed. */
+        bool StampFinishedParts()
+        {
+            var changed = false;
+            for (var i = 0; i < extras.Count; i++)
+            {
+                if (!extras[i].IsCompletedSuccessfully || !stamped.Add(extras[i]))
+                {
+                    continue;
+                }
+
+                if (extras[i].Result is { } step)
+                {
+                    Stamp(step);
+                    changed = true;
+                }
+                else if (earlier[i] is not null)
+                {
+                    Stamp(reads.Extras[i].Clear);
+                    changed = true;
+                }
+            }
+
+            return changed;
+        }
+
+        /* The parts still being read that have no earlier fact to show meanwhile. */
+        void SayStillReading() => stillReading?.Invoke(fleet is null
+            ? []
+            : reads.Extras.Where((_, i) => !stamped.Contains(extras[i]) && earlier[i] is null).Select(part => part.Label).ToList());
 
         try
         {
@@ -218,6 +279,15 @@ internal static class FleetOverviewLoad
                fleet read returned whole already carries them. */
             wholeIds = fleet.Whole;
             StampFinishedParts();
+
+            /* #13911: a part still reading shows its last good fact until it ends, on the servers that fact was read for. */
+            for (var i = 0; i < extras.Count; i++)
+            {
+                if (!stamped.Contains(extras[i]) && earlier[i] is { } last)
+                {
+                    Stamp(last.Step, last.Covers);
+                }
+            }
 
             if (progressive)
             {
@@ -254,6 +324,7 @@ internal static class FleetOverviewLoad
         readFanOut.Release();
 
         var built = Snapshot(slots);
+        SayStillReading();
         Run(timer, "show the cards", () => cardsRead(built));
 
         var totals = await totalsReading;
@@ -271,7 +342,7 @@ internal static class FleetOverviewLoad
         }
 
         /* #11968: a part that was still reading when the cards and the totals went out stamps its fact when it lands, and the cards and the roll-up are
-           shown again with it. A part that never lands (it ends at its read deadline, failed) leaves only its own fact off. */
+           shown again with it. A part that fails leaves only its own fact off. */
         if (fleet is not null)
         {
             var late = extras.Where(t => !stamped.Contains(t)).ToList();
@@ -279,7 +350,9 @@ internal static class FleetOverviewLoad
             {
                 var landed = await Task.WhenAny(late);
                 late.Remove(landed);
-                if (StampFinishedParts())
+                var changed = StampFinishedParts();
+                SayStillReading();
+                if (changed || stillReading is not null)
                 {
                     var withFact = Snapshot(slots);
                     Run(null, "show the cards", () => cardsRead(withFact));

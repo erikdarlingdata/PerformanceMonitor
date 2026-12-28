@@ -1795,12 +1795,29 @@ public partial class MainWindow : Window
                 return new FleetOverviewLoad.FleetCards(read.Cards, read.Whole);
             },
             [
-                new FleetOverviewLoad.ExtrasPart("extras identity capacity", ids => service.ReadIdentityCapacityExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras database states", ids => service.ReadDatabaseStatesExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras pg instance", ids => service.ReadPgInstanceExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras pg capacity", ids => service.ReadPgCapacityExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras agent alerts", ids => service.ReadAgentAlertGapsExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
-                new FleetOverviewLoad.ExtrasPart("extras database protection", ids => service.ReadDatabaseProtectionExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc)),
+                new FleetOverviewLoad.ExtrasPart("extras identity capacity", ids => service.ReadIdentityCapacityExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card => card.IdentityCapacity = null, "identity capacity"),
+                new FleetOverviewLoad.ExtrasPart("extras database states", ids => service.ReadDatabaseStatesExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card => card.DatabaseStates = null, "database states"),
+                /* A fleet with no PostgreSQL server has neither part to read, or to name as still loading. */
+                .. list.Any(s => s.IsPostgres)
+                    ? new[]
+                    {
+                    new FleetOverviewLoad.ExtrasPart("extras pg instance", ids => service.ReadPgInstanceExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc),
+                        card => card.PgInstance = null, "PostgreSQL instance readings"),
+                    new FleetOverviewLoad.ExtrasPart("extras pg capacity", ids => service.ReadPgCapacityExtraAsync(ids.Where(s => s.IsPostgres).Select(s => s.ServerId).ToList(), nowUtc),
+                        card => card.PgCapacity = null, "PostgreSQL capacity"),
+                    }
+                    : [],
+                new FleetOverviewLoad.ExtrasPart("extras agent alerts", ids => service.ReadAgentAlertGapsExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card => card.AgentAlertGaps = [], "agent alerts"),
+                new FleetOverviewLoad.ExtrasPart("extras database protection", ids => service.ReadDatabaseProtectionExtraAsync(ids.Select(s => s.ServerId).ToList(), nowUtc),
+                    card =>
+                    {
+                        card.DatabaseProtectionChipValue = null;
+                        card.DatabaseProtectionOverdueCount = 0;
+                        card.DatabaseProtectionChipDetail = null;
+                    }, "database protection"),
             ],
             async (server, deadlockTiers, blockingTiers) =>
             {
@@ -1852,7 +1869,9 @@ public partial class MainWindow : Window
             },
             progressive ? _overviewFirstOpen.Take() : null,
             OverviewSlowLoadSink,
-            Dispatcher);
+            Dispatcher,
+            service.OverviewFacts,
+            parts => FleetStillReadingText.Text = FleetOverviewLoadingText.StillReading(parts));
 
         SetTabStatus(OverviewTab, $"overview: refreshed {ViewerTimeHelper.RefreshedStamp()}");
     }
@@ -1874,6 +1893,7 @@ public partial class MainWindow : Window
         /* #2753 review: the all-clear line must not claim "All N healthy" while some of those N have no
            summary this cycle at all (IsAllClear, not HasProblems, is the gate) — and that gap gets its own
            line rather than being silently absorbed into either the healthy or the all-clear text. */
+        FleetStillReadingText.Visibility = FleetStillReadingText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         FleetUnknownStatusText.Visibility = rollup.UnknownCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup) ? Visibility.Visible : Visibility.Collapsed;
     }

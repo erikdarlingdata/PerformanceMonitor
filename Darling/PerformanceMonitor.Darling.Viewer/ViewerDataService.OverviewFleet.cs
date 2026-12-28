@@ -429,6 +429,9 @@ CROSS JOIN LATERAL
     /// A test swaps it to watch the reads.</summary>
     internal ViewerExtrasGate ExtrasGate { get; set; } = ViewerExtrasGate.Shared;
 
+    /// <summary>#13911: this store's last good extras, shown on a reload's cards while they are read again.</summary>
+    internal FleetOverviewLoad.KeptFacts OverviewFacts { get; } = new();
+
     /// <summary>The identity-capacity chip of every server in <paramref name="serverIds"/>, from one scan read, one snapshot read and one exclusions read.</summary>
     public async Task<Action<ServerSummaryItem>> ReadIdentityCapacityExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
@@ -529,12 +532,11 @@ CROSS JOIN LATERAL
 
         return card =>
         {
-            if (chips.TryGetValue(card.ServerId, out var chip))
-            {
-                card.DatabaseProtectionChipValue = chip.Value;
-                card.DatabaseProtectionOverdueCount = chip.Count;
-                card.DatabaseProtectionChipDetail = chip.Detail;
-            }
+            /* A server with no chip is cleared: the card may hold the earlier read's (#13911). */
+            var chip = chips.GetValueOrDefault(card.ServerId);
+            card.DatabaseProtectionChipValue = chip.Value;
+            card.DatabaseProtectionOverdueCount = chip.Count;
+            card.DatabaseProtectionChipDetail = chip.Detail;
         };
     }
 
