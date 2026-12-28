@@ -52,7 +52,7 @@ public enum DagHealthJudgement
 /// <para>Three alerts per LINK (DAG name and member AG, never a server), each with a recovery notice: <b>Distributed AG Link
 /// Disconnected</b>, <b>Distributed AG Link Not Healthy</b> (NOT_HEALTHY or PARTIALLY_HEALTHY) and <b>Distributed AG Lag</b>
 /// (worst database <c>secondary_lag_seconds</c> reaches the AG lag threshold).</para>
-/// <para>The global primary and forwarder both report a link, so each DAG is judged from ONE monitored server
+/// <para>The global primary and forwarder both report a link, so each link is judged from ONE monitored server
 /// (<see cref="ClassifyVantage"/>, the rule of <see cref="AgAlertPolicy.ClassifyVantage"/>, #1696): the global primary wins,
 /// and a tie keeps the incumbent.</para>
 /// </summary>
@@ -68,15 +68,8 @@ public static class DagAlertPolicy
     /// <summary>The separator of a link key (U+001F): DAG and AG names are delimited identifiers and may hold any printable character.</summary>
     public const char KeySeparator = '\u001f';
 
-    /// <summary>The state key of one link. No server in it, so authority can move between the reporting servers without re-baselining.</summary>
+    /// <summary>The names of one link. Unrelated groups can share them, so alert state is keyed by <see cref="DagLinkKeys"/>.</summary>
     public static string LinkKey(string dagName, string memberAgName) => dagName + KeySeparator + memberAgName;
-
-    /// <summary>Renders a <see cref="LinkKey"/> as "DAG 'x' member AG 'y'" for a recovery message. A key of another shape is returned as is.</summary>
-    public static string DescribeLinkKey(string key)
-    {
-        var parts = key.Split(KeySeparator);
-        return parts.Length == 2 ? $"distributed AG '{parts[0]}' member AG '{parts[1]}'" : key;
-    }
 
     public static bool IsDisconnected(string? connectedStateDesc) => AgAlertPolicy.IsDisconnected(connectedStateDesc);
 
@@ -199,8 +192,8 @@ public static class DagAlertPolicy
             ? $"Link to {link.MemberAgName} in distributed AG {link.DagName} is STILL disconnected"
             : $"Link to {link.MemberAgName} in distributed AG {link.DagName} is disconnected";
 
-    public static string ReconnectedDetail(string linkKey) =>
-        $"{DescribeLinkKey(linkKey)}: the link is connected again. The forwarder is still behind by whatever accumulated " +
+    public static string ReconnectedDetail(string dagName, string memberAgName) =>
+        $"distributed AG '{dagName}' member AG '{memberAgName}': the link is connected again. The forwarder is still behind by whatever accumulated " +
         "while it was gone, so watch its send and redo queues drain before you count it as caught up.";
 
     public static string NotHealthyDetail(DagLinkReading link, bool repeat, int refireMinutes) =>
@@ -217,8 +210,8 @@ public static class DagAlertPolicy
     public static string NotHealthyShort(DagLinkReading link) =>
         $"Link to {link.MemberAgName} in distributed AG {link.DagName} is {link.SynchronizationHealthDesc}";
 
-    public static string HealthyAgainDetail(string linkKey) =>
-        $"{DescribeLinkKey(linkKey)}: synchronization health is HEALTHY again.";
+    public static string HealthyAgainDetail(string dagName, string memberAgName) =>
+        $"distributed AG '{dagName}' member AG '{memberAgName}': synchronization health is HEALTHY again.";
 
     public static string LagReason(DagLagReading worst, int thresholdSeconds) =>
         $"Distributed availability group '{worst.DagName}': database {worst.DatabaseName} on the link to member group " +
@@ -237,6 +230,6 @@ public static class DagAlertPolicy
         "network between the two sites, the forwarder's redo thread, and whether the global primary is generating log faster than " +
         "the link can ship it.";
 
-    public static string LagRecoveredDetail(string linkKey) =>
-        $"{DescribeLinkKey(linkKey)} has caught up";
+    public static string LagRecoveredDetail(string dagName, string memberAgName) =>
+        $"distributed AG '{dagName}' member AG '{memberAgName}' has caught up";
 }

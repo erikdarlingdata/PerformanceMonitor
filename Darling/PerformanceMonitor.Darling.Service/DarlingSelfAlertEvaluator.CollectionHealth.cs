@@ -1681,8 +1681,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
     }
 
     /// <summary>
-    /// The distributed AG link alerts (#12342), per link. Only the authoritative server judges a DAG
-    /// (<see cref="IsDagAuthoritativeFor(int, string, IReadOnlyList{DagLinkReading}, DateTime)"/>), so each link alerts
+    /// The distributed AG link alerts (#12342), per link. Only the authoritative server judges a link
+    /// (<see cref="IsDagAuthoritativeFor(int, string, string, IReadOnlyList{DagLinkReading}, DateTime)"/>), so each link alerts
     /// once. A NULL or unknown state neither fires nor clears. Gated on the master switch and <c>notify_ag_health</c>.
     /// </summary>
     internal async Task ApplyDagLinkHealthAsync(
@@ -1698,6 +1698,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             return;
         }
 
+        if (IsStaleSweep(serverId, sweepGeneration))
+        {
+            return;
+        }
+
+        ReleaseUnreportedDagLinks(serverId, links);
+
         foreach (var link in links)
         {
             if (IsStaleSweep(serverId, sweepGeneration))
@@ -1705,12 +1712,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 return;
             }
 
-            if (!IsDagAuthoritativeFor(serverId, link.DagName, links, snapshotUtc ?? _utcNow()))
+            var key = _dagLinkKeys.For(serverId, link.DagName, link.MemberAgName, link.EndpointUrl);
+            if (!IsDagAuthoritativeFor(serverId, key, link.DagName, links, snapshotUtc ?? _utcNow()))
             {
                 continue;
             }
 
-            var key = DagAlertPolicy.LinkKey(link.DagName, link.MemberAgName);
             var now = _utcNow();
 
             /* --- 1. Disconnected. --- */
@@ -1746,7 +1753,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         await RecordResolutionAsync(new AlertResolution(
                             Key(serverId), serverName, DagLinkDisconnectedMetric,
                             DagAlertPolicy.LinkReconnectedMetric,
-                            $"{serverName}: {DagAlertPolicy.ReconnectedDetail(key)}"), cancellationToken);
+                            $"{serverName}: {DagAlertPolicy.ReconnectedDetail(link.DagName, link.MemberAgName)}"), cancellationToken);
                     }
                 }
             }
@@ -1780,7 +1787,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     await RecordResolutionAsync(new AlertResolution(
                         Key(serverId), serverName, DagLinkNotHealthyMetric,
                         DagAlertPolicy.LinkHealthyMetric,
-                        $"{serverName}: {DagAlertPolicy.HealthyAgainDetail(key)}"), cancellationToken);
+                        $"{serverName}: {DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName)}"), cancellationToken);
                 }
             }
         }
@@ -1789,7 +1796,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// <summary>
     /// The database grain of the distributed AG alerts (#12342): "Distributed AG Lag" fires when the worst
     /// <c>secondary_lag_seconds</c> on a link reaches <c>ag_lag_alert_seconds</c> (0 = off) and recovers once the link is measured
-    /// under it. Only the newest snapshot counts. This defers to the incumbent the link grain chose, or claims the group at the
+    /// under it. Only the newest snapshot counts. This defers to the incumbent the link grain chose, or claims the link at the
     /// weakest vantage when nothing has.
     /// </summary>
     internal async Task ApplyDagLagAsync(
@@ -1815,12 +1822,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
 
             var first = group.First();
-            if (!IsDagAuthoritativeFor(serverId, first.DagName, snapshotUtc ?? _utcNow()))
+            var key = _dagLinkKeys.Last(serverId, first.DagName, first.MemberAgName);
+            if (!IsDagAuthoritativeFor(serverId, key, snapshotUtc ?? _utcNow()))
             {
                 continue;
             }
 
-            var key = group.Key;
             var judgement = DagAlertPolicy.JudgeLag(group, threshold, out var worst);
             if (judgement == AgSyncJudgement.Behind)
             {
@@ -1850,7 +1857,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                     await RecordResolutionAsync(new AlertResolution(
                         Key(serverId), serverName, DagLagMetric,
                         DagAlertPolicy.LagRecoveredMetric,
-                        $"{serverName}: {DagAlertPolicy.LagRecoveredDetail(key)}"), cancellationToken);
+                        $"{serverName}: {DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName)}"), cancellationToken);
                 }
             }
         }
@@ -1869,14 +1876,31 @@ internal sealed partial class DarlingSelfAlertEvaluator
         return context;
     }
 
-    /// <summary>Whether <paramref name="serverId"/> judges <paramref name="dagName"/> right now (#12342): the first server to report it
-    /// claims it, a strictly better vantage (the global primary) takes over, and a tie keeps the incumbent, as for an AG.</summary>
-    private bool IsDagAuthoritativeFor(int serverId, string dagName, IReadOnlyList<DagLinkReading> snapshot, DateTime seenUtc) =>
-        Claim(_dagAuthority, dagName, serverId, DagAlertPolicy.ClassifyVantage(snapshot, dagName), seenUtc);
+    /// <summary>Gives up this server's claims on links its newest snapshot no longer has. After a failover the old global primary reports
+    /// only its own member, and its old claim on the other one would keep the new primary from judging it (#13882). Servers are judged in
+    /// parallel, so a claim goes only while it is still this server's.</summary>
+    private void ReleaseUnreportedDagLinks(int serverId, IReadOnlyList<DagLinkReading> links)
+    {
+        var reported = links
+            .Select(l => _dagLinkKeys.For(serverId, l.DagName, l.MemberAgName, l.EndpointUrl))
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var claim in _dagAuthority)
+        {
+            if (claim.Value.ServerId == serverId && !reported.Contains(claim.Key))
+            {
+                _dagAuthority.TryRemove(claim);
+            }
+        }
+    }
+
+    /// <summary>Whether <paramref name="serverId"/> judges the link <paramref name="key"/> right now (#12342): the first server to report
+    /// it claims it, a strictly better vantage (the global primary) takes over, and a tie keeps the incumbent, as for an AG.</summary>
+    private bool IsDagAuthoritativeFor(int serverId, string key, string dagName, IReadOnlyList<DagLinkReading> snapshot, DateTime seenUtc) =>
+        Claim(_dagAuthority, key, serverId, DagAlertPolicy.ClassifyVantage(snapshot, dagName), seenUtc);
 
     /// <summary>The database-grain check: defers to the incumbent the link grain chose, or claims at the weakest vantage.</summary>
-    private bool IsDagAuthoritativeFor(int serverId, string dagName, DateTime seenUtc) =>
-        Claim(_dagAuthority, dagName, serverId, null, seenUtc);
+    private bool IsDagAuthoritativeFor(int serverId, string key, DateTime seenUtc) =>
+        Claim(_dagAuthority, key, serverId, null, seenUtc);
 
     /// <summary>A claim carries the time of its server's last fresh snapshot, and any reporting server takes over once that is older
     /// than <see cref="SettingsStaleWindow"/>, so an offline claimant doesn't leave the group unjudged (#12638).
@@ -1925,7 +1949,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             links.Add(new DagLinkReading(
                 row.DagName, row.MemberAgName, row.RoleDesc, row.ConnectedStateDesc, row.SynchronizationHealthDesc,
-                row.IsLocal, row.LastConnectErrorDescription));
+                row.IsLocal, row.LastConnectErrorDescription, row.EndpointUrl));
         }
 
         return (newest, links);
