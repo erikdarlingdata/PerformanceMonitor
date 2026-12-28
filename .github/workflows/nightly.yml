@@ -2812,30 +2812,34 @@ jobs:
           fi
           echo "Windows and Linux versions match: ${windows_version}"
 
-      # GitHub refuses this token (HTTP 403) a tag or release on a commit whose workflow files differ from dev's tip.
-      # The tag moves first, so a refusal stops the job while the previous nightly release is still up.
-      - name: Point the nightly tag at the built commit
+      # GitHub refuses this token (HTTP 403) a tag or release on a commit whose workflow files differ from dev's tip, so a
+      # throwaway tag asks before the previous release is deleted. A re-run of an older build must not replace a newer nightly.
+      - name: Check that this commit can become the nightly
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SHA: ${{ steps.commit.outputs.SHA }}
         shell: bash
         run: |
           set -euo pipefail
-          refs="repos/${GITHUB_REPOSITORY}/git/refs"
+          repo="repos/${GITHUB_REPOSITORY}"
           if [ -n "$(git ls-remote --tags origin refs/tags/nightly)" ]; then
-            moved=(-X PATCH "${refs}/tags/nightly" -F force=true)
-          else
-            moved=("${refs}" -f ref=refs/tags/nightly)
+            newer="$(gh api "${repo}/compare/${SHA}...nightly" --jq .status)"
+            if [ "${newer}" = "ahead" ]; then
+              echo "::error::The published nightly is newer than ${SHA}. Start a fresh nightly run."
+              exit 1
+            fi
           fi
-          if ! gh api "${moved[@]}" -f sha="${SHA}" --silent; then
-            echo "::error::GitHub refused the nightly tag on ${SHA}. If a workflow file changed on dev since this build started, start a fresh nightly run."
+          probe="nightly-check-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if ! gh api "${repo}/git/refs" -f ref="refs/tags/${probe}" -f sha="${SHA}" --silent; then
+            echo "::error::GitHub refused a tag on ${SHA}. If a workflow file changed on dev since this build started, start a fresh nightly run."
             exit 1
           fi
+          gh api -X DELETE "${repo}/git/refs/tags/${probe}"
 
       - name: Delete previous nightly release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release delete nightly --yes || true
+        run: gh release delete nightly --yes --cleanup-tag || true
 
       - name: Create nightly release
         env:
