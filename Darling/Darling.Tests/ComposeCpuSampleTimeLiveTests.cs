@@ -52,10 +52,10 @@ public sealed class ComposeCpuSampleTimeLiveTests
                 await SeedAsync(connection, source, Hour.AddMinutes(50), Hour.AddMinutes(minute), minute < -4 ? 90 : minute < 0 ? 45 : 10, ct);
             }
 
-            /* The next collection stores the five samples at 90 again, a second later by the monitored server's recomputed clock. */
+            /* The next collection stores the five samples at 90 again. SQL Server's stamps are recomputed on each read, so they come a second later. */
             for (var minute = -9; minute < -4; minute++)
             {
-                await SeedAsync(connection, source, Hour.AddMinutes(51), Hour.AddMinutes(minute).AddSeconds(1), 90, ct);
+                await SeedAsync(connection, source, Hour.AddMinutes(51), Hour.AddMinutes(minute).AddSeconds(engine == "postgres" ? 0 : 1), 90, ct);
             }
 
             await SeedAsync(connection, source, Hour.AddMinutes(51), Hour.AddMinutes(51), 10, ct);

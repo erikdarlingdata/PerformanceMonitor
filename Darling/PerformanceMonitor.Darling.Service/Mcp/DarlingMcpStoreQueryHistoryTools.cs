@@ -511,7 +511,7 @@ GROUP BY f.queryid";
     private static double Round(double value) => Math.Round(value, 2);
 
     private static double? Mean(double? total, long? calls) =>
-        total is double t && calls is long c && c > 0 ? Math.Round(t / c, 3) : null;
+        total is double t && calls is long c && c > 0 ? TrendPayloads.RoundRate(t / c, 3) : null;
 
     private static object CapturesShape(CaptureSummary c) => new
     {

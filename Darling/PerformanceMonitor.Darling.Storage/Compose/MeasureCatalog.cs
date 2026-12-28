@@ -236,6 +236,11 @@ public sealed record ComposeMeasure
     /// captures (#8573, #12594). A panel grouped by the row's own dimension still reads each one's own value.</summary>
     public bool SumPerCapture { get; init; }
 
+    /// <summary>For a source whose rows carry the time they were measured at, which can be hours before they were stored: the relation a raw
+    /// panel reads instead of the table, from the window's start and end placeholders and a server predicate on the alias <c>f</c> (null for
+    /// every server). It gives the measured time as the source's time column, and every column a measure of the source names.</summary>
+    public Func<string, string, string?, string>? MeasuredRows { get; init; }
+
     /// <summary>The collector stores -1 in this column for a value it could not measure (#12594). The compiler reads that -1 as NULL, so
     /// panels, alert rules and backtests all see no data. A real 0 stays 0 and the stored rows do not change.</summary>
     public bool MinusOneIsNoData { get; init; }
@@ -691,14 +696,14 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "sqlserver_cpu_utilization", DisplayName = "SQL Server CPU %", Category = CatCpu, SourceTable = "cpu_utilization_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "sqlserver_cpu_utilization",
+            Archetype = MeasureArchetype.Gauge, Column = "sqlserver_cpu_utilization", MeasuredRows = CpuSampleTimeSql.PanelRows,
             NativeUnit = "percent", DefaultUnit = "percent", UnitFamily = FamilyPercent,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },
         new ComposeMeasure
         {
             Key = "other_process_cpu_utilization", DisplayName = "Other-process CPU %", Category = CatCpu, SourceTable = "cpu_utilization_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "other_process_cpu_utilization",
+            Archetype = MeasureArchetype.Gauge, Column = "other_process_cpu_utilization", MeasuredRows = CpuSampleTimeSql.PanelRows,
             NativeUnit = "percent", DefaultUnit = "percent", UnitFamily = FamilyPercent,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },
@@ -1532,28 +1537,28 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "pg_acu_utilization_pct", DisplayName = "ACU utilization %", Category = CatPgCpu, SourceTable = "pg_cpu_utilization",
-            Archetype = MeasureArchetype.Gauge, Column = "acu_utilization_percent",
+            Archetype = MeasureArchetype.Gauge, Column = "acu_utilization_percent", MeasuredRows = DarlingPgCpuUtilizationReader.PanelRows,
             NativeUnit = "percent", DefaultUnit = "percent", UnitFamily = FamilyPercent,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },
         new ComposeMeasure
         {
             Key = "pg_cpu_pct", DisplayName = "CPU % of allocated capacity (attribution only)", Category = CatPgCpu, SourceTable = "pg_cpu_utilization",
-            Archetype = MeasureArchetype.Gauge, Column = "cpu_percent",
+            Archetype = MeasureArchetype.Gauge, Column = "cpu_percent", MeasuredRows = DarlingPgCpuUtilizationReader.PanelRows,
             NativeUnit = "percent", DefaultUnit = "percent", UnitFamily = FamilyPercent,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },
         new ComposeMeasure
         {
             Key = "pg_serverless_capacity_acu", DisplayName = "Serverless capacity (ACU)", Category = CatPgCpu, SourceTable = "pg_cpu_utilization",
-            Archetype = MeasureArchetype.Gauge, Column = "serverless_capacity_acu",
+            Archetype = MeasureArchetype.Gauge, Column = "serverless_capacity_acu", MeasuredRows = DarlingPgCpuUtilizationReader.PanelRows,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },
         new ComposeMeasure
         {
             Key = "pg_max_configured_acu", DisplayName = "Max configured capacity (ACU)", Category = CatPgCpu, SourceTable = "pg_cpu_utilization",
-            Archetype = MeasureArchetype.Gauge, Column = "max_configured_acu",
+            Archetype = MeasureArchetype.Gauge, Column = "max_configured_acu", MeasuredRows = DarlingPgCpuUtilizationReader.PanelRows,
             NativeUnit = "count", DefaultUnit = "count", UnitFamily = FamilyCount,
             DefaultTimeAgg = ComposeAggregate.Max, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },

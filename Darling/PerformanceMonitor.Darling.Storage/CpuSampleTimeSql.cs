@@ -29,6 +29,65 @@ public static class CpuSampleTimeSql
     /// A stamp can be this far after its own <c>collection_time</c>, so the read starts this long before the window.</summary>
     public const int NewestSampleToleranceSeconds = 120;
 
+    /// <summary>Two ring buffer samples this close are one record stored twice: records are a minute apart, and a stored stamp drifts by
+    /// seconds between two reads. An Azure SQL Database stamp is exact, so there only the same stamp is a copy.</summary>
+    public const int StoredCopySeconds = 20;
+
+    /// <summary>The time a stamp was measured at, from <c>stamped.stamp</c> and <c>stamped.ahead</c>.</summary>
+    private static string PlacedTime(string engineEdition) => string.Create(CultureInfo.InvariantCulture, $"""
+        stamped.stamp - INTERVAL '1 second' * (CASE
+                    WHEN {engineEdition} = 5 THEN 0
+                    WHEN ABS(stamped.ahead - 900 * ROUND(stamped.ahead / 900)) <= {NewestSampleToleranceSeconds} THEN 900 * ROUND(stamped.ahead / 900)
+                    ELSE stamped.ahead
+                END)::double precision
+        """);
+
+    /// <summary>A stamp, and how far its collection's newest stamp is ahead of <c>collection_time</c>, over the window <c>batch</c>.</summary>
+    private const string StampColumns = """
+        COALESCE(sample_time_utc, sample_time) AS stamp,
+                    EXTRACT(EPOCH FROM (
+                        CASE WHEN sample_time_utc IS NULL THEN MAX(sample_time) OVER batch ELSE MAX(sample_time_utc) OVER batch END
+                            - collection_time)) AS ahead
+        """;
+
+    /// <summary>The rows of a composed panel (#13879): every server's samples in <c>[start, end]</c>, a stored copy left out, with the time
+    /// each was measured at as <c>collection_time</c>.</summary>
+    /// <param name="start">The window start's placeholder.</param>
+    /// <param name="end">The window end's placeholder.</param>
+    /// <param name="serverScope">A predicate on the stored row under the alias <c>f</c>, or null for every server.</param>
+    public static string PanelRows(string start, string end, string? serverScope) => string.Create(CultureInfo.InvariantCulture, $"""
+        (
+            SELECT spaced.server_id, spaced.server_name, spaced.measured_at AS collection_time,
+                spaced.sqlserver_cpu_utilization, spaced.other_process_cpu_utilization
+            FROM
+            (
+                SELECT placed.*,
+                    placed.measured_at - LAG(placed.measured_at) OVER (PARTITION BY placed.server_id ORDER BY placed.measured_at, placed.stored_at) AS since_previous
+                FROM
+                (
+                    SELECT stamped.server_id, stamped.server_name, stamped.stored_at, reg.sql_engine_edition,
+                        {PlacedTime("reg.sql_engine_edition")} AS measured_at,
+                        stamped.sqlserver_cpu_utilization, stamped.other_process_cpu_utilization
+                    FROM
+                    (
+                        SELECT f.server_id, f.server_name, f.collection_time AS stored_at,
+                            {StampColumns},
+                            f.sqlserver_cpu_utilization, f.other_process_cpu_utilization
+                        FROM collect.cpu_utilization_stats AS f
+                        WHERE f.collection_time >= {start}::timestamp - INTERVAL '{NewestSampleToleranceSeconds} seconds'
+                        AND   f.collection_time <= {end}::timestamp + INTERVAL '{LongestCatchup.TotalHours} hours'{(serverScope is null ? "" : $"\n                        AND   {serverScope}")}
+                        WINDOW batch AS (PARTITION BY f.server_id, f.collection_time)
+                    ) AS stamped
+                    LEFT JOIN collect.servers AS reg ON reg.server_id = stamped.server_id
+                ) AS placed
+                WHERE placed.measured_at >= {start}
+                AND   placed.measured_at <= {end}
+            ) AS spaced
+            WHERE spaced.since_previous IS NULL
+            OR    spaced.since_previous > INTERVAL '1 second' * (CASE WHEN spaced.sql_engine_edition = 5 THEN 0 ELSE {StoredCopySeconds} END)
+        )
+        """);
+
     /// <summary>The samples in <c>(start, end]</c>: <c>sample_time</c> in naive UTC and the two CPU columns. $1 is the server_id.</summary>
     /// <param name="start">The window start's placeholder.</param>
     /// <param name="end">The window end's placeholder.</param>
@@ -37,20 +96,13 @@ public static class CpuSampleTimeSql
         FROM
         (
             SELECT
-                stamped.stamp - INTERVAL '1 second' * (CASE
-                    WHEN (SELECT s.sql_engine_edition FROM servers AS s WHERE s.server_id = $1) = 5 THEN 0
-                    WHEN ABS(stamped.ahead - 900 * ROUND(stamped.ahead / 900)) <= {NewestSampleToleranceSeconds} THEN 900 * ROUND(stamped.ahead / 900)
-                    ELSE stamped.ahead
-                END)::double precision AS sample_time,
+                {PlacedTime("(SELECT s.sql_engine_edition FROM servers AS s WHERE s.server_id = $1)")} AS sample_time,
                 stamped.sqlserver_cpu_utilization,
                 stamped.other_process_cpu_utilization
             FROM
             (
                 SELECT
-                    COALESCE(sample_time_utc, sample_time) AS stamp,
-                    EXTRACT(EPOCH FROM (
-                        CASE WHEN sample_time_utc IS NULL THEN MAX(sample_time) OVER batch ELSE MAX(sample_time_utc) OVER batch END
-                            - collection_time)) AS ahead,
+                    {StampColumns},
                     sqlserver_cpu_utilization,
                     other_process_cpu_utilization
                 FROM cpu_utilization_stats
