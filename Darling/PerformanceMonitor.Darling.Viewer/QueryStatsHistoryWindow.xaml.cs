@@ -186,7 +186,7 @@ public partial class QueryStatsHistoryWindow : Window
             : _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, row?.QueryPlanHash, row?.PlanHandle);
 
     private string NoPlanText => QueryHashIdentity.IsUnknown(_queryHash)
-        ? "Several statements without a query hash share this row, so no plan is looked up for it."
+        ? QueryHashIdentity.SharedNoPlanText
         : "No plan stored for this query.";
 
     private async void DownloadPlan_Click(object sender, RoutedEventArgs e)

@@ -30,6 +30,9 @@ public static class QueryHashIdentity
     /// have nothing in common add up in it. The Query Heatmap's sentence (#13856).</summary>
     public const string SharedText = "-- no text: statements without a query hash of their own share this one";
 
+    /// <summary>#13865: why a plan action on such a row finds nothing.</summary>
+    public const string SharedNoPlanText = "Several statements without a query hash share this row, so no plan is looked up for it.";
+
     /// <summary>#13865: <paramref name="text"/>, or <see cref="SharedText"/> for a hash that is no statement's identity.</summary>
     public static string TextFor(string? hash, string text) => IsUnknown(hash) ? SharedText : text;
 

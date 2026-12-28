@@ -33,7 +33,11 @@ public partial class ServerTab : UserControl
     private async void DownloadQueryStatsPlan_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn || btn.DataContext is not QueryStatsRow row) return;
-        if (PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(row.QueryHash)) return;
+        if (PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(row.QueryHash))
+        {
+            MessageBox.Show(PerformanceMonitor.Common.QueryHashIdentity.SharedNoPlanText, "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
 
         btn.IsEnabled = false;
         btn.Content = "...";
