@@ -77,6 +77,7 @@ public sealed class WebDetails7729BehaviourTests
         var r = Run();
         Assert.Equal(new[] { "0.04", "0", "3.46", "13", "—", "0.063", "2,485" }, Strings(r.GetProperty("averageReads")));
         Assert.Equal(new[] { "0.0", "0.2", "5.0" }, Strings(r.GetProperty("averageReadsTicks")));
+        Assert.Equal(new[] { "<0.1", "0", "0.1", "4.2", "—" }, Strings(r.GetProperty("averageCounts")));
         Assert.Equal(
             new[]
             {

@@ -536,7 +536,7 @@ public partial class ViewerServerTab
     {
         var data = await Timed(timer, "Blocking slicer read", _dataService.GetBlockingSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         var emptyNote = data.Count == 0 ? await note.Value : null;
-        var runs = await StripRunsAsync("blocked_process_report", startUtc, endUtc, data.Count, timer);
+        var runs = await EventStripRunsAsync(EventSeries.BlockingCollectors(data.Exists(b => b.FromSnapshots)), startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
         if (!mine.OwnsStrip)
         {
@@ -555,7 +555,7 @@ public partial class ViewerServerTab
     {
         var data = await Timed(timer, "Deadlock slicer read", _dataService.GetDeadlockSlicerDataAsync(_server.ServerId, startUtc, endUtc));
         var emptyNote = data.Count == 0 ? await note.Value : null;
-        var runs = await StripRunsAsync("deadlocks", startUtc, endUtc, data.Count, timer);
+        var runs = await EventStripRunsAsync(["deadlocks"], startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
         if (!mine.OwnsStrip)
         {

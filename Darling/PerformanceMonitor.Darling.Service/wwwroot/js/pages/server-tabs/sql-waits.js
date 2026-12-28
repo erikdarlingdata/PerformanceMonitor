@@ -113,7 +113,7 @@ export async function drawWaitTrends(slot, server, ctx, checked, metric) {
 
   const failures = notes.map((n) => noticeStrip(n));
   if (!drawn.length && !failed) {
-    mount(slot, emptyStrip("None of the " + waitTypes.length + " checked waits has trend data in this window: " + firstNames(waitTypes) + "."));
+    mount(slot, emptyStrip("None of the " + waitTypes.length + " checked waits has trend data in this window: " + firstNames(waitTypes) + ". A wait collected only once has no rate yet."));
     return;
   }
   if (!drawn.length) {

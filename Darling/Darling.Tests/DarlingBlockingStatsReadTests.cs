@@ -384,6 +384,18 @@ FROM generate_series($4::timestamp, $5::timestamp, make_interval(mins => $6)) AS
             var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "failedtail", 10, end));
             Assert.Equal("181-61", Watched(root, "blocking", end));
         });
+
+        /* A failed newest run four minutes after the last good one is inside the smallest gap, so the end stays watched. */
+        await RunWindowAsync("shorttail", async (c, ds, end) =>
+        {
+            await SeedWindowAsync(c, "shorttail", end, end.AddDays(-2));
+            await SeedRunsAsync(c, "shorttail", "blocked_process_report", end.AddMinutes(-180), end.AddMinutes(-4), 1);
+            await WindowFloorLiveHarness.SeedRunAsync(c, WindowName("shorttail"), "blocked_process_report", "ERROR", end.AddMinutes(-1), TestContext.Current.CancellationToken);
+            await SeedBprAsync(c, "shorttail", end.AddMinutes(-100), end.AddMinutes(-99));
+
+            var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "shorttail", 10, end));
+            Assert.Equal("180-0", Watched(root, "blocking", end));
+        });
     }
 
     /// <summary>A series the DMV snapshots answered was watched while either blocking collector ran. A collector that started late or stopped

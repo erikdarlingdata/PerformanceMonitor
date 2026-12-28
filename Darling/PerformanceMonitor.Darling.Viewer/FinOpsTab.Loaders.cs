@@ -182,6 +182,11 @@ public partial class FinOpsTab
     {
         var server = _server;
         var token = _finopsUtilizationLoads.Begin();
+        if (ReadParts[FinOpsSummaryContent].Loading(server.ServerId))
+        {
+            FinOpsProvisioningStatusBorder.Visibility = Visibility.Collapsed;
+        }
+
         bool Picked() => IsPicked(server);
 
         UtilizationEfficiencyRow? data = null;
@@ -299,6 +304,7 @@ public partial class FinOpsTab
         FinOpsProvisioningTrendCard.Visibility = data is null ? Visibility.Collapsed : Visibility.Visible;
         if (data == null)
         {
+            FinOpsProvisioningStatusBorder.Visibility = Visibility.Visible;
             FinOpsProvisioningStatusText.Text = "No Data";
             FinOpsProvisioningStatusBorder.Background = new SolidColorBrush(Colors.Gray);
             FinOpsAvgCpuText.Text = FinOpsP95CpuText.Text = FinOpsMaxCpuText.Text = FinOpsCpuSamplesText.Text = "-";
@@ -322,6 +328,7 @@ public partial class FinOpsTab
         FinOpsUtilizationContent.Visibility = Visibility.Visible;
 
         /* An empty status is "no verdict" (no CPU sample in the window), not a blank label. */
+        FinOpsProvisioningStatusBorder.Visibility = Visibility.Visible;
         FinOpsProvisioningStatusText.Text = ProvisioningVerdict.StatusLabel(data.ProvisioningStatus, data.CpuSamples);
         switch (data.ProvisioningStatus)
         {

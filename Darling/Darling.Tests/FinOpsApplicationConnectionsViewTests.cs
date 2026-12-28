@@ -253,7 +253,7 @@ public sealed class FinOpsApplicationConnectionsViewLiveTests
             await c.OpenAsync(ct);
             await DarlingMcpTestData.ExecAsync(c, ct,
                 @"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count)
-                  VALUES ($1, $2, $3, $4, 'Burst', 100, 6, 84, 10)", CollectionIdGenerator.Next(), seedNow.AddMinutes(-60), EmptyServerId, EmptyServerName);
+                  VALUES ($1, $2, $3, $4, 'Burst', 100, 6, 84, 1)", CollectionIdGenerator.Next(), seedNow.AddMinutes(-60), EmptyServerId, EmptyServerName);
             async Task Run(int minutesBack, string collector, string status, int rows) => await DarlingMcpTestData.ExecAsync(c, ct,
                 "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1, $2, $3, $4, $5, 5, $6, $7)",
                 CollectionIdGenerator.Next(), EmptyServerId, EmptyServerName, collector, seedNow.AddMinutes(-minutesBack), status, rows);
@@ -266,8 +266,8 @@ public sealed class FinOpsApplicationConnectionsViewLiveTests
 
         using var tool = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(ds, "application_connections", EmptyServerName, 24, 10, cancellationToken: ct));
         var row = Assert.Single(tool.RootElement.GetProperty("rows").EnumerateArray());
-        /* 100, 6, 84 and 10 over 24 captures. */
-        Assert.Equal([4.2m, 0.3m, 3.5m, 0.4m],
+        /* 100, 6, 84 and 1 over 24 captures. The last one is under 0.05 and is not 0 (#13834). */
+        Assert.Equal([4.2m, 0.3m, 3.5m, 0.04166667m],
             new[] { "avg_connections", "avg_running", "avg_sleeping", "avg_dormant" }.Select(n => row.GetProperty(n).GetDecimal()));
         Assert.Equal((100L, 1L), (row.GetProperty("max_connections").GetInt64(), row.GetProperty("sample_count").GetInt64()));
     }

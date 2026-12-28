@@ -55,6 +55,7 @@ out.num1 = [1, 309, 2485, 1.5, 309.04, 0, null, 12.25].map((v) => util.FORMATTER
 
 /* #13324: an average of reads, and what each shipped average reads column prints for 0.04. */
 out.averageReads = [0.04, 0, 3.456, 12.6, null, 0.0625, 2485.4].map((v) => util.applyFormat("avgreads", v));
+out.averageCounts = [0.0417, 0, 0.06, 4.2, null].map((v) => util.applyFormat("avgcount", v));
 out.averageReadsTicks = [0, 0.2, 5].map((v) => util.applyFormat("avgreads", v, { step: 0.2 }));
 const shared = await imp("pages/server-tabs/shared.js");
 const columnLists = {

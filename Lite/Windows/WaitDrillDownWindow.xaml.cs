@@ -27,6 +27,7 @@ namespace PerformanceMonitorLite.Windows;
 public partial class WaitDrillDownWindow : Window
 {
     private readonly LocalDataService _dataService;
+    private readonly bool _isAzureSqlDb;
     private readonly int _serverId;
     private readonly string _waitType;
     private readonly int _hoursBack;
@@ -53,7 +54,8 @@ public partial class WaitDrillDownWindow : Window
         TimeZoneInfo displayZone,
         DateTime? fromDate = null,
         DateTime? toDate = null,
-        string? connectionString = null)
+        string? connectionString = null,
+        bool isAzureSqlDb = false)
     {
         InitializeComponent();
         /* Opens taller than a 768 screen's work area, so cap it to the work area of the monitor it is on the way the Add Server
@@ -68,6 +70,7 @@ public partial class WaitDrillDownWindow : Window
         _fromDate = fromDate;
         _toDate = toDate;
         _connectionString = connectionString;
+        _isAzureSqlDb = isAzureSqlDb;
 
         _planActions = new PlanNavigationController(
             this,
@@ -415,6 +418,47 @@ public partial class WaitDrillDownWindow : Window
         await _planActions.ViewPlanAsync(
             () => FetchSnapshotPlanAsync(row),
             $"Est Plan - SPID {row.SessionId}", row.QueryText);
+    }
+
+    /// <summary>A row without query text has nothing to build a script from, so its menu leaves the entry out (#13834).</summary>
+    private void ContextMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        foreach (var item in ((ContextMenu)sender).Items.OfType<MenuItem>().Where(i => i.Tag is "ReproScript"))
+        {
+            item.Visibility = (ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is QuerySnapshotRow { QueryText.Length: > 0 }
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>The newest "Copy Repro Script" click: a plan that arrives after a later click, or after the window closed, copies nothing.</summary>
+    private int _reproClick;
+
+    /// <summary>"Copy Repro Script" as in the Active Queries grid: the stored plan adds the parameters, and without one the script is built from the row.</summary>
+    private async void CopyReproScript_Click(object sender, RoutedEventArgs e)
+    {
+        if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not QuerySnapshotRow { QueryText.Length: > 0 } row) return;
+        const string what = "The script was built without the plan of this row, which could not be read";
+        var click = ++_reproClick;
+        string? planXml = null;
+        Exception? planNotRead = null;
+        if (row.HasQueryPlan)
+        {
+            try
+            {
+                planXml = await System.Threading.Tasks.Task.Run(() => _dataService.ResolveSnapshotEstimatedPlanAsync(_serverId, row));
+            }
+            catch (Exception ex)
+            {
+                planNotRead = ex;
+                AppLogger.Warn("WaitDrillDown", $"{what}: {ex.Message}");
+            }
+        }
+
+        if (click != _reproClick || this.IsGone()) return;
+        ClipboardText.TrySetDataObject(ReproScriptBuilder.BuildReproScript(row.QueryText, row.DatabaseName, planXml, row.TransactionIsolationLevel,
+            "Active Queries", _isAzureSqlDb, "SQL Server Performance Monitor Lite"));
+
+        if (planNotRead is not null) InAppMessage.Show(this, "Plan Not Read", $"{what}: {DuckDbMemoryLimitSetting.Describe(planNotRead)}");
     }
 
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)
