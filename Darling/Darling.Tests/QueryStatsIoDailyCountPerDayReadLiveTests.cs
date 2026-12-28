@@ -188,6 +188,10 @@ public sealed class QueryStatsIoDailyCountPerDayReadLiveTests
             }
         }
 
+        /* Today is not over, so the hourly tier counts it from the io hourly. */
+        await QueryStatsIoDailyCountLiveTests.SeedIoHourlyAsync(connection, ServerA, today.AddHours(1), "0xH2", ct);
+        await QueryStatsIoDailyCountLiveTests.SeedIoHourlyAsync(connection, ServerB, today.AddHours(1), "0xH4", ct);
+
         /* Every other day but the empty one holds one hash for both servers, so the io daily alone answers each day the read returns. */
         var listed = perDay.Select(p => p.Back).Append(17).ToHashSet();
         for (var back = 1; back < 20; back++)
