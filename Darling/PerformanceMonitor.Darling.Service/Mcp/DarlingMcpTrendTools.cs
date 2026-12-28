@@ -536,8 +536,8 @@ public sealed class DarlingMcpTrendTools
             {
                 collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 execution_count = r.DeltaExecutions,
-                cpu_ms = Math.Round(r.DeltaCpuUs / 1000.0, 2),
-                elapsed_ms = Math.Round(r.DeltaElapsedUs / 1000.0, 2),
+                cpu_ms = TrendPayloads.RoundRate(r.DeltaCpuUs / 1000.0, 2),
+                elapsed_ms = TrendPayloads.RoundRate(r.DeltaElapsedUs / 1000.0, 2),
                 avg_cpu_ms = AverageMs(r.DeltaExecutions > 0 ? r.DeltaCpuUs / 1000.0 / r.DeltaExecutions : 0, roundAverages),
                 avg_elapsed_ms = AverageMs(r.DeltaExecutions > 0 ? r.DeltaElapsedUs / 1000.0 / r.DeltaExecutions : 0, roundAverages),
                 logical_reads = aggregated ? (long?)null : r.DeltaLogicalReads,

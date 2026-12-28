@@ -151,7 +151,7 @@ function heatmap(section) {
   ]);
   const body = rows.map((r) =>
     el("tr", {}, [
-      el("td", { text: r.schema_name + "." + r.table_name }),
+      el("td", { text: r.object_name }),
       ...days.map((d, i) => {
         const c = (r.cells || [])[i] || [null, null];
         const mb = c[0];
@@ -159,7 +159,7 @@ function heatmap(section) {
         const known = Number.isInteger(shade) && shade >= 0 && shade <= 7;
         return el("td", {
           class: known ? "num heat-band-" + shade : "num",
-          title: r.schema_name + "." + r.table_name + ", " + String(d).slice(0, 10) + ", " + applyFormat("num1", mb) + " MB reserved",
+          title: r.object_name + ", " + String(d).slice(0, 10) + ", " + applyFormat("num1", mb) + " MB reserved",
           text: mb == null ? "" : applyFormat("num1", mb),
         });
       }),

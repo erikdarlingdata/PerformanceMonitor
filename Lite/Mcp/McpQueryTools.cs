@@ -3024,8 +3024,8 @@ public sealed class McpQueryTools
                 {
                     collection_time = McpHelpers.FormatUtcInstant(p.BucketStart),
                     execution_count = r.DeltaExecutions,
-                    cpu_ms = Math.Round(r.DeltaCpuMs, 2),
-                    elapsed_ms = Math.Round(r.DeltaElapsedMs, 2),
+                    cpu_ms = TrendPayloads.RoundRate(r.DeltaCpuMs, 2),
+                    elapsed_ms = TrendPayloads.RoundRate(r.DeltaElapsedMs, 2),
                     avg_cpu_ms = Math.Round(r.AvgCpuMs, 2),
                     avg_elapsed_ms = Math.Round(r.AvgElapsedMs, 2),
                     logical_reads = r.DeltaLogicalReads,

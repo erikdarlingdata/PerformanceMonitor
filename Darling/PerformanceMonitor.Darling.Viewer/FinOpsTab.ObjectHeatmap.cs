@@ -157,7 +157,7 @@ public partial class FinOpsTab
         FinOpsStorageBreadcrumb.Text = level switch
         {
             FinOpsStorageDrillLevel.Objects => $"Storage Growth  ›  {_finopsObjDrillDb}",
-            FinOpsStorageDrillLevel.Indexes => $"Storage Growth  ›  {_finopsObjDrillDb}  ›  {_finopsObjDrillSchema}.{_finopsObjDrillTable}",
+            FinOpsStorageDrillLevel.Indexes => $"Storage Growth  ›  {_finopsObjDrillDb}  ›  {FinOpsHeatmapBuilder.ObjectKey(_finopsObjDrillSchema, _finopsObjDrillTable)}",
             _ => "Storage Growth"
         };
     }

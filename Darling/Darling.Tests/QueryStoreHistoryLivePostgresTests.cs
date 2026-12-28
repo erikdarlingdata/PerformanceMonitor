@@ -158,6 +158,56 @@ UPDATE servers SET sql_major_version = {(major is null ? "NULL" : major.ToString
         }
     }
 
+    /// <summary>#13856: a stored figure too small for the grid's places reads "&lt;0.01" or "&lt;0.1" on the web, from the service's own answers.</summary>
+    [Fact]
+    public async Task AFigureTooSmallForTheGrid_IsNotZeroOnTheWeb()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live history test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterServerAsync(connection, ct);
+            /* One execution wrote one row and one page, 9,999 wrote none: the averages of the plan are 0.0001. */
+            await InsertAsync(connection, Anchor.AddMinutes(1), 13856, 7, 1, Anchor.AddMinutes(-30), 9_999, 0, 0, ct);
+            await InsertAsync(connection, Anchor.AddMinutes(2), 13856, 7, 2, Anchor.AddMinutes(-20), 1, 4, 4, ct);
+            await using (var setup = new NpgsqlCommand($@"
+UPDATE query_store_stats SET avg_logical_io_writes = runtime_stats_interval_id - 1, avg_rowcount = runtime_stats_interval_id - 1,
+    avg_log_bytes_used = 400, min_log_bytes_used = 400, max_log_bytes_used = 400 WHERE server_id = {ServerId};
+INSERT INTO query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle, delta_execution_count, delta_worker_time, delta_elapsed_time)
+VALUES ({CollectionIdGenerator.Next()}, '{Anchor.AddMinutes(1):yyyy-MM-dd HH:mm:ss}', {ServerId}, '{ServerName}', '{Db}', '0x13856', '0x01', 1, 4, 4);", connection))
+            {
+                await setup.ExecuteNonQueryAsync(ct);
+            }
+
+            var asOf = End.ToString("o", CultureInfo.InvariantCulture);
+            var plans = await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(postgres, Db, 13856, ServerName, 24, asOf, cancellationToken: ct);
+            var snapshots = await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(postgres, Db, 13856, ServerName, 24, asOf, "snapshots", cancellationToken: ct);
+            var trend = await DarlingMcpTrendTools.GetQueryTrend(postgres, "0x13856", Db, ServerName, 24, asOf, cancellationToken: ct);
+            using var page = JsonDocument.Parse(NodeRunner.Run("web-qs-history-harness.mjs", "answers", $"{{\"plans\":{plans},\"snapshots\":{snapshots},\"trend\":{trend}}}"));
+
+            string Cell(string grid, string label) => page.RootElement.GetProperty(grid).GetProperty(label).GetString()!;
+            foreach (var label in new[] { "Avg Duration (ms)", "Avg CPU (ms)" }) Assert.Equal("<0.01", Cell("plans", label));
+            foreach (var label in new[] { "Avg Writes", "Avg Rows" }) Assert.Equal("<0.1", Cell("plans", label));
+            foreach (var label in new[] { "Avg Log (MB)", "Min Log (MB)", "Max Log (MB)", "Avg CPU (ms)" }) Assert.Equal("<0.01", Cell("snapshots", label));
+            foreach (var label in new[] { "CPU Delta (ms)", "Duration Delta (ms)" }) Assert.Equal("<0.01", Cell("trend", label));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, DeleteRowsAsync);
+        }
+    }
+
     /// <summary>#12805: detail=snapshots keeps each snapshot of an interval as its own row, newest first, and a cut reply continues at the offset it names.
     /// The default reply is the plans one.</summary>
     [Fact]
@@ -486,7 +536,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($17, $9), $10, $11, $12, FA
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
     {
         await using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM query_store_stats WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; " +
+            $"DELETE FROM query_store_stats WHERE server_id = {ServerId}; DELETE FROM query_stats WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; " +
             $"DELETE FROM servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }

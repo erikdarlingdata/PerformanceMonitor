@@ -132,6 +132,20 @@ public sealed class QueryTrendBucketingToolTests : IClassFixture<SharedDuckDbFix
         });
     }
 
+    /// <summary>#13856: a point of a few microseconds is not sent as 0.</summary>
+    [Fact]
+    public async Task APointOfAFewMicroseconds_IsNotZero()
+    {
+        var asOf = new DateTime(2026, 11, 5, 12, 0, 0, DateTimeKind.Utc);
+        await SeedQueriesAsync(asOf.AddMinutes(-30), count: 1, stepMinutes: 1, executions: 1, cpuUs: 2);
+
+        var root = JsonDocument.Parse(await McpQueryTools.GetQueryTrend(
+            new LocalDataService(_duckDb), _serverManager, Hash, Database, ServerName, 1, asOf.ToString("o"))).RootElement;
+        var point = Assert.Single(root.GetProperty("trend").EnumerateArray());
+        Assert.Equal(0.002, point.GetProperty("cpu_ms").GetDouble(), 9);
+        Assert.Equal(0.004, point.GetProperty("elapsed_ms").GetDouble(), 9);
+    }
+
     /// <summary>
     /// <c>bucket_minutes</c> names a width the way the sibling trends take it, and a width that would put the answer over
     /// the read's cap is refused with the narrowest width that fits. Reached by reflection so this test builds against a

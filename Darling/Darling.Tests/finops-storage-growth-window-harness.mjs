@@ -148,6 +148,14 @@ try {
   findText(root, "button", "Show objects").handlers.click();
   await settle();
   out.otherObjects = { reads: seen(), value: pickerText(root, "Range") };
+  // #13856: the heatmap under the table names a row as the table's own key does.
+  const cells = [[5, 3]];
+  const named = (object_name, schema_name, table_name) => ({ object_name, schema_name, table_name, cells });
+  body = JSON.stringify({ database: { status: "ok" }, objects: { status: "ok", window_days: 30, object_count: 2, truncated: false, days: ["2026-03-04"], rows: [named("[a.b].c", "a.b", "c"), named("a.[b.c]", "a", "b.c")] } });
+  root = tab.build("srv-b", {});
+  await settle();
+  const heat = findAll(root, "table").find((t) => t.textContent.includes("Day (UTC)"));
+  out.heatmap = findAll(heat, "tbody")[0].children.map((tr) => ({ label: tr.children[0].textContent, title: tr.children[1].attrs.title }));
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

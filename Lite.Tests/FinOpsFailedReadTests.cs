@@ -134,8 +134,9 @@ public sealed class FinOpsFailedReadTests
         await CallAsync(tab, "DrillToObjectsAsync", "older");
         Assert.NotEqual("12 databases", count.Text);
         count.Text = "3 objects";
-        await CallAsync(tab, "DrillToIndexesAsync", "newer", "dbo", "orders");
+        await CallAsync(tab, "DrillToIndexesAsync", "newer", "a.b", "orders");
         Assert.Contains("newer", title.Text, StringComparison.Ordinal);
+        Assert.EndsWith("[a.b].orders", title.Text, StringComparison.Ordinal); // #13856
         Assert.DoesNotContain("older", title.Text, StringComparison.Ordinal);
 
         Back(tab);

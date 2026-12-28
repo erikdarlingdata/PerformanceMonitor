@@ -207,13 +207,10 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             }).ToList();
 
     /// <summary>
-    /// A millisecond figure as the answer writes it: three places, the whole microseconds Query Store stores. A weighted average or a sum of doubles
-    /// would otherwise carry digits past the microsecond.
+    /// A figure as the answer writes it: three places (for milliseconds the whole microseconds Query Store stores), or two significant digits
+    /// when it is smaller, so only a true 0 is sent as 0 (#13856).
     /// </summary>
-    internal static double? WholeMicroseconds(double? milliseconds) => milliseconds is double value ? Math.Round(value, 3) : null;
-
-    /// <summary>An average of reads as the answer writes it: three places, or two significant digits when it is smaller, so it is not sent as 0.</summary>
-    private static double? AverageReads(double? reads) => TrendPayloads.RoundRate(reads, 3);
+    private static double? ThreePlaces(double? figure) => TrendPayloads.RoundRate(figure, 3);
 
     /// <summary>
     /// The series for the plans the answer lists (#5300): rows of any other plan are dropped BEFORE the points are built,
@@ -223,7 +220,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     {
         var kept = keptPlanIds.ToHashSet();
         return FoldPoints(rows.Where(r => kept.Contains(r.PlanId)))
-            .Select(r => new HistoryPoint(McpHelpers.FormatUtcInstant(r.CollectionTime), r.PlanId, r.ExecutionCount, WholeMicroseconds(r.AvgDurationMs), WholeMicroseconds(r.AvgCpuMs), AverageReads(r.AvgReads), WholeMicroseconds(r.AvgRows)))
+            .Select(r => new HistoryPoint(McpHelpers.FormatUtcInstant(r.CollectionTime), r.PlanId, r.ExecutionCount, ThreePlaces(r.AvgDurationMs), ThreePlaces(r.AvgCpuMs), ThreePlaces(r.AvgReads), ThreePlaces(r.AvgRows)))
             .ToList();
     }
 
@@ -532,14 +529,14 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 {
                     plan_id = p.PlanId,
                     execution_count = p.ExecutionCount,
-                    avg_duration_ms = WholeMicroseconds(p.AvgDurationMs),
-                    total_duration_ms = WholeMicroseconds(p.TotalDurationMs),
-                    avg_cpu_ms = WholeMicroseconds(p.AvgCpuMs),
-                    total_cpu_ms = WholeMicroseconds(p.TotalCpuMs),
-                    avg_logical_reads = AverageReads(p.AvgReads),
-                    avg_logical_writes = WholeMicroseconds(p.AvgWrites),
-                    avg_rows = WholeMicroseconds(p.AvgRows),
-                    avg_memory_mb = WholeMicroseconds(p.AvgMemoryMb),
+                    avg_duration_ms = ThreePlaces(p.AvgDurationMs),
+                    total_duration_ms = ThreePlaces(p.TotalDurationMs),
+                    avg_cpu_ms = ThreePlaces(p.AvgCpuMs),
+                    total_cpu_ms = ThreePlaces(p.TotalCpuMs),
+                    avg_logical_reads = ThreePlaces(p.AvgReads),
+                    avg_logical_writes = ThreePlaces(p.AvgWrites),
+                    avg_rows = ThreePlaces(p.AvgRows),
+                    avg_memory_mb = ThreePlaces(p.AvgMemoryMb),
                     max_dop = p.MaxDop,
                     force_failure_count = p.ForceFailures,
                     last_force_failure_reason = p.ForceFailureReason,
@@ -649,15 +646,14 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                     row[name] = value switch
                     {
                         DateTime time => McpHelpers.FormatUtcInstant(time),
-                        double reads when name.StartsWith("avg_", StringComparison.Ordinal) && name.EndsWith("_reads", StringComparison.Ordinal) => AverageReads(reads),
-                        double number => WholeMicroseconds(number),
+                        double number => ThreePlaces(number),
                         _ => value,
                     };
                 }
 
                 var executions = row["execution_count"] is { } count ? Convert.ToDouble(count, CultureInfo.InvariantCulture) : (double?)null;
-                row["total_duration_ms"] = row["avg_duration_ms"] is double duration && executions is { } d ? WholeMicroseconds(duration * d) : null;
-                row["total_cpu_ms"] = row["avg_cpu_time_ms"] is double cpu && executions is { } c ? WholeMicroseconds(cpu * c) : null;
+                row["total_duration_ms"] = row["avg_duration_ms"] is double duration && executions is { } d ? ThreePlaces(duration * d) : null;
+                row["total_cpu_ms"] = row["avg_cpu_time_ms"] is double cpu && executions is { } c ? ThreePlaces(cpu * c) : null;
                 rows.Add(row);
             }
 

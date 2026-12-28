@@ -89,7 +89,7 @@ public partial class FinOpsTab : UserControl
         StorageBreadcrumb.Text = level switch
         {
             StorageDrillLevel.Objects => $"Storage Growth  ›  {_objDrillDb}",
-            StorageDrillLevel.Indexes => $"Storage Growth  ›  {_objDrillDb}  ›  {_objDrillSchema}.{_objDrillTable}",
+            StorageDrillLevel.Indexes => $"Storage Growth  ›  {_objDrillDb}  ›  {FinOpsHeatmapBuilder.ObjectKey(_objDrillSchema, _objDrillTable)}",
             _ => "Storage Growth"
         };
     }
