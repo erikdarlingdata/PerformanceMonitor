@@ -167,6 +167,12 @@ blobParts = null;
 items(zz).find((n) => n.textContent.startsWith("Export Data to CSV")).listeners.click[0]();
 await new Promise((r) => setTimeout(r, 50));
 out.zoomedCsvRows = blobParts ? String(blobParts[1]).split("\r\n").length : null;
+/* Bars stamped at the middle of their bucket (#13821): the file names the start of the bucket. */
+const bars = charts.zoomableLineChart(spec({ title: "Pressure", mode: "stacked-bar", tooltipOffsetMs: 30000 }), "m10", scope);
+blobParts = null;
+openMenu(bars).find((n) => n.textContent.startsWith("Export Data to CSV")).listeners.click[0]();
+await new Promise((r) => setTimeout(r, 50));
+out.barsCsv = blobParts ? String(blobParts[1]).split("\r\n") : null;
 openMenu(zz);
 items(zz).find((n) => n.textContent === "Reset zoom").listeners.click[0]();
 out.zoomAfterReset = charts.getChartZoom("m3", scope) !== null;
