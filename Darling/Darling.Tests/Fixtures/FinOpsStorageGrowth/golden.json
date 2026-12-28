@@ -11,7 +11,8 @@
         "DailyGrowthRateMb": 15.016666666666666666666666667,
         "GrowthPct30d": 56.3125000000000000,
         "HasSiblingRow": false,
-        "HasLogServiceFile": false
+        "HasLogServiceFile": false,
+        "OldSnapshotUtc": null
       },
       {
         "DatabaseName": "TieDelta",
@@ -23,7 +24,8 @@
         "DailyGrowthRateMb": 6.6666666666666666666666666667,
         "GrowthPct30d": 66.6666666666666667,
         "HasSiblingRow": false,
-        "HasLogServiceFile": false
+        "HasLogServiceFile": false,
+        "OldSnapshotUtc": null
       },
       {
         "DatabaseName": "TieEpsilon",
@@ -35,7 +37,8 @@
         "DailyGrowthRateMb": 6.6666666666666666666666666667,
         "GrowthPct30d": 66.6666666666666667,
         "HasSiblingRow": false,
-        "HasLogServiceFile": false
+        "HasLogServiceFile": false,
+        "OldSnapshotUtc": null
       },
       {
         "DatabaseName": "GrowBeta",
@@ -47,7 +50,8 @@
         "DailyGrowthRateMb": 2.8571428571428571428571428571,
         "GrowthPct30d": null,
         "HasSiblingRow": false,
-        "HasLogServiceFile": false
+        "HasLogServiceFile": false,
+        "OldSnapshotUtc": null
       },
       {
         "DatabaseName": "HyperDb",
@@ -59,7 +63,8 @@
         "DailyGrowthRateMb": 1.4285714285714285714285714286,
         "GrowthPct30d": null,
         "HasSiblingRow": false,
-        "HasLogServiceFile": true
+        "HasLogServiceFile": true,
+        "OldSnapshotUtc": null
       },
       {
         "DatabaseName": "SiblingOmega",
@@ -71,7 +76,8 @@
         "DailyGrowthRateMb": null,
         "GrowthPct30d": null,
         "HasSiblingRow": true,
-        "HasLogServiceFile": false
+        "HasLogServiceFile": false,
+        "OldSnapshotUtc": null
       },
       {
         "DatabaseName": "SiblingZeta",
@@ -83,7 +89,8 @@
         "DailyGrowthRateMb": null,
         "GrowthPct30d": null,
         "HasSiblingRow": false,
-        "HasLogServiceFile": false
+        "HasLogServiceFile": false,
+        "OldSnapshotUtc": null
       },
       {
         "DatabaseName": "NewGamma",
@@ -95,7 +102,8 @@
         "DailyGrowthRateMb": null,
         "GrowthPct30d": null,
         "HasSiblingRow": false,
-        "HasLogServiceFile": false
+        "HasLogServiceFile": false,
+        "OldSnapshotUtc": null
       }
     ],
     "heatmapObjects": [
@@ -294,7 +302,8 @@
         "DailyGrowthRateMb": null,
         "GrowthPct30d": null,
         "HasSiblingRow": false,
-        "HasLogServiceFile": false
+        "HasLogServiceFile": false,
+        "OldSnapshotUtc": null
       }
     ],
     "heatmapObjects": [],
@@ -315,7 +324,8 @@
         "DailyGrowthRateMb": 5.00,
         "GrowthPct30d": 33.3333333333333333,
         "HasSiblingRow": false,
-        "HasLogServiceFile": false
+        "HasLogServiceFile": false,
+        "OldSnapshotUtc": null
       }
     ],
     "heatmapObjects": [],
