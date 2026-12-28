@@ -91,7 +91,7 @@ public partial class FinOpsTab : UserControl
             ReadParts[OptimizedLockingNoteText].Reading(db ?? "", (serverId, db));
             /* #5312: the saved database filter and the box both apply. */
             var lockingFilter = SelectedDatabaseFilter();
-            var data = await Task.Run(() => _dataService.GetIndexLockingAsync(serverId, 200, db, lockingFilter));
+            var data = await Task.Run(() => _dataService.GetIndexLockingAsync(serverId, IndexLockingListText.Top, db, lockingFilter));
             if (_loads.Superseded(nameof(LoadIndexLockingGridAsync), gen)) return;
             ApplyLockingHeat(data);
             _indexLockingFilterMgr!.UpdateData(data);
@@ -99,7 +99,7 @@ public partial class FinOpsTab : UserControl
                row over nothing: the bar shows only while there are rows to scroll. */
             IndexLockingDataGrid.HorizontalScrollBarVisibility = data.Count > 0 ? System.Windows.Controls.ScrollBarVisibility.Auto : System.Windows.Controls.ScrollBarVisibility.Hidden;
             NoIndexLockingMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            IndexLockingCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "index", "indexes") : "";
+            IndexLockingCountIndicator.Text = IndexLockingListText.Count(data.Count);
             MarkShown(IndexLockingDataGrid, serverId, gen);
 
             /* Writers on an optimized-locking database wait on transaction-ID locks the grid's counters do not count. */

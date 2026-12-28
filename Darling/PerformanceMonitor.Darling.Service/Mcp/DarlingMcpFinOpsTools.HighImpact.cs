@@ -118,7 +118,7 @@ public sealed partial class DarlingMcpFinOpsTools
         impact_score = r.ImpactScore,
         impact_band = HighImpactScorer.HighImpactBand(r.ImpactScore),
         /* #5320: judged on the whole statement, then cut to the 200 characters the SQL sample carries. */
-        sample_query_text = McpHelpers.StatementPreview(r.FullQueryText, 200),
+        sample_query_text = McpHelpers.StatementPreview(r.FullQueryText?.TrimStart(), 200),
         has_plan = !string.IsNullOrEmpty(r.QueryPlanXml),
     };
 }

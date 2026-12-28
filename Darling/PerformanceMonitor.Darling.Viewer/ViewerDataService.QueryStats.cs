@@ -707,7 +707,7 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>#5329: <see cref="GetTopQueriesByCpuTierAsync"/> with the window's real edges: an hourly-routed read also
-    /// answers <see cref="ViewerRoutedRead{TRow}.HourlyEdgesNote"/> (<see cref="HourlyEdgesNote"/>), the text the MCP tool
+    /// answers <see cref="ViewerRoutedRead{TRow}.HourlyEdges"/> (<see cref="HourlyEdges"/>), the text the MCP tool
     /// puts in its precision note; a raw read answers none.</summary>
     public async Task<ViewerRoutedRead<ViewerQueryStatsRow>> GetTopQueriesByCpuRoutedAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int top = TopQueriesPageSize, IReadOnlyList<string>? databaseNames = null, QueryTagFilter? tags = null, CancellationToken cancellationToken = default)
@@ -890,11 +890,11 @@ public sealed partial class ViewerDataService
         }
 
         var firstBucket = await firstBucketTask;
-        return new ViewerRoutedRead<ViewerQueryStatsRow>(rows, "hourly", HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
+        return new ViewerRoutedRead<ViewerQueryStatsRow>(rows, "hourly", HourlyEdges(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
         {
             RollupReachesBack = () => RollupReachesBackAsync(coverage, TimescaleSupport.QueryStatsHourlyView, serverId, startUtc, firstBucket, cancellationToken),
             RangeStartBucket = HourlyWindowEdges.ServedSpan(startUtc, null, endUtc, ceiling).Start,
-            QuietStartEdgesNote = HourlyEdgesNote(startUtc, endUtc, null, ceiling),
+            QuietStartEdges = HourlyEdges(startUtc, endUtc, null, ceiling),
         };
     }
 

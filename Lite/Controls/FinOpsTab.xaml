@@ -2483,7 +2483,10 @@
                                     <DataGridTemplateColumn Header="Query Preview" Width="*" MinWidth="100">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
-                                                <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryPreview, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
+                                                <Grid>
+                                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryPreview, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
+                                                    <TextBlock Style="{StaticResource MutedCellTemplateText}" Text="{Binding MissingTextNote}" TextTrimming="CharacterEllipsis" Margin="5,2" IsHitTestVisible="False"/>
+                                                </Grid>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
                                     </DataGridTemplateColumn>
@@ -2672,7 +2675,10 @@
                             </DataGridTemplateColumn.Header>
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding SampleQueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
+                                    <Grid>
+                                        <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding SampleQueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
+                                        <TextBlock Style="{StaticResource MutedCellTemplateText}" Text="{Binding MissingTextNote}" TextTrimming="CharacterEllipsis" Margin="5,2" IsHitTestVisible="False"/>
+                                    </Grid>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>

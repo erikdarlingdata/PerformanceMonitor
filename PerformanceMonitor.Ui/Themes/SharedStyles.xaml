@@ -43,6 +43,16 @@
          readable on a selected row. Without a style it takes the color of the themes' TextBlock style, which cannot be read there. -->
     <Style x:Key="CellTemplateText" TargetType="TextBlock"/>
 
+    <!-- A muted note in a cell template. A selected row shows it in the cell's own color, because muted text cannot be read on the selection. -->
+    <Style x:Key="MutedCellTemplateText" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource ForegroundMutedBrush}"/>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}, FallbackValue=False}" Value="True">
+                <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=DataGridCell}}"/>
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
     <!-- A grid cell colored by its heat. Tag holds the heat's brush. A selected row shows the plain selection, on which the number can be read. -->
     <Style x:Key="HeatCell" TargetType="Border">
         <Setter Property="Background" Value="{Binding Tag, RelativeSource={RelativeSource Self}}"/>
