@@ -482,7 +482,7 @@ CROSS JOIN LATERAL
     /// <see cref="ProtectionChipOf"/>, as <see cref="GetDatabaseProtectionChipAsync"/> does. A failed capture read leaves
     /// that server with no chip. A store older than V223 has no table and no chip.
     /// </summary>
-    public async Task<FleetOverviewLoad.ExtrasRead> ReadDatabaseProtectionExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
+    internal async Task<FleetOverviewLoad.ExtrasRead> ReadDatabaseProtectionExtraAsync(IReadOnlyList<int> serverIds, DateTime nowUtc, CancellationToken cancellationToken = default)
     {
         var captures = new Dictionary<int, (List<DatabaseProtectionFact> Facts, DateTime Newest)>();
         var lanes = ViewerReadFanOut.Lanes(serverIds.Distinct().ToList());
