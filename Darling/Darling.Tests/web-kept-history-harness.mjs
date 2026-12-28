@@ -242,10 +242,12 @@ const queryStorePanel = {
 };
 
 /* A body for the reads whose rows start a second read (the wait, counter and query pickers), so the trend reads
-   behind them are fetched too. Every other read answers an empty object. */
+   behind them are fetched too, each with a measured value to draw. Every other read answers an empty object. */
 const PICKER_ROWS = {
   get_wait_stats: { waits: [{ wait_type: "LCK_M_X" }] },
+  get_wait_trend: { trend: [{ time: "2026-01-01T00:00:00", wait_time_ms_per_second: 1, signal_wait_time_ms_per_second: 0 }] },
   get_perfmon_stats: { counters: [{ counter_name: "Batch Requests/sec" }] },
+  get_perfmon_trend: { trend: [{ time: "2026-01-01T00:00:00", value: 100, per_second: 1 }] },
   get_top_queries_by_cpu: { queries: [{ query_hash: "0x1", database_name: "db1", query_text: "select 1" }] },
 };
 
