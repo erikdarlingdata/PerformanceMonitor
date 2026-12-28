@@ -258,7 +258,8 @@ function watchPlotWidth(host, draw, key, drawnW) {
  *                The collection-gap rule judges each side against its own spacing. Absent => one rule for the series, as before.
  *   bucketMs   — optional ms (#7572): the width of one bucket of a trend whose reply states it (`bucket_minutes`). A step longer than
  *                one bucket breaks the line, so a quiet series thinned to its buckets with readings still shows its silences, and a
- *                lone reading is a dot. Absent => the cadence the series shows for itself, as before.
+ *                lone reading is a dot. Absent => the cadence the series shows for itself, as before. A stacked bar is at most this wide on the axis,
+ *                or STACKED_BAR_MIN_PX where that is wider. Many bars close together can be thinner.
  *   watched    — optional [[fromMs, toMs], ...], ascending (#13805): the points are single events and these are the stretches somebody looked.
  *                Each event is a dot at its value. A line runs at 0 through each stretch with a spike at every event in it, and nothing is
  *                drawn between stretches. An empty list draws the dots alone. The hover, the menu and the CSV know only the events.
@@ -336,6 +337,9 @@ export function renderLineChart(spec) {
   const spanMs = tMax - tMin;
   const rowTimes = rows.map((p) => p.t.getTime());
   const gapMs = gapThresholdMs(rowTimes, gapSeamMs, bucketMs);
+  /* #13897: a zoom keeps a row on each side for the lines. A bar is drawn for a stamp in the range, or a bucket that reaches into it. */
+  const barShown = (t) => !stackedBar || spec.windowExact !== true || (t >= tMin && t <= tMax)
+    || (bucketMs > 0 && t - tooltipOffsetMs < tMax && t - tooltipOffsetMs + bucketMs > tMin);
 
   /* A numeric reader: null/NaN reads as null for line/area (a gap), or 0 for a stacked mode (a continuous baseline). */
   const readVal = (r, key) => {
@@ -356,7 +360,7 @@ export function renderLineChart(spec) {
         running += readVal(rows[i].r, series[k].key);
         stackTops[i][k] = running;
       }
-      if (running > dataMax) dataMax = running;
+      if (running > dataMax && barShown(rowTimes[i])) dataMax = running;
     }
     dataMin = 0;
     if (dataMax === -Infinity) dataMax = 1;
@@ -508,10 +512,12 @@ export function renderLineChart(spec) {
     root.appendChild(axis);
 
     /* #13035: the newest row before the axis is a bucket that reaches into the window, so it is drawn at the axis start; its tooltip keeps its own
-       time. A zoomed chart (windowExact) leaves its neighbour point outside the plot. */
+       time. A zoomed chart (windowExact) leaves its neighbour point outside the plot, unless it is a bar whose bucket reaches in. */
     const firstInside = rowTimes.findIndex((t) => t >= tMin);
-    const reachesIn = spec.windowExact === true ? -1 : (firstInside < 0 ? rows.length : firstInside) - 1;
-    const xs = rowTimes.map((t) => scaleX(reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin : t));
+    const before = (firstInside < 0 ? rows.length : firstInside) - 1;
+    const reachesIn = spec.windowExact === true && !(stackedBar && before >= 0 && barShown(rowTimes[before])) ? -1 : before;
+    const xs = rowTimes.map((t) => scaleX(reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin
+      : stackedBar && t > tMax && barShown(t) ? tMax : t));
 
     if (stackedBar) {
       /* Time-series stacked BAR: one vertical bar per bucket, segmented bottom-up by series using the same cumulative
@@ -541,17 +547,27 @@ export function renderLineChart(spec) {
       /* #7684 item 10: a lone bar has no neighbour to measure, so it took the tiling width and drew at the maximum (64 px, about an
          hour and a half on a 24-hour axis) for one 2 ms wait. It is one sample wide: a bucket when the reply states one (bucketMs), else the
          floor, which is what a collector interval of a minute or two is on a day axis. The floor keeps it findable. */
-      if (hasWindow && xs.length === 1) {
-        const bucketPx = typeof bucketMs === "number" && Number.isFinite(bucketMs) && bucketMs > 0 && spanMs > 0 ? (bucketMs / spanMs) * plotW : 0;
-        barW = Math.min(STACKED_BAR_MAX_PX, Math.max(STACKED_BAR_MIN_PX, bucketPx));
-      }
+      const bucketPx = typeof bucketMs === "number" && Number.isFinite(bucketMs) && bucketMs > 0 && spanMs > 0 ? (bucketMs / spanMs) * plotW : 0;
+      const bucketBarW = Math.min(STACKED_BAR_MAX_PX, Math.max(STACKED_BAR_MIN_PX, bucketPx));
+      if (hasWindow && xs.length === 1) barW = bucketBarW;
+      /* #13897: a few far-apart buckets must not draw bars wider than the bucket they stand for. */
+      else if (bucketPx > 0) barW = Math.min(barW, bucketBarW);
       const barX = (i) => Math.max(M.l, Math.min(M.l + plotW - barW, xs[i] - barW / 2));
       /* #13035: the bucket drawn at the axis start takes the room before the next bar, and at least half a bar of the next one's place, so
          neither covers the other. */
       const edgeW = reachesIn >= 0 && reachesIn + 1 < rows.length ? Math.min(barW, Math.max(xs[reachesIn + 1] - barW / 2 - M.l, barW / 2)) : barW;
-      for (let i = 0; i < rows.length; i++) {
-        const bx = reachesIn >= 0 && i === reachesIn + 1 ? Math.max(barX(i), M.l + edgeW) : barX(i);
-        const width = i === reachesIn ? edgeW : barX(i) + barW - bx;
+      const left = (i) => (reachesIn >= 0 && i === reachesIn + 1 ? Math.max(barX(i), M.l + edgeW) : barX(i));
+      const right = (i) => (i === reachesIn ? M.l + edgeW : barX(i) + barW);
+      /* #13897: the same at the axis end: a last bar moved back into the plot starts after the bar before it and keeps at least half a bar.
+         A last row of zero draws nothing, so it takes no room. */
+      let last = rows.length - 1;
+      while (last > 0 && !(barShown(rowTimes[last]) && stackTops[last][series.length - 1] > 0)) last--;
+      const apart = last > 0 && barShown(rowTimes[last - 1]) && ((rowTimes[last] - rowTimes[last - 1]) / spanMs) * plotW >= barW;
+      const lastX = apart ? Math.max(left(last), Math.min(right(last - 1), right(last) - barW / 2)) : left(last);
+      for (let i = 0; i <= last; i++) {
+        if (!barShown(rowTimes[i])) continue;
+        const bx = i === last ? lastX : left(i);
+        const width = (apart && i === last - 1 ? Math.min(right(i), lastX) : right(i)) - bx;
         for (let k = 0; k < series.length; k++) {
           const yTop = plotY(stackTops[i][k]);
           const yBot = plotY(k === 0 ? 0 : stackTops[i][k - 1]);
@@ -1929,7 +1945,7 @@ export function applyChartZoom(spec, zoom) {
   if (first < 0) return { spec, zoomed: false };
   let last = first;
   while (last + 1 < timed.length && timed[last + 1].ms <= zoom.to) last++;
-  /* One neighbour on each side of the span, so the line runs to both axis edges (the plot clips it there). Events have no line between them, and
+  /* One neighbour on each side of the span, so the line runs to both axis edges (the plot clips it there). Bars draw no row outside the span (#13897). Events have no line between them, and
      one outside the span would set the y axis (#13805). */
   const events = Array.isArray(spec.watched);
   const lo = first > 0 && !events ? first - 1 : first;

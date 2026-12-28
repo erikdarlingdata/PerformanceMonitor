@@ -1929,9 +1929,10 @@ function vizLine(data, desc) {
   /* #7692: `bucketKey` names the field of the reply stating its bucket (bucket_minutes). A read that returns rows only where something ran (the Query
      Duration Trend on a quiet server) has uneven steps, so the chart's own cadence guess reads it as events and never breaks it, and a four hour hole
      drew one diagonal. The step is the bucket, or the rows' own cadence when a collector runs slower (bucketMsOf), judged from EVERY row's time, a row
-     with no figure included. A panel with a seam (Query Store) names no bucketKey: its two grains are judged by the seam. */
+     with no figure included. A panel with a seam (Query Store) names no bucketKey: its two grains are judged by the seam.
+     #13897: a stacked bar is sized by the bucket itself, since sparse rows would make their own cadence hours wide. */
   const bucketMs = desc.bucketKey
-    ? bucketMsOf(getPath(data, desc.bucketKey), (Array.isArray(rawPoints) ? rawPoints : []).map((p) => { const d = p ? parseUtc(p[desc.xKey]) : null; return d ? d.getTime() : NaN; }))
+    ? bucketMsOf(getPath(data, desc.bucketKey), desc.mode === "stacked-bar" ? null : (Array.isArray(rawPoints) ? rawPoints : []).map((p) => { const d = p ? parseUtc(p[desc.xKey]) : null; return d ? d.getTime() : NaN; }))
     : null;
   /* #7682: `footNoteKey` names a text field of the reply drawn as a notice under the chart, only when a series was left out for having no measured value
      (get_cpu_utilization's host_cpu_note: this server cannot report host CPU, so Other and Total are not drawn). */

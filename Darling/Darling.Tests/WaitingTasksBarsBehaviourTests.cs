@@ -138,6 +138,70 @@ public sealed class WaitingTasksBarsBehaviourTests
         Assert.All(Ints(waiting, "widths"), w => Assert.True(w >= 8 && w <= 12, "a lone bar was " + w + " px wide, not the 8 px floor"));
     }
 
+    /// <summary>#13897: a few far-apart buckets with data draw bars one bucket wide, the same as one bucket alone, not 64 px slabs.</summary>
+    [Fact]
+    public void FarApartBuckets_DrawBarsOneBucketWide_NotTheWidestBar()
+    {
+        foreach (var chart in new[] { "waiting", "blocked" })
+        {
+            var two = Ints(Run("sparse").GetProperty(chart), "widths");
+            // 15 minutes of a 24 hour axis: one width for both bars, the same as a single bar's.
+            Assert.Equal(Ints(Run("sparseOne").GetProperty(chart), "widths"), two);
+            Assert.InRange(Assert.Single(two), 8, 12);
+            // An hour of the same axis is about four times as wide, and still not the 64 px the gap between the two would allow.
+            Assert.InRange(Assert.Single(Ints(Run("sparseHour").GetProperty(chart), "widths")), 25, 45);
+        }
+    }
+
+    [Fact]
+    public void ABucketInEveryStep_DrawsTheSameBars_WhetherOrNotTheReplyStatesTheWidth()
+    {
+        foreach (var chart in new[] { "waiting", "blocked" })
+        {
+            Assert.Equal(Ints(Run("denseUnstated").GetProperty(chart), "widths"), Ints(Run("dense").GetProperty(chart), "widths"));
+        }
+    }
+
+    [Fact]
+    public void ACustomViewStackedBar_IsSizedByTheBucketItsReplyStates()
+    {
+        var bars = Run("composed").GetProperty("bars").EnumerateArray().ToArray();
+
+        // One hour of a 72 hour axis is about the 8 px floor to 14 px, and the gap between the two would allow 64 px.
+        Assert.Equal(2, bars.Length);
+        Assert.All(bars, b => Assert.InRange(b.GetProperty("width").GetDouble(), 8, 16));
+    }
+
+    [Fact]
+    public void AZoomedBarChart_DrawsNoRowOutsideTheRange_ButKeepsABucketThatReachesIn_AndALineKeepsItsNeighbours()
+    {
+        // A row 9 hours before and one 8 hours after a two hour zoom: only the row inside is a bar.
+        var zoom = Run("zoom");
+        Assert.Single(zoom.GetProperty("bars").EnumerateArray());
+        Assert.Equal(new[] { 3 }, Ints(zoom, "linePoints"));
+
+        // The hour bucket that starts half an hour before the zoom is drawn at its start, beside the row inside. The one 11 hours before is not.
+        var bars = Run("zoomReach").GetProperty("bars").EnumerateArray().ToArray();
+        Assert.Equal(2, bars.Length);
+        Assert.True(bars[0].GetProperty("x").GetDouble() < bars[1].GetProperty("x").GetDouble() - 100);
+    }
+
+    /// <summary>#13897: the last bar is moved back into the plot, and does not cover the bar before it.</summary>
+    [Fact]
+    public void AZoomThatEndsEarlyInAnHour_DrawsThatHoursBarBesideTheOneBefore()
+    {
+        var bars = Run("zoomEnd").GetProperty("bars").EnumerateArray().Select(b => (X: b.GetProperty("x").GetDouble(), Width: b.GetProperty("width").GetDouble())).ToArray();
+
+        Assert.Equal(4, bars.Length);
+        Assert.All(bars, b => Assert.InRange(b.Width, 30, 64));
+        Assert.All(bars.Zip(bars.Skip(1)), pair => Assert.True(pair.First.X + pair.First.Width <= pair.Second.X + 0.01, "a bar covers the one before it"));
+
+        // A last hour of zero has no bar, so the one before it keeps its width.
+        var quiet = Run("zoomEndZero").GetProperty("bars").EnumerateArray().Select(b => b.GetProperty("width").GetDouble()).ToArray();
+        Assert.Equal(3, quiet.Length);
+        Assert.Equal(bars[0].Width, quiet[2], 2);
+    }
+
     [Fact]
     public void MoreThanEightWaitTypes_FoldTheSmallestIntoOther_SoTheBarKeepsItsWholeHeight()
     {
