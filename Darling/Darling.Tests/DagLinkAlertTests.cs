@@ -304,11 +304,18 @@ public sealed class DagLinkAlertTests
         Assert.Single(h.Deliverer.Outcomes);
     }
 
-    [Fact]
-    public async Task ADisconnectFromAWrongUrl_EndsWhenTheUrlIsCorrected()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADisconnectFromAWrongUrl_EndsWhenTheUrlIsCorrected(bool forwarderReportsTheRightUrl)
     {
         var h = new DarlingSelfAlertTests.Harness();
         var e = h.Build();
+
+        if (forwarderReportsTheRightUrl)
+        {
+            await e.ApplyDagLinkHealthAsync(ForwarderServerId, "forwarder-server", ForwarderView(endpoint: MemberUrl), Ct);
+        }
 
         await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", PrimaryView("DISCONNECTED", endpoint: OtherMemberUrl), Ct);
         await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", PrimaryView(endpoint: MemberUrl), Ct);

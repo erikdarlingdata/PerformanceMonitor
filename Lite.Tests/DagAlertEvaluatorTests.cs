@@ -311,10 +311,17 @@ public class DagAlertEvaluatorTests
         Assert.Equal(1, fired);
     }
 
-    [Fact]
-    public void ADisconnectFromAWrongUrl_EndsWhenTheUrlIsCorrected()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADisconnectFromAWrongUrl_EndsWhenTheUrlIsCorrected(bool forwarderReportsTheRightUrl)
     {
         var e = new DagAlertEvaluator();
+
+        if (forwarderReportsTheRightUrl)
+        {
+            Assert.Empty(Links(e, ForwarderServerId, ForwarderView(endpoint: MemberUrl), null, null));
+        }
 
         Assert.False(Assert.Single(Links(e, PrimaryServerId, PrimaryView("DISCONNECTED", endpoint: OtherMemberUrl), null, null)).IsResolution);
         var ended = Assert.Single(Links(e, PrimaryServerId, PrimaryView(endpoint: MemberUrl), null, null));
