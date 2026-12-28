@@ -152,23 +152,36 @@ public sealed class QueryStoreReadBudgetLiveTests
 
     private sealed class CapturingLogger : ILogger
     {
-        public List<(LogLevel Level, string Text)> Lines { get; } = [];
+        private readonly List<(LogLevel Level, string Text)> _lines = [];
+
+        /// <summary>A copy: the runner's background work can log while a test reads the lines.</summary>
+        public IReadOnlyList<(LogLevel Level, string Text)> Lines
+        {
+            get
+            {
+                lock (_lines)
+                {
+                    return _lines.ToArray();
+                }
+            }
+        }
+
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            lock (Lines)
+            lock (_lines)
             {
-                Lines.Add((logLevel, formatter(state, exception)));
+                _lines.Add((logLevel, formatter(state, exception)));
             }
         }
 
         /// <summary>The plan fetch's once-a-day budget line for <paramref name="database"/>, at Information.</summary>
         public int PlanFetchBudgetLines(string database)
         {
-            lock (Lines)
+            lock (_lines)
             {
-                return Lines.Count(l => l.Level == LogLevel.Information && l.Text.StartsWith("query_store plan fetch on", StringComparison.Ordinal)
+                return _lines.Count(l => l.Level == LogLevel.Information && l.Text.StartsWith("query_store plan fetch on", StringComparison.Ordinal)
                     && l.Text.Contains(" budget: ", StringComparison.Ordinal)
                     && l.Text.Contains("[" + database + "]", StringComparison.Ordinal));
             }
@@ -177,9 +190,9 @@ public sealed class QueryStoreReadBudgetLiveTests
         /// <summary>The text fetch's once-a-day budget line for <paramref name="database"/>, at Information (#6102).</summary>
         public int TextFetchBudgetLines(string database)
         {
-            lock (Lines)
+            lock (_lines)
             {
-                return Lines.Count(l => l.Level == LogLevel.Information && l.Text.StartsWith("query_store text fetch on", StringComparison.Ordinal)
+                return _lines.Count(l => l.Level == LogLevel.Information && l.Text.StartsWith("query_store text fetch on", StringComparison.Ordinal)
                     && l.Text.Contains(" budget: ", StringComparison.Ordinal)
                     && l.Text.Contains("[" + database + "]", StringComparison.Ordinal));
             }
@@ -188,9 +201,9 @@ public sealed class QueryStoreReadBudgetLiveTests
         /// <summary>The #2776 backoff's line: the cap narrowed after <paramref name="failures"/> consecutive failure(s).</summary>
         public int NarrowedAfter(string database, int failures)
         {
-            lock (Lines)
+            lock (_lines)
             {
-                return Lines.Count(l => l.Text.Contains("width narrowed", StringComparison.Ordinal)
+                return _lines.Count(l => l.Text.Contains("width narrowed", StringComparison.Ordinal)
                     && l.Text.Contains("after " + failures + " consecutive failure", StringComparison.Ordinal)
                     && l.Text.Contains("[" + database + "]", StringComparison.Ordinal));
             }
@@ -198,9 +211,9 @@ public sealed class QueryStoreReadBudgetLiveTests
 
         public int TimedOutWarnings(string database)
         {
-            lock (Lines)
+            lock (_lines)
             {
-                return Lines.Count(l => l.Level == LogLevel.Warning && l.Text.Contains("timed out:", StringComparison.Ordinal)
+                return _lines.Count(l => l.Level == LogLevel.Warning && l.Text.Contains("timed out:", StringComparison.Ordinal)
                     && l.Text.Contains("[" + database + "]", StringComparison.Ordinal));
             }
         }
