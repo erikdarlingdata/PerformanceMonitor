@@ -96,11 +96,11 @@ public sealed class ProcedureStatsAbandonedWriteBaselineTests
         var deltas = new CollectorDeltaCalculator();
         await RunAsync(deltas, T0, (ActivePlan, "active_proc", 100, 3600));
 
-        var abandoned = await RunAsync(deltas, T0.AddMinutes(1), (ActivePlan, "active_proc", 130, 3660), (IdlePlan, "old_proc", 500, 7200), (NewPlan, "new_proc", 10, 40));
+        var abandoned = await RunAsync(deltas, T0.AddMinutes(1), (ActivePlan, "active_proc", 130, 3660), (IdlePlan, "old_proc", 500, 900), (NewPlan, "new_proc", 10, 40));
         Assert.Equal((10L, 60), abandoned.Stored[NewPlan]);
         abandoned.Rows?.RollBackBaselines();
 
-        var next = await RunAsync(deltas, T0.AddMinutes(2), (ActivePlan, "active_proc", 160, 3720), (IdlePlan, "old_proc", 520, 7260), (NewPlan, "new_proc", 12, 100));
+        var next = await RunAsync(deltas, T0.AddMinutes(2), (ActivePlan, "active_proc", 160, 3720), (IdlePlan, "old_proc", 520, 960), (NewPlan, "new_proc", 12, 100));
         Assert.Equal((12L, 120), next.Stored[NewPlan]);
         Assert.Equal((60L, 120), next.Stored[ActivePlan]);
         Assert.Equal(20L, next.Stored[IdlePlan].Delta);

@@ -1003,8 +1003,11 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
            before the rows are stored can hand the baselines back (DeltaBaselineRollbackRows). */
         var rows = new DeltaBaselineRollbackRows<Row>(context, BaselineGroups);
 
-        /* A plan young enough to be credited in full gives up the baseline of an abandoned run, so the next run credits all its work (#13832). */
-        rows.CaptureKeys(fetched.Where(r => r.CacheAgeSeconds < CollectorDeltaCalculator.DefaultMaxGapSeconds).Select(DeltaKey), keepIfNew: false);
+        /* A plan cached since the previous pass gives up the baseline of an abandoned run, so the next run credits all its work (#13832).
+           An older one keeps it: its age stays above the gap, so without a baseline the next run would count 0. */
+        rows.CaptureSnapshot(deltas.CapturePass(serverId, ExecGroup, context.CollectionTime));
+        var gap = context.CollectionTime - deltas.PreviousPass(serverId, ExecGroup, context.CollectionTime);
+        rows.CaptureKeys(fetched.Where(r => r.CacheAgeSeconds <= gap?.TotalSeconds).Select(DeltaKey), keepIfNew: false);
         rows.CaptureKeys(fetched.Select(DeltaKey));
 
         /* #12625: before the peek, so a plan cached again is compared with zero. */
