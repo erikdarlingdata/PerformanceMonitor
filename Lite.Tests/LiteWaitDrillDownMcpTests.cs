@@ -217,6 +217,21 @@ public sealed class LiteWaitDrillDownMcpTests : IClassFixture<SharedDuckDbFixtur
         Assert.Contains("11 were left out", cut.GetProperty("wait_view").GetProperty("description").GetString(), StringComparison.Ordinal);
     }
 
+    /// <summary>#13833: an answer that shows the waiters does not carry the sentence of the answer that shows the head blockers.</summary>
+    [Fact]
+    public async Task LockWait_NoChain_DoesNotSayWhatTheHeadBlockerAnswerSays()
+    {
+        await InsertAsync(91, null, 0, 10, 0);
+        await InsertAsync(92, "LCK_M_X", 91, 20, 0);
+        var chain = (await ReadAsync("LCK_M_X", related: true)).GetProperty("wait_view").GetProperty("description").GetString()!;
+
+        await InsertAsync(81, "LCK_M_S", 82, 5, 0);
+        await InsertAsync(82, "LCK_M_S", 81, 5, 0);
+        var waiters = (await ReadAsync("LCK_M_S", related: true)).GetProperty("wait_view").GetProperty("description").GetString()!;
+
+        Assert.DoesNotContain(chain, waiters, StringComparison.Ordinal);
+    }
+
     private async Task InsertCheapRowsAsync(int count, int blockedBy = 0, string? waitType = null)
     {
         using var readLock = _duckDb.AcquireReadLock();

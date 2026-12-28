@@ -111,6 +111,12 @@ public sealed class ProcedureStatsCollector : CollectorDefinitionBase<ProcedureS
         /// <see cref="WritePayload"/> never writes it.
         /// </summary>
         public DateTime? ModuleModifyDate { get; init; }
+
+        /// <summary>
+        /// #13832: seconds since this plan was cached, measured on the monitored server's own clock. The delta calculator uses it to
+        /// count the work of a plan cached since the last run. Not stored.
+        /// </summary>
+        public int? CacheAgeSeconds { get; init; }
     }
 
     /// <summary>The seven per-group deltas and the minimum interval of one row (see <see cref="Row.Precomputed"/>).</summary>
@@ -182,7 +188,8 @@ SELECT
     max_logical_writes = s.max_logical_writes,
     ' AS nvarchar(max)) + @spills_cols + N'
     sql_handle = CONVERT(varchar(130), s.sql_handle, 1),
-    plan_handle = CONVERT(varchar(130), s.plan_handle, 1)
+    plan_handle = CONVERT(varchar(130), s.plan_handle, 1),
+    cache_age_seconds = DATEDIFF(SECOND, s.cached_time, GETDATE())
 FROM sys.dm_exec_procedure_stats AS s
 CROSS APPLY
 (
@@ -237,7 +244,8 @@ SELECT
     max_logical_writes = s.max_logical_writes,
     ' + @spills_cols + CAST(N'
     sql_handle = CONVERT(varchar(130), s.sql_handle, 1),
-    plan_handle = CONVERT(varchar(130), s.plan_handle, 1)
+    plan_handle = CONVERT(varchar(130), s.plan_handle, 1),
+    cache_age_seconds = DATEDIFF(SECOND, s.cached_time, GETDATE())
 FROM sys.dm_exec_trigger_stats AS s
 CROSS APPLY sys.dm_exec_sql_text(s.sql_handle) AS st
 CROSS APPLY
@@ -281,7 +289,8 @@ SELECT
     max_logical_writes = s.max_logical_writes,
     ' AS nvarchar(max)) + @fn_spills_cols + CAST(N'
     sql_handle = CONVERT(varchar(130), s.sql_handle, 1),
-    plan_handle = CONVERT(varchar(130), s.plan_handle, 1)
+    plan_handle = CONVERT(varchar(130), s.plan_handle, 1),
+    cache_age_seconds = DATEDIFF(SECOND, s.cached_time, GETDATE())
 FROM sys.dm_exec_function_stats AS s
 CROSS APPLY
 (
@@ -332,7 +341,8 @@ SELECT /* PerformanceMonitorLite */ TOP (" + MaxCandidateRows + @")
     min_spills = ISNULL(s.min_spills, 0),
     max_spills = ISNULL(s.max_spills, 0),
     sql_handle = CONVERT(varchar(130), s.sql_handle, 1),
-    plan_handle = CONVERT(varchar(130), s.plan_handle, 1)
+    plan_handle = CONVERT(varchar(130), s.plan_handle, 1),
+    cache_age_seconds = DATEDIFF(SECOND, s.cached_time, GETDATE())
 FROM sys.dm_exec_procedure_stats AS s
 WHERE s.database_id = DB_ID()
 AND   s.last_execution_time >= DATEADD(MINUTE, -10, GETDATE())
@@ -969,7 +979,10 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
                 reader.IsDBNull(26) ? null : reader.GetString(26),
                 /* #5449: no plan and no identity here; BuildPlanPhaseQuery fills them for the first MaxPlansPerRun rows. */
                 null,
-                null));
+                null)
+            {
+                CacheAgeSeconds = reader.IsDBNull(27) ? null : reader.GetInt32(27),
+            });
         }
 
         return SkipIdleAndRank(fetched, context);
@@ -989,6 +1002,12 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
         /* Every fetched key, captured before anything below or WritePayload advances it, so a store write that fails
            before the rows are stored can hand the baselines back (DeltaBaselineRollbackRows). */
         var rows = new DeltaBaselineRollbackRows<Row>(context, BaselineGroups);
+
+        /* A plan cached since the previous pass gives up the baseline of an abandoned run, so the next run credits all its work (#13832).
+           An older one keeps it: its age stays above the gap, so without a baseline the next run would count 0. */
+        rows.CaptureSnapshot(deltas.CapturePass(serverId, ExecGroup, context.CollectionTime));
+        var gap = context.CollectionTime - deltas.PreviousPass(serverId, ExecGroup, context.CollectionTime);
+        rows.CaptureKeys(fetched.Where(r => r.CacheAgeSeconds <= gap?.TotalSeconds).Select(DeltaKey), keepIfNew: false);
         rows.CaptureKeys(fetched.Select(DeltaKey));
 
         /* #12625: before the peek, so a plan cached again is compared with zero. */
@@ -1059,16 +1078,48 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
     /// same object; the db.schema.object fallback and the seven group names are the parity contract.</summary>
     private static string DeltaKey(Row row) => row.PlanHandle ?? $"{row.DatabaseName}.{row.SchemaName}.{row.ObjectName}";
 
+    /// <summary>
+    /// The seven deltas and the interval of one row. A plan cached since the last run counts in full (#13832), an older plan seen for
+    /// the first time counts 0. When any counter went backwards, <c>DecideRow</c> decides for all seven together (#4428).
+    /// </summary>
     private static ReadTimeDeltas ComputeDeltas(Row row, string deltaKey, CollectorContext context)
     {
-        var deltaExec = context.Deltas.CalculateDeltaWithInterval(context.ServerId, "proc_stats_exec", deltaKey, row.ExecutionCount, out var execInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
-        var deltaWorker = context.Deltas.CalculateDeltaWithInterval(context.ServerId, "proc_stats_worker", deltaKey, row.TotalWorkerTime, out var workerInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
-        var deltaElapsed = context.Deltas.CalculateDeltaWithInterval(context.ServerId, "proc_stats_elapsed", deltaKey, row.TotalElapsedTime, out var elapsedInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
-        var deltaReads = context.Deltas.CalculateDeltaWithInterval(context.ServerId, "proc_stats_reads", deltaKey, row.TotalLogicalReads, out var readsInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
-        var deltaWrites = context.Deltas.CalculateDeltaWithInterval(context.ServerId, "proc_stats_writes", deltaKey, row.TotalLogicalWrites, out var writesInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
-        var deltaPhysReads = context.Deltas.CalculateDeltaWithInterval(context.ServerId, "proc_stats_phys_reads", deltaKey, row.TotalPhysicalReads, out var physReadsInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
-        var deltaSpills = context.Deltas.CalculateDeltaWithInterval(context.ServerId, "proc_stats_spills", deltaKey, row.TotalSpills, out var spillsInterval, collectionTime: context.CollectionTime, maxGapSeconds: CollectorDeltaCalculator.DefaultMaxGapSeconds);
+        var age = row.CacheAgeSeconds;
+        var gap = CollectorDeltaCalculator.DefaultMaxGapSeconds;
+        var time = context.CollectionTime;
+
+        /* Before the calls below, which move the baselines it compares with. */
+        var rowReset = context.Deltas.DecideRow(
+            context.ServerId,
+            new (string Family, long Current)[]
+            {
+                (ExecGroup, row.ExecutionCount),
+                (WorkerGroup, row.TotalWorkerTime),
+                (ElapsedGroup, row.TotalElapsedTime),
+                (ReadsGroup, row.TotalLogicalReads),
+                (WritesGroup, row.TotalLogicalWrites),
+                (PhysReadsGroup, row.TotalPhysicalReads),
+                (SpillsGroup, row.TotalSpills),
+            },
+            deltaKey, age, time, gap);
+
+        var deltaExec = context.Deltas.CalculateDeltaWithSeriesAge(context.ServerId, "proc_stats_exec", deltaKey, row.ExecutionCount, age, out var execInterval, collectionTime: time, maxGapSeconds: gap);
+        var deltaWorker = context.Deltas.CalculateDeltaWithSeriesAge(context.ServerId, "proc_stats_worker", deltaKey, row.TotalWorkerTime, age, out var workerInterval, collectionTime: time, maxGapSeconds: gap);
+        var deltaElapsed = context.Deltas.CalculateDeltaWithSeriesAge(context.ServerId, "proc_stats_elapsed", deltaKey, row.TotalElapsedTime, age, out var elapsedInterval, collectionTime: time, maxGapSeconds: gap);
+        var deltaReads = context.Deltas.CalculateDeltaWithSeriesAge(context.ServerId, "proc_stats_reads", deltaKey, row.TotalLogicalReads, age, out var readsInterval, collectionTime: time, maxGapSeconds: gap);
+        var deltaWrites = context.Deltas.CalculateDeltaWithSeriesAge(context.ServerId, "proc_stats_writes", deltaKey, row.TotalLogicalWrites, age, out var writesInterval, collectionTime: time, maxGapSeconds: gap);
+        var deltaPhysReads = context.Deltas.CalculateDeltaWithSeriesAge(context.ServerId, "proc_stats_phys_reads", deltaKey, row.TotalPhysicalReads, age, out var physReadsInterval, collectionTime: time, maxGapSeconds: gap);
+        var deltaSpills = context.Deltas.CalculateDeltaWithSeriesAge(context.ServerId, "proc_stats_spills", deltaKey, row.TotalSpills, age, out var spillsInterval, collectionTime: time, maxGapSeconds: gap);
         var interval = Math.Min(execInterval, Math.Min(workerInterval, Math.Min(elapsedInterval, Math.Min(readsInterval, Math.Min(writesInterval, Math.Min(physReadsInterval, spillsInterval))))));
+
+        if (rowReset.AnyReset)
+        {
+            return rowReset.CreditedInGap
+                ? new ReadTimeDeltas(
+                    row.ExecutionCount, row.TotalWorkerTime, row.TotalElapsedTime, row.TotalLogicalReads,
+                    row.TotalLogicalWrites, row.TotalPhysicalReads, row.TotalSpills, rowReset.IntervalSeconds)
+                : default;
+        }
 
         return new ReadTimeDeltas(deltaExec, deltaWorker, deltaElapsed, deltaReads, deltaWrites, deltaPhysReads, deltaSpills, interval);
     }
@@ -1078,22 +1129,11 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
         /* Delta key: plan_handle to prevent cross-contamination when multiple plans exist for the
            same object; the db.schema.object fallback and the seven group names are the parity contract.
 
-           The interval is stored beside the deltas (#3540, Darling V128 / Lite v61). The calculator
-           reports (delta 0, interval 0) when no delta is knowable — first sighting, counter reset, a gap
-           past the policy — and (0, n) when the interval was genuinely idle, and that pairing is the ONLY
-           way a reader can tell the two apart. This collector took the bare long and discarded the
-           interval at the write, so a restart's fabricated zero survived as a measured one and the
-           procedure duration trend LAG-divided it into a confident 0.00 ms/sec. This family also has the
-           highest first-sighting rate of the ten: a TOP (150) that churns readmits plans that fell out,
-           and every readmission is a first sighting whose 0 used to read as "ran zero times".
+           The interval is stored beside the deltas (#3540): (0, 0) means no delta is knowable (an old plan's first
+           sighting, a counter reset that cannot be placed, a gap past the policy), (0, n) means the plan was idle.
 
-           One interval per ROW, the minimum over the row's seven groups — the V127 rule
-           (WaitStatsCollector). The groups share a key and a collection time, so first-sighting,
-           gap-policy and seeding decisions are identical across them and the intervals agree in every
-           case but an independent single-counter reset, which the module DMVs never do (a plan eviction
-           resets all seven together). Taking the minimum makes the stored pair mean "every delta in this
-           row is knowable", so a reader never divides a reset counter's 0 by a sibling's real interval
-           and reads it as idle. */
+           One interval per ROW, the minimum over the row's seven groups, so the stored pair means "every delta in this
+           row is knowable" and a reader never divides an unknown 0 by a sibling's real interval. */
         /* #5449: a row the read kept with deltas already computed (unchanged counters, no interval knowable) writes
            them; calling the calculator again would compute a zero over a fresh one-interval baseline and replace the
            (0, 0) pair this row has to carry. Every other row takes its delta path here, unchanged. */

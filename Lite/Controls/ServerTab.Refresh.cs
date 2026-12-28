@@ -687,6 +687,7 @@ public partial class ServerTab : UserControl
         if (_engineEdition != knownEdition || _sqlMajorVersion != knownVersion)
         {
             ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
+            ShowMasterFiguresNote();
         }
     }
 

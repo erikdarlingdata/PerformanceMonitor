@@ -328,6 +328,16 @@ internal static class TrendPayloads
                 new { collected_wait_types = collectedWaitTypes });
         }
 
+        /* A first sample, and the one after a restart, has nothing before it to measure from (#13821). */
+        if (unwatched is null && collectedWaitTypes.Contains(waitType.Trim()))
+        {
+            return McpHelpers.Status(
+                "empty",
+                $"No trend data for wait type '{waitType}' in the last {hoursBack}h. It was collected in this window, but no collection has a measured interval: " +
+                "a rate needs an earlier collection to compare with, and a restart starts over.",
+                new { collected_wait_types = collectedWaitTypes });
+        }
+
         return McpHelpers.Status(
             "empty",
             unwatched is null
@@ -682,7 +692,7 @@ internal static class TrendPayloads
     /// The whole <c>get_perfmon_stats</c> reply, both SKUs (#6180): the leading counters that fit the shared response
     /// target, with <c>truncated</c>, <c>counters_returned</c>, <c>counters_total</c> and a <c>size_note</c>.
     /// </summary>
-    public static string PerfmonLatestReply(string server, string capturedAt, IReadOnlyList<Dictionary<string, object?>> counters)
+    public static string PerfmonLatestReply(string server, string capturedAt, IReadOnlyList<Dictionary<string, object?>> counters, int budgetBytes = McpResponseBudget.DefaultBytes)
     {
         /* #6180: a busy instance holds hundreds of counters (545 measured, 82 KB), so the whole set is over the shared
            response target at DEFAULT arguments. The reply keeps the leading counters that fit and says how many were left
@@ -702,7 +712,7 @@ internal static class TrendPayloads
                     : null,
                 counters = counters.Take(count)
             }, McpHelpers.JsonOptions);
-        }).Json;
+        }, budgetBytes).Json;
     }
 
     /// <summary>

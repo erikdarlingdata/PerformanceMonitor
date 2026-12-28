@@ -51,7 +51,8 @@ internal static class DarlingFleetReader
     /// PostgreSQL target reads edition 0, so <c>engine_kind</c> tells the engines apart (#2530).
     /// <para><c>is_silenced</c> (#2031) mirrors <c>ViewerDataService.IsWholeServerSilence</c>: an enabled, unexpired,
     /// server-scoped mute rule with no narrowing pattern and no external source (#5654), not repeating and not a digest rule.
-    /// <c>repeating_mute_active</c> (#13439) is a repeating one whose window is open. No parameters.</para></summary>
+    /// <c>repeating_mute_active</c> (#13439) is a repeating one whose window is open. <c>entry_database</c> (#13667) is the registry
+    /// entry's database: empty when it names none, null when there is no entry. No parameters.</para></summary>
     public static readonly string FleetServersSql = $@"
 SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.server_name, s.sql_engine_edition, s.engine_kind,
        EXISTS
@@ -93,7 +94,8 @@ SELECT s.server_id, COALESCE(s.display_name, s.server_name) AS display_name, s.s
            AND   m.job_name_pattern IS NULL
            AND   m.client_app_pattern IS NULL
            AND   m.action <> 'digest'
-       ) AS repeating_mute_active
+       ) AS repeating_mute_active,
+       (SELECT COALESCE(c.database, '') FROM config_monitored_servers AS c WHERE c.server_id = s.server_id) AS entry_database
 FROM servers s
 WHERE s.is_enabled
 ORDER BY s.server_name";
@@ -263,27 +265,27 @@ CROSS JOIN LATERAL
 WHERE s.is_enabled
 AND   {SqlServerCollectedTargetSql}";
 
-    /// <summary>Blocking in the window per server, on the blocking alerts' measures (#7028, #5644): each hour takes XE
-    /// waits, else DMV snapshot waits. <c>peak_snapshot_wait_ms</c> is DMV only. $1 window start, $2 window end,
+    /// <summary>Blocking in the window per server, on the blocking alerts' measures (#7028, #5644): each hour (on Azure SQL
+    /// Database each database and hour) takes XE waits, else DMV snapshot waits. <c>peak_snapshot_wait_ms</c> is DMV only. $1 window start, $2 window end,
     /// $3 the <see cref="EventWindowFloor"/> for $1, which bounds the partition column (#3895). All naive UTC.
     /// Hours are bucketed back from $2.</summary>
-    public static readonly string FleetBlockingSql = BuildFleetBlockingSql(singleBucket: false, serverWhere: "", xeWhere: "", serverIdSql: null);
+    public static readonly string FleetBlockingSql = BuildFleetBlockingSql(singleBucket: false, serverWhere: "", ownWhere: "", serverIdSql: null);
 
     /// <summary>The same statement for a window of one hour or less (#7028): one bucket, the alerts' rolling hour itself,
     /// so it skips the bucketing. Same parameters and columns as <see cref="FleetBlockingSql"/>.</summary>
-    public static readonly string FleetBlockingOneHourSql = BuildFleetBlockingSql(singleBucket: true, serverWhere: "", xeWhere: "", serverIdSql: null);
+    public static readonly string FleetBlockingOneHourSql = BuildFleetBlockingSql(singleBucket: true, serverWhere: "", ownWhere: "", serverIdSql: null);
 
     /// <summary>The statement <see cref="ReadBlockingAsync"/> runs for a window of this length.</summary>
     internal static string FleetBlockingSqlFor(TimeSpan window) =>
         window <= TimeSpan.FromHours(1) ? FleetBlockingOneHourSql : FleetBlockingSql;
 
     /// <summary>An Azure SQL Database master target's statement: the same columns for ONE server ($4), with the
-    /// blocked-process reports of the databases monitored as their own targets ($5, a text array) skipped (a NULL
-    /// database still counts). The DMV side is not database-scoped, as before. $3 is the event-window floor.</summary>
+    /// blocked-process reports and DMV snapshots of the databases monitored as their own targets ($5, a text array)
+    /// skipped (a NULL database still counts). $3 is the event-window floor.</summary>
     internal static string AzureMasterBlockingBandSql(bool singleBucket) => BuildFleetBlockingSql(
         singleBucket,
         serverWhere: "\n    AND   server_id = $4",
-        xeWhere: "\n    AND   (database_name IS NULL OR NOT (lower(database_name) = ANY(SELECT lower(x) FROM unnest($5::text[]) x)))",
+        ownWhere: "\n    AND   (database_name IS NULL OR NOT (lower(database_name) = ANY(SELECT lower(x) FROM unnest($5::text[]) x)))",
         serverIdSql: "$4");
 
     /* #5644 W1: the counts are WAITS, not report rows: SQL Server writes a report for a still-blocked session every
@@ -294,7 +296,7 @@ AND   {SqlServerCollectedTargetSql}";
        #7028: the band reads these waits too (it read report rows, #5644 review), so the tier numbers mean what
        blocking.count_threshold means. A window longer than one hour is chosen hour by hour
        (BlockingWaits.HourlyChosenWaitsSql), so an hour that paged on DMV waits alone counts in its window even when
-       another hour holds blocked-process reports. The count is the sum of the chosen waits and the band divides it by
+       another hour, or on Azure SQL Database another database (#13667), holds blocked-process reports. The count is the sum of the chosen waits and the band divides it by
        the window hours (the average, not the worst hour: a day with one paging hour in 24 is 1/24 of that hour's rate).
 
        #6705: both reads leave a parallel query waiting on itself out (BlockingWaits.NotSelfWaitSql).
@@ -303,34 +305,34 @@ AND   {SqlServerCollectedTargetSql}";
        snapshot (the Blocking Wait Time alert's expression) and applies the alert's persistence gate with the alert's
        own constants, on each server's own dmv_blocking_snapshot cadence. It reads the snapshots from before the window
        start, so a streak that began before the window counts, and keeps the ones inside it. */
-    private static string BuildFleetBlockingSql(bool singleBucket, string serverWhere, string xeWhere, string? serverIdSql) => @"
+    private static string BuildFleetBlockingSql(bool singleBucket, string serverWhere, string ownWhere, string? serverIdSql) => @"
 WITH xe_reports AS (
-    SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms
+    SELECT server_id, blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_blocked_process_reports
     WHERE event_time > $1
     AND   event_time <= $2
     AND   collection_time >= $3
-    AND   " + BlockingWaits.NotSelfWaitSql + serverWhere + xeWhere + @"
+    AND   " + BlockingWaits.NotSelfWaitSql + serverWhere + ownWhere + @"
 ),
 dmv_src AS (
     /* #7028: ONE scan of the snapshots, shared by the wait count and the snapshot gate. Reading them once for each took
        the statement to 1.7 times the buffers of the statement before the gate. */
-    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms
+    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM v_dmv_blocking_snapshots
-    WHERE collection_time >= $3" + serverWhere + @"
+    WHERE collection_time >= $3" + serverWhere + ownWhere + @"
 ),
 dmv_reports AS (
-    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms
+    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, session_scope
     FROM dmv_src
     WHERE event_time > $1
     AND   event_time <= $2
     AND   " + BlockingWaits.NotSelfWaitSql + @"
 )," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
-        "SELECT * FROM xe_reports", new[] { "server_id" }) + "," + BlockingWaits.WaitsCteSql(
+        "SELECT * FROM xe_reports", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-        "SELECT * FROM dmv_reports", new[] { "server_id" }) + "," + BlockingWaits.HourlyChosenWaitsSql(
-        "chosen", "xe_waits", "dmv_waits", "$2", singleBucket, new[] { "server_id" }) + ","
+        "SELECT * FROM dmv_reports", new[] { "server_id", "session_scope" }) + "," + BlockingWaits.HourlyChosenWaitsSql(
+        "chosen", "xe_waits", "dmv_waits", "$2", singleBucket, new[] { "server_id", "session_scope" }) + ","
         + DailySummarySql.BlockingSnapshotGateSql("snapshot_gated", "$1", "$2", true, serverIdSql, "$3", "dmv_src") + @",
 band AS (
     SELECT server_id, COUNT(*) AS band_count, MAX(wait_time_ms) AS band_max_wait
@@ -1192,6 +1194,7 @@ AND   c.column_name IS NOT NULL";
             HasHourOfHistory = pgCpu.HasHourOfHistory,
             IsAzureSqlDb = isAzureSqlDb,
             IsAzureManagedInstance = isAzureManagedInstance,
+            MasterFigures = server.EntryDatabase is not null && AzureMasterFigures.AppliesTo(server.EngineEdition, server.EntryDatabase),
             IsSilenced = server.IsSilenced,
             RepeatingMuteActive = server.RepeatingMuteActive,
             Tags = tags ?? (IReadOnlyList<FleetTag>)Array.Empty<FleetTag>(),
@@ -1685,7 +1688,8 @@ AND   c.column_name IS NOT NULL";
                 reader.IsDBNull(7) ? null : reader.GetString(7),
                 !reader.IsDBNull(8) && reader.GetBoolean(8),
                 !reader.IsDBNull(9) && reader.GetBoolean(9),
-                !reader.IsDBNull(10) && reader.GetBoolean(10)));
+                !reader.IsDBNull(10) && reader.GetBoolean(10),
+                reader.IsDBNull(11) ? null : reader.GetString(11)));
         }
 
         return rows;
@@ -2072,12 +2076,12 @@ FROM (
         }
     }
 
-    /// <summary>One Azure master's extended-event blocking count and max wait, and deadlock count, for
+    /// <summary>One Azure master's report waits, the snapshot waits of its databases without a report, and its deadlock count, for
     /// <paramref name="startUtc"/>..<paramref name="endUtc"/>, skipping the events of the databases in
     /// <paramref name="separate"/>. <paramref name="DeadlockLastSeen"/> is the newest of the deadlocks that count, or
     /// null when none does.</summary>
     internal readonly record struct AzureMasterScopedCounts(
-        int XeCount, long XeMaxWait, int DeadlockCount, DateTime? DeadlockLastSeen);
+        int XeCount, int DmvCount, int DeadlockCount, DateTime? DeadlockLastSeen);
 
     /// <summary>The scoped reads behind <see cref="ScopeAzureMasterRowsAsync"/>, shared with the per-server summary
     /// (<c>get_server_summary</c>) so the two surfaces count a master's events with the same statements.</summary>
@@ -2092,8 +2096,8 @@ FROM (
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
 
         var xeCount = 0;
-        long xeMaxWait = 0;
-        await using (var command = new NpgsqlCommand(PgFactCollector.BlockingSqlSkippingSeparate, connection)
+        var dmvCount = 0;
+        await using (var command = new NpgsqlCommand(AzureMasterBlockingSql.ScopedBlockingSql, connection)
         { CommandTimeout = McpCommandDeadlines.ReadSeconds })
         {
             command.Parameters.AddWithValue(serverId);
@@ -2105,13 +2109,13 @@ FROM (
             if (await reader.ReadAsync(cancellationToken))
             {
                 xeCount = reader.IsDBNull(0) ? 0 : (int)Math.Min(Convert.ToInt64(reader.GetValue(0)), int.MaxValue);
-                xeMaxWait = reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2));
+                dmvCount = reader.IsDBNull(2) ? 0 : (int)Math.Min(Convert.ToInt64(reader.GetValue(2)), int.MaxValue);
             }
         }
 
         var (deadlockCount, deadlockLastSeen) = await PgFactCollector.CountAndNewestDeadlocksSkippingSeparateAsync(
             connection, serverId, startUtc, endUtc, separate, cancellationToken, McpCommandDeadlines.ReadSeconds);
-        return new AzureMasterScopedCounts(xeCount, xeMaxWait, (int)Math.Min(deadlockCount, int.MaxValue), deadlockLastSeen);
+        return new AzureMasterScopedCounts(xeCount, dmvCount, (int)Math.Min(deadlockCount, int.MaxValue), deadlockLastSeen);
     }
 
     private static async Task<Dictionary<int, BlockingRow>> ReadBlockingAsync(
@@ -2140,7 +2144,7 @@ FROM (
         BandMaxWait: reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2)),
         PeakSnapshotWaitMs: reader.IsDBNull(3) ? null : (long)Math.Round(Convert.ToDouble(reader.GetValue(3))));
 
-    /// <summary>One Azure master's blocking row for the band, with the blocked-process reports of the databases
+    /// <summary>One Azure master's blocking row for the band, with the reports and snapshots of the databases
     /// monitored as their own targets left out (#7028, <see cref="AzureMasterBlockingBandSql"/>). A server with no
     /// blocking in the window gets an empty row, not the unscoped one. It runs on the caller's open connection, so the step
     /// holds one pooled connection (#12020).</summary>
@@ -2601,7 +2605,8 @@ FROM (
     /* ─────────────────────────── raw-read carriers (internal) ─────────────────────────── */
 
     internal readonly record struct FleetServerRow(int ServerId, string DisplayName, string ServerName, int? EngineEdition, string? EngineKind, bool IsSilenced,
-        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false, bool HasGoogleResourceName = false, bool RepeatingMuteActive = false);
+        DateTime? ConnectDownSince = null, string? LastConnectError = null, bool HasAzureResourceId = false, bool HasGoogleResourceName = false, bool RepeatingMuteActive = false,
+        string? EntryDatabase = null);
     internal readonly record struct CpuRow(double? SqlCpu, double? OtherCpu);
 
     /// <summary>A PostgreSQL target's newest CPU row (#3281), one struct so capacity cannot be dropped from CPU.</summary>
@@ -2850,6 +2855,18 @@ public sealed class FleetServerCard
     /// <see cref="EngineEdition"/>.</summary>
     [JsonPropertyName("is_azure_mi")] public bool IsAzureManagedInstance { get; init; }
 
+    /// <summary>True when this server's CPU, waits, memory and tempdb are those of its <c>master</c> database (#13667). This key and the two
+    /// texts below are absent for every other server.</summary>
+    [JsonPropertyName("master_figures")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool MasterFigures { get; init; }
+
+    /// <summary>The one line a page shows for <see cref="MasterFigures"/>.</summary>
+    [JsonPropertyName("master_figures_line")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MasterFiguresLine => MasterFigures ? AzureMasterFigures.ScreenNote : null;
+
+    /// <summary>The whole text, under the key the metric tools use.</summary>
+    [JsonPropertyName(AzureMasterFiguresReply.Key)] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MasterFiguresNote => MasterFigures ? AzureMasterFigures.Detail : null;
+
     /// <summary>True when a whole-server alert silence (an enabled, unexpired mute rule scoped to this server
     /// with no narrowing pattern) is active (#2031) — so a silenced server stops looking like a
     /// healthy-quiet one. The fleet page's Silence / Unsilence button writes the rule.</summary>
@@ -2942,7 +2959,7 @@ public sealed class FleetServerCard
 
     /// <summary>Blocking WAITS in the window (#5644 W1: a blocked session, its blocker and the wait's start): what the
     /// card, the totals and the MCP counts show, and what <c>blocking_severity</c> bands on (#7028). In each hour of the
-    /// window the waits are the XE blocked-process waits when the hour has any, else the DMV snapshot waits, as the
+    /// window (on Azure SQL Database in each database and hour) the waits are the XE blocked-process waits when the hour has any, else the DMV snapshot waits, as the
     /// blocking alerts choose for their rolling hour; the count is the sum over the hours.</summary>
     [JsonPropertyName("blocking_count")]
     public int BlockingCount { get; init; }

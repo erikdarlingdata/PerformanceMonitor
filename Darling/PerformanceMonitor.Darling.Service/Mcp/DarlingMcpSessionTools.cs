@@ -225,7 +225,7 @@ public sealed partial class DarlingMcpSessionTools
                     incomplete == null ? "empty" : "unavailable",
                     (incomplete == null ? "" : incomplete + " ")
                     + $"No active query rows on {resolved.DisplayName} at collection_time {snapshotAt.Value:o}"
-                    + (!databases.IsAll || blocking_only || waitFilter != null ? " matched " + DescribeActiveQueryFilters(databases, blocking_only, waitFilter) : "")
+                    + (!databases.IsAll || blocking_only || (waitFilter != null && !showsAll) ? " matched " + DescribeActiveQueryFilters(databases, blocking_only, showsAll ? null : waitFilter) : "")
                     + ". Read the snapshot times with snapshots_only." + MonitorLeftOutNote(includeMonitor),
                     incomplete == null ? null : new { snapshot_incomplete = incomplete });
 

@@ -181,4 +181,38 @@ public sealed class ViewerCurrentWaitsStackedBarTests
         Assert.Contains("05:00:00", inWide, StringComparison.Ordinal);
         Assert.Contains("03:09:00", onNarrow, StringComparison.Ordinal);
     }
+
+    /// <summary>#13821: the CSV rows of a chart with a line, bars and the flat line of an empty chart.</summary>
+    [Fact]
+    public void ExportRows_AreTheLinesPoints_AndEachBarsOwnHeight_WithoutTheFlatLineOfAnEmptyChart()
+    {
+        var plot = new ScottPlot.Plot();
+        var lower = plot.Add.Bars(new[]
+        {
+            new ScottPlot.Bar { Position = 10, ValueBase = 0, Value = 3 },
+            new ScottPlot.Bar { Position = 11, ValueBase = 0, Value = 0 },
+        });
+        lower.LegendText = "A";
+        var upper = plot.Add.Bars(new[] { new ScottPlot.Bar { Position = 10.2, ValueBase = 3, Value = 8 } });
+        upper.LegendText = "B";
+
+        var line = plot.Add.Scatter(new[] { 10.0, 10.5, 11.0 }, new[] { 7.0, double.NaN, 0.0 });
+        line.LegendText = "L";
+        ChartAxisStart.Baseline(plot.Add.Scatter(new[] { 9.0, 12.0 }, new[] { 0.0, 0.0 })).LegendText = "Blocking";
+
+        var rows = ChartExportRows.Of(plot, bars => ReferenceEquals(bars, upper) ? new Dictionary<double, double> { [10.2] = 10 } : null);
+
+        Assert.Equal(new[] { ("L", 10.0, 7.0), ("L", 11.0, 0.0), ("A", 10.0, 3.0), ("B", 10.0, 5.0) }, rows.Select(r => (r.Series, r.X, r.Value)).ToArray());
+    }
+
+    /// <summary>#13821: a heatmap's rows are its drawn cells, with the count and not the scaled colour value.</summary>
+    [Fact]
+    public void HeatmapExportRows_AreTheCellsWithACount()
+    {
+        var counts = new double[,] { { 4, 0 }, { 0, 1 }, { 2, 0 } };
+
+        var rows = ChartExportRows.OfHeatmap(new[] { T0, T0.AddMinutes(5) }, new[] { "0-1ms", "1-10ms", ">10ms" }, counts);
+
+        Assert.Equal(new[] { ("0-1ms", Oa(T0), 4.0), (">10ms", Oa(T0), 2.0), ("1-10ms", Oa(T0.AddMinutes(5)), 1.0) }, rows.Select(r => (r.Series, r.X, r.Value)).ToArray());
+    }
 }

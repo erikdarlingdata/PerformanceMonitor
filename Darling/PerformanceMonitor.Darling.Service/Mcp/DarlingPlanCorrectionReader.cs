@@ -65,7 +65,7 @@ AND   collection_time <= $3
 AND   recommendation_name IS NOT NULL
 AND   ($5::text[] IS NULL OR database_name = ANY($5))
 AND   ($6::bigint IS NULL OR query_id = $6)
-ORDER BY collection_time DESC, score DESC
+ORDER BY collection_time DESC, score DESC NULLS LAST
 LIMIT $4";
 
     /// <summary>
@@ -113,7 +113,7 @@ page AS (
         capture_count
     FROM ranked
     WHERE newest_rank = 1
-    ORDER BY collection_time DESC, score DESC, database_name, query_id
+    ORDER BY collection_time DESC, score DESC NULLS LAST, database_name, query_id
     LIMIT $4
 ),
 wide AS (
@@ -187,7 +187,7 @@ JOIN wide
     AND wide.score IS NOT DISTINCT FROM page.score
     AND wide.regressed_plan_id IS NOT DISTINCT FROM page.regressed_plan_id
     AND wide.last_refresh IS NOT DISTINCT FROM page.last_refresh
-ORDER BY page.collection_time DESC, page.score DESC, page.database_name, page.query_id";
+ORDER BY page.collection_time DESC, page.score DESC NULLS LAST, page.database_name, page.query_id";
 
     /// <summary>
     /// The newest FORCE_LAST_GOOD_PLAN enablement snapshot, one row per database. $1 server_id, $2 databases (#5244: one text[], NULL for

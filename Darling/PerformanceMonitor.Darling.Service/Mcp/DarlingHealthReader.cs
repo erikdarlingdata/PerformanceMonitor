@@ -91,7 +91,7 @@ AND   collection_time <= $3
 ORDER BY collection_time DESC
 LIMIT 1";
 
-    /// <summary>Blocking counts in the window from XE blocked-process reports and the always-on DMV snapshot, and the caller prefers XE.
+    /// <summary>Blocking counts in the window from XE blocked-process reports, and from the DMV snapshots of each session scope without a report. The caller adds them.
     /// $1 server_id, $2 window start, $3 the <see cref="EventWindowFloor"/> for $2, the partition-column bound that opens only
     /// the window's chunks (#3895).</summary>
     /// <remarks>#5644: both counts are WAITS (<see cref="BlockingWaits.WaitsCteSql"/>), so the summary agrees with the fleet tile.</remarks>
@@ -103,14 +103,14 @@ LIMIT 1";
     private static string SummaryBlockingSql(string upperBound) => @"
 WITH " + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms FROM v_blocked_process_reports
-    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3" + upperBound) + "," + BlockingWaits.WaitsCteSql(
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_blocked_process_reports
+    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3" + upperBound, new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3" + upperBound) + @"
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
+    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3" + upperBound, new[] { "session_scope" }) + @"
 SELECT
     (SELECT COUNT(*) FROM xe_waits),
-    (SELECT COUNT(*) FROM dmv_waits)";
+    (SELECT COUNT(*) FROM " + BlockingWaits.DmvWaitsWithoutXeSql("xe_waits", "dmv_waits", new[] { "session_scope" }) + @" AS u)";
 
     /// <summary>Deadlock count in the window. $1 server_id, $2 window start, $3 the
     /// <see cref="EventWindowFloor"/> for $2 (#3895).</summary>
@@ -214,8 +214,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND collection
             {
                 var xeCount = reader.IsDBNull(0) ? 0 : (int)reader.GetInt64(0);
                 var dmvCount = reader.IsDBNull(1) ? 0 : (int)reader.GetInt64(1);
-                /* Lite's fallback: use XE when it has any row this window, else the DMV snapshot. */
-                blockingCount = xeCount > 0 ? xeCount : dmvCount;
+                /* The second count holds only the session scopes without a report, so the two add up. */
+                blockingCount = xeCount + dmvCount;
                 dmvBlockingCount = dmvCount;
             }
         }
@@ -251,7 +251,8 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND collection
                 {
                     var scoped = await DarlingFleetReader.ReadAzureMasterScopedCountsAsync(
                         postgres, serverId, windowStart, scopeEnd, separate, cancellationToken);
-                    blockingCount = scoped.XeCount > 0 ? scoped.XeCount : dmvBlockingCount;
+                    dmvBlockingCount = scoped.DmvCount;
+                    blockingCount = scoped.XeCount + scoped.DmvCount;
                     deadlockCount = scoped.DeadlockCount;
                 }
             }

@@ -290,6 +290,7 @@ public partial class ServerTab : UserControl
         ServerTimeHelper.ActiveServerClock = _serverClock;
 
         ShowServerName(server);
+        ShowMasterFiguresNote();
         ConnectionStatusText.Text = ConnectingStatusText;
 
         /* Apply default time range from settings */
@@ -476,7 +477,8 @@ public partial class ServerTab : UserControl
             }
         };
         /* Heatmap mouse events wired up in XAML */
-        var heatmapMenu = Helpers.ContextMenuHelper.SetupChartContextMenu(QueryHeatmapChart, "Query_Heatmap", revertAction: RevertChartAxes, displayZone: GetPickerZone);
+        var heatmapMenu = Helpers.ContextMenuHelper.SetupChartContextMenu(QueryHeatmapChart, "Query_Heatmap", revertAction: RevertChartAxes, displayZone: GetPickerZone,
+            exportRows: () => _lastHeatmapResult is { } shown ? ChartExportRows.OfHeatmap(shown.TimeBuckets, shown.BucketLabels, shown.Intensities) : []);
         var heatmapDrillDown = new MenuItem { Header = "Show _Active Queries at This Time" };
         heatmapMenu.Items.Insert(0, heatmapDrillDown);
         heatmapMenu.Items.Insert(1, new Separator());
@@ -614,9 +616,22 @@ public partial class ServerTab : UserControl
     /// </summary>
     private bool IsCustomRange => LiteTimeRange.HasExplicitInstants(CurrentRange());
 
+    /// <summary>#13667: the line under the toolbar on the tabs that show figures of the <c>master</c> database, such as the lock waits on Blocking.</summary>
+    private void ShowMasterFiguresNote()
+    {
+        var tab = MainTabControl.SelectedItem;
+        /* The first selection is raised while the constructor still builds the tab, before it has its server. */
+        MasterFiguresNote.Visibility = _server is not null && AzureMasterFigures.AppliesTo(_engineEdition, _server.DatabaseName)
+            && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab
+                || tab == DailySummaryTab || tab == LatchesTab || tab == BlockingTab)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+    }
+
     /// <summary>On a main tab or sub-tab switch, refreshes only the visible sub-tab. First load and manual refresh load them all.</summary>
     private async void MainTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (e.Source == MainTabControl) ShowMasterFiguresNote();
         if (!IsLoaded || _dataService == null) return;
         /* #5371: no bail on a refresh in flight any more. A switch that arrives during one is remembered (latest
            wins) and loaded when it ends, and the timer's refresh that follows a pending switch read joins it

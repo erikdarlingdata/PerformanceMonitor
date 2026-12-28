@@ -76,16 +76,17 @@ public sealed class DarlingMcpMemoryGrantTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var now = windowEnd;
             var windowStart = now.AddHours(-hours_back);
             var rows = await DarlingMemoryGrantReader.GetResourceSemaphoreLatestAsync(
                 postgres, resolved.ServerId, windowStart, now, cancellationToken);
             if (rows.Count == 0)
-                return await UnavailableAsync(
+                return AzureMasterFiguresReply.Attach(await UnavailableAsync(
                     postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
                     await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
                         ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", (windowStart, windowEnd), cancellationToken),
-                        cancellationToken);
+                        cancellationToken), masterNote);
 
             /* Same window bounds as the latest read, so the window's last_snapshot_at IS captured_at and the
                two halves describe one span of the same rows (#3541 A10). */
@@ -123,7 +124,7 @@ public sealed class DarlingMcpMemoryGrantTools
             });
 
             var notice = await NoticeAsync(postgres, resolved.ServerName, windowStart, now, emptyAnswer: false, cancellationToken);
-            return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
+            return AzureMasterFiguresReply.Attach(DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -139,7 +140,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 grants,
                 window = window.Select(WindowShape),
                 window_note = WindowSamplingNote
-            }, McpHelpers.JsonOptions), notice);
+            }, McpHelpers.JsonOptions), notice), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -185,6 +186,7 @@ public sealed class DarlingMcpMemoryGrantTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var now = windowEnd;
             var windowStart = now.AddHours(-hours_back);
             /* One name for both answers' notice: the window-floor census reads the write as `effective_start = notice.EffectiveStart,`. */
@@ -208,11 +210,11 @@ public sealed class DarlingMcpMemoryGrantTools
                 /* A window with no collected snapshot is no data, never a line of zeros; a collected snapshot with no grants is a
                    point of zeros (the viewer's own reading). */
                 if (points.Count == 0)
-                    return await UnavailableAsync(
+                    return AzureMasterFiguresReply.Attach(await UnavailableAsync(
                         postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
                         await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
                         ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", (windowStart, windowEnd), cancellationToken),
-                        cancellationToken);
+                        cancellationToken), masterNote);
 
                 notice = await NoticeAsync(postgres, resolved.ServerName, windowStart, now, emptyAnswer: false, cancellationToken);
 
@@ -244,18 +246,18 @@ public sealed class DarlingMcpMemoryGrantTools
                     })
                 }, McpHelpers.JsonOptions);
 
-                return DarlingMcpWindowNotice.Finish(
-                    responseByteBudget is int byteBudget ? FitChart(points, ChartReply, hours_back, byteBudget) : ChartReply(points), notice);
+                return AzureMasterFiguresReply.Attach(DarlingMcpWindowNotice.Finish(
+                    responseByteBudget is int byteBudget ? FitChart(points, ChartReply, hours_back, AzureMasterFiguresReply.BudgetLess(masterNote, byteBudget)) : ChartReply(points), notice), masterNote);
             }
 
             var rows = await DarlingMemoryGrantReader.GetMemoryGrantsLatestAsync(
                 postgres, resolved.ServerId, windowStart, now, cancellationToken);
             if (rows.Count == 0)
-                return await UnavailableAsync(
+                return AzureMasterFiguresReply.Attach(await UnavailableAsync(
                     postgres, resolved.ServerId, resolved.ServerName, resolved.DisplayName, windowStart, now,
                     await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", cancellationToken)
                         ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_grant_stats", (windowStart, windowEnd), cancellationToken),
-                        cancellationToken);
+                        cancellationToken), masterNote);
 
             var window = await DarlingMemoryGrantReader.GetMemoryGrantsWindowAsync(
                 postgres, resolved.ServerId, windowStart, now, cancellationToken);
@@ -274,7 +276,7 @@ public sealed class DarlingMcpMemoryGrantTools
             });
 
             notice = await NoticeAsync(postgres, resolved.ServerName, windowStart, now, emptyAnswer: false, cancellationToken);
-            return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
+            return AzureMasterFiguresReply.Attach(DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -288,7 +290,7 @@ public sealed class DarlingMcpMemoryGrantTools
                 grants,
                 window = window.Select(WindowShape),
                 window_note = WindowSamplingNote
-            }, McpHelpers.JsonOptions), notice);
+            }, McpHelpers.JsonOptions), notice), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

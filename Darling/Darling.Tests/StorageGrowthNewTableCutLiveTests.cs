@@ -43,7 +43,7 @@ public sealed class StorageGrowthNewTableCutLiveTests
         {
             Assert.Contains("COALESCE(e.e_reserved_mb, 0)", sql, StringComparison.Ordinal);
             Assert.DoesNotContain("COALESCE(e.e_reserved_mb, l.cur_reserved_mb)", sql, StringComparison.Ordinal);
-            Assert.Contains("growth_mb DESC NULLS LAST, l.schema_name, l.table_name", sql, StringComparison.Ordinal);
+            Assert.Contains("growth_mb DESC NULLS LAST, l.cur_reserved_mb DESC NULLS LAST, l.schema_name, l.table_name", sql, StringComparison.Ordinal);
         }
     }
 
@@ -63,12 +63,12 @@ public sealed class StorageGrowthNewTableCutLiveTests
             await PgMigrations.MigrateAsync(c, ct);
             await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
 
-            /* Two growing, three unchanged, two shrinking, one table that exists only at the latest instant and is the
+            /* Two growing, three unchanged of different sizes, two shrinking, one table that exists only at the latest instant and is the
                biggest, and one whose latest size is unknown. */
             foreach (var (table, before, after) in new (string, decimal?, decimal?)[]
                      {
                          ("Grow1", 100m, 150m), ("Grow2", 100m, 130m),
-                         ("Flat1", 50m, 50m), ("Flat2", 50m, 50m), ("Flat3", 50m, 50m),
+                         ("Flat1", 0m, 0m), ("Flat2", 50m, 50m), ("Flat3", 900m, 900m),
                          ("Shrink1", 200m, 150m), ("Shrink2", 200m, 100m),
                          ("NewBig", null, 400m),
                          ("NoSize", 10m, null),
@@ -85,7 +85,7 @@ public sealed class StorageGrowthNewTableCutLiveTests
 
         var summaryTables = objects.Select(o => o.TableName).ToArray();
         var seriesTables = samples.Select(s => s.ObjectKey.Split('.')[1]).Distinct().OrderBy(t => t, StringComparer.Ordinal).ToArray();
-        Assert.Equal(new[] { "NewBig", "Grow1", "Grow2", "Flat1", "Flat2" }, summaryTables);
+        Assert.Equal(new[] { "NewBig", "Grow1", "Grow2", "Flat3", "Flat2" }, summaryTables);
         Assert.Equal(summaryTables.OrderBy(t => t, StringComparer.Ordinal).ToArray(), seriesTables);
 
         var added = objects[0];
@@ -126,6 +126,35 @@ public sealed class StorageGrowthNewTableCutLiveTests
 
         var sample = Assert.Single(samples);
         Assert.Equal(("dbo.Returns", day2, 90d), (sample.ObjectKey, sample.Day, sample.ReservedMb));
+    }
+
+    /// <summary>#13831: databases of equal growth are listed by current size, largest first.</summary>
+    [Fact]
+    public async Task DatabasesOfEqualGrowth_AreListedByCurrentSize()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live storage growth test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        var now = new DateTime(2026, 3, 31, 0, 10, 0, DateTimeKind.Unspecified);
+        await using (var c = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await c.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(c, ct);
+            await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
+            foreach (var (database, size) in new[] { ("a_small", 10m), ("b_large", 900m), ("c_middle", 300m) })
+                foreach (var at in new[] { now.AddDays(-30), now })
+                    await DarlingMcpTestData.ExecAsync(c, ct,
+                        @"INSERT INTO database_size_stats (collection_id, collection_time, server_id, server_name, database_name, database_id, file_id, file_type_desc, file_name, physical_name, total_size_mb, used_size_mb)
+                          VALUES ($1,$2,$3,$4,$5,7,1,'ROWS',$5,$5,$6,$6)",
+                        CollectionIdGenerator.Next(), at, ServerId, ServerName, database, size);
+        }
+
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var rows = await DarlingFinOpsStorageGrowthReader.GetStorageGrowthAsync(ds, ServerId, now, 30, ct);
+
+        Assert.Equal(new[] { "b_large", "c_middle", "a_small" }, rows.Select(r => r.DatabaseName).ToArray());
     }
 
     private static Task SeedAsync(NpgsqlConnection c, string table, DateTime at, decimal? reservedMb, CancellationToken ct) =>

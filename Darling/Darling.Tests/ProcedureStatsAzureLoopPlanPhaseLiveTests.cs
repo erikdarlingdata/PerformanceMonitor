@@ -173,6 +173,7 @@ public sealed class ProcedureStatsAzureLoopPlanPhaseLiveTests
 
         table.Columns.Add("sql_handle", typeof(string));
         table.Columns.Add("plan_handle", typeof(string));
+        table.Columns.Add("cache_age_seconds", typeof(int));
 
         var when = DateTime.UtcNow.AddMinutes(-1);
         var values = new List<object>
@@ -186,6 +187,7 @@ public sealed class ProcedureStatsAzureLoopPlanPhaseLiveTests
 
         values.Add(SqlHandleOf(database));
         values.Add("0x05000500" + (database == Alpha ? "A1" : "B2") + "AABBCCDD");
+        values.Add(3600);
         table.Rows.Add(values.ToArray());
         return table;
     }

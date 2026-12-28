@@ -68,6 +68,9 @@ namespace PerformanceMonitor.Ui
 
             if (matrix.IsEmpty)
             {
+                /* Plot.Clear() keeps the tick generators, and theirs name the days and tables of the matrix drawn before (#13830). */
+                chart.Plot.Axes.Bottom.TickGenerator = new ScottPlot.TickGenerators.EmptyTickGenerator();
+                chart.Plot.Axes.Left.TickGenerator = new ScottPlot.TickGenerators.EmptyTickGenerator();
                 chart.Plot.Title($"{title}: No Data");
                 chart.Refresh();
                 return new FinOpsHeatmapHandle { Matrix = matrix };

@@ -54,17 +54,17 @@ public sealed class McpLatchSpinlockTools
             var rows = await dataService.GetLatchStatsSnapshotAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, limit: limit + 1);
             if (rows.Count == 0)
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "latch_stats", awsRdsKind: AwsRdsKind.None)
                         /* #10212: the collector's newest run recorded a named precondition: say what to fix (the notice leaves a precondition bare). */
                         ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "latch_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No latch statistics available in the requested time range."),
-                    dataService, QueryWindowRelation.LatchStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "latch_stats");
+                    dataService, QueryWindowRelation.LatchStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "latch_stats"));
 
             var truncated = rows.Count > limit;
             var page = truncated ? rows.Take(limit).ToList() : rows;
 
-            return await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -98,7 +98,7 @@ public sealed class McpLatchSpinlockTools
                     interval_seconds = KnownInterval(r.SampleIntervalSeconds)
                 })
             }, McpHelpers.JsonOptions),
-                dataService, QueryWindowRelation.LatchStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "latch_stats");
+                dataService, QueryWindowRelation.LatchStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "latch_stats"));
         }
         catch (Exception ex)
         {
@@ -130,17 +130,17 @@ public sealed class McpLatchSpinlockTools
             var rows = await dataService.GetSpinlockStatsSnapshotAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, limit: limit + 1);
             if (rows.Count == 0)
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "spinlock_stats", awsRdsKind: AwsRdsKind.None)
                         /* #10204: the collector's newest run recorded a named skip: that is the answer. Darling's twin. */
                         ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "spinlock_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No spinlock statistics available in the requested time range."),
-                    dataService, QueryWindowRelation.SpinlockStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "spinlock_stats");
+                    dataService, QueryWindowRelation.SpinlockStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "spinlock_stats"));
 
             var truncated = rows.Count > limit;
             var page = truncated ? rows.Take(limit).ToList() : rows;
 
-            return await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithDataWindowNoticeAsync(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -165,7 +165,7 @@ public sealed class McpLatchSpinlockTools
                     interval_seconds = KnownInterval(r.SampleIntervalSeconds)
                 })
             }, McpHelpers.JsonOptions),
-                dataService, QueryWindowRelation.SpinlockStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "spinlock_stats");
+                dataService, QueryWindowRelation.SpinlockStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "spinlock_stats"));
         }
         catch (Exception ex)
         {

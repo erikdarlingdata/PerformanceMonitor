@@ -76,6 +76,10 @@ public sealed class DarlingServer : INotifyPropertyChanged
     /// whose Azure Monitor read has not landed from one with no resource id set.</summary>
     public bool HasAzureResourceId { get; set; }
 
+    /// <summary>True for an Azure SQL Database server registered without a database name, whose CPU, waits and memory are those of its
+    /// <c>master</c> database (#13667). Filled by <c>AttachMasterFiguresAsync</c>. A failed read leaves it false.</summary>
+    public bool ShowsMasterFigures { get; set; }
+
     /// <summary>True when a Google resource name is stored for this server (#13213). Filled by <c>AttachGoogleResourceNameAsync</c>.</summary>
     public bool HasGoogleResourceName { get; set; }
 

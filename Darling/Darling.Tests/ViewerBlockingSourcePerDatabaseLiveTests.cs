@@ -1,0 +1,56 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System.Linq;
+using System.Threading.Tasks;
+using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>
+/// #13667: on Azure SQL Database (edition 5) the Viewer's blocking charts take reports or snapshots per database, and the labels name
+/// both. On any other engine one report in the window keeps every snapshot row out. Gated on DARLING_TEST_PG.
+/// </summary>
+/* #1776 own-store: each case works in its own scratch database. */
+[Collection("live-postgres")]
+public sealed class ViewerBlockingSourcePerDatabaseLiveTests
+{
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task TheViewerCharts_TakeReportsOrSnapshotsPerDatabase(int edition) => await BlockingCountsPerDatabaseLiveTests.WithChartsAsync(edition, async (cs, at, ct) =>
+    {
+        await using var viewer = new ViewerDataService(cs);
+        const int Charts = BlockingCountsPerDatabaseLiveTests.Charts;
+        var start = at.AddMinutes(-20);
+        var end = at.AddMinutes(5);
+        var minute = BlockingCountsPerDatabaseLiveTests.ChartMinute(at);
+
+        var trend = await viewer.GetBlockingTrendAsync(Charts, start, end, cancellationToken: ct);
+        Assert.Equal(BlockingCountsPerDatabaseLiveTests.ExpectedTrend(edition), trend.Select(p => $"{(p.Time - minute).TotalMinutes:0}|{p.Count}|{p.Source}"));
+
+        var stats = await viewer.GetBlockingDurationStatsAsync(Charts, start, end, cancellationToken: ct);
+        Assert.Equal(BlockingCountsPerDatabaseLiveTests.ExpectedStats(edition), stats.Select(p =>
+            $"{(p.Time - minute).TotalMinutes:0}|{p.EventCount}|{p.TotalDurationMs}|{p.MaxDurationMs}|{p.AvgDurationMs:0.##}|{p.Source}"));
+
+        /* minute | rows | seconds | blockers | blocked | databases. A row that names no database is a scope, not a database. */
+        var slicer = await viewer.GetBlockingSlicerDataAsync(Charts, start, end, cancellationToken: ct);
+        Assert.Equal(
+            edition == 5 ? ["0|2|8|2|2|1", "1|3|24|2|2|2", "2|1|6|1|1|1"] : new[] { "1|2|12|1|1|1", "2|1|6|1|1|1" },
+            slicer.Select(b => $"{(b.BucketTime - minute).TotalMinutes:0}|{b.SessionCount}|{b.TotalCpu:0.##}|{b.TotalElapsed}|{b.TotalReads}|{b.TotalLogicalReads}"));
+
+        /* Snapshot minutes beside report minutes: the wording claims neither alone. */
+        var sources = trend.Select(p => p.Source).ToList();
+        Assert.Equal(edition == 5 ? "rows" : "reports", BlockingTrendLabels.UnitFor(sources));
+        Assert.Equal(edition == 5, BlockingSourceLabel.For("", sources).Contains("DMV", System.StringComparison.Ordinal));
+        Assert.Equal(edition == 5, ViewerServerTab.BlockingSourceNote(sources).Contains("DMV", System.StringComparison.Ordinal));
+        Assert.Contains("report", ViewerServerTab.BlockingSourceNote(sources), System.StringComparison.Ordinal);
+    });
+}

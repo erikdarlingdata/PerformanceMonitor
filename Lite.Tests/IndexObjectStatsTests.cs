@@ -225,6 +225,47 @@ public class IndexObjectStatsTests : IClassFixture<SharedDuckDbFixture>, IDispos
             samples.Select(s => (s.ObjectKey, s.Day, s.ReservedMb)).ToArray());
     }
 
+    /// <summary>#13831: tables of equal growth rank by current size, so a database where nothing grew lists its largest tables.</summary>
+    [Fact]
+    public async Task ObjectGrowthHeatmap_EqualGrowth_ListsTheLargestTables_AfterAnyTableThatGrew()
+    {
+        foreach (var (table, before, after) in new[] { ("AEmpty", 0m, 0m), ("BSmall", 10m, 10m), ("CMiddle", 20m, 20m), ("DLarge", 40m, 40m), ("EBig", 30m, 30m), ("Grower", 1m, 2m), ("Shrinker", 90m, 80m) })
+        {
+            await InsertObjectStat(_prior, "AppDb", 100, 1, "dbo", table, "PK", before, 1_000, 0, 0, 0, 0, 0, 0);
+            await InsertObjectStat(_latest, "AppDb", 100, 1, "dbo", table, "PK", after, 1_000, 0, 0, 0, 0, 0, 0);
+        }
+
+        var (objects, samples) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "AppDb", daysBack: 30, topN: 4);
+
+        Assert.Equal(["Grower", "DLarge", "EBig", "CMiddle"], objects.Select(o => o.TableName).ToArray());
+        Assert.Equal(["dbo.CMiddle", "dbo.DLarge", "dbo.EBig", "dbo.Grower"], samples.Select(s => s.ObjectKey).Distinct().ToArray());
+        Assert.Equal(8, samples.Count);
+    }
+
+    /// <summary>One snapshot, stamped after the caller's clock: no growth to rank by, so the largest come first, each with its sample.
+    /// A table dropped before the newest snapshot is not listed, and a database with no sample has no rows.</summary>
+    [Fact]
+    public async Task ObjectGrowthHeatmap_OneSnapshotNewerThanTheClock_ListsTheLargestTables_AndADroppedTableIsLeftOut()
+    {
+        var ahead = DateTime.UtcNow.AddDays(1);
+        foreach (var (table, size) in new[] { ("ASmall", 5m), ("BLarge", 50m), ("CMiddle", 20m) })
+            await InsertObjectStat(ahead, "AppDb", 100, 1, "dbo", table, "PK", size, 1_000, 0, 0, 0, 0, 0, 0);
+
+        var (objects, samples) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "AppDb", daysBack: 30, topN: 2);
+
+        Assert.Equal([("BLarge", (decimal?)null), ("CMiddle", null)], objects.Select(o => (o.TableName, o.Growth30dMb)).ToArray());
+        Assert.Equal([("dbo.BLarge", ahead.Date, 50d), ("dbo.CMiddle", ahead.Date, 20d)], samples.Select(s => (s.ObjectKey, s.Day, s.ReservedMb)).ToArray());
+
+        await InsertObjectStat(_prior, "AppDb", 100, 1, "dbo", "Dropped", "PK", 500m, 1_000, 0, 0, 0, 0, 0, 0);
+        (objects, samples) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "AppDb", daysBack: 30, topN: 20);
+        Assert.Equal(["BLarge", "CMiddle", "ASmall"], objects.Select(o => o.TableName).ToArray());
+        Assert.DoesNotContain(samples, s => s.ObjectKey == "dbo.Dropped");
+
+        (objects, samples) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "NoSuchDb");
+        Assert.Empty(objects);
+        Assert.Empty(samples);
+    }
+
     [Fact]
     public async Task ObjectIndexDetail_ReturnsPerIndexRowsForObject()
     {

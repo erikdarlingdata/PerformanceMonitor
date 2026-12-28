@@ -213,7 +213,8 @@ public sealed class DailySummaryRangeToolTests : IClassFixture<SharedDuckDbFixtu
         var today = DateTime.UtcNow.Date;
         for (var back = 0; back < seeded; back++)
         {
-            await SeedRunAsync(today.AddDays(-back).AddHours(1), "wait_stats", "SUCCESS", error: null);
+            /* Midnight, so today's run is never in the future when the test runs in the first hour of a UTC day. */
+            await SeedRunAsync(today.AddDays(-back), "wait_stats", "SUCCESS", error: null);
         }
 
         static string Day(DateTime day) => day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);

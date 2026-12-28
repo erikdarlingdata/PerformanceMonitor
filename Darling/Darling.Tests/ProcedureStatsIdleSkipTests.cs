@@ -29,7 +29,8 @@ public sealed class ProcedureStatsIdleSkipTests
     private static readonly DateTime s_t0 = new(2026, 10, 7, 12, 0, 0, DateTimeKind.Utc);
 
     /// <summary>One DMV row's counters: handle, executions, worker, elapsed, logical reads, logical writes, physical reads, spills.</summary>
-    private readonly record struct Counters(string Handle, long Exec, long Worker, long Elapsed, long Reads, long Writes, long Phys, long Spills)
+    private readonly record struct Counters(string Handle, long Exec, long Worker, long Elapsed, long Reads, long Writes, long Phys, long Spills,
+        int? AgeSeconds = null)
     {
         public static Counters Of(string handle, long n, long elapsed = -1) =>
             new(handle, n, n * 10, elapsed < 0 ? n * 100 : elapsed, n * 5, n * 2, n, 0);
@@ -106,24 +107,25 @@ public sealed class ProcedureStatsIdleSkipTests
     private static async Task<List<ProcedureStatsCollector.Row>> ReadAsync(ICollectorDeltaCalculator deltas, DateTime time, params Counters[] rows)
     {
         using var table = new DataTable();
-        for (var i = 0; i < 27; i++)
+        for (var i = 0; i < 28; i++)
         {
             table.Columns.Add("c" + i.ToString(CultureInfo.InvariantCulture), i switch
             {
                 4 or 5 => typeof(DateTime),
                 0 or 1 or 2 or 3 or 25 or 26 => typeof(string),
+                27 => typeof(int),
                 _ => typeof(long),
             });
         }
 
         foreach (var r in rows)
         {
-            var v = new object[27];
+            var v = new object[28];
             v[0] = "db";
             v[1] = "dbo";
             v[2] = "proc_" + r.Handle;
             v[3] = "PROCEDURE";
-            v[4] = s_t0.AddDays(-1);
+            v[4] = r.AgeSeconds is { } age ? time.AddSeconds(-age) : s_t0.AddDays(-1);
             v[5] = time;
             v[6] = r.Exec;
             v[7] = r.Worker;
@@ -141,6 +143,7 @@ public sealed class ProcedureStatsIdleSkipTests
             v[24] = 0L;
             v[25] = "0xAA" + r.Handle;
             v[26] = r.Handle;
+            v[27] = r.AgeSeconds ?? (int)(time - s_t0.AddDays(-1)).TotalSeconds;
             table.Rows.Add(v);
         }
 
@@ -384,5 +387,48 @@ public sealed class ProcedureStatsIdleSkipTests
         var kept = await ReadAsync(calc, s_t0.AddSeconds(60), Counters.Of("01", 6, elapsed: 300), Counters.Of("02", 6, elapsed: 700));
 
         Assert.Equal(new[] { "01", "02" }, kept.Select(r => r.PlanHandle)); /* 300 (lifetime) vs +300: tie, handle order */
+    }
+
+    private static long[] All(Counters c) => new[] { c.Exec, c.Worker, c.Elapsed, c.Reads, c.Writes, c.Phys, c.Spills };
+
+    /// <summary>#13832: a handle first seen counts in full when its plan was cached since the last run, and 0 with no interval when the
+    /// plan is older, when the last run is past the gap limit, or on the first run of a server.</summary>
+    [Theory]
+    [InlineData(60, 45, true)]
+    [InlineData(60, 60, true)]
+    [InlineData(60, 61, false)]
+    [InlineData(60, 86_400, false)]
+    [InlineData(CollectorDeltaCalculator.DefaultMaxGapSeconds + 60, 45, false)]
+    public async Task ANewHandle_CountsInFull_OnlyWhenItsPlanWasCachedSinceTheLastRun(int sinceLastRun, int age, bool counted)
+    {
+        var calc = new CollectorDeltaCalculator();
+        var first = Assert.Single(await CycleAsync(calc, s_t0, Counters.Of("01", 10) with { AgeSeconds = 5 }));
+        Assert.Equal(new long[7], first.Deltas);
+        Assert.Equal(0, first.Interval);
+        var fresh = new Counters("02", 2, 20, 200, 10, 4, 3, 1, age);
+
+        var row = Assert.Single(await CycleAsync(calc, s_t0.AddSeconds(sinceLastRun), fresh));
+
+        Assert.Equal(counted ? All(fresh) : new long[7], row.Deltas);
+        Assert.Equal(counted ? sinceLastRun : 0, row.Interval);
+
+        /* The next run continues from there and counts nothing twice. */
+        var next = Assert.Single(await CycleAsync(calc, s_t0.AddSeconds(sinceLastRun + 60), fresh with { Exec = 5, AgeSeconds = age + 60 }));
+        Assert.Equal(new long[] { 3, 0, 0, 0, 0, 0, 0 }, next.Deltas);
+        Assert.Equal(60, next.Interval);
+    }
+
+    /// <summary>#13832: when one counter of a known handle went backwards and the plan is older than the last run, no counter of
+    /// the row is known, so none is stored as an increase.</summary>
+    [Fact]
+    public async Task ACounterThatWentBackwards_LeavesNoDeltaOfTheRow()
+    {
+        var calc = new CollectorDeltaCalculator();
+        await CycleAsync(calc, s_t0, new Counters("01", 1, 500, 100, 10, 10, 10, 0));
+
+        var row = Assert.Single(await CycleAsync(calc, s_t0.AddSeconds(60), new Counters("01", 16, 70, 200, 50, 20, 20, 0)));
+
+        Assert.Equal(new long[7], row.Deltas);
+        Assert.Equal(0, row.Interval);
     }
 }

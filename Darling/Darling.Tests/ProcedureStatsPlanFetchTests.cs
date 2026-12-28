@@ -340,26 +340,26 @@ public sealed class ProcedureStatsPlanFetchTests
     }
 
     [Fact]
-    public async Task ReadAsync_ReadsOrdinals0To26Only_NoPlanAndNoIdentity()
+    public async Task ReadAsync_ReadsTheMainQuerysColumnsOnly_NoPlanAndNoIdentity()
     {
-        var row27 = await ReadOneRowAsync(MakeContext(capture: true, identity: true));
-        Assert.Null(row27.QueryPlanXml);
-        Assert.Null(row27.QueryPlanXmlBytes);
-        Assert.Null(row27.PlanStatementCount);
-        Assert.Null(row27.PlanGenerationSum);
-        Assert.False(row27.PlanPhaseSkipped);
+        var row = await ReadOneRowAsync(MakeContext(capture: true, identity: true));
+        Assert.Null(row.QueryPlanXml);
+        Assert.Null(row.QueryPlanXmlBytes);
+        Assert.Null(row.PlanStatementCount);
+        Assert.Null(row.PlanGenerationSum);
+        Assert.False(row.PlanPhaseSkipped);
     }
 
     private static async Task<ProcedureStatsCollector.Row> ReadOneRowAsync(CollectorContext context)
     {
         using var table = new DataTable();
-        for (var i = 0; i < 27; i++)
+        for (var i = 0; i < 28; i++)
         {
             table.Columns.Add("c" + i.ToString(CultureInfo.InvariantCulture), ColumnType(i));
         }
 
         var values = new object[table.Columns.Count];
-        for (var i = 0; i < 27; i++)
+        for (var i = 0; i < 28; i++)
         {
             values[i] = ColumnType(i) == typeof(long) && (i is 6 or 7 or 8 or 9 or 10 or 11 or 22 or 23 or 24)
                 ? 1L
@@ -377,6 +377,7 @@ public sealed class ProcedureStatsPlanFetchTests
     {
         4 or 5 => typeof(DateTime),
         0 or 1 or 2 or 3 or 25 or 26 => typeof(string),
+        27 => typeof(int),
         _ => typeof(long),
     };
 

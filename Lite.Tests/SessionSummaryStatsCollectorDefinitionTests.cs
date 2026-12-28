@@ -19,7 +19,7 @@ namespace Lite.Tests;
 /// Pins the cross-SKU parity contract of the shared session_summary_stats collector definition (the
 /// Dashboard-parity port of install/36_collect_session_stats.sql — the server-wide session SUMMARY /
 /// connection-leak / idle signal): verbatim query text, the collect-everywhere AppliesTo (the DMVs
-/// exist on all platforms; Azure SQL DB merely scopes the counts), payload column order, ReadAsync
+/// exist on all platforms; Azure SQL DB is read database by database), payload column order, ReadAsync
 /// mapping (including the nullable top-application/host columns), and the point-in-time no-delta
 /// WritePayload. An intentional change to any of these must consciously update these tests. Distinct
 /// from the per-application session_stats collector.
@@ -141,7 +141,7 @@ OPTION(RECOMPILE);";
     public void AppliesTo_CollectsEverywhere_IncludingAzureSqlDb()
     {
         /* Both DMVs exist on SQL Server, Azure SQL DB, and Managed Instance (MS Learn-verified) and
-           the query never fails — Azure SQL DB just scopes the counts. Mirrors SessionStatsCollector. */
+           the query never fails. On Azure SQL DB it runs once in each database. Mirrors SessionStatsCollector. */
         Assert.True(SessionSummaryStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureSqlDb = true }));
         Assert.True(SessionSummaryStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureManagedInstance = true }));
         Assert.True(SessionSummaryStatsCollector.Instance.AppliesTo(new CollectorTargetInfo()));

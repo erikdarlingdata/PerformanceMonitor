@@ -91,7 +91,7 @@ apc_latest AS (
         p.last_good_plan_force_failure_reason,
         p.execute_action_initiated_by,
         p.collection_time,
-        ROW_NUMBER() OVER (PARTITION BY p.database_name, p.query_id ORDER BY p.collection_time DESC, p.score DESC) AS rn
+        ROW_NUMBER() OVER (PARTITION BY p.database_name, p.query_id ORDER BY p.collection_time DESC, p.score DESC NULLS LAST) AS rn
     FROM target_queries AS tq
     JOIN v_plan_correction AS p
       ON  p.server_id = $1

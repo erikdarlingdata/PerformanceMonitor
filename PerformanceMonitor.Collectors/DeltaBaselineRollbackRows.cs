@@ -39,7 +39,7 @@ public sealed class DeltaBaselineRollbackRows<TRow> : List<TRow>, IBaselineRollb
     /// Captures <paramref name="key"/>'s baselines unless this run already has. Call before its first delta call.
     /// <paramref name="keepIfNew"/> false drops a baseline the run creates for a key it first saw, so the next run meets the key with
     /// none: for a family that knows the key's counters began since the previous run and credits them in full (pg_statement_stats,
-    /// stats_since). True keeps it, so the next delta is one interval.
+    /// stats_since, and procedure_stats, the plan's age). True keeps it, so the next delta is one interval.
     /// </summary>
     public void CaptureKey(string key, bool keepIfNew = true)
     {
@@ -49,13 +49,13 @@ public sealed class DeltaBaselineRollbackRows<TRow> : List<TRow>, IBaselineRollb
         }
     }
 
-    /// <summary>Captures every key of <paramref name="keys"/> this run has not captured yet, in one snapshot. A key new to the run keeps the baseline the run gives it.</summary>
-    public void CaptureKeys(IEnumerable<string> keys)
+    /// <summary>Captures every key of <paramref name="keys"/> this run has not captured yet, in one snapshot. <paramref name="keepIfNew"/> as in <see cref="CaptureKey"/>.</summary>
+    public void CaptureKeys(IEnumerable<string> keys, bool keepIfNew = true)
     {
         var fresh = keys.Where(_captured.Add).ToList();
         if (fresh.Count > 0)
         {
-            Snapshot(fresh, keepNewKeys: true);
+            Snapshot(fresh, keepIfNew);
         }
     }
 

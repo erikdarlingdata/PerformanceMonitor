@@ -75,19 +75,19 @@ public sealed class McpHealthTools
                 resolved.ServerId, resolved.ServerName, ServerResolver.RegisteredAtUtc(serverManager, resolved.ServerId), asOfUtc);
             if (asOfUtc is { } at && summary is null or { ShownCpuPercent: null, MemoryMb: null, LastCollectionTime: null })
             {
-                return McpHelpers.Status(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, McpHelpers.Status(
                     "unavailable",
-                    AsOfSnapshot.NoneMessage("CPU, memory or collection", AsOfSnapshot.ServerSummaryLookback, at));
+                    AsOfSnapshot.NoneMessage("CPU, memory or collection", AsOfSnapshot.ServerSummaryLookback, at)));
             }
 
             if (summary == null)
             {
-                return McpHelpers.Status(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, McpHelpers.Status(
                     "unavailable",
-                    $"No data available for {resolved.DisplayName}. The collector may not have run yet.");
+                    $"No data available for {resolved.DisplayName}. The collector may not have run yet."));
             }
 
-            return ServerSummaryPayload(resolved.DisplayName, summary);
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, ServerSummaryPayload(resolved.DisplayName, summary));
         }
         catch (Exception ex)
         {
@@ -118,7 +118,7 @@ public sealed class McpHealthTools
                sense — it existed and is not retrievable now — told apart from a never-collected day because
                the two send a caller to different places. Darling's twin says the same words. */
             if (row is { DataState: DailySummaryDataState.Purged })
-                return McpHelpers.Status(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, McpHelpers.Status(
                     "unavailable",
                     DailySummaryRetention.PurgedDayMessage(row.SummaryDate, resolved.DisplayName, row.RetentionHorizon),
                     new
@@ -129,20 +129,20 @@ public sealed class McpHealthTools
                         retention_horizon = row.RetentionHorizon?.ToString("yyyy-MM-dd"),
                         collection_runs = row.CollectionRuns,
                         alert_count = row.AlertCount,
-                    });
+                    }));
 
             if (row == null || !row.HasData)
             {
                 var missDate = row?.SummaryDate ?? date ?? DateTime.UtcNow.Date;
                 /* #7193: a day with no spine row is a day nothing was collected (the app was closed, or the server was
                    not yet registered), so "unavailable", not "empty": the caller is sent to collection health. */
-                return await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, missDate.Date, missDate.Date.AddDays(1), McpHelpers.Status(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, missDate.Date, missDate.Date.AddDays(1), McpHelpers.Status(
                     "unavailable",
                     $"No data collected for {resolved.DisplayName} on {missDate:yyyy-MM-dd}. Nothing was collected that day, so this is a gap in collection, not a quiet day: check get_collection_health.",
-                    new { summary_date = missDate.ToString("yyyy-MM-dd"), overall_health = row?.HealthBand.ToString() }));
+                    new { summary_date = missDate.ToString("yyyy-MM-dd"), overall_health = row?.HealthBand.ToString() })));
             }
 
-            return JsonSerializer.Serialize(new
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 summary_date = row.SummaryDate.ToString("yyyy-MM-dd"),
@@ -179,7 +179,7 @@ public sealed class McpHealthTools
                    its ReferenceUtc, so an anchored read rates against its as_of, not the process clock. */
                 collection_runs = row.CollectionRuns,
                 blocking_rate_per_hour = TrendPayloads.RoundRate(ServerHealthClassifier.BlockingRatePerHour(row.BlockingEvents, row.ToSignals().Window), 2), // #8572: 0.32255504310332606 otherwise
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions));
         }
         catch (Exception ex)
         {
@@ -246,7 +246,7 @@ public sealed class McpHealthTools
                     cannot report a healthy server as uncollected. Darling's twin uses the same words.
                 */
                 var everCollected = await dataService.HasAnyCollectionLogAsync(resolved.ServerId);
-                return await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, fromDate, toDate, everCollected
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.AddedAfterRangeOrAnswerAsync(dataService, resolved.ServerId, fromDate, toDate, everCollected
                     ? McpHelpers.Status(
                         "unavailable",
                         $"No collected days for {resolved.DisplayName} between {fromDate:yyyy-MM-dd} and {lastDay:yyyy-MM-dd}. A day with ANY collection appears here even when every signal was quiet, so this range is outside what the store holds for this server rather than a stretch of quiet days: widen days_back, or move as_of.",
@@ -254,7 +254,7 @@ public sealed class McpHealthTools
                     : McpHelpers.Status(
                         "unavailable",
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}, so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
-                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") }));
+                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") })));
             }
 
             /* #8682: the newest days that fit the response budget, as Darling's twin keeps them. A year of days is 100 KB and
@@ -318,7 +318,8 @@ public sealed class McpHealthTools
             }, McpHelpers.JsonOptions);
             }
 
-            return McpResponseBudget.FitPrefix(rows.Count, Reply, McpResponseBudget.DefaultBytes).Json;
+            var masterNote = await McpMasterFigures.NoteAsync(dataService, serverManager, resolved.ServerId);
+            return McpMasterFigures.With(McpResponseBudget.FitPrefix(rows.Count, Reply, McpMasterFigures.BudgetFor(masterNote)).Json, masterNote);
         }
         catch (Exception ex)
         {
@@ -1746,7 +1747,7 @@ public sealed class McpHealthTools
         deadlocks = new { state = watched.Deadlocks.State, note = watched.Deadlocks.Sentence },
     };
 
-    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). Incident counts say how OFTEN; this says how BAD. Ten one-second blocks and one ten-minute block are the same count and are not the same problem. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). Incident counts say how OFTEN; this says how BAD. Ten one-second blocks and one ten-minute block are the same count and are not the same problem. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both)." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetBlockingStats(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -1860,8 +1861,8 @@ public sealed class McpHealthTools
                    After the three notice keys, as on Darling's twin. */
                 database_name = database,
                 /* #5244: which collector the blocking series came from (null when it has no rows): the blocked-process reports, or the
-                   DMV snapshot when those have no rows for the chosen databases. One source per answer. */
-                source = blocking.Count == 0 ? null : blocking[0].Source,
+                   DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
+                source = BlockingWaits.Combine(blocking.Select(b => b.Source)),
                 blocking_duration = blocking.Select(b => new
                 {
                     time = McpHelpers.FormatUtcInstant(b.Time),

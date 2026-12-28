@@ -244,6 +244,28 @@ public sealed class ViewerDrillDownTests
         Assert.Equal(expectedSort, classification.SortProperty);
     }
 
+    /// <summary>#13833: a wait whose read lists every query names the figure it sorts by, the one the cut text names.</summary>
+    [Theory]
+    [InlineData("SOS_SCHEDULER_YIELD")]
+    [InlineData("WRITELOG")]
+    [InlineData("CXPACKET")]
+    [InlineData("CXCONSUMER")]
+    [InlineData("RESOURCE_SEMAPHORE")]
+    [InlineData("LATCH_EX")]
+    [InlineData("PAGEIOLATCH_SH")]
+    [InlineData("THREADPOOL")]
+    public void Classify_ADescriptionOfAnUnfilteredRead_NamesItsSort(string waitType)
+    {
+        var classification = Classify(waitType);
+        var figure = RankedCutText(classification.SortProperty, 1, 2).Split("highest ")[1].Split(" of ")[0];
+        Assert.Contains("highest " + figure, classification.Description, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13833: the rows of a lock wait can be the blockers, which do not have the wait.</summary>
+    [Fact]
+    public void HeaderText_OfALockWait_DoesNotSayTheRowsHaveTheWait() =>
+        Assert.NotEqual(HeaderText("ASYNC_NETWORK_IO", WaitCategory.Filtered).Replace("ASYNC_NETWORK_IO", "LCK_M_X", StringComparison.Ordinal), HeaderText("LCK_M_X", WaitCategory.Chain));
+
     [Fact]
     public void SortByProperty_OrdersDescendingByTheClassifiedMetric()
     {
