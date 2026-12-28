@@ -139,7 +139,7 @@ public partial class ServerTab : UserControl
         if (buckets == 0 || StripReadsOverride is not null) return null;
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         var runs = await RunsOrNullAsync(collectors, startUtc, endUtc);
-        return StripRuns.Together([.. collectors.Select(c => runs?[c])]);
+        return StripRuns.Together([.. collectors.Select(c => runs?[c])], endUtc);
     }
 
     /// <summary>

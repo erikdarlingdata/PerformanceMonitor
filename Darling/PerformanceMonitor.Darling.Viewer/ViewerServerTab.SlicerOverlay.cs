@@ -61,7 +61,7 @@ public partial class ViewerServerTab
     {
         if (buckets == 0) return null;
         using var readFanOut = ViewerReadFanOut.Of(collectors.Length);
-        return StripRuns.Together(await Task.WhenAll(collectors.Select(c => RunsOrNullAsync(c, startUtc, endUtc, timer))));
+        return StripRuns.Together(await Task.WhenAll(collectors.Select(c => RunsOrNullAsync(c, startUtc, endUtc, timer))), endUtc);
     }
 
     /// <summary>

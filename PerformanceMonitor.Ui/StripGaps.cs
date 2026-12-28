@@ -16,8 +16,8 @@ namespace PerformanceMonitor.Ui;
 /// <summary>The runs of a strip's collector over its window: the ones that looked at the server, and all of them (#13645).</summary>
 public sealed record StripRuns(IReadOnlyList<DateTime> Looked, IReadOnlyList<DateTime> All)
 {
-    /// <summary>The runs of several collectors that watch one strip: a time is watched when one of them looked. Null when a read failed.</summary>
-    public static StripRuns? Together(IReadOnlyCollection<StripRuns?> collectors)
+    /// <summary>The runs of several collectors that watch one strip up to <paramref name="endUtc"/>: a time is watched when one of them looked. Null when a read failed.</summary>
+    public static StripRuns? Together(IReadOnlyCollection<StripRuns?> collectors, DateTime endUtc)
     {
         if (collectors.Any(c => c is null)) return null;
 
@@ -25,8 +25,7 @@ public sealed record StripRuns(IReadOnlyList<DateTime> Looked, IReadOnlyList<Dat
         if (collectors.Count > 1 && looked.Count > 0)
         {
             /* The charts judge each collector alone. While one of them still looks on its own schedule, the newer failures of another are no gap. */
-            var newest = all.Concat(looked).Max();
-            if (collectors.Any(c => c!.Looked.Count > 0 && StripGaps.SpansWithoutRuns(c, c.Looked.Min(), newest) is var spans && !spans.Any(s => double.IsPositiveInfinity(s.To))))
+            if (collectors.Any(c => c!.Looked.Count > 0 && StripGaps.SpansWithoutRuns(c, c.Looked.Min(), endUtc) is var spans && !spans.Any(s => double.IsPositiveInfinity(s.To))))
             {
                 var lastLooked = looked.Max();
                 all.RemoveAll(t => t > lastLooked);
