@@ -779,9 +779,9 @@ public static class ComposeCompiler
             };
         }
 
-        if (rollupEdges?.Notice is not null)
+        if (rollupEdges is not null)
         {
-            route = route with { EdgeNotice = rollupEdges.Notice };
+            route = route with { EdgeNotice = rollupEdges.Notice, CountedToUtc = rollupEdges.CountedToUtc };
         }
 
         /* The overlay floor of the #5811 module CTE (ruling C), on every raw route that joins modules (raw and hourly-raw-edges): the later

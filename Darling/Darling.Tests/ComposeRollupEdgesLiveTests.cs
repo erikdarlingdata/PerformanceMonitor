@@ -127,6 +127,7 @@ public sealed class ComposeRollupEdgesLiveTests
     [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "2026-01-03T20:40:00Z", "2026-01-04T06:00:00Z", "The first point counts only part of an hour.")]
     [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "2026-01-03T20:00:00Z", "2026-01-05T12:37:21Z", "The last point counts only part of an hour.")]
     [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "2026-01-03T20:00:00Z", "2026-01-04T06:00:00Z", null)]
+    [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"sum\"", "2025-12-30T14:00:00Z", "2025-12-31T09:30:00Z", null)]
     [InlineData("\"source\":\"query_stats\",\"measure\":\"query_executions\",\"aggregate\":\"avg\"", "2026-01-03T20:40:00Z", "2026-01-05T12:37:21Z", null)]
     [InlineData("\"source\":\"query_store_stats\",\"ratio\":\"qs_total_cpu_us\"", "2026-01-03T20:40:00Z", "2026-01-05T12:37:21Z", "The first and last points count only part of an hour.")]
     [InlineData("\"source\":\"query_store_stats\",\"ratio\":\"qs_avg_cpu_us\"", "2026-01-03T20:40:00Z", "2026-01-05T12:37:21Z", null)]

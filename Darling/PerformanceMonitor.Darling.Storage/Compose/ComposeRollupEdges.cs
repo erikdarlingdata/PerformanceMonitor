@@ -27,6 +27,9 @@ internal sealed record ComposeRollupLeg(string? FromClause, DateTime FromUtc, Da
 /// <param name="Notice">What of the window is not counted, or null when it is covered whole.</param>
 internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs, bool KeepsUnmeasuredRows, string? Notice)
 {
+    /// <summary>The end of the last bucket when the rollup counts it whole, past the window's end. Null when the count stops at the window's end.</summary>
+    public DateTime? CountedToUtc { get; init; }
+
     private static readonly Regex s_collectRelation = new(@"\bcollect\.([a-z0-9_]+)", RegexOptions.CultureInvariant);
 
     /// <summary>The edges of a rollup route over the window, or null for a route that is not a rollup.</summary>
@@ -46,7 +49,10 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
         /* The last relation the clause names is the one that serves the newest buckets. */
         if (CeilingOf(route.CaggFromClause, coverage) is not DateTime ceiling)
         {
-            return new ComposeRollupEdges(null, false, $"This panel reads the {tier} summary, and its newest {unit}s can be missing.");
+            return new ComposeRollupEdges(null, false, $"This panel reads the {tier} summary, and its newest {unit}s can be missing.")
+            {
+                CountedToUtc = PastEnd(endUtc, grain),
+            };
         }
 
         /* Query Store raw rows are running totals that need the interval dedup, so its rollup stands alone. */
@@ -87,10 +93,14 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
         var legs = finer.OrderBy(l => l.FromUtc).ToList();
         var whole = legs is [{ } only] && only.FromClause == route.CaggFromClause;
         var newest = NewestRelation(hourly?.ClauseFrom(nowUtc) ?? route.CaggFromClause);
+        var countedTo = legs.Count > 0 && legs[^1] is { FromClause: not null } last && last.ToUtc == endUtc ? PastEnd(endUtc, last.Grain) : null;
         return new ComposeRollupEdges(
             legs.Count == 0 || whole ? null : legs,
             string.Equals(newest, cagg.HourlyView, StringComparison.Ordinal) || string.Equals(newest, cagg.DailyView, StringComparison.Ordinal),
-            NoticeFor(legs, tier, unit, startUtc, endUtc));
+            NoticeFor(legs, tier, unit, startUtc, endUtc, countedTo))
+        {
+            CountedToUtc = countedTo,
+        };
     }
 
     /// <summary>The whole buckets of one rollup inside <c>[from, to)</c> as a leg, with <paramref name="fill"/> asked for what is left at each side.
@@ -126,7 +136,7 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
     }
 
     private static string? NoticeFor(
-        List<ComposeRollupLeg> legs, string tier, string unit, DateTime startUtc, DateTime endUtc)
+        List<ComposeRollupLeg> legs, string tier, string unit, DateTime startUtc, DateTime endUtc, DateTime? countedTo)
     {
         if (legs.Count == 0)
         {
@@ -150,10 +160,9 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
             parts.Add($"Not counted: {Utc(covered)} to {Utc(endUtc)} UTC.");
         }
 
-        var last = legs[^1];
-        if (last.FromClause is not null && last.ToUtc == endUtc && Floor(endUtc, last.Grain) is var bucket && bucket != endUtc)
+        if (countedTo is DateTime to)
         {
-            parts.Add($"The last {(last.Grain == TimeSpan.FromHours(1) ? "hour" : "day")} is counted whole, to {Utc(bucket + last.Grain)} UTC.");
+            parts.Add($"The last {(legs[^1].Grain == TimeSpan.FromHours(1) ? "hour" : "day")} is counted whole, to {Utc(to)} UTC.");
         }
 
         return parts.Count == 0 ? null : string.Join(' ', parts);
@@ -168,6 +177,9 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
     private static DateTime Floor(DateTime instant, TimeSpan grain) => instant.AddTicks(-(instant.Ticks % grain.Ticks));
 
     private static DateTime Ceiling(DateTime instant, TimeSpan grain) => Floor(instant, grain) is var floor && floor == instant ? instant : floor + grain;
+
+    /// <summary>The end of the bucket that holds <paramref name="endUtc"/>, or null when the window ends on a bucket's edge.</summary>
+    private static DateTime? PastEnd(DateTime endUtc, TimeSpan grain) => Ceiling(endUtc, grain) is var past && past == endUtc ? null : past;
 
     private static DateTime Later(DateTime a, DateTime b) => a > b ? a : b;
 
