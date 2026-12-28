@@ -60,7 +60,7 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
             {
                 /* The keyboard goes back to the button, and to the list when the reload replaced the row it was in. An off-screen window does
                    not lose the focus by itself. */
-                await UntilAsync(() => Cells(window.RuleGrid).Any(), "the rows to show");
+                Assert.True(await PumpUntilAsync(() => Cells(window.RuleGrid).Any()), "the rows did not show");
                 Assert.True((inList ? Cells(window.RuleGrid).First() : (UIElement)save).Focus());
                 save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 System.Windows.Input.FocusManager.SetFocusedElement(window, null);
