@@ -915,7 +915,7 @@ public sealed class ViewerRecommendationGroupingTests
     }
 
     /// <summary>#13879: the stored cards of a server whose last pass could not read most facts carry that pass's note. A later quiet pass or a pass
-    /// that stored its findings leaves none.</summary>
+    /// that stored its findings leaves none. A run on demand stores findings and no state, so its newer cards end the note too.</summary>
     [Fact]
     public void StoredCards_CarryTheNoteOfAPassThatWasNoAllClear()
     {
@@ -929,6 +929,11 @@ public sealed class ViewerRecommendationGroupingTests
         Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(false, "partly unread" + QuietPass.NoteMark, at), null));
         Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(true, "still collecting", at), null));
         Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, null, null));
+
+        var earlierPass = new AnalysisStateMarker(false, "most facts unread", at.AddMinutes(-5));
+        var repeated = ViewerDataService.MapFindings([new AnalysisFinding { RootFactKey = SameStatementPileupDetector.RootFactKey, AnalysisTime = at }]);
+        Assert.Equal("most facts unread", RecommendationsViewModel.NoteAboveCards(repeated, earlierPass, null));
+        Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, earlierPass, null));
     }
 
     [Fact]
