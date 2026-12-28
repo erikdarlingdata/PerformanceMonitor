@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -122,6 +123,27 @@ public sealed class QueryStoreComparisonHourlyEdgesTests
             var highest = Regex.Matches(sql, @"\$(\d+)").Select(m => int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).Max();
             Assert.Equal(6 + parameters.Count, highest);
         }
+    }
+
+    /// <summary>#13853: a slow comparison's log line times the window's read and the rows' read apart, and a range with no finished interval reads no rows.</summary>
+    [Fact]
+    public async Task ASlowComparison_NamesBothOfItsReads()
+    {
+        async Task<string> LineAsync(DateTime windowEnd)
+        {
+            var timer = new ViewerLoadTimer(0);
+            QueryStoreFinishedIntervals.Window? seen = null;
+            await ViewerServerTab.ReadFinishedComparisonAsync(
+                timer, () => Task.FromResult(new QueryStoreFinishedIntervals.Window(At(20, 10), windowEnd, false)), window => seen = window,
+                _ => Task.FromResult(new List<PerformanceMonitor.Ui.QueryStatsComparisonItem>()));
+            Assert.Equal(windowEnd, seen?.End);
+            return timer.Finish("Queries")!;
+        }
+
+        var both = await LineAsync(At(20, 12));
+        Assert.Contains("comparison window read ", both, StringComparison.Ordinal);
+        Assert.Contains("comparison read ", both, StringComparison.Ordinal);
+        Assert.DoesNotContain("comparison read ", await LineAsync(At(20, 10)), StringComparison.Ordinal);
     }
 
     /// <summary>

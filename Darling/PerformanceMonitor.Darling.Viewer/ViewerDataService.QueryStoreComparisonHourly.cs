@@ -207,7 +207,8 @@ ORDER BY h.hour";
     /// </summary>
     internal static (string Sql, List<NpgsqlParameter> Parameters) QueryStoreComparisonHourlySql(
         bool currentWide, TimeSpan currentEdgeMargin, QueryStoreComparisonHourlyEdges.Plan? currentHourly,
-        bool baselineWide, TimeSpan baselineEdgeMargin, QueryStoreComparisonHourlyEdges.Plan? baselineHourly)
+        bool baselineWide, TimeSpan baselineEdgeMargin, QueryStoreComparisonHourlyEdges.Plan? baselineHourly,
+        TimeSpan? currentSplitSpan = null, TimeSpan? baselineSplitSpan = null)
     {
         var dev = QueryStoreComparisonSql;
         var currentAt = dev.IndexOf("deduped_current AS (", StringComparison.Ordinal);
@@ -229,7 +230,7 @@ ORDER BY h.hour";
         var next = 7;
 
         (string Deduped, string Ids) Window(
-            string name, string idsName, string lo, string hi, bool wide, TimeSpan margin, QueryStoreComparisonHourlyEdges.Plan? plan, string rawDeduped, string rawIds)
+            string name, string idsName, string lo, string hi, bool wide, TimeSpan margin, TimeSpan? splitSpan, QueryStoreComparisonHourlyEdges.Plan? plan, string rawDeduped, string rawIds)
         {
             if (!wide)
             {
@@ -238,7 +239,7 @@ ORDER BY h.hour";
 
             if (plan is null)
             {
-                return (ComparisonWideWindowCte(name, lo, hi, margin), rawIds);
+                return (ComparisonWideWindowCte(name, lo, hi, margin, splitSpan), rawIds);
             }
 
             int? hoursParameter = null;
@@ -284,7 +285,7 @@ ORDER BY h.hour";
                 times.Add((string.Join(" AND ", new[] { range.StartInclusive ? $"collection_time >= {start}" : null, range.EndInclusive ? null : $"collection_time < {end}" }.OfType<string>()), start));
             }
 
-            return (ComparisonWideWindowCte(name, lo, hi, margin, times), ComparisonHourlyIdsCte(idsName, name, hoursParameter, daysParameter));
+            return (ComparisonWideWindowCte(name, lo, hi, margin, splitSpan, times), ComparisonHourlyIdsCte(idsName, name, hoursParameter, daysParameter));
         }
 
         var rawCurrent = dev[currentAt..baselineAt].TrimEnd().TrimEnd(',');
@@ -292,8 +293,8 @@ ORDER BY h.hour";
         var rawCurrentIds = dev[currentIdsAt..baselineIdsAt].TrimEnd().TrimEnd(',');
         var rawBaselineIds = dev[baselineIdsAt..topAt].TrimEnd().TrimEnd(',');
 
-        var current = Window("deduped_current", "current_ids", "$2", "$3", currentWide, currentEdgeMargin, currentHourly, rawCurrent, rawCurrentIds);
-        var baseline = Window("deduped_baseline", "baseline_ids", "$4", "$5", baselineWide, baselineEdgeMargin, baselineHourly, rawBaseline, rawBaselineIds);
+        var current = Window("deduped_current", "current_ids", "$2", "$3", currentWide, currentEdgeMargin, currentSplitSpan, currentHourly, rawCurrent, rawCurrentIds);
+        var baseline = Window("deduped_baseline", "baseline_ids", "$4", "$5", baselineWide, baselineEdgeMargin, baselineSplitSpan, baselineHourly, rawBaseline, rawBaselineIds);
         var sql = "WITH "
             + current.Deduped + ",\n        " + baseline.Deduped + ",\n        "
             + current.Ids + ",\n        " + baseline.Ids + ",\n        "
