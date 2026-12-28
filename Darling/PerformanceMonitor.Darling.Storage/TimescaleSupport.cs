@@ -934,9 +934,9 @@ END $$;";
 
     /// <summary>
     /// <c>compress_after</c> for every aggregate whose refresh policy is DAILY: <see cref="DailyRefreshStartSpan"/> plus
-    /// <see cref="AggregateCompressMarginSpan"/> (6 days for the daily-parented child). That covers <see cref="DailyAggregates"/>. Their
-    /// refresh keeps finish-to-start scheduling (<see cref="AddDailyRefreshPolicySql"/>), so it drifts, and the separation from
-    /// compression is carried by the WINDOW arithmetic, not by where either job starts.
+    /// <see cref="AggregateCompressMarginSpan"/> (6 days for the daily-parented child). That covers <see cref="DailyAggregates"/>. Most of
+    /// their refreshes run finish-to-start and drift (<see cref="AddDailyRefreshPolicySql"/>), so the separation from compression is
+    /// carried by the WINDOW arithmetic, not by where either job starts.
     /// </summary>
     public static readonly TimeSpan DailyAggregateCompressAfterSpan = DailyRefreshStartSpan + AggregateCompressMarginSpan;
 
