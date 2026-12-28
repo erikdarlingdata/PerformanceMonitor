@@ -115,6 +115,7 @@ public partial class ServerTab : UserControl
     /// </summary>
     private System.Threading.Tasks.Task<DateTime?> ReadStoredStartAsync(QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, CancellationToken ct = default)
     {
+        if (StripReadsOverride is not null) return Task.FromResult<DateTime?>(null);
         var read = ProbeWindowFloorOrNullAsync(
             () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc, cancellationToken: ct)),
             $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ct);
