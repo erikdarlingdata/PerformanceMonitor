@@ -68,6 +68,24 @@ public sealed class TimeRangeSlicerGapTests
         Assert.Equal(new[] { (0, 20) }, RunsAfterLoad(steady, start, start.AddHours(19)));
     }
 
+    /// <summary>#13851: a range that ends on the hour has no bucket at its end, one that ends inside an hour keeps that hour, and the hours before the
+    /// stored start have no line. Without that start they are quiet hours and keep their zeros.</summary>
+    [Fact]
+    public void Strip_StartsWithTheStoredRows_AndEndsWithTheRange()
+    {
+        var noon = new DateTime(2026, 10, 22, 12, 0, 0, DateTimeKind.Utc);
+        List<(int, int)> Drawn(DateTime end, DateTime? storedStart = null) => StaTestThread.Run(() =>
+        {
+            var slicer = new TimeRangeSlicerControl();
+            slicer.LoadData(Hourly(noon.AddHours(10), 14), "Sessions", noon, end, storedStartUtc: storedStart);
+            return slicer.DrawnRuns.ToList();
+        });
+
+        Assert.Equal(new[] { (0, 24) }, Drawn(noon.AddDays(1)));
+        Assert.Equal(new[] { (0, 25) }, Drawn(noon.AddDays(1).AddMinutes(20)));
+        Assert.Equal(new[] { (10, 14) }, Drawn(noon.AddDays(1), noon.AddHours(10).AddMinutes(20)));
+    }
+
     /// <summary>#13798: a picked row's dots reach the end of the loaded range, inside the strip, on strips of any bucket width. None is drawn from outside it.</summary>
     [Theory]
     [InlineData(60, 1)]

@@ -119,9 +119,10 @@ public partial class TimeRangeSlicerControl : UserControl
     /// A narrowed selection survives a reload (<see cref="SlicerReloadSelection.Carry"/>) and is raised again through
     /// <see cref="RangeChanged"/>, because the host loaded the grid for the whole window.
     /// <paramref name="collectedUtc"/> holds the collector's runs over the window. A strip of minutes breaks only where it has none, and any strip ends at the last good run when the newest failed.
+    /// <paramref name="storedStartUtc"/> is where the stored rows start when that is later than the window: a strip of hours has no line before it.
     /// </summary>
     public void LoadData(List<TimeSliceBucket> data, string metricLabel,
-        DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60, StripRuns? collectedUtc = null)
+        DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60, StripRuns? collectedUtc = null, DateTime? storedStartUtc = null)
     {
         // A narrowed selection is kept across a reload (auto-refresh) as its two instants, re-placed on the new span below.
         DateTime? prevStart = null, prevEnd = null;
@@ -134,7 +135,7 @@ public partial class TimeRangeSlicerControl : UserControl
         _requestedEndUtc = requestedStartUtc is { } from && requestedEndUtc is { } to ? StripSelection.WindowEnd(from, to, DateTime.UtcNow) : requestedEndUtc;
         _bucketMinutes = bucketMinutes;
         _data = FillEmptyBuckets(data, _requestedStartUtc, _requestedEndUtc, _bucketMinutes);
-        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc?.Looked, collectedUtc?.All, _requestedEndUtc);
+        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc?.Looked, collectedUtc?.All, _requestedEndUtc, storedStartUtc);
         _emptyText = null;
         ShowSlicer();
         _metricLabel = metricLabel;
@@ -310,7 +311,7 @@ public partial class TimeRangeSlicerControl : UserControl
         {
             if (existing.TryGetValue(t.Ticks, out var bucket))
                 result.Add(bucket);
-            else
+            else if (t < requestedEnd.Value) // a bucket that starts at the end holds at most a row stamped on the end itself
                 result.Add(new TimeSliceBucket { BucketTime = t });
         }
 

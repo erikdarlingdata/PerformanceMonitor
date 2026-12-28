@@ -344,10 +344,10 @@ public partial class ViewerServerTab
             }
 
             await Task.WhenAny(dataStartTask);
-            if (mine.IsNewest)
-            {
-                await ShowEventDataStartAsync(BlockedProcessReportsTruncationBanner, dataStartTask, "Blocked Process Reports", startUtc, rows.Select(r => r.EventTime), ViewerDataService.BlockedProcessReportsRowCap, read.CappedSourceStartUtc);
-            }
+            /* The strip counts every event, so it starts with the coverage and not at the grid's row cap (#13851). */
+            var coverageStart = mine.IsNewest
+                ? (await ShowEventDataStartAsync(BlockedProcessReportsTruncationBanner, dataStartTask, "Blocked Process Reports", startUtc, rows.Select(r => r.EventTime), ViewerDataService.BlockedProcessReportsRowCap, read.CappedSourceStartUtc)).Start
+                : await DataStartOrNullAsync(dataStartTask, "Blocked Process Reports");
 
             await ShowSeparatelyMonitoredNotesAsync(timer);
             if (!mine.OwnsStrip)
@@ -355,7 +355,7 @@ public partial class ViewerServerTab
                 return;
             }
 
-            await LoadBlockingSlicerAsync(mine, startUtc, endUtc, note, timer);
+            await LoadBlockingSlicerAsync(mine, startUtc, endUtc, coverageStart, note, timer);
             if (mine.GridNeedsWholeRange(BlockingSlicer.IsNarrowed))
             {
                 OnBlockingSlicerChanged(null, new SlicerRangeEventArgs(startUtc, endUtc));
@@ -412,10 +412,10 @@ public partial class ViewerServerTab
             }
 
             await Task.WhenAny(dataStartTask);
-            if (mine.IsNewest)
-            {
-                await ShowEventDataStartAsync(DeadlocksTruncationBanner, dataStartTask, "Deadlocks", startUtc, rows.Select(r => r.DeadlockTime), ViewerDataService.DeadlocksRowCap);
-            }
+            /* The strip counts every event, so it starts with the coverage and not at the grid's row cap (#13851). */
+            var coverageStart = mine.IsNewest
+                ? (await ShowEventDataStartAsync(DeadlocksTruncationBanner, dataStartTask, "Deadlocks", startUtc, rows.Select(r => r.DeadlockTime), ViewerDataService.DeadlocksRowCap)).Start
+                : await DataStartOrNullAsync(dataStartTask, "Deadlocks");
 
             await ShowSeparatelyMonitoredNotesAsync(timer);
             if (!mine.OwnsStrip)
@@ -423,7 +423,7 @@ public partial class ViewerServerTab
                 return;
             }
 
-            await LoadDeadlockSlicerAsync(mine, startUtc, endUtc, note, timer);
+            await LoadDeadlockSlicerAsync(mine, startUtc, endUtc, coverageStart, note, timer);
             if (mine.GridNeedsWholeRange(DeadlockSlicer.IsNarrowed))
             {
                 OnDeadlockSlicerChanged(null, new SlicerRangeEventArgs(startUtc, endUtc));
@@ -532,7 +532,7 @@ public partial class ViewerServerTab
     private readonly StripGridReads _blockedProcessReads = new();
     private readonly StripGridReads _deadlockReads = new();
 
-    private async Task LoadBlockingSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
+    private async Task LoadBlockingSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, DateTime? coverageStart, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "Blocking slicer read", _dataService.GetBlockingSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         var emptyNote = data.Count == 0 ? await note.Value : null;
@@ -548,10 +548,10 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             BlockingSlicer.ShowEmpty(emptyNote ?? NoBlockedProcessReportsText);
         else
-            BlockingSlicer.LoadData(data, "Blocking Events", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
+            BlockingSlicer.LoadData(data, "Blocking Events", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs, StripStoredStart(coverageStart, startUtc));
     }
 
-    private async Task LoadDeadlockSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
+    private async Task LoadDeadlockSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, DateTime? coverageStart, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "Deadlock slicer read", _dataService.GetDeadlockSlicerDataAsync(_server.ServerId, startUtc, endUtc));
         var emptyNote = data.Count == 0 ? await note.Value : null;
@@ -565,7 +565,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             DeadlockSlicer.ShowEmpty(emptyNote ?? NoDeadlocksText);
         else
-            DeadlockSlicer.LoadData(data, "Deadlocks", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs);
+            DeadlockSlicer.LoadData(data, "Deadlocks", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs, StripStoredStart(coverageStart, startUtc));
     }
 
     /// <summary>The slicer sends UTC bounds; the viewer's reads take naive UTC directly (no clock shift).</summary>

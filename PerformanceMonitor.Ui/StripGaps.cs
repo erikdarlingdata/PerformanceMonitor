@@ -17,8 +17,24 @@ namespace PerformanceMonitor.Ui;
 public sealed record StripRuns(IReadOnlyList<DateTime> Looked, IReadOnlyList<DateTime> All)
 {
     /// <summary>The runs of several collectors that watch one strip: a time is watched when one of them looked. Null when a read failed.</summary>
-    public static StripRuns? Together(IReadOnlyCollection<StripRuns?> collectors) =>
-        collectors.Any(c => c is null) ? null : new([.. collectors.SelectMany(c => c!.Looked)], [.. collectors.SelectMany(c => c!.All)]);
+    public static StripRuns? Together(IReadOnlyCollection<StripRuns?> collectors)
+    {
+        if (collectors.Any(c => c is null)) return null;
+
+        List<DateTime> looked = [.. collectors.SelectMany(c => c!.Looked)], all = [.. collectors.SelectMany(c => c!.All)];
+        if (collectors.Count > 1 && looked.Count > 0)
+        {
+            /* The charts judge each collector alone. While one of them still looks on its own schedule, the newer failures of another are no gap. */
+            var newest = all.Concat(looked).Max();
+            if (collectors.Any(c => c!.Looked.Count > 0 && StripGaps.SpansWithoutRuns(c, c.Looked.Min(), newest) is var spans && !spans.Any(s => double.IsPositiveInfinity(s.To))))
+            {
+                var lastLooked = looked.Max();
+                all.RemoveAll(t => t > lastLooked);
+            }
+        }
+
+        return new(looked, all);
+    }
 }
 
 /// <summary>
@@ -138,9 +154,10 @@ public static class StripGaps
     /// that did not look included (#13645), and with fewer than three of those there is no gap. Filled buckets between two real buckets
     /// further apart than the threshold are left out. A shorter hole keeps its zeros. The time after a failed newest run is left out at any width, when the caller has the runs,
     /// up to <paramref name="windowEndUtc"/>, which can lie inside the last bucket. When no run looked, only the buckets with a row are drawn.
+    /// On a strip of hours, the ones before <paramref name="storedStartUtc"/> are left out up to the first row: nothing is stored of them (#13851).
     /// </summary>
     public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null,
-        IReadOnlyList<DateTime>? allRunTimes = null, DateTime? windowEndUtc = null)
+        IReadOnlyList<DateTime>? allRunTimes = null, DateTime? windowEndUtc = null, DateTime? storedStartUtc = null)
     {
         /* A minute without a row is a quiet one unless the collector did not run, and only its runs tell. An hour without a row tells by itself. */
         var minutes = bucketMinutes < 60;
@@ -178,6 +195,13 @@ public static class StripGaps
             {
                 gaps.Add((real[^1], long.MaxValue));
             }
+        }
+
+        /* A row before the stored start shows that its source reaches further back, so the line starts there at the latest. */
+        if (!minutes && storedStartUtc is { } stored)
+        {
+            var first = SlicerBuckets.Floor(stored, bucketMinutes).Ticks;
+            gaps.Add((long.MinValue, real.Count > 0 ? Math.Min(first, real[0]) : first));
         }
 
         /* While the newest run failed, nobody has read the time since the last good one, whatever the schedule (#13834). The charts' rule. */
