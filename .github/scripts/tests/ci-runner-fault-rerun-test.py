@@ -268,7 +268,7 @@ check("the fault code printed after text on a ##[error] line: not counted",
 s = Stub(logs={1: "##[error]Process completed with exit code -1073741502.\n"})
 check("a bare ##[error] fault line without a timestamp is counted", s.decide().rerun, True)
 
-# ---- only a pr.yml run is re-run (nightly.yml's publish job refuses every attempt but the first), judged by the run's path ----
+# ---- only a pr.yml run is re-run (for a nightly a fresh dispatch publishes sooner), judged by the run's path ----
 NIGHTLY = dict(name="Nightly Build", path=".github/workflows/nightly.yml")
 s = Stub(run=run_object(**NIGHTLY))
 d = s.decide()

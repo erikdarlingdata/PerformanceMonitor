@@ -96,7 +96,7 @@ public sealed class DarlingWindowsServiceLifetimeTests
 
     /// <summary>
     /// The lifetime reports STOPPED once the host's stop ends or its ShutdownTimeout runs out, and the host stops waiting for the
-    /// worker at the same moment. With the 30 second default a stop that runs the worker's drains and then pg_ctl stop (up to 90
+    /// worker at the same moment. With the 30 second default a stop that runs the worker's drains and then pg_ctl stop (up to 210
     /// seconds) reports STOPPED with the store still stopping, which is the console event again. A service gets a timeout that
     /// covers the worker's own stop budgets and the store stop. A console run keeps the default.
     /// </summary>
