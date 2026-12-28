@@ -74,7 +74,14 @@ public static class PartialDatabaseFailureNote
     /// #13437: the failed databases a collection-log note names, empty when it has no such sentence. The writer names a few and then says
     /// "and N more", and those stay unknown here.
     /// </summary>
-    public static IReadOnlyList<string> NamedDatabases(string? note)
+    public static IReadOnlyList<string> NamedDatabases(string? note) => NamesIn(note).Where(name => !IsRest(name)).ToList();
+
+    /// <summary>#13932: true when the note says "and N more", so a database it does not name can still have failed.</summary>
+    public static bool LeavesOutNames(string? note) => NamesIn(note).Any(IsRest);
+
+    private static bool IsRest(string name) => name.StartsWith("and ", StringComparison.Ordinal) && name.EndsWith(" more", StringComparison.Ordinal);
+
+    private static string[] NamesIn(string? note)
     {
         const string open = Marker + " (";
         if (!TryParse(note, out _, out _))
@@ -86,13 +93,18 @@ public static class PartialDatabaseFailureNote
         var to = note.IndexOf(NamesEnd, StringComparison.Ordinal);
         return from < open.Length || to < from
             ? []
-            : note[from..to].Split(", ").Where(name => !(name.StartsWith("and ", StringComparison.Ordinal) && name.EndsWith(" more", StringComparison.Ordinal))).ToList();
+            : note[from..to].Split(", ");
     }
 
     /// <summary>#13437: SQL, for PostgreSQL and DuckDB, that is true when the note in <c>error_message</c> does not name the database
     /// <paramref name="name"/>, an SQL expression. The same names as <see cref="NamedDatabases"/> reads.</summary>
     public static string DoesNotNameSql(string name) =>
         $"strpos(', ' || {NamesSql("error_message")} || ', ', ', ' || {name} || ', ') = 0";
+
+    /// <summary>SQL, for PostgreSQL and DuckDB, that is true when the run surely read the database <paramref name="name"/> (#13932): the note
+    /// does not name it, and has no "and N more" that can hide it.</summary>
+    public static string SurelyReadSql(string name) =>
+        $"{DoesNotNameSql(name)} AND {NamesSql("error_message")} NOT LIKE '%, and % more'";
 
     /// <summary>SQL, for PostgreSQL and DuckDB, for the list of names in the note <paramref name="note"/>, separated by a comma and a space. Empty when it has none.</summary>
     public static string NamesSql(string note) => $"split_part(split_part(COALESCE({note}, ''), '{Marker} (', 2), '{NamesEnd}', 1)";
