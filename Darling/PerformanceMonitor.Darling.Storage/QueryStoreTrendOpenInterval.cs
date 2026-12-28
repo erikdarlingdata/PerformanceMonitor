@@ -148,9 +148,9 @@ holes AS MATERIALIZED
             AND   r.collector_name = 'query_store'
             AND   r.collection_time > v.from_time
             AND   r.collection_time <= v.from_time + interval '{CatchupMinutes} minutes'
-            /* No interval of the answer reaches a hole outside these days. */
-            AND   v.to_time > $2 - interval '1 day'
-            AND   v.from_time < $3 + interval '1 day'
+            /* The same hours without the hole's own time, so the plan opens only the chunks of the days an interval of the answer can lie in. */
+            AND   r.collection_time > $2 - interval '1 day' - interval '{CatchupMinutes} minutes'
+            AND   r.collection_time <= $3 + interval '1 day' + interval '{CatchupMinutes} minutes'
         ) AS q
         WHERE q.all_read
     ) AS l ON true
