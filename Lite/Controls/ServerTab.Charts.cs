@@ -191,7 +191,8 @@ public partial class ServerTab : UserControl
         CpuChart.Refresh();
     }
 
-    private void UpdateMemoryChart(List<MemoryTrendPoint> data, List<MemoryTrendPoint> grantData, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    /// <summary>Draws the Memory Overview. A null list is a read that failed: its lines are left out.</summary>
+    private void UpdateMemoryChart(List<MemoryTrendPoint>? data, List<MemoryTrendPoint>? grantData, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         ClearChart(MemoryChart);
         _memoryHover?.Clear();
@@ -202,42 +203,40 @@ public partial class ServerTab : UserControl
         double xMax = rangeEnd.ToOADate();
 
         /* #8644: a window with no rows is the one empty look, not an empty plot on the default -10 to 10 axes. */
-        if (data.Count == 0) { RefreshEmptyChart(MemoryChart, "Memory", ""); return; }
+        if (data is null ? grantData is not { Count: > 0 } : data.Count == 0) { RefreshEmptyChart(MemoryChart, "Memory", ""); return; }
 
+        var failed = data is null;
+        data ??= [];
         var times = data.Select(d => d.CollectionTime.ToOADate()).ToArray();
         var totalMem = data.Select(d => d.TotalServerMemoryMb / 1024.0).ToArray();
         var targetMem = data.Select(d => d.TargetServerMemoryMb / 1024.0).ToArray();
         var bufferPool = data.Select(d => d.BufferPoolMb / 1024.0).ToArray();
 
-        var totalPlot = MemoryChart.Plot.Add.TimeSeries(times, totalMem);
-        totalPlot.LegendText = "Total Server Memory";
-        totalPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TotalServerMemory"));
-        ChartStyle.StyleScatter(totalPlot);
-        _memoryHover?.Add(totalPlot, "Total Server Memory");
-
-        var targetPlot = MemoryChart.Plot.Add.TimeSeries(times, targetMem);
-        targetPlot.LegendText = "Target Memory";
-        targetPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TargetMemory"));
-        ChartStyle.StyleScatter(targetPlot);
-        targetPlot.LineStyle.Pattern = LinePattern.Dashed;
-        _memoryHover?.Add(targetPlot, "Target Memory");
-
-        var bpPlot = MemoryChart.Plot.Add.TimeSeries(times, bufferPool);
-        bpPlot.LegendText = "Buffer Pool";
-        bpPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("BufferPool"));
-        ChartStyle.StyleScatter(bpPlot);
-        _memoryHover?.Add(bpPlot, "Buffer Pool");
-
         var planCache = data.Select(d => d.PlanCacheMb / 1024.0).ToArray();
-        var planCachePlot = MemoryChart.Plot.Add.TimeSeries(times, planCache);
-        planCachePlot.LegendText = "Plan Cache";
-        planCachePlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("PlanCache"));
-        ChartStyle.StyleScatter(planCachePlot);
-        _memoryHover?.Add(planCachePlot, "Plan Cache");
 
-        /* Memory grants trend line — show zero line when no grant data */
+        void AddMemoryLine(string name, string color, double[] values, bool dashed = false)
+        {
+            if (failed) return;
+            var plot = MemoryChart.Plot.Add.TimeSeries(times, values);
+            plot.LegendText = name;
+            plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor(color));
+            ChartStyle.StyleScatter(plot);
+            if (dashed) plot.LineStyle.Pattern = LinePattern.Dashed;
+            _memoryHover?.Add(plot, name);
+        }
+
+        AddMemoryLine("Total Server Memory", "TotalServerMemory", totalMem);
+        AddMemoryLine("Target Memory", "TargetMemory", targetMem, dashed: true);
+        AddMemoryLine("Buffer Pool", "BufferPool", bufferPool);
+        AddMemoryLine("Plan Cache", "PlanCache", planCache);
+
+        /* Memory grants trend line — show zero line when no grant data, and no line when its read failed (null) */
         double[] grantTimes, grantMb;
-        if (grantData.Count > 0)
+        if (grantData is null)
+        {
+            grantTimes = grantMb = [];
+        }
+        else if (grantData.Count > 0)
         {
             grantTimes = grantData.Select(d => d.CollectionTime.ToOADate()).ToArray();
             grantMb = grantData.Select(d => d.TotalGrantedMb / 1024.0).ToArray();
@@ -248,12 +247,15 @@ public partial class ServerTab : UserControl
             grantMb = new[] { 0.0, 0.0 };
         }
 
-        var grantPlot = MemoryChart.Plot.Add.TimeSeries(grantTimes, grantMb);
-        grantPlot.LegendText = "Memory Grants";
-        grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
-        ChartStyle.StyleScatter(grantPlot);
-        if (grantData.Count == 0) PerformanceMonitor.Ui.ChartAxisStart.Baseline(grantPlot);
-        _memoryHover?.Add(grantPlot, "Memory Grants");
+        if (grantData is not null)
+        {
+            var grantPlot = MemoryChart.Plot.Add.TimeSeries(grantTimes, grantMb);
+            grantPlot.LegendText = "Memory Grants";
+            grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
+            ChartStyle.StyleScatter(grantPlot);
+            if (grantData.Count == 0) PerformanceMonitor.Ui.ChartAxisStart.Baseline(grantPlot);
+            _memoryHover?.Add(grantPlot, "Memory Grants");
+        }
 
         MemoryChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
         MemoryChart.Plot.Axes.SetLimitsX(ChartXStart(MemoryChart.Plot, xMin, xMax), xMax);
@@ -1483,7 +1485,7 @@ public partial class ServerTab : UserControl
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
-            if (await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate) is { } failure) ShowReadError(failure);
+            if (await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate) is { } failure) SayQueriesPick(QueryHeatmapSubTabIndex, failure);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -1521,7 +1523,7 @@ public partial class ServerTab : UserControl
         if (!mine.IsNewest) return null;
         PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryHeatmapChart, null);
         UpdateQueryHeatmapChart(result);
-        ClearReadError();
+        SayQueriesPick(QueryHeatmapSubTabIndex, null);
         /* #4966: where the stored query_stats rows start, over the SAME UTC window the heatmap read, worded from the
            first column of the chart just drawn. */
         await RefreshQueryHeatmapBannerAsync(result, hoursBack, fromDate, toDate, mine);

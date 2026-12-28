@@ -68,13 +68,14 @@ public partial class ServerTab : UserControl
     /// Loads both Corruption + Contention chart sub-tabs from a single SYSTEM-component read over the
     /// toolbar's settable window. Mirrors the Dashboard's one-refresh-feeds-both.
     /// </summary>
-    private async System.Threading.Tasks.Task RefreshSystemHealthChartsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private async System.Threading.Tasks.Task<string?> RefreshSystemHealthChartsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        var data = await Task.Run(() => SafeQueryAsync(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate)));
+        var failed = new TabReadFailures();
+        var data = await Task.Run(() => SafeQueryAsync(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate), failed.Of("the Corruption and Contention Events charts")));
         if (data is null)
         {
-            ShowSystemHealthChartsNote(ReadFailedText("the Corruption and Contention Events charts"));
-            return;
+            ShowSystemHealthChartsNote(failed.First);
+            return failed.First;
         }
 
         /* #13043: eight empty charts read as an all-clear, so a range that was not watched to its end says so instead. */
@@ -135,6 +136,7 @@ public partial class ServerTab : UserControl
         KeepPlottedInView(CpuComparisonChart, rangeStart, rangeEnd);
 
         ShowSystemHealthChartsNote(unwatched);
+        return null;
     }
 
     /// <summary>

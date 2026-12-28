@@ -107,12 +107,9 @@ public partial class ServerTab : UserControl
     private static readonly ConditionalWeakTable<DataGrid, object?> s_ownTextUnderFailure = new();
 
     /// <summary>
-    /// Words a grid after its rows are bound: the failed read while <paramref name="rows"/> is null, its own text again after it.
+    /// Words a grid after its rows are bound: <paramref name="failure"/> while <paramref name="rows"/> is null, its own text again after it.
     /// <paramref name="rows"/> counts what the read returned, since a column filter can hide every row and has its own text.
     /// </summary>
-    private static void ShowGridReadState(DataGrid grid, int? rows, string what) => ShowGridReadFailure(grid, rows, ReadFailedText(what));
-
-    /// <summary><see cref="ShowGridReadState"/> with the whole sentence of the failure, shown while <paramref name="rows"/> is null.</summary>
     private static void ShowGridReadFailure(DataGrid grid, int? rows, string failure)
     {
         if (rows is null)
@@ -134,34 +131,13 @@ public partial class ServerTab : UserControl
     /// Puts the failed read over a panel's <c>NoDataMessage</c>; <c>ShowEngineGap</c> restores its own words on the next read. A panel
     /// this engine never fills keeps the note that says so.
     /// </summary>
-    private void ShowPanelReadFailed(TextBlock message, string collectorName, string what)
+    private void ShowPanelReadFailed(TextBlock message, string collectorName, string what, Exception? ex = null)
     {
-        if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is not null) return;
+        BeginEmptyLoad(message); // a late verdict of an older load leaves this alone
         message.Tag ??= message.Text;
-        EmptyState.SetMessage(message, ReadFailedText(what));
+        EmptyState.SetMessage(message, EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition)
+            ?? (ex is null ? ReadFailedText(what) : ReadFailedText(what, ex)));
         message.Visibility = Visibility.Visible;
-    }
-
-    /// <summary>
-    /// The read beside a tab's trend. A failure is logged and gives <c>Ok</c> false, so the trend that answered is still drawn (#13508).
-    /// </summary>
-    private static async Task<(bool Ok, T? Value)> SafeReadAsync<T>(Func<Task<T>> read)
-    {
-        try
-        {
-            return (true, await read());
-        }
-        catch (Exception ex) when (!ReadScope.IsCancelled)
-        {
-            AppLogger.Info("ServerTab", $"Snapshot query failed: {ex.Message}");
-            return (false, default);
-        }
-    }
-
-    /// <summary>A chart whose read failed draws nothing and says so. A chart whose read answered is left as it was drawn.</summary>
-    private static void ShowChartReadFailed(ScottPlot.WPF.WpfPlot chart, bool failed, string what)
-    {
-        if (failed) ChartPanel.ShowUnwatched(chart, ReadFailedText(what));
     }
 
     /// <summary>Words a grid that shows its text through <see cref="EmptyState"/>. Call it right after the rows are bound.</summary>
@@ -338,7 +314,7 @@ public partial class ServerTab : UserControl
     /// </summary>
     private string? FailQueriesLoad(int subTab, StripGridReads.Ticket? mine, TimeRangeSlicerControl? unreadStrip, Exception ex, BegunComparison? comparison = null)
     {
-        var failure = LogQueriesFailure(subTab, ex);
+        var failure = LogReadFailure(WhatOf(subTab), ex);
         FailComparison(comparison, unreadStrip is null ? ReadFailedText("the comparison", ex) : failure);
         if (mine is { OwnsStrip: false }) return null;
         if (mine is null || unreadStrip is null) return SubTabNotRead(subTab);
@@ -365,7 +341,7 @@ public partial class ServerTab : UserControl
     /// <summary>A pick on the strip failed: the rows of the earlier pick go. The strip stays, so another part of it can be picked.</summary>
     private void FailQueriesPick(int subTab, StripGridReads.Ticket mine, Exception ex, BegunComparison? comparison = null)
     {
-        var failure = LogQueriesFailure(subTab, ex);
+        var failure = LogReadFailure(WhatOf(subTab), ex);
         FailComparison(comparison, mine.Drew ? ReadFailedText("the comparison", ex) : failure);
         if (mine.Drew || !mine.EmptiesGridAfterFailure()) return;
 
@@ -378,7 +354,7 @@ public partial class ServerTab : UserControl
     /// before the failure, so a caller that writes its own text does that afterwards.</summary>
     private void EndQueriesFailure(int subTab, int rows)
     {
-        ClearReadError();
+        SayQueriesPick(subTab, null);
         ShowGridReadFailure(GridOf(subTab), rows, "");
         var strip = StripOf(subTab);
         if (_failedStripText is { } text && strip.EmptyText == text)
@@ -389,12 +365,6 @@ public partial class ServerTab : UserControl
 
     /// <summary>The sentence of the newest failure, to tell it from a strip's own empty text.</summary>
     private string? _failedStripText;
-
-    private string LogQueriesFailure(int subTab, Exception ex)
-    {
-        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of {WhatOf(subTab)} failed: {ex.Message}");
-        return ReadFailedText(WhatOf(subTab), ex);
-    }
 
     /// <summary>The count of a grid whose read failed: no sentence about an empty window is true of it.</summary>
     private const int RowsNotKnown = -1;

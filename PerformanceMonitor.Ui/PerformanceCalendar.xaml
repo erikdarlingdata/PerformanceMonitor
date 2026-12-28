@@ -173,6 +173,7 @@
             </ItemsControl.ItemTemplate>
         </ItemsControl>
         <TextBlock x:Name="CalendarLoadingText" Grid.Row="2" Text="Loading..." Visibility="Collapsed" Panel.ZIndex="5" IsHitTestVisible="False" Style="{DynamicResource EmptyHint}"/>
+        <TextBlock x:Name="ReadFailureText" Grid.Row="2" Visibility="Collapsed" Panel.ZIndex="5" TextWrapping="Wrap" MaxWidth="600" Style="{DynamicResource EmptyHint}"/>
 
         <!-- #12805: the month as a table, one row per collected day, in place of the cells. It scrolls itself. -->
         <DataGrid x:Name="DayTable" Grid.Row="1" Grid.RowSpan="3" Visibility="Collapsed" AutomationProperties.Name="Daily health by day"
