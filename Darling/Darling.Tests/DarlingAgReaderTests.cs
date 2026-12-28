@@ -648,14 +648,16 @@ public sealed class DarlingAgReaderTests
         const string group = "D246DD5F-086B-2E18-F0EE-184A612FFB53";
         var replicas = new[]
         {
-            Replica(1, "A1", "DAG1", "A1", "PRIMARY", groupId: group),
-            Replica(1, "A1", "DAG1", "A2", "SECONDARY", groupId: group),
-            Replica(2, "A2", "DAG1", "A2", "SECONDARY", groupId: group) with { PrimaryReplica = "A1" },
-            Replica(3, "B1", "DAG1", "B1", "PRIMARY", groupId: group),
+            Replica(1, "A1", "DAG1", "A1", "PRIMARY", "NOT_HEALTHY", isLocal: true, groupId: group),
+            Replica(1, "A1", "DAG1", "A2", "SECONDARY", "NOT_HEALTHY", groupId: group),
+            Replica(2, "A2", "DAG1", "A2", "SECONDARY", "NOT_HEALTHY", isLocal: true, primary: "A1", groupId: group),
+            Replica(3, "B1", "DAG1", "B1", "PRIMARY", isLocal: true, groupId: group),
         };
 
-        var result = Reader.Build(replicas, Array.Empty<Reader.DatabaseRow>(), At(0), limit: 2);
+        /* The secondary's view names the primary by its display name, the primary's own view by its replica name. */
+        var result = Reader.Build(replicas, Array.Empty<Reader.DatabaseRow>(), At(0), limit: 2, displayNameOf: id => id == 1 ? "Orders primary" : null);
 
+        Assert.Equal(2, result.DistinctAgCount);
         Assert.Equal(new[] { 1, 3 }, result.AvailabilityGroups.Select(g => g.ServerId).Order());
     }
 
