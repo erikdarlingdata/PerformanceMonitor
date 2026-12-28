@@ -356,6 +356,9 @@ public sealed partial class AlertEngine
 
     private readonly ConcurrentDictionary<(string Key, string Metric), DateTime> _eventClearDueSince = new();
 
+    /* #13667: the last snapshot over the bar that the Blocking Wait Time streak counted, and its blocked databases, on Azure SQL Database. */
+    private readonly ConcurrentDictionary<string, (DateTime SnapshotTime, IReadOnlyList<string> Databases)> _lastBlockingWaitBreach = new();
+
     /* A blocking alert whose clear waited, and that has seen only short or paged waits since. The next new wait is a new page. */
     private readonly ConcurrentDictionary<string, bool> _unpagedBlockingEpisode = new();
 

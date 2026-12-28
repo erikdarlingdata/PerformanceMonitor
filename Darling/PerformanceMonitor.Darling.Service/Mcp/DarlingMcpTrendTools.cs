@@ -88,6 +88,7 @@ public sealed class DarlingMcpTrendTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var now = windowEnd;
             var points = await DarlingTrendReader.GetMemoryBucketsAsync(postgres, resolved.ServerId, now.AddHours(-hours_back), now, bucketMinutes, cancellationToken);
             if (points.Count == 0)
@@ -102,14 +103,14 @@ public sealed class DarlingMcpTrendTools
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken);
                 if (gated != null)
                 {
-                    return gated;
+                    return AzureMasterFiguresReply.Attach(gated, masterNote);
                 }
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
                 var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
                 if (precondition != null)
                 {
-                    return precondition;
+                    return AzureMasterFiguresReply.Attach(precondition, masterNote);
                 }
 
                 var emptyNotice = await TrendNoticeAsync(postgres, "memory_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, cancellationToken);
@@ -125,7 +126,7 @@ public sealed class DarlingMcpTrendTools
                     : McpHelpers.Status(
                         "unavailable",
                         $"No memory stats have EVER been recorded for {resolved.DisplayName}. This is not an empty window: the memory_stats collector has stored nothing at all for this server. Check that collection is running and that the server is enabled; get_memory_stats will be equally empty until it does.", emptyNotice.AsHints());
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, memoryAnswer, cancellationToken, now.AddHours(-hours_back));
+                return AzureMasterFiguresReply.Attach(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, memoryAnswer, cancellationToken, now.AddHours(-hours_back)), masterNote);
             }
 
             /* Joined from the memory-grant series (#3548), SUM(granted_memory_mb) across pools per snapshot — the
@@ -149,12 +150,12 @@ public sealed class DarlingMcpTrendTools
                width that fits the window and the as_of that reads the points before it), as get_query_trend does. The bucket is not widened here:
                the note offers a wider bucket_minutes and the caller passes it. The web mirror passes no budget and keeps every point its chart
                draws. Lite's twin. */
-            return responseByteBudget is int byteBudget
+            return AzureMasterFiguresReply.Attach(responseByteBudget is int byteBudget
                 ? McpResponseBudget.CapArrayInReply(
                     trendReply, "trend", "newest points kept, oldest first", "points",
                     kept => TrendBuckets.BudgetCutRemedy(hours_back, kept, 1, points[points.Count - kept].BucketStart),
-                    "budget_truncated", "budget_note", byteBudget, keepNewest: true)
-                : trendReply;
+                    "budget_truncated", "budget_note", AzureMasterFiguresReply.BudgetLess(masterNote, byteBudget), keepNewest: true)
+                : trendReply, masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -194,6 +195,7 @@ public sealed class DarlingMcpTrendTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var now = windowEnd;
             var start = now.AddHours(-hours_back);
             var bucketsResult = await DarlingTrendReader.GetPerfmonBucketsAsync(postgres, resolved.ServerId, counter_name, start, now, bucketMinutes, cancellationToken);
@@ -207,7 +209,7 @@ public sealed class DarlingMcpTrendTools
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken);
                 if (gated != null)
                 {
-                    return gated;
+                    return AzureMasterFiguresReply.Attach(gated, masterNote);
                 }
 
                 /* No points can mean three different things to a caller. Distinguish them so an LLM
@@ -218,11 +220,11 @@ public sealed class DarlingMcpTrendTools
                 /* Page Life Expectancy is the counter people reach for by habit; it is intentionally
                    not collected, so an empty trend would otherwise be misread as "PLE looks fine." */
                 if (IsPageLifeExpectancy(counter_name))
-                    return McpHelpers.Status(
+                    return AzureMasterFiguresReply.Attach(McpHelpers.Status(
                         "not_collected",
                         $"No trend data for counter '{counter_name}'. Page Life Expectancy is a legacy metric and is intentionally not collected. " +
                         "Use get_memory_stats for buffer pool / memory pressure instead.",
-                        new { collected_counters = collected });
+                        new { collected_counters = collected }), masterNote);
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer, asked AFTER the engine gate and the PLE answer above
                    (a permanent answer is never replaced by a fixable-sounding one) and only for a counter the skip could be hiding: nothing was
@@ -231,7 +233,7 @@ public sealed class DarlingMcpTrendTools
                 if ((collected.Count == 0 || collected.Contains(counter_name))
                     && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", (start, windowEnd), cancellationToken) is { } precondition)
                 {
-                    return precondition;
+                    return AzureMasterFiguresReply.Attach(precondition, masterNote);
                 }
 
                 /* Nothing collected at all for this server in the window: the collector likely hasn't
@@ -239,19 +241,19 @@ public sealed class DarlingMcpTrendTools
                 if (collected.Count == 0)
                 {
                     var emptyNotice = await TrendNoticeAsync(postgres, "perfmon_stats", resolved.ServerName, start, now, emptyAnswer: true, cancellationToken);
-                    return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, start, now, McpHelpers.Status(
+                    return AzureMasterFiguresReply.Attach(await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, start, now, McpHelpers.Status(
                         "unavailable",
                         $"No trend data for counter '{counter_name}'. No perfmon counters have been collected for this server {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} yet " +
                         "(the collector may not have run, or delta counters need a second collection cycle).",
-                        emptyNotice.AsHints()), cancellationToken);
+                        emptyNotice.AsHints()), cancellationToken), masterNote);
                 }
 
                 /* Other counters exist but not this one: the name is almost certainly wrong. Hand back
                    the collected names so the caller can correct it. */
-                return McpHelpers.Status(
+                return AzureMasterFiguresReply.Attach(McpHelpers.Status(
                     "not_collected",
                     $"No trend data for counter '{counter_name}'. It may not be a counter this server collects: see hints.collected_counters for the {collected.Count} that are.",
-                    new { collected_counters = collected });
+                    new { collected_counters = collected }), masterNote);
             }
 
             /* sample_interval_seconds is the delta's denominator, and the only way a caller can tell a
@@ -272,11 +274,11 @@ public sealed class DarlingMcpTrendTools
 
             /* #7010: the window-floor notice, appended to the shared payload (Lite builds it too). */
             var notice = await TrendNoticeAsync(postgres, "perfmon_stats", resolved.ServerName, start, now, emptyAnswer: false, cancellationToken);
-            return DarlingMcpWindowNotice.Attach(
+            return AzureMasterFiguresReply.Attach(DarlingMcpWindowNotice.Attach(
                 TrendPayloads.PerfmonTrend(
                     resolved.DisplayName, counter_name, hours_back, points, bucketMinutes, bucket_minutes is not null,
                     budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities), bucketsResult.ArtifactsSetAside),
-                notice);
+                notice), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

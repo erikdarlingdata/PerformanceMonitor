@@ -48,17 +48,20 @@ internal sealed class BlockingPairRow
     public string BlockingClientApp { get; set; } = string.Empty;
     /// <summary>The contended object (schema.object where resolvable) — the blocked row's contentious_object.</summary>
     public string ContentiousObject { get; init; } = string.Empty;
+    /// <summary>What this row's session ids are unique in beside the scan: its database on Azure SQL Database, where each database
+    /// numbers its own sessions, and empty on every other engine (#13667).</summary>
+    public string SessionScope { get; init; } = string.Empty;
 
     /// <summary>This row's <see cref="PairRowKey"/> (#5361).</summary>
-    public PairRowKey Key => new(EventTime, BlockedSpid, BlockedEcid, BlockingSpid, BlockingEcid);
+    public PairRowKey Key => new(EventTime, BlockedSpid, BlockedEcid, BlockingSpid, BlockingEcid, SessionScope);
 }
 
 /// <summary>
 /// Stable session identity mirroring sp_HumanEventsBlockViewer: spid:ecid scoped to a monitor_loop (one scan = one
 /// episode, #6931). MonitorLoop is null only when the caller does not scope by it. ecid distinguishes parallel workers.
-/// Transaction start is not part of the identity: the blocking-process node omits it.
+/// Transaction start is not part of the identity: the blocking-process node omits it. Scope is <see cref="BlockingPairRow.SessionScope"/>.
 /// </summary>
-internal readonly record struct SessionKey(int? MonitorLoop, int Spid, int Ecid);
+internal readonly record struct SessionKey(int? MonitorLoop, int Spid, int Ecid, string Scope);
 
 /// <summary>One level (one blocked/blocker edge) of a reconstructed chain, for drill-down.</summary>
 internal sealed class ChainLevel
@@ -90,16 +93,19 @@ internal sealed class ChainLevel
     /// <summary>The contended object for this edge — the blocked side's contentious_object.</summary>
     public string ContentiousObject { get; init; } = string.Empty;
 
-    /// <summary>The key that finds this level's pair-row again (#5361): the same five values as
+    /// <summary><see cref="BlockingPairRow.SessionScope"/> of the row this level was built from.</summary>
+    public string SessionScope { get; init; } = string.Empty;
+
+    /// <summary>The key that finds this level's pair-row again (#5361): the same values as
     /// <see cref="BlockingPairRow.Key"/>, from the row the level was built from.</summary>
-    public PairRowKey Key => new(EventTime, BlockedSpid, BlockedEcid, BlockingSpid, BlockingEcid);
+    public PairRowKey Key => new(EventTime, BlockedSpid, BlockedEcid, BlockingSpid, BlockingEcid, SessionScope);
 }
 
 /// <summary>
-/// The event key of one pair-row (#5361): its event time and both sides' spid:ecid, a missing spid or ecid read as 0 as
+/// The event key of one pair-row (#5361): its event time, both sides' spid:ecid and their scope (#13667), a missing spid or ecid read as 0 as
 /// <c>Read</c> maps it. The drill-downs fetch statement text by it for the levels they show.
 /// </summary>
-internal readonly record struct PairRowKey(DateTime EventTime, int BlockedSpid, int BlockedEcid, int BlockingSpid, int BlockingEcid);
+internal readonly record struct PairRowKey(DateTime EventTime, int BlockedSpid, int BlockedEcid, int BlockingSpid, int BlockingEcid, string Scope);
 
 /// <summary>A single reconstructed blocking chain, rooted at an apex head blocker.</summary>
 internal sealed class ReconstructedChain
@@ -109,6 +115,8 @@ internal sealed class ReconstructedChain
     /// <summary>The chain's episode (monitor_loop) when scoped per-scan; null when the reconstruction is not scoped.
     /// All nodes in a scoped chain share it (one report's two sides carry the same monitor_loop).</summary>
     public int? MonitorLoop { get; init; }
+    /// <summary><see cref="BlockingPairRow.SessionScope"/>, shared by every session of the chain.</summary>
+    public string SessionScope { get; init; } = string.Empty;
     /// <summary>Transaction start of the apex — display only (null for a blocker, which has none).</summary>
     public DateTime? ApexTranStarted { get; init; }
     public bool ApexSleeping { get; init; }
@@ -158,7 +166,16 @@ internal static class BlockingChainReconstructor
     }
 
     /// <summary>Builds a session key. MonitorLoop is null only when not scoping by monitor_loop.</summary>
-    public static SessionKey MakeKey(int? monitorLoop, int spid, int ecid) => new(monitorLoop, spid, ecid);
+    public static SessionKey MakeKey(int? monitorLoop, int spid, int ecid, string scope) => new(monitorLoop, spid, ecid, scope);
+
+    /// <summary>
+    /// The <see cref="BlockingPairRow.SessionScope"/> of a clicked session in <paramref name="databaseName"/>, for
+    /// <see cref="FindChainForSession"/>. Only an Azure SQL Database's rows carry a scope, so the rows tell the engine. Null stays null.
+    /// </summary>
+    public static string? ScopeOf(IReadOnlyList<BlockingPairRow> rows, string? databaseName) =>
+        databaseName is null ? null
+        : rows.Any(r => r.SessionScope.Length > 0) ? databaseName
+        : string.Empty;
 
     /// <summary>Normalizes the 1900-01-01 sentinel to NULL for display tran values.</summary>
     private static DateTime? NormalizeTran(DateTime? tranStarted) =>
@@ -168,18 +185,20 @@ internal static class BlockingChainReconstructor
     /// Finds the single reconstructed chain that contains the clicked session, matched by spid:ecid within its episode
     /// (monitor_loop). When the monitor_loop is unavailable (a lead-blocker grid row) it falls back to a loop-agnostic
     /// spid:ecid match, which still lands on the right chain because the window is tight. Null when no chain holds the
-    /// session. Only the viewer calls this.
+    /// session. A given <paramref name="scope"/> (<see cref="ScopeOf"/>) must match, null matches any.
     /// </summary>
     public static ReconstructedChain? FindChainForSession(
-        BlockingReconstruction reconstruction, int? monitorLoop, int spid, int ecid)
+        BlockingReconstruction reconstruction, int? monitorLoop, int spid, int ecid, string? scope = null)
     {
-        foreach (var chain in reconstruction.Chains)
+        var chains = reconstruction.Chains.Where(c => scope is null || c.SessionScope == scope).ToList();
+
+        foreach (var chain in chains)
             if ((!monitorLoop.HasValue || chain.MonitorLoop == monitorLoop) &&
                 ChainContainsSpidEcid(chain, spid, ecid))
                 return chain;
 
         if (monitorLoop.HasValue)
-            foreach (var chain in reconstruction.Chains)
+            foreach (var chain in chains)
                 if (ChainContainsSpidEcid(chain, spid, ecid))
                     return chain;
 
@@ -227,8 +246,8 @@ internal static class BlockingChainReconstructor
             // into chains and cycles that never existed. A scan lists every session blocked at that moment, so its
             // depth and victim count are the real ones. A row with no monitor_loop is scoped by its own event second.
             int? loop = scopeByMonitorLoop ? row.MonitorLoop ?? SyntheticScope(row.EventTime) : null;
-            var blocker = MakeKey(loop, row.BlockingSpid, row.BlockingEcid);
-            var blocked = MakeKey(loop, row.BlockedSpid, row.BlockedEcid);
+            var blocker = MakeKey(loop, row.BlockingSpid, row.BlockingEcid, row.SessionScope);
+            var blocked = MakeKey(loop, row.BlockedSpid, row.BlockedEcid, row.SessionScope);
 
             allNodes.Add(blocker);
             allNodes.Add(blocked);
@@ -287,6 +306,7 @@ internal static class BlockingChainReconstructor
                 ApexSpid = root.Spid,
                 ApexEcid = root.Ecid,
                 MonitorLoop = root.MonitorLoop,
+                SessionScope = root.Scope,
                 ApexTranStarted = apexTran,
                 ApexSleeping = sleepingBlockers.Contains(root),
                 Depth = depth,
@@ -489,7 +509,8 @@ internal static class BlockingChainReconstructor
                     BlockingLoginName = row.BlockingLoginName ?? string.Empty,
                     BlockingHostName = row.BlockingHostName ?? string.Empty,
                     BlockingClientApp = row.BlockingClientApp ?? string.Empty,
-                    ContentiousObject = row.ContentiousObject ?? string.Empty
+                    ContentiousObject = row.ContentiousObject ?? string.Empty,
+                    SessionScope = row.SessionScope
                 });
 
                 if (enqueued.Add(child))

@@ -1234,7 +1234,7 @@ export function metricBands(c, store) {
     /* W19 (#5644): total_cpu_percent is the whole box (SQL Server plus other processes); FinOps reads the SQL Server
        process alone, so this chip says which one it shows. The cpu_percent fallback (a PostgreSQL target) stays "CPU". */
     /* #7682: a server that cannot report host CPU (SQL Server on Linux before 2025 CU1) has a SQL figure and no total, and the chip says so. */
-    chip(c.total_cpu_percent != null ? "Total CPU" : noHostFigure ? "SQL CPU" : "CPU", cpuValue, sevOf(c.cpu_severity), known(cpuDetail)),
+    chip(c.total_cpu_percent != null ? "Total CPU" : noHostFigure ? "SQL CPU" : "CPU", cpuValue, sevOf(c.cpu_severity), known(cpuDetail), false, null, c.master_figures === true ? c.master_figures_note : null),
     /* #12095: a PostgreSQL target has no worker-thread reading, so its Threads tile is the backend count over max_connections. It is not banded here:
        the analysis result PG_CONNECTION_SATURATION grades saturation, and this tile shows the level beside it. */
     c.is_postgres === true
@@ -1382,14 +1382,14 @@ function identityCapacityChip(c, store) {
 
 /* wrapDetail: the Collectors chip's count line is the one detail that carries counts a person acts on (not collected, need setup,
    #6932), and a nowrap ellipsis cut the newest clause off at every width, so it wraps and the other chips keep their one line. */
-function chip(label, value, sev, detail, wrapDetail, onActivate) {
+function chip(label, value, sev, detail, wrapDetail, onActivate, valueTitle) {
   const badge = SEV_BADGE[sev];
   return el("div", { class: "metric-chip sev-" + (sev || "Unknown") + (onActivate ? " clickable" : ""), ...(onActivate ? { onActivate, title: "Open the panel" } : {}) }, [
     el("div", { class: "label" }, [
       el("span", { text: label }),
       badge ? el("span", { class: "sev-badge", text: badge }) : null,
     ]),
-    el("div", { class: "value", text: value }),
+    el("div", { class: "value", text: value, title: valueTitle }),
     detail ? el("div", { class: wrapDetail ? "detail wrap" : "detail", text: detail, title: detail }) : null,
   ]);
 }

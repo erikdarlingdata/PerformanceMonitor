@@ -227,15 +227,16 @@ ORDER BY SUM(wait_time_ms) DESC";
     private static string BuildBlockingSql(string extraWhere) => @"
 WITH " + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, blocking_status
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, blocking_status, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM blocked_process_reports
     WHERE server_id = $1
     AND   event_time >= $2
     AND   event_time <= $3
-    AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + extraWhere) + @",
+    AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate + extraWhere, new[] { "session_scope" }) + @",
 reports AS (
     SELECT
         wait_time_ms,
+        session_scope,
         blocking_spid,
         blocking_status,
         date_bin('4 hours', event_time, $2) AS bucket_start
@@ -250,7 +251,7 @@ SELECT
     COUNT(*) AS event_count,
     AVG(wait_time_ms) AS avg_wait_time_ms,
     MAX(wait_time_ms) AS max_wait_time_ms,
-    COUNT(DISTINCT blocking_spid) AS distinct_head_blockers,
+    COUNT(DISTINCT (session_scope, blocking_spid)) FILTER (WHERE blocking_spid IS NOT NULL) AS distinct_head_blockers,
     COUNT(CASE WHEN blocking_status = 'sleeping' THEN 1 END) AS sleeping_blocker_count,
     (SELECT COALESCE(MAX(bucket_event_count), 0) FROM buckets) AS peak_4h_event_count,
     /* #5644: the report rows before they collapse to waits, the unit the health band's per-hour count tiers were

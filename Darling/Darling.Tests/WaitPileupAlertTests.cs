@@ -683,6 +683,23 @@ public sealed class WaitPileupAlertTests
         Assert.Empty(reach.PartialPasses(server));
     }
 
+    /// <summary>#13667: the read before a database's newest one stays its own when other runs pass the database by.</summary>
+    [Fact]
+    public void TheReach_KeepsTheLastTwoReadsOfEachDatabase()
+    {
+        var reach = new SnapshotPassReach();
+        string[][] runs = [["Billing", "Crm"], ["Crm"], ["Billing"], ["Crm"]];
+        for (var i = 0; i < runs.Length; i++)
+        {
+            reach.PassEnded(1, ["Billing", "Crm", "Hr"], runs[i], T0.AddMinutes(i), storedRows: false);
+        }
+
+        var (newest, before) = reach.LastTwoReads(1)!.Value;
+        Assert.Equal<(DateTime?, DateTime?)>((T0.AddMinutes(2), T0), (newest["Billing"], before["billing"]));
+        Assert.Equal<(DateTime?, DateTime?)>((T0.AddMinutes(3), T0.AddMinutes(1)), (newest["Crm"], before["Crm"]));
+        Assert.Equal<(DateTime?, DateTime?)>((null, null), (newest["Hr"], before["Hr"]));
+    }
+
     [Fact]
     public async Task TheCard_WhenTheNewestRunDidNotReadTheBusyDatabase_ListsItsLastCapture()
     {

@@ -187,7 +187,8 @@ SELECT
     blocked_sql_text,
     blocking_sql_text,
     blocked_process_report_xml,
-    contentious_object
+    contentious_object,
+    " + SnapshotSessionScope.OfRow("") + @" AS session_scope
 FROM blocked_process_reports
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -209,7 +210,8 @@ SELECT
     blocked_sql_text,
     blocking_sql_text,
     CAST(NULL AS text) AS blocked_process_report_xml,
-    contentious_object
+    contentious_object,
+    " + SnapshotSessionScope.OfRow("") + @" AS session_scope
 FROM dmv_blocking_snapshots
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -259,7 +261,8 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
                         BlockedSqlText = reader.IsDBNull(6) ? "" : reader.GetString(6),
                         BlockingSqlText = reader.IsDBNull(7) ? "" : reader.GetString(7),
                         BlockedProcessReportXml = reader.IsDBNull(8) ? "" : reader.GetString(8),
-                        ContentiousObject = reader.IsDBNull(9) ? "" : reader.GetString(9)
+                        ContentiousObject = reader.IsDBNull(9) ? "" : reader.GetString(9),
+                        SessionScope = reader.GetString(10)
                     });
                 }
             }
@@ -284,6 +287,7 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
                         BlockedSqlText = reader.IsDBNull(6) ? "" : reader.GetString(6),
                         BlockingSqlText = reader.IsDBNull(7) ? "" : reader.GetString(7),
                         ContentiousObject = reader.IsDBNull(9) ? "" : reader.GetString(9),
+                        SessionScope = reader.GetString(10),
                         Source = BlockedProcessAlertRow.DmvSnapshotSource
                     });
                 }
@@ -308,20 +312,25 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
     /// <summary>
     /// Lite's latest-blocking-snapshot sum (<c>collection_time = MAX</c>), $1 server_id used twice. Self-blocking rows
     /// (#6645) use FILTER, not WHERE, so a snapshot of only those still reads as nothing blocked (#7028). One statement:
-    /// Npgsql fails silently on multi-statement commands with positional parameters.
+    /// Npgsql fails silently on multi-statement commands with positional parameters. The last column names the databases with
+    /// a blocked session, only where each database numbers its own sessions.
     /// </summary>
-    public const string CurrentBlockingWaitSql = $@"
+    public static readonly string CurrentBlockingWaitSql = $@"
 SELECT
     collection_time,
     {BlockingWaits.SnapshotTotalWaitMsSql} AS total_wait_ms,
-    CAST(COUNT(DISTINCT blocked_spid) FILTER (WHERE {BlockingWaits.NotSelfWaitSql}) AS integer) AS blocked_sessions
-FROM dmv_blocking_snapshots
-WHERE server_id = $1
-AND   collection_time = (
-    SELECT MAX(collection_time)
+    CAST(COUNT(DISTINCT (session_scope, blocked_spid)) FILTER (WHERE blocked_spid IS NOT NULL AND {BlockingWaits.NotSelfWaitSql}) AS integer) AS blocked_sessions,
+    ARRAY_AGG(DISTINCT session_scope) FILTER (WHERE session_scope <> '' AND {BlockingWaits.NotSelfWaitSql}) AS blocked_databases
+FROM (
+    SELECT collection_time, wait_time_ms, blocked_spid, blocking_spid, {SnapshotSessionScope.Of("")} AS session_scope
     FROM dmv_blocking_snapshots
     WHERE server_id = $1
-)
+    AND   collection_time = (
+        SELECT MAX(collection_time)
+        FROM dmv_blocking_snapshots
+        WHERE server_id = $1
+    )
+) AS newest
 GROUP BY collection_time";
 
     public Task<CurrentBlockingWaitResult?> GetCurrentBlockingWaitAsync(
@@ -356,6 +365,7 @@ GROUP BY collection_time";
         var snapshotTime = reader.GetDateTime(0);
         var totalWaitMs = reader.IsDBNull(1) ? 0L : reader.GetInt64(1);
         var blockedSessions = reader.IsDBNull(2) ? 0 : reader.GetInt32(2);
+        var blockedDatabases = reader.IsDBNull(3) ? null : reader.GetFieldValue<string[]>(3);
 
         /* #1812 freshness, same rule as Lite's adapter — parity is the point. The stored times are
            naive UTC, so they compare directly against DateTime.UtcNow. */
@@ -364,7 +374,7 @@ GROUP BY collection_time";
 
         /* #3653 (A5): the cadence rides along so the engine's persistence gate can tell a skipped quiet
            collection from an adjacent one — the same resolved number the freshness bound was taken at. */
-        return new CurrentBlockingWaitResult(snapshotTime, totalWaitMs, blockedSessions, isFresh, cadence);
+        return new CurrentBlockingWaitResult(snapshotTime, totalWaitMs, blockedSessions, isFresh, cadence) { BlockedDatabases = blockedDatabases ?? [] };
     }
 
     /* ---------------- deadlocks ---------------- */

@@ -541,6 +541,7 @@ LIMIT 1";
         string? connectedDatabase = null;
         string? actualStorageKey = null;
         string? probedIdentity = null;
+        string? masterNote = null;
         var identityUnread = false;
         if (plan.NeedsProbe)
         {
@@ -563,6 +564,7 @@ LIMIT 1";
             }
 
             tested = true;
+            masterNote = MasterFiguresNote(probeResult, plan.ProbeConfig.Database);
             /* #6254: the replica's own result, beside the primary's. A replica that would not open is a note, not a refusal. */
             replicaTest = QueryStoreReplicaReply(plan.ProbeConfig, probeResult, probeLogger ?? logger, false, plan.PlaintextSecret, plan.PlaintextExternalId);
             probedEntry = new ParsedServerEntry(0, plan.ProbeConfig.Name, plan.NewStorageKey, plan.ProbeConfig, null);
@@ -681,7 +683,7 @@ LIMIT 1";
             tested,
             query_store_replica_test = replicaTest,
             modified_at = ModifiedAtToken(write.ModifiedAt),
-            note = plan.AddressChanged ? EditNoteSweep + " " + EditNoteAddress : EditNoteSweep,
+            note = (plan.AddressChanged ? EditNoteSweep + " " + EditNoteAddress : EditNoteSweep) + (masterNote is null ? "" : " " + masterNote),
             previous,
             undo,
             undo_note = undoNote,

@@ -39,12 +39,12 @@ public sealed class McpCpuTools
             if (points.Count == 0)
             {
                 /* #7005: the window notice, so an empty answer says whether the store holds the window. */
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_utilization", awsRdsKind: AwsRdsKind.None)
                         /* #10212: the collector's newest run recorded a named precondition: say what to fix (the notice leaves a precondition bare). */
                         ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "cpu_utilization", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No CPU utilization data available."),
-                    dataService, QueryWindowRelation.CpuUtilization, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_utilization_stats");
+                    dataService, QueryWindowRelation.CpuUtilization, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "cpu_utilization_stats"));
             }
 
             /* #3653 A15/A16: the source-cadence sentence is TrendPayloads.CpuCadenceNote, the one place both SKUs
@@ -53,11 +53,11 @@ public sealed class McpCpuTools
                samples_in_bucket on every bucket is the measured count. */
             /* #13645: the floor goes by collection_time, and a first run stores samples measured before it. */
             var requestedStart = windowEnd.AddHours(-hours_back);
-            return await McpQueryTools.WithDataWindowNoticeAsync(
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithDataWindowNoticeAsync(
                 TrendPayloads.CpuUtilization(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, serverClock: true),
                 async () => LocalDataService.EarlierCoverageFloor(
                     await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.CpuUtilization, resolved.ServerId, requestedStart, windowEnd), points[0].StartUtc),
-                requestedStart, windowEnd, "cpu_utilization_stats");
+                requestedStart, windowEnd, "cpu_utilization_stats"));
         }
         catch (Exception ex)
         {

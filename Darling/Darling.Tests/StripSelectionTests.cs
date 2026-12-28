@@ -239,6 +239,10 @@ public sealed class StripSelectionTests
         List<DateTime> runs = [.. minutes.Where(t => t <= off || t >= on)];
         var never = new StripRuns([], [.. runs]);
 
+        Assert.Equal(["blocked_process_report"], EventSeries.BlockingCollectors([BlockingWaits.ReportSource]));
+        Assert.Equal(["blocked_process_report", "dmv_blocking_snapshot"], EventSeries.BlockingCollectors([BlockingWaits.SnapshotSource]));
+        Assert.Equal(["blocked_process_report", "dmv_blocking_snapshot"], EventSeries.BlockingCollectors([BlockingWaits.ReportSource, BlockingWaits.MixedSource]));
+
         var nobody = new[] { (double.NegativeInfinity, double.PositiveInfinity) };
         Assert.Equal(nobody, EventSeries.UnwatchedSpans([null], start, end));
         Assert.Equal(nobody, EventSeries.UnwatchedSpans([new StripRuns(runs.Take(2).ToList(), runs.Take(2).ToList())], start, end));

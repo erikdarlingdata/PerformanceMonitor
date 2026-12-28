@@ -200,23 +200,28 @@ public sealed class McpServerRegistryTools
     /// <summary>
     /// One saved entry of the answer's <c>results</c>. An entry with keys the parse did not read carries <c>ignored_keys</c> (#9780):
     /// <c>[{key, did_you_mean}]</c>, the key name and the key it most likely meant (null when none is near). Names only, never a value.
+    /// An Azure SQL Database server without a database name carries <c>note</c>, which says whose figures it shows (#13667).
     /// </summary>
     private static object ResultRow(AddServerCommand.Saved row)
     {
-        var status = row.Updated ? "updated" : "added";
-        if (row.UnreadKeys is not { Count: > 0 } keys)
+        var result = new Dictionary<string, object?>
         {
-            return new { server = row.DisplayName, host = row.Host, database = row.Database, status };
+            ["server"] = row.DisplayName,
+            ["host"] = row.Host,
+            ["database"] = row.Database,
+            ["status"] = row.Updated ? "updated" : "added",
+        };
+        if (row.UnreadKeys is { Count: > 0 } keys)
+        {
+            result["ignored_keys"] = keys.Select(k => new { key = k.Key, did_you_mean = k.DidYouMean });
         }
 
-        return new
+        if (AzureMasterFigures.AppliesTo(row.EngineEdition, row.Database))
         {
-            server = row.DisplayName,
-            host = row.Host,
-            database = row.Database,
-            status,
-            ignored_keys = keys.Select(k => new { key = k.Key, did_you_mean = k.DidYouMean }),
-        };
+            result["note"] = AzureMasterFigures.Detail;
+        }
+
+        return result;
     }
 
     /// <summary>The command's messages talk about stdin, where a client passed the argument.</summary>
