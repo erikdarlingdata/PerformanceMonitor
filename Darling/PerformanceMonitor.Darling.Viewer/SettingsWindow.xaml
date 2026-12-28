@@ -1083,7 +1083,7 @@
                             <StackPanel>
                                 <!-- Automated Analysis -->
                                 <TextBlock Text="Automated Analysis" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Findings show in the Alerts tab, with or without notifications."
+                                <TextBlock Text="Findings show on the Recommendations tab, with or without notifications."
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="0,4,0,4" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="AnalysisEnabledCheckBox" Content="Enable automated analysis"

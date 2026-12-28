@@ -34,7 +34,8 @@ internal static class QueryStoreTextFiles
     internal static readonly AsyncLocal<List<string>?> Recorder = new();
 
     /// <summary>
-    /// Fewest slices (one per UTC day and key chunk) that take the located-files path: the locate costs about two per-day view statements (#11245).
+    /// Fewest slices (one per UTC day and key chunk) that take the located-files path: the locate is one more statement over the archive,
+    /// which pays off only when several per-day statements would each open every file (#11245).
     /// </summary>
     internal const int MinSlicesForLocate = 3;
 
@@ -64,23 +65,22 @@ internal static class QueryStoreTextFiles
                 i++;
             }
 
+            /* #13809: one time range and one id list for the batch. DuckDB cannot skip Parquet row groups on an OR of
+               per-slice ranges, so it reads every file. The check below puts each row in its slice. */
+            var wanted = batch.ToDictionary(n => n, n => slices[n].Ids.ToHashSet());
             using var command = connection.CreateCommand();
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            var branches = new List<string>();
-            foreach (var n in batch)
-            {
-                command.Parameters.Add(new DuckDBParameter { Value = slices[n].Min });
-                var min = "$" + command.Parameters.Count;
-                command.Parameters.Add(new DuckDBParameter { Value = slices[n].Max });
-                var max = "$" + command.Parameters.Count;
-                branches.Add($"(collection_time >= {min} AND collection_time <= {max} AND collection_id IN ({string.Join(",", slices[n].Ids.Select(id => id.ToString(CultureInfo.InvariantCulture)))}))");
-            }
+            command.Parameters.Add(new DuckDBParameter { Value = batch.Min(n => slices[n].Min) });
+            command.Parameters.Add(new DuckDBParameter { Value = batch.Max(n => slices[n].Max) });
+            var ids = string.Join(",", batch.SelectMany(n => wanted[n]).Distinct().Select(id => id.ToString(CultureInfo.InvariantCulture)));
 
             command.CommandText = $@"
 SELECT DISTINCT filename, collection_id, collection_time
 FROM read_parquet([{string.Join(", ", files.Select(p => $"'{DuckDbInitializer.EscapeSqlPath(p)}'"))}], union_by_name=true, filename=true)
 WHERE server_id = $1
-AND   ({string.Join(" OR ", branches)})";
+AND   collection_time >= $2
+AND   collection_time <= $3
+AND   collection_id IN ({ids})";
             Recorder.Value?.Add(command.CommandText);
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -90,7 +90,7 @@ AND   ({string.Join(" OR ", branches)})";
                 var time = reader.GetDateTime(2);
                 foreach (var n in batch)
                 {
-                    if (time >= slices[n].Min && time <= slices[n].Max && slices[n].Ids.Contains(id))
+                    if (time >= slices[n].Min && time <= slices[n].Max && wanted[n].Contains(id))
                         located[n].Add(file);
                 }
             }

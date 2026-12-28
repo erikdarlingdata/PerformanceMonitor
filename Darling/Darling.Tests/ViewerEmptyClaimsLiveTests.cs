@@ -209,7 +209,9 @@ public sealed class ViewerEmptyClaimsLiveTests
                 Assert.Equal((null, null), await viewer.BlockingStatsUnwatchedAsync(id, hasBlocking: true, hasDeadlocks: true, hour, end, At));
 
                 var waits = await viewer.CurrentWaitsUnwatchedAsync(id, hasDuration: false, hasBlocked: false, start, end, At);
-                Assert.Equal((starts is null, starts is null), (waits.Duration is null, waits.Blocked is null));
+                Assert.Equal(starts is null, waits.Duration is null);
+                /* A watched range with nothing blocked says so, and an unwatched one keeps its own reason (#13802). */
+                Assert.Equal(waits.Duration ?? PerformanceMonitor.Ui.BlockedSessionsEmptyText.For(databasesPicked: false), waits.Blocked);
                 var withRows = await viewer.CurrentWaitsUnwatchedAsync(id, hasDuration: true, hasBlocked: false, start, end, At);
                 Assert.Equal((null, waits.Blocked), withRows);
 

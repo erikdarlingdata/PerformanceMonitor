@@ -194,6 +194,21 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
         Assert.Equal(new[] { 1 }, rows.Select(r => r.BlockedCount).ToArray());
     }
 
+    /// <summary>#13802: a blocked session without a database name is a series with a name the legend can show, so the chart is not empty.
+    /// A database filter leaves it out.</summary>
+    [Fact]
+    public async Task BlockedSessionTrend_ASessionWithoutADatabaseName_IsASeriesOfItsOwn()
+    {
+        var at = new DateTime(2026, 3, 12, 9, 0, 37);
+        await SeedWaitingTaskAsync(at, "LCK_M_X", waitDurationMs: 100, blockingSessionId: 90, databaseName: null, sessionId: 71);
+
+        var row = Assert.Single(await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: at.AddMinutes(-1), toDate: at.AddMinutes(1)));
+
+        Assert.Equal((at, 1), (row.CollectionTime, row.BlockedCount));
+        Assert.False(string.IsNullOrWhiteSpace(row.DatabaseName));
+        Assert.Empty(await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: at.AddMinutes(-1), toDate: at.AddMinutes(1), databaseNames: new[] { "AppDb" }));
+    }
+
     /// <summary>The defect this lane found and fixed: two blocked-session collections merged into one
     /// bucket must AVERAGE the per-collection counts, never SUM them (which would double the count purely
     /// because the wide bucket merged two snapshots, with no more blocking having happened). Every
@@ -260,7 +275,7 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
         _nextId -= (long)(end - start).TotalMinutes + 2;
     }
 
-    private async Task SeedWaitingTaskAsync(DateTime at, string waitType, long waitDurationMs, int blockingSessionId, string databaseName, int sessionId = 55)
+    private async Task SeedWaitingTaskAsync(DateTime at, string waitType, long waitDurationMs, int blockingSessionId, string? databaseName, int sessionId = 55)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var conn = await SeedConnectionAsync();
@@ -269,7 +284,7 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
             (collection_id, collection_time, server_id, server_name,
              session_id, wait_type, wait_duration_ms, blocking_session_id, resource_description, database_name)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
-        foreach (var v in new object[] { _nextId--, at, ServerId, ServerName, sessionId, waitType, waitDurationMs, blockingSessionId, "keylock", databaseName })
+        foreach (var v in new object[] { _nextId--, at, ServerId, ServerName, sessionId, waitType, waitDurationMs, blockingSessionId, "keylock", (object?)databaseName ?? DBNull.Value })
         {
             cmd.Parameters.Add(new DuckDBParameter { Value = v });
         }

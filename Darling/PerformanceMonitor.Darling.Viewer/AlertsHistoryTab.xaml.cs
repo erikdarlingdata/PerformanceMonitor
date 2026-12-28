@@ -213,6 +213,7 @@ public partial class AlertsHistoryTab : UserControl
         NoAlertsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
         DismissAllButton.IsEnabled = displayCount > 0 && _dataService?.IsReadOnly != true;
         AlertTimeHeaderText.Text = TimeColumnTitle.For("Time", ViewerTimeHelper.CurrentDisplayMode, ListSpansServers); // D5: the column names its clock
+        NewestSampleHeaderText.Text = TimeColumnTitle.For("Newest Sample", ViewerTimeHelper.CurrentDisplayMode, ListSpansServers);
         TimeRangePickerControl.Refresh(); // the range label names the same clock
         DataGridHeaderFit.Apply(AlertsDataGrid); // #6136: a longer title widens its column
         /* D7: the cap applies to the READ (alerts.Count), not to what a column filter leaves on screen. */
