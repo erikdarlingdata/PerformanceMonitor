@@ -231,10 +231,14 @@ public class AnalysisContext
 
     /// <summary>
     /// Whether this pass writes its findings and notifies listeners: a current pass (<see cref="PersistFindings"/>) that
-    /// left nothing out for time (<see cref="LeftOutForTime"/>), so the stored latest batch is always a whole pass. Read it
-    /// after the drill-down stage, the last one that can leave something out.
+    /// left nothing out for time (<see cref="LeftOutForTime"/>) and read at least half of its fact families, because the
+    /// stored latest batch replaces the one before it. Read it after the drill-down stage, the last one that can leave something out.
     /// </summary>
-    public bool StoresFindings => PersistFindings && !LeftOutForTime;
+    public bool StoresFindings => PersistFindings && !LeftOutForTime && !MostFamiliesUnread;
+
+    /// <summary>#13879: more than half of the fact families could not be read (<see cref="CollectionCaveats.MostFamiliesUnread"/>),
+    /// so the pass ends no stored finding. The service sets it after the fact pass.</summary>
+    public bool MostFamiliesUnread { get; set; }
 
     /// <summary>
     /// The NOMINAL window length in milliseconds. Not the denominator for a rate or fraction fact, where collector downtime
@@ -751,6 +755,17 @@ public static class CollectionCaveats
         return caveats.Length == 0 ? unread : unread + " " + caveats;
     }
 
+    /// <summary>#13879: whether more than half of the pass's families could not be read. False when the total is unknown.</summary>
+    public static bool MostFamiliesUnread(IReadOnlyList<CollectionFailure> failures, int familiesTotal) =>
+        familiesTotal > 0 && UnreadFamilyCount(failures) * 2 > familiesTotal;
+
+    /// <summary>What a reply says about the store when <see cref="MostFamiliesUnread"/> kept the pass's findings out of it (#13879).</summary>
+    public const string NotStored =
+        "This pass's findings were not stored, because most fact families could not be read: get_analysis_findings shows the last pass that was stored, not this one.";
+
+    private static int UnreadFamilyCount(IReadOnlyList<CollectionFailure> failures) =>
+        failures.Where(f => f.IsUnread).Select(f => f.Family).Distinct(StringComparer.Ordinal).Count();
+
     /// <summary>The structured block: <c>families_failed</c> (DISTINCT families — a family whose two reads both
     /// failed is one family missing), <c>families_total</c>, <c>entries[{family, read, outcome, message}]</c>, one
     /// entry per failed read. Null when no family failed.</summary>
@@ -759,7 +774,7 @@ public static class CollectionCaveats
         if (failures is null || failures.Count == 0) return null;
         return new
         {
-            families_failed = failures.Where(f => f.IsUnread).Select(f => f.Family).Distinct(StringComparer.Ordinal).Count(),
+            families_failed = UnreadFamilyCount(failures),
             families_total = familiesTotal,
             entries = failures.Select(f => new
             {
