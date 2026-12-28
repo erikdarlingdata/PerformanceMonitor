@@ -133,6 +133,27 @@ VALUES ($1, $2, $3, 'TestSrv', 'TestDb', $4, $4, 'Regular', $2, $2, $5, $6, 10, 
         Assert.All(store, r => Assert.DoesNotContain("WAITFOR", r.QueryText));
     }
 
+    /// <summary>#13797: a shell written in lower or mixed case is dropped from both top lists too.</summary>
+    [Fact]
+    public async Task ShellsInAnyCase_AreLeftOutOfBothTopLists()
+    {
+        await SeedAsync(waitfors: 0, normals: 2);
+        var shells = new[] { "waitfor delay '00:00:01'", "WaitFor Delay '00:00:02'", "WAITFOR DELAY '00:00:03'" };
+        for (var i = 0; i < shells.Length; i++)
+        {
+            await SeedStatsKeyAsync($"0xKW{i}", 100_000L + i, shells[i]);
+            await SeedStoreKeyAsync(2000 + i, 100_000L + i, shells[i]);
+        }
+
+        var service = new LocalDataService(_duckDb);
+        var stats = await service.GetTopQueriesByCpuAsync(ServerId, hoursBack: 24, top: Top);
+        var store = await service.GetQueryStoreTopQueriesAsync(ServerId, hoursBack: 24, top: Top);
+
+        var expected = new[] { "SELECT 0 FROM dbo.t0", "SELECT 1 FROM dbo.t1" };
+        Assert.Equal(expected, stats.Select(r => r.QueryText));
+        Assert.Equal(expected, store.Select(r => r.QueryText));
+    }
+
     [Fact]
     public async Task FewerOrdinaryKeysThanTop_ReturnsAllOfThem()
     {

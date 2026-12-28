@@ -21,8 +21,8 @@
         "Category": "Environment",
         "Severity": "Medium",
         "Confidence": "Low",
-        "Finding": "2 possible dev/test databases on production server",
-        "Detail": "Databases matching dev/test patterns: app_dev_a, qa1_a. If these are non-production workloads, consider moving to a lower-cost tier or separate server.",
+        "Finding": "2 databases have dev or test names",
+        "Detail": "Database names that look like dev or test: app_dev_a, qa1_a. If these databases are for development or testing, consider moving them to a lower-cost tier or a separate server.",
         "EstMonthlySavings": null
       },
       {
@@ -103,8 +103,8 @@
         "Category": "Environment",
         "Severity": "Medium",
         "Confidence": "Low",
-        "Finding": "2 possible dev/test databases on production server",
-        "Detail": "Databases matching dev/test patterns: app_dev_a, qa1_a. If these are non-production workloads, consider moving to a lower-cost tier or separate server.",
+        "Finding": "2 databases have dev or test names",
+        "Detail": "Database names that look like dev or test: app_dev_a, qa1_a. If these databases are for development or testing, consider moving them to a lower-cost tier or a separate server.",
         "EstMonthlySavings": null
       },
       {

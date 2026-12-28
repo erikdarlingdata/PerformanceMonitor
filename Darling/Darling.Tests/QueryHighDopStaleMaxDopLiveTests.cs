@@ -88,6 +88,58 @@ VALUES
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    [Fact]
+    public async Task UnlimitedMaxDop_IsHeldToTheSchedulers()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live #13799 scheduler test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var migrate = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await migrate.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(migrate, ct);
+        }
+
+        var periodEnd = TruncateToSeconds(DateTime.UtcNow);
+        var seedTime = periodEnd.AddMinutes(-30);
+        var context = new AnalysisContext
+        {
+            ServerId = TestServerId,
+            ServerName = TestServerName,
+            TimeRangeStart = periodEnd.AddHours(-4),
+            TimeRangeEnd = periodEnd,
+            ServerUtcOffset = TimeSpan.Zero,
+        };
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        /* The seeded reading is 16. */
+        foreach (var (cpus, online, expected) in new (int?, int?, int)[] { (4, null, 0), (32, null, 1), (null, null, 1), (32, 8, 0), (32, 0, 1), (4, 32, 1) })
+        {
+            await using (var connection = await OpenWithSearchPathAsync(scratch.ConnectionString, ct))
+            {
+                await DeleteTestRowsAsync(connection, ct);
+                await SeedHighDopQueryStatsAsync(connection, seedTime, ct);
+                await SeedServerConfigMaxDopAsync(connection, seedTime.AddMinutes(5), valueInUse: 0, ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "DELETE FROM server_properties WHERE server_id = $1", TestServerId);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, cpu_count) VALUES ($1,$2,$3,$4,$5)",
+                    CollectionIdGenerator.Next(), seedTime, TestServerId, TestServerName, (object?)cpus ?? DBNull.Value);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "DELETE FROM cpu_scheduler_stats WHERE server_id = $1", TestServerId);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO cpu_scheduler_stats (collection_id, collection_time, server_id, server_name, scheduler_count) VALUES ($1,$2,$3,$4,$5)",
+                    CollectionIdGenerator.Next(), seedTime, TestServerId, TestServerName, (object?)online ?? DBNull.Value);
+            }
+
+            var facts = await new PgFactCollector(postgres).CollectFactsAsync(context);
+
+            Assert.Equal(expected, facts.Count(f => f.Key == "QUERY_HIGH_DOP"));
+        }
+    }
+
     private static async Task SeedServerConfigMaxDopAsync(
         NpgsqlConnection c, DateTime captureTime, long valueInUse, CancellationToken ct)
     {

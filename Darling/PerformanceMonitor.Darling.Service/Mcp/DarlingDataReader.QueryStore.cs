@@ -421,7 +421,7 @@ internal static partial class DarlingDataReader
     /// <see cref="QueryStoreTopTextLookupSql"/> is.
     /// </summary>
     private const string QueryStoreTopShowableTextSql = $$"""
-            WHERE (t.query_text IS NULL OR t.query_text NOT LIKE 'WAITFOR%')
+            WHERE (t.query_text IS NULL OR {{PerformanceMonitor.Common.WaitForText.Before}}t.query_text{{PerformanceMonitor.Common.WaitForText.After}})
             AND   {{QueryStoreSelfStatement.NotSelfOfLateralText}}
         """;
 

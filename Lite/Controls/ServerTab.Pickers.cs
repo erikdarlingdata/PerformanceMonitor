@@ -34,7 +34,7 @@ public partial class ServerTab : UserControl
     private static readonly string[] UsualSuspectWaits = { "SOS_SCHEDULER_YIELD", "CXPACKET", "CXCONSUMER", "PAGEIOLATCH_SH", "PAGEIOLATCH_EX", "WRITELOG" };
     private static readonly string[] UsualSuspectPrefixes = { "PAGELATCH_" };
 
-    private static HashSet<string> GetDefaultWaitTypes(List<string> availableWaitTypes)
+    internal static HashSet<string> GetDefaultWaitTypes(List<string> availableWaitTypes)
     {
         var defaults = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var w in PoisonWaits)
@@ -43,12 +43,12 @@ public partial class ServerTab : UserControl
             if (availableWaitTypes.Contains(w)) defaults.Add(w);
         foreach (var prefix in UsualSuspectPrefixes)
             foreach (var w in availableWaitTypes)
-                if (w.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                if (defaults.Count < PickerLimits.WaitTypes && w.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     defaults.Add(w);
         int added = 0;
         foreach (var w in availableWaitTypes)
         {
-            if (defaults.Count >= 30) break;
+            if (defaults.Count >= PickerLimits.WaitTypes) break;
             if (added >= 10) break;
             if (defaults.Add(w)) { added++; }
         }
@@ -65,12 +65,13 @@ public partial class ServerTab : UserControl
         _waitTypeListLoaded = true; // #8647: from here on, nothing ticked means nothing picked, not "not read yet"
         var previouslySelected = new HashSet<string>(_waitTypeItems.Where(i => i.IsSelected).Select(i => i.DisplayName));
         var topWaits = previouslySelected.Count == 0 ? GetDefaultWaitTypes(waitTypes) : null;
+        _waitTypesByWaitTime = waitTypes;
         _waitTypeItems = waitTypes.Select(w => new SelectableItem
         {
             DisplayName = w,
             IsSelected = previouslySelected.Contains(w) || (topWaits != null && topWaits.Contains(w))
         }).ToList();
-        /* Sort checked items to top, then preserve original order (by total wait time desc) */
+        /* Checked items to the top, then by name */
         _waitTypeRefresh?.Invalidate();
         RefreshWaitTypeListOrder();
     }
@@ -90,8 +91,8 @@ public partial class ServerTab : UserControl
     {
         if (_waitTypeItems == null || WaitTypeCountText == null) return;
         int count = _waitTypeItems.Count(x => x.IsSelected);
-        WaitTypeCountText.Text = $"{count} / 30 selected";
-        WaitTypeCountText.Foreground = count >= 30
+        WaitTypeCountText.Text = PickerLimits.CountText(count, PickerLimits.WaitTypes);
+        WaitTypeCountText.Foreground = count >= PickerLimits.WaitTypes
             ? new SolidColorBrush((System.Windows.Media.Color)ColorConverter.ConvertFromString("#E57373")!)
             : (System.Windows.Media.Brush)FindResource("ForegroundBrush");
     }
@@ -111,7 +112,7 @@ public partial class ServerTab : UserControl
     private void WaitTypeSelectAll_Click(object sender, RoutedEventArgs e)
     {
         _isUpdatingWaitTypeSelection = true;
-        var topWaits = GetDefaultWaitTypes(_waitTypeItems.Select(x => x.DisplayName).ToList());
+        var topWaits = GetDefaultWaitTypes(_waitTypesByWaitTime);
         foreach (var item in _waitTypeItems)
         {
             item.IsSelected = topWaits.Contains(item.DisplayName);
@@ -148,6 +149,12 @@ public partial class ServerTab : UserControl
     private void WaitType_CheckChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingWaitTypeSelection) return;
+        if (sender is CheckBox { IsChecked: true, DataContext: SelectableItem ticked } box
+            && PickerLimits.Refuses(_waitTypeItems.Count(i => i.IsSelected && i != ticked), PickerLimits.WaitTypes))
+        {
+            box.IsChecked = false;
+            return;
+        }
         (_waitTypeRefresh ??= new PickerRefreshCoalescer(
             a => Dispatcher.BeginInvoke(a, System.Windows.Threading.DispatcherPriority.Background),
             () =>
@@ -170,7 +177,7 @@ public partial class ServerTab : UserControl
         var gen = ++_waitStatsPickerGen;
         try
         {
-            var selected = _waitTypeItems.Where(i => i.IsSelected).Take(20).ToList();
+            var selected = PickerLimits.Drawn(_waitTypeItems.Where(i => i.IsSelected), i => i.DisplayName, _waitTypesByWaitTime, PickerLimits.WaitTypes);
 
             ClearChart(WaitStatsChart);
             ApplyTheme(WaitStatsChart);
@@ -215,6 +222,8 @@ public partial class ServerTab : UserControl
                 plot.LegendText = selected[i].DisplayName;
                 plot.Color = ScottPlot.Color.FromHex(SeriesColors[i % SeriesColors.Length]);
                 ChartStyle.StyleScatter(plot);
+                /* The colours repeat past the palette's end, so those lines are dashed */
+                if (i >= SeriesColors.Length) plot.LinePattern = ScottPlot.LinePattern.Dashed;
                 _waitStatsHover?.Add(plot, selected[i].DisplayName);
                 drawn++;
 
@@ -279,6 +288,7 @@ public partial class ServerTab : UserControl
         _memoryClerkListLoaded = true; // #8647
         var previouslySelected = new HashSet<string>(_memoryClerkItems.Where(i => i.IsSelected).Select(i => i.DisplayName));
         var topClerks = previouslySelected.Count == 0 ? new HashSet<string>(clerkTypes.Take(5)) : null;
+        _memoryClerksBySize = clerkTypes;
         _memoryClerkItems = clerkTypes.Select(c => new SelectableItem
         {
             DisplayName = c,
@@ -303,7 +313,7 @@ public partial class ServerTab : UserControl
     {
         if (_memoryClerkItems == null || MemoryClerkCountText == null) return;
         int count = _memoryClerkItems.Count(x => x.IsSelected);
-        MemoryClerkCountText.Text = $"{count} selected";
+        MemoryClerkCountText.Text = PickerLimits.CountText(count, PickerLimits.MemoryClerks);
     }
 
     private void ApplyMemoryClerkFilter()
@@ -321,7 +331,7 @@ public partial class ServerTab : UserControl
     private void MemoryClerkSelectTop_Click(object sender, RoutedEventArgs e)
     {
         _isUpdatingMemoryClerkSelection = true;
-        var topClerks = new HashSet<string>(_memoryClerkItems.Take(5).Select(x => x.DisplayName));
+        var topClerks = new HashSet<string>(_memoryClerksBySize.Take(5));
         foreach (var item in _memoryClerkItems)
         {
             item.IsSelected = topClerks.Contains(item.DisplayName);
@@ -350,6 +360,12 @@ public partial class ServerTab : UserControl
     private void MemoryClerk_CheckChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingMemoryClerkSelection) return;
+        if (sender is CheckBox { IsChecked: true, DataContext: SelectableItem ticked } box
+            && PickerLimits.Refuses(_memoryClerkItems.Count(i => i.IsSelected && i != ticked), PickerLimits.MemoryClerks))
+        {
+            box.IsChecked = false;
+            return;
+        }
         (_memoryClerkRefresh ??= new PickerRefreshCoalescer(
             a => Dispatcher.BeginInvoke(a, System.Windows.Threading.DispatcherPriority.Background),
             () =>
@@ -369,7 +385,7 @@ public partial class ServerTab : UserControl
         var gen = ++_memoryClerksPickerGen;
         try
         {
-            var selected = _memoryClerkItems.Where(i => i.IsSelected).Take(20).ToList();
+            var selected = PickerLimits.Drawn(_memoryClerkItems.Where(i => i.IsSelected), i => i.DisplayName, _memoryClerksBySize, PickerLimits.MemoryClerks);
 
             ClearChart(MemoryClerksChart);
             ApplyTheme(MemoryClerksChart);
@@ -498,6 +514,7 @@ public partial class ServerTab : UserControl
         if (PerfmonPackCombo.SelectedItem is not string pack) return;
 
         _isUpdatingPerfmonSelection = true;
+        int notTicked = 0;
 
         /* Clear search so all counters are visible */
         if (PerfmonSearchBox != null)
@@ -522,18 +539,17 @@ public partial class ServerTab : UserControl
             int count = 0;
             foreach (var item in _perfmonCounterItems)
             {
-                if (count >= 12) break;
-                if (packSet.Contains(item.DisplayName))
-                {
-                    item.IsSelected = true;
-                    count++;
-                }
+                if (!packSet.Contains(item.DisplayName)) continue;
+                if (count >= PickerLimits.PerfmonCounters) { notTicked++; continue; }
+                item.IsSelected = true;
+                count++;
             }
         }
 
         _isUpdatingPerfmonSelection = false;
         _perfmonRefresh?.Invalidate();
         RefreshPerfmonListOrder();
+        UpdatePerfmonCount(notTicked);
         _ = UpdatePerfmonChartFromPickerAsync();
     }
 
@@ -545,6 +561,20 @@ public partial class ServerTab : UserControl
             .ThenBy(x => _perfmonCounterItems.IndexOf(x))
             .ToList();
         ApplyPerfmonFilter();
+        UpdatePerfmonCount();
+    }
+
+    /* A later re-order of the same selection keeps the "not ticked" note */
+    private (string Selection, int NotTicked) _perfmonLeftOut;
+
+    private void UpdatePerfmonCount(int notTicked = 0)
+    {
+        if (PerfmonCountText == null) return;
+        var names = _perfmonCounterItems.Where(x => x.IsSelected).Select(x => x.DisplayName).ToList();
+        var selection = string.Join("\n", names.OrderBy(n => n, StringComparer.Ordinal));
+        if (notTicked > 0) _perfmonLeftOut = (selection, notTicked);
+        PerfmonCountText.Text = PickerLimits.CountText(names.Count, PickerLimits.PerfmonCounters,
+            _perfmonLeftOut.Selection == selection ? _perfmonLeftOut.NotTicked : 0);
     }
 
     private void ApplyPerfmonFilter()
@@ -563,18 +593,19 @@ public partial class ServerTab : UserControl
     {
         _isUpdatingPerfmonSelection = true;
         var visible = (PerfmonCountersList.ItemsSource as IEnumerable<SelectableItem>)?.ToList() ?? _perfmonCounterItems;
-        int count = visible.Count(i => i.IsSelected);
-        foreach (var item in visible)
+        /* Ticks hidden by the search count against the limit too */
+        int count = _perfmonCounterItems.Count(i => i.IsSelected);
+        int notTicked = 0;
+        foreach (var item in visible.Where(i => !i.IsSelected))
         {
-            if (!item.IsSelected && count < 12)
-            {
-                item.IsSelected = true;
-                count++;
-            }
+            if (count >= PickerLimits.PerfmonCounters) { notTicked++; continue; }
+            item.IsSelected = true;
+            count++;
         }
         _isUpdatingPerfmonSelection = false;
         _perfmonRefresh?.Invalidate();
         RefreshPerfmonListOrder();
+        UpdatePerfmonCount(notTicked);
         _ = UpdatePerfmonChartFromPickerAsync();
     }
 
@@ -596,6 +627,12 @@ public partial class ServerTab : UserControl
     private void PerfmonCounter_CheckChanged(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingPerfmonSelection) return;
+        if (sender is CheckBox { IsChecked: true, DataContext: SelectableItem ticked } box
+            && PickerLimits.Refuses(_perfmonCounterItems.Count(i => i.IsSelected && i != ticked), PickerLimits.PerfmonCounters))
+        {
+            box.IsChecked = false;
+            return;
+        }
         (_perfmonRefresh ??= new PickerRefreshCoalescer(
             a => Dispatcher.BeginInvoke(a, System.Windows.Threading.DispatcherPriority.Background),
             () =>
@@ -623,7 +660,8 @@ public partial class ServerTab : UserControl
         var gen = ++_perfmonPickerGen;
         try
         {
-            var selected = _perfmonCounterItems.Where(i => i.IsSelected).Take(12).ToList();
+            /* Counters have no common unit to rank by, so a selection over the limit keeps list order */
+            var selected = _perfmonCounterItems.Where(i => i.IsSelected).Take(PickerLimits.PerfmonCounters).ToList();
 
             ClearChart(PerfmonChart);
             _perfmonHover?.Clear();
