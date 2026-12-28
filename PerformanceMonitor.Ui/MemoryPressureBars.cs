@@ -53,6 +53,18 @@ namespace PerformanceMonitor.Ui
             });
         }
 
+        /// <summary>By a stack's position, the start of the hour it counts, which the hover and the CSV export name (#13821).</summary>
+        internal static Dictionary<double, double> HourByPosition(IEnumerable<MemoryPressureHour> hours)
+        {
+            var times = new Dictionary<double, double>();
+            foreach (var hour in hours)
+            {
+                times[hour.SqlStackPosition] = times[hour.OsStackPosition] = hour.HourStartUtc.ToOADate();
+            }
+
+            return times;
+        }
+
         /// <summary>
         /// The part of the axis an hour's stacks share. An hour cut to a sliver by an end of the axis gets a third of an hour (of the axis,
         /// when that is shorter), and its neighbour gives way by the same amount. An hour outside the axis keeps its own place.
@@ -107,9 +119,5 @@ namespace PerformanceMonitor.Ui
 
         /// <summary>The centre of the Operating System stack, right of the slot's midpoint.</summary>
         public double OsStackPosition => SlotStartUtc.ToOADate() + SlotWidth * (0.5 + MemoryPressureBars.OffsetShare);
-
-        /// <summary>The time a hover names for a stack: its position, held inside its own hour when the slot reaches into the next one.</summary>
-        public double HoverTime(double stackPosition) =>
-            Math.Clamp(stackPosition, HourStartUtc.ToOADate(), HourStartUtc.AddHours(1).AddSeconds(-1).ToOADate());
     }
 }

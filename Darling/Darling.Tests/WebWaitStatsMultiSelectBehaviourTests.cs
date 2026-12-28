@@ -104,6 +104,7 @@ public sealed class WebWaitStatsMultiSelectBehaviourTests
         var r = Run("noLine");
         Assert.Equal(9, r.GetProperty("chart").GetProperty("labels").GetArrayLength());
         Assert.Contains(Strings(r.GetProperty("notes")), n => n.EndsWith(": WRITELOG."));
+        Assert.Contains(Strings(r.GetProperty("noneNotes")), n => n.Contains("restarted"));
     }
 
     [Fact]

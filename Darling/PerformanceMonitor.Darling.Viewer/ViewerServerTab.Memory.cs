@@ -461,7 +461,6 @@ public partial class ViewerServerTab
 
         /* Settled before the bars are placed, because an hour's slot is its part of the axis (#13512). */
         var axisStart = ChartAxisStart.XStartWith(xMin, xMax, ServerDataStartUtc, pressureRows.Count > 0 ? pressureRows[0].SampleTime : null);
-        var hoverTimes = new Dictionary<double, double>();
 
         bool hasData = false;
         int maxBarCount = 0;
@@ -474,6 +473,7 @@ public partial class ViewerServerTab
                 ViewerTimeHelper.CurrentDisplayZone(),
                 DateTime.FromOADate(axisStart),
                 endUtc);
+            var hoverTimes = MemoryPressureBars.HourByPosition(hours);
 
             var sqlMediumColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureMedium"));
             var sqlSevereColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureSevere"));
@@ -494,8 +494,6 @@ public partial class ViewerServerTab
                 double sqlX = h.SqlStackPosition;
                 double osX = h.OsStackPosition;
                 double barSize = h.BarSize;
-                hoverTimes[sqlX] = h.HoverTime(sqlX);
-                hoverTimes[osX] = h.HoverTime(osX);
 
                 if (sqlMedium > 0)
                     sqlMediumBars.Add(new ScottPlot.Bar { Position = sqlX, ValueBase = 0, Value = sqlMedium, Size = barSize, FillColor = sqlMediumColor, LineWidth = 0 });

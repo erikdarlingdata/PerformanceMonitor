@@ -461,7 +461,8 @@ public partial class ServerTab : UserControl
             }
         };
         /* Heatmap mouse events wired up in XAML */
-        var heatmapMenu = Helpers.ContextMenuHelper.SetupChartContextMenu(QueryHeatmapChart, "Query_Heatmap", revertAction: RevertChartAxes, displayZone: GetPickerZone);
+        var heatmapMenu = Helpers.ContextMenuHelper.SetupChartContextMenu(QueryHeatmapChart, "Query_Heatmap", revertAction: RevertChartAxes, displayZone: GetPickerZone,
+            exportRows: () => _lastHeatmapResult is { } shown ? ChartExportRows.OfHeatmap(shown.TimeBuckets, shown.BucketLabels, shown.Intensities) : []);
         var heatmapDrillDown = new MenuItem { Header = "Show _Active Queries at This Time" };
         heatmapMenu.Items.Insert(0, heatmapDrillDown);
         heatmapMenu.Items.Insert(1, new Separator());

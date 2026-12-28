@@ -130,7 +130,9 @@ public sealed class WebPerfmonMultiSelectBehaviourTests
         Assert.Contains("Batch Requests/sec, Query optimizations/sec, SQL Compilations/sec and 1 more.", note);
         Assert.Contains("SQL Re-Compilations/sec", Assert.Single(Strings(r.GetProperty("hovers"))));
         Assert.Equal(0, r.GetProperty("noneCharts").GetInt32());
-        Assert.Contains("and 2 more", Assert.Single(Strings(r.GetProperty("noneNotes"))));
+        Assert.Collection(Strings(r.GetProperty("noneNotes")),
+            n => Assert.Contains("restarted", n),
+            n => Assert.Contains("and 2 more", n));
         Assert.Single(Strings(r.GetProperty("noneEmpties")));
     }
 

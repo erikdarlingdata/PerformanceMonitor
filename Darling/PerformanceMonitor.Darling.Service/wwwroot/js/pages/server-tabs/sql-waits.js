@@ -123,7 +123,7 @@ export async function drawWaitTrends(slot, server, ctx, checked, metric) {
   const metricLabel = (WAIT_METRICS.find((m) => m.value === metric) || WAIT_METRICS[0]).label;
   const { lined, note } = splitByLine(drawn, metric, "No measured interval in this range");
   if (!lined.length) {
-    mount(slot, [kept.length ? keptWindowStrip(kept[0]) : null, ...failures, note, emptyStrip("No line to draw in this range")]);
+    mount(slot, [kept.length ? keptWindowStrip(kept[0]) : null, discontinuityStrip({ discontinuities: [...seenSteps.values()] }), ...failures, note, emptyStrip("No line to draw in this range")]);
     return;
   }
   mount(slot, [

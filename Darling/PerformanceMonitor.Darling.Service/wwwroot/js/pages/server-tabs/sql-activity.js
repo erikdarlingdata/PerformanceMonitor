@@ -160,7 +160,7 @@ export async function drawPerfmonTrends(slot, server, ctx, checked) {
   }
   const { lined, note } = splitByLine(drawn, "v", "No rate or value to draw in this range");
   if (!lined.length) {
-    mount(slot, [kept.length ? keptWindowStrip(kept[0]) : null, ...failures, note, emptyStrip("No line to draw in this range")]);
+    mount(slot, [kept.length ? keptWindowStrip(kept[0]) : null, discontinuityStrip({ discontinuities: [...seenSteps.values()] }), ...failures, note, emptyStrip("No line to draw in this range")]);
     return;
   }
   /* Only the drawn lines decide the axis unit. */

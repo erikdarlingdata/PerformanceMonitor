@@ -133,6 +133,7 @@ public sealed class MemoryPressureBarsTests
         Assert.Equal(eventMinutes.Select(m => Math.Floor(m / 60.0)).Distinct().Count(), hours.Count);
         var least = Math.Min(60, endMinute - startMinute) / 3.0 * 0.39 / 1440;
         var right = start.ToOADate();
+        var named = MemoryPressureBars.HourByPosition(hours);
         foreach (var hour in hours)
         {
             Assert.True(hour.BarSize >= least, $"a stack of {hour.HourStartUtc:HH:mm} is {hour.BarSize * 1440:F1} minutes wide");
@@ -140,11 +141,38 @@ public sealed class MemoryPressureBarsTests
             {
                 Assert.True(centre - hour.BarSize / 2 >= right - 1e-7, $"a stack of {hour.HourStartUtc:HH:mm} starts at {At(centre - hour.BarSize / 2)}, before {At(right)}");
                 right = centre + hour.BarSize / 2;
-                Assert.Equal(hour.HourStartUtc.Hour, DateTime.FromOADate(hour.HoverTime(centre)).Hour);
+                Assert.Equal(hour.HourStartUtc, DateTime.FromOADate(named[centre]));
             }
         }
 
         Assert.True(right <= end.ToOADate() + 1e-7, $"the last stack ends at {At(right)}, past the end of the axis");
+    }
+
+    /// <summary>#13821: the two stacks of an hour stand beside each other, and the CSV and the hover both name the hour they count.</summary>
+    [Fact]
+    public void BothStacksOfAnHour_ExportAndHoverAtTheStartOfTheHour()
+    {
+        var (exported, hovers) = StaTestThread.Run(() =>
+        {
+            var chart = new ScottPlot.WPF.WpfPlot();
+            var hover = new ChartHoverHelper(chart, "events", displayZone: () => TimeZoneInfo.Utc);
+            var hours = Place(TimeZoneInfo.Utc, (Hour14.AddMinutes(20), 2, 2));
+            var hour = Assert.Single(hours);
+            foreach (var (name, position) in new[] { ("SQL Server", hour.SqlStackPosition), ("Operating System", hour.OsStackPosition) })
+            {
+                var bars = chart.Plot.Add.Bars(new[] { new ScottPlot.Bar { Position = position, Value = 1, Size = hour.BarSize } });
+                bars.LegendText = name;
+                hover.Add(bars, name, MemoryPressureBars.HourByPosition(hours));
+            }
+
+            chart.Plot.Axes.SetLimits(Hour14.AddHours(-1).ToOADate(), Hour14.AddHours(2).ToOADate(), 0, 2);
+            using var render = chart.Plot.GetImage(1000, 400);
+            return (ChartExportRows.Of(chart.Plot, hover.TimesFor),
+                new[] { hour.SqlStackPosition, hour.OsStackPosition }.Select(x => hover.HoverTextAt(chart.Plot.GetPixel(new ScottPlot.Coordinates(x, 0.5)))).ToList());
+        });
+
+        Assert.Equal(new[] { ("SQL Server", Hour14, 1.0), ("Operating System", Hour14, 1.0) }, exported.Select(r => (r.Series, DateTime.FromOADate(r.X), r.Value)).ToArray());
+        Assert.All(hovers, text => Assert.Contains("14:00:00", text, StringComparison.Ordinal));
     }
 
     /// <summary>

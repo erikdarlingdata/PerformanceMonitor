@@ -110,9 +110,9 @@ public partial class ViewerServerTab
     /// <summary>
     /// Builds the copy, save and export <see cref="ContextMenu"/> for a chart and takes right-click over from ScottPlot. Returns
     /// the menu so a drill-down caller can <c>Insert</c> its item at the top of the same instance. Also wires double-click to
-    /// revert and autoscale.
+    /// revert and autoscale. <paramref name="exportRows"/> gives the CSV rows of a chart whose plot does not hold them (the heatmap).
     /// </summary>
-    private ContextMenu BuildChartContextMenu(WpfPlot chart, string chartName, string? dataSource = null)
+    private ContextMenu BuildChartContextMenu(WpfPlot chart, string chartName, string? dataSource = null, Func<IReadOnlyList<ChartRow>>? exportRows = null)
     {
         var menu = new ContextMenu();
 
@@ -137,7 +137,7 @@ public partial class ViewerServerTab
         menu.Items.Add(new Separator());
 
         var exportCsvItem = new MenuItem { Header = ExportDataToCsvHeader, Icon = new TextBlock { Text = "\U0001f4ca" } };
-        exportCsvItem.Click += (_, _) => ExportChartDataToCsv(chart, chartName);
+        exportCsvItem.Click += (_, _) => ExportChartDataToCsv(chart, chartName, exportRows);
         menu.Items.Add(exportCsvItem);
 
         /* Show Data Source only when a source string is supplied — matches Lite (no ServerTab chart wires one,
@@ -281,8 +281,27 @@ public partial class ViewerServerTab
         _chartHelper.ResetUserView(chart); // #10090: the reset view is the one a refresh keeps
     }
 
-    private static void ExportChartDataToCsv(WpfPlot chart, string chartName)
+    private static void ExportChartDataToCsv(WpfPlot chart, string chartName, Func<IReadOnlyList<ChartRow>>? exportRows)
     {
+        /* Built before the file dialog: an empty chart asks for no file, and a refresh behind the dialog changes no row. */
+        ChartHoverHelper.TryGetForChart(chart, out var hover);
+        var rows = exportRows is null ? ChartExportRows.Of(chart.Plot, hover is null ? null : hover.TimesFor) : exportRows();
+        if (rows.Count == 0)
+        {
+            MessageBox.Show("This chart has no data to export.", "Export Data to CSV", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        /* A row's X is the UTC instant; the file shows it in the display zone, like the chart's own labels (#4766). */
+        var sep = ViewerExportSettings.CsvSeparator;
+        var zone = ViewerTimeHelper.CurrentDisplayZone();
+        var sb = new StringBuilder();
+        sb.AppendLine(ChartCsvHeaderLine(sep, zone));
+        foreach (var row in rows)
+        {
+            sb.AppendLine(ChartCsvDataLine(row.X, row.Series, row.Value, sep, zone));
+        }
+
         var timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
         var saveDialog = new SaveFileDialog
         {
@@ -295,50 +314,6 @@ public partial class ViewerServerTab
 
         try
         {
-            var sep = ViewerExportSettings.CsvSeparator;
-            var zone = ViewerTimeHelper.CurrentDisplayZone();
-            var sb = new StringBuilder();
-            sb.AppendLine(ChartCsvHeaderLine(sep, zone));
-            var headerLength = sb.Length;
-
-            var seriesIndex = 1;
-            foreach (var plottable in chart.Plot.GetPlottables())
-            {
-                if (plottable is ScottPlot.Plottables.Scatter scatter)
-                {
-                    var seriesName = scatter.LegendText ?? $"Series{seriesIndex}";
-                    foreach (var point in EventSeries.DataPoints(scatter))
-                    {
-                        /* #1944's gap markers are fabricated mid-gap timestamps with NaN values -
-                           rendering artifacts, never collected data. Since #3653 A7 the perfmon chart also
-                           plots an UNKNOWABLE point (a stored interval of 0 - a restart's fabricated delta) as
-                           NaN at its real timestamp; it is a collection with no value, and exporting it as 0
-                           would be the lie the chart stopped telling. Exports carry only real rows. */
-                        if (double.IsNaN(point.Y))
-                        {
-                            continue;
-                        }
-
-                        /* The chart X is the UTC instant; the file shows it in the display zone, like the chart's own labels (#4766). */
-                        sb.AppendLine(ChartCsvDataLine(point.X, seriesName, point.Y, sep, zone));
-                    }
-
-                    seriesIndex++;
-                }
-            }
-
-            ChartHoverHelper.TryGetForChart(chart, out var hover);
-            foreach (var bar in ChartBarRows.Of(chart.Plot, hover is null ? null : hover.TimesFor))
-            {
-                sb.AppendLine(ChartCsvDataLine(bar.X, bar.Series, bar.Value, sep, zone));
-            }
-
-            if (sb.Length == headerLength)
-            {
-                MessageBox.Show("This chart has no data to export.", "Export Data to CSV", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
-            }
-
             File.WriteAllText(saveDialog.FileName, sb.ToString(), Encoding.UTF8);
             MessageBox.Show($"Data exported to:\n{saveDialog.FileName}", "Export Complete", MessageBoxButton.OK, MessageBoxImage.Information);
         }
