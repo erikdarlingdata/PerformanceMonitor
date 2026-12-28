@@ -51,7 +51,7 @@ public sealed class DarlingMcpPlanTools
         AnalyzerConfig? analyzerConfig = null,
         CancellationToken cancellationToken = default)
     {
-        if (RefuseStatementOffset(statement_offset) is { } refusal)
+        if ((RefuseStatementOffset(statement_offset) ?? RefuseSharedHash(query_hash)) is { } refusal)
             return refusal;
 
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
@@ -249,6 +249,9 @@ public sealed class DarlingMcpPlanTools
         [Description("Optional database name to disambiguate the same query_hash across databases. Omit for the most recently captured plan.")] string? database_name = null,
         CancellationToken cancellationToken = default)
     {
+        if (RefuseSharedHash(query_hash) is { } refusal)
+            return refusal;
+
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
@@ -431,6 +434,12 @@ public sealed class DarlingMcpPlanTools
     private static string? RefuseStatementOffset(int statementOffset) =>
         statementOffset < 0 ? McpHelpers.Refusal("statement_offset", "statement_offset must be 0 or more.") : null;
 
+    /// <summary>#13865: an all-zero hash names no statement, so a plan or text found by it is one of many.</summary>
+    private static string? RefuseSharedHash(string? queryHash) =>
+        !string.IsNullOrWhiteSpace(queryHash) && QueryHashIdentity.IsUnknown(queryHash)
+            ? McpHelpers.Refusal("query_hash", "Statements without a query hash of their own share this hash, so no one plan or text belongs to it.")
+            : null;
+
     /// <summary>
     /// #4348: how every plan-analysis tool here turns plan XML into its result. The statement filter runs on the XML first, because the
     /// analysis lifts parameter values and statement text into fields the JSON sweep cannot pair. A plan withheld whole gets
@@ -479,6 +488,7 @@ public sealed class DarlingMcpPlanTools
         {
             case DarlingReproScript.KindQueryHash:
                 if (string.IsNullOrEmpty(query_hash)) return McpHelpers.Refusal("query_hash", "kind query_hash needs the row's query_hash.");
+                if (RefuseSharedHash(query_hash) is { } shared) return shared;
                 break;
             case DarlingReproScript.KindQueryStore:
                 if (string.IsNullOrEmpty(database_name)) return McpHelpers.Refusal("database_name", "kind query_store needs the row's database_name.");

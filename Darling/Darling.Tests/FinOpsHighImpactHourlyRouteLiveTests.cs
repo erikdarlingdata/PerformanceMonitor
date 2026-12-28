@@ -60,7 +60,7 @@ WITH per_database AS
     FROM collect.query_stats
     WHERE server_id = $1
     AND   collection_time >= $2
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000'
     AND   delta_execution_count > 0
     AND   sample_interval_seconds IS DISTINCT FROM 0
     GROUP BY query_hash, database_name
@@ -664,7 +664,9 @@ ORDER BY total_worker_time DESC, query_hash";
             await PlantAsync(c, ct, At(11, 12, 0), filler, "Db1", 1, 50, 50, 1, 0, 10);
         }
 
-        /* Never ranked: a hash with no executions at all, a NULL hash and an empty one. */
+        /* Never ranked: a hash with no executions at all, a NULL hash, an empty one and the zero one (#13865), in the rolled-up hours and after them. */
+        await PlantAsync(c, ct, At(11, 13, 7), "0x0000000000000000", "Db1", 900, 90_000_000, 90_000_000, 900_000, 900_000, 9_000_000);
+        await PlantAsync(c, ct, At(12, 10, 6), "0x0000000000000000", "Db1", 900, 90_000_000, 90_000_000, 900_000, 900_000, 9_000_000);
         await PlantAsync(c, ct, At(11, 13, 0), "0xZERO", "Db1", 0, 0, 0, 0, 0, 5);
         await PlantAsync(c, ct, At(11, 13, 5), null, "Db1", 4, 4_000, 4_000, 4, 4, 5);
         await PlantAsync(c, ct, At(11, 13, 6), "", "Db1", 4, 4_000, 4_000, 4, 4, 5);

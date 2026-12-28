@@ -125,8 +125,9 @@ public sealed class TopQueriesHostHourlyViewerLiveTests
 
             var routed = await viewer.GetTopQueriesByCpuAsync(ServerId, start, end, 60, null, null, ct);
             var routedJson = PageJson(routed);
+            /* #13865: the group with no hash is several statements, so it offers no plan although one of its rows holds one. */
             Assert.Equal(39, routed.Count);
-            foreach (var (hash, planned) in new[] { ("H001", true), ("H002", true), ("", true), ("H020", true), ("H010", true), ("H006", false), ("H009", false), ("H012", false) })
+            foreach (var (hash, planned) in new[] { ("H001", true), ("H002", true), ("", false), ("H020", true), ("H010", true), ("H006", false), ("H009", false), ("H012", false) })
             {
                 Assert.True(routed.Single(r => r.QueryHash == hash).HasQueryPlan == planned, $"{(hash.Length == 0 ? "the group with no hash" : hash)}: has_query_plan should be {planned}");
             }

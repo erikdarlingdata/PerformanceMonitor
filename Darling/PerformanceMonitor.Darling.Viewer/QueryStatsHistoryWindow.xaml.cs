@@ -179,6 +179,16 @@ public partial class QueryStatsHistoryWindow : Window
 
     // ── Stored plan surface (viewer has no live server — Lite's live fetch becomes a stored read) ──
 
+    /// <summary>#13865: a zero or missing hash is shared by several statements, so a plan stored under it can be another statement's.</summary>
+    private Task<StoredPlanRead?> ReadStoredPlanAsync(ViewerQueryStatsHistoryRow? row) =>
+        QueryHashIdentity.IsUnknown(_queryHash)
+            ? Task.FromResult<StoredPlanRead?>(null)
+            : _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, row?.QueryPlanHash, row?.PlanHandle);
+
+    private string NoPlanText => QueryHashIdentity.IsUnknown(_queryHash)
+        ? QueryHashIdentity.SharedNoPlanText
+        : "No plan stored for this query.";
+
     private async void DownloadPlan_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button btn) return;
@@ -191,7 +201,7 @@ public partial class QueryStatsHistoryWindow : Window
         btn.Content = "...";
         try
         {
-            var read = await _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, row?.QueryPlanHash, row?.PlanHandle);
+            var read = await ReadStoredPlanAsync(row);
             /* A closed window shows no dialog (#13503, #13834). */
             if (this.IsGone()) return;
 
@@ -200,7 +210,7 @@ public partial class QueryStatsHistoryWindow : Window
             var planHash = read?.PlanId;
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show(this, "No plan stored for this query.",
+                MessageBox.Show(this, NoPlanText,
                     "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -240,7 +250,7 @@ public partial class QueryStatsHistoryWindow : Window
         StoredPlanRead? read;
         try
         {
-            read = await _dataService.GetQueryStatsPlanAsync(_serverId, _databaseName, _queryHash, row?.QueryPlanHash, row?.PlanHandle);
+            read = await ReadStoredPlanAsync(row);
             planXml = read?.PlanXml;
         }
         catch (Exception ex)
@@ -259,7 +269,7 @@ public partial class QueryStatsHistoryWindow : Window
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
-                "No plan stored for this query.");
+                NoPlanText);
             return;
         }
 

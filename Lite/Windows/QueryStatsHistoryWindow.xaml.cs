@@ -214,7 +214,9 @@ public partial class QueryStatsHistoryWindow : Window
 
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show("No plan stored for this query, and none in the live plan cache.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(QueryHashIdentity.IsUnknown(_queryHash)
+                    ? QueryHashIdentity.SharedNoPlanText
+                    : "No plan stored for this query, and none in the live plan cache.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
@@ -316,7 +318,7 @@ public partial class QueryStatsHistoryWindow : Window
     /// <summary>The row's plan from the collected data, then the live server, before any other plan of the query (#13520).</summary>
     private async System.Threading.Tasks.Task<HistoryRowPlan> FetchRowPlanAsync(QueryStatsHistoryRow? row, Action? onLive = null)
     {
-        if (string.IsNullOrEmpty(_queryHash)) return new HistoryRowPlan(null, IsOther: false);
+        if (QueryHashIdentity.IsUnknown(_queryHash)) return new HistoryRowPlan(null, IsOther: false);
         return await HistoryRowPlan.FetchAsync(row?.QueryPlanHash, async planHash =>
         {
             return await HistoryRowPlan.StoredThenLiveAsync(
@@ -345,7 +347,7 @@ public partial class QueryStatsHistoryWindow : Window
     /* #12805: the plan the server's cache holds now, not the stored one. */
     private async System.Threading.Tasks.Task<HistoryRowPlan> FetchCachedPlanAsync(QueryStatsHistoryRow? row)
     {
-        if (string.IsNullOrEmpty(_queryHash) || string.IsNullOrEmpty(_connectionString)) return new HistoryRowPlan(null, IsOther: false);
+        if (QueryHashIdentity.IsUnknown(_queryHash) || string.IsNullOrEmpty(_connectionString)) return new HistoryRowPlan(null, IsOther: false);
         return await HistoryRowPlan.FetchAsync(row?.QueryPlanHash, async planHash =>
             await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash, planHash, DatabaseOf(planHash))));
     }

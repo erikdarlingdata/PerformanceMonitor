@@ -330,6 +330,8 @@ public sealed partial class ViewerDataService
         {
             ServedByDailyMid = dailyMid is not null,
             RollupReachesBack = () => RollupReachesBackAsync(coverage, TimescaleSupport.ProcedureStatsHourlyView, serverId, startUtc, firstBucket, cancellationToken),
+            RangeStartBucket = HourlyWindowEdges.ServedSpan(startUtc, null, endUtc, ceiling).Start,
+            QuietStartEdgesNote = HourlyEdgesNote(startUtc, endUtc, null, ceiling),
         };
     }
 

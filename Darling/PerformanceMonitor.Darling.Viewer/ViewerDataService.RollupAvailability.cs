@@ -148,9 +148,9 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// #13851: whether the rollup holds a bucket of this server in the week before <paramref name="startUtc"/>. <see cref="RollupCoverage.GetHourlyFirstBucketAsync"/>
     /// looks inside the range only, and an idle server has no bucket there. Asked only when the first bucket is late enough to matter.
-    /// A failed read answers true, so the strip keeps its zeros.
+    /// A failed read answers null: the strip then keeps its zeros, and the banner keeps "Showing since" (#13865).
     /// </summary>
-    internal async Task<bool> RollupReachesBackAsync(
+    internal async Task<bool?> RollupReachesBackAsync(
         RollupCoverage coverage, string hourlyView, int serverId, DateTime startUtc, DateTime? firstBucket, CancellationToken cancellationToken)
     {
         if (!RawWindowFloor.IsTruncated(firstBucket, startUtc))
@@ -160,10 +160,8 @@ public sealed partial class ViewerDataService
 
         try
         {
-            var from = startUtc.AddDays(-7);
-            return await coverage.GetHourlyFirstBucketAsync(
-                _dataSource, coverage.IoServedHourlyFor(hourlyView, from), serverId, from, startUtc, ceiling: null,
-                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken)) is not null;
+            return await coverage.HourlyReachesBackAsync(
+                _dataSource, hourlyView, serverId, startUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
         }
         catch (Exception ex)
         {
@@ -172,7 +170,7 @@ public sealed partial class ViewerDataService
                 ViewerLogger.Warn("ViewerDataService", $"The {hourlyView} buckets before the range could not be read | {ex.GetType().Name}: {ex.Message}");
             }
 
-            return true;
+            return null;
         }
     }
 
@@ -209,6 +207,16 @@ public sealed record ViewerRoutedRead<TRow>(
     internal bool ServedByDailyMid { get; init; }
 
     /// <summary>#13851: whether the rollup holds this server's buckets from before the range too, so a late <see cref="HourlyFirstBucket"/> is a quiet
-    /// start and not a cut one. It never throws. Each call reads the store, so only a load that draws the strip from the rollup asks.</summary>
-    internal Func<Task<bool>> RollupReachesBack { get; init; } = () => Task.FromResult(false);
+    /// start and not a cut one. Null when the read failed. It never throws. Each call reads the store, so a load calls it once.</summary>
+    internal Func<Task<bool?>> RollupReachesBack { get; init; } = () => Task.FromResult<bool?>(false);
+
+    /// <summary>#13865: the range's first hour edge, and the edges note of a read that starts there.</summary>
+    internal DateTime? RangeStartBucket { get; init; }
+
+    /// <inheritdoc cref="RangeStartBucket"/>
+    internal string? QuietStartEdgesNote { get; init; }
+
+    /// <summary>#13865: what the banner is told when the rollup reaches back past the range: nothing is missing before the first
+    /// bucket, so the grid starts where the range does.</summary>
+    internal ViewerRoutedRead<TRow> AsQuietStart() => this with { HourlyFirstBucket = RangeStartBucket, HourlyEdgesNote = QuietStartEdgesNote };
 }

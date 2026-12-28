@@ -570,7 +570,7 @@ WITH win AS MATERIALIZED
     FROM v_query_stats
     WHERE server_id = $1
     AND   collection_time >= $2
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000' -- #13865: a zero hash is no statement's identity
 ),
 per_database AS
 (

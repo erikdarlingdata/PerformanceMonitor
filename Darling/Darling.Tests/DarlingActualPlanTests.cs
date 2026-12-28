@@ -955,6 +955,9 @@ public sealed class ActualPlanGatingTests
     {
         Assert.True(new ViewerQueryStatsRow { QueryHash = "0x01", QueryText = "SELECT 1" }.CanGetActualPlan);
         Assert.False(new ViewerQueryStatsRow { QueryHash = "", QueryText = "SELECT 1" }.CanGetActualPlan);
+        /* #13865: a zero hash is several statements, so there is no one plan to capture or fetch. */
+        Assert.False(new ViewerQueryStatsRow { QueryHash = "0x0000000000000000", QueryText = "SELECT 1" }.CanGetActualPlan);
+        Assert.False(new ViewerQueryStatsRow { QueryHash = "0x0000000000000000", PlanHandle = "0x06" }.HasLivePlanHandle);
         Assert.False(new ViewerQueryStatsRow { QueryHash = "0x01", QueryText = "" }.CanGetActualPlan);
     }
 

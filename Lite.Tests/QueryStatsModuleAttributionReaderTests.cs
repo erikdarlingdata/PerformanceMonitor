@@ -93,6 +93,20 @@ public sealed class QueryStatsModuleAttributionReaderTests : IClassFixture<Share
     }
 
     [Fact]
+    public async Task TopQueries_StatementsWithoutAQueryHash_ShowNoStatementsText()
+    {
+        var service = new LocalDataService(_duckDb);
+
+        await SeedQueryStatsAsync("TestDb", "0x0000000000000000", "0xH1", deltaExec: 5, deltaElapsedUs: 300_000, "SELECT first_statement");
+        await SeedQueryStatsAsync("TestDb", "0x0000000000000000", "0xH2", deltaExec: 4, deltaElapsedUs: 200_000, "SELECT second_statement");
+
+        var row = Assert.Single(await service.GetTopQueriesByCpuAsync(ServerId));
+
+        Assert.Equal("-- no text: statements without a query hash of their own share this one", row.QueryText);
+        Assert.False(row.CanGetActualPlan);
+    }
+
+    [Fact]
     public async Task TopQueries_CountDistinctTexts_SoBlendedHashGroupsAreVisible()
     {
         var service = new LocalDataService(_duckDb);

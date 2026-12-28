@@ -225,17 +225,22 @@ public sealed class StripSelectionTests
     {
         var day = DayStart.Date;
         var hours = Enumerable.Range(0, 25).Select(i => day.AddHours(i)).ToList();
-        System.Collections.Generic.List<(int, int)> Runs(int lastSnapshotMinute, int lastFailedMinute = 1448)
+        System.Collections.Generic.List<(int, int)> Runs(int lastSnapshotMinute, int lastFailedMinute = 1448, DateTime? rangeEnd = null)
         {
             var failed = Enumerable.Range(0, 289).Select(i => day.AddMinutes(5 * i + 4)).Where(t => t <= day.AddMinutes(lastFailedMinute)).ToList();
             var snapshots = Enumerable.Range(0, 96).Select(i => day.AddMinutes(15 * i + 10)).Where(t => t <= day.AddMinutes(lastSnapshotMinute)).ToList();
-            var runs = StripRuns.Together([new([], failed), new(snapshots, snapshots)], day.AddMinutes(1448))!;
+            var runs = StripRuns.Together([new([], failed), new(snapshots, snapshots)], rangeEnd ?? day.AddMinutes(1448))!;
             return StripGaps.RunsOverFilledBuckets(hours, [hours[2]], 60, runs.Looked, runs.All, day.AddMinutes(1448));
         }
 
         Assert.Equal(new[] { (0, 25) }, Runs(1435));
         Assert.Equal(new[] { (0, 21) }, Runs(1210));
         Assert.Equal(new[] { (0, 21) }, Runs(1210, 1214));
+
+        /* #13865: a range that ends ahead of now is judged to now, the end its callers pass. Judged to its own end, no collector still looks. */
+        var ahead = day.AddDays(2);
+        Assert.Equal(new[] { (0, 25) }, Runs(1435, rangeEnd: StripSelection.WindowEnd(day, ahead, day.AddMinutes(1448))));
+        Assert.NotEqual(new[] { (0, 25) }, Runs(1435, rangeEnd: ahead));
     }
 
     /// <summary>#13851: a range that ends on the hour has no bucket at its end, and one that ends inside an hour keeps that hour.</summary>

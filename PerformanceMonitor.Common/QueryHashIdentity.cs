@@ -26,6 +26,16 @@ public static class QueryHashIdentity
     /// <summary>Prefix on a text fingerprint, so a fingerprint can never read as, or collide with, a hash.</summary>
     public const string FingerprintPrefix = "text:";
 
+    /// <summary>#13865: what a grouped row shows in place of a text when <see cref="IsUnknown"/> is true for its hash: statements that
+    /// have nothing in common add up in it. The Query Heatmap's sentence (#13856).</summary>
+    public const string SharedText = "-- no text: statements without a query hash of their own share this one";
+
+    /// <summary>#13865: why a plan action on such a row finds nothing.</summary>
+    public const string SharedNoPlanText = "Several statements without a query hash share this row, so no plan is looked up for it.";
+
+    /// <summary>#13865: <paramref name="text"/>, or <see cref="SharedText"/> for a hash that is no statement's identity.</summary>
+    public static string TextFor(string? hash, string text) => IsUnknown(hash) ? SharedText : text;
+
     /// <summary>True for NULL, empty, and any all-zero value (<c>0</c>, <c>0x0000000000000000</c>): no usable hash.</summary>
     public static bool IsUnknown(string? hash)
     {
@@ -113,6 +123,9 @@ public static class QueryHashIdentity
 
     /// <summary>The trimmed hash, or NULL when <see cref="IsUnknown"/>.</summary>
     public static string? KnownHash(string? hash) => IsUnknown(hash) ? null : hash!.Trim();
+
+    /// <summary>#13865: a handle or plan hash of the row <paramref name="hash"/> keys. A row of several statements has none of its own.</summary>
+    public static string? OwnValue(string? hash, string? value) => IsUnknown(hash) ? null : value;
 
     /// <summary>
     /// A stable 16-hex-character fingerprint of the statement text (lower-cased, whitespace runs collapsed), prefixed

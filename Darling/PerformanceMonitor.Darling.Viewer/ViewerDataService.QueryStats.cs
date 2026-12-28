@@ -103,13 +103,13 @@ public sealed class ViewerQueryStatsRow : QueryTagRowBase
 
     /// <summary>True when this row carries a plan_handle — gates the grid's "Fetch Live Plan" context item (the
     /// live-cache fetch is keyed on plan_handle, distinct from the stored query_plan_xml "View Plan" opens).</summary>
-    public bool HasLivePlanHandle => !string.IsNullOrEmpty(PlanHandle);
+    public bool HasLivePlanHandle => !string.IsNullOrEmpty(PlanHandle) && !QueryHashIdentity.IsUnknown(QueryHash);
 
     /// <summary>True when this row can have its ACTUAL plan captured — it carries the query text plus the
     /// stored-row key (query_hash) the service re-executes by. Gates the grid's "Get Actual Plan" context item;
     /// only Top Queries rows define it, so the Query Store / Top Procedures rows that SHARE this menu fall back
     /// to disabled (their FallbackValue). Mirrors Lite, whose "Get Actual Plan" lives on the query-stats grid.</summary>
-    public bool CanGetActualPlan => !string.IsNullOrEmpty(QueryText) && !string.IsNullOrEmpty(QueryHash);
+    public bool CanGetActualPlan => !string.IsNullOrEmpty(QueryText) && !QueryHashIdentity.IsUnknown(QueryHash);
     public double TotalCpuMs => TotalCpuUs / 1000.0;
     public double TotalElapsedMs => TotalElapsedUs / 1000.0;
     public double AvgCpuMs => TotalExecutions > 0 ? TotalCpuMs / TotalExecutions : 0;
@@ -858,7 +858,7 @@ public sealed partial class ViewerDataService
                 }
 
                 var r = ranked[i];
-                var queryText = texts[i - stepStart];
+                var queryText = QueryHashIdentity.TextFor(r.QueryHash, texts[i - stepStart]);
                 if (PerformanceMonitor.Common.WaitForText.StartsWithWaitFor(queryText))
                 {
                     continue;
@@ -893,6 +893,8 @@ public sealed partial class ViewerDataService
         return new ViewerRoutedRead<ViewerQueryStatsRow>(rows, "hourly", HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
         {
             RollupReachesBack = () => RollupReachesBackAsync(coverage, TimescaleSupport.QueryStatsHourlyView, serverId, startUtc, firstBucket, cancellationToken),
+            RangeStartBucket = HourlyWindowEdges.ServedSpan(startUtc, null, endUtc, ceiling).Start,
+            QuietStartEdgesNote = HourlyEdgesNote(startUtc, endUtc, null, ceiling),
         };
     }
 
@@ -1105,8 +1107,9 @@ public sealed partial class ViewerDataService
                 TotalClrUs = reader.IsDBNull(37) ? 0 : reader.GetInt64(37),
                 PlanGenerationNum = reader.IsDBNull(38) ? 0 : reader.GetInt64(38),
                 WorkerTimePerSecond = reader.IsDBNull(39) ? 0 : reader.GetDouble(39),
-                QueryText = reader.IsDBNull(40) ? "" : reader.GetString(40),
-                HasQueryPlan = !reader.IsDBNull(41) && reader.GetBoolean(41),
+                QueryText = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? "" : reader.GetString(1), reader.IsDBNull(40) ? "" : reader.GetString(40)),
+                /* #13865: a plan of one statement is not the row's plan when the row is several. */
+                HasQueryPlan = !reader.IsDBNull(41) && reader.GetBoolean(41) && !QueryHashIdentity.IsUnknown(reader.IsDBNull(1) ? "" : reader.GetString(1)),
                 ModuleObjectName = reader.IsDBNull(42) ? "" : reader.GetString(42),
                 ModuleSchemaName = reader.IsDBNull(43) ? "" : reader.GetString(43),
                 ModuleDatabaseName = reader.IsDBNull(44) ? "" : reader.GetString(44),
@@ -1584,6 +1587,11 @@ public sealed partial class ViewerDataService
             {
                 items[i].QueryText = texts[i];
             }
+        }
+
+        foreach (var item in items)
+        {
+            item.QueryText = QueryHashIdentity.TextFor(item.QueryHash, item.QueryText);
         }
 
         return items;

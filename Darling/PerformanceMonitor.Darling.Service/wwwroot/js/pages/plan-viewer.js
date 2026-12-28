@@ -537,7 +537,8 @@ export function planSourceCell(server, source, label, title) {
  */
 export function storedPlanCell(server, row) {
   const hash = row && row.query_hash;
-  if (hash == null || hash === "") return planSourceCell(server, null);
+  /* #13865: a zero hash is several statements, so there is no one plan to show. */
+  if (hash == null || hash === "" || /^(0x)?0+$/i.test(hash)) return planSourceCell(server, null);
   return planSourceCell(server, { kind: "query_hash", query_hash: hash, database_name: row.database_name || null }, "Plan", "Show the stored plan for this query");
 }
 

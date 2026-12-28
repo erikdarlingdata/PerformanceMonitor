@@ -164,7 +164,9 @@ public sealed class TopQueriesIoRouteLiveTests
             await UseHourChunksAsync(connection, ct);
             await IoRollupOracleSeed.PlantAsync(connection, ct, ServerId, ServerName, WindowStart);
             await TopRankingLiveTests.PlantQueryAsync(connection, ct, "collect.query_stats", ServerId, ServerName, SurvivorAt, "QSURV", 1_000, 1_000, 7, 1);
-            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart, ct);
+            /* #13865: the interval rollup reaches back past the range, the io rollup does not. */
+            await TopRankingLiveTests.PlantQueryAsync(connection, ct, "collect.query_stats", ServerId, ServerName, WindowStart.AddHours(-2), "QEARLY", 1_000, 1_000, 7, 1);
+            await RefreshAsync(connection, TimescaleSupport.QueryStatsIntervalHourlyView, WindowStart.AddHours(-3), ct);
             await DropRawChunksBeforeAsync(connection, WindowStart.AddHours(1), ct);   /* raw now starts at hour 1 */
 
             /* io EMPTY: reads is raw (forced, with raw's retention notice); the other rankings keep the stitched rollup. */

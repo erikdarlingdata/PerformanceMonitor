@@ -240,9 +240,9 @@ public sealed class McpQueryTools
                 database_name = r.DatabaseName,
                 query_hash = r.QueryHash,
                 tag = tagScope.TagOfHash(r.QueryHash),
-                query_plan_hash = r.QueryPlanHash,
-                sql_handle = r.SqlHandle,
-                plan_handle = r.PlanHandle,
+                query_plan_hash = QueryHashIdentity.OwnValue(r.QueryHash, r.QueryPlanHash),
+                sql_handle = QueryHashIdentity.OwnValue(r.QueryHash, r.SqlHandle),
+                plan_handle = QueryHashIdentity.OwnValue(r.QueryHash, r.PlanHandle),
                 execution_count = r.TotalExecutions,
                 total_cpu_ms = r.TotalCpuMs,
                 total_elapsed_ms = r.TotalElapsedMs,
@@ -273,7 +273,7 @@ public sealed class McpQueryTools
                 query_text = McpHelpers.TruncateStatement(r.QueryText, queryTextLength),
                 query_text_truncated = (SensitiveStatements.Text(r.QueryText)?.Length ?? 0) > queryTextLength,
                 distinct_texts = r.DistinctTexts,
-                text_note = r.DistinctTexts > 1
+                text_note = r.DistinctTexts > 1 && r.QueryText != PerformanceMonitor.Common.QueryHashIdentity.SharedText
                     ? $"this group blends {r.DistinctTexts} distinct statement texts (ad-hoc literal variants; or history predating the host-object split for INSERT...EXEC callers); query_text is one representative"
                     : null
             });

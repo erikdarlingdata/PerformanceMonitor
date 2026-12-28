@@ -150,7 +150,7 @@ public partial class ViewerServerTab
         switch (grid.CurrentItem)
         {
             case ViewerQueryStatsRow stats:
-                if (string.IsNullOrEmpty(stats.QueryHash)) return;
+                if (PerformanceMonitor.Common.QueryHashIdentity.IsUnknown(stats.QueryHash)) return;
                 label = $"Stored Plan - {stats.QueryHash}";
                 queryText = stats.QueryText;
                 fetch = ct => _dataService.GetQueryStatsPlanXmlAsync(_server.ServerId, stats.DatabaseName, stats.QueryHash, cancellationToken: ct);
