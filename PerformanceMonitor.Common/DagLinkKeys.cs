@@ -22,8 +22,14 @@ public sealed class DagLinkKeys
 
     /// <summary>The key of a link row. A group name is unique on one server, so when a server reports its link with a URL not seen before,
     /// the URL was changed: the link keeps its key, and an alert that is open for it still ends.</summary>
-    public string For(int serverId, string dagName, string memberAgName, string? endpointUrl)
+    public string For(int serverId, string dagName, string memberAgName, string? endpointUrl) =>
+        For(serverId, dagName, memberAgName, endpointUrl, out _);
+
+    /// <summary>The same, with the key this server used until now when its new URL is one that another server already reports: an alert that
+    /// is open under <paramref name="replacedKey"/> belongs to the returned key from here on. Null when the key did not change.</summary>
+    public string For(int serverId, string dagName, string memberAgName, string? endpointUrl, out string? replacedKey)
     {
+        replacedKey = null;
         if (string.IsNullOrEmpty(endpointUrl))
         {
             return Last(serverId, dagName, memberAgName);
@@ -31,7 +37,13 @@ public sealed class DagLinkKeys
 
         var nameKey = DagAlertPolicy.LinkKey(dagName, memberAgName);
         var linkId = nameKey + DagAlertPolicy.KeySeparator + endpointUrl.ToLowerInvariant();
-        var key = _keyOfLinkId.GetOrAdd(linkId, id => _lastKey.GetValueOrDefault((serverId, nameKey), id));
+        var last = _lastKey.GetValueOrDefault((serverId, nameKey));
+        var key = _keyOfLinkId.GetOrAdd(linkId, id => last ?? id);
+        if (last is not null && last != key)
+        {
+            replacedKey = last;
+        }
+
         _lastKey[(serverId, nameKey)] = key;
         return key;
     }

@@ -1881,9 +1881,19 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// parallel, so a claim goes only while it is still this server's.</summary>
     private void ReleaseUnreportedDagLinks(int serverId, IReadOnlyList<DagLinkReading> links)
     {
-        var reported = links
-            .Select(l => _dagLinkKeys.For(serverId, l.DagName, l.MemberAgName, l.EndpointUrl))
-            .ToHashSet(StringComparer.Ordinal);
+        var reported = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var link in links)
+        {
+            var key = _dagLinkKeys.For(serverId, link.DagName, link.MemberAgName, link.EndpointUrl, out var replacedKey);
+            reported.Add(key);
+            if (replacedKey is not null)
+            {
+                MoveDagState(_activeDagDisconnected, _lastDagDisconnectAlert, DagLinkDisconnectedMetric, replacedKey, key);
+                MoveDagState(_activeDagNotHealthy, _lastDagNotHealthyAlert, DagLinkNotHealthyMetric, replacedKey, key);
+                MoveDagState(_activeDagLag, _lastDagLagAlert, DagLagMetric, replacedKey, key);
+            }
+        }
+
         foreach (var claim in _dagAuthority)
         {
             if (claim.Value.ServerId == serverId && !reported.Contains(claim.Key))
@@ -1891,6 +1901,23 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 _dagAuthority.TryRemove(claim);
             }
         }
+    }
+
+    /// <summary>Gives a link's open alert to the key the link has now, so its recovery is still sent.</summary>
+    private void MoveDagState(
+        ConcurrentDictionary<string, bool> active, ConcurrentDictionary<string, DateTime> stamps, string metric, string from, string to)
+    {
+        if (active.TryRemove(from, out _))
+        {
+            active[to] = true;
+        }
+
+        if (stamps.TryGetValue(from, out var sent))
+        {
+            stamps.TryAdd(to, sent);
+        }
+
+        EndStateAlert(stamps, from, metric, from);
     }
 
     /// <summary>Whether <paramref name="serverId"/> judges the link <paramref name="key"/> right now (#12342): the first server to report

@@ -268,13 +268,39 @@ public sealed class DagAlertEvaluator
     /// only its own member, and its old claim on the other one would keep the new primary from judging it (#13882).</summary>
     private void ReleaseUnreported(int serverId, IReadOnlyList<DagLinkReading> links)
     {
-        var reported = links
-            .Select(l => _keys.For(serverId, l.DagName, l.MemberAgName, l.EndpointUrl))
-            .ToHashSet(StringComparer.Ordinal);
-        foreach (var key in _authority.Where(e => e.Value.ServerId == serverId && !reported.Contains(e.Key)).Select(e => e.Key).ToList())
+        var reported = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var link in links)
         {
-            _authority.Remove(key);
+            var key = _keys.For(serverId, link.DagName, link.MemberAgName, link.EndpointUrl, out var replacedKey);
+            reported.Add(key);
+            if (replacedKey is not null)
+            {
+                MoveState(_activeDisconnected, _lastDisconnect, DagAlertPolicy.LinkDisconnectedMetric, replacedKey, key);
+                MoveState(_activeNotHealthy, _lastNotHealthy, DagAlertPolicy.LinkNotHealthyMetric, replacedKey, key);
+                MoveState(_activeLag, _lastLag, DagAlertPolicy.LagMetric, replacedKey, key);
+            }
         }
+
+        foreach (var gone in _authority.Where(e => e.Value.ServerId == serverId && !reported.Contains(e.Key)).Select(e => e.Key).ToList())
+        {
+            _authority.Remove(gone);
+        }
+    }
+
+    /// <summary>Gives a link's open alert to the key the link has now, so its recovery is still sent.</summary>
+    private void MoveState(HashSet<string> active, Dictionary<string, DateTime> stamps, string metric, string from, string to)
+    {
+        if (active.Remove(from))
+        {
+            active.Add(to);
+        }
+
+        if (stamps.Remove(from, out var sent))
+        {
+            stamps.TryAdd(to, sent);
+        }
+
+        _retries.Clear(RetryKey(metric, from));
     }
 
     private ConnectionAlertDecision Decide(
