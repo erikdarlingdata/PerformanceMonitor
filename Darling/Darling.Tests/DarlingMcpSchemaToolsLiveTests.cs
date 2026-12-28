@@ -506,8 +506,8 @@ public sealed class DarlingMcpSchemaToolsLiveTests
                     s.Connection, new SchemaCaptureStateRow { ServerId = secondary, DatabaseName = Db, HistoryAgGroupId = hash, WasPrimary = true, LastSeenInScopeAt = s_t0 }, ct);
             }
 
-            async Task<Guid?> GroupAsync(string? database = Db) =>
-                (await SchemaHistoryKeyResolver.ResolveAsync(s.Connection, secondary, database, DateTime.UtcNow, ct)).Keys[^1].AgGroupId;
+            async Task<Guid?> GroupAsync() =>
+                Assert.Single((await SchemaHistoryKeyResolver.ResolveAsync(s.Connection, secondary, Db, DateTime.UtcNow, ct)).Keys).AgGroupId;
 
             Task WriteAsync(Guid group) => SchemaVersionStore.ApplyAsync(
                 s.Connection, Write(new[] { Table(10, "Orders", new[] { "Id" }) }, s_t0, baseline: true, by: "baseline", key: new SchemaHistoryKey(null, group, "AGX")), ct);
@@ -527,7 +527,8 @@ public sealed class DarlingMcpSchemaToolsLiveTests
 
             await WriteAsync(current);
             Assert.Equal(current, await GroupAsync());
-            Assert.Equal(current, await GroupAsync(database: null));
+            var all = await SchemaHistoryKeyResolver.ResolveAsync(s.Connection, secondary, null, DateTime.UtcNow, ct);
+            Assert.Equal(new Guid?[] { null, current }, all.Keys.Select(k => k.AgGroupId));
         });
     }
 
