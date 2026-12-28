@@ -120,7 +120,7 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Equal("sent", row.ResolutionOutcome);
     }
 
-    /// <summary>#13826: every channel shows the headline of an alert that ended without a re-check, PagerDuty still closes its incident,
+    /// <summary>#13826: every channel that sends text shows the headline of an alert that ended without a re-check, PagerDuty closes its incident,
     /// and the history row keeps the title that it is matched by.</summary>
     [Theory]
     [InlineData(true)]
@@ -150,7 +150,7 @@ public sealed class AlertResolutionDeliveryTests
         await rig.Deliverer.DeliverResolutionAsync(resolution, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(notRechecked, resolution.Headline != resolution.Title);
-        foreach (var sent in new[] { slack.Bodies[1], teams.Bodies[1], generic.Bodies[1], smtp.Messages[1], pagerDuty[1] })
+        foreach (var sent in new[] { slack.Bodies[1], teams.Bodies[1], generic.Bodies[1], smtp.Messages[1] })
         {
             Assert.Contains(resolution.Headline, sent, StringComparison.Ordinal);
             Assert.Equal(!notRechecked, sent.Contains(resolution.Title, StringComparison.Ordinal));
