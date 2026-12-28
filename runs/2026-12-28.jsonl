@@ -453,3 +453,4 @@
 {"run_id":52375075749,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"3382f18a9dfd7fc01d3f2830d5ad75d1731a2a47","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-28T20:04:58Z","finished_at":"2026-12-28T20:13:20Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":52375075749,"attempt":1,"created_at":"2026-12-28T20:04:58Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":52378121823,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/13947-trust-boundaries","head_sha":"d7abe13e11ebe6c2d49e8fd1fdb03acf2ed3c534","pr":13949,"fork":false,"conclusion":"success","created_at":"2026-12-28T20:22:13Z","finished_at":"2026-12-28T20:23:27Z","failed_jobs":[],"failed":[],"logs":"none"}
+{"kind":"classes","run_id":52378121823,"attempt":1,"created_at":"2026-12-28T20:22:13Z","classes_ran":null,"skipped_artifacts":0}
