@@ -264,6 +264,94 @@ public sealed class QueryStoreReplicaRunnerLiveTests
         Assert.True(hole.ToUtc > readThrough);
     }
 
+    /// <summary>A finished Query Store run in the log, which the runner itself does not write. It took one minute from <paramref name="start"/>.</summary>
+    private static async Task LogGoodRunAsync(Rig rig, DateTime start, string? note, CancellationToken token)
+    {
+        await using var connection = new NpgsqlConnection(rig.Scratch.ConnectionString);
+        await connection.OpenAsync(token);
+        await using var log = new NpgsqlCommand(
+            "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)"
+            + " VALUES (1, @s, 'h', 'query_store', @t, 60000, 'SUCCESS', 1, @n)", connection);
+        log.Parameters.AddWithValue("s", LiveServerId);
+        log.Parameters.AddWithValue("t", DateTime.SpecifyKind(start.AddMinutes(1), DateTimeKind.Unspecified));
+        log.Parameters.AddWithValue("n", NpgsqlTypes.NpgsqlDbType.Text, (object?)note ?? DBNull.Value);
+        await log.ExecuteNonQueryAsync(token);
+    }
+
+    /// <summary>
+    /// #13932: a database whose newest row is older than the watermark read looks. When the newest good run did not read the database up
+    /// to the last hour, the range between is a hole. It starts at the row, or an hour before that run when the run read the database later.
+    /// </summary>
+    [Theory]
+    [InlineData(240, 240, false, 240)]
+    [InlineData(240, 10, false, null)]
+    [InlineData(600, 240, false, 300)]
+    [InlineData(240, 10, true, 240)]
+    public async Task AfterAPause_TheSkippedRangeIsAHole_AndADatabaseReadSinceHasNone(
+        int rowMinutesAgo, int runMinutesAgo, bool runFailedToReadIt, int? holeStartMinutesAgo)
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13932 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        await using var rig = await Rig.OpenAsync(target, token);
+
+        target.Rows.Add(Row(1, WholeSeconds(DateTime.UtcNow.AddMinutes(-20))));
+        var first = await rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token);
+        Assert.Equal(1, first.Rows);
+
+        var now = WholeSeconds(DateTime.UtcNow);
+        await using (var connection = new NpgsqlConnection(rig.Scratch.ConnectionString))
+        {
+            await connection.OpenAsync(token);
+            await using var age = new NpgsqlCommand(
+                "UPDATE collect.query_store_stats SET last_execution_time = @t, collection_time = @t WHERE server_id = @s;"
+                + " DELETE FROM collect.query_store_watermarks WHERE server_id = @s;", connection);
+            age.Parameters.AddWithValue("t", DateTime.SpecifyKind(now.AddMinutes(-rowMinutesAgo), DateTimeKind.Unspecified));
+            age.Parameters.AddWithValue("s", LiveServerId);
+            Assert.True(await age.ExecuteNonQueryAsync(token) > 0);
+        }
+
+        var note = runFailedToReadIt
+            ? string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, Db, "boom")
+            : null;
+        await LogGoodRunAsync(rig, now.AddMinutes(-runMinutesAgo), note, token);
+
+        target.Rows.Clear();
+        target.Cutoffs.Clear();
+        await RestartedRunner(rig, target).RunAsync(QueryStoreCollector.Instance, MakeServer(null), token);
+
+        /* The live read stays one hour long in every case. */
+        Assert.InRange(Assert.Single(target.Cutoffs), now.AddHours(-1), DateTime.UtcNow.AddHours(-1));
+
+        var encoded = await ReadBackfillStateAsync(rig, QueryStoreBackfillState.HoleKeyPrefix + Db, token);
+        if (holeStartMinutesAgo is not int startMinutesAgo)
+        {
+            Assert.Null(encoded);
+            return;
+        }
+
+        Assert.True(QueryStoreBackfillState.TryDecodeHoles(encoded, out var holes), "no hole was recorded");
+        var hole = Assert.Single(holes);
+        Assert.Equal(now.AddMinutes(-startMinutesAgo), hole.FromUtc);
+        Assert.InRange(hole.ToUtc, now.AddHours(-1), DateTime.UtcNow.AddHours(-1));
+    }
+
+    /// <summary>#13932: a database that was never read has nothing before it to skip, however old the newest run is.</summary>
+    [Fact]
+    public async Task ADatabaseNeverRead_AfterAPause_OpensNoHole()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13932 runner pins.");
+        var token = TestContext.Current.CancellationToken;
+        var target = new Target();
+        await using var rig = await Rig.OpenAsync(target, token);
+        await LogGoodRunAsync(rig, WholeSeconds(DateTime.UtcNow.AddHours(-4)), note: null, token);
+
+        await rig.Runner.RunAsync(QueryStoreCollector.Instance, MakeServer(null), token);
+
+        Assert.Equal(1, target.PrimaryReads);
+        Assert.Null(await ReadBackfillStateAsync(rig, QueryStoreBackfillState.HoleKeyPrefix + Db, token));
+    }
+
     private DarlingCollectorRunner RestartedRunner(Rig rig, Target target)
     {
         var restarted = new DarlingCollectorRunner(rig.Source, new CollectorDeltaCalculator(), rig.Log);
