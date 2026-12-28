@@ -634,7 +634,7 @@ public sealed partial class ViewerDataService
     /// $1 server_id, $2/$3 window (naive UTC). $5 floors <c>collection_time</c> for chunk exclusion (#4229): real time is at most
     /// collection_time, so no row is lost.
     /// <para>An event name with more than $7 events up to $6 (the window's end, server local) is read from the time of its $7th
-    /// newest one on (#13918). <c>cut_local</c> is that time and <c>first_local</c> the name's oldest event in the window, both
+    /// newest one on (#13918). $8 is the window's start, server local. <c>cut_local</c> is that time and <c>first_local</c> the name's oldest event in the window, both
     /// NULL for a name that is whole.</para>
     /// <para>The 16 is <see cref="DefaultTraceEventSignificance.SevereErrorLogMinSeverity"/>, which a const string cannot hold.</para>
     /// </summary>
@@ -650,7 +650,7 @@ public sealed partial class ViewerDataService
         ), noisy AS MATERIALIZED (
             SELECT
                 dte.event_name,
-                MIN(dte.event_time) FILTER (WHERE dte.event_time >= $2 + (SELECT shift FROM svr)) AS first_time
+                MIN(dte.event_time) FILTER (WHERE dte.event_time >= $8) AS first_time
             FROM default_trace_events AS dte
             WHERE dte.server_id = $1
             AND   dte.event_time >= $2 + (SELECT shift FROM svr) - interval '1 hour'
@@ -732,6 +732,7 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(startUtc) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(clock.ToServerLocal(endUtc), DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = newestPerEvent });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(clock.ToServerLocal(startUtc), DateTimeKind.Unspecified) });
 
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         var cuts = new Dictionary<string, DefaultTraceEventCut>(StringComparer.Ordinal);

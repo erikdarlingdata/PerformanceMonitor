@@ -296,7 +296,7 @@ public sealed class EventWindowedReadsAreBoundedLivePostgresTests
             /* The oracle gets the two cut columns as NULL: fewer events than a name keeps, so no cut. */
             await AssertEqualAsync(connection,
                 "SELECT o.*, NULL AS cut_local, NULL AS first_local FROM (" + OldDefaultTraceEventsByWindowSql + ") AS o", new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter() },
-                ViewerDataService.DefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter(), P(floor), P(now), P(2000) },
+                ViewerDataService.DefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter(), P(floor), P(now), P(2000), P(marks.WindowStart) },
                 ct, expectedCount: 3, "DefaultTraceEventsByWindowSql");
 
             /* BlockingDurationStatsSql: same two-CTE shape as BlockingTrendSql. */
@@ -390,7 +390,7 @@ public sealed class EventWindowedReadsAreBoundedLivePostgresTests
 
             await AssertChunksAsync(connection,
                 OldDefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter() },
-                ViewerDataService.DefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter(), P(floor), P(now), P(2000) },
+                ViewerDataService.DefaultTraceEventsByWindowSql, new NpgsqlParameter[] { P(EvtA), P(marks.WindowStart), P(now), NoDatabaseFilter(), P(floor), P(now), P(2000), P(marks.WindowStart) },
                 ct, "DefaultTraceEventsByWindowSql", maxChunks: 9);
 
             await AssertChunksAsync(connection,
