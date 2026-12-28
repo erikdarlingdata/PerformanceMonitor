@@ -35,6 +35,7 @@ public sealed class PartialPointMarksTests
 
         using var plot = new ScottPlot.Plot();
         PartialPointMarks.Add(plot, xs, ys, partial, "#2EAEF1");
+        Assert.Empty(plot.Legend.GetItems());
 
         var rings = Assert.Single(plot.GetPlottables<ScottPlot.Plottables.Scatter>());
         Assert.Equal(new[] { (xs[0], 4d), (xs[2], 6d) }, rings.Data.GetScatterPoints().Select(p => (p.X, p.Y)).ToArray());
