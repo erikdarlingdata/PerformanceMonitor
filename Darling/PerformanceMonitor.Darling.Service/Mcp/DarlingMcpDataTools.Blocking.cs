@@ -288,7 +288,7 @@ public sealed partial class DarlingMcpDataTools
                 /* #13805: the snapshots watch the blocking series only when they answered it, because the reports leave them out. */
                 blocking.Count == 0 ? null : await DarlingWatchedRunReader.TryReadAsync(
                     postgres, resolved.ServerId, start, end, logger, cancellationToken,
-                    blocking.Exists(b => b.Source == "DMV snapshot") ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]),
+                    blocking.Exists(b => b.Source?.EndsWith("DMV snapshot", StringComparison.Ordinal) == true) ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]),
                 deadlocks.Count == 0 ? null : await DarlingWatchedRunReader.TryReadAsync(postgres, resolved.ServerId, start, end, logger, cancellationToken, "deadlocks"));
 
             var json = JsonSerializer.Serialize(new

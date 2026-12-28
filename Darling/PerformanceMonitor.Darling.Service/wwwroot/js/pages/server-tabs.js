@@ -357,7 +357,6 @@ export const SERVER_TABS = [
         format: "int",
         unit: "reports",
         atTimeItem: "blocking",
-        zeroFill: true,
         sourceKey: "source",
         bySource: BLOCKING_BY_SOURCE,
         emptyText: "No blocked process reports in this window: an empty trend here means none were captured, not that nothing was collected.",
@@ -367,7 +366,6 @@ export const SERVER_TABS = [
       linePanel("Deadlock Trend", "get_deadlock_trend", { server, hours: ctx.hours }, "trend", "time", COUNT_SERIES, {
         format: "int",
         atTimeItem: "deadlocks",
-        zeroFill: true,
         emptyText: DEADLOCKS_EMPTY_TEXT,
         emptyWins: true,
       }),
