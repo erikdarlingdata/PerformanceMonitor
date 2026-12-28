@@ -1049,7 +1049,7 @@ public sealed class DarlingMcpBlockingTools
             /* #13820: the page draws a 0 only inside these. The snapshots watch the trend only when they answered it, as in get_blocking_stats. */
             var watched = await DarlingWatchedRunReader.TryReadAsync(
                 postgres, resolved.ServerId, start, now, logger, cancellationToken,
-                points[0].Source == "DMV snapshot" ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]);
+                points[0].Source?.EndsWith("DMV snapshot", StringComparison.Ordinal) == true ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]);
             var reply = new Dictionary<string, object?>
             {
                 ["server"] = resolved.DisplayName,
