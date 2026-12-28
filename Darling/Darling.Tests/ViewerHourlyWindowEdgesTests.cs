@@ -37,7 +37,6 @@ public sealed class ViewerHourlyWindowEdgesTests
             RollupAvailability.All,
             ceilings ?? new Dictionary<string, DateTime>(StringComparer.Ordinal));
 
-
     [Fact]
     public void HourlyCeilingSql_IsEmptyWithoutACeiling_AndBoundsTheBucketWithOne()
     {
@@ -219,7 +218,6 @@ public sealed class ViewerHourlyWindowEdgesTests
         Assert.Contains("per-caller detail, spills and min/max CPU and duration are not kept", io, StringComparison.Ordinal);
     }
 
-
     [Fact]
     public async Task ObserveAsync_SwallowsTheProbesFault_SoOnlyTheGridReadsExceptionPropagates()
     {
@@ -232,6 +230,5 @@ public sealed class ViewerHourlyWindowEdgesTests
 
         await ViewerDataService.ObserveAsync(Task.CompletedTask);
     }
-
 
 }
