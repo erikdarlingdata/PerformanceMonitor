@@ -212,6 +212,19 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         await AssertEveryStatementAsync(postgres, Newest, Newest.AddHours(1), ct, (24_700 / 3600d, null, 24_700));
     });
 
+    /// <summary>
+    /// #13895: a busy server's open interval with one short query in it. The short row gives the sum 20 decimals, and the scaling to the whole interval
+    /// must not add to them: a rate over 792 ms a second with 26 decimals does not fit a .NET decimal, and the read of the whole trend fails.
+    /// </summary>
+    [Fact]
+    public Task ABusyOpenInterval_WithAShortQueryInIt_IsReadByEveryStatement() => WithStoreAsync(async (connection, postgres, ct) =>
+    {
+        await SeedAsync(connection, ct, Newest.AddMinutes(5), 81, Newest, 1, 1000);
+        await SeedAsync(connection, ct, Newest.AddSeconds(3067), 82, Newest, 3_000_000, 1000, queryId: 8L);
+        await CopyToIntervalTableAsync(connection, ct);
+        await AssertEveryStatementAsync(postgres, Newest, Newest.AddHours(1), ct, (3_000_001 / 3067d, 3067, 3_000_001));
+    });
+
     private static string StampOf(DateTime utc) => PerformanceMonitor.Collectors.QueryStoreOpenIntervalState.Format(utc);
 
     /// <summary>Stores a database's stamp of the last read of its running interval. Nothing for null.</summary>
@@ -258,7 +271,8 @@ FROM query_store_stats
 WHERE server_id = $1
 ON CONFLICT DO NOTHING", ServerId);
 
-    /// <summary>All five trend statements give <paramref name="expected"/>. The viewer's own two return rates only.</summary>
+    /// <summary>All five trend statements give <paramref name="expected"/>. The viewer's own two return rates only. Every seed runs for 1 ms, so the milliseconds
+    /// per second are the executions per second.</summary>
     private static async Task AssertEveryStatementAsync(
         NpgsqlDataSource postgres, DateTime start, DateTime end, CancellationToken ct, params (double? Rate, double? Covered, long Executions)[] expected)
     {
@@ -267,6 +281,7 @@ ON CONFLICT DO NOTHING", ServerId);
         {
             var points = await DarlingTrendReader.GetQueryStoreDurationTrendAsync(postgres, ServerId, start, end, route, DatabaseFilter.All, ct);
             Check(points.Select(p => (p.ExecutionsPerSecond, p.PartialCoveredSeconds, p.ExecutionCount)));
+            CheckDuration(points.Select(p => p.Value));
         }
 
         await using (var hourly = postgres.CreateCommand(QueryStoreTrendHourlyRead.PointsSql))
@@ -276,13 +291,16 @@ ON CONFLICT DO NOTHING", ServerId);
             hourly.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = [] });
             hourly.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = Enumerable.Range(0, 5).Select(h => start.AddHours(h)).ToArray() });
             var points = new List<(double?, double?, long?)>();
+            var durations = new List<double?>();
             await using var reader = await hourly.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
                 points.Add((reader.IsDBNull(2) ? null : reader.GetDouble(2), reader.IsDBNull(4) ? null : reader.GetDouble(4), reader.GetInt64(3)));
+                durations.Add(reader.IsDBNull(1) ? null : reader.GetDouble(1));
             }
 
             Check(points);
+            CheckDuration(durations);
         }
 
         foreach (var table in new[] { false, true })
@@ -296,14 +314,19 @@ ON CONFLICT DO NOTHING", ServerId);
 
             command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
             var rates = new List<double?>();
+            var durations = new List<double?>();
             await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
                 rates.Add(reader.IsDBNull(2) ? null : Convert.ToDouble(reader.GetValue(2)));
+                durations.Add(reader.IsDBNull(1) ? null : Convert.ToDouble(reader.GetValue(1)));
             }
 
             Assert.Equal(expected.Select(e => Rounded(e.Rate)), rates.Select(Rounded));
+            CheckDuration(durations);
         }
+
+        void CheckDuration(IEnumerable<double?> durations) => Assert.Equal(expected.Select(e => Rounded(e.Rate)), durations.Select(Rounded));
 
         void Check(IEnumerable<(double? Rate, double? Covered, long? Executions)> points) =>
             Assert.Equal(expected.Select(e => (Rounded(e.Rate), e.Covered, (long?)e.Executions)), points.Select(p => (Rounded(p.Rate), p.Covered, p.Executions)));
@@ -385,13 +408,13 @@ VALUES ($1, $2, $3, 'query_store', $4, $5, $6, 0, $7)",
 
     private static async Task SeedAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime collectionTime, long intervalId,
-        DateTime intervalStart, long executions, long avgDurationUs, string database = Db, int hours = 1) =>
+        DateTime intervalStart, long executions, long avgDurationUs, string database = Db, int hours = 1, long queryId = 7L) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO query_store_stats
     (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id,
      execution_type_desc, execution_count, avg_duration_us, runtime_stats_interval_id, interval_start_time_utc, interval_end_time_utc)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(collectionTime), ServerId, ServerName,
-            database, 7L, 9L, "Regular", executions, avgDurationUs, intervalId,
+            database, queryId, 9L, "Regular", executions, avgDurationUs, intervalId,
             DarlingMcpTestData.Naive(intervalStart), DarlingMcpTestData.Naive(intervalStart.AddHours(hours)));
 }

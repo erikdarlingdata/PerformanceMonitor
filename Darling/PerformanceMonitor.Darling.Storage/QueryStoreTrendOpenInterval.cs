@@ -127,8 +127,9 @@ per_database AS
         w.interval_end_time_utc,
         w.snapshot_time,
         w.executions AS stored_executions,
-        CASE WHEN w.rated_seconds > 0 AND w.rated_seconds <> w.longest_seconds THEN w.duration_ms * w.longest_seconds / w.rated_seconds ELSE w.duration_ms END AS duration_ms,
-        CASE WHEN w.rated_seconds > 0 AND w.rated_seconds <> w.longest_seconds THEN w.executions * w.longest_seconds / w.rated_seconds ELSE w.executions END AS executions,
+        /* A numeric product takes the decimals of both factors, and a rate with 26 of them is too wide for a .NET decimal. */
+        CASE WHEN w.rated_seconds > 0 AND w.rated_seconds <> w.longest_seconds THEN w.duration_ms::double precision * w.longest_seconds / w.rated_seconds ELSE w.duration_ms END AS duration_ms,
+        CASE WHEN w.rated_seconds > 0 AND w.rated_seconds <> w.longest_seconds THEN w.executions::double precision * w.longest_seconds / w.rated_seconds ELSE w.executions END AS executions,
         CASE WHEN w.covered_seconds < w.own_seconds THEN w.covered_seconds END AS open_covered_seconds
     FROM
     (
