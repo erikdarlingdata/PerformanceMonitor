@@ -156,7 +156,7 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
                 Assert.Contains(gap, verdict.Sentence, StringComparison.Ordinal);
                 Assert.DoesNotContain(WatchedRange.DefaultTime(Start), verdict.Sentence, StringComparison.Ordinal);
                 Assert.DoesNotContain(WatchedRange.DefaultTime(End), verdict.Sentence, StringComparison.Ordinal);
-                Assert.Equal(!overRows, verdict.Sentence.Contains("found", StringComparison.Ordinal));
+                Assert.Equal(!overRows, verdict.Sentence!.Contains("found", StringComparison.Ordinal));
             }
         }
 
