@@ -232,10 +232,11 @@ public static class WaitDrillDownHelper
     {
         WaitCategory.Correlated => $"Queries active during {waitType} spike",
         WaitCategory.Uncapturable => $"Queries active during {waitType} waits",
+        WaitCategory.Chain => $"Blocking behind {waitType} waits",
         _ => $"Queries experiencing {waitType}",
     };
 
-    /// <summary>The window's banner: what the description under the grid does not say (#13833). Empty for a filtered wait.</summary>
+    /// <summary>The window's banner: what the summary line above it does not say (#13833). Empty for a filtered wait.</summary>
     public static string BannerText(string waitType, WaitCategory category) => category switch
     {
         WaitCategory.Correlated => $"The rows are not picked by wait type, so a row here may not have waited on {waitType}.",
@@ -257,19 +258,19 @@ public static class WaitDrillDownHelper
         return waitType switch
         {
             "SOS_SCHEDULER_YIELD" =>
-                new(WaitCategory.Correlated, "CpuTimeMs", "CPU pressure — all queries active during this period, highest CPU first"),
+                new(WaitCategory.Correlated, "CpuTimeMs", "CPU pressure — queries active during this period, whatever they wait on, highest CPU first"),
             "WRITELOG" =>
-                new(WaitCategory.Correlated, "Writes", "Transaction log writes — all queries active during this period, highest writes first"),
+                new(WaitCategory.Correlated, "Writes", "Transaction log writes — queries active during this period, whatever they wait on, highest writes first"),
             "CXPACKET" or "CXCONSUMER" =>
-                new(WaitCategory.Correlated, "Dop", "Parallelism — all queries active during this period, highest DOP first"),
+                new(WaitCategory.Correlated, "Dop", "Parallelism — queries active during this period, whatever they wait on, highest DOP first"),
             "RESOURCE_SEMAPHORE" or "RESOURCE_SEMAPHORE_QUERY_COMPILE" =>
-                new(WaitCategory.Correlated, "GrantedQueryMemoryGb", "Memory grant pressure — all queries active during this period, highest granted memory first"),
+                new(WaitCategory.Correlated, "GrantedQueryMemoryGb", "Memory grant pressure — queries active during this period, whatever they wait on, highest granted memory first"),
             "THREADPOOL" =>
-                new(WaitCategory.Uncapturable, "CpuTimeMs", "Thread pool starvation — all queries active during this period, highest CPU first"),
+                new(WaitCategory.Uncapturable, "CpuTimeMs", "Thread pool starvation — queries active during this period, whatever they wait on, highest CPU first"),
             "LATCH_EX" or "LATCH_UP" =>
-                new(WaitCategory.Correlated, "CpuTimeMs", "Latch contention — all queries active during this period, highest CPU first"),
+                new(WaitCategory.Correlated, "CpuTimeMs", "Latch contention — queries active during this period, whatever they wait on, highest CPU first"),
             _ when waitType.StartsWith("PAGEIOLATCH_", StringComparison.OrdinalIgnoreCase) =>
-                new(WaitCategory.Correlated, "Reads", "Disk I/O — all queries active during this period, highest reads first"),
+                new(WaitCategory.Correlated, "Reads", "Disk I/O — queries active during this period, whatever they wait on, highest reads first"),
             _ when waitType.StartsWith("LCK_M_", StringComparison.OrdinalIgnoreCase) =>
                 new(WaitCategory.Chain, "", "Lock contention — showing head blockers"),
             _ =>

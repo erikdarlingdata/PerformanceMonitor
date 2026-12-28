@@ -1109,7 +1109,7 @@ function waitLinkCell(server, row, timeKey) {
   const btn = el("button", {
     type: "button",
     class: "wait-link",
-    title: "Show the active queries waiting on " + wait.trim() + (tMs == null ? "" : " around this time"),
+    title: "Open the active queries drill-down on " + wait.trim() + (tMs == null ? "" : " around this time"),
     text: wait,
   });
   btn.addEventListener("click", async () => {

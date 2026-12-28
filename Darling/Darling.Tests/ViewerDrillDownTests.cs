@@ -258,8 +258,13 @@ public sealed class ViewerDrillDownTests
     {
         var classification = Classify(waitType);
         var figure = RankedCutText(classification.SortProperty, 1, 2).Split("highest ")[1].Split(" of ")[0];
-        Assert.Contains(figure, classification.Description, StringComparison.Ordinal);
+        Assert.Contains("highest " + figure, classification.Description, StringComparison.Ordinal);
     }
+
+    /// <summary>#13833: the rows of a lock wait can be the blockers, which do not have the wait.</summary>
+    [Fact]
+    public void HeaderText_OfALockWait_DoesNotSayTheRowsHaveTheWait() =>
+        Assert.NotEqual(HeaderText("ASYNC_NETWORK_IO", WaitCategory.Filtered).Replace("ASYNC_NETWORK_IO", "LCK_M_X", StringComparison.Ordinal), HeaderText("LCK_M_X", WaitCategory.Chain));
 
     [Fact]
     public void SortByProperty_OrdersDescendingByTheClassifiedMetric()

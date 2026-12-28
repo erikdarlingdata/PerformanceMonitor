@@ -84,7 +84,7 @@ public sealed class WebWaitQueriesLinkBehaviourTests
         Assert.False(call.GetProperty("redraw").GetBoolean()); // the router rebuilds the page, not a panel redraw
         Assert.Equal("LCK_M_X", r.GetProperty("taskFilter").GetString());
         Assert.Equal("#/server/A/queries", r.GetProperty("taskHash").GetString());
-        Assert.Equal("Show the active queries waiting on LCK_M_X around this time", r.GetProperty("taskTitle").GetString());
+        Assert.Equal("Open the active queries drill-down on LCK_M_X around this time", r.GetProperty("taskTitle").GetString());
     }
 
     [Fact]
