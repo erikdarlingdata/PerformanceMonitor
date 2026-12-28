@@ -1590,6 +1590,27 @@ public sealed class ViewerOlderAnswerTests
 
     private static SchedulerIssueRow NewIssue() => new(new SchedulerIssueRecord { EventTime = Day });
 
+    /// <summary>#13957: another range takes the note over the statement grid with its rows: it counts evictions of the range before.</summary>
+    [Fact]
+    public void AnotherRange_TakesTheStatementsNoteWithTheRows() => RunThemed(() =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        ((TabControl)tab.FindName("InnerTabs")).SelectedItem = tab.FindName("PgActivityTab");
+        var grid = (DataGrid)tab.FindName("PgTopQueriesGrid");
+        var note = (TextBlock)tab.FindName("PgStatementsNote");
+        tab.ShowPickedChoice();
+        grid.ItemsSource = new[] { new object() };
+        note.Text = "evicted 3 times";
+
+        tab.ShowPickedChoice();
+        Assert.Equal("evicted 3 times", note.Text); // the same range keeps both
+
+        ((TimeRangePicker)tab.FindName("RangePicker")).Value = TimeRangePresets.Find("1w")!;
+        tab.ShowPickedChoice();
+        Assert.Equal((true, ""), (EmptyState.IsShowingLoading(grid), note.Text));
+        return Task.CompletedTask;
+    });
+
     /// <summary>#13502: a drag on the Active Queries strip during a slower refresh keeps its rows.</summary>
     [Fact]
     public void AnOlderActiveQueriesRefresh_LeavesTheRowsOfTheDrag() => RunThemed(async () =>

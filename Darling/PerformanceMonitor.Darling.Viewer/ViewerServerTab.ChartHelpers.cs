@@ -31,6 +31,11 @@ public partial class ViewerServerTab
     {
         ClearOlderNotLoadedTexts();
         FirstPaint.Show((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+        /* #13957: the note over the statement grid counts evictions of the range of its rows, so it goes when they do. */
+        if (EmptyState.IsShowingLoading(PgTopQueriesGrid) || EmptyState.IsShowingLoading(PgTopFingerprintsGrid))
+        {
+            EmptyState.SetMessage(PgStatementsNote, "");
+        }
     }
 
     /// <summary>What a person has picked now: the range, the databases and the query tag. A range that slides with now stays the same choice.</summary>
