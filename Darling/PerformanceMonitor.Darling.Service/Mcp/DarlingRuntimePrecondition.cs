@@ -465,10 +465,8 @@ SELECT COALESCE(
     }
 
     /// <summary>
-    /// The <c>not_collected</c> envelope for a named PostgreSQL database that no run looks at (#13451), because the server's Excluded
-    /// Databases list names it, its newest database list at the window's end does not, or the schedule of <paramref name="collectorName"/> names other databases. An excluded database is <c>unavailable</c> for a past
-    /// window, and so is one that <see cref="DarlingPgExtensionAvailabilityReader.DatabaseNotReadInWindowSql"/> finds unread in the window (#13617). Null for no name, a collected
-    /// database or a server with no list yet.
+    /// The <c>not_collected</c> envelope for a named PostgreSQL database that no run looks at (#13451), or <c>unavailable</c> when the store
+    /// cannot say so for a past window (#13617). Null for no name, a collected database or a server with no database list yet.
     /// A server-wide clean run proves nothing for such a database, so call it before <see cref="CleanRunInWindowAsync"/>.
     /// </summary>
     public static async Task<string?> DatabaseNotCollectedAsync(

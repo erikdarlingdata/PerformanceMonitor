@@ -60,9 +60,7 @@ public partial class WaitDrillDownWindow : Window
         Title = $"Wait Drill-Down: {waitType}";
 
         var classification = Classify(waitType);
-        HeaderText.Text = classification.Category == WaitCategory.Correlated
-            ? $"Queries active during {waitType} spike"
-            : $"Queries experiencing {waitType}";
+        HeaderText.Text = WaitDrillDownHelper.HeaderText(waitType, classification.Category);
 
         Loaded += async (_, _) => await LoadDataAsync();
         ThemeManager.ThemeChanged += OnThemeChanged;
@@ -148,7 +146,7 @@ public partial class WaitDrillDownWindow : Window
             }
 
             _filterManager.UpdateData(waiters);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(waiters)}, No blocking chains found, showing waiters{Appended(chains.CutText())}";
+            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {NoChainDescription}, {GetTimeRangeDescription(waiters)}, No blocking chains found, showing waiters{Appended(chains.CutText())}";
             return;
         }
 
@@ -181,19 +179,18 @@ public partial class WaitDrillDownWindow : Window
     {
         if (classification.Category == WaitCategory.Uncapturable)
         {
-            WarningText.Text = $"{_waitType} waiters may not appear in snapshots. Showing all queries in this range.";
+            WarningText.Text = BannerText(_waitType, classification.Category);
             WarningText.ToolTip = "These sessions may lack assigned worker threads.";
             WarningBanner.Visibility = Visibility.Visible;
         }
         else if (classification.Category == WaitCategory.Correlated)
         {
-            WarningText.Text = $"{_waitType} waits are too brief to appear in query snapshots. " +
-                               "Showing all queries active during this period, sorted by the most correlated metric.";
+            WarningText.Text = BannerText(_waitType, classification.Category);
             ShowInfoBanner();
         }
         else if (classification.Category == WaitCategory.Chain)
         {
-            WarningText.Text = $"Showing head blockers (the cause of {_waitType} waits), not the waiting sessions themselves.";
+            WarningText.Text = BannerText(_waitType, classification.Category);
             ShowInfoBanner();
         }
     }

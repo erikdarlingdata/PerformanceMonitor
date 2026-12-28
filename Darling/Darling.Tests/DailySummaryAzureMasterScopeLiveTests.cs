@@ -86,9 +86,9 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
             async Task Bpr(int id, string name, DateTime day, int waitMs, string db, int minute = 0) =>
                 await Exec(connection, "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid, blocking_status, database_name) VALUES ($1,$2,$3,$4,$2,$5,60,70,'suspended',$6)",
                     ct, CollectionIdGenerator.Next(), day.AddHours(12).AddMinutes(minute), id, name, waitMs, db);
-            async Task Dmv(int id, string name, DateTime day, int waitMs) =>
-                await Exec(connection, "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status) VALUES ($1,$2,$3,$4,$2,'master',70,60,$5,'suspended')",
-                    ct, CollectionIdGenerator.Next(), day.AddHours(13), id, name, waitMs);
+            async Task Dmv(int id, string name, DateTime day, int waitMs, string db = "master") =>
+                await Exec(connection, "INSERT INTO dmv_blocking_snapshots (collection_id, collection_time, server_id, server_name, event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, blocking_status) VALUES ($1,$2,$3,$4,$2,$6,70,60,$5,'suspended')",
+                    ct, CollectionIdGenerator.Next(), day.AddHours(13), id, name, waitMs, db);
             async Task Dead(int id, string name, DateTime day, int minute, string? stamp, string xml) =>
                 await Exec(connection, "INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml, database_name) VALUES ($1,$2,$3,$4,$2,$5,$6)",
                     ct, CollectionIdGenerator.Next(), day.AddHours(14).AddMinutes(minute), id, name, xml, (object?)stamp ?? DBNull.Value);
@@ -104,6 +104,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
             for (var i = 0; i < 2; i++) await Bpr(MasterId, master, Day2, 400_000, "GP", minute: i);
             await Dmv(MasterId, master, Day2, 7_000);
             await Dmv(MasterId, master, Day2, 3_000);
+            await Dmv(MasterId, master, Day2, 9_000, "GP");
             /* Day 1 deadlocks: an own-database row; a master-stamped graph wholly in GP; a master-stamped mixed
                graph; a NULL-database graph wholly in GP. */
             await Dead(MasterId, master, Day1, 0, "Other", Graph("Other"));
@@ -149,14 +150,14 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
         Assert.Equal(4, unscoped[0].DeadlockCount);
         Assert.Equal(4, unscoped[0].BlockingEvents);
         Assert.Equal(600_000, unscoped[0].MaxBlockDurationMs);
-        /* #7028: the source is chosen per hour, so the unscoped day 2 counts its two report waits (hour 12) and its two DMV waits
+        /* #7028: the source is chosen per hour, so the unscoped day 2 counts its two report waits (hour 12) and its three DMV waits
            (hour 13, which holds no report). */
-        Assert.Equal(4, unscoped[1].BlockingEvents);
+        Assert.Equal(5, unscoped[1].BlockingEvents);
 
         Assert.Equal(2, scoped[0].DeadlockCount);
         Assert.Equal(1, scoped[0].BlockingEvents);
         Assert.Equal(2_000, scoped[0].MaxBlockDurationMs);
-        Assert.Equal(2, scoped[1].BlockingEvents);       // GP's reports drop out, the DMV fallback stands
+        Assert.Equal(2, scoped[1].BlockingEvents);       // GP's reports and snapshot drop out, the master's own snapshots stand
         Assert.Equal(7_000, scoped[1].MaxBlockDurationMs);
         Assert.NotEqual(unscoped[0].HealthBand, scoped[0].HealthBand);
         Assert.Equal(DailyHealthBand.Healthy, scoped[0].HealthBand);

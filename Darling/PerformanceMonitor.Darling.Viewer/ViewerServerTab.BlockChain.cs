@@ -90,7 +90,8 @@ public partial class ViewerServerTab
                 var reconstruction = BlockingChainReconstructor.Reconstruct(
                     rows, maxDepth: 50, maxPairs: 5000, stepBudget: 100_000, scopeByMonitorLoop: true);
                 return (BlockingChainViewerProjection.BuildModelForSession(
-                    reconstruction, monitorLoop, spid, ecid, ViewerTimeHelper.ForServerClockDisplay), rows.Count);
+                    reconstruction, monitorLoop, spid, ecid, ViewerTimeHelper.ForServerClockDisplay,
+                    BlockingChainReconstructor.ScopeOf(rows, row.DatabaseName)), rows.Count);
             });
 
             if (model == null)

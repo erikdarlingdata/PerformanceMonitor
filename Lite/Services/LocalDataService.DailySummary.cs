@@ -66,17 +66,17 @@ deadlocks AS (
 ),
 " + BlockingWaits.WaitsCteSql(
     BlockingWaits.SqlDialect.DuckDb, "bpr_waits",
-    @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms
-    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time < $3/*scope*/") + @" AS ev", reportCount: true) + "," + BlockingWaits.WaitsCteSql(
+    @"SELECT /*SCOPE:ev.*/ AS session_scope, blocked_spid, blocking_spid, event_time, wait_time_ms
+    FROM " + StoredEventCopies.BlockedProcessReports("server_id = $1 AND event_time >= $2 AND event_time < $3/*scope*/") + @" AS ev", new[] { "session_scope" }, reportCount: true) + "," + BlockingWaits.WaitsCteSql(
     BlockingWaits.SqlDialect.DuckDb, "dmv_waits",
-    @"SELECT blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms
+    @"SELECT /*SCOPE:*/ AS session_scope, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms
     FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3/*scope*/", reportCount: true) + "," + BlockingWaits.HourlyChosenWaitsSql(
-    "blk", "bpr_waits", "dmv_waits", "TIMESTAMP '2000-01-01'", dmvTimeColumn: "collection_time",
+    WHERE server_id = $1 AND collection_time >= $2 AND collection_time < $3/*scope*/", new[] { "session_scope" }, reportCount: true) + "," + BlockingWaits.HourlyChosenWaitsSql(
+    "blk", "bpr_waits", "dmv_waits", "TIMESTAMP '2000-01-01'", partitionColumns: new[] { "session_scope" }, dmvTimeColumn: "collection_time",
     dialect: BlockingWaits.SqlDialect.DuckDb, reportCount: true) + $@",
 bpr AS (
     /* #5644: counts WAITS, not report rows (BlockingWaits.WaitsCteSql, the definition the alert, the Overview tile
-       and the analysis fact share), bucketed on the day of the wait's longest report. Each hour takes its report waits
+       and the analysis fact share), bucketed on the day of the wait's longest report. Each hour of a session_scope takes its report waits
        when it has any, else its DMV snapshot waits (BlockingWaits.HourlyChosenWaitsSql), as Darling's summary does. */
     SELECT date_trunc('day', event_time) AS d, COUNT(*) AS c, MAX(wait_time_ms) AS max_wait_ms,
            CAST(SUM(wait_reports) AS BIGINT) AS reports, COUNT(*) FILTER (WHERE from_xe) AS xe_c
@@ -229,6 +229,7 @@ ORDER BY s.d";
 
         var cpuPlatformUtc = await CpuStampsArePlatformUtcAsync(serverId) ? "TRUE" : "FALSE";
 
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         async Task<List<DailySummaryRow>> ReadAsync(string queriesSource)
         {
             using var connection = await OpenConnectionAsync();
@@ -237,7 +238,7 @@ ORDER BY s.d";
             var sql = scoped
                 ? DailySummaryRangeSql.Replace("/*scope*/", SeparatelyMonitoredScope.BprFilter(separate, 4))
                 : DailySummaryRangeSql;
-            command.CommandText = sql.Replace(DailyQueriesSourceMarker, queriesSource, StringComparison.Ordinal)
+            command.CommandText = ApplySessionScope(sql, perDatabase).Replace(DailyQueriesSourceMarker, queriesSource, StringComparison.Ordinal)
                 .Replace(CpuPlatformUtcMarker, cpuPlatformUtc, StringComparison.Ordinal);
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = fromDate.Date });

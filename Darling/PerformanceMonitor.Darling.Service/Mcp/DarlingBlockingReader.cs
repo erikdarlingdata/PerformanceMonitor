@@ -179,7 +179,7 @@ internal static class DarlingBlockingReader
     /// upper limit so a late-collected event still lists. Columns 35 and 36 (#5236) are the store key.
     /// <para>Do not project the plan columns here: in a compressed chunk every named column is decompressed and then sorted,
     /// which spills. The flags come from <see cref="BlockedPlanFlagsSql"/> for the page's rows only.</para></summary>
-    private const string BlockedProcessReportsBody = """
+    private static string BlockedProcessReportsBody => """
         SELECT
             event_time,
             database_name,
@@ -219,7 +219,7 @@ internal static class DarlingBlockingReader
             collection_time,
             blocked_report_id,
             blocking_open_transaction_count,
-        """ + "\n    " + BlockingWaits.SelfWaitSql + " AS self_wait\n" + """
+        """ + "\n    " + BlockingWaits.SelfWaitSql + " AS self_wait,\n    " + SnapshotSessionScope.OfRow("") + " AS session_scope\n" + """
         FROM blocked_process_reports
         WHERE server_id = $1
         AND   event_time > $2
@@ -276,7 +276,8 @@ internal static class DarlingBlockingReader
             blocking_last_request_end_time,
             blocking_open_transaction_count,
             blocking_tran_log_bytes_used,
-            {{BlockingWaits.SelfWaitSql}} AS self_wait
+            {{BlockingWaits.SelfWaitSql}} AS self_wait,
+            {{SnapshotSessionScope.OfRow("")}} AS session_scope
         FROM v_dmv_blocking_snapshots
         WHERE server_id = $1
         AND   collection_time > $2
@@ -431,7 +432,7 @@ internal static class DarlingBlockingReader
     }
 
     /// <summary>Maps one row of <see cref="BlockedProcessReportsSql"/> / <see cref="BlockedProcessReportsWithXmlSql"/>
-    /// (39 columns, in the SELECT's order; columns 35 and 36 are the row's store key, #5236, and the plan flags stay false until
+    /// (in the SELECT's order; columns 35 and 36 are the row's store key, #5236, and the plan flags stay false until
     /// <see cref="ReadBlockedPlanFlagsAsync"/> fills them for a page). One mapper for both, so the with-XML
     /// variant cannot drift a column from the unfiltered one.</summary>
     internal static BlockedProcessReadRow MapXeRow(DbDataReader reader, ServerClock clock)
@@ -479,6 +480,7 @@ internal static class DarlingBlockingReader
             BlockingOpenTransactionCount = reader.IsDBNull(37) ? null : reader.GetInt32(37),
             /* #10168: the self_wait column (BlockingWaits.SelfWaitSql), the counting reads' rule. */
             SelfWait = !reader.IsDBNull(38) && reader.GetBoolean(38),
+            SessionScope = reader.IsDBNull(39) ? "" : reader.GetString(39),
         };
         ClearSentinelStamps(row);
         return row;
@@ -561,7 +563,7 @@ internal static class DarlingBlockingReader
         }
     }
 
-    /// <summary>Maps one row of <see cref="DmvBlockingSnapshotsSql"/> (25 columns, in the SELECT's order).</summary>
+    /// <summary>Maps one row of <see cref="DmvBlockingSnapshotsSql"/> (in the SELECT's order).</summary>
     internal static BlockedProcessReadRow MapDmvRow(DbDataReader reader, ServerClock clock)
     {
         return new BlockedProcessReadRow
@@ -592,6 +594,7 @@ internal static class DarlingBlockingReader
             BlockingOpenTransactionCount = reader.IsDBNull(22) ? null : reader.GetInt32(22),
             BlockingTranLogBytesUsed = reader.IsDBNull(23) ? null : reader.GetInt64(23),
             SelfWait = !reader.IsDBNull(24) && reader.GetBoolean(24),
+            SessionScope = reader.IsDBNull(25) ? "" : reader.GetString(25),
             Source = BlockedProcessAlertRow.DmvSnapshotSource,
         };
     }

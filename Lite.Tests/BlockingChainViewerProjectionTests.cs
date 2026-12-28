@@ -1,5 +1,6 @@
 using System;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Common;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -40,6 +41,29 @@ public class BlockingChainViewerProjectionTests
         var shown = BlockingChainViewerProjection.BuildModelForSession(reconstruction, 1, 58, 0, t => t.AddHours(7))!;
         Assert.Equal(apexTran.AddHours(7), shown.Roots[0].TranStarted);
         Assert.Equal(victimTran.AddHours(7), Assert.Single(shown.Roots[0].Children).TranStarted);
+    }
+
+    /// <summary>
+    /// The clicked row's database picks its own chain when two databases of an Azure SQL Database server hold the same session ids
+    /// at the same time (#13667). Rows without a scope (every other engine) ignore the database.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheClickedRowsDatabase_PicksItsOwnChain(bool perDatabase)
+    {
+        BlockingPairRow Row(string database, int blocked, int blocking) => new()
+        {
+            EventTime = new DateTime(2026, 5, 22, 10, 0, 0), DatabaseName = database, SessionScope = perDatabase ? database : string.Empty,
+            BlockedSpid = blocked, BlockingSpid = blocking, WaitTimeMs = 1000, MonitorLoop = -1,
+        };
+        var rows = new[] { Row("SalesDb", 90, 82), Row("StockDb", 95, 90) };
+        var reconstruction = BlockingChainReconstructor.Reconstruct(rows, 50, 5000, 100_000, scopeByMonitorLoop: true);
+
+        BlockingChainModel Clicked(string database) => BlockingChainViewerProjection.BuildModelForSession(
+            reconstruction, -1, 90, 0, scope: BlockingChainReconstructor.ScopeOf(rows, database))!;
+        Assert.Equal(82, Clicked("SalesDb").Roots[0].Spid);
+        Assert.Equal(perDatabase ? 90 : 82, Clicked("StockDb").Roots[0].Spid);
     }
 
     /// <summary>

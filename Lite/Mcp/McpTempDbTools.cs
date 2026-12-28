@@ -36,11 +36,11 @@ public sealed class McpTempDbTools
             if (points.Count == 0)
             {
                 /* #7005: the window notice (an empty answer only; not_collected and precondition say their own cause). */
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(
+                return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithEmptyWindowNoticeAsync(
                     await McpEngineCapability.NotCollectedStatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats", awsRdsKind: AwsRdsKind.None)
                         ?? await McpRuntimePrecondition.StatusAsync(dataService, resolved.ServerId, resolved.DisplayName, "tempdb_stats", range: (windowEnd.AddHours(-hours_back), windowEnd))
                         ?? McpHelpers.Status("unavailable", "No TempDB data available."),
-                    dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "tempdb_stats");
+                    dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "tempdb_stats"));
             }
 
             /* #8881, #10350: the holder as of the window's newest collection, plus the worst historical log-pressure holder in the window so a cleared spike does not vanish. */
@@ -48,9 +48,9 @@ public sealed class McpTempDbTools
             var peakHolder = await dataService.GetPeakTempDbLogHolderAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
             /* #10369: the peak ranks by percent first, so it may be a spike with no holder columns. The worst row that has a holder is read only then, since a peak that has one already is it. */
             var worstHolder = TempDbLogHolderLine.HasHolder(peakHolder) ? peakHolder : await dataService.GetWorstTempDbLogHolderAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd);
-            return await McpQueryTools.WithDataWindowNoticeAsync(
+            return await McpMasterFigures.WithNoteAsync(dataService, serverManager, resolved.ServerId, await McpQueryTools.WithDataWindowNoticeAsync(
                 TrendPayloads.TempDbTrend(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, newestHolder, peakHolder, worstHolder),
-                dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "tempdb_stats");
+                dataService, QueryWindowRelation.TempDbStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "tempdb_stats"));
         }
         catch (Exception ex)
         {

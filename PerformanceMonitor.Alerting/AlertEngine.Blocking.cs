@@ -29,7 +29,8 @@ public sealed partial class AlertEngine
     ///
     /// <para><c>dmv_blocking_snapshot</c> writes rows only while something is blocked, so a snapshot more than
     /// <see cref="BlockingWaitEpisodeGapFactor"/> cadences after the last counted one restarts a partial streak. An open
-    /// incident holds until a fresh snapshot under the bar or a stale one resolves it.</para>
+    /// incident holds until a fresh snapshot under the bar or a stale one resolves it. On Azure SQL Database a run that did not
+    /// read the blocked databases does not count either way (<see cref="BlockingWaitStreakWaits"/>).</para>
     /// </summary>
     public const int BlockingWaitBreachSamples = 3;
 
@@ -126,7 +127,7 @@ public sealed partial class AlertEngine
     private EventAlertStanding.Verdict JudgeEventClear(
         string key, string metric, IReadOnlyList<string> collectors, DateTime now, string subject,
         Func<AlertEventSource, bool> stillCounts, Func<IReadOnlyList<AlertEventSource>, bool> holdsBar,
-        bool readsEachDatabase = false, IReadOnlyList<string>? excludedDatabases = null)
+        bool readsEachDatabase = false, IReadOnlyList<string>? excludedDatabases = null, IReadOnlyList<CollectorReads>? reads = null)
     {
         var sources = _openEventSources.GetValueOrDefault((key, metric), []).Where(stillCounts).ToList();
         if (sources.Count == 0 || !holdsBar(sources))
@@ -135,9 +136,22 @@ public sealed partial class AlertEngine
         }
 
         return EventAlertStanding.Judge(
-            sources, _readAdapter.GetCollectorReads(key, collectors), _eventClearDueSince.GetOrAdd((key, metric), now), now, subject,
+            sources, reads ?? _readAdapter.GetCollectorReads(key, collectors), _eventClearDueSince.GetOrAdd((key, metric), now), now, subject,
             readsEachDatabase, d => DatabaseNamePattern.MatchesAny(excludedDatabases ?? [], d));
     }
+
+    /// <summary>
+    /// True when a partial Blocking Wait Time streak waits because no run read a database of its last counted snapshot since (#13667), for at
+    /// most <see cref="EventAlertStanding.StaleIncidentMinutes"/> up to <paramref name="until"/>. <paramref name="snapshot"/> is the snapshot over
+    /// the bar that is judged now, or null for a quiet or stale one.
+    /// </summary>
+    private bool BlockingWaitStreakWaits(string key, CollectorReads? reads, DateTime? snapshot, DateTime until) =>
+        reads is not null
+        && _blockingWaitPersistence.TryGetValue(key, out var record) && !record.State.Firing && record.State.ConsecutiveBreaches > 0
+        && _lastBlockingWaitBreach.TryGetValue(key, out var last) && last.SnapshotTime == record.LastObservedSampleUtc
+        && last.Databases.Count > 0
+        && until - last.SnapshotTime <= TimeSpan.FromMinutes(EventAlertStanding.StaleIncidentMinutes)
+        && last.Databases.All(d => EventAlertStanding.NotReadSince(reads, d, last.SnapshotTime, snapshot));
 
     /* ---------------- blocking (Lite AlertEngine.cs:116-194) ---------------- */
 
@@ -256,7 +270,7 @@ public sealed partial class AlertEngine
                 {
                     /* The alert keeps its watermark, wait marks and occurrence counts. The wait gate below judges its own snapshot. */
                     await SaveClearWaitingAsync(key, BlockingWatermarkMetric, BlockingClearWaitingMetric);
-                    await CheckBlockingWaitAsync(key, serverName, serverId, fingerprintServer, now, alertCooldown, suppressed, blockingRows, excludedDatabases, ct);
+                    await CheckBlockingWaitAsync(key, serverName, serverId, fingerprintServer, now, alertCooldown, suppressed, blockingRows, excludedDatabases, isAzureSqlDb, ct);
                     return;
                 }
 
@@ -395,7 +409,7 @@ public sealed partial class AlertEngine
                 var holdContext = AlertContextBuilders.BuildBlockingContext(
                     fingerprintServer, blockingRows, excludedDatabases, blockingOccurrences.Decorate);
                 holdContext = AlertSampleAge.Stamp(holdContext, "blocked process", AlertSampleAge.Newest(blockingRows.Select(r => r.EventTime)), now);
-                var chain = BlockingPageRule.LongestChain(blockingEvents.Select(e => (e.BlockedSpid, e.BlockingSpid)));
+                var chain = BlockingPageRule.LongestChain(blockingEvents.Select(e => (e.SessionScope, e.BlockedSpid, e.BlockingSpid)));
                 var holdReason = BlockingPageRule.HoldReason(effectiveBlockingCount, worstBlockingWaitMs, chain);
                 await FireAsync(new AlertOutcome(
                     key, serverName, "Blocking Detected",
@@ -414,7 +428,7 @@ public sealed partial class AlertEngine
            processes it can't answer for blocking snapshots either, and firing a wait alert with no
            incident content is worse than skipping the sweep (state untouched, same as every other
            check's failure shape). */
-        await CheckBlockingWaitAsync(key, serverName, serverId, fingerprintServer, now, alertCooldown, suppressed, blockingRows, excludedDatabases, ct);
+        await CheckBlockingWaitAsync(key, serverName, serverId, fingerprintServer, now, alertCooldown, suppressed, blockingRows, excludedDatabases, isAzureSqlDb, ct);
     }
 
     /* ---------------- blocking wait time (#1839) ---------------- */
@@ -427,7 +441,7 @@ public sealed partial class AlertEngine
     /// </summary>
     private async Task CheckBlockingWaitAsync(
         string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed,
-        List<BlockedProcessAlertRow>? blockingRows, IReadOnlyList<string> excludedDatabases, CancellationToken ct)
+        List<BlockedProcessAlertRow>? blockingRows, IReadOnlyList<string> excludedDatabases, bool isAzureSqlDb, CancellationToken ct)
     {
         int thresholdSeconds = Threshold(AlertThresholdKey.BlockingWaitSecondsThreshold, key);
         bool enabled = _settings.BlockingEnabled && thresholdSeconds > 0;
@@ -450,6 +464,8 @@ public sealed partial class AlertEngine
             return;
         }
 
+        /* Taken before the snapshot is read: a run that ends in between is then in the snapshot and not in the reads, never the reverse. */
+        var snapshotReads = isAzureSqlDb ? _readAdapter.GetCollectorReads(key, BlockingWaitCollectors)[0] : null;
         CurrentBlockingWaitResult? current;
         var readClock = Stopwatch.StartNew();
         try
@@ -483,6 +499,32 @@ public sealed partial class AlertEngine
         }
 
         long thresholdMs = (long)thresholdSeconds * 1000L;
+        bool breaching = current.TotalWaitMs >= thresholdMs;
+
+        /* On Azure SQL Database one run can miss the database that was blocked, so a quiet snapshot clears only after each database of the
+           last snapshots over the bar was read again (#13667). On every other engine one run reads the whole server. */
+        string? unread = null;
+        bool judgedByDatabase = false;
+        if ((!current.SnapshotIsFresh || !breaching)
+            && _blockingWaitPersistence.TryGetValue(key, out var openRecord) && openRecord.State.Firing
+            && _openEventSources.GetValueOrDefault((key, BlockingWaitPersistenceMetric), []).Any(s => isAzureSqlDb || !s.Unknown))
+        {
+            var clear = JudgeEventClear(key, BlockingWaitPersistenceMetric, BlockingWaitCollectors, now, "blocked wait",
+                s => isAzureSqlDb || !s.Unknown, sources => sources.Any(s => s.WorstWaitMs >= thresholdMs), isAzureSqlDb,
+                reads: snapshotReads is null ? null : [snapshotReads]);
+            if (clear.StaysOpen)
+            {
+                return;
+            }
+
+            unread = clear.Reason;
+            judgedByDatabase = true;
+        }
+
+        if ((!current.SnapshotIsFresh || !breaching) && BlockingWaitStreakWaits(key, snapshotReads, snapshot: null, now))
+        {
+            return;
+        }
 
         /* The snapshot collector writes rows only while something is blocked, so a snapshot older than three cycles ends the blocking once
            a later run found nothing to store (#13784). It has no sample time of its own, so it is observed with none, and only for a
@@ -496,8 +538,7 @@ public sealed partial class AlertEngine
             }
 
             /* The clear is due from the moment the snapshot went stale, which needs no state of its own across a restart. */
-            string? unread = null;
-            if (stalePrior.State.Firing && current.TotalWaitMs >= thresholdMs)
+            if (!judgedByDatabase && stalePrior.State.Firing && breaching)
             {
                 var verdict = EventAlertStanding.Judge(
                     [new AlertEventSource([], current.BlockedSessionCount, current.SnapshotTime, current.SnapshotTime)],
@@ -515,20 +556,14 @@ public sealed partial class AlertEngine
                 _blockingWaitPersistence, BlockingWaitPersistenceMetric, key, sampleUtc: null, breaching: false,
                 BlockingWaitBreachSamples, BlockingWaitClearSamples);
 
-            if (staleOutcome == PersistenceOutcome.Resolve && !suppressed)
+            if (staleOutcome == PersistenceOutcome.Resolve)
             {
-                await NotifyResolutionAsync(new AlertResolution(
-                    key, serverName, BlockingWaitPersistenceMetric,
-                    OpenEngineAlerts.BlockingWaitClearedTitle,
-                    unread is null
-                        ? $"{serverName}: Total blocked wait back under {thresholdSeconds}s"
-                        : $"{serverName}: Blocking Wait Time alert resolved - {unread}"), ct);
+                await ResolveAsync();
             }
 
             return;
         }
 
-        bool breaching = current.TotalWaitMs >= thresholdMs;
         bool singleSnapshot = breaching && current.TotalWaitMs >= thresholdMs * BlockingWaitSingleSnapshotMultiplier;
 
         /* CONSECUTIVE MEANS ADJACENT. A breaching snapshot that lands more than BlockingWaitEpisodeGapFactor
@@ -548,7 +583,8 @@ public sealed partial class AlertEngine
             && !priorRecord.State.Firing
             && priorRecord.State.ConsecutiveBreaches > 0
             && priorRecord.LastObservedSampleUtc is DateTime lastCounted
-            && current.SnapshotTime - lastCounted > TimeSpan.FromMinutes(cadenceMinutes * BlockingWaitEpisodeGapFactor))
+            && current.SnapshotTime - lastCounted > TimeSpan.FromMinutes(cadenceMinutes * BlockingWaitEpisodeGapFactor)
+            && !BlockingWaitStreakWaits(key, snapshotReads, current.SnapshotTime, current.SnapshotTime))
         {
             _blockingWaitPersistence[key] = new AlertPersistenceRecord(PersistenceState.Initial, priorRecord.LastObservedSampleUtc);
         }
@@ -563,9 +599,20 @@ public sealed partial class AlertEngine
         var (outcome, incidentOpen) = await ObservePersistenceAsync(
             _blockingWaitPersistence, BlockingWaitPersistenceMetric, key, current.SnapshotTime, breaching,
             singleSnapshot ? 1 : BlockingWaitBreachSamples, BlockingWaitClearSamples);
+        if (breaching && isAzureSqlDb)
+        {
+            _lastBlockingWaitBreach[key] = (current.SnapshotTime, current.BlockedDatabases);
+        }
 
         if (incidentOpen && breaching)
         {
+            if (current.BlockedDatabases.Count > 0)
+            {
+                /* The run's reads carry the snapshot's own time, so that time is the one a later read must pass. */
+                EventAlertStands(key, BlockingWaitPersistenceMetric, current.BlockedDatabases.Select(d => new AlertEventSource(
+                    [d], current.BlockedSessionCount, current.SnapshotTime, current.SnapshotTime, WorstWaitMs: current.TotalWaitMs)), now);
+            }
+
             if (!suppressed && CooldownElapsed(_lastBlockingWaitAlert, key, now, alertCooldown))
             {
                 var muteCtx = new AlertMuteContext { ServerName = serverName, ServerId = serverId, MetricName = BlockingWaitPersistenceMetric };
@@ -604,14 +651,22 @@ public sealed partial class AlertEngine
         else if (outcome == PersistenceOutcome.Resolve)
         {
             /* The falling edge, from the gate: produced exactly once, on the first fresh snapshot under the
-               bar while an incident is open (BlockingWaitClearSamples). Still gated on !suppressed, exactly
-               as before; `enabled` is true here by construction (the disabled arm returned above). */
+               bar while an incident is open (BlockingWaitClearSamples). `enabled` is true here by
+               construction (the disabled arm returned above). */
+            await ResolveAsync();
+        }
+
+        async Task ResolveAsync()
+        {
+            ForgetEventAlert(key, BlockingWaitPersistenceMetric);
             if (!suppressed)
             {
                 await NotifyResolutionAsync(new AlertResolution(
                     key, serverName, BlockingWaitPersistenceMetric,
                     OpenEngineAlerts.BlockingWaitClearedTitle,
-                    $"{serverName}: Total blocked wait back under {thresholdSeconds}s"), ct);
+                    unread is null
+                        ? $"{serverName}: Total blocked wait back under {thresholdSeconds}s"
+                        : $"{serverName}: Blocking Wait Time alert resolved - {unread}"), ct);
             }
         }
     }

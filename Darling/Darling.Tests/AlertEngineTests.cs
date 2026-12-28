@@ -187,10 +187,15 @@ public sealed class AlertEngineTests
             return collectors.Select(c => CollectorReadsOf?.Invoke(c) ?? new CollectorReads(c, DateTime.MaxValue, 1)).ToList();
         }
 
+        /// <summary>What happens while the snapshot is read, after its answer is taken.</summary>
+        public Action? DuringBlockingWaitRead { get; set; }
+
         public Task<CurrentBlockingWaitResult?> GetCurrentBlockingWaitAsync(string serverKey, CancellationToken cancellationToken = default)
         {
             BlockingWaitFetches++;
-            return Task.FromResult(BlockingWait);
+            var answer = BlockingWait;
+            DuringBlockingWaitRead?.Invoke();
+            return Task.FromResult(answer);
         }
 
         public Task<List<DeadlockAlertRow>> GetRecentDeadlocksAsync(string serverKey, int hoursBack, CancellationToken cancellationToken = default)
@@ -2186,6 +2191,111 @@ public sealed class AlertEngineTests
         {
             Assert.Contains(text, h.Resolutions[0].Message, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>
+    /// #13667: on Azure SQL Database one run can miss the database that was blocked, and a quiet snapshot of another database, or a stale one,
+    /// says nothing about it. The alert clears once that database was read. An engine whose run reads the whole server clears at once.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task BlockingWait_StaysOpenUntilTheBlockedDatabaseWasReadAgain(bool azure, bool stale)
+    {
+        var h = new Harness();
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingWaitSecondsThreshold = 60;
+        var blockedAt = h.Now.AddSeconds(-5);
+        var newestRun = blockedAt;
+        var shopRead = blockedAt;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, newestRun, 1,
+            azure ? new Dictionary<string, DateTime?> { ["shop"] = shopRead, ["ledger"] = newestRun } : null);
+        h.Adapter.BlockingWait = new CurrentBlockingWaitResult(blockedAt, 600_000, 2, true, 1) { BlockedDatabases = azure ? ["shop"] : [] };
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal("Blocking Wait Time", Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        h.Now = h.Now.AddMinutes(5);
+        newestRun = h.Now.AddSeconds(-5);
+        h.Adapter.BlockingWait = stale
+            ? h.Adapter.BlockingWait with { SnapshotIsFresh = false }
+            : new CurrentBlockingWaitResult(newestRun, 1_000, 1, true, 1) { BlockedDatabases = azure ? ["ledger"] : [] };
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal(azure ? 0 : 1, h.Resolutions.Count);
+
+        /* A run that ends while the snapshot is read is not in that snapshot, so it is no proof for this check. */
+        h.Adapter.DuringBlockingWaitRead = () => shopRead = newestRun;
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal(azure ? 0 : 1, h.Resolutions.Count);
+
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Single(h.Resolutions);
+    }
+
+    /// <summary>
+    /// #13667: a restart forgets which database was blocked. On Azure SQL Database the open alert then clears once every listed database was
+    /// read after the restart, or at the 30-minute limit. An engine whose run reads the whole server clears at once.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, 5, false)]
+    [InlineData(true, true, 5, true)]
+    [InlineData(true, false, 31, true)]
+    [InlineData(false, false, 5, true)]
+    public async Task BlockingWait_AfterARestart_ClearsOnceEveryDatabaseWasRead(bool azure, bool ledgerRead, int minutesLater, bool clears)
+    {
+        var h = new Harness();
+        h.Settings.BlockingEnabled = true;
+        h.Settings.BlockingWaitSecondsThreshold = 60;
+        var beforeRestart = h.Now.AddSeconds(-5);
+        var newestRun = beforeRestart;
+        var ledgerReadAt = beforeRestart;
+        h.Adapter.CollectorReadsOf = c => new CollectorReads(c, newestRun, 1,
+            azure ? new Dictionary<string, DateTime?> { ["shop"] = newestRun, ["ledger"] = ledgerReadAt } : null);
+        h.Adapter.BlockingWait = new CurrentBlockingWaitResult(beforeRestart, 600_000, 2, true, 1) { BlockedDatabases = azure ? ["shop"] : [] };
+        await h.Build().EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal("Blocking Wait Time", Assert.Single(h.Deliverer.Outcomes).MetricName);
+
+        /* The first check after the restart comes before any new run: the last snapshot is stale and nothing was read again. */
+        h.Now = h.Now.AddMinutes(5);
+        var restarted = h.Build();
+        h.Adapter.BlockingWait = h.Adapter.BlockingWait with { SnapshotIsFresh = false };
+        await restarted.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Empty(h.Resolutions);
+
+        h.Now = h.Now.AddMinutes(minutesLater);
+        newestRun = h.Now.AddSeconds(-5);
+        if (ledgerRead)
+        {
+            ledgerReadAt = newestRun;
+        }
+
+        await restarted.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal(clears ? 1 : 0, h.Resolutions.Count);
+    }
+
+    /// <summary>#13667: session 82 blocked in one database and session 82 blocking in another are two waits of one session each, not a chain.</summary>
+    [Theory]
+    [InlineData("shop", "ledger", 1)]
+    [InlineData("", "", 2)]
+    public async Task Blocking_TheLongestChain_StaysInsideOneSessionScope(string first, string second, int chain)
+    {
+        var h = NewDefaultsHarness();
+        h.Settings.BlockingCountThreshold = 2;
+        BlockedProcessAlertRow Row(int blocked, int blocking, string scope)
+        {
+            var row = TimedBlockingRow(blocked, 2_000);
+            row.BlockingSpid = blocking;
+            row.SessionScope = scope;
+            return row;
+        }
+
+        h.Adapter.Blocking.Add(Row(82, 60, first));
+        h.Adapter.Blocking.Add(Row(90, 82, second));
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var held = Assert.Single(h.Deliverer.Outcomes);
+        Assert.Contains($"longest chain {chain}", held.Hold!.Reason, StringComparison.Ordinal);
     }
 
     /* ---------------- blocking ---------------- */

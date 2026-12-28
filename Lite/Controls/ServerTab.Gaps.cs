@@ -56,7 +56,7 @@ public partial class ServerTab : UserControl
         return string.Join(" ", parts);
     }
 
-    internal async Task LoadQueryStoreRegressionsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    internal async Task<string?> LoadQueryStoreRegressionsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var databases = SelectedDatabaseFilter;
         try
@@ -79,13 +79,17 @@ public partial class ServerTab : UserControl
                 rows.Count, rows.Count > 0 ? rows[0].TotalCount : 0, shortBaseline ? ServerTimeHelper.FormatServerTime(dataStart) : null, leftOut);
             QueryStoreRegressionsCapNote.Visibility = QueryStoreRegressionsCapNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             await ShowGridNoteAsync(QueryStoreRegressionsGrid, "query_store", rows.Count, RegressionsEmptyText(hasBaseline, hasRecent), (baselineStart, endUtc));
+            return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] Query Store regressions read failed: {ex.Message}");
+            AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] Query Store regressions read failed: {ex.Message}");
+            var failure = ReadFailedText("the Query Store regressions", ex);
             QueryStoreRegressionsCapNote.Visibility = Visibility.Collapsed;
-            EmptyState.SetText(QueryStoreRegressionsGrid, "The regressions could not be read. See the log.");
+            BeginEmptyLoad(QueryStoreRegressionsGrid);
+            EmptyState.SetText(QueryStoreRegressionsGrid, failure);
             _regressionFilterMgr!.UpdateData(new List<QueryStoreRegressionRow>());
+            return SubTabNotRead(QueryStoreRegressionsSubTabIndex);
         }
     }
 

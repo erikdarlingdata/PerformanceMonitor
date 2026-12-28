@@ -113,7 +113,8 @@ internal static class ServerEntryRules
 
     /// <summary>
     /// The connection test <c>--add-server</c> runs, as the window's Test Connection does. Returns null when it connected,
-    /// otherwise the driver's message, which never carries the password.
+    /// otherwise the driver's message, which never carries the password. A test that connected leaves the engine edition it read in
+    /// <see cref="ServerConnection.TestedEngineEdition"/>.
     /// </summary>
     internal static async Task<string?> TestConnectionAsync(
         ServerConnection server, string? username, string? password, CancellationToken cancellationToken)
@@ -131,7 +132,7 @@ internal static class ServerEntryRules
             await connection.OpenAsync(cancellationToken);
             using var command = new SqlCommand(ServerManager.DetectionQueryText, connection);
             using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            await reader.ReadAsync(cancellationToken);
+            server.TestedEngineEdition = await reader.ReadAsync(cancellationToken) && !reader.IsDBNull(3) ? Convert.ToInt32(reader.GetValue(3)) : 0;
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

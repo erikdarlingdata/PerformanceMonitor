@@ -55,7 +55,7 @@ public sealed class WaitingTasksCollectorDefinitionTests
         });
 
         Assert.Contains("sys.dm_os_waiting_tasks", plan.Text, StringComparison.Ordinal);
-        Assert.Contains("AND d.name NOT IN (@excl_db_0)", plan.Text, StringComparison.Ordinal);
+        Assert.Contains("AND (d.name IS NULL OR d.name NOT IN (@excl_db_0))", plan.Text, StringComparison.Ordinal);
         Assert.Equal("SO", Assert.Single(plan.Parameters).Value);
     }
 

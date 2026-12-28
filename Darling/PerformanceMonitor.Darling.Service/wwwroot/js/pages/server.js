@@ -48,7 +48,7 @@
 import { keepScroll, refreshGridInPlace, replaceNodes } from "../refresh-in-place.js";
 import { hasLazyPanels, refreshLazyGrid, watchLazyGrid } from "../lazy-panels.js";
 import { keepLonePanelsWide } from "../panel-layout.js";
-import { el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, routeHash, clampTileDetails } from "../util.js";
+import { captionStrip, el, mount, apiGet, apiGetFleet, setChartDataStart, onPageLeave, bandClass, loadingStrip, noticeStrip, setActiveRange, setActiveDatabaseFilter, localTime, localizeIsoText, storeHash, routeHash, clampTileDetails } from "../util.js";
 import { forgetHeaderHeight, forgetNoteHeight, getDatabaseFilter, hasDatabaseFilter, isEngineEdition, isNoteHeight, isRememberedPostgres, isRememberedReason, rememberEngine, rememberEngineEdition, rememberHeaderHeight, rememberHeaderHeightAt, rememberNoteHeight, rememberReason, rememberedEngineEdition, rememberedHeaderHeight, rememberedHeaderHeightAt, rememberedNoteHeight, rememberedServerId, rememberServerId } from "../viewer-local.js";
 import { databaseFilterControl, databaseFilterUnavailable, closeDatabaseFilter, isDatabaseFilterOpen } from "./database-filter.js";
 import { setPanelSignal } from "../panels.js";
@@ -670,11 +670,26 @@ let tabNoteKey = null;
 /** Put the tab's note in `slot`, unless the note already there says the same: that node stays where it is (#11981). True when the note was drawn again. */
 function showTabNote(slot, tab, reach) {
   const note = tabNote(tab, reach, serverIsAurora(current.server));
-  const key = note ? note.textContent + "\u0000" + (tab.noteInfo || "") : "";
+  const master = masterFiguresNote(tab, current.server);
+  const key = (note ? note.textContent + "\u0000" + (tab.noteInfo || "") : "") + (master ? "\u0000" + master.textContent : "");
   if (key === tabNoteKey) return false;
   tabNoteKey = key;
-  mount(slot, [note]);
+  mount(slot, [note, master]);
   return true;
+}
+
+/* The tabs that show figures of the master database on an Azure SQL Database server added without a database name (#13667). Blocking holds the
+   lock waits and File I/O holds tempdb. */
+const MASTER_FIGURE_TABS = new Set(["overview", "waits", "cpu", "memory", "blocking", "io"]);
+
+/** The strip that says so, in the card's own words, or null. */
+function masterFiguresNote(tab, server) {
+  const card = lastCard.get(server)?.card;
+  if (card?.master_figures !== true || !MASTER_FIGURE_TABS.has(tab.id)) return null;
+  const strip = captionStrip(card.master_figures_line);
+  const detail = card.master_figures_note;
+  strip.appendChild(el("span", { class: "info-tip", tabindex: "0", role: "img", title: detail, "aria-label": detail, text: " \u24d8" }));
+  return strip;
 }
 
 /* The engine of the registry that drew the tab on screen, which keys its note's remembered height. */

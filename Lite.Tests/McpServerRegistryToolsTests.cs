@@ -138,6 +138,33 @@ public sealed class McpServerRegistryToolsTests : IDisposable
         Assert.Equal(("monitor", Secret), credential!.Value);
     }
 
+    /// <summary>#13667: only an Azure SQL Database entry without a database name says that its CPU, waits and memory are master's.</summary>
+    [Theory]
+    [InlineData(5, null, true)]
+    [InlineData(5, "Orders", false)]
+    [InlineData(3, null, false)]
+    [InlineData(0, null, false)]
+    public async Task AddServers_SaysWhoseFiguresAnAzureServerWithoutADatabaseShows(int edition, string? database, bool noted)
+    {
+        var manager = NewManager();
+        var entry = new Dictionary<string, object?>
+        {
+            ["host"] = "sql01", ["auth"] = "sql", ["username"] = "monitor", ["password"] = Secret, ["encrypt_mode"] = "Optional",
+        };
+        if (database is not null) entry["database"] = database;
+
+        var answer = await McpServerRegistryTools.AddServersCore(
+            manager, new Hooks().For(manager), JsonSerializer.Serialize(new[] { entry }),
+            (server, _, _, _) =>
+            {
+                server.TestedEngineEdition = edition;
+                return Task.FromResult<string?>(null);
+            });
+
+        var row = Assert.Single(Parse(answer).GetProperty("results").EnumerateArray().ToList());
+        Assert.Equal(noted, row.TryGetProperty("note", out var note) && note.GetString() == PerformanceMonitor.Common.AzureMasterFigures.Detail);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("  ")]
