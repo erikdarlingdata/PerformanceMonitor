@@ -211,7 +211,7 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal(1, capped.GetProperty("returned_index_count").GetInt32());
         Assert.Equal(3, capped.GetProperty("matching_index_count").GetInt32());
         Assert.True(capped.GetProperty("truncated").GetBoolean());
-        Assert.Contains("TRUNCATED", capped.GetProperty("note").GetString(), StringComparison.Ordinal);
+        Assert.Contains("3 indexes match", capped.GetProperty("note").GetString(), StringComparison.Ordinal);
 
         var complete = Root(await McpObjectStatsTools.GetIndexUsage(_dataService, _serverManager, ServerName, limit: 100));
         Assert.Equal(3, complete.GetProperty("returned_index_count").GetInt32());

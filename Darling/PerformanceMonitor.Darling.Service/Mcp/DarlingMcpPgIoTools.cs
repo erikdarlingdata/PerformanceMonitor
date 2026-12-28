@@ -280,7 +280,7 @@ public sealed class DarlingMcpPgIoTools
                    would UNDERCOUNT because a vectored read covers several blocks. */
                 read_bytes = r.ReadVolume,
                 write_bytes = r.WriteVolume,
-                extend_bytes = r.ExtendBytesTracked ? r.ExtendBytes : (decimal?)null,
+                extend_bytes = r.ExtendVolume,
                 bytes_source = r.AnyBytesTracked
                     ? "measured"
                     : (r.OpBytes > 0 ? "estimated_from_block_size" : "unavailable"),

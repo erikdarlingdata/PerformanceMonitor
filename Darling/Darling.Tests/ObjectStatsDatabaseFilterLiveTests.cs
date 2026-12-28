@@ -158,7 +158,7 @@ public sealed class ObjectStatsDatabaseFilterLiveTests
             Assert.True(capped.GetProperty("truncated").GetBoolean());
             Assert.Equal(2, capped.GetProperty("objects").GetArrayLength());
             Assert.DoesNotContain(C, JsonDatabases(capped, "objects"));
-            Assert.Contains("lock/latch contention in the chosen databases at the latest snapshot", capped.GetProperty("note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("by total lock and latch wait in the chosen databases.", capped.GetProperty("note").GetString(), StringComparison.Ordinal);
 
             /* Unfiltered and the public method are unchanged: every database, today's words. */
             var every = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetObjectLocking(postgres, serverName)).RootElement;

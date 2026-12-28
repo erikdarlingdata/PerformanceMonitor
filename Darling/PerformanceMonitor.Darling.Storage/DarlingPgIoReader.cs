@@ -72,6 +72,9 @@ public static class DarlingPgIoReader
         /// <summary>The bytes written, and null too where the engine has no write counters.</summary>
         public decimal? WriteVolume => !WriteCountersTracked ? null : WriteBytesTracked ? WriteBytes : Estimated(Writes);
 
+        /// <summary>The bytes extended, measured or from the block size like the reads. Null when the server reports neither.</summary>
+        public decimal? ExtendVolume => ExtendBytesTracked ? ExtendBytes : Estimated(Extends);
+
         /// <summary>WAL I/O, which <c>track_wal_io_timing</c> times and not <c>track_io_timing</c>.</summary>
         public bool IsWal => ObjectType == "wal";
 
