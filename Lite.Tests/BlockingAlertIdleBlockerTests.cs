@@ -40,17 +40,19 @@ public sealed class BlockingAlertIdleBlockerTests : IClassFixture<SharedDuckDbFi
         _duckDb = fixture.DuckDb;
     }
 
-    /// <summary>The head blocker 87 slept with one open transaction. "both" is a report without the count, whose snapshot twin has it.</summary>
+    /// <summary>The head blocker 87 slept with one open transaction. "both" is a report without the count, whose snapshot twin has it.
+    /// "split" is the same with the end on the report only.</summary>
     [Theory]
     [InlineData("report")]
     [InlineData("snapshot")]
     [InlineData("both")]
+    [InlineData("split")]
     public async Task AnAsleepBlockerWithAnOpenTransaction_IsNamedOnTheCard(string source)
     {
         await SeedClockAsync();
         var at = Now.AddMinutes(-5);
-        if (source != "snapshot") await SeedAsync(Report, at, 101, 87, "sleeping", source == "both" ? null : 1);
-        if (source != "report") await SeedAsync(Snapshot, at, 101, 87, "sleeping", 1);
+        if (source != "snapshot") await SeedAsync(Report, at, 101, 87, "sleeping", source is "both" or "split" ? null : 1);
+        if (source != "report") await SeedAsync(Snapshot, at, 101, 87, "sleeping", 1, hasEnd: source != "split");
 
         var card = await CardAsync();
 
@@ -100,23 +102,78 @@ public sealed class BlockingAlertIdleBlockerTests : IClassFixture<SharedDuckDbFi
         Assert.Equal(Assert.Single(bare.Incidents!).DedupKey, Assert.Single(card.Incidents!).DedupKey);
     }
 
+    /// <summary>87 (asleep or not) blocks 101 in a report. The second sample is 40 seconds later in the same minute: the same pair in a snapshot, or
+    /// 101 with a lock of its own after 87 let go.</summary>
+    [Theory]
+    [InlineData("sleeping", Report, 102, 101, "running", false)]
+    [InlineData("sleeping", Snapshot, 101, 87, "running", false)]
+    [InlineData("running", Snapshot, 101, 87, "sleeping", true)]
+    public async Task TheNewestSampleOfTheMinute_DecidesTheState(
+        string firstStatus, string laterTable, int laterBlocked, int laterBlocking, string laterStatus, bool named)
+    {
+        await SeedClockAsync();
+        var at = Now.AddMinutes(-5);
+        await SeedAsync(Report, at.AddSeconds(5), 101, 87, firstStatus, 1);
+        await SeedAsync(laterTable, at.AddSeconds(45), laterBlocked, laterBlocking, laterStatus, 1);
+
+        var card = await CardAsync();
+
+        Assert.Single(card.Incidents!);
+        var states = card.Details[0].Fields.Where(f => f.Label == StateLabel).ToList();
+        Assert.Equal(named ? 1 : 0, states.Count);
+        Assert.All(states, f => Assert.Contains("87", f.Value, StringComparison.Ordinal));
+    }
+
+    /// <summary>The waits and the state do not depend on the server's clock, only the time does. With no offset in the hot table the clock
+    /// comes from the view, which is gone here.</summary>
+    [Fact]
+    public async Task AFailedClockRead_LeavesOutTheTimeOnly()
+    {
+        await SeedClockAsync(offsetMinutes: null);
+        await SeedAsync(Report, Now.AddMinutes(-5), 101, 87, "sleeping", 1);
+        var view = await ScalarAsync("SELECT sql FROM duckdb_views() WHERE view_name = 'v_server_properties'");
+        await ExecAsync("DROP VIEW v_server_properties");
+        try
+        {
+            var card = await CardAsync();
+
+            var state = Assert.Single(card.Details[0].Fields, f => f.Label == StateLabel).Value;
+            Assert.Contains("87", state, StringComparison.Ordinal);
+            Assert.DoesNotContain("UTC", state, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await ExecAsync(view);
+        }
+    }
+
     private async Task<AlertContext> CardAsync(int serverId = ServerId) =>
         AlertContextBuilders.BuildBlockingContext(
             "TestSrv", await new LocalDataService(_duckDb).GetBlockingAlertWaitsAsync(serverId, hoursBack: 1), [])!;
 
-    private Task SeedClockAsync() => ExecAsync(
+    private Task SeedClockAsync(int? offsetMinutes = -300) => ExecAsync(
         "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) "
-        + "VALUES ($1, $2, $3, 'TestSrv', 'E', '16.0.1000.6', 'RTM', 3, -300)",
-        _nextId++, Now.AddMinutes(-30), ServerId);
+        + "VALUES ($1, $2, $3, 'TestSrv', 'E', '16.0.1000.6', 'RTM', 3, $4)",
+        _nextId++, Now.AddMinutes(-30), ServerId, offsetMinutes);
 
     private Task SeedAsync(
-        string table, DateTime at, int blocked, int blocking, string? status, int? openTransactions, int serverId = ServerId) =>
+        string table, DateTime at, int blocked, int blocking, string? status, int? openTransactions, int serverId = ServerId, bool hasEnd = true) =>
         ExecAsync($"INSERT INTO {table} ({(table == Report ? "blocked_report_id" : "collection_id")}, collection_time, server_id, server_name, event_time, database_name, "
             + "blocked_spid, blocking_spid, wait_time_ms, lock_mode, contentious_object, blocked_sql_text, blocking_sql_text, blocking_status, blocking_open_transaction_count, "
             + (table == Report ? "blocking_last_batch_completed" : "blocking_last_request_end_time, monitor_loop")
             + ") VALUES ($1, $2, $3, 'TestSrv', $2, 'Shop', $4, $5, 20000, 'X', 'Shop.dbo.Orders', 'UPDATE dbo.Orders SET a = 1', 'SELECT DB_NAME()', $6, $7, $8"
             + (table == Report ? ")" : ", 1)"),
-            _nextId++, at, serverId, blocked, blocking, status, openTransactions, status is null ? (DateTime?)null : at.AddMinutes(-301));
+            _nextId++, at, serverId, blocked, blocking, status, openTransactions, status is null || !hasEnd ? (DateTime?)null : at.AddMinutes(-301));
+
+    private async Task<string> ScalarAsync(string sql)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return (string)(await command.ExecuteScalarAsync())!;
+    }
 
     private async Task ExecAsync(string sql, params object?[] values)
     {
