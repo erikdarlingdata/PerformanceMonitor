@@ -271,7 +271,8 @@ public partial class RemoteCollectorService
            master), read off the server itself: the credential resolver throws for an unconfirmed host, and that must not fail every
            collector's run. */
         var registeredAsLogicalServer = target.IsAzureSqlDb
-            && string.Equals(definition.Name, DeadlocksCollector.Instance.Name, StringComparison.Ordinal)
+            && (string.Equals(definition.Name, DeadlocksCollector.Instance.Name, StringComparison.Ordinal)
+                || string.Equals(definition.Name, SessionStatsCollector.Instance.Name, StringComparison.Ordinal))
             && AzureSweepScope.IsLogicalServerRegistration(
                 target, string.IsNullOrWhiteSpace(server.DatabaseName) ? "master" : server.DatabaseName);
 

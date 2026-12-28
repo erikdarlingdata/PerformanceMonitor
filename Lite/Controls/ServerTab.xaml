@@ -2235,7 +2235,7 @@
             </TabItem>
 
             <!-- Blocking Tab -->
-            <TabItem Header="Blocking">
+            <TabItem x:Name="BlockingTab" Header="Blocking">
                 <Grid Margin="8">
                     <TabControl x:Name="BlockingSubTabControl" Background="Transparent" BorderThickness="0" ItemContainerStyle="{DynamicResource SubTabItemStyle}">
                         <TabItem Header="Trends">

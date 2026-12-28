@@ -600,14 +600,14 @@ public partial class ServerTab : UserControl
     /// </summary>
     private bool IsCustomRange => LiteTimeRange.HasExplicitInstants(CurrentRange());
 
-    /// <summary>#13667: the line under the toolbar on the tabs whose figures are the <c>master</c> database's own.</summary>
+    /// <summary>#13667: the line under the toolbar on the tabs that show figures of the <c>master</c> database, such as the lock waits on Blocking.</summary>
     private void ShowMasterFiguresNote()
     {
         var tab = MainTabControl.SelectedItem;
         /* The first selection is raised while the constructor still builds the tab, before it has its server. */
         MasterFiguresNote.Visibility = _server is not null && AzureMasterFigures.AppliesTo(_engineEdition, _server.DatabaseName)
             && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab
-                || tab == DailySummaryTab || tab == LatchesTab)
+                || tab == DailySummaryTab || tab == LatchesTab || tab == BlockingTab)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
     }

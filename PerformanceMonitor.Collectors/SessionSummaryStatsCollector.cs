@@ -263,7 +263,7 @@ FROM sys.dm_exec_sessions AS des
 WHERE des.session_id > 50
 AND   des.is_user_process = 1
 AND   des.program_name IS NOT NULL
-AND   (des.program_name IS NULL OR des.program_name NOT LIKE N'{PerformanceMonitor.Common.MonitorApplicationNames.SqlProgramNameLikePattern}')
+AND   des.program_name NOT LIKE N'{PerformanceMonitor.Common.MonitorApplicationNames.SqlProgramNameLikePattern}'
 GROUP BY
     des.program_name
 OPTION(RECOMPILE);

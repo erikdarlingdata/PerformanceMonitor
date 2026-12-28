@@ -2857,7 +2857,7 @@
              context items ARE wired now (#1368 / V7 store the plans BEST-EFFORT alongside the report /
              deadlock graph, gated per row on presence), opening the stored plan in the Plan Viewer host —
              NO live SQL. Only Lite's "Get Actual Plan" (a live re-execution) stays omitted. -->
-        <TabItem Header="Blocking">
+        <TabItem x:Name="BlockingTab" Header="Blocking">
             <Grid Margin="8">
                 <TabControl x:Name="BlockingSubTabs"
                             Background="Transparent"

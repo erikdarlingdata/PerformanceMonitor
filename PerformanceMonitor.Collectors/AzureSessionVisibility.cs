@@ -23,6 +23,7 @@ DECLARE
 
 SELECT TOP (0)
     @sessions_visible = 1
-FROM sys.dm_exec_query_memory_grants;
+FROM sys.dm_exec_query_memory_grants AS deqmg
+OPTION(RECOMPILE);
 ";
 }

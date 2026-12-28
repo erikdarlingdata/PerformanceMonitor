@@ -678,8 +678,9 @@ function showTabNote(slot, tab, reach) {
   return true;
 }
 
-/* The tabs whose figures are those of the master database on an Azure SQL Database server added without a database name (#13667). */
-const MASTER_FIGURE_TABS = new Set(["overview", "waits", "cpu", "memory"]);
+/* The tabs that show figures of the master database on an Azure SQL Database server added without a database name (#13667). Blocking holds the
+   lock waits and File I/O holds tempdb. */
+const MASTER_FIGURE_TABS = new Set(["overview", "waits", "cpu", "memory", "blocking", "io"]);
 
 /** The strip that says so, in the card's own words, or null. */
 function masterFiguresNote(tab, server) {

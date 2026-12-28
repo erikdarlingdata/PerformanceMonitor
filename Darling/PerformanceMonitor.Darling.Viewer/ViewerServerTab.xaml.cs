@@ -395,13 +395,13 @@ public partial class ViewerServerTab : UserControl
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
     }
 
-    /// <summary>#13667: the line under the toolbar on the tabs whose figures are the <c>master</c> database's own.</summary>
+    /// <summary>#13667: the line under the toolbar on the tabs that show figures of the <c>master</c> database, such as the lock waits on Blocking.</summary>
     private void ShowMasterFiguresNote()
     {
         var tab = InnerTabs.SelectedItem;
         MasterFiguresNote.Visibility = _server.ShowsMasterFigures
             && (tab == OverviewTab || tab == WaitStatsTab || tab == CpuTab || tab == MemoryTab || tab == TempDbTab || tab == PerfmonTab
-                || tab == DailySummaryTab || tab == LatchesTab)
+                || tab == DailySummaryTab || tab == LatchesTab || tab == BlockingTab)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
     }

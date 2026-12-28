@@ -146,8 +146,40 @@ OPTION(RECOMPILE);";
     private static long? SumOrNull(IEnumerable<long?> values) =>
         values.Aggregate((long?)null, (sum, value) => value is null ? sum : (sum ?? 0) + value);
 
-    public override CollectorQuery BuildQuery(CollectorContext context) =>
-        new(context.Target.IsAzureSqlDb ? AzureQueryText : QueryText);
+    /// <summary>
+    /// When the first run counted the sessions of every database of an Azure SQL Database server added without a database name.
+    /// Its earlier rows hold the sessions of <c>master</c> alone, so a baseline starts here (#13667).
+    /// </summary>
+    public const string AllDatabasesSinceKey = "all_databases_since";
+
+    /// <summary>The stored time of <see cref="AllDatabasesSinceKey"/> for server $1, on both stores.</summary>
+    public const string AllDatabasesSinceSql = @"
+SELECT state_value
+FROM collector_state
+WHERE server_id = $1
+AND   collector_name = 'session_stats'
+AND   state_key = 'all_databases_since'";
+
+    /* Both stores keep microseconds, so the text equals the first run's stored collection_time. */
+    private const string SinceFormat = "yyyy-MM-ddTHH:mm:ss.ffffff";
+
+    /// <summary>The later of <paramref name="windowStart"/> and the time <see cref="AllDatabasesSinceSql"/> answered, if it answered one.</summary>
+    public static DateTime BaselineStart(DateTime windowStart, object? stateValue) =>
+        DateTime.TryParseExact(stateValue as string, SinceFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var since) && since > windowStart
+            ? DateTime.SpecifyKind(since, windowStart.Kind)
+            : windowStart;
+
+    public override IReadOnlyList<string> StateKeys { get; } = [AllDatabasesSinceKey];
+
+    public override CollectorQuery BuildQuery(CollectorContext context)
+    {
+        if (context.AzureRegistrationIsLogicalServer && !context.State.ContainsKey(AllDatabasesSinceKey))
+        {
+            context.PendingState[AllDatabasesSinceKey] = context.CollectionTime.ToString(SinceFormat, CultureInfo.InvariantCulture);
+        }
+
+        return new(context.Target.IsAzureSqlDb ? AzureQueryText : QueryText);
+    }
 
     public override IReadOnlyList<CollectorColumn> PayloadColumns { get; } = new[]
     {
