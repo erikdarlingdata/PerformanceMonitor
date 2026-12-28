@@ -52,7 +52,7 @@ function accessText(v) {
 }
 
 /* #7706: a size in MB reads as the Database Sizes tab prints it (mbfit: "648 MB", "1.2 GB"), so the header carries no unit. A blank baseline is a dash,
-   and the server's sentence for why ("No sample from 30 days ago") is the cell's hint: the sentence in a number column made the grid wider than its frame. */
+   and the server's sentence for why ("No sample from 30 days before the newest") is the cell's hint: the sentence in a number column made the grid wider than its frame. */
 function sizeColumn(key, label, noteKey) {
   return {
     key,

@@ -10,7 +10,7 @@ using System;
 
 namespace PerformanceMonitor.Common;
 
-/// <summary>The daily rate of a growth measured between two snapshots (#13890). Every storage growth rate, of a database or a table, uses it in both products.</summary>
+/// <summary>The daily rate of a growth measured between two snapshots (#13890). Every daily rate in Storage Growth and Table &amp; Index Sizes uses it, in both products.</summary>
 public static class SnapshotGrowthRate
 {
     /// <summary>The shortest span a daily rate is given for. A shorter one would blow a small change up to a day's worth.</summary>

@@ -202,7 +202,7 @@ public sealed class FinOpsHealthBadgeNoCpuTests
 /// <summary>
 /// Storage Growth's "7d ago" and "30d ago" baselines are the snapshot NEAREST each mark, and only within one day of it. The old read
 /// took the newest snapshot at or before the mark however far before, so a database with a 20-day-old sample called it "7d ago".
-/// With no snapshot near the mark the size is null (n/a, tooltip "No sample from N days ago") and Growth % uses only a real baseline.
+/// With no snapshot near the mark the size is null (n/a, tooltip "No sample from N days before the newest") and Growth % uses only a real baseline.
 /// </summary>
 public sealed class FinOpsStorageGrowthBaselineTests : IClassFixture<SharedDuckDbFixture>, IDisposable
 {
@@ -262,8 +262,8 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
         Assert.Null(row.Growth7dMb);
         Assert.Null(row.Growth30dMb);
         Assert.Null(row.GrowthPct30d);
-        Assert.Equal("No sample from 7 days ago", row.Size7dAgoNote);
-        Assert.Equal("No sample from 30 days ago", row.Size30dAgoNote);
+        Assert.Equal("No sample from 7 days before the newest", row.Size7dAgoNote);
+        Assert.Equal("No sample from 30 days before the newest", row.Size30dAgoNote);
     }
 
     [Fact]
@@ -376,7 +376,7 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
         Assert.Null(row.Size30dAgoMb);
         Assert.Null(row.Growth30dMb);
         Assert.Null(row.GrowthPct30d);
-        Assert.Equal("No sample from 30 days ago", row.Size30dAgoNote);
+        Assert.Equal("No sample from 30 days before the newest", row.Size30dAgoNote);
     }
 
     [Fact]

@@ -127,7 +127,7 @@ public sealed class StorageGrowthNoHistoryLiveTests
             Assert.Null(grownRow.Size7dAgoNote);
             Assert.Null(grownRow.Size30dAgoMb);
             Assert.Null(grownRow.Growth30dMb);
-            Assert.Equal("No sample from 30 days ago", grownRow.Size30dAgoNote);
+            Assert.Equal("No sample from 30 days before the newest", grownRow.Size30dAgoNote);
 
             var flatRow = Assert.Single(rows, r => r.DatabaseName == "flat");
             Assert.Equal(500m, flatRow.Size7dAgoMb);
