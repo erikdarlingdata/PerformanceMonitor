@@ -985,7 +985,6 @@ public sealed class DarlingMcpBlockingTools
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, DatabaseFilter databases,
         MonitoredServerRegistryState? registryState = null, ILogger? logger = null, CancellationToken cancellationToken = default)
     {
-        _ = registryState;
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
@@ -1053,6 +1052,7 @@ public sealed class DarlingMcpBlockingTools
             var watched = await DarlingWatchedRunReader.TryReadAsync(
                 postgres, resolved.ServerId, start, now, logger, cancellationToken,
                 source?.EndsWith("DMV snapshot", StringComparison.Ordinal) == true ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]);
+            var separate = await SeparatelyMonitoredForAsync(postgres, registryState, resolved.ServerId, cancellationToken);
             var reply = new Dictionary<string, object?>
             {
                 ["server"] = resolved.DisplayName,
@@ -1065,6 +1065,7 @@ public sealed class DarlingMcpBlockingTools
                    reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 ["database_name"] = databases.Describe(),
                 ["source"] = source,
+                ["separately_monitored_note"] = DarlingMcpObjectStatsTools.SeparatelyMonitoredInScope(separate, databases) ? AzureMasterScope.SeparatelyMonitoredListNote : null,
                 ["watched_ranges"] = watched is null ? null : CoveredJson(watched),
                 /* A page of an older version draws 0 over the whole window without this field, so an unknown is an empty list there. */
                 ["covered"] = CoveredJson(watched ?? []),
@@ -1100,7 +1101,6 @@ public sealed class DarlingMcpBlockingTools
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {
-        _ = registryState;
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
@@ -1155,6 +1155,7 @@ public sealed class DarlingMcpBlockingTools
                 start, now, "deadlocks", logger: logger, cancellationToken: cancellationToken);
             /* #13820: the page draws a 0 only inside these. */
             var watched = await DarlingWatchedRunReader.TryReadAsync(postgres, resolved.ServerId, start, now, logger, cancellationToken, "deadlocks");
+            var separate = await SeparatelyMonitoredForAsync(postgres, registryState, resolved.ServerId, cancellationToken);
             var reply = new Dictionary<string, object?>
             {
                 ["server"] = resolved.DisplayName,
@@ -1164,6 +1165,7 @@ public sealed class DarlingMcpBlockingTools
                 ["effective_start"] = notice.EffectiveStart,
                 ["window_truncated"] = notice.WindowTruncated,
                 ["truncation_note"] = notice.TruncationNote,
+                ["separately_monitored_note"] = separate is null ? null : AzureMasterScope.SeparatelyMonitoredListNote,
                 ["watched_ranges"] = watched is null ? null : CoveredJson(watched),
                 /* A page of an older version draws 0 over the whole window without this field, so an unknown is an empty list there. */
                 ["covered"] = CoveredJson(watched ?? []),

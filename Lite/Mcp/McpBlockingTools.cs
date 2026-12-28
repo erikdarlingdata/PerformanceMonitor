@@ -671,6 +671,7 @@ public sealed class McpBlockingTools
                    reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 database_name = database,
                 source = BlockingWaits.Combine(points.Select(p => p.Source)),
+                separately_monitored_note = SeparatelyMonitoredScope.ListNote(resolved.ServerId, database),
                 trend = result
             }, McpHelpers.JsonOptions),
                 dataService, QueryWindowRelation.BlockedProcessReports, resolved.ServerId, anchorEnd.AddHours(-hours_back), anchorEnd, "blocked_process_report"),
@@ -744,6 +745,7 @@ public sealed class McpBlockingTools
             {
                 server = resolved.DisplayName,
                 hours_back,
+                separately_monitored_note = SeparatelyMonitoredScope.ListNote(resolved.ServerId),
                 trend = result
             }, McpHelpers.JsonOptions),
                 dataService, QueryWindowRelation.Deadlocks, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "deadlocks"),
