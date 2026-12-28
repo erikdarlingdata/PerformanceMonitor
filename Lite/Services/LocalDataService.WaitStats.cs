@@ -578,10 +578,13 @@ ORDER BY accumulated_wait_ms DESC";
 AND   q.collection_time > $2
 AND   q.collection_time <= $3
 AND   rtrim(q.wait_type) = rtrim($4)
+AND   {SnapshotWaitForClause("q")}
 {MonitorSnapshotClause("q.program_name", false)}";
+        var headsJoin = SnapshotHeadsJoin("heads", "q");
 
         command.CommandText = $@"
-WITH blocked_counts AS (
+WITH heads AS MATERIALIZED ({SnapshotHeadsSql}),
+blocked_counts AS (
     SELECT collection_time, blocking_session_id AS blocker_session_id, /*SCOPE:*/ AS blocker_scope, COUNT(DISTINCT session_id) AS blocked_session_count
     FROM v_query_snapshots
     WHERE server_id = $1
@@ -628,8 +631,9 @@ SELECT
     q.tran_log_used_mb,
     q.tran_start_time,
     q.request_id,
-    (SELECT COUNT(*) FROM v_query_snapshots AS q WHERE {matches}) AS matched_row_count
+    (SELECT COUNT(*) FROM v_query_snapshots AS q {headsJoin} WHERE {matches}) AS matched_row_count
 FROM v_query_snapshots q
+{headsJoin}
 LEFT JOIN blocked_counts bc
   ON  bc.collection_time = q.collection_time
   AND bc.blocker_session_id = q.session_id
@@ -807,14 +811,16 @@ LIMIT 500";
 AND   q.collection_time > $2
 AND   q.collection_time <= $3
 {MonitorSnapshotClause("q.program_name", includeMonitor)}"
-            + (rowKeys == null ? "" : $" AND q.collection_id IN ({string.Join(',', rowKeys)})");
+            + (rowKeys == null ? $"\nAND   {SnapshotWaitForClause("q")}" : $" AND q.collection_id IN ({string.Join(',', rowKeys)})");
+        var headsJoin = SnapshotHeadsJoin("heads", "q");
         var order = sortProperty == null
             ? "q.collection_time DESC, q.cpu_time_ms DESC, q.session_id, q.request_id"
             : $"q.{PerformanceMonitor.Common.WaitDrillDownHelper.SortColumn(sortProperty)} DESC NULLS LAST, q.collection_time DESC, q.session_id, q.request_id";
 
         /* A read by row key is the head blockers' (#13459): the caller has their counts, so neither figure is worked out. */
         var blockedCounts = rowKeys != null ? "" : $@"
-WITH blocked_counts AS (
+WITH heads AS MATERIALIZED ({SnapshotHeadsSql}),
+blocked_counts AS (
     SELECT collection_time, blocking_session_id AS blocker_session_id, /*SCOPE:*/ AS blocker_scope, COUNT(DISTINCT session_id) AS blocked_session_count
     FROM v_query_snapshots
     WHERE server_id = $1
@@ -824,7 +830,8 @@ WITH blocked_counts AS (
     {MonitorSnapshotClause("program_name", false)}
     GROUP BY collection_time, blocking_session_id, blocker_scope
 )";
-        var blockedJoin = rowKeys != null ? "" : @"
+        var blockedJoin = rowKeys != null ? "" : $@"
+{headsJoin}
 LEFT JOIN blocked_counts bc
   ON  bc.collection_time = q.collection_time
   AND bc.blocker_session_id = q.session_id
@@ -868,7 +875,7 @@ SELECT
     q.tran_log_used_mb,
     q.tran_start_time,
     q.request_id,
-    {(rowKeys != null ? "CAST(0 AS BIGINT)" : $"(SELECT COUNT(*) FROM v_query_snapshots AS q WHERE {matches})")} AS matched_row_count
+    {(rowKeys != null ? "CAST(0 AS BIGINT)" : $"(SELECT COUNT(*) FROM v_query_snapshots AS q {headsJoin} WHERE {matches})")} AS matched_row_count
 FROM v_query_snapshots q{blockedJoin}
 WHERE {matches}
 ORDER BY {order}

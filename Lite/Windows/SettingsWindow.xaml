@@ -816,7 +816,7 @@
                             <StackPanel>
                                 <!-- Automated Analysis -->
                                 <TextBlock Text="Automated Analysis" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
-                                <TextBlock Text="Findings show in the Alerts tab, with or without notifications."
+                                <TextBlock Text="Findings show on the Recommendations tab, with or without notifications."
                                            FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"
                                            Margin="0,4,0,4" TextWrapping="Wrap"/>
                                 <CheckBox x:Name="AnalysisEnabledCheckBox" Content="Enable automated analysis"
@@ -887,7 +887,7 @@
                                 <WrapPanel x:Name="McpTokenPanel" Orientation="Horizontal" Margin="0,6,0,0">
                                     <TextBlock Text="Token:" VerticalAlignment="Center" Margin="0,0,6,0"
                                                Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <TextBox AutomationProperties.Name="MCP token" x:Name="McpTokenTextBox" Width="320" IsReadOnly="True"
+                                    <TextBox AutomationProperties.Name="MCP token" x:Name="McpTokenTextBox" MinWidth="320" MaxWidth="480" TextWrapping="Wrap" IsReadOnly="True"
                                              VerticalAlignment="Center">
                                         <TextBox.CommandBindings>
                                             <CommandBinding Command="ApplicationCommands.Copy" Executed="McpTokenTextBox_Copy"/>

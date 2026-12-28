@@ -613,8 +613,8 @@ ORDER BY p.page_ord";
                 }
             }
 
-            /* The old statement's WHERE (NOT LIKE is case sensitive, a prefix test) and LIMIT $4, in page_ord order. */
-            if (text is not null && text.StartsWith("WAITFOR", StringComparison.Ordinal))
+            /* The WAITFOR prefix test (#13797) and LIMIT $4, in page_ord order. */
+            if (text is not null && PerformanceMonitor.Common.WaitForText.StartsWithWaitFor(text))
             {
                 continue;
             }

@@ -114,6 +114,61 @@ public sealed class ViewerFinOpsObjectHeatmapLayoutTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    /// <summary>#13804: a drawn heatmap's blank cells, colour-bar text and title take the new theme's colours, also when it changes while the tab is not shown.</summary>
+    [Fact]
+    public void AThemeChange_RecoloursTheDrawnHeatmap()
+    {
+        var problems = StaTestThread.Run(() => WithTheme("DarkTheme", () => OnTheObjectView((tab, window, chart) =>
+        {
+            var found = new List<string>();
+            var previous = ThemeManager.CurrentTheme;
+            ThemeManager.ThemeUriProvider = name => new Uri($"pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/{name}Theme.xaml");
+            try
+            {
+                ThemeManager.Apply("Dark");
+                var handle = FinOpsHeatmapRenderer.Render(chart, Matrix(5), "Reserved (MB)", "SalesDatabase Object Reserved Footprint", null);
+                ChartLayoutProbe.Settle(window, new[] { chart });
+                var limits = chart.Plot.Axes.GetLimits();
+                Check("Dark");
+                ThemeManager.Apply("Light");
+                Check("Light");
+
+                var content = window.Content;
+                window.Content = null;
+                ChartLayoutProbe.Layout(window);
+                ThemeManager.Apply("CoolBreeze");
+                window.Content = content;
+                ChartLayoutProbe.Settle(window, new[] { chart });
+                Check("CoolBreeze");
+                if (!chart.Plot.Axes.GetLimits().Equals(limits)) found.Add("the axis limits moved");
+
+                void Check(string theme)
+                {
+                    var colours = ChartStyle.GetThemeColors();
+                    foreach (var (what, colour, expected) in new[]
+                    {
+                        ("blank cells", handle.Plottable!.NaNCellColor, colours.DataBackground),
+                        ("colour-bar label", handle.ColorBar!.LabelStyle.ForeColor, colours.Text),
+                        ("colour-bar ticks", handle.ColorBar!.Axis.TickLabelStyle.ForeColor, colours.Text),
+                        ("title", chart.Plot.Axes.Title.Label.ForeColor, colours.Text),
+                    })
+                    {
+                        if (colour.ToHex() != expected.ToHex()) found.Add($"{theme}: {what} {colour.ToHex()}, not {expected.ToHex()}");
+                    }
+                }
+            }
+            finally
+            {
+                ThemeManager.Apply(previous);
+                ThemeManager.ThemeUriProvider = ThemeManager.ThemeUri;
+            }
+
+            return found;
+        })));
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
     [Fact]
     public void TheTabsWords_HoldNoEmDash()
     {

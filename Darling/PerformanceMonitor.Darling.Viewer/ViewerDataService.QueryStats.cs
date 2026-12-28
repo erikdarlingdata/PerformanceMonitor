@@ -500,7 +500,7 @@ public sealed partial class ViewerDataService
             AND f.query_hash IS NOT DISTINCT FROM r.query_hash
             AND f.host_object_name IS NOT DISTINCT FROM r.host_object_name
         LEFT JOIN module AS m ON m.sql_handle = r.sql_handle
-        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR COALESCE(t.query_text, f.query_text) NOT LIKE 'WAITFOR%'
+        WHERE COALESCE(t.query_text, f.query_text) IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}COALESCE(t.query_text, f.query_text){PerformanceMonitor.Common.WaitForText.After}
         ORDER BY r.total_elapsed_us DESC, r.database_name, r.query_hash, r.host_object_name
         LIMIT $4
         )
@@ -780,7 +780,7 @@ public sealed partial class ViewerDataService
     /// <summary>#4231 stage 3: the hourly-rollup arm — builds its FROM clause ONLY through
     /// <see cref="RollupCoverage.StitchedRelationSql"/> (never a literal rollup name), groups by
     /// <c>(database_name, query_hash)</c> (the rollup has no host_object_name), and resolves each row's
-    /// <c>query_text</c> with a follow-up lookup mirroring <see cref="DarlingDataReader"/>'s MCP twin.</summary>
+    /// <c>query_text</c> with a follow-up lookup mirroring <see cref="DarlingDataReader"/>'s MCP twin, WAITFOR shells left out (#13804).</summary>
     private async Task<ViewerRoutedRead<ViewerQueryStatsRow>> GetTopQueriesByCpuHourlyAsync(
         RollupAvailability rollups, RollupCoverage coverage, int serverId, DateTime startUtc, DateTime endUtc, int top,
         IReadOnlyList<string>? databaseNames, DatabaseFilter databases, QueryTagFilter? tags, CancellationToken cancellationToken)
@@ -823,7 +823,8 @@ public sealed partial class ViewerDataService
                 {
                     command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
                     AddServerWindowParameters(command, serverId, startUtc, endUtc);
-                    command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = top });
+                    /* #13804: ranked once, at the most candidates the WAITFOR trim below may need. Grouping the window is the cost, not the longer page. */
+                    command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = TopFill.FinalCandidates(top) });
                     command.Parameters.Add(DatabaseFilterParameter(databaseNames));
                     command.Parameters.Add(databases.ExcludeParameter());
                     AddHourlyCeilingParameter(command, ceiling);
@@ -842,15 +843,26 @@ public sealed partial class ViewerDataService
                     }
                 }
             }
-            /* Walk finding D15: ONE statement for every ranked row's text. This was one v_query_stats statement per row
-               (50 sequential round trips per load, each planned on its own), which on a 7 day window over a network was
-               most of the load. */
-            var texts = await ReadHourlyQueryTextsAsync(serverId, ranked.Select(r => r.Database).ToArray(), ranked.Select(r => r.QueryHash).ToArray(), cancellationToken);
-            rows = new List<ViewerQueryStatsRow>(ranked.Count);
-            for (var i = 0; i < ranked.Count; i++)
+            /* Walk finding D15: one statement reads the text of a whole step of candidates, not one per row. The next step is read only
+               when WAITFOR shells left the page short (#13804). */
+            rows = new List<ViewerQueryStatsRow>(Math.Min(top, ranked.Count));
+            var texts = Array.Empty<string>();
+            var stepStart = 0;
+            for (var i = 0; i < ranked.Count && rows.Count < top; i++)
             {
+                if (i == stepStart + texts.Length)
+                {
+                    stepStart = i;
+                    var step = ranked.Skip(i).Take(i == 0 ? TopFill.FirstCandidates(top) : i * (TopFill.Growth - 1)).ToList();
+                    texts = await ReadHourlyQueryTextsAsync(serverId, step.Select(r => r.Database).ToArray(), step.Select(r => r.QueryHash).ToArray(), cancellationToken);
+                }
+
                 var r = ranked[i];
-                var queryText = texts[i];
+                var queryText = texts[i - stepStart];
+                if (PerformanceMonitor.Common.WaitForText.StartsWithWaitFor(queryText))
+                {
+                    continue;
+                }
 
                 rows.Add(new ViewerQueryStatsRow
                 {
@@ -950,7 +962,7 @@ public sealed partial class ViewerDataService
     /// <summary>The hourly-rollup SQL over <paramref name="fromClause"/>. Buckets are stamped at their START, so the end is exclusive,
     /// and a <paramref name="ceiling"/> adds <c>bucket &lt; $7</c> (#5329, #7725).
     /// <para>#10111: sums add as double precision (exact to 2^53, much cheaper than numeric), and the order ends in
-    /// <c>database_name, query_hash</c> so page-boundary ties are stable.</para></summary>
+    /// <c>database_name, query_hash</c> so page-boundary ties are stable. $4 is the candidate limit (#13804).</para></summary>
     internal static string BuildTopQueriesHourlySql(string fromClause, bool withIo = false, DateTime? ceiling = null) => $"""
         SELECT
             database_name,

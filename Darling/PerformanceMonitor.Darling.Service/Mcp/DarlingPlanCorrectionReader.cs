@@ -79,7 +79,7 @@ LIMIT $4";
    sorts to keep one row per recommendation, so a compressed week of captures decompressed and sorted every row's wide text to
    throw nearly all of it away. The tie-break columns stay in the rank, so a tie resolves exactly as before. The wide columns are
    fetched for the page's rows only, by that row's own key (NULL-safe: a nullable key column must still find its row, and a full
-   tie on the key takes one row, as the rank's own pick of one did). */
+   tie on the key takes one row, as the rank's own pick of one did). That read has the window's bounds too, because the array alone opens every chunk. */
 WITH ranked AS (
     SELECT
         collection_time,
@@ -145,6 +145,8 @@ wide AS (
         revert_action_initiated_time
     FROM plan_correction
     WHERE server_id = $1
+    AND   collection_time > $2
+    AND   collection_time <= $3
     AND   recommendation_name IS NOT NULL
     AND   collection_time = ANY (ARRAY(SELECT collection_time FROM page))
     ORDER BY collection_time, database_name, recommendation_name, query_id, score, regressed_plan_id, last_refresh

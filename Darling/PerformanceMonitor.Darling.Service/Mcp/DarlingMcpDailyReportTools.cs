@@ -43,7 +43,7 @@ public sealed class DarlingMcpDailyReportTools
         "subject, text (the short version Slack, Teams and the webhook receive), period_start and period_end (UTC), a summary of server counts " +
         "by band and alerts fired, and servers worst first. Each server carries band, reasons, alerts (count per metric), failed_jobs (Agent job " +
         "outcomes, SQL Server only), database_protection (databases past the full backup, log backup or CHECKDB bar, SQL Server only), low_disk " +
-        "(volumes under the low-disk alert's bars at the newest snapshot in the period, SQL Server only) and collection_problems (the server " +
+        "(volumes under the low-disk alert's bars at the newest snapshot in the period, SQL Server only; total_gb and free_percent are null for a drive that holds no database files) and collection_problems (the server " +
         "offline, or failing collectors) and, for an Aurora or RDS PostgreSQL target, instance_events (the period's failovers, restarts, " +
         "parameter changes, maintenance and low-storage events, oldest first, newest 20 with instance_events_total counting all). A section with nothing in it is an empty list, and a server with every list empty is healthy with " +
         "nothing to report. The band, alert, job and disk sections are the chosen day's, but collection_problems and database_protection are " +
@@ -160,8 +160,8 @@ public sealed class DarlingMcpDailyReportTools
         {
             ["volume"] = d.Volume,
             ["free_gb"] = Math.Round(d.FreeGb, 1),
-            ["total_gb"] = Math.Round(d.TotalGb, 1),
-            ["free_percent"] = Math.Round(d.FreePercent, 1),
+            ["total_gb"] = d.TotalGb is { } total ? Math.Round(total, 1) : null,
+            ["free_percent"] = d.FreePercent is { } percent ? Math.Round(percent, 1) : null,
         }).ToArray()),
         ["collection_problems"] = new JsonArray(s.CollectionProblems.Select(c => JsonValue.Create(c)).ToArray<JsonNode?>()),
         ["instance_events"] = new JsonArray(s.InstanceEvents.Select(e => (JsonNode?)new JsonObject

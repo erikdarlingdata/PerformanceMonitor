@@ -70,7 +70,7 @@ ORDER BY total_size_mb DESC NULLS LAST, database_name, file_type_desc, file_name
     /// <summary>The Database Sizes rows for <paramref name="databaseNames"/> (null or empty = every database, #7174), each with its
     /// <see cref="DatabaseSizeRow.MonthlyCostShare"/> as its share of the SERVER's allocated size times the monthly cost. The total comes from
     /// the unfiltered snapshot, because dividing by the filtered total made one picked database cost 100% of the server.
-    /// A file with no allocated size takes no share, and a cost of 0 or less leaves every share 0. The snapshot is resolved once so both
+    /// A file with no allocated size takes no share, and a cost of 0 or less leaves every share null. The snapshot is resolved once so both
     /// reads share it. <paramref name="betweenReads"/> is a test seam that runs after the rows are read and before the server total.</summary>
     public async Task<List<DatabaseSizeRow>> GetDatabaseSizeLatestWithCostShareAsync(
         int serverId, IReadOnlyList<string>? databaseNames, decimal monthlyCostUsd, Func<Task>? betweenReads = null,
@@ -91,7 +91,7 @@ ORDER BY total_size_mb DESC NULLS LAST, database_name, file_type_desc, file_name
         if (totalMb > 0m)
         {
             foreach (var d in rows)
-                d.MonthlyCostShare = FinOpsCost.StorageShare(d.TotalSizeMb ?? 0m, totalMb, monthlyCostUsd);
+                d.MonthlyCostShare = d.TotalSizeMb is { } sizeMb ? FinOpsCost.StorageShare(sizeMb, totalMb, monthlyCostUsd) : null;
         }
         return rows;
     }
@@ -103,6 +103,15 @@ ORDER BY total_size_mb DESC NULLS LAST, database_name, file_type_desc, file_name
         return snapshotTime is null
             ? new List<DatabaseSizeRow>()
             : await GetDatabaseSizeAtAsync(serverId, snapshotTime.Value, databaseNames, cancellationToken);
+    }
+
+    /// <summary>The server's fixed drives that hold no database files (#13309), least free space first.</summary>
+    public async Task<List<FixedDriveRow>> GetFixedDrivesAsync(int serverId, CancellationToken cancellationToken = default)
+    {
+        var token = ViewerReadScope.Effective(cancellationToken);
+        await using var connection = await _dataSource.OpenConnectionAsync(token);
+        var drives = await FixedDriveReader.ReadNewestAsync(connection, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, token);
+        return drives.Select(d => new FixedDriveRow(d.DrivePath, d.FreeMb, d.CollectionTimeUtc)).ToList();
     }
 
     private async Task<List<DatabaseSizeRow>> GetDatabaseSizeAtAsync(int serverId, DateTime snapshotTime, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)

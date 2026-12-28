@@ -171,7 +171,7 @@ public class AlertIncidentRenderTests
                    #13544: IncidentOnlyKeysAlert is read by PerEventNotification.Splits, on the deliverer's own context before any copy is made.
                    The copies deliberately leave them out. */
                 "AgReplicaIdentity", "AttachedTo", "AttachmentFileName", "AttachmentXml", "CollectorName", "CurrentValueForDelivery", "Details",
-                "EmailHtmlBody", "EmailSubject", "EscalationBypassesCooldown", "External", "FileGrowthFiles", "IncidentOnlyKeysAlert", "Incidents", "NewestSample", "PolicyJobStep", "Route", "RouteSeverity", "Routing", "SeverityOverride", "WaitType"
+                "EmailHtmlBody", "EmailSubject", "EscalationBypassesCooldown", "External", "FileGrowthFiles", "IncidentOnlyKeysAlert", "Incidents", "NewestSample", "PolicyJobStep", "Route", "RouteSeverity", "Routing", "SeverityOverride", "ValueUnit", "WaitType"
             },
             census);
 

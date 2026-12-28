@@ -89,11 +89,16 @@ FROM generate_series(1, $3) AS h, generate_series(1, $4) AS k", ct,
     internal static readonly (DateTime Start, DateTime End, DateTime MidStart, DateTime MidEnd) Window =
         (Anchor.AddDays(-7).AddMinutes(30), Anchor.AddMinutes(-30), Anchor.AddDays(-7).AddHours(1), Anchor.AddHours(-1));
 
-    internal static NpgsqlParameter[] WindowParameters() =>
-    [
-        P(NpgsqlDbType.Integer, ServerId), P(NpgsqlDbType.Timestamp, Window.Start), P(NpgsqlDbType.Timestamp, Window.End),
-        P(NpgsqlDbType.Timestamp, Window.MidStart), P(NpgsqlDbType.Timestamp, Window.MidEnd),
-    ];
+    internal static NpgsqlParameter[] WindowParameters(string statement)
+    {
+        NpgsqlParameter[] window =
+        [
+            P(NpgsqlDbType.Integer, ServerId), P(NpgsqlDbType.Timestamp, Window.Start), P(NpgsqlDbType.Timestamp, Window.End),
+            P(NpgsqlDbType.Timestamp, Window.MidStart), P(NpgsqlDbType.Timestamp, Window.MidEnd),
+        ];
+        /* The query stats totals also take the scheduler limit (#13799). */
+        return statement == PgFactCollector.QueryStatsHostHourlySql ? [.. window, P(NpgsqlDbType.Bigint, null)] : window;
+    }
 
     /// <summary>The plan of a query facts statement, run as the collector runs it: the fact read's planner setting, then the statement under EXPLAIN (ANALYZE, BUFFERS).</summary>
     internal static async Task<string> PlanAsync(NpgsqlConnection connection, string statement, bool onlyTheIndexScans, CancellationToken ct)
@@ -106,7 +111,7 @@ FROM generate_series(1, $3) AS h, generate_series(1, $4) AS k", ct,
 
         await ExecAsync(connection, PgFactCollector.FactReadParallelSettingsSql, ct);
         await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, BUFFERS) " + statement, connection, transaction) { CommandTimeout = 600 };
-        command.Parameters.AddRange(WindowParameters());
+        command.Parameters.AddRange(WindowParameters(statement));
         var lines = new List<string>();
         await using (var reader = await command.ExecuteReaderAsync(ct))
         {
@@ -124,7 +129,7 @@ FROM generate_series(1, $3) AS h, generate_series(1, $4) AS k", ct,
     private static async Task<List<string>> RowsAsync(NpgsqlConnection connection, string statement, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand(statement, connection) { CommandTimeout = 600 };
-        command.Parameters.AddRange(WindowParameters());
+        command.Parameters.AddRange(WindowParameters(statement));
         var rows = new List<string>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

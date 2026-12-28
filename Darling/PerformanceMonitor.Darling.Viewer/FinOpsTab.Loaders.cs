@@ -490,13 +490,14 @@ public partial class FinOpsTab
         var server = _server;
         /* #8549: the table sizes read does not depend on the database sizes read, so it starts beside it. It started only after the sizes grid was
            bound, which put its whole round trip behind the first one. The sizes grid is still bound as soon as its own read is in. */
-        using var readFanOut = ViewerReadFanOut.Of(2);
+        using var readFanOut = ViewerReadFanOut.Of(3);
 
         /* Proportional cost share by size (mirrors Lite's LoadDatabaseSizesAsync). The share is of the whole server's allocated size,
            so a database filter narrows the rows without shrinking the total (#7174). A row with no allocated size (the Hyperscale
            log file, in the log service) takes no share. */
         var sizesRead = ViewerServerTab.Timed(timer, "database sizes read", _dataService.GetDatabaseSizeLatestWithCostShareAsync(server.ServerId, SelectedDatabaseFilter, server.MonthlyCostUsd, cancellationToken: ViewerReadScope.Current));
         var tablesRead = ViewerServerTab.Timed(timer, "table sizes read", _dataService.GetTableSizesAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
+        var drivesRead = ViewerServerTab.Timed(timer, "fixed drives read", _dataService.GetFixedDrivesAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
 
         var token = _finopsDatabaseSizesLoads.Begin();
         var applied = await Task.WhenAll(
@@ -512,8 +513,25 @@ public partial class FinOpsTab
             }), () => IsPicked(server), () => ShowFailedRead(server, FinOpsDatabaseSizesDataGrid)),
             _finopsDatabaseSizesLoads.ApplyAsync(token, () => tablesRead,
                 rows => ViewerServerTab.ClientStep(timer, "table sizes bind", () => BindFinOpsTableSizes(rows, server)),
-                () => IsPicked(server), () => ShowFailedRead(server, FinOpsTableSizesDataGrid)));
+                () => IsPicked(server), () => ShowFailedRead(server, FinOpsTableSizesDataGrid)),
+            _finopsDatabaseSizesLoads.ApplyAsync(token, () => drivesRead,
+                drives => ViewerServerTab.ClientStep(timer, "fixed drives bind", () =>
+                {
+                    BindFinOpsFixedDrives(drives);
+                    MarkShown(FinOpsFixedDrivesDataGrid, server);
+                }),
+                () => IsPicked(server), () => ShowFailedRead(server, FinOpsFixedDrivesDataGrid)));
         return applied.Contains(true);
+    }
+
+    /// <summary>The drives with no database files under the files grid (#13309). A server with none shows nothing.</summary>
+    private void BindFinOpsFixedDrives(List<FixedDriveRow> drives)
+    {
+        FinOpsFixedDrivesDataGrid.ItemsSource = drives;
+        FinOpsFixedDrivesPanel.Visibility = drives.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        FinOpsFixedDrivesNote.Text = drives.Count == 0
+            ? ""
+            : $"No files of online databases on {(drives.Count == 1 ? "this drive" : "these drives")}. Collected {HistoryTime.SnapshotCollected(drives[0].CollectionTimeUtc, "--")}.";
     }
 
     /// <summary>#6388: Table &amp; Index Sizes under the database files, the same shared read as the web's <c>get_table_index_sizes</c>
@@ -606,6 +624,7 @@ public partial class FinOpsTab
         }
 
         FinOpsPvsTrendChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
+        ChartStyle.ReapplyAxisColors(FinOpsPvsTrendChart); // #13798: the time axis is a new one, in the library's colours
         FinOpsPvsTrendChart.Plot.Axes.AutoScale();
         FinOpsPvsTrendChart.Plot.YLabel("MB");
         _chartHelper.ShowChartLegend(FinOpsPvsTrendChart); // #8086: beside or under the plot, never over it
