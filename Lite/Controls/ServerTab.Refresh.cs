@@ -41,10 +41,10 @@ public partial class ServerTab : UserControl
         await RefreshAllDataAsync(LoadStarter.TabPick);
     }
 
-    private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range) =>
-        ShowGridNoteAsync(BlockedProcessReportGrid, rowCount, "No blocked process reports in this window.", () =>
+    private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range, PerformanceMonitor.Ui.StripGridReads.Ticket mine) =>
+        ShowGridNoteAsync(BlockedProcessReportGrid, rowCount, NoBlockedProcessReportsText, () =>
             BlockedProcessGridNoteAsync(_dataService, _serverId, _server.DisplayName, () => GridNoteAsync("blocked_process_report", range),
-                range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion));
+                range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion), () => mine.IsNewest);
 
     /// <summary>
     /// The note of the empty Blocked Process Reports grid, or null. The grid also lists DMV snapshot rows, so either collector watches
@@ -127,8 +127,8 @@ public partial class ServerTab : UserControl
 
     /* Deadlock-graph XML parsing (XElement.Parse + deep Descendants traversal per row) is heavy
        enough to hitch the dispatcher on the Blocking tab; run it on the thread pool so only the
-       grid bind stays on the UI thread. */
-    private async Task<List<DeadlockProcessDetail>> ParseDeadlocksOffUiThreadAsync(List<DeadlockRow> rows)
+       grid bind stays on the UI thread. The grid takes the own text with the rows, so a read that draws nothing words nothing. */
+    private async Task<(List<DeadlockProcessDetail> Details, string OwnText)> ParseDeadlocksOffUiThreadAsync(List<DeadlockRow> rows)
     {
         /* #1319: deadlocks have no database_name column (the per-process DB is inside the graph XML), so
            the global database filter is applied client-side on the parsed per-process rows. Snapshot the
@@ -143,8 +143,7 @@ public partial class ServerTab : UserControl
                 ? details
                 : details.Where(d => selected.Contains(d.DatabaseName)).ToList());
         });
-        PerformanceMonitor.Ui.EmptyState.SetText(DeadlockGrid, PerformanceMonitor.Common.DeadlockGridEmptyText.For(rows.Count, parsed, shown.Count));
-        return shown;
+        return (shown, PerformanceMonitor.Common.DeadlockGridEmptyText.For(rows.Count, parsed, shown.Count));
     }
 
     /// <summary>
@@ -770,7 +769,7 @@ public partial class ServerTab : UserControl
             case 5: failedReads = await RefreshMemoryAsync(hoursBack, fromDate, toDate); break;
             case 6: failedReads = await RefreshFileIoAsync(hoursBack, fromDate, toDate); break;
             case 7: failedReads = await RefreshTempDbAsync(hoursBack, fromDate, toDate); break;
-            case BlockingTabIndex: await RefreshBlockingAsync(hoursBack, fromDate, toDate); break;
+            case BlockingTabIndex: failedReads = await RefreshBlockingAsync(hoursBack, fromDate, toDate); break;
             case 9: await RefreshPerfmonAsync(hoursBack, fromDate, toDate); break;
             case 10: await RefreshRunningJobsAsync(hoursBack, fromDate, toDate); break;
             case 11: await RefreshConfigurationAsync(hoursBack, fromDate, toDate); break;
@@ -1584,45 +1583,51 @@ public partial class ServerTab : UserControl
         }
     }
 
-    /// <summary>Tab 8 — Blocking</summary>
-    private async System.Threading.Tasks.Task RefreshBlockingAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    /// <summary>Tab 8 — Blocking. Returns the read that failed, worded for the status line, otherwise null (#13806).</summary>
+    private async System.Threading.Tasks.Task<string?> RefreshBlockingAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        (PerformanceMonitor.Ui.StripGridReads.Ticket Mine, TimeRangeSlicerControl Strip)? load = null; // null again once the strip's own load, which settles the strip, has started
+        PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null;
+        string? failure = null;
+        var subTab = BlockingSubTabControl.SelectedIndex;
         try
         {
             /* Only the visible sub-tab is read, then the alert counts. */
-            switch (BlockingSubTabControl.SelectedIndex)
+            switch (subTab)
             {
                 case 0: // Trends — 3 trend charts
-                    var lwt = Helpers.MethodProfiler.TimeAsync("Locking.LockWaitTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetLockWaitTrendAsync(_serverId, hoursBack, fromDate, toDate))));
-                    var bt = Helpers.MethodProfiler.TimeAsync("Locking.BlockingTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetBlockingTrendAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter))));
-                    var dt = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockTrendAsync(_serverId, hoursBack, fromDate, toDate))));
+                    string? lockWaitFailed = null, blockingFailed = null, deadlockFailed = null;
+                    var lwt = Helpers.MethodProfiler.TimeAsync("Locking.LockWaitTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetLockWaitTrendAsync(_serverId, hoursBack, fromDate, toDate), failed: ex => lockWaitFailed = ReadFailedText("the lock wait trend", ex))));
+                    var bt = Helpers.MethodProfiler.TimeAsync("Locking.BlockingTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetBlockingTrendAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter), failed: ex => blockingFailed = ReadFailedText("the blocking trend", ex))));
+                    var dt = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockTrendAsync(_serverId, hoursBack, fromDate, toDate), failed: ex => deadlockFailed = ReadFailedText("the deadlock trend", ex))));
                     await System.Threading.Tasks.Task.WhenAll(lwt, bt, dt);
                     UpdateLockWaitTrendChart(lwt.Result ?? [], hoursBack, fromDate, toDate);
                     UpdateBlockingTrendChart(bt.Result ?? [], hoursBack, fromDate, toDate);
                     UpdateDeadlockTrendChart(dt.Result ?? [], hoursBack, fromDate, toDate);
+                    failure = lockWaitFailed ?? blockingFailed ?? deadlockFailed;
                     /* Said before the notes, whose reads can fail too, and again after them, which can redraw the empty look. */
                     void TrendsFailed()
                     {
-                        ShowChartReadFailed(LockWaitTrendChart, lwt.Result is null, "the lock wait trend");
-                        ShowChartReadFailed(BlockingTrendChart, bt.Result is null, "the blocking trend");
-                        ShowChartReadFailed(DeadlockTrendChart, dt.Result is null, "the deadlock trend");
+                        ShowChartFailure(LockWaitTrendChart, lockWaitFailed);
+                        ShowChartFailure(BlockingTrendChart, blockingFailed);
+                        ShowChartFailure(DeadlockTrendChart, deadlockFailed);
                     }
 
                     TrendsFailed();
-                    await RefreshBlockingTrendsBannersAsync(lwt.Result ?? [], bt.Result ?? [], dt.Result ?? [], hoursBack, fromDate, toDate, SelectedDatabaseFilter);
-                    TrendsFailed();
+                    try { await RefreshBlockingTrendsBannersAsync(lwt.Result ?? [], bt.Result ?? [], dt.Result ?? [], hoursBack, fromDate, toDate, SelectedDatabaseFilter); }
+                    finally { TrendsFailed(); }
                     break;
                 case 1: // Current Waits — 2 charts
-                    var cwd = Helpers.MethodProfiler.TimeAsync("Locking.WaitingTaskTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetWaitingTaskTrendAsync(_serverId, hoursBack, fromDate, toDate))));
-                    var cwb = Helpers.MethodProfiler.TimeAsync("Locking.BlockedSessionTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetBlockedSessionTrendAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter))));
+                    string? waitsFailed = null, blockedFailed = null;
+                    var cwd = Helpers.MethodProfiler.TimeAsync("Locking.WaitingTaskTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetWaitingTaskTrendAsync(_serverId, hoursBack, fromDate, toDate), failed: ex => waitsFailed = ReadFailedText("the waiting task durations", ex))));
+                    var cwb = Helpers.MethodProfiler.TimeAsync("Locking.BlockedSessionTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetBlockedSessionTrendAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter), failed: ex => blockedFailed = ReadFailedText("the blocked session counts", ex))));
                     await System.Threading.Tasks.Task.WhenAll(cwd, cwb);
                     UpdateCurrentWaitsDurationChart(cwd.Result ?? [], hoursBack, fromDate, toDate);
                     UpdateCurrentWaitsBlockedChart(cwb.Result ?? [], hoursBack, fromDate, toDate);
+                    failure = waitsFailed ?? blockedFailed;
                     void WaitsFailed()
                     {
-                        ShowChartReadFailed(CurrentWaitsDurationChart, cwd.Result is null, "the waiting task durations");
-                        ShowChartReadFailed(CurrentWaitsBlockedChart, cwb.Result is null, "the blocked session counts");
+                        ShowChartFailure(CurrentWaitsDurationChart, waitsFailed);
+                        ShowChartFailure(CurrentWaitsBlockedChart, blockedFailed);
                     }
 
                     WaitsFailed();
@@ -1630,18 +1635,21 @@ public partial class ServerTab : UserControl
                         /* Where the stored waiting-task rows start, over the SAME UTC window both charts read
                            (GetWaitingTaskTrendAsync and GetBlockedSessionTrendAsync both take it from GetTimeRange). */
                         var (windowStart5, windowEnd5) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                        await RefreshCurrentWaitsBannerAsync(cwd.Result?.Count ?? 0, cwb.Result?.Count ?? 0, windowStart5, windowEnd5);
-                        WaitsFailed();
+                        try { await RefreshCurrentWaitsBannerAsync(cwd.Result?.Count ?? 0, cwb.Result?.Count ?? 0, windowStart5, windowEnd5); }
+                        finally { WaitsFailed(); }
                     }
                     break;
                 case BlockedProcessReportsSubTabIndex: // Blocked Process Reports
                     var blockedMine = BeginLoad(_blockedProcessReads, hoursBack, fromDate, toDate);
-                    load = (blockedMine, BlockingSlicer);
+                    mine = blockedMine;
                     var bprRead = await StripReadAsync("BlockedProcess", fromDate, () => Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
                     var bpr = bprRead.Rows;
                     if (blockedMine.TakeGrid())
                     using (Helpers.MethodProfiler.StartTiming("Locking.BindBlockedGrid"))
+                    {
+                        EndBlockingFailure(subTab, bpr.Count, NoBlockedProcessReportsText);
                         _blockedProcessFilterMgr!.UpdateData(bpr);
+                    }
                     ApplySeparatelyMonitoredListNote(BlockedProcessReportNoteText);
                     if (blockedMine.IsNewest)
                     {
@@ -1649,21 +1657,21 @@ public partial class ServerTab : UserControl
                            resolves from GetTimeRange. */
                         var (windowStart6, windowEnd6) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                         await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, windowStart6, windowEnd6, bpr, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: blockedMine);
-                        if (blockedMine.IsNewest) await ShowBlockedProcessGridNoteAsync(bpr.Count, (windowStart6, windowEnd6));
+                        if (blockedMine.IsNewest) await ShowBlockedProcessGridNoteAsync(bpr.Count, (windowStart6, windowEnd6), blockedMine);
                     }
-                    load = null;
-                    await LoadBlockingSlicerAsync(blockedMine);
+                    failure = await LoadBlockingSlicerAsync(blockedMine);
                     break;
                 case DeadlocksSubTabIndex: // Deadlocks
                     var deadlockMine = BeginLoad(_deadlockReads, hoursBack, fromDate, toDate);
-                    load = (deadlockMine, DeadlockSlicer);
+                    mine = deadlockMine;
                     var dlr = await StripReadAsync("Deadlock", fromDate, () => Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, hoursBack, fromDate, toDate)));
-                    var dlrDetails = await ParseDeadlocksOffUiThreadAsync(dlr);
-                    /* The parse just worded the grid's own text for this window. */
-                    var deadlockOwnText = PerformanceMonitor.Ui.EmptyState.GetText(DeadlockGrid) ?? PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks;
+                    var (dlrDetails, deadlockOwnText) = await ParseDeadlocksOffUiThreadAsync(dlr);
                     if (deadlockMine.TakeGrid())
                     using (Helpers.MethodProfiler.StartTiming("Locking.BindDeadlockGrid"))
+                    {
+                        EndBlockingFailure(subTab, dlrDetails.Count, deadlockOwnText);
                         _deadlockFilterMgr!.UpdateData(dlrDetails);
+                    }
                     ApplySeparatelyMonitoredListNote(DeadlockNoteText);
                     if (deadlockMine.IsNewest)
                     {
@@ -1671,15 +1679,15 @@ public partial class ServerTab : UserControl
                            resolves from GetTimeRange. */
                         var (windowStart7, windowEnd7) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                         await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, windowStart7, windowEnd7, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: deadlockMine);
-                        if (deadlockMine.IsNewest) await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, deadlockOwnText, (windowStart7, windowEnd7));
+                        if (deadlockMine.IsNewest) await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, deadlockOwnText, (windowStart7, windowEnd7), () => deadlockMine.IsNewest);
                     }
-                    load = null;
-                    await LoadDeadlockSlicerAsync(deadlockMine);
+                    failure = await LoadDeadlockSlicerAsync(deadlockMine);
                     break;
                 case 4: // Blocking Stats — blocking + deadlock severity (4 charts + summary strip)
-                    var bdsStats = Helpers.MethodProfiler.TimeAsync("Locking.BlockingDurationStats", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetBlockingDurationStatsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter))));
-                    var bdsCount = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockTrendAsync(_serverId, hoursBack, fromDate, toDate))));
-                    var bdsSeverity = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockSeverityStats", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockSeverityStatsAsync(_serverId, hoursBack, fromDate, toDate))));
+                    string? durationsFailed = null, countsFailed = null, severityFailed = null;
+                    var bdsStats = Helpers.MethodProfiler.TimeAsync("Locking.BlockingDurationStats", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetBlockingDurationStatsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter), failed: ex => durationsFailed = ReadFailedText("the blocking durations", ex))));
+                    var bdsCount = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockTrendAsync(_serverId, hoursBack, fromDate, toDate), failed: ex => countsFailed = ReadFailedText("the deadlock count", ex))));
+                    var bdsSeverity = Helpers.MethodProfiler.TimeAsync("Locking.DeadlockSeverityStats", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetDeadlockSeverityStatsAsync(_serverId, hoursBack, fromDate, toDate), failed: ex => severityFailed = ReadFailedText("the deadlock wait times", ex))));
                     await System.Threading.Tasks.Task.WhenAll(bdsStats, bdsCount, bdsSeverity);
                     var (durations, severity, counts) = (bdsStats.Result ?? [], bdsSeverity.Result ?? [], bdsCount.Result ?? []);
                     UpdateBlockingDurationChart(durations, hoursBack, fromDate, toDate);
@@ -1687,20 +1695,21 @@ public partial class ServerTab : UserControl
                     UpdateDeadlockWaitChart(severity, hoursBack, fromDate, toDate);
                     UpdateDeadlockTotalWaitChart(severity, hoursBack, fromDate, toDate);
                     UpdateBlockingStatsSummary(durations, counts, severity);
+                    failure = durationsFailed ?? severityFailed ?? countsFailed;
                     void StatsFailed()
                     {
-                        ShowChartReadFailed(BlockingDurationChart, bdsStats.Result is null, "blocking durations");
-                        ShowChartReadFailed(BlockingTotalDurationChart, bdsStats.Result is null, "total blocking duration");
-                        ShowChartReadFailed(DeadlockWaitChart, bdsSeverity.Result is null, "deadlock wait times");
-                        ShowChartReadFailed(DeadlockTotalWaitChart, bdsSeverity.Result is null, "total deadlock wait time");
+                        ShowChartFailure(BlockingDurationChart, durationsFailed);
+                        ShowChartFailure(BlockingTotalDurationChart, durationsFailed);
+                        ShowChartFailure(DeadlockWaitChart, severityFailed);
+                        ShowChartFailure(DeadlockTotalWaitChart, severityFailed);
                         if (bdsStats.Result is null) BlockingStatsEventCountText.Text = "--";
                         if (bdsCount.Result is null) BlockingStatsDeadlockCountText.Text = "--";
                         if (bdsSeverity.Result is null) BlockingStatsDeadlockVictimsText.Text = BlockingStatsDeadlockWaitText.Text = "--";
                     }
 
                     StatsFailed();
-                    await RefreshBlockingStatsBannersAsync(durations, severity, counts.Sum(d => (long)d.Count), hoursBack, fromDate, toDate, SelectedDatabaseFilter);
-                    StatsFailed();
+                    try { await RefreshBlockingStatsBannersAsync(durations, severity, counts.Sum(d => (long)d.Count), hoursBack, fromDate, toDate, SelectedDatabaseFilter); }
+                    finally { StatsFailed(); }
                     break;
             }
             /* Always keep alert badge current when Blocking tab is visible */
@@ -1708,9 +1717,11 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshBlockingAsync failed: {ex.Message}");
-            SettleFailedStrip(load?.Mine, load?.Strip);
+            var later = mine is null ? FailBlockingCharts(subTab, ex) : FailBlockingLoad(subTab, mine, ex);
+            failure ??= later;
         }
+
+        return failure ?? StandingBlockingFailure(subTab);
     }
 
     // ── Blocking Slicer ──
@@ -1718,18 +1729,19 @@ public partial class ServerTab : UserControl
     private string _blockingSlicerMetric = "Events";
     private List<TimeSliceBucket>? _blockingSlicerData;
 
-    private async System.Threading.Tasks.Task LoadBlockingSlicerAsync(PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null)
+    /// <summary>Returns the failed read of the strip, worded for the status line, otherwise null.</summary>
+    private async System.Threading.Tasks.Task<string?> LoadBlockingSlicerAsync(PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null)
     {
-        if (mine is { OwnsStrip: false }) return;
+        if (mine is { OwnsStrip: false }) return null;
         var load = BeginStripLoad(BlockingSlicer);
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await StripReadAsync("BlockingSlicer", fromDate, () => Task.Run(() => _dataService.GetBlockingSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
-            if (mine is { OwnsStrip: false }) return;
+            if (mine is { OwnsStrip: false }) return null;
             var runs = await StripRunsAsync("blocked_process_report", hoursBack, fromDate, toDate, data.Count);
-            if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
+            if (mine is { OwnsStrip: false }) return null; // #13019: a newer load owns the strip
             _blockingSlicerData = data;
             _blockingSlicerMetric = "Events";
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
@@ -1746,28 +1758,29 @@ public partial class ServerTab : UserControl
 
             if (mine?.GridNeedsWholeRange(BlockingSlicer.IsNarrowed) == true)
                 OnBlockingSlicerChanged(BlockingSlicer, WholeRange(hoursBack, fromDate, toDate));
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadBlockingSlicerAsync failed: {ex.Message}");
-            SettleFailedStrip(mine, BlockingSlicer);
+            return FailBlockingStrip(BlockedProcessReportsSubTabIndex, mine, ex);
         }
     }
 
     // ── Deadlock Slicer ──
 
-    private async System.Threading.Tasks.Task LoadDeadlockSlicerAsync(PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null)
+    /// <summary>Returns the failed read of the strip, worded for the status line, otherwise null.</summary>
+    private async System.Threading.Tasks.Task<string?> LoadDeadlockSlicerAsync(PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null)
     {
-        if (mine is { OwnsStrip: false }) return;
+        if (mine is { OwnsStrip: false }) return null;
         var load = BeginStripLoad(DeadlockSlicer);
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             var data = await StripReadAsync("DeadlockSlicer", fromDate, () => Task.Run(() => _dataService.GetDeadlockSlicerDataAsync(_serverId, hoursBack, fromDate, toDate)));
-            if (mine is { OwnsStrip: false }) return;
+            if (mine is { OwnsStrip: false }) return null;
             var runs = await StripRunsAsync("deadlocks", hoursBack, fromDate, toDate, data.Count);
-            if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
+            if (mine is { OwnsStrip: false }) return null; // #13019: a newer load owns the strip
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
             {
@@ -1781,11 +1794,11 @@ public partial class ServerTab : UserControl
 
             if (mine?.GridNeedsWholeRange(DeadlockSlicer.IsNarrowed) == true)
                 OnDeadlockSlicerChanged(DeadlockSlicer, WholeRange(hoursBack, fromDate, toDate));
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadDeadlockSlicerAsync failed: {ex.Message}");
-            SettleFailedStrip(mine, DeadlockSlicer);
+            return FailBlockingStrip(DeadlocksSubTabIndex, mine, ex);
         }
     }
 
