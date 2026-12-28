@@ -47,8 +47,20 @@ public sealed class ComposeModulePreAggregateLiveTests
     /// <summary>The marker of the pre-aggregated statement: the inner GROUP BY on the join key.</summary>
     private const string PreAggregated = "GROUP BY f.server_name, " + AdHocFold;
 
-    /// <summary>The pre-aggregate's handle key: the fact's handle when m holds its (server_name, sql_handle), NULL otherwise.</summary>
-    private const string AdHocFold = "CASE WHEN (f.server_name, f.sql_handle) IN (SELECT mk.server_name, mk.sql_handle FROM m AS mk) THEN f.sql_handle END";
+    /// <summary>The pre-aggregate's handle key: m's handle when m holds the fact's (server_name, sql_handle), NULL otherwise.</summary>
+    private const string AdHocFold = "k.sql_handle";
+
+    /// <summary>How the plan of the ad hoc fold reports its hash of the module keys (<c>EXPLAIN ANALYZE</c>).</summary>
+    private static readonly System.Text.RegularExpressions.Regex s_keyHash = new(@"Batches: (\d+)[^\n]*\n(?:[^\n]*Buffers:[^\n]*\n)?[^\n]*Function Scan on [^\n]*\bk\b");
+
+    /// <summary>The batches the hash of the module keys took: over 1, fact rows went to temporary files.</summary>
+    private static int KeyHashBatches(string plan)
+    {
+        var matches = s_keyHash.Matches(plan);
+        Assert.True(matches.Count == 1, $"the module keys are hashed {matches.Count} times:\n{plan}");
+        return int.Parse(matches[0].Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     private const string Hybrid = "query_stats_interval_hourly AS mid";
     private const string MapFirst = "module_map AS mm";
 
@@ -156,13 +168,11 @@ public sealed class ComposeModulePreAggregateLiveTests
         });
     }
 
-    /// <summary>The hash limit guard of the ad hoc fold. The store's map gets more module handles than a 64kB work_mem's hash limit holds
-    /// by the planner's own estimate, and the panel runs in a transaction at that work_mem. Without the runner's prelude the fold's IN is a
-    /// plain SubPlan (a scan of the keys per fact row); after it, on the same connection and transaction, the same EXPLAIN shows a
-    /// hashed SubPlan, and the runner's rows on that connection equal the join-first statement's. The runner puts the multiplier back on a
-    /// connection it shares, never lowers it, and leaves a statement without the fold alone.</summary>
+    /// <summary>The hash limit guard of the ad hoc fold: at a 64kB work_mem the module keys take several batches, and one batch under the
+    /// runner's limit. The runner puts the multiplier back on a connection it shares, never lowers it, and leaves a statement
+    /// without the fold alone.</summary>
     [Fact]
-    public async Task TheAdHocFold_RunsUnderTheRunnersHashLimit_AndIsAHashedSubPlan_AtASmallWorkMem()
+    public async Task TheAdHocFold_RunsUnderTheRunnersHashLimit_AndHashesTheKeysInOneBatch_AtASmallWorkMem()
     {
         const string panel = "{\"source\":\"query_stats\",\"measure\":\"query_worker_us\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"database_name\",\"object_name\"],\"viz\":\"table\"}";
         await RunLiveAsync(bulkModules: 6000, body: async store =>
@@ -188,7 +198,7 @@ public sealed class ComposeModulePreAggregateLiveTests
                 var prior = await SettingAsync(connection, store.Ct);
 
                 var unguarded = await ExplainAsync(connection, folded, store.Ct);
-                Assert.True(unguarded.Contains("SubPlan", StringComparison.Ordinal) && !unguarded.Contains("hashed SubPlan", StringComparison.Ordinal),
+                Assert.True(KeyHashBatches(unguarded) > 1,
                     $"the plant does not pass the 64kB hash limit, so the guard is not exercised: [{run.Name}]\n{unguarded}");
 
                 var rows = await ComposePanelRunner.RunComposedQueryAsync(store.DataSource, folded, 120, store.Ct, connection);
@@ -198,7 +208,7 @@ public sealed class ComposeModulePreAggregateLiveTests
 
                 Assert.Equal(prior, await ComposePanelRunner.RaiseModuleKeyHashLimitAsync(connection, folded, store.Ct));
                 var guarded = await ExplainAsync(connection, folded, store.Ct);
-                Assert.True(guarded.Contains("hashed SubPlan", StringComparison.Ordinal), $"the guarded fold is not a hashed SubPlan: [{run.Name}]\n{guarded}");
+                Assert.True(KeyHashBatches(guarded) == 1, $"the guarded fold spills: [{run.Name}]\n{guarded}");
                 Assert.Equal("1000", await SettingAsync(connection, store.Ct));
 
                 /* a statement without the fold changes nothing, and a work_mem that already gives the limit keeps the multiplier */
@@ -215,12 +225,9 @@ public sealed class ComposeModulePreAggregateLiveTests
         });
     }
 
-    /// <summary>The hash limit guard of the custom alert evaluator. The alert sweep and the evaluate-now tool run a compiled Scalar
-    /// statement through <see cref="CustomAlertEvaluator.EvaluateScalarNowAsync"/>, not through the panel runner. A rule whose metric has
-    /// a module filter compiles the ad hoc fold, so the evaluator raises the hash limit the way the runner does. The pool here runs every
-    /// connection at a 64kB work_mem with <c>auto_explain</c> loaded (its plans come back as notices, which the data source's logger
-    /// collects), over a store whose window ranking holds more procedure_stats rows than that limit hashes. The statement the evaluator
-    /// ran must be a hashed SubPlan, and its value must equal the join-first statement's value.</summary>
+    /// <summary>The hash limit guard of the custom alert evaluator, which runs its statement itself, not through the panel runner. The
+    /// pool has a 64kB work_mem and <c>auto_explain</c>, whose plans come back as notices that the data source's logger collects.
+    /// </summary>
     [Fact]
     public async Task TheAlertEvaluator_RunsTheAdHocFoldUnderTheHashLimit_AndReadsTheJoinFirstValue_AtASmallWorkMem()
     {
@@ -263,16 +270,15 @@ public sealed class ComposeModulePreAggregateLiveTests
             var options = new NpgsqlConnectionStringBuilder(store.ConnectionString)
             {
                 Options = "-c work_mem=64kB -c hash_mem_multiplier=1 -c session_preload_libraries=auto_explain"
-                    + " -c auto_explain.log_min_duration=0 -c auto_explain.log_level=notice -c auto_explain.log_verbose=on",
+                    + " -c auto_explain.log_min_duration=0 -c auto_explain.log_level=notice -c auto_explain.log_verbose=on -c auto_explain.log_analyze=on",
             }.ConnectionString;
             await using var pool = new NpgsqlDataSourceBuilder(options).UseLoggerFactory(log).Build();
 
-            /* the plant passes the 64kB hash limit: with no raise, the same connections plan the fold as a plain SubPlan */
+            /* the plant passes the 64kB hash limit: with no raise, the same connections hash the keys in several batches */
             await using (var connection = await pool.OpenConnectionAsync(store.Ct))
             {
                 var unguarded = await ExplainAsync(connection, folded, store.Ct);
-                Assert.True(unguarded.Contains("SubPlan", StringComparison.Ordinal) && !unguarded.Contains("hashed SubPlan", StringComparison.Ordinal),
-                    $"the plant does not pass the 64kB hash limit, so the guard is not exercised:\n{unguarded}");
+                Assert.True(KeyHashBatches(unguarded) > 1, $"the plant does not pass the 64kB hash limit, so the guard is not exercised:\n{unguarded}");
             }
 
             log.Clear();
@@ -282,7 +288,7 @@ public sealed class ComposeModulePreAggregateLiveTests
             Assert.Equal(expected, value);
             var plans = log.Plans().Where(plan => plan.Contains(AdHocFold, StringComparison.Ordinal)).ToList();
             Assert.True(plans.Count == 1, $"expected one auto_explain plan of the evaluator's statement, saw {plans.Count}\n{log.Joined()}");
-            Assert.True(plans[0].Contains("hashed SubPlan", StringComparison.Ordinal), $"the evaluator's fold is not a hashed SubPlan:\n{plans[0]}");
+            Assert.True(KeyHashBatches(plans[0]) == 1, $"the evaluator's fold spills:\n{plans[0]}");
         });
     }
 
@@ -351,7 +357,7 @@ public sealed class ComposeModulePreAggregateLiveTests
 
     private static async Task<string> ExplainAsync(NpgsqlConnection connection, ComposeCompiled compiled, CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand("EXPLAIN (VERBOSE) " + compiled.Sql, connection);
+        await using var command = new NpgsqlCommand("EXPLAIN (ANALYZE, VERBOSE) " + compiled.Sql, connection);
         foreach (var parameter in compiled.Parameters)
         {
             command.Parameters.Add(parameter.Clone());
@@ -385,7 +391,7 @@ public sealed class ComposeModulePreAggregateLiveTests
                 /* the fact rows are grouped to the join key and the kept group column, the join reads those rows, and the value
                    combines the partial */
                 Assert.Contains("GROUP BY f.server_name, " + AdHocFold + ", f.database_name\n) AS f\nLEFT JOIN m ON m.sql_handle = f.sql_handle AND m.server_name = f.server_name\nGROUP BY f.database_name, COALESCE(m.object_name, '(ad hoc)')", sql, StringComparison.Ordinal);
-                Assert.Contains("SELECT f.server_name, " + AdHocFold + " AS sql_handle, f.database_name, ", sql, StringComparison.Ordinal);
+                Assert.Contains("SELECT f.server_name, " + AdHocFold + ", f.database_name, ", sql, StringComparison.Ordinal);
                 Assert.Contains("SUM(f.delta_worker_time) FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0) AS p0", sql, StringComparison.Ordinal);
                 Assert.Contains("(CAST(SUM(f.p0) AS double precision)) * 1.0 / 1000.0 AS value", sql, StringComparison.Ordinal);
 

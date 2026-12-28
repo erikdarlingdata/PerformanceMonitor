@@ -210,7 +210,7 @@ public sealed partial class ViewerDataService
             AND   interval_start_time_utc IS NULL
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
         ),
-        {QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)")},
+        {QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)", " AND ($4::text[] IS NULL OR database_name = ANY($4))")},
         raw AS
         (
             SELECT
@@ -225,7 +225,7 @@ public sealed partial class ViewerDataService
                     extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
                     extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
                 ) AS interval_seconds,
-                /* #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was. */
+                /* #13895: the shortest covered time of the databases whose interval was not read after its end or that holds a part of a skipped range (#13927). NULL when there is none. */
                 MIN(open_covered_seconds) AS open_covered_seconds
             FROM per_database
             GROUP BY point_time
@@ -306,7 +306,7 @@ public sealed partial class ViewerDataService
             AND   first_execution_time <= $4 + {{QueryStoreIntervalWide.FirstExecUpperSlackSql}}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
         ),
-        {{QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)")}},
+        {{QueryStoreTrendOpenInterval.PerDatabaseSql("placed", "SUM(p.execution_count * p.avg_duration_us / 1000.0)", "SUM(p.execution_count)", " AND ($5::text[] IS NULL OR database_name = ANY($5))")}},
         raw AS
         (
             SELECT
@@ -321,7 +321,7 @@ public sealed partial class ViewerDataService
                     extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
                     extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
                 ) AS interval_seconds,
-                /* #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was. */
+                /* #13895: the shortest covered time of the databases whose interval was not read after its end or that holds a part of a skipped range (#13927). NULL when there is none. */
                 MIN(open_covered_seconds) AS open_covered_seconds,
                 /* On every point, so the range is read once. */
                 bool_or(bool_or(snapshot_time IS NULL)) OVER () AS has_legacy

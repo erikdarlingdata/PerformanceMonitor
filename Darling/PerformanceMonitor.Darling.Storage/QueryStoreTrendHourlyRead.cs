@@ -137,7 +137,7 @@ parts AS
         GROUP BY f.database_name, f.interval_start_time_utc, f.interval_end_time_utc
     ) AS w
 ),
-{QueryStoreTrendOpenInterval.PerDatabaseSql("parts", "SUM(p.dur_wsum) / 1000.0", "SUM(p.ec_sum)")},
+{QueryStoreTrendOpenInterval.PerDatabaseSql("parts", "SUM(p.dur_wsum) / 1000.0", "SUM(p.ec_sum)", " AND ($4::text[] IS NULL OR database_name = ANY($4))")},
 points AS
 (
     SELECT
@@ -151,7 +151,7 @@ points AS
             extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
             extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
         ) AS interval_seconds,
-        /* #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was. */
+        /* #13895: the shortest covered time of the databases whose interval was not read after its end or that holds a part of a skipped range (#13927). NULL when there is none. */
         MIN(open_covered_seconds) AS covered_seconds
     FROM per_database
     GROUP BY point_time

@@ -91,11 +91,12 @@ public partial class FinOpsTab
     private async Task<bool> LoadFinOpsStorageGrowthAsync(ViewerLoadTimer? timer)
     {
         var server = _server;
+        var filter = BeginFilteredRead(server, db: null, FinOpsStorageGrowthDataGrid);
         /* The answer binds behind an open drill too: Back shows these rows and starts no read. */
         return await _finopsStorageGrowthLoads.RunAsync(
             async () =>
             {
-                var data = await ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
+                var data = await ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, filter, cancellationToken: ViewerReadScope.Current));
                 if (data.Count == 0 || data[0].OldSnapshotUtc is not DateTime oldSnapshot) return (Data: data, OldSnapshot: (string?)null);
                 var zone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
                 return (Data: data, OldSnapshot: ViewerTimeHelper.FormatForDisplay(oldSnapshot, zone, "yyyy-MM-dd HH:mm"));

@@ -3581,20 +3581,26 @@ public sealed class DarlingComposeTests
         + $"UNION ALL SELECT server_id, server_name, database_name, query_hash, sql_handle, collection_time, {raw}, sample_interval_seconds "
         + "FROM collect.query_stats WHERE collection_time >= $1 AND collection_time <= $2 AND (collection_time < $3 OR collection_time >= $4))";
 
+    /// <summary>The module keys as two arrays, and their join inside the pre-aggregate (#13613).</summary>
+    private const string ModuleKeyCte = ", mk AS MATERIALIZED (\n    SELECT array_agg(m.server_name) AS server_names, array_agg(m.sql_handle) AS sql_handles FROM m\n)\n";
+
+    private const string ModuleKeyJoin = "    LEFT JOIN unnest((SELECT mk.server_names FROM mk), (SELECT mk.sql_handles FROM mk)) AS k(server_name, sql_handle) ON k.sql_handle = f.sql_handle AND k.server_name = f.server_name\n";
+
     [Fact]
     public void Compile_HourlyRawEdges_MatchingVerdict_EmitsTheFullPinnedSql()
     {
         var plan = ValidPlan(EdgePanelJson);
         var compiled = CompileEdge(plan, EdgeContext(plan, withVerdict: true));
 
-        Assert.Equal(ComposeRawModuleCteOracleLiveTests.OldModuleCte
+        Assert.Equal(ComposeRawModuleCteOracleLiveTests.OldModuleCte + ModuleKeyCte
             + "SELECT f.database_name AS database_name, COALESCE(m.object_name, '(ad hoc)') AS object_name, (CAST(SUM(f.p0) AS double precision)) * 1.0 / 1000.0 AS value\n"
             + "FROM (\n"
-            + "    SELECT f.server_name, CASE WHEN (f.server_name, f.sql_handle) IN (SELECT mk.server_name, mk.sql_handle FROM m AS mk) THEN f.sql_handle END AS sql_handle, f.database_name, SUM(f.delta_worker_time) FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0) AS p0\n"
+            + "    SELECT f.server_name, k.sql_handle, f.database_name, SUM(f.delta_worker_time) FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0) AS p0\n"
             + "    FROM " + EdgeFrom("sum") + " AS f\n"
+            + ModuleKeyJoin
             + "    WHERE f.collection_time >= $1\n"
             + "      AND f.collection_time <= $2\n"
-            + "    GROUP BY f.server_name, CASE WHEN (f.server_name, f.sql_handle) IN (SELECT mk.server_name, mk.sql_handle FROM m AS mk) THEN f.sql_handle END, f.database_name\n"
+            + "    GROUP BY f.server_name, k.sql_handle, f.database_name\n"
             + ") AS f\n"
             + "LEFT JOIN m ON m.sql_handle = f.sql_handle AND m.server_name = f.server_name\n"
             + "GROUP BY f.database_name, COALESCE(m.object_name, '(ad hoc)')\n"
@@ -3623,7 +3629,7 @@ public sealed class DarlingComposeTests
         + "    ) AS last_ps\n"
         + "    CROSS JOIN LATERAL (\n"
         + "        SELECT DISTINCT ON (ps.server_name, ps.sql_handle)\n"
-        + "               ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, ps.collection_time\n"
+        + "               ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name, max(ps.collection_time) AS collection_time\n"
         + "        FROM collect.procedure_stats AS ps\n"
         + "        WHERE ps.server_id = srv.server_id\n"
         + $"          AND ps.collection_time >= LEAST(last_ps.collection_time, {floor})\n"
@@ -3631,7 +3637,8 @@ public sealed class DarlingComposeTests
         + "          AND ps.collection_time <= $2\n"
         + "          AND ps.sql_handle IS NOT NULL\n"
         + "          AND ps.sql_handle <> ''\n"
-        + "        ORDER BY ps.server_name, ps.sql_handle, ps.collection_time DESC\n"
+        + "        GROUP BY ps.server_name, ps.sql_handle, ps.object_name, ps.schema_name, ps.database_name\n"
+        + "        ORDER BY ps.server_name, ps.sql_handle, max(ps.collection_time) DESC\n"
         + "        OFFSET 0\n"
         + "    ) AS rows_ps\n"
         + (scopeParam is null ? string.Empty : $"    WHERE srv.server_id = ANY(ARRAY(SELECT reg.server_id FROM collect.servers AS reg WHERE reg.server_name = ANY({scopeParam})))\n")
@@ -3653,14 +3660,15 @@ public sealed class DarlingComposeTests
         var plan = ValidPlan(EdgePanelJson);
         var compiled = CompileEdge(plan, EdgeContext(plan, withVerdict: true, moduleMapThrough: EdgeNow.AddMinutes(-30)));
 
-        Assert.Equal(ModuleCte("$5")
+        Assert.Equal(ModuleCte("$5") + ModuleKeyCte
             + "SELECT f.database_name AS database_name, COALESCE(m.object_name, '(ad hoc)') AS object_name, (CAST(SUM(f.p0) AS double precision)) * 1.0 / 1000.0 AS value\n"
             + "FROM (\n"
-            + "    SELECT f.server_name, CASE WHEN (f.server_name, f.sql_handle) IN (SELECT mk.server_name, mk.sql_handle FROM m AS mk) THEN f.sql_handle END AS sql_handle, f.database_name, SUM(f.delta_worker_time) FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0) AS p0\n"
+            + "    SELECT f.server_name, k.sql_handle, f.database_name, SUM(f.delta_worker_time) FILTER (WHERE f.sample_interval_seconds IS DISTINCT FROM 0) AS p0\n"
             + "    FROM " + EdgeFrom("sum") + " AS f\n"
+            + ModuleKeyJoin
             + "    WHERE f.collection_time >= $1\n"
             + "      AND f.collection_time <= $2\n"
-            + "    GROUP BY f.server_name, CASE WHEN (f.server_name, f.sql_handle) IN (SELECT mk.server_name, mk.sql_handle FROM m AS mk) THEN f.sql_handle END, f.database_name\n"
+            + "    GROUP BY f.server_name, k.sql_handle, f.database_name\n"
             + ") AS f\n"
             + "LEFT JOIN m ON m.sql_handle = f.sql_handle AND m.server_name = f.server_name\n"
             + "GROUP BY f.database_name, COALESCE(m.object_name, '(ad hoc)')\n"

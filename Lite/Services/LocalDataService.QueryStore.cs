@@ -1601,11 +1601,18 @@ OPTION(RECOMPILE);',
         var floorIndex = 4 + dbValues.Count;
         var reads = await ReadQueryStoreReadThroughAsync(connection, serverId, startTime, endTime);
         var readThroughSql = ReadThroughSql(reads, floorIndex + 1, out var readThroughValues);
+        var nowIndex = floorIndex + 1 + readThroughValues.Count;
+        var holesSql = HolesSql(await ReadQueryStoreHolesAsync(connection, serverId, startTime, endTime, databaseNames), nowIndex + 1, out var holeValues);
         /* A run leaves the running interval out when it read it less than RefreshEvery before, and stores no row for a quiet database. The database's stamp
            says when the last run that read it began. One without a stamp, such as one read from a replica, was read at most RefreshEvery before the last run. */
-        var coveredThroughSql = reads.Known
+        var readsThroughSql = reads.Known
             ? string.Create(CultureInfo.InvariantCulture, $"GREATEST(snapshot_time, open_read, last_read - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes')")
             : "GREATEST(snapshot_time, open_read)";
+        /* #13927: no run read the end of an interval in a hole, so only the last read before the hole counts. One that ended after a hole was read after its
+           end, but without the plans that last ran in the hole, so it is marked and rated over its whole length. So is one that holds a part of another
+           database's hole, because that database can have no row in the point. */
+        var coveredThroughSql = string.Create(CultureInfo.InvariantCulture,
+            $"CASE WHEN hole_from IS NOT NULL THEN GREATEST(snapshot_time, hole_from - INTERVAL '{QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes} minutes') ELSE {readsThroughSql} END");
 
         command.CommandText = @"
 WITH placed AS
@@ -1678,14 +1685,18 @@ WITH placed AS
 open_reads AS MATERIALIZED
 (
     -- Per database, the start of the last run that read its running interval, on the clock of collection_time. The collector reads a value that is
-    -- no unix time as no stamp, and so does this.
+    -- no unix time, or a later one than now, as no stamp, and so does this.
     SELECT
         substr(state_key, " + (QueryStoreOpenIntervalState.WatermarkKeyPrefix.Length + 1).ToString(CultureInfo.InvariantCulture) + @") AS name,
-        CASE WHEN TRY_CAST(state_value AS BIGINT) BETWEEN 1 AND 9999999999 THEN make_timestamp(TRY_CAST(state_value AS BIGINT) * 1000000) END AS began
+        CASE WHEN TRY_CAST(state_value AS BIGINT) BETWEEN 1 AND CAST($" + nowIndex + @" AS BIGINT) THEN make_timestamp(TRY_CAST(state_value AS BIGINT) * 1000000) END AS began
     FROM collector_state
     WHERE server_id = $1
     AND   collector_name = '" + QueryStoreOpenIntervalState.StateCollectorName + @"'
     AND   starts_with(state_key, '" + QueryStoreOpenIntervalState.WatermarkKeyPrefix + @"')
+),
+holes AS MATERIALIZED
+(
+    " + holesSql + @"
 ),
 per_database AS
 (
@@ -1698,7 +1709,7 @@ per_database AS
         executions AS stored_executions,
         CASE WHEN rated_seconds > 0 AND rated_seconds <> longest_seconds THEN duration_ms * longest_seconds / rated_seconds ELSE duration_ms END AS duration_ms,
         CASE WHEN rated_seconds > 0 AND rated_seconds <> longest_seconds THEN executions * longest_seconds / rated_seconds ELSE executions END AS executions,
-        CASE WHEN covered_seconds < own_seconds THEN covered_seconds END AS open_covered_seconds
+        CASE WHEN covered_seconds < own_seconds OR reaches_hole THEN rated_seconds END AS open_covered_seconds
     FROM
     (
         SELECT
@@ -1712,9 +1723,10 @@ per_database AS
                 interval_end_time_utc,
                 duration_ms,
                 executions,
+                reaches_hole,
                 extract(epoch FROM (date_trunc('second', interval_end_time_utc) - date_trunc('second', point_time))) AS own_seconds,
                 -- NULL for an interval that was read after its end.
-                CASE WHEN interval_end_time_utc > GREATEST(last_read, open_read)
+                CASE WHEN hole_from IS NOT NULL OR interval_end_time_utc > GREATEST(last_read, open_read)
                      THEN extract(epoch FROM (date_trunc('second', " + coveredThroughSql + @") - date_trunc('second', point_time)))
                 END AS covered_seconds
             FROM
@@ -1722,7 +1734,21 @@ per_database AS
                 SELECT
                     g.*,
                     " + readThroughSql + @" AS last_read,
-                    COALESCE(o.began, TIMESTAMP '1970-01-01') AS open_read
+                    COALESCE(o.began, TIMESTAMP '1970-01-01') AS open_read,
+                    (
+                        SELECT MAX(h.from_time)
+                        FROM holes AS h
+                        WHERE h.name = g.database_name
+                        AND   g.interval_end_time_utc > h.from_time
+                        AND   g.interval_end_time_utc <= h.to_time
+                    ) AS hole_from,
+                    EXISTS
+                    (
+                        SELECT 1
+                        FROM holes AS h
+                        WHERE g.point_time < h.to_time
+                        AND   g.interval_end_time_utc > h.mark_from
+                    ) AS reaches_hole
                 FROM
                 (
                     SELECT
@@ -1754,7 +1780,7 @@ raw AS
         -- every quiet interval before it. Only a point whose rows stored no end (collected before the column)
         -- keeps that gap, as sample_interval_seconds does (#3540).
         COALESCE(extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))), extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))) AS interval_seconds,
-        -- #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was.
+        -- #13895: the shortest covered time of the databases whose interval was not read after its end or that holds a part of a skipped range (#13927). NULL when there is none.
         MIN(open_covered_seconds) AS open_covered_seconds
     FROM per_database
     GROUP BY point_time
@@ -1781,7 +1807,7 @@ SELECT
     CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
     /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
     CAST(stored_executions AS BIGINT) AS execution_count,
-    /* #8575: the shortest time an open interval's rates cover, null on a closed interval. */
+    /* #8575: the shortest time a partial interval's rates cover, null on any other. */
     covered_seconds,
     /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
     interval_end
@@ -1797,6 +1823,9 @@ ORDER BY point_time";
         command.Parameters.Add(new DuckDBParameter { Value = collectionFloor });
         foreach (var value in readThroughValues)
             command.Parameters.Add(new DuckDBParameter { Value = value });
+        command.Parameters.Add(new DuckDBParameter { Value = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        foreach (var value in holeValues)
+            command.Parameters.Add(new DuckDBParameter { Value = value });
 
         var items = new List<QueryTrendPoint>();
         using var reader = await command.ExecuteReaderAsync();
@@ -1810,7 +1839,7 @@ ORDER BY point_time";
                 Value = reader.IsDBNull(1) ? null : ToDouble(reader.GetValue(1)),
                 ExecutionCount = reader.IsDBNull(3) ? null : ToInt64(reader.GetValue(3)),
                 ExecutionsPerSecond = reader.IsDBNull(2) ? null : ToDouble(reader.GetValue(2)),
-                /* #8575: the open interval's covered seconds, the statement's last column; null on a closed one. */
+                /* #8575: a partial interval's covered seconds; null on any other. */
                 PartialCoveredSeconds = reader.IsDBNull(4) ? null : ToDouble(reader.GetValue(4)),
                 /* #11187: the interval's stored end, the statement's last column; null where the point stored none. */
                 IntervalEnd = reader.IsDBNull(5) ? null : reader.GetDateTime(5)

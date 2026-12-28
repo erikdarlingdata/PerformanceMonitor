@@ -31,5 +31,20 @@ namespace PerformanceMonitor.Ui
             get => (IEnumerable?)GetValue(ItemsProperty);
             set => SetValue(ItemsProperty, value);
         }
+
+        private static readonly DependencyProperty WaitTextProperty = DependencyProperty.Register(
+            "WaitText", typeof(string), typeof(MetricBarCards), new PropertyMetadata(null, OnWaitTextChanged));
+
+        /// <summary>#13934: the bars are drawn from the rows of <paramref name="grid"/>: while those are hidden for a newer pick, so are the bars.</summary>
+        public void Follow(DataGrid grid) => EmptyState.BindWaitText(this, WaitTextProperty, grid);
+
+        private static void OnWaitTextChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+        {
+            var cards = (MetricBarCards)d;
+            var text = (string?)e.NewValue;
+            cards.Bars.Visibility = text is null ? Visibility.Visible : Visibility.Collapsed;
+            cards.WaitTextBlock.Text = text ?? "";
+            cards.WaitTextBlock.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 }

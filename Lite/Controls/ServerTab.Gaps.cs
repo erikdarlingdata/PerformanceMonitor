@@ -71,14 +71,14 @@ public partial class ServerTab : UserControl
             var dataStart = Mcp.McpQueryTools.EffectiveWindowStart(floorRead.Result, baselineStart);
             var (rows, hasBaseline, hasRecent) = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreRegressionsWithCoverageAsync(
                 _serverId, hoursBack, RegressionsRowCap, databases, asOfUtc: endUtc, excludedDatabases: leftOut, dataStartUtc: dataStart, fromDate: fromDate, toDate: toDate)));
-            EmptyState.SetText(QueryStoreRegressionsGrid, RegressionsEmptyText(hasBaseline, hasRecent));
+            var emptyText = await EmptyGridTextAsync(rows.Count, RegressionsEmptyText(hasBaseline, hasRecent), () => GridNoteAsync("query_store", (baselineStart, endUtc)));
+            EmptyState.SetText(QueryStoreRegressionsGrid, emptyText);
             _regressionFilterMgr!.UpdateData(rows);
             KeepRowsRange(QueryStoreRegressionsGrid, startUtc, endUtc);
             var shortBaseline = dataStart < startUtc && dataStart - baselineStart > QueryStoreRegressionRules.WindowFloorSlack;
             QueryStoreRegressionsCapNote.Text = RegressionsNote(
                 rows.Count, rows.Count > 0 ? rows[0].TotalCount : 0, shortBaseline ? ServerTimeHelper.FormatServerTime(dataStart) : null, leftOut);
             QueryStoreRegressionsCapNote.Visibility = QueryStoreRegressionsCapNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            await ShowGridNoteAsync(QueryStoreRegressionsGrid, "query_store", rows.Count, RegressionsEmptyText(hasBaseline, hasRecent), (baselineStart, endUtc));
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)

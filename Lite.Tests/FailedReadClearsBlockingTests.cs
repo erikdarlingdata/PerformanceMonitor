@@ -74,6 +74,7 @@ public sealed class FailedReadClearsBlockingTests : IDisposable
             Status = Find<TextBlock>(tab, "ConnectionStatusText");
             tab.StripReadsOverride = (what, _) =>
             {
+                if (what == "BlockedProcessNote") return Task.FromResult<object>(null!); // no note: the grid keeps its own text
                 var read = new TaskCompletionSource<object>();
                 Of(what).Add(read);
                 return read.Task;

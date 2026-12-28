@@ -9,7 +9,9 @@
       Bind Items to a list of MetricBarItem. All text uses the inherited theme foreground so it
       stays readable on every theme; the bar itself carries the entity identity color.
     -->
-    <ItemsControl ItemsSource="{Binding Items, ElementName=Root}">
+    <Grid>
+    <TextBlock x:Name="WaitTextBlock" Visibility="Collapsed" HorizontalAlignment="Center" Margin="0,4" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+    <ItemsControl x:Name="Bars" ItemsSource="{Binding Items, ElementName=Root}">
         <!-- #11229: UI Automation names a row from its container, else from the item's ToString(), which is its type name.
              The container takes the label and the value text the row shows. -->
         <ItemsControl.ItemContainerStyle>
@@ -60,4 +62,5 @@
             </DataTemplate>
         </ItemsControl.ItemTemplate>
     </ItemsControl>
+    </Grid>
 </UserControl>

@@ -218,6 +218,117 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
     }
 
     /// <summary>
+    /// #13927: per database, the ranges a run skipped after a pause and the backfill has not read yet. A hole starts at the database's last execution, and the runs
+    /// before the pause read on from there, so a range starts at the last of them. Ranges that no interval of the answer can reach are left out, and those of
+    /// databases that <paramref name="databaseNames"/> leaves out. The part from <c>From</c> on rates an interval. The part from <c>MarkFrom</c> on makes a point
+    /// partial, and starts earlier when the log does not say whether a failed run tried the database.
+    /// </summary>
+    private static async Task<List<(string Database, DateTime MarkFrom, DateTime From, DateTime To)>> ReadQueryStoreHolesAsync(
+        LockedConnection connection, int serverId, DateTime start, DateTime end, IReadOnlyList<string>? databaseNames)
+    {
+        var holes = (await ReadStoredHolesAsync(connection, serverId))
+            .Where(hole => hole.To > start.AddDays(-1) && hole.From < end.AddDays(1) && (databaseNames is not { Count: > 0 } || databaseNames.Contains(hole.Database)))
+            .ToList();
+        if (holes.Count == 0)
+        {
+            return [];
+        }
+
+        var runs = new List<(DateTime Start, DateTime End, bool Good, string? Note, bool Tells)>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = $@"
+SELECT collection_time, collection_time + to_milliseconds(COALESCE(duration_ms, 0)), COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.NamesAllSql}, false), error_message, status = 'SUCCESS' OR fanout_item_count IS NOT NULL
+FROM v_collection_log
+WHERE server_id = $1
+AND   collector_name = 'query_store'
+AND   collection_time > $2
+AND   collection_time <= $3
+ORDER BY collection_time";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = holes.Min(hole => hole.From) });
+            command.Parameters.Add(new DuckDBParameter { Value = holes.Max(hole => hole.From) + WatermarkPolicy.MaxCatchup });
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                runs.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetBoolean(2), reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetBoolean(4)));
+            }
+        }
+
+        /* The more runs failed on the database directly before a run, the less far it reads back from its end, and one later than that made a hole itself. A run
+           that failed before it reached a database does not count for that, and its row does not say so: From leaves it out. MarkFrom counts it, and ends at
+           the first read that fell short, because the reads after that one start from its rows when it had any. */
+        return holes.Select(hole =>
+        {
+            var (markFrom, from) = (hole.From, hole.From);
+            var (failures, knownFailures) = (0, 0);
+            var fellShort = false;
+            foreach (var run in runs.SkipWhile(run => run.Start <= hole.From).TakeWhile(run => run.Start <= hole.From + WatermarkPolicy.MaxCatchup))
+            {
+                if (!run.Good || PartialDatabaseFailureNote.NamedDatabases(run.Note).Contains(hole.Database))
+                {
+                    failures++;
+                    knownFailures += run.Tells ? 1 : 0;
+                    continue;
+                }
+
+                from = ReadsOn(run.End, knownFailures) ? run.Start : from;
+                fellShort |= !ReadsOn(run.End, failures);
+                markFrom = fellShort ? markFrom : run.Start;
+                (failures, knownFailures) = (0, 0);
+            }
+
+            return (hole.Database, MarkFrom: markFrom, From: from, hole.To);
+
+            bool ReadsOn(DateTime runEnd, int failed) => runEnd <= hole.From + QueryStoreBackfillState.AdaptiveSpan(WatermarkPolicy.MaxCatchup, failed);
+        }).Where(hole => hole.MarkFrom < hole.To).ToList();
+    }
+
+    private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadStoredHolesAsync(LockedConnection connection, int serverId)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = @"
+SELECT state_key, state_value
+FROM collector_state
+WHERE server_id = $1
+AND   collector_name = $2
+AND   starts_with(state_key, $3)";
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.StateCollectorName });
+        command.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.HoleKeyPrefix });
+
+        var holes = new List<(string, DateTime, DateTime)>();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            if (QueryStoreBackfillState.TryDecodeHoles(reader.IsDBNull(1) ? null : reader.GetString(1), out var ranges))
+            {
+                var database = reader.GetString(0)[QueryStoreBackfillState.HoleKeyPrefix.Length..];
+                holes.AddRange(ranges.Select(range => (database, DateTime.SpecifyKind(range.FromUtc, DateTimeKind.Unspecified), DateTime.SpecifyKind(range.ToUtc, DateTimeKind.Unspecified))));
+            }
+        }
+
+        return holes;
+    }
+
+    /// <summary>The SELECT that gives <paramref name="holes"/> as rows, with parameters from <paramref name="firstIndex"/>.</summary>
+    private static string HolesSql(List<(string Database, DateTime MarkFrom, DateTime From, DateTime To)> holes, int firstIndex, out List<object> values)
+    {
+        values = [];
+        var rows = new List<string>();
+        foreach (var (database, markFrom, from, to) in holes)
+        {
+            var index = firstIndex + values.Count;
+            rows.Add(string.Create(CultureInfo.InvariantCulture, $"(${index}, CAST(${index + 1} AS TIMESTAMP), CAST(${index + 2} AS TIMESTAMP), CAST(${index + 3} AS TIMESTAMP))"));
+            values.AddRange([database, markFrom, from, to]);
+        }
+
+        return rows.Count == 0
+            ? "SELECT CAST(NULL AS VARCHAR) AS name, CAST(NULL AS TIMESTAMP) AS mark_from, CAST(NULL AS TIMESTAMP) AS from_time, CAST(NULL AS TIMESTAMP) AS to_time WHERE false"
+            : $"SELECT * FROM (VALUES {string.Join(", ", rows)}) AS v(name, mark_from, from_time, to_time)";
+    }
+
+    /// <summary>
     /// When the newest good Query Store run after <paramref name="floor"/> began, which is the time Lite logs, and the databases its note says it failed to read.
     /// A run that found nothing new stores no row, and still shows that every interval that ended before it is whole.
     /// </summary>

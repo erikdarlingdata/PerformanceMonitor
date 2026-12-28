@@ -44,6 +44,9 @@ public partial class FinOpsTab : UserControl
     private async Task LoadIndexLockingAsync(int serverId)
     {
         if (_dataService == null) return;
+        /* The list is read before the grid. An older grid read that ends meanwhile would bind rows of another filter as this one's. */
+        _loads.Claim(nameof(LoadIndexLockingGridAsync));
+        BeginLockingRead(serverId, SelectedLockingDb());
         await PopulateLockingDbSelectorAsync(serverId);
         /* #13689: a grid read for a server that was left meanwhile would supersede the picked server's read. */
         if (ReadScope.IsCancelled || GetSelectedServerId() != serverId) return;
@@ -61,6 +64,7 @@ public partial class FinOpsTab : UserControl
         {
             /* #5312: the box lists only databases inside the saved database filter. */
             var lockingFilter = SelectedDatabaseFilter();
+            ReadParts[LockingDbSelector].Reading(DatabaseFilterSelection.Key(lockingFilter));
             var dbs = await Task.Run(() => _dataService.GetIndexLockingDatabasesAsync(serverId, lockingFilter));
             if (_loads.Superseded(nameof(PopulateLockingDbSelectorAsync), gen)) return;
             _lockingDbListDue = false;
@@ -102,10 +106,8 @@ public partial class FinOpsTab : UserControl
         try
         {
             var db = SelectedLockingDb();
-            ReadParts[IndexLockingDataGrid].Reading(db ?? "", (serverId, db));
-            ReadParts[OptimizedLockingNoteText].Reading(db ?? "", (serverId, db));
             /* #5312: the saved database filter and the box both apply. */
-            var lockingFilter = SelectedDatabaseFilter();
+            var lockingFilter = BeginLockingRead(serverId, db);
             var data = await Task.Run(() => _dataService.GetIndexLockingAsync(serverId, IndexLockingListText.Top, db, lockingFilter));
             if (_loads.Superseded(nameof(LoadIndexLockingGridAsync), gen)) return;
             ApplyLockingHeat(data);

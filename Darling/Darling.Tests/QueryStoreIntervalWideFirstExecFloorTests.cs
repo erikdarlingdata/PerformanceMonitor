@@ -120,9 +120,7 @@ public sealed class QueryStoreIntervalWideFirstExecFloorTests
         Assert.True(arm2End >= 0 && arm2End < arms[1].IndexOf("first_execution_time >=", StringComparison.Ordinal), "arm 2's bounds follow its collection_time bounds");
         Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
 
-        Assert.DoesNotContain(QueryStoreIntervalWide.PurgeEdgeMarginSql, ViewerDataService.QueryStoreDurationTrendSql, StringComparison.Ordinal);
-        Assert.DoesNotContain(QueryStoreIntervalWide.FirstExecUpperSlackSql, ViewerDataService.QueryStoreDurationTrendSql, StringComparison.Ordinal);
-        Assert.DoesNotContain(QueryStoreIntervalWide.IntervalStartSlackSql, ViewerDataService.QueryStoreDurationTrendSql, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"first_execution_time\s*[<>=]", ViewerDataService.QueryStoreDurationTrendSql);
     }
 
     /// <summary>
