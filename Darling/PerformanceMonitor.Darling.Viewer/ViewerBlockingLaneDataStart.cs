@@ -34,8 +34,9 @@ internal static class ViewerBlockingLaneDataStart
         ArgumentNullException.ThrowIfNull(blockingBars);
         ArgumentNullException.ThrowIfNull(deadlockBars);
 
-        var (blockingFailed, blockingCoverage) = await AnswerAsync(blockingProbe, "blocking");
-        var (deadlockFailed, deadlockCoverage) = await AnswerAsync(deadlockProbe, "deadlocks");
+        /* Awaited together, so a cancelled probe does not leave the other one's fault unobserved. */
+        var answers = await Task.WhenAll(AnswerAsync(blockingProbe, "blocking"), AnswerAsync(deadlockProbe, "deadlocks"));
+        var ((blockingFailed, blockingCoverage), (deadlockFailed, deadlockCoverage)) = (answers[0], answers[1]);
 
         return Later(
             ViewerEventDataStart.Of(blockingCoverage, ViewerEventDataStart.EarliestOf(blockingBars.Select(t => (DateTime?)t)), probeFailed: blockingFailed),

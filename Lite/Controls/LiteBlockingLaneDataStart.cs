@@ -46,8 +46,9 @@ internal static class LiteBlockingLaneDataStart
         ArgumentNullException.ThrowIfNull(blockingBars);
         ArgumentNullException.ThrowIfNull(deadlockBars);
 
-        var blocking = await AnswerAsync(blockingProbe, "blocking");
-        var deadlock = await AnswerAsync(deadlockProbe, "deadlocks");
+        /* Awaited together, so a cancelled probe does not leave the other one's fault unobserved. */
+        var answers = await Task.WhenAll(AnswerAsync(blockingProbe, "blocking"), AnswerAsync(deadlockProbe, "deadlocks"));
+        var (blocking, deadlock) = (answers[0], answers[1]);
 
         return Later(
             blocking.Failed ? null : SeriesStart(blocking.Floor, blockingBars),
