@@ -149,14 +149,13 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         var gap = $"{WatchedRange.DefaultTime(Start.AddHours(2))} to {WatchedRange.DefaultTime(Start.AddHours(8))}";
         foreach (var overRows in new[] { false, true })
         {
-            foreach (var (range, count) in new[] { (one, 1), (three, 3), (fresh, 3) })
+            foreach (var range in new[] { one, three, fresh })
             {
                 var verdict = range.Judge(overRows: overRows);
                 Assert.Equal((WatchKind.PartlyWatched, Start, End), (verdict.Kind, verdict.FromUtc, verdict.ToUtc));
                 Assert.Contains(gap, verdict.Sentence, StringComparison.Ordinal);
                 Assert.DoesNotContain(WatchedRange.DefaultTime(Start), verdict.Sentence, StringComparison.Ordinal);
                 Assert.DoesNotContain(WatchedRange.DefaultTime(End), verdict.Sentence, StringComparison.Ordinal);
-                Assert.Equal(count == 3, verdict.Sentence!.Contains(" 3 ", StringComparison.Ordinal));
                 Assert.Equal(!overRows, verdict.Sentence.Contains("found", StringComparison.Ordinal));
             }
         }

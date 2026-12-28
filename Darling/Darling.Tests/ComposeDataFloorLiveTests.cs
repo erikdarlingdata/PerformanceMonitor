@@ -179,17 +179,20 @@ public sealed class ComposeDataFloorLiveTests
 
     /// <summary>#13971: data that starts inside an hour makes the first point a partial one, though the window starts on a full hour.</summary>
     [Theory]
-    [InlineData(20, true)]
-    [InlineData(0, false)]
-    public async Task ASeriesOfSums_SaysItsFirstPointIsPartial_WhenTheDataStartsInsideTheHour(int startMinute, bool partial)
+    [InlineData(20, true, false)]
+    [InlineData(0, false, false)]
+    [InlineData(20, true, true)]
+    public async Task ASeriesOfSums_SaysItsFirstPointIsPartial_WhenTheDataStartsInsideTheHour(int startMinute, bool partial, bool windowStartsInThatHour)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var store = await SeededStore.CreateBaselineFlooredAsync(ct, startMinute);
         var day = store.BaselineFirstRow.Date;
+        var windowStart = windowStartsInThatHour ? day.AddHours(store.BaselineFirstRow.Hour) : day.AddDays(-3);
 
-        var outcome = await RunInWindowAsync(store.DataSource, BaselineServerName, day.AddDays(-3), day.AddDays(3), ct, FileReadsPanel);
+        var outcome = await RunInWindowAsync(store.DataSource, BaselineServerName, windowStart, day.AddDays(3), ct, FileReadsPanel);
 
-        Assert.NotNull(NoticeOf(outcome));
+        /* A start this close to the window's start is no partial window, so the point's own note is the only word on it. */
+        Assert.Equal(windowStartsInThatHour, NoticeOf(outcome) is null);
         var note = (string?)outcome.Payload!["partial_bucket_note"];
         Assert.Equal(partial, note?.Contains("first", StringComparison.OrdinalIgnoreCase) ?? false);
     }
