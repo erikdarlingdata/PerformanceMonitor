@@ -247,6 +247,18 @@ public sealed class ViewerFleetScreenWalkFixesTests : IDisposable
         Assert.DoesNotContain("healthy", OverviewCardView.CountText(cards, shown: 0, attentionOnly: true, search: null, stillReading, notRead), StringComparison.Ordinal);
     }
 
+    /// <summary>#13925: a server whose own read failed has no card, so the healthy cards that are left do not speak for the fleet.</summary>
+    [Fact]
+    public void AttentionLine_WithAnEnabledServerThatHasNoCard_DoesNotClaimAllHealthy()
+    {
+        var cards = new List<ServerSummaryItem> { Healthy("prod-a", 1), Healthy("prod-b", 2) };
+        string? Line(int enabled) => OverviewCardView.CountText(cards, shown: 0, attentionOnly: true, search: null,
+            notRead: OverviewCardView.NotAllRead(partNotRead: false, cards.Count, enabled));
+
+        Assert.Contains("healthy", Line(enabled: 2), StringComparison.Ordinal);
+        Assert.DoesNotContain("healthy", Line(enabled: 3), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Rollup_WithNothingRegistered_StaysHidden()
     {

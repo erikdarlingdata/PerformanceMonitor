@@ -130,6 +130,10 @@ public static class OverviewCardView
         return !stillReading && !notRead && rollup.TotalServers > 0 && rollup.IsAllClear;
     }
 
+    /// <summary>Whether a fact of the shown fleet is missing: a part was not read (<paramref name="partNotRead"/>), or an enabled server has no card
+    /// because its own read failed. The cards that are left cannot say that every server is healthy (#13925).</summary>
+    public static bool NotAllRead(bool partNotRead, int cardCount, int enabledCount) => partNotRead;
+
     private const string NothingFoundNotAllRead = "Nothing found, but not everything could be read.";
 
     /// <summary>
