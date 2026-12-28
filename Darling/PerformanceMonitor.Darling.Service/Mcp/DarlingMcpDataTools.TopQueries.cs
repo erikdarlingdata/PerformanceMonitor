@@ -433,12 +433,14 @@ public sealed partial class DarlingMcpDataTools
                     : r.QueryText is null ? null : McpHelpers.TruncateStatement(r.QueryText, queryTextLength),
                 /* #8568: the row's own cut flag, measured on the text as it is printed (a statement judged sensitive
                    prints as its placeholder, which is never cut). */
-                query_text_truncated = (SensitiveStatements.Text(r.QueryText)?.Length ?? 0) > queryTextLength,
+                query_text_truncated = (rollUp || !QueryHashIdentity.IsUnknown(r.QueryHash)) && (SensitiveStatements.Text(r.QueryText)?.Length ?? 0) > queryTextLength,
                 // #2012 stage 1's disclosure, now the residual: with proc-hosted callers split by
                 // host_object, distinct_texts > 1 marks ad-hoc literal blends (or pre-stage-2
                 // history where the split can't apply yet).
                 distinct_texts = hourly ? (long?)null : r.DistinctTexts,
-                text_note = hourly && r.QueryText is null
+                /* #13865: a hashless row's query_text already says what it is. */
+                text_note = !rollUp && QueryHashIdentity.IsUnknown(r.QueryHash) ? null
+                    : hourly && r.QueryText is null
                     ? "no raw query_stats row still holds this query_hash's text (raw keeps about 4 days); query_text is null, not empty: try get_query_store_top or get_query_trend for this hash. On the hourly tier this row may be a WAITFOR shell, which raw query_stats filters out."
                     : r.DistinctTexts > 1
                     ? $"this group blends {r.DistinctTexts} distinct statement texts (ad-hoc literal variants; or history predating the host-object split for INSERT...EXEC callers); query_text is one representative"

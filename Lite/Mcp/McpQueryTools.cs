@@ -273,7 +273,7 @@ public sealed class McpQueryTools
                 query_text = McpHelpers.TruncateStatement(r.QueryText, queryTextLength),
                 query_text_truncated = (SensitiveStatements.Text(r.QueryText)?.Length ?? 0) > queryTextLength,
                 distinct_texts = r.DistinctTexts,
-                text_note = r.DistinctTexts > 1
+                text_note = r.DistinctTexts > 1 && r.QueryText != PerformanceMonitor.Common.QueryHashIdentity.SharedText
                     ? $"this group blends {r.DistinctTexts} distinct statement texts (ad-hoc literal variants; or history predating the host-object split for INSERT...EXEC callers); query_text is one representative"
                     : null
             });
