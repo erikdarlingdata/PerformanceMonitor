@@ -379,8 +379,8 @@ if ($Leg -eq 'M4-M6') {
     if ((Get-Item -LiteralPath $pgVersion).CreationTimeUtc -ne $storeBorn) { Fail-Leg 'M4: the store was re-created across the upgrade' }
     if (Test-LogHas 'm4-upgrade' 'Windows Installer removes it') { Fail-Leg 'M4: the uninstall script ran during the upgrade (it must not)' }
     if (-not (Test-LogHas 'm4-upgrade' 'Install folder check passed')) { Show-MsiLogErrors 'm4-upgrade'; Fail-Leg 'M4: the install folder check did not run (or did not pass) on the upgrade' }
-    if (-not (Test-LogHas 'm4-upgrade' 'CustomActionSchedule(Action=DarlingStopForUpgrade')) { Show-MsiLogErrors 'm4-upgrade'; Fail-Leg 'M4: the replaced package did not stop the service itself before StopServices (#13894)' }
-    if (Test-LogHas 'm4-upgrade' 'CustomAction DarlingStopForUpgrade returned actual error') { Show-MsiLogErrors 'm4-upgrade'; Fail-Leg 'M4: the stop of the service by the replaced package failed (#13894)' }
+    if (-not (Test-LogHas 'm4-upgrade' 'CustomActionSchedule(Action=DarlingStopService')) { Show-MsiLogErrors 'm4-upgrade'; Fail-Leg 'M4: the replaced package did not stop the service itself before StopServices (#13894)' }
+    if (Test-LogHas 'm4-upgrade' 'CustomAction DarlingStopService returned actual error') { Show-MsiLogErrors 'm4-upgrade'; Fail-Leg 'M4: the stop of the service by the replaced package failed (#13894)' }
     Write-Host "M4: PASS (upgraded $oldVersion to $newVersion)"
 
     # A repair an administrator starts runs the folder check and both script phases again (the condition's
@@ -391,7 +391,7 @@ if ($Leg -eq 'M4-M6') {
     Assert-MsiOk $code 'M4: msiexec /fa' 'm4-repair'
     Wait-StoreUp 'M4 repair'
     if (-not (Test-LogHas 'm4-repair' 'MsiTrueAdminUser = 1')) { Show-MsiLogErrors 'm4-repair'; Fail-Leg 'M4: the repair log does not show MsiTrueAdminUser = 1 for an administrator' }
-    foreach ($ran in 'Install folder check passed', 'PreStart done') {
+    foreach ($ran in 'Install folder check passed', 'PreStart done', 'CustomActionSchedule(Action=DarlingStopService') {
         if (-not (Test-LogHas 'm4-repair' $ran)) { Show-MsiLogErrors 'm4-repair'; Fail-Leg "M4: the administrator's repair did not log '$ran'" }
     }
     if ((Get-FileSha $altConfig) -ne $cfgSha) { Fail-Leg 'M4: darling.json changed across the repair' }
