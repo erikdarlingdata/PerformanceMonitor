@@ -659,6 +659,43 @@ public sealed class DarlingAgReaderTests
         Assert.Equal(new[] { 1, 3 }, result.AvailabilityGroups.Select(g => g.ServerId).Order());
     }
 
+    /// <summary>During a failover both nodes can name themselves primary. They stay one group, so they do not push the other group off the page.</summary>
+    [Fact]
+    public void ACutPage_TakesTwoPrimariesOfOneGroupForOneGroup_WithoutACluster()
+    {
+        const string group = "D246DD5F-086B-2E18-F0EE-184A612FFB53";
+        var replicas = new[]
+        {
+            Replica(1, "A1", "DAG1", "A1", "PRIMARY", "NOT_HEALTHY", groupId: group),
+            Replica(1, "A1", "DAG1", "A2", "SECONDARY", "NOT_HEALTHY", groupId: group),
+            Replica(2, "A2", "DAG1", "A2", "PRIMARY", "NOT_HEALTHY", groupId: group),
+            Replica(2, "A2", "DAG1", "A1", "SECONDARY", "NOT_HEALTHY", groupId: group),
+            Replica(3, "B1", "DAG1", "B1", "PRIMARY", groupId: group),
+        };
+
+        var result = Reader.Build(replicas, Array.Empty<Reader.DatabaseRow>(), At(0), limit: 2);
+
+        Assert.Equal(2, result.DistinctAgCount);
+        Assert.Contains(result.AvailabilityGroups, g => g.ServerId == 3);
+    }
+
+    /// <summary>Two groups whose primary nobody reports are still two, so a page with one of them says that the other is missing.</summary>
+    [Fact]
+    public void ACutPage_NamesTheGroupItLeavesOut_WhenNoPrimaryIsKnown_WithoutACluster()
+    {
+        const string group = "D246DD5F-086B-2E18-F0EE-184A612FFB53";
+        var replicas = new[]
+        {
+            Replica(1, "A2", "DAG1", "A2", "SECONDARY", groupId: group),
+            Replica(2, "B2", "DAG1", "B2", "SECONDARY", groupId: group),
+        };
+
+        var result = Reader.Build(replicas, Array.Empty<Reader.DatabaseRow>(), At(0), limit: 1);
+
+        var leftOut = Assert.Single(new[] { "A2", "B2" }, s => s != Assert.Single(result.AvailabilityGroups).ServerName);
+        Assert.Contains(leftOut, result.GroupsTruncatedNote, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void DistinctAgCount_TwoSecondariesOfOneAg_NoGroupId_DisjointReplicaSets_IsTwo()
     {
