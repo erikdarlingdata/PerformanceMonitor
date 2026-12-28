@@ -426,3 +426,4 @@
 {"run_id":52358639788,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/13947-trust-boundaries","head_sha":"952b45f7ed94efc3d98dd1fdc30406f76d382076","pr":13949,"fork":false,"conclusion":"success","created_at":"2026-12-28T18:30:39Z","finished_at":"2026-12-28T18:37:37Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":52358639788,"attempt":1,"created_at":"2026-12-28T18:30:39Z","classes_ran":null,"skipped_artifacts":0}
 {"kind":"classes","run_id":52356128948,"attempt":1,"created_at":"2026-12-28T18:16:26Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":52358117074,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/13945-scratch-scheduler-race","head_sha":"25b18a2a17e2917b984962bed11959c8a4c8fbb2","pr":13948,"fork":false,"conclusion":"success","created_at":"2026-12-28T18:27:43Z","finished_at":"2026-12-28T18:55:31Z","failed_jobs":[],"failed":[],"logs":"none"}
