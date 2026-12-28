@@ -616,9 +616,8 @@ public class AnalysisService
                     context.Coverage, CollectionCaveats.Describe(context.CollectionFailures, LastCollectionFamilyCount)));
             }
 
-            // 8. Notify listeners. Gated with the insert for the same reason and not a weaker one:
-            //    this event is how findings reach notification, and an alert about last Tuesday
-            //    delivered today is the persistence problem with a shorter fuse.
+            // 8. Notify listeners, only for a pass that stored its findings. Alerts do not come from
+            //    this event: the collection service sends them from the pass's return value.
             if (context.StoresFindings)
             {
                 AnalysisCompleted?.Invoke(this, new AnalysisCompletedEventArgs
