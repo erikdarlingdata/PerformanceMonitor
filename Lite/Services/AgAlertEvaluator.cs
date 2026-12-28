@@ -107,6 +107,10 @@ public sealed class AgAlertEvaluator
     private readonly Dictionary<int, AlertHistoryStanding> _disconnectStanding = new();
     private readonly HashSet<string> _reconnectedUnseen = new(StringComparer.Ordinal);
 
+    /// <summary>#13872: per replica, the incident identity its open disconnect was sent under. An incident opened before the identity
+    /// held the group id is repeated and closed under the one it has.</summary>
+    private readonly Dictionary<string, string> _openDisconnectIdentity = new(StringComparer.Ordinal);
+
     public AgAlertEvaluator(Func<DateTime>? utcNow = null, IAlertHistoryStore? history = null)
     {
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
@@ -208,7 +212,8 @@ public sealed class AgAlertEvaluator
     /// #12592: the last connected state is only in memory, so a replica that came back while Lite was closed reads as a first
     /// sighting. Call it before <see cref="EvaluateReplicas"/> on each sweep: a replica whose first reading says CONNECTED, and
     /// whose newest "AG Replica Disconnected" history row has no later "AG Replica Reconnected", is evaluated as the reconnect
-    /// it is. The history is read once per server per process start. A failed read keeps the silent baseline.
+    /// it is. One still DISCONNECTED raises nothing here, and only the identity of its open incident is kept (#13872). The history
+    /// is read once per server per process start. A failed read keeps the silent baseline.
     /// </summary>
     public async Task SeedReplicasAsync(
         int serverId,
@@ -227,8 +232,7 @@ public sealed class AgAlertEvaluator
             var key = ReplicaKey(serverId, replica.AgName, replica.ReplicaServerName);
             if (!string.IsNullOrEmpty(replica.ConnectedStateDesc)
                 && _replicaBaselined.Add(key)
-                && !_replicaConnectedState.ContainsKey(key)
-                && string.Equals(replica.ConnectedStateDesc, "CONNECTED", StringComparison.OrdinalIgnoreCase))
+                && !_replicaConnectedState.ContainsKey(key))
             {
                 first.Add((key, replica));
             }
@@ -268,7 +272,14 @@ public sealed class AgAlertEvaluator
 
         foreach (var (key, replica) in first)
         {
-            if (AgAlertContexts.HasOpenReplicaDisconnect(standing, replica.AgName, replica.ReplicaServerName))
+            if (AgAlertContexts.OpenReplicaDisconnectIdentity(
+                    standing, replica.AgName, replica.ReplicaServerName, replica.GroupId) is not { } openIdentity)
+            {
+                continue;
+            }
+
+            _openDisconnectIdentity[key] = openIdentity;
+            if (string.Equals(replica.ConnectedStateDesc, "CONNECTED", StringComparison.OrdinalIgnoreCase))
             {
                 _replicaConnectedState[key] = "DISCONNECTED";
                 _reconnectedUnseen.Add(key);
@@ -368,10 +379,23 @@ public sealed class AgAlertEvaluator
                     _retries.DueUtc(disconnectRetryKey, nowUtc));
                 _replicaConnectedState[key] = replica.ConnectedStateDesc!;
 
+                var incident = AgAlertContexts.ForReplica(replica.AgName, replica.ReplicaServerName, replica.GroupId);
+                bool incidentOpen = _openDisconnectIdentity.TryGetValue(key, out var sentUnder);
+                if (incidentOpen)
+                {
+                    incident.AgReplicaIdentity = sentUnder;
+                }
+
                 if (decision is AgConnectionDecision.Disconnected or AgConnectionDecision.StillDisconnected)
                 {
+                    _openDisconnectIdentity[key] = incident.AgReplicaIdentity!;
                     _unannounce[disconnectRetryKey] = () =>
                     {
+                        if (!incidentOpen)
+                        {
+                            _openDisconnectIdentity.Remove(key);
+                        }
+
                         if (previousState is null)
                         {
                             _replicaConnectedState.Remove(key);
@@ -409,10 +433,9 @@ public sealed class AgAlertEvaluator
                         "partner. Check the replica's SQL Server service, the availability endpoint (TCP 5022 by " +
                         "default) and its firewall rule, the WSFC quorum, and the network between the nodes.",
                         IsResolution: false,
-                        /* The pair's incident identity rides the alert, so a PagerDuty resolve lands on it: a
-                           single "AG:replica" member (not two) so it can't be set half-way. Only this pair
-                           carries it — every other grain's incidents answer through fingerprints already. */
-                        Context: AgAlertContexts.ForReplica(replica.AgName, replica.ReplicaServerName),
+                        /* The pair's incident identity rides the alert, so a PagerDuty resolve lands on it. Only this
+                           pair carries it — every other grain's incidents answer through fingerprints already. */
+                        Context: incident,
                         RefireStampKey: key,
                         RetryKey: disconnectRetryKey));
                 }
@@ -423,6 +446,7 @@ public sealed class AgAlertEvaluator
                        surviving a suppressed reconnect notice could only mis-date the NEXT outage — which
                        announces on its own edge regardless. */
                     _lastDisconnectAlert.Remove(key);
+                    _openDisconnectIdentity.Remove(key);
                     _retries.Clear(disconnectRetryKey);
                     alerts.Add(new AgAlert(
                         AgAlertPolicy.ReplicaReconnectedMetric,
@@ -434,7 +458,7 @@ public sealed class AgAlertEvaluator
                         (_reconnectedUnseen.Remove(key) ? AgAlertContexts.ReconnectTimeUnknownNote : ""),
                         IsResolution: true,
                         /* Same incident identity as the firing, on both edges: the pair is one incident. */
-                        Context: AgAlertContexts.ForReplica(replica.AgName, replica.ReplicaServerName)));
+                        Context: incident));
                 }
             }
         }
@@ -701,6 +725,7 @@ public sealed class AgAlertEvaluator
         _standing.Remove(serverId);
         _seeded.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
         ForgetByPrefix(_lastDisconnectAlert, prefix);
+        ForgetByPrefix(_openDisconnectIdentity, prefix);
         _activeSyncBehind.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
         _retries.ClearPrefix(prefix);
         ForgetByPrefix(_putBack, prefix);

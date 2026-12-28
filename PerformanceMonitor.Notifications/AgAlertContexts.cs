@@ -59,23 +59,44 @@ public static class AgAlertContexts
         " Its last disconnect alert had no reconnect notice after it, and the first reading since monitoring started shows it " +
         "connected, so when it reconnected is not known.";
 
-    /// <summary>#12592: true when the history's newest "AG Replica Disconnected" row of this group and replica has no "AG Replica
-    /// Reconnected" row after it. Both apps open the two messages the same way, and a replica's name is followed by a space, so
-    /// replica <c>R</c> does not own a row written for <c>R2</c>. The context JSON names no replica.</summary>
-    public static bool HasOpenReplicaDisconnect(AlertHistoryStanding standing, string agName, string replica)
+    /// <summary>#12592: the identity this replica's open "AG Replica Disconnected" was sent under, or null when the newest one in the
+    /// history has an "AG Replica Reconnected" after it. A row that stores another group's id is not the replica's own (#13872).</summary>
+    /// <remarks>The message names the group and the replica: both apps open the two messages the same way, and a space follows the
+    /// replica's name, so replica <c>R</c> does not own a row written for <c>R2</c>.</remarks>
+    public static string? OpenReplicaDisconnectIdentity(
+        AlertHistoryStanding standing, string agName, string replica, string? groupId = null)
     {
+        var current = ReplicaIdentity(agName, replica, groupId);
+        var nameOnly = ReplicaIdentity(agName, replica);
         var opening = $"Availability Group '{agName}': replica {replica} is ";
-        return standing.OpenFor(
-            fire => fire.DetailText is { } text
-                && (text.Contains(opening + "DISCONNECTED ", StringComparison.OrdinalIgnoreCase)
-                    || text.Contains(opening + "STILL DISCONNECTED ", StringComparison.OrdinalIgnoreCase)),
-            clear => clear.DetailText is { } text && text.Contains(opening + "connected ", StringComparison.OrdinalIgnoreCase)) is not null;
+
+        bool Owns(string? contextJson, string? detailText, params string[] states)
+        {
+            if (detailText is null
+                || !Array.Exists(states, state => detailText.Contains(opening + state, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            var stored = AlertContextSerializer.TryReadAgReplicaIdentity(contextJson);
+            return stored is null || stored == nameOnly || stored == current;
+        }
+
+        var open = standing.OpenFor(
+            fire => Owns(fire.ContextJson, fire.DetailText, "DISCONNECTED ", "STILL DISCONNECTED "),
+            clear => Owns(clear.ContextJson, clear.DetailText, "connected "));
+        return open is null ? null : AlertContextSerializer.TryReadAgReplicaIdentity(open.ContextJson) ?? nameOnly;
     }
 
+    /// <summary>One replica within one group: "AG:replica", and the group's id after it when it is known, because two groups can share
+    /// both names (#13872).</summary>
+    public static string ReplicaIdentity(string agName, string replicaServerName, string? groupId = null) =>
+        string.IsNullOrEmpty(groupId) ? $"{agName}:{replicaServerName}" : $"{agName}:{replicaServerName}:{groupId}";
+
     /// <summary>
-    /// The incident identity for the AG disconnect/reconnect pair: one replica within one group, as a single "AG:replica"
-    /// member so it cannot be set half-way. Only this pair carries it. Every other grain's incidents answer through fingerprints.
+    /// The incident identity for the AG disconnect/reconnect pair (<see cref="ReplicaIdentity"/>), as a single member so it
+    /// cannot be set half-way. Only this pair carries it. Every other grain's incidents answer through fingerprints.
     /// </summary>
-    public static AlertContext ForReplica(string agName, string replicaServerName) =>
-        new() { AgReplicaIdentity = $"{agName}:{replicaServerName}" };
+    public static AlertContext ForReplica(string agName, string replicaServerName, string? groupId = null) =>
+        new() { AgReplicaIdentity = ReplicaIdentity(agName, replicaServerName, groupId) };
 }

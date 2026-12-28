@@ -77,7 +77,8 @@ public sealed class StandingAgSyncRestartSeedTests : IClassFixture<SharedDuckDbF
 
     private static AgAlertEvaluator Build(FakeHistory history) => new(() => Start, history);
 
-    private static AgReplicaReading ReplicaReading(string replica, string connected) => new(Ag, replica, "SECONDARY", connected);
+    private static AgReplicaReading ReplicaReading(string replica, string connected, string? groupId = null) =>
+        new(Ag, replica, "SECONDARY", connected, GroupId: groupId);
 
     private static async Task<List<AgAlert>> ReplicaSweepAsync(AgAlertEvaluator e, params AgReplicaReading[] replicas)
     {
@@ -91,6 +92,61 @@ public sealed class StandingAgSyncRestartSeedTests : IClassFixture<SharedDuckDbF
         var e = new AgAlertEvaluator(() => Start);
         e.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "CONNECTED") });
         return Assert.Single(e.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "DISCONNECTED") })).DetailText;
+    }
+
+    private const string GroupA = "11111111-1111-1111-1111-111111111111";
+    private const string GroupB = "22222222-2222-2222-2222-222222222222";
+
+    /* #13872: two groups can share their name and replica name, and each is its own incident. */
+    [Fact]
+    public void TwoGroupsOfOneNameAndReplica_AreTwoIncidents()
+    {
+        var a = new AgAlertEvaluator(() => Start);
+        a.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "CONNECTED", GroupA) });
+        var lostA = Assert.Single(a.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "DISCONNECTED", GroupA) }));
+
+        var b = new AgAlertEvaluator(() => Start);
+        b.EvaluateReplicas(8, new[] { ReplicaReading(Replica, "CONNECTED", GroupB) });
+        var lostB = Assert.Single(b.EvaluateReplicas(8, new[] { ReplicaReading(Replica, "DISCONNECTED", GroupB) }));
+        var backB = Assert.Single(b.EvaluateReplicas(8, new[] { ReplicaReading(Replica, "CONNECTED", GroupB) }));
+
+        Assert.Equal(lostB.Context?.AgReplicaIdentity, backB.Context?.AgReplicaIdentity);
+        Assert.NotEqual(lostA.Context?.AgReplicaIdentity, backB.Context?.AgReplicaIdentity);
+    }
+
+    [Theory]
+    [InlineData(GroupA, 1)]
+    [InlineData(GroupB, 0)]
+    public async Task AReplicaConnectedAtFirstSighting_AnswersOnlyItsOwnGroupsOpenDisconnect(string groupId, int reconnects)
+    {
+        var a = new AgAlertEvaluator(() => Start);
+        a.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "CONNECTED", GroupA) });
+        var lost = Assert.Single(a.EvaluateReplicas(7, new[] { ReplicaReading(Replica, "DISCONNECTED", GroupA) }));
+        await InsertAsync(
+            Start.AddHours(-2), AgAlertPolicy.ReplicaDisconnectedMetric, AlertContextSerializer.Serialize(lost.Context!), lost.DetailText);
+
+        var alerts = await ReplicaSweepAsync(
+            new AgAlertEvaluator(() => Start, new DuckDbAlertHistoryStore(_duckDb)), ReplicaReading(Replica, "CONNECTED", groupId));
+
+        Assert.Equal(reconnects, alerts.Count);
+        Assert.All(alerts, x => Assert.Equal(lost.Context?.AgReplicaIdentity, x.Context?.AgReplicaIdentity));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADisconnectOpenFromBeforeTheUpgrade_IsClosedUnderItsOwnIdentity(bool firstSeenDisconnected)
+    {
+        await InsertAsync(Start.AddHours(-2), AgAlertPolicy.ReplicaDisconnectedMetric, null, DisconnectDetail());
+        var e = new AgAlertEvaluator(() => Start, new DuckDbAlertHistoryStore(_duckDb));
+        if (firstSeenDisconnected)
+        {
+            Assert.Empty(await ReplicaSweepAsync(e, ReplicaReading(Replica, "DISCONNECTED", GroupA)));
+        }
+
+        var back = Assert.Single(await ReplicaSweepAsync(e, ReplicaReading(Replica, "CONNECTED", GroupA)));
+        Assert.Equal(AgAlertPolicy.ReplicaReconnectedMetric, back.MetricName);
+        Assert.Equal("AG1:NODE2", back.Context?.AgReplicaIdentity);
     }
 
     /* #12592: a replica that came back while Lite was closed, read through the real DuckDB history. */

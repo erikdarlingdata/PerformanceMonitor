@@ -1271,12 +1271,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
                complete one. The state key drops serverId for the same reason: whoever is authoritative
                reads and writes the SAME edge state, so authority moving cannot re-baseline and lose an
                alert, and cannot double-fire one either. */
-            if (!IsAuthoritativeFor(serverId, replica.AgName, replicas, snapshotUtc ?? _utcNow()))
+            if (!IsAuthoritativeFor(serverId, replica, replicas, snapshotUtc ?? _utcNow()))
             {
                 continue;
             }
 
-            var key = AgReplicaKey(replica.AgName, replica.ReplicaServerName);
+            var key = AgReplicaKey(serverId, replica);
 
             /* --- 1. Failover: the role changed since we last looked. --- */
             if (!string.IsNullOrEmpty(replica.RoleDesc))
@@ -1343,15 +1343,25 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 _agReplicaConnectedState.TryGetValue(key, out var previousState);
 
                 /* #12592: the last state is only in memory, so a replica that came back while the service was down reads as a
-                   first sighting. An open disconnect in the history makes it the reconnect it is. */
+                   first sighting. An open disconnect in the history makes it the reconnect it is. #13872: one still
+                   disconnected raises nothing here, and only the identity of its open incident is kept. */
                 bool reconnectedUnseen = false;
                 if (_agReplicaBaselined.TryAdd(key, true)
                     && previousState is null
-                    && string.Equals(replica.ConnectedStateDesc, "CONNECTED", StringComparison.OrdinalIgnoreCase)
-                    && await HasOpenAgDisconnectAsync(serverId, replica.AgName, replica.ReplicaServerName))
+                    && await OpenAgDisconnectIdentityAsync(serverId, replica) is { } openIdentity)
                 {
-                    previousState = "DISCONNECTED";
-                    reconnectedUnseen = true;
+                    _agOpenDisconnectIdentity[key] = openIdentity;
+                    if (string.Equals(replica.ConnectedStateDesc, "CONNECTED", StringComparison.OrdinalIgnoreCase))
+                    {
+                        previousState = "DISCONNECTED";
+                        reconnectedUnseen = true;
+                    }
+                }
+
+                var incident = AgAlertContexts.ForReplica(replica.AgName, replica.ReplicaServerName, replica.GroupId);
+                if (_agOpenDisconnectIdentity.TryGetValue(key, out var sentUnder))
+                {
+                    incident.AgReplicaIdentity = sentUnder;
                 }
 
                 /* #1696 (V37): "AG Replica Disconnected" was a pure edge, so a replica that stayed
@@ -1401,6 +1411,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         : $"Availability Group '{replica.AgName}': replica {replica.ReplicaServerName} is DISCONNECTED " +
                             "from the primary.";
 
+                    _agOpenDisconnectIdentity[key] = incident.AgReplicaIdentity!;
                     var disconnectDelivery = await FireAsync(
                         Key(serverId), serverName, AgReplicaDisconnectedMetric, replica.ConnectedStateDesc, "CONNECTED",
                         detail: opening +
@@ -1417,10 +1428,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
                         /* The pair's incident identity rides BOTH edges, so a PagerDuty resolve lands on the
-                           same per-replica key the firing's trigger opened: a single "AG:replica" member (not
-                           two) so it can't be set half-way. Trailing optional, so every other FireAsync call
-                           site (and the tests that pin them) stays untouched. */
-                        context: new AlertContext { AgReplicaIdentity = $"{replica.AgName}:{replica.ReplicaServerName}" });
+                           same per-replica key the firing's trigger opened. Trailing optional, so every other
+                           FireAsync call site (and the tests that pin them) stays untouched. */
+                        context: incident);
 
                     /* Stamped on DELIVERY, never on the decision: an alert suppressed by the master switch
                        must not consume the re-fire window (the #1659 discipline). #4795: nor one no channel
@@ -1446,7 +1456,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                         numericCurrentValue: StateOnlyValue, numericThresholdValue: StateOnlyValue,
                         cancellationToken,
                         /* Same incident identity as the firing, on both edges: the pair is one incident. */
-                        context: new AlertContext { AgReplicaIdentity = $"{replica.AgName}:{replica.ReplicaServerName}" });
+                        context: incident);
+                    _agOpenDisconnectIdentity.TryRemove(key, out _);
                     _lastAgDisconnectAlert.TryRemove(key, out _);
 
                     /* #4795: the notice is not retried, and the outage it closes has nothing left to retry. */
@@ -1456,20 +1467,22 @@ internal sealed partial class DarlingSelfAlertEvaluator
         }
     }
 
-    /// <summary>#12592: whether the history before this start holds an unanswered "AG Replica Disconnected" for the replica. The
+    /// <summary>#12592: the identity the replica's unanswered "AG Replica Disconnected" in the history before this start was sent
+    /// under, or null when there is none. The
     /// read covers every server, because a replica's state does not depend on which server reports it: one server can have written
     /// the disconnect and another be the first to report after the start. One bounded read per process start. A failed read is kept
     /// as empty (the silent baseline) and is not retried.</summary>
-    private async Task<bool> HasOpenAgDisconnectAsync(int serverId, string agName, string replicaServerName)
+    private async Task<string?> OpenAgDisconnectIdentityAsync(int serverId, AgReplicaReading replica)
     {
         /* Servers are swept in parallel: the Lazy makes one read of it, and the others wait for that one. */
         var read = LazyInitializer.EnsureInitialized(
             ref _agDisconnectStanding, () => new Lazy<Task<AlertHistoryStanding>>(() => ReadAgDisconnectStandingAsync(serverId)));
 
-        return AgAlertContexts.HasOpenReplicaDisconnect(await read.Value, agName, replicaServerName);
+        return AgAlertContexts.OpenReplicaDisconnectIdentity(
+            await read.Value, replica.AgName, replica.ReplicaServerName, replica.GroupId);
     }
 
-    /// <summary>#12592: the read behind <see cref="HasOpenAgDisconnectAsync"/>. <paramref name="serverId"/> is the server whose
+    /// <summary>#12592: the read behind <see cref="OpenAgDisconnectIdentityAsync"/>. <paramref name="serverId"/> is the server whose
     /// sweep asked, for the failure's log line and read-failure count.</summary>
     private async Task<AlertHistoryStanding> ReadAgDisconnectStandingAsync(int serverId)
     {
@@ -1523,12 +1536,12 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
             /* Same #1696 de-dup as the replica grain: without it a fully-monitored 3-node AG reports the
                same database's lag once per node. */
-            if (!IsAuthoritativeFor(serverId, database.AgName, snapshotUtc ?? _utcNow()))
+            if (!IsAuthoritativeFor(serverId, database, snapshotUtc ?? _utcNow()))
             {
                 continue;
             }
 
-            var key = AgDatabaseKey(database.AgName, database.DatabaseName, database.ReplicaServerName);
+            var key = AgDatabaseKey(serverId, database);
 
             /* --- 3. Data movement suspended (edge). --- */
             if (database.IsSuspended is bool suspended)
@@ -1661,7 +1674,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 await RecordResolutionAsync(new AlertResolution(
                     Key(serverId), serverName, AgSyncFellBehindMetric,
                     "AG Sync Recovered",
-                    $"{serverName}: {DescribeAgDatabaseKey(key)} has caught up with the primary"), cancellationToken);
+                    $"{serverName}: database {database.DatabaseName} in AG {database.AgName} on replica " +
+                    $"{database.ReplicaServerName} has caught up with the primary"), cancellationToken);
             }
         }
     }
@@ -1944,40 +1958,43 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private static AlertContext AgDatabaseContext(AgDatabaseReading database, params (string, string)[] extras)
         => AgAlertContexts.ForDatabase(database.DatabaseName, database.AgName, database.ReplicaServerName, extras);
 
-    /// <summary>The prefix every AG state key for one server starts with — the scope for
-    /// <see cref="Forget"/> and for the per-server recovery sweep.</summary>
+    /// <summary>What tells one Availability Group from another: its id, because two groups can share a name (#13872). A row stored
+    /// before the id column existed has only the name. The prefix keeps an id and a name apart. A group name is unique on one
+    /// server, so when a server reports its name with a new id, the group was created again: the new id keeps the old key, and an
+    /// alert that is open for it still ends. The first report of an id settles its key for every server.</summary>
+    private string AgGroupKey(int serverId, string agName, string? groupId)
+    {
+        if (string.IsNullOrEmpty(groupId))
+        {
+            return "name:" + agName;
+        }
+
+        var key = _agKeyOfGroupId.GetOrAdd(groupId, id => _agLastKeySeen.GetValueOrDefault((serverId, agName), "id:" + id));
+        _agLastKeySeen[(serverId, agName)] = key;
+        return key;
+    }
+
     /* AG edge state is keyed by the AG GRAIN ALONE, deliberately without the serverId (#1696). An AG is one
        object no matter how many of its nodes we monitor, so whichever server is authoritative reads and
        writes the same state — which is what makes authority able to move (a secondary yielding to the
        primary) without re-baselining and losing an alert, or double-firing one. */
-    private static string AgReplicaKey(string agName, string replicaServerName) =>
-        agName + AgKeySeparator + replicaServerName;
+    private string AgReplicaKey(int serverId, AgReplicaReading replica) =>
+        AgGroupKey(serverId, replica.AgName, replica.GroupId) + AgKeySeparator + replica.ReplicaServerName;
 
-    private static string AgDatabaseKey(string agName, string databaseName, string replicaServerName) =>
-        agName + AgKeySeparator + databaseName + AgKeySeparator + replicaServerName;
+    private string AgDatabaseKey(int serverId, AgDatabaseReading database) =>
+        AgGroupKey(serverId, database.AgName, database.GroupId) + AgKeySeparator + database.DatabaseName + AgKeySeparator + database.ReplicaServerName;
 
     /// <summary>
-    /// Whether <paramref name="serverId"/> judges <paramref name="agName"/>. The first server to report claims it and a
+    /// Whether <paramref name="serverId"/> judges the group of <paramref name="replica"/>. The first server to report claims it and a
     /// STRICTLY better vantage takes over. Ties keep the incumbent, so authority does not oscillate.
     /// </summary>
-    private bool IsAuthoritativeFor(int serverId, string agName, IReadOnlyList<AgReplicaReading> snapshot, DateTime seenUtc) =>
-        Claim(_agAuthority, agName, serverId, AgAlertPolicy.ClassifyVantage(snapshot, agName), seenUtc);
+    private bool IsAuthoritativeFor(int serverId, AgReplicaReading replica, IReadOnlyList<AgReplicaReading> snapshot, DateTime seenUtc) =>
+        Claim(_agAuthority, AgGroupKey(serverId, replica.AgName, replica.GroupId), serverId, AgAlertPolicy.ClassifyVantage(snapshot, replica.AgName), seenUtc);
 
     /// <summary>
     /// The database-grain check: defers to the incumbent the replica grain chose. When nothing has claimed the AG, the caller
     /// claims it at the weakest vantage, because judging once from a poor vantage beats silence.
     /// </summary>
-    private bool IsAuthoritativeFor(int serverId, string agName, DateTime seenUtc) =>
-        Claim(_agAuthority, agName, serverId, null, seenUtc);
-
-    /// <summary>Renders a database-grain AG key back into prose for a recovery message. The key is built here
-    /// and never escaped, so this is a straight positional split; an unexpected shape degrades to the raw key
-    /// rather than throwing inside a recovery write.</summary>
-    private static string DescribeAgDatabaseKey(string key)
-    {
-        var parts = key.Split(AgKeySeparator);
-        return parts.Length == 3
-            ? $"database {parts[1]} in AG {parts[0]} on replica {parts[2]}"
-            : key;
-    }
+    private bool IsAuthoritativeFor(int serverId, AgDatabaseReading database, DateTime seenUtc) =>
+        Claim(_agAuthority, AgGroupKey(serverId, database.AgName, database.GroupId), serverId, null, seenUtc);
 }

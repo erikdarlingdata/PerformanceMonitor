@@ -111,11 +111,11 @@ VALUES ($1, $2, 'Srv', $3, 0, 0, true, 'email', NULL, false, $4, $5)", connectio
         await InsertAsync(c, Now.AddHours(-3), "AG Replica Disconnected", null, $"Availability Group '{group}': replica {Replica} is DISCONNECTED from the primary.");
 
         var standing = await store.GetStandingAcrossServersAsync("AG Replica Disconnected", titles, Now.AddDays(-30), Now);
-        Assert.True(AgAlertContexts.HasOpenReplicaDisconnect(standing, group, Replica));
+        Assert.NotNull(AgAlertContexts.OpenReplicaDisconnectIdentity(standing, group, Replica));
 
         await InsertAsync(c, Now.AddHours(-2), "AG Replica Reconnected", null, $"Availability Group '{group}': replica {Replica} is connected to the primary again.", serverId: OtherServer);
         standing = await store.GetStandingAcrossServersAsync("AG Replica Disconnected", titles, Now.AddDays(-30), Now);
-        Assert.False(AgAlertContexts.HasOpenReplicaDisconnect(standing, group, Replica));
+        Assert.Null(AgAlertContexts.OpenReplicaDisconnectIdentity(standing, group, Replica));
     });
 
     [Fact]
