@@ -157,7 +157,7 @@ public partial class MainWindow : Window
     /// this, not the bound list.
     /// </summary>
     private List<ServerSummaryItem> _overviewCards = new();
-    /// <summary>#13958: the one list <c>OverviewItemsControl</c> is bound to. It is changed in place, so a server's card is built once and kept.</summary>
+    /// <summary>#13958: the one list <c>OverviewItemsControl</c> is bound to. It is changed in place, so a card that stays on the page is not built again.</summary>
     private readonly ObservableCollection<ServerSummaryItem> _overviewShown = new();
     /* #11954: the first Overview load's clock, the cards its progressive paint last handed over, and whether a repaint of them is waiting. */
     private readonly ViewerFirstOpen _overviewFirstOpen = new();
@@ -1695,14 +1695,9 @@ public partial class MainWindow : Window
     /// <summary>Attaches each server's tags as coloured pills to its Overview summary, joining the loaded tag
     /// list (<c>_tags</c> / <c>_serverTagIds</c>) — the summary carries no tag query of its own. The pills come
     /// from <see cref="OverviewCardView.TagPills"/>: ordered by tag name so a card is stable, each carrying the
-    /// names of the tags above it for the search (#7984). No tags anywhere → every card keeps its empty default.</summary>
+    /// names of the tags above it for the search (#7984). A server with no tags gets none, so the pill of a tag that was taken away goes.</summary>
     private void StampTagPills(IReadOnlyList<ServerSummaryItem> summaries)
     {
-        if (_tags.Count == 0 || _serverTagIds.Count == 0)
-        {
-            return;
-        }
-
         foreach (var summary in summaries)
         {
             summary.TagPills = _serverTagIds.TryGetValue(summary.ServerId, out var tagIds) && tagIds.Count > 0

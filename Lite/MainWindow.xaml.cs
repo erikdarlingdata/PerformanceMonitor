@@ -1594,7 +1594,7 @@ public partial class MainWindow : Window
     /// view off the full fleet without a store round-trip (<see cref="RefreshOverviewAsync"/> refills it).</summary>
     private List<ServerSummaryItem> _overviewSummaries = new();
 
-    /// <summary>#13958: the one list <c>OverviewItemsControl</c> is bound to. It is changed in place, so a server's card is built once and kept.</summary>
+    /// <summary>#13958: the one list <c>OverviewItemsControl</c> is bound to. It is changed in place, so a card that stays on the page is not built again.</summary>
     private readonly ObservableCollection<ServerSummaryItem> _overviewShown = new();
 
     /// <summary>Live name filter over the Overview cards. Re-composes the view; the search itself is a cheap
@@ -1687,11 +1687,9 @@ public partial class MainWindow : Window
 
     /// <summary>Attaches each server's tags (as coloured pills) to its Overview summary, joining the loaded tag
     /// list through <see cref="ServerTagPill.ForServer"/>: ordered by tag name so a card is stable, each pill
-    /// carrying the names of the tags above it for the search (#7984). A server with no tags keeps its empty default.</summary>
+    /// carrying the names of the tags above it for the search (#7984). A server with no tags gets none, so the pill of a tag that was taken away goes.</summary>
     private void StampTagPills(IReadOnlyList<ServerSummaryItem> summaries)
     {
-        if (_tags.Count == 0 || _serverTagIds.Count == 0) return;
-
         foreach (var summary in summaries)
         {
             summary.TagPills = _serverTagIds.TryGetValue(summary.ServerId, out var tagIds) && tagIds.Count > 0
