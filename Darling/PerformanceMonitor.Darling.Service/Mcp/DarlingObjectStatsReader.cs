@@ -137,7 +137,6 @@ internal static class DarlingObjectStatsReader
 
     /// <summary>
     /// How many rows the same filter MATCHES, before the cap (#2636), so the answer can say it was truncated and by how much.
-    /// <para>A second query, because COUNT(*) OVER () inside a LIMITed statement counts only what survived the LIMIT.</para>
     /// <para>$1 server_id, $2 database filter, $3 collection_time (the snapshot <see cref="GetLatestIndexObjectStatsSnapshotTimeAsync"/>
     /// resolved; #8013).</para>
     /// </summary>

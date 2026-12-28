@@ -271,7 +271,7 @@ LIMIT $3";
         var read = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(
             _dataSource, serverId, databaseName, windowStart, daysBack, DisplayDays(windowStart, nowUtc, dayZone), topN,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-        return new(read.Objects.Select(o => ObjectSizeGrowthRow.From(o, databaseName)).ToList(), read.Samples, read.GrowthFrom, read.GrowthTo);
+        return new(read.Objects.Select(o => ObjectSizeGrowthRow.From(o, databaseName)).ToList(), read.Samples, read.GrowthFrom, read.GrowthTo, read.ObjectCount);
     }
 
     /// <summary>The index-detail SQL; lives in <see cref="DarlingFinOpsStorageGrowthReader"/>.</summary>

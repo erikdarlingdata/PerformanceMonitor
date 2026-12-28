@@ -166,6 +166,15 @@ try {
   await settle();
   const heat = findAll(root, "table").find((t) => t.textContent.includes("Day (UTC)"));
   out.heatmap = findAll(heat, "tbody")[0].children.map((tr) => ({ label: tr.children[0].textContent, title: tr.children[1].attrs.title }));
+  // #13954: the line above the objects, for a list the service cut and for one it did not.
+  out.counted = [];
+  for (const object_count of [21, 20]) {
+    const rows = Array.from({ length: 20 }, (_, i) => named("dbo.t" + i, "dbo", "t" + i));
+    body = JSON.stringify({ database: { status: "ok" }, objects: { status: "ok", window_days: 30, object_count, truncated: object_count > rows.length, days: ["2026-03-04"], rows } });
+    root = tab.build("srv-b", {});
+    await settle();
+    out.counted.push(root.textContent);
+  }
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

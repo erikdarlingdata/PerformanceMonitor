@@ -115,6 +115,16 @@ public sealed class FinOpsStorageGrowthWindowBehaviourTests
         Assert.Equal("Past week", run.GetProperty("picked7").GetProperty("value").GetString());
     }
 
+    /// <summary>#13954: a list that left tables out says so, a full list does not.</summary>
+    [Fact]
+    public void TheObjectsLevelSaysTopOfAll_OnlyWhenTheListWasCut()
+    {
+        var texts = Run().GetProperty("counted").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Contains("Top 20 of 21 objects by growth over the last 30 days.", texts[0], StringComparison.Ordinal);
+        Assert.Contains("20 objects by growth over the last 30 days.", texts[1], StringComparison.Ordinal);
+        Assert.DoesNotContain("Top", texts[1], StringComparison.Ordinal);
+    }
+
     /// <summary>#13856: two tables whose names join to one text have two labels in the heatmap.</summary>
     [Fact]
     public void TheHeatmapNamesATableByItsKey()

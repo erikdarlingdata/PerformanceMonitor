@@ -208,11 +208,11 @@ public sealed class FinOpsStorageGrowthViewTests
         Assert.Equal(0, FinOpsHeatmapBuilder.MatrixLogBands(Matrix(3, 99), 8)[0, 0]);
     }
 
-    /// <summary>#13906: the count says when the read filled its cap, and the sentence names both snapshots or is not there.</summary>
+    /// <summary>#13906, #13954: the count says when the read left tables out, and the sentence names both snapshots or is not there.</summary>
     [Fact]
     public void ObjectLevelWords_SayTheCapAndTheSnapshotsCompared()
     {
-        Assert.Equal(["", "1 object", "19 objects", "Top 20 objects by growth"], new[] { 0, 1, 19, 20 }.Select(n => ObjectGrowthText.Count(n)).ToArray());
+        Assert.Equal(["", "1 object", "20 objects", "Top 20 of 21 objects by growth"], new[] { (0, 0), (1, 1), (20, 20), (20, 21) }.Select(n => ObjectGrowthText.Count(n.Item1, n.Item2)).ToArray());
 
         var (from, to) = (new DateTime(2026, 9, 1, 6, 0, 0), new DateTime(2026, 9, 30, 6, 0, 0));
         static string Day(DateTime at) => at.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);

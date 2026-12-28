@@ -184,7 +184,7 @@ public partial class FinOpsTab : UserControl
             var orderedObjects = orderedKeys.Select(k => byKey[k]).ToList();
 
             ObjectGrowthDetailGrid.ItemsSource = orderedObjects;
-            StorageCount(StorageDrillLevel.Objects).Text = ObjectGrowthText.Count(orderedObjects.Count);
+            StorageCount(StorageDrillLevel.Objects).Text = ObjectGrowthText.Count(orderedObjects.Count, heatmap.ObjectCount);
             ObjectGrowthSpan.Text = ObjectGrowthText.Span(heatmap.GrowthFrom, heatmap.GrowthTo,
                 at => ServerTimeHelper.FormatInstant(at, dayZone, "yyyy-MM-dd HH:mm"));
             ObjectGrowthSpan.Visibility = ObjectGrowthSpan.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

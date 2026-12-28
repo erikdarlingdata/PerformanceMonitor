@@ -277,8 +277,11 @@ public class IndexObjectStatsTests : IClassFixture<SharedDuckDbFixture>, IDispos
             await InsertObjectStat(_latest, "AppDb", 100, 1, "dbo", table, "PK", after, 1_000, 0, 0, 0, 0, 0, 0);
         }
 
-        var (objects, samples) = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "AppDb", daysBack: 30, topN: 4);
+        var heatmap = await _dataService.GetObjectGrowthHeatmapDataAsync(ServerId, "AppDb", daysBack: 30, topN: 4);
+        var (objects, samples) = heatmap;
 
+        /* #13954: the tables ranked, not the four listed. */
+        Assert.Equal(7, heatmap.ObjectCount);
         Assert.Equal(["Grower", "DLarge", "EBig", "CMiddle"], objects.Select(o => o.TableName).ToArray());
         Assert.Equal(["dbo.CMiddle", "dbo.DLarge", "dbo.EBig", "dbo.Grower"], samples.Select(s => s.ObjectKey).Distinct().ToArray());
         Assert.Equal(8, samples.Count);
