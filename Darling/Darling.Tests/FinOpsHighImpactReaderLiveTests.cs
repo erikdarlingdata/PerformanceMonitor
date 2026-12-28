@@ -117,10 +117,14 @@ public sealed class FinOpsHighImpactReaderLiveTests
             await Plant(connection, ct, at, "0xEQ" + i.ToString("D2"), "Db0", exec: 10, cpuUs: 100_000L, elapsedUs: 200_000L, reads: 1_000L, writes: 0L, grantKb: 1_024L);
         }
 
+        /* #13865: statements without a hash of their own are in no row and no total, like those with an empty one. */
+        await Plant(connection, ct, at, "0x0000000000000000", "Db0", exec: 1_000, cpuUs: 90_000_000L, elapsedUs: 90_000_000L, reads: 900_000L, writes: 0L, grantKb: 900_000L);
+
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var rows = await DarlingFinOpsHighImpactReader.ReadAsync(dataSource, ServerId, 24, 60, ct, topN: 5);
 
         Assert.Equal(5, rows.Count);
+        Assert.DoesNotContain(rows, r => r.QueryHash == "0x0000000000000000");
         Assert.All(rows, r =>
         {
             Assert.Equal(new decimal?[] { 5m, 5m, 5m, null, 5m, 5m }, new decimal?[] { r.CpuShare, r.DurationShare, r.ReadsShare, r.WritesShare, r.MemoryShare, r.ExecutionsShare });

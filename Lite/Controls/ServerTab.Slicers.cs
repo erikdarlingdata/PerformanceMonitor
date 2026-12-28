@@ -139,7 +139,8 @@ public partial class ServerTab : UserControl
         if (buckets == 0 || StripReadsOverride is not null) return null;
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         var runs = await RunsOrNullAsync(collectors, startUtc, endUtc);
-        return StripRuns.Together([.. collectors.Select(c => runs?[c])], endUtc);
+        /* #13865: an end that lies ahead is cut to now, as the strip's LoadData cuts it: no collector has run there. */
+        return StripRuns.Together([.. collectors.Select(c => runs?[c])], StripSelection.WindowEnd(startUtc, endUtc, DateTime.UtcNow));
     }
 
     /// <summary>

@@ -67,7 +67,7 @@ public static class DarlingFinOpsHighImpactReader
     /// <see cref="HighImpactScorer"/>. Text and plan are looked up for kept rows only (#6803). $1 server, $2 cutoff, $3 keep
     /// count, $4 grant span start. The memory grant is read in the same pass from the newest <see cref="GrantSpanHours"/>
     /// hours (#11262). A hash with no row there ranks 0 and, if kept, probes its own last hour, NULL when none. Ties on time
-    /// and CPU delta take the largest grant.
+    /// and CPU delta take the largest grant. A statement with an empty or zero hash (#13865) is in no row and no total.
     /// </summary>
     public const string HighImpactQueriesSql = $@"
 WITH per_database AS
@@ -96,7 +96,7 @@ WITH per_database AS
     FROM collect.query_stats
     WHERE server_id = $1
     AND   collection_time >= $2
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000'
     AND   delta_execution_count > 0
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
     GROUP BY query_hash, database_name
@@ -284,7 +284,7 @@ span_head AS
     WHERE server_id = $1
     AND   collection_time >= $6
     AND   collection_time <  LEAST(date_trunc('hour', $6) + INTERVAL '1 hour', $7)
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000'
     AND   delta_execution_count > 0
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
     GROUP BY query_hash
@@ -328,7 +328,7 @@ WITH recent AS MATERIALIZED
     FROM collect.query_stats
     WHERE server_id = $1
     AND   collection_time >= {recentFloor}
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000'
     AND   delta_execution_count > 0
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
     GROUP BY query_hash, database_name
@@ -341,7 +341,7 @@ parts AS
     FROM {route.RelationSql}
     WHERE f.server_id = $1
     AND   f.bucket >= $4{RollupCoverage.HourlyCeilingClause(5)}
-    AND   f.query_hash IS NOT NULL AND f.query_hash != ''
+    AND   f.query_hash IS NOT NULL AND f.query_hash != '' AND f.query_hash != '0x0000000000000000'
     AND   f.execution_count_max > 0
 
     UNION ALL
@@ -352,7 +352,7 @@ parts AS
     WHERE server_id = $1
     AND   collection_time >= $2
     AND   collection_time <  $4
-    AND   query_hash IS NOT NULL AND query_hash != ''
+    AND   query_hash IS NOT NULL AND query_hash != '' AND query_hash != '0x0000000000000000'
     AND   delta_execution_count > 0
     AND   {TimescaleSupport.IntervalHonestSourceFilter}
 

@@ -61,7 +61,9 @@ public partial class ViewerServerTab
     {
         if (buckets == 0) return null;
         using var readFanOut = ViewerReadFanOut.Of(collectors.Length);
-        return StripRuns.Together(await Task.WhenAll(collectors.Select(c => RunsOrNullAsync(c, startUtc, endUtc, timer))), endUtc);
+        var runs = await Task.WhenAll(collectors.Select(c => RunsOrNullAsync(c, startUtc, endUtc, timer)));
+        /* #13865: an end that lies ahead is cut to now, as the strip's LoadData cuts it: no collector has run there. */
+        return StripRuns.Together(runs, StripSelection.WindowEnd(startUtc, endUtc, DateTime.UtcNow));
     }
 
     /// <summary>

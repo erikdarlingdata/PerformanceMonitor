@@ -50,6 +50,8 @@ public sealed class FinOpsHighImpactNoGrantTests : IClassFixture<SharedDuckDbFix
         await Plant(connection, id--, at, "0xZERO", 3, 500_000L, 0L);
         /* A measured grant of 2 MB. */
         await Plant(connection, id--, at, "0xGRANT", 2, 300_000L, 2_048L);
+        /* #13865: statements without a hash of their own are in no row and no total. */
+        await Plant(connection, id--, at, "0x0000000000000000", 900, 90_000_000L, 900_000L);
     }
 
     private static async Task Plant(DuckDBConnection connection, long id, DateTime at, string hash, long exec, long cpuUs, long? grantKb)
