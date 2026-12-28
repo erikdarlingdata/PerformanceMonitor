@@ -35,6 +35,7 @@ public partial class ViewerServerTab
     {
         if (!IsLoaded || _suppressCompareRefresh) return;
 
+        BeginPickedComparison();
         await RefreshActiveInnerTabAsync();
     }
 
@@ -110,25 +111,109 @@ public partial class ViewerServerTab
     private (DateTime From, DateTime To)? GetComparisonRange(DateTime currentStart, DateTime currentEnd)
         => CompareToCombo == null ? null : ShiftComparisonRange(CompareToCombo.SelectedIndex, currentStart, currentEnd);
 
-    private void SetComparisonMode(
-        DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner,
-        bool active, (DateTime From, DateTime To)? baselineRange)
+    private readonly Dictionary<DataGrid, ComparisonPanel> _comparisonPanels = [];
+
+    private ComparisonPanel PanelOf(DataGrid comparisonGrid)
     {
-        normalGrid.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
-        comparisonGrid.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-        banner.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-        _comparisonLoads[comparisonGrid] = new object();
-        ShowComparisonEmptyText(comparisonGrid, null);
-        if (!active)
+        if (!_comparisonPanels.TryGetValue(comparisonGrid, out var panel))
         {
-            ComparisonBaselineNote.HideStripSentenceOverRows(StripMessageOf(comparisonGrid), normalGrid);
+            _comparisonPanels[comparisonGrid] = panel =
+                ReferenceEquals(comparisonGrid, QueryStatsComparisonGrid)
+                    ? new(QueryStatsGrid, comparisonGrid, QueryStatsComparisonBanner, QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote)
+                : ReferenceEquals(comparisonGrid, ProcStatsComparisonGrid)
+                    ? new(ProcedureStatsGrid, comparisonGrid, ProcStatsComparisonBanner, ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote)
+                    : new(QueryStoreGrid, comparisonGrid, QueryStoreComparisonBanner, QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote);
         }
 
-        if (active && baselineRange.HasValue)
+        return panel;
+    }
+
+    private void ShowComparison<T>(DataGrid comparisonGrid, ComparisonRead<T> comparison)
+    {
+        _comparisonLoads[comparisonGrid] = new object();
+        PanelOf(comparisonGrid).Show(new(CurrentComparisonChoice, comparison.CurrentStart, comparison.CurrentEnd), BaselineBannerText((comparison.BaselineFrom, comparison.BaselineTo)));
+    }
+
+    private void HideComparison(DataGrid normalGrid, DataGrid comparisonGrid)
+    {
+        _comparisonLoads[comparisonGrid] = new object();
+        PanelOf(comparisonGrid).Hide();
+        ComparisonBaselineNote.HideStripSentenceOverRows(StripMessageOf(comparisonGrid), normalGrid);
+    }
+
+    /// <summary>
+    /// #13800: call it when a load of the grid starts, before its first read (<see cref="ComparisonPanel.Begin"/>). Null when nothing has to wait.
+    /// After a failure of the load call <see cref="FailComparison"/> with the answer.
+    /// </summary>
+    private object? BeginComparison(DataGrid normalGrid, DataGrid comparisonGrid, DateTime startUtc, DateTime endUtc, ComparisonStart start = ComparisonStart.Load)
+    {
+        var panel = PanelOf(comparisonGrid);
+        if (GetComparisonRange(startUtc, endUtc) is not { } baseline)
         {
-            banner.Text = BaselineBannerText(baselineRange.Value);
+            if (panel.IsShown)
+            {
+                HideComparison(normalGrid, comparisonGrid);
+            }
+
+            return null;
+        }
+
+        return panel.Begin(new ComparisonPeriod(CurrentComparisonChoice, startUtc, endUtc), BaselineBannerText(baseline), start)
+            ? _comparisonLoads[comparisonGrid] = new object()
+            : null;
+    }
+
+    /// <inheritdoc cref="BeginComparison(DataGrid, DataGrid, DateTime, DateTime, ComparisonStart)"/>
+    private object? BeginComparison(DataGrid normalGrid, DataGrid comparisonGrid, SlicerRangeEventArgs pick) =>
+        BeginComparison(normalGrid, comparisonGrid, pick.StartUtc, pick.EndUtc, pick.Carried ? ComparisonStart.CarriedPick : ComparisonStart.Pick);
+
+    private ComparisonChoice CurrentComparisonChoice => ComparisonChoice.Of(CompareToCombo.SelectedIndex, RangePicker.Value, SelectedDatabaseFilter, _queryTagChoice);
+
+    /// <summary>#13800: a new Compare entry, range or filter shows on its grid at once, also while an older load runs and the new one waits for its end.</summary>
+    internal void BeginPickedComparison()
+    {
+        if (!IsComparisonSupported(InnerTabs.SelectedIndex, QueriesSubTabControl.SelectedIndex))
+        {
+            return;
+        }
+
+        var (startUtc, endUtc) = GetWindowUtc();
+        var (normalGrid, comparisonGrid) = QueriesSubTabControl.SelectedIndex switch
+        {
+            TopQueriesSubTabIndex => (QueryStatsGrid, QueryStatsComparisonGrid),
+            TopProceduresSubTabIndex => (ProcedureStatsGrid, ProcStatsComparisonGrid),
+            _ => (QueryStoreGrid, QueryStoreComparisonGrid),
+        };
+        BeginComparison(normalGrid, comparisonGrid, startUtc, endUtc);
+    }
+
+    /// <summary>#13800: says that the range did not load where <paramref name="begun"/> still waits for it.</summary>
+    private void FailComparison(DataGrid comparisonGrid, object? begun)
+    {
+        if (begun is not null && PanelOf(comparisonGrid).IsWaiting && ReferenceEquals(_comparisonLoads[comparisonGrid], begun))
+        {
+            PanelOf(comparisonGrid).Fail(GridNotLoadedText);
         }
     }
+
+    /// <summary>#13800: runs a load of the tab's range with its comparison on "Loading..." from the start. A cancelled load leaves it to the next one.</summary>
+    private async Task WithComparisonAsync(DataGrid normalGrid, DataGrid comparisonGrid, DateTime startUtc, DateTime endUtc, Func<Task> load)
+    {
+        var begun = BeginComparison(normalGrid, comparisonGrid, startUtc, endUtc);
+        try
+        {
+            await load();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            FailComparison(comparisonGrid, begun);
+            throw;
+        }
+    }
+
+    /// <summary>#13800: false once another choice was made after <paramref name="comparison"/> started: the load for that choice draws.</summary>
+    private bool IsPicked<T>(ComparisonRead<T>? comparison) =>
+        comparison is null ? CompareToCombo.SelectedIndex <= 0 : comparison.Choice is not { } choice || choice == CurrentComparisonChoice;
 
     private static string BaselineBannerText((DateTime From, DateTime To) baseline) =>
         $"Comparing against baseline: {ViewerTimeHelper.FormatForDisplay(baseline.From, "yyyy-MM-dd HH:mm")} → {ViewerTimeHelper.FormatForDisplay(baseline.To, "yyyy-MM-dd HH:mm")}";
@@ -328,6 +413,12 @@ public partial class ViewerServerTab
         /// <summary>#13010: where raw starts, once <see cref="Read"/> is done, when raw answered windows it holds only part of.</summary>
         public Func<DateTime?>? RawStart { get; init; }
 
+        /// <summary>#13800: the choice the read was started for. Null when it is not known.</summary>
+        public ComparisonChoice? Choice { get; init; }
+
+        /// <summary>This read, for a <paramref name="choice"/> taken before the first await of its load or pick, so a newer choice ends it.</summary>
+        public ComparisonRead<T> For(ComparisonChoice choice) => this with { Choice = choice };
+
         /// <summary>#13201: the read of where the baseline's source starts, once <see cref="Read"/> is done. Null when none was started.</summary>
         public Func<Task<DateTime?>?>? BaselineDataStart { get; init; }
 
@@ -379,7 +470,7 @@ public partial class ViewerServerTab
 
     private async Task ApplyQueryStatsComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
-        if (!mine.IsNewest)
+        if (!mine.IsNewest || !IsPicked(comparison))
         {
             _ = comparison?.Observe();
             return;
@@ -387,23 +478,21 @@ public partial class ViewerServerTab
 
         if (comparison == null)
         {
-            SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: false, null);
+            HideComparison(QueryStatsGrid, QueryStatsComparisonGrid);
             return;
         }
 
-        SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
+        ShowComparison(QueryStatsComparisonGrid, comparison);
 
-        var items = await AwaitComparisonAsync(comparison, QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, mine);
-        if (items is null || !mine.IsNewest)
+        var items = await AwaitComparisonAsync(comparison, QueryStatsGrid, QueryStatsComparisonGrid, mine);
+        if (items is null || !mine.IsNewest || !IsPicked(comparison))
         {
             return;
         }
 
-        QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(BaselineBannerText(comparison.BaselineRange), items);
-        QueryStatsComparisonGrid.ItemsSource = items
-            .OrderBy(x => x.SortGroup)
-            .ThenByDescending(x => x.SortableDurationDelta)
-            .ToList();
+        PanelOf(QueryStatsComparisonGrid).UpdateData(
+            items.OrderBy(x => x.SortGroup).ThenByDescending(x => x.SortableDurationDelta).ToList(),
+            ComparisonBaselineNote.Bind(BaselineBannerText(comparison.BaselineRange), items));
         await WordEmptyComparisonAsync(comparison, QueryStatsComparisonGrid, items, "query_stats", readRaw: !_queryStatsSlicerReadsRollup);
         BaselineNoteLanded = NoteBaselineAsync(comparison, items, QueryStatsComparisonGrid, QueryStatsComparisonBanner, "query_stats", mine);
     }
@@ -414,7 +503,7 @@ public partial class ViewerServerTab
     /// failure leaves comparison mode too and propagates to the loader's own "did not load" line. When <paramref name="mine"/> says a
     /// newer read has the grids, a failure leaves them alone (#13010).
     /// </summary>
-    private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner, StripGridReads.Ticket mine)
+    private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, StripGridReads.Ticket mine)
     {
         try
         {
@@ -424,28 +513,21 @@ public partial class ViewerServerTab
         {
             var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries", "comparison read", seconds * 1000L, ex, hasRange: true);
-            if (!mine.IsNewest)
+            if (!mine.IsNewest || !IsPicked(comparison))
             {
                 return null;
             }
 
-            DropComparison(normalGrid, comparisonGrid, banner);
+            HideComparison(normalGrid, comparisonGrid);
             _partialFailureText = $"The comparison timed out after {seconds} s, pick it again to retry.";
             StatusChanged?.Invoke(RefreshedStatus(_server.DisplayName, _partialFailureText, ViewerTimeHelper.RefreshedStamp()));
             return null;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException && mine.IsNewest)
+        catch (Exception ex) when (ex is not OperationCanceledException && mine.IsNewest && IsPicked(comparison))
         {
-            DropComparison(normalGrid, comparisonGrid, banner);
+            HideComparison(normalGrid, comparisonGrid);
             throw;
         }
-    }
-
-    /// <summary>#13010: leaves comparison mode after a failed read and drops the rows, so an earlier comparison never stands under a later banner.</summary>
-    private void DropComparison(DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner)
-    {
-        SetComparisonMode(normalGrid, comparisonGrid, banner, active: false, null);
-        comparisonGrid.ItemsSource = null;
     }
 
     /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Top Procedures grid.</summary>
@@ -474,7 +556,7 @@ public partial class ViewerServerTab
 
     private async Task ApplyProcStatsComparisonAsync(ComparisonRead<ProcedureStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
-        if (!mine.IsNewest)
+        if (!mine.IsNewest || !IsPicked(comparison))
         {
             _ = comparison?.Observe();
             return;
@@ -482,23 +564,21 @@ public partial class ViewerServerTab
 
         if (comparison == null)
         {
-            SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: false, null);
+            HideComparison(ProcedureStatsGrid, ProcStatsComparisonGrid);
             return;
         }
 
-        SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
+        ShowComparison(ProcStatsComparisonGrid, comparison);
 
-        var items = await AwaitComparisonAsync(comparison, ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, mine);
-        if (items is null || !mine.IsNewest)
+        var items = await AwaitComparisonAsync(comparison, ProcedureStatsGrid, ProcStatsComparisonGrid, mine);
+        if (items is null || !mine.IsNewest || !IsPicked(comparison))
         {
             return;
         }
 
-        ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Bind(BaselineBannerText(comparison.BaselineRange), items);
-        ProcStatsComparisonGrid.ItemsSource = items
-            .OrderBy(x => x.SortGroup)
-            .ThenByDescending(x => x.SortableDurationDelta)
-            .ToList();
+        PanelOf(ProcStatsComparisonGrid).UpdateData(
+            items.OrderBy(x => x.SortGroup).ThenByDescending(x => x.SortableDurationDelta).ToList(),
+            ComparisonBaselineNote.Bind(BaselineBannerText(comparison.BaselineRange), items));
         await WordEmptyComparisonAsync(comparison, ProcStatsComparisonGrid, items, "procedure_stats", readRaw: !_procStatsSlicerReadsRollup);
         BaselineNoteLanded = NoteBaselineAsync(comparison, items, ProcStatsComparisonGrid, ProcStatsComparisonBanner, "procedure_stats", mine);
     }
@@ -545,7 +625,7 @@ public partial class ViewerServerTab
 
     private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
-        if (!mine.IsNewest)
+        if (!mine.IsNewest || !IsPicked(comparison))
         {
             _ = comparison?.Observe();
             return;
@@ -553,14 +633,14 @@ public partial class ViewerServerTab
 
         if (comparison == null)
         {
-            SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: false, null);
+            HideComparison(QueryStoreGrid, QueryStoreComparisonGrid);
             return;
         }
 
-        SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
+        ShowComparison(QueryStoreComparisonGrid, comparison);
 
-        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, mine);
-        if (items is null || !mine.IsNewest)
+        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, mine);
+        if (items is null || !mine.IsNewest || !IsPicked(comparison))
         {
             return;
         }
@@ -568,12 +648,13 @@ public partial class ViewerServerTab
         /* An empty grid says how much of the picked range was watched: the compared window ends where the watching did. */
         var picked = comparison;
         var readRaw = _queryStoreSlicerPlan is null;
+        var bannerText = BaselineBannerText((comparison.BaselineFrom, comparison.BaselineTo));
         if (comparison.Finished?.Invoke() is { } cut)
         {
-            QueryStoreComparisonBanner.Text = FinishedBannerText(cut.Window, cut.Baseline, BannerTime);
+            bannerText = FinishedBannerText(cut.Window, cut.Baseline, BannerTime);
             if (!cut.Window.HasInterval)
             {
-                QueryStoreComparisonGrid.ItemsSource = null;
+                PanelOf(QueryStoreComparisonGrid).UpdateData(Array.Empty<QueryStatsComparisonItem>(), bannerText);
                 await WordEmptyComparisonAsync(picked, QueryStoreComparisonGrid, [], "query_store", readRaw, cut.Window.NoIntervalText);
                 return;
             }
@@ -581,18 +662,15 @@ public partial class ViewerServerTab
             comparison = comparison with { CurrentStart = cut.Window.Start, CurrentEnd = cut.Window.End, BaselineFrom = cut.Baseline.From, BaselineTo = cut.Baseline.To, CurrentReadsRaw = () => readRaw };
         }
 
-        QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Bind(QueryStoreComparisonBanner.Text, items, readsQueryStore: true);
+        bannerText = ComparisonBaselineNote.Bind(bannerText, items, readsQueryStore: true);
         /* #13201: a raw start inside the baseline is named by the note NoteBaselineAsync adds, so the banner never names two starts. */
         if (comparison.RawStart?.Invoke() is { } since
             && ComparisonBaselineNote.HeldFrom(true, (comparison.BaselineFrom, comparison.BaselineTo), since, RawWindowFloor.IsTruncated) is null)
         {
-            QueryStoreComparisonBanner.Text += $" · Showing since {BannerTime(since)}";
+            bannerText += $" · Showing since {BannerTime(since)}";
         }
 
-        QueryStoreComparisonGrid.ItemsSource = items
-            .OrderBy(x => x.SortGroup)
-            .ThenByDescending(x => x.SortableDurationDelta)
-            .ToList();
+        PanelOf(QueryStoreComparisonGrid).UpdateData(items.OrderBy(x => x.SortGroup).ThenByDescending(x => x.SortableDurationDelta).ToList(), bannerText);
         await WordEmptyComparisonAsync(picked, QueryStoreComparisonGrid, items, "query_store", readRaw);
         BaselineNoteLanded = NoteBaselineAsync(comparison, items, QueryStoreComparisonGrid, QueryStoreComparisonBanner, "query_store", mine);
     }

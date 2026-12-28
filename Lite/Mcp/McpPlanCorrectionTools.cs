@@ -72,7 +72,7 @@ public sealed class McpPlanCorrectionTools
                reach, and `total_recommendations` published that page as the window's count. */
             /* #10845: query_id narrows the recommendation rows in the reader, before the cap and the budget cut; the snapshot above
                stays per database. */
-            var rows = await dataService.GetPlanCorrectionsAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, limit: limit + 1, databaseNames: databaseNames, queryId: query_id);
+            var rows = await dataService.GetPlanCorrectionsAsync(resolved.ServerId, hours_back, asOfUtc: windowEnd, limit: limit + 1, databaseNames: databaseNames, queryId: query_id, everyCapture: true);
             var truncated = rows.Count > limit;
             var page = truncated ? rows.Take(limit).ToList() : rows;
 

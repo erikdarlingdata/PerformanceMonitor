@@ -101,7 +101,7 @@ try {
     'export * from "./charts-real.js";\nimport { el } from "./util.js";\nexport function zoomableLineChart(spec) { globalThis.__chartSpecs.push(spec); return el("div", { class: "chart" }); }\n'
   );
   const load = (...segs) => import(pathToFileURL(path.join(scratch, ...segs)).href);
-  const { VIZ, zeroFilledPoints } = await load("panels.js");
+  const { VIZ } = await load("panels.js");
 
   /* The cells a column list draws for one row, by column label. */
   const cells = (columns, row) => {
@@ -209,77 +209,6 @@ try {
   }).flatMap((s) => s.rows.map((r) => r.label + " = " + r.value)));
   step("notifySeverity", () => [1.5, 0.75, 0.2, "1.5", null].map((v) => admin.notifySeverityText(v)));
   step("notifySeverityRow", () => admin.groupRows("analysis", { notify_severity: 1.5 }).map((r) => r.label + " = " + r.value));
-
-  // 15. An event-count trend: the buckets the read left out are drawn at 0 across the window.
-  const series = [{ key: "count", label: "Reports" }];
-  const two = [{ time: "2026-11-05T10:00:00.000Z", count: 4 }, { time: "2026-11-05T10:01:00.000Z", count: 1 }];
-  step("zeroFill", () => {
-    const filled = zeroFilledPoints(two, "time", series, null, { windowStart: Date.parse("2026-11-05T09:50:00Z"), windowEnd: Date.parse("2026-11-05T10:05:00Z") });
-    return {
-      count: filled.length,
-      first: filled[0].time,
-      last: filled[filled.length - 1].time,
-      zeros: filled.filter((p) => p.count === 0).length,
-      kept: filled.filter((p) => two.includes(p)).length,
-      sum: filled.reduce((s, p) => s + p.count, 0),
-    };
-  });
-  step("zeroFillNoWindow", () => zeroFilledPoints(two, "time", series, 5, null).map((p) => p.count));
-  step("zeroFillEmpty", () => zeroFilledPoints([], "time", series, null, null).length);
-
-  /* The same fill through the line viz, as the Blocking tab's panels draw it: the points the chart is handed are judged, so the fill must take the
-     reply's own bucket (5 minutes here, not the points' 1 minute step), the window the panel's hours give (one hour ending now, with the clock
-     pinned), and the panel's series. A reply whose source is the DMV snapshot is handed to the chart as it came: a bucket that sample has no row
-     for is time nobody observed, not a count of 0. A reply naming no source (the Deadlock Trend) fills. */
-  const realNow = Date.now;
-  Date.now = () => Date.parse("2026-11-05T10:05:00Z");
-  const fiveApart = [{ time: "2026-11-05T10:00:00.000Z", count: 4 }, { time: "2026-11-05T10:05:00.000Z", count: 1 }];
-  const trendDesc = { viz: "line", rowsKey: "trend", xKey: "time", series, format: "int", zeroFill: true, sourceKey: "source", params: { server: "srv-a", hours: 1 }, emptyText: "none" };
-  const drawn = (data, desc) => {
-    specs.length = 0;
-    VIZ.line(data, desc);
-    const pts = specs[0].points;
-    return {
-      count: pts.length,
-      first: pts[0].time,
-      last: pts[pts.length - 1].time,
-      zeros: pts.filter((p) => p.count === 0).length,
-      kept: pts.filter((p) => data.trend.includes(p)).length,
-      sum: pts.reduce((s, p) => s + p.count, 0),
-      window: [new Date(specs[0].windowStart).toISOString(), new Date(specs[0].windowEnd).toISOString()],
-    };
-  };
-  step("zeroFillPanel", () => drawn({ source: "blocked-process-report", bucket_minutes: 5, trend: fiveApart }, trendDesc));
-  step("zeroFillPanelSnapshot", () => drawn({ source: "DMV snapshot", bucket_minutes: 5, trend: fiveApart }, trendDesc));
-  step("zeroFillPanelMixed", () => drawn({ source: "blocked-process-report and DMV snapshot", bucket_minutes: 5, trend: fiveApart }, trendDesc));
-  step("zeroFillPanelNoSource", () => drawn({ bucket_minutes: 5, trend: fiveApart }, { ...trendDesc, sourceKey: undefined }));
-
-  /* #7850: the fill is 0 only inside the reply's `covered` ranges. One hour ending 10:05 in minute buckets, an event at 09:10 and one at 09:50.
-     A hole in coverage (09:30 to 09:40, a stretch no run read) draws nothing; a fully covered window with no event in most of it still draws 0 in
-     every covered minute; a reply with no `covered` field (an older service) keeps the whole-window fill; an empty list is a window no run read. */
-  const gapped = [{ time: "2026-11-05T09:10:00.000Z", count: 3 }, { time: "2026-11-05T09:50:00.000Z", count: 2 }];
-  const coverDesc = { ...trendDesc, sourceKey: undefined };
-  const range = (from, to) => ({ start: "2026-11-05T" + from + ":00.000Z", end: "2026-11-05T" + to + ":00.000Z" });
-  const gapStart = Date.parse("2026-11-05T09:30:00Z");
-  const gapEnd = Date.parse("2026-11-05T09:40:00Z");
-  const coveredDraw = (covered) => {
-    specs.length = 0;
-    VIZ.line({ bucket_minutes: 1, trend: gapped, ...(covered ? { covered } : {}) }, coverDesc);
-    const pts = specs[0].points;
-    return {
-      count: pts.length,
-      zeros: pts.filter((p) => p.count === 0).length,
-      inGap: pts.filter((p) => Date.parse(p.time) >= gapStart && Date.parse(p.time) < gapEnd).length,
-      kept: pts.filter((p) => gapped.includes(p)).length,
-      last: pts[pts.length - 1].time,
-    };
-  };
-  step("coveredGap", () => coveredDraw([range("09:05", "09:30"), range("09:40", "10:05")]));
-  step("coveredWhole", () => coveredDraw([range("09:05", "10:05")]));
-  step("coveredAbsent", () => coveredDraw(null));
-  step("coveredEmpty", () => coveredDraw([]));
-  step("coveredUnreadable", () => coveredDraw([{ start: "not a time", end: "2026-11-05T10:05:00.000Z" }, range("09:05", "10:05")]));
-  Date.now = realNow;
 
   process.stdout.write(JSON.stringify(out) + "\n");
 } finally {

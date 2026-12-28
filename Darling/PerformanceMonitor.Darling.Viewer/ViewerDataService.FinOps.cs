@@ -457,8 +457,8 @@ public sealed class DatabaseSizeRow
         return AzureSiblingDatabaseSize.ChartCaption(bars.Where(siblings.Contains), bars.Where(logService.Contains));
     }
 
-    /// <summary>FinOps cost — proportional share of the server monthly budget by size (set by the loader).</summary>
-    public decimal MonthlyCostShare { get; set; }
+    /// <summary>FinOps cost — proportional share of the server monthly budget by size (set by the loader); null when no cost is set.</summary>
+    public decimal? MonthlyCostShare { get; set; }
 
     public string GrowthDisplay => IsPercentGrowth switch
     {
@@ -648,9 +648,9 @@ public sealed class ServerPropertyRow
         set => _hardwareUnavailableReason = value;
     }
 
-    /// <summary>Per-server FinOps budget (servers.monthly_cost_usd from darling.json); 0 hides the cost columns.</summary>
-    public decimal MonthlyCost { get; set; }
-    public decimal AnnualCost => FinOpsCost.Annual(MonthlyCost);
+    /// <summary>The server's monthly cost (servers.monthly_cost_usd), null when none is set (0 or less), so the cost cells show a dash.</summary>
+    public decimal? MonthlyCost { get; set => field = value > 0m ? value : null; }
+    public decimal? AnnualCost => MonthlyCost is { } monthly ? FinOpsCost.Annual(monthly) : null;
 
     /// <summary>The uptime in seconds, the sort key of the Uptime column (#6086): <see cref="UptimeDisplay"/> is text, which sorts
     /// "10d" before "2d". Null when the start time is unknown.</summary>
@@ -794,8 +794,8 @@ public sealed class WaitCategorySummaryRow
     public string TopWaitType { get; set; } = "";
     public long TopWaitTimeMs { get; set; }
 
-    /// <summary>FinOps cost — proportional share of the window's budget by wait-time fraction (set by the loader).</summary>
-    public decimal MonthlyCostShare { get; set; }
+    /// <summary>FinOps cost — proportional share of the window's budget by wait-time fraction (set by the loader); null when no cost is set.</summary>
+    public decimal? MonthlyCostShare { get; set; }
 
     /// <summary>Maps the storage read's plain result onto the display row.</summary>
     public static WaitCategorySummaryRow From(WaitCategorySummary d) => new()
@@ -827,8 +827,8 @@ public sealed class ExpensiveQueryRow
     /// <summary>The first collection of query statistics in the window (naive UTC): the budget does not start before it.</summary>
     internal DateTime? FirstCollectionUtc { get; set; }
 
-    /// <summary>FinOps cost — proportional share of the window's budget by CPU fraction (set by the loader).</summary>
-    public decimal MonthlyCostShare { get; set; }
+    /// <summary>FinOps cost — proportional share of the window's budget by CPU fraction (set by the loader); null when no cost is set.</summary>
+    public decimal? MonthlyCostShare { get; set; }
 
     /// <summary>Sets each row's share of the budget of the hours that were read, out of the CPU of the whole window (#13509).</summary>
     internal static void SetCostShares(IEnumerable<ExpensiveQueryRow> rows, decimal monthlyCost, int hoursBack, DateTime nowUtc)

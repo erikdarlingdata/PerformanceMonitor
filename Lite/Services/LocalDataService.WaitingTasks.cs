@@ -107,7 +107,7 @@ ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC, session_id, rtrim(wai
 
     /// <summary>
     /// How many series <c>get_current_waits_trend</c> draws in the window (#7904): the wait types, and the databases with
-    /// blocked sessions under <paramref name="databaseNames"/>. The bucket width is sized for their sum. Same filters as
+    /// blocked sessions under <paramref name="databaseNames"/>, sessions without a name as one. The bucket width is sized for their sum. Same filters as
     /// <see cref="GetCurrentWaitsWaitPointsAsync"/> and <see cref="GetCurrentWaitsBlockedPointsAsync"/>. Darling's twin is
     /// <c>DarlingDataReader.CountWaitingTaskSeriesAsync</c> plus <c>CountBlockedSessionSeriesAsync</c>.
     /// </summary>
@@ -140,14 +140,17 @@ AND   wait_type NOT LIKE '%SP_SERVER_DIAGNOSTICS%'
         {
             var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
             command.CommandText = @"
-SELECT COUNT(DISTINCT database_name)
-FROM v_waiting_tasks
-WHERE server_id = $1
-AND   blocking_session_id > 0
-AND   blocking_session_id <> session_id
-AND   collection_time > $2
-AND   collection_time <= $3" + dbClause + @"
-AND   database_name IS NOT NULL";
+SELECT COUNT(*)
+FROM
+(
+    SELECT DISTINCT database_name
+    FROM v_waiting_tasks
+    WHERE server_id = $1
+    AND   blocking_session_id > 0
+    AND   blocking_session_id <> session_id
+    AND   collection_time > $2
+    AND   collection_time <= $3" + dbClause + @"
+) AS series";
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
             command.Parameters.Add(new DuckDBParameter { Value = startTime });
             command.Parameters.Add(new DuckDBParameter { Value = endTime });
@@ -278,7 +281,6 @@ WITH per_collection AS
     AND   blocking_session_id <> session_id
     AND   collection_time > $2
     AND   collection_time <= $3" + dbClause + $@"
-    AND   database_name IS NOT NULL
     GROUP BY
         collection_time,
         database_name
@@ -334,7 +336,7 @@ ORDER BY
         {
             items.Add(new CurrentWaitsBlockedPoint(
                 reader.GetDateTime(0),
-                reader.IsDBNull(1) ? "" : reader.GetString(1),
+                reader.IsDBNull(1) ? BlockedSessionDatabase.Unknown : reader.GetString(1),
                 reader.IsDBNull(2) ? 0 : Convert.ToDouble(reader.GetValue(2)),
                 reader.IsDBNull(3) ? 0 : ToInt64(reader.GetValue(3)),
                 Convert.ToInt64(reader.GetValue(4))));
@@ -441,7 +443,8 @@ ORDER BY
     /// <summary>
     /// Blocked session count trend by database. Counts DISTINCT sessions blocked by ANOTHER session, since a parallel query's exchange
     /// threads wait on their own session (#7577). The count is a per-snapshot gauge, so a bucket takes the rounded AVERAGE of the
-    /// per-collection counts, never their SUM (#4349).
+    /// per-collection counts, never their SUM (#4349). Sessions without a database name are a series of their own, and a database
+    /// filter leaves them out (#13802).
     /// </summary>
     public async Task<List<BlockedSessionTrendPoint>> GetBlockedSessionTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
@@ -468,7 +471,6 @@ WITH per_collection AS
     AND   blocking_session_id <> session_id
     AND   collection_time > $2
     AND   collection_time <= $3" + dbClause + $@"
-    AND   database_name IS NOT NULL
     GROUP BY
         collection_time,
         database_name
@@ -504,7 +506,7 @@ ORDER BY
             }
 
             rows.Add((
-                reader.IsDBNull(0) ? "" : reader.GetString(0),
+                reader.IsDBNull(0) ? BlockedSessionDatabase.Unknown : reader.GetString(0),
                 reader.GetDateTime(1),
                 reader.GetDateTime(3),
                 reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2))));

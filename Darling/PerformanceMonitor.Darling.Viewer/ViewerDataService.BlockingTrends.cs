@@ -184,7 +184,8 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// Blocked-session count per bucket and database (#4349), counting DISTINCT sessions blocked by ANOTHER session (a parallel
     /// query's threads wait on their own session, #7577). It is a gauge, so a bucket is the rounded AVERAGE of the per-collection
-    /// counts (#4234), never their SUM. $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 bucket minutes.
+    /// counts (#4234), never their SUM. Sessions without a database name are a series of their own, and the filter leaves them out
+    /// (#13802). $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 bucket minutes.
     /// </summary>
     public const string BlockedSessionTrendSql = $$"""
         WITH per_collection AS
@@ -200,7 +201,6 @@ public sealed partial class ViewerDataService
             AND   collection_time > $2
             AND   collection_time <= $3
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
-            AND   database_name IS NOT NULL
             GROUP BY
                 collection_time,
                 database_name
@@ -431,7 +431,7 @@ public sealed partial class ViewerDataService
             }
 
             rows.Add((
-                reader.IsDBNull(0) ? "" : reader.GetString(0),
+                reader.IsDBNull(0) ? PerformanceMonitor.Common.BlockedSessionDatabase.Unknown : reader.GetString(0),
                 reader.GetDateTime(1),
                 reader.GetDateTime(3),
                 reader.IsDBNull(2) ? 0 : (int)reader.GetInt64(2)));

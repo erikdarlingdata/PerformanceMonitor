@@ -371,61 +371,6 @@ public sealed class WebChartGapBehaviourTests
     }
 
     /// <summary>
-    /// #7850: a trend that fills the buckets inside its reply's covered ranges with 0 leaves the uncovered ones out, so two neighbouring points more than one
-    /// bucket apart have time nobody observed between them. The chart's own spacing guess reads three events hours apart as events and joined them into one
-    /// slope, so the panel hands the chart the fill's bucket and the line breaks at every such step. A lone point is drawn as a dot. A reply with no
-    /// covered field keeps the whole-window fill (73 points of 5 minute buckets over 6 hours) and the chart's own rule.
-    /// </summary>
-    [Fact]
-    public void ACoveredTrend_BreaksTheLineAtEveryStepOverTimeNobodyObserved()
-    {
-        var r = Run();
-        int[] Runs(string scenario) => r.GetProperty(scenario).GetProperty("runs").EnumerateArray().Select(e => e.GetInt32()).ToArray();
-        int Dots(string scenario) => r.GetProperty(scenario).GetProperty("dots").GetInt32();
-
-        // covered 0 to 120 and 210 to 360 minutes in 5 minute buckets: 24 buckets, then 30, and the hole between draws no point
-        Assert.Equal(new[] { 24, 30 }, Runs("coveredHole"));
-        Assert.Equal(0, Dots("coveredHole"));
-        // no covered field: today's drawing, one line over the whole window
-        Assert.Equal(new[] { 73 }, Runs("coveredAbsent"));
-        Assert.Equal(0, Dots("coveredAbsent"));
-        // three events hours apart and nothing covered: three dots and no line
-        Assert.Empty(Runs("coveredEmptyEvents"));
-        Assert.Equal(3, Dots("coveredEmptyEvents"));
-        // an event in the hole between covered ranges stands alone
-        Assert.Equal(new[] { 2, 2 }, Runs("coveredEventInHole"));
-        Assert.Equal(1, Dots("coveredEventInHole"));
-        // two events a bucket apart are neighbours, one short line
-        Assert.Equal(new[] { 2 }, Runs("coveredEmptyAdjacent"));
-        Assert.Equal(0, Dots("coveredEmptyAdjacent"));
-    }
-
-    /// <summary>
-    /// #7850, the reply as get_blocking_trend and get_deadlock_trend send it: it states <c>bucket_minutes</c> = 1 (the SQL buckets by minute; the live test
-    /// TheBlockingAndDeadlockTrends_CarryTheCoveredList_BesideTheirExistingFields pins the field in the real reply), so the panel's step is one minute and
-    /// not the smallest gap between the events. Before, the step was that gap and events exactly one gap apart were joined across time nobody observed.
-    /// Nothing covered and events at 30, 180 and 270 minutes: three dots. A stop (covered 0 to 60 and 180 to 240) with an event each side: a run of 60 minutes
-    /// each and no line across the stop. All six hours covered with events 40 minutes apart: a zero in every minute, one run of 360. The longest window the
-    /// tools accept (720 hours) covered end to end: all 43,200 minute buckets in ONE run, where the fill once stopped at 20,000 and left the rest as dots.
-    /// </summary>
-    [Fact]
-    public void ABlockingTrendReplyInTheToolsRealShape_DrawsAZeroInEveryCoveredMinute_AndBreaksAtEveryStop()
-    {
-        var r = Run();
-        int[] Runs(string scenario) => r.GetProperty(scenario).GetProperty("runs").EnumerateArray().Select(e => e.GetInt32()).ToArray();
-        int Dots(string scenario) => r.GetProperty(scenario).GetProperty("dots").GetInt32();
-
-        Assert.Empty(Runs("realEmpty"));
-        Assert.Equal(3, Dots("realEmpty"));
-        Assert.Equal(new[] { 60, 60 }, Runs("realStop"));
-        Assert.Equal(0, Dots("realStop"));
-        Assert.Equal(new[] { 360 }, Runs("realFull"));
-        Assert.Equal(0, Dots("realFull"));
-        Assert.Equal(new[] { 43200 }, Runs("realLongWindow"));
-        Assert.Equal(0, Dots("realLongWindow"));
-    }
-
-    /// <summary>
     /// #7692: the same quiet server, but through the page's own wiring instead of a strip object and a bucketKey the test builds. The Queries tab is built from
     /// SERVER_TABS and every read it makes answers with the 256 minute hole, so the three bucketKey descriptors in server-tabs.js, the bucketed flag in
     /// stripOf and the row times rankedSlicer hands stripGap are each in the path. Each chart and each strip breaks at the hole and nowhere else.
@@ -444,6 +389,106 @@ public sealed class WebChartGapBehaviourTests
         Assert.Equal(3, r.GetProperty("queryStrip").GetInt32());
         Assert.Equal(3, r.GetProperty("procedureStrip").GetInt32());
     }
+
+    /// <summary>
+    /// #13805: Blocking Severity and Deadlock Severity through the page's own wiring, over minutes 0 to 360 with minutes 120 to 210 not watched. The
+    /// line is at 0 where the collector looked, rises only at an event, and stops where nobody looked. An event there is a dot of its own.
+    /// </summary>
+    [Fact]
+    public void TheSeverityPanels_DrawZeroWhereTheCollectorLooked_AndNothingWhereNobodyDid()
+    {
+        var watched = Run().GetProperty("severityWatched");
+        Assert.Equal(new[] { "0:0 59.9:0 60:1 60.1:0 120:0", "210:0 239.9:0 240:1 240.1:0 360:0" }, Lines(watched.GetProperty("blocking")));
+        Assert.Equal(new[] { 60d, 150d, 240d }, Dots(watched.GetProperty("blocking")));
+        Assert.Equal(new[] { "0:0 120:0", "210:0 239.9:0 240:1 240.1:0 360:0" }, Lines(watched.GetProperty("deadlocks")));
+        Assert.Equal(new[] { 240d }, Dots(watched.GetProperty("deadlocks")));
+
+        /* The bucket the window starts in is drawn at the axis start, and one in the last minute keeps its place. */
+        var edges = Run().GetProperty("severityEdges");
+        Assert.Equal(new[] { "0:0 0:0 0:1 0.1:0 358.9:0 359:1 359.1:0 360:0" }, Lines(edges.GetProperty("blocking")));
+        Assert.Equal(new[] { 0d, 359d }, Dots(edges.GetProperty("blocking")));
+        Assert.Equal(new[] { "0:0 358.9:0 359:1 359.1:0 360:0" }, Lines(edges.GetProperty("deadlocks")));
+
+        /* Minute 126 has no event: the hover names the nearest event, never a 0. */
+        Assert.Equal(new[] { "2,000", "500" }, watched.GetProperty("blocking").GetProperty("hover").EnumerateArray().Select(e => e.GetString()).ToArray());
+
+        /* A zoom that leaves a large event out scales to the small one in it, a third of the way along the 180 minutes. */
+        var zoomed = Run().GetProperty("savedZoomed");
+        Assert.Equal(new[] { 120d }, Dots(zoomed));
+        Assert.InRange(zoomed.GetProperty("heights")[0].GetDouble(), 0.5, 1);
+        Assert.Equal("500", Assert.Single(zoomed.GetProperty("hover").EnumerateArray()).GetString());
+    }
+
+    /// <summary>#13805: with no list of watched stretches (too few runs, a failed read, an older service) the events stand alone.</summary>
+    [Fact]
+    public void TheSeverityPanels_DrawTheEventsAlone_WhenNothingTellsWhatWasWatched()
+    {
+        foreach (var scenario in new[] { "severityUnknown", "severityOldService" })
+        {
+            var answer = Run().GetProperty(scenario);
+            Assert.Empty(Lines(answer.GetProperty("blocking")));
+            Assert.Equal(new[] { 60d, 150d, 240d }, Dots(answer.GetProperty("blocking")));
+            Assert.Empty(Lines(answer.GetProperty("deadlocks")));
+            Assert.Equal(new[] { 240d }, Dots(answer.GetProperty("deadlocks")));
+        }
+
+        /* A saved cell with its own series draws the same events, in a Custom View and in an alert notebook. */
+        foreach (var scenario in new[] { "savedView", "savedNotebook", "savedDeadlocks" })
+        {
+            var saved = Run().GetProperty(scenario);
+            Assert.Equal(new[] { "0:0 59.9:0 60:1 60.1:0 120:0", "210:0 239.9:0 240:1 240.1:0 360:0" }, Lines(saved));
+            Assert.Equal(new[] { 60d, 240d }, Dots(saved));
+        }
+
+        var old = Run().GetProperty("savedOldService");
+        Assert.Empty(Lines(old));
+        Assert.Equal(new[] { 60d, 240d }, Dots(old));
+        Assert.Single(Lines(Run().GetProperty("savedOwnKey")));
+    }
+
+    /// <summary>
+    /// #13820: the two count panels follow the severity panels' rule, whichever collector answered, on the page and in a saved cell with its own series:
+    /// 0 where the collector looked, nothing between minutes 120 and 210 where nobody did, and the event there alone.
+    /// </summary>
+    [Fact]
+    public void TheCountPanels_DrawZeroWhereTheCollectorLooked_AndNothingWhereNobodyDid()
+    {
+        var run = Run();
+        var panels = new[] { "countWatched", "countSnapshots" }.SelectMany(s => new[] { run.GetProperty(s).GetProperty("blocking"), run.GetProperty(s).GetProperty("deadlocks") })
+            .Concat([run.GetProperty("countSavedView"), run.GetProperty("countSavedNotebook")]);
+        foreach (var panel in panels)
+        {
+            Assert.Equal(new[] { "0:0 59.9:0 60:1 60.1:0 120:0", "210:0 239.9:0 240:1 240.1:0 360:0" }, Lines(panel));
+            Assert.Equal(new[] { 60d, 150d, 240d }, Dots(panel));
+            /* Minute 126 has no event: the hover names the nearest event, never a 0. */
+            Assert.Equal("3", Assert.Single(panel.GetProperty("hover").EnumerateArray()).GetString());
+        }
+
+        /* Thirty watched days with two events are one line of a few corners, not a point per minute. */
+        Assert.Equal(new[] { 8 }, run.GetProperty("countMonthVertices").EnumerateArray().Select(e => e.GetInt32()).ToArray());
+    }
+
+    /// <summary>#13820: where no list of watched stretches tells, the count panels draw the events alone. An older service's <c>covered</c> list is not
+    /// used, because it calls a stop of up to an hour watched.</summary>
+    [Theory]
+    [InlineData("countNowhere")]
+    [InlineData("countUnknown")]
+    [InlineData("countOldService")]
+    [InlineData("countOldServiceFailed")]
+    public void TheCountPanels_DrawTheEventsAlone_WhenNothingTellsWhatWasWatched(string scenario)
+    {
+        var answer = Run().GetProperty(scenario);
+        foreach (var panel in new[] { answer.GetProperty("blocking"), answer.GetProperty("deadlocks") })
+        {
+            Assert.Empty(Lines(panel));
+            Assert.Equal(new[] { 60d, 150d, 240d }, Dots(panel));
+        }
+    }
+
+    private static string[] Lines(JsonElement panel) =>
+        panel.GetProperty("lines").EnumerateArray().Select(l => string.Join(' ', l.EnumerateArray().Select(p => p[0].GetRawText() + ":" + p[1].GetRawText()))).ToArray();
+
+    private static double[] Dots(JsonElement panel) => panel.GetProperty("dots").EnumerateArray().Select(e => e.GetDouble()).ToArray();
 
     /// <summary>
     /// #7544: <c>Number(null)</c> is 0,which made a row with no figure a sample at zero (one dot, and "Whole range" over grids with no rows).
