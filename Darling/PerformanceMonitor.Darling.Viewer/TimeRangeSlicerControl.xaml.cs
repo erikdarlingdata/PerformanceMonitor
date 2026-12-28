@@ -138,7 +138,8 @@ public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui
         _requestedEndUtc = requestedStartUtc is { } from && requestedEndUtc is { } to ? StripSelection.WindowEnd(from, to, DateTime.UtcNow) : requestedEndUtc;
         _bucketMinutes = bucketMinutes;
         _data = FillEmptyBuckets(data, _requestedStartUtc, _requestedEndUtc, _bucketMinutes);
-        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc?.Looked, collectedUtc?.All, _requestedEndUtc, storedStartUtc, byIntervalStart ? _requestedStartUtc : null);
+        _runs = StripGaps.RunsOverFilledBuckets(_data.Select(d => d.BucketTime).ToList(), data.Select(d => d.BucketTime).ToList(), _bucketMinutes, collectedUtc?.Looked, collectedUtc?.All, _requestedEndUtc, storedStartUtc, byIntervalStart ? _requestedStartUtc : null,
+            byIntervalStart ? PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup : null);
         _emptyText = null;
         ShowSlicer();
         _metricLabel = metricLabel;

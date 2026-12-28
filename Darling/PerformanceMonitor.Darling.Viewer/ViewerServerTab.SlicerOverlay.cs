@@ -33,7 +33,7 @@ public partial class ViewerServerTab
     {
         if (buckets == 0 || ((bucketMinutes ?? SlicerBuckets.MinutesFor(startUtc, endUtc)) >= 60) != byIntervalStart) return null;
         if (byIntervalStart && QueriesReadsOverride?.QueryStoreSlicer is not null) return null;
-        return await RunsOrNullAsync(collectorName, startUtc, endUtc, timer);
+        return await RunsOrNullAsync(collectorName, startUtc, byIntervalStart ? StripGaps.RunsEnd(endUtc) : endUtc, timer);
     }
 
     /// <summary>
