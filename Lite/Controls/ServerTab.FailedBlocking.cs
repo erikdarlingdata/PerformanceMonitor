@@ -36,7 +36,7 @@ public partial class ServerTab : UserControl
     private string? FailBlockingLoad(int subTab, StripGridReads.Ticket mine, Exception ex)
     {
         var (_, strip, _, banner, what) = BlockingParts(subTab);
-        var failure = LogBlockingFailure(mine.Drew ? $"the time covered by {what}" : what, ex);
+        var failure = LogReadFailure(mine.Drew ? $"the time covered by {what}" : what, ex);
         if (!mine.OwnsStrip) return null;
 
         _blockingFailures[subTab] = failure;
@@ -52,6 +52,11 @@ public partial class ServerTab : UserControl
             EmptyFailedBlockingGrid(subTab, failure);
             if (!pickToCome || !strip.HasData) EmptyStrip(strip, failure);
         }
+        else if (mine.StripIsOfAnotherChoice)
+        {
+            /* A newer pick holds the grid. No load is left to replace the strip of the earlier choice. */
+            EmptyStrip(strip, ComparisonBaselineNote.StripNotLoaded);
+        }
 
         return failure;
     }
@@ -60,7 +65,7 @@ public partial class ServerTab : UserControl
     private string? FailBlockingStrip(int subTab, StripGridReads.Ticket? mine, Exception ex)
     {
         var (_, strip, _, _, what) = BlockingParts(subTab);
-        var failure = LogBlockingFailure($"the time strip of {what}", ex);
+        var failure = LogReadFailure($"the time strip of {what}", ex);
         if (mine is { OwnsStrip: false }) return null;
 
         _blockingFailures[subTab] = failure;
@@ -72,7 +77,7 @@ public partial class ServerTab : UserControl
     private void FailBlockingPick(int subTab, StripGridReads.Ticket mine, Exception ex)
     {
         var (_, strip, _, banner, what) = BlockingParts(subTab);
-        var failure = LogBlockingFailure(mine.Drew ? $"the time covered by {what}" : what, ex);
+        var failure = LogReadFailure(mine.Drew ? $"the time covered by {what}" : what, ex);
         if (mine.Drew)
         {
             if (!mine.IsNewest) return;
@@ -86,7 +91,7 @@ public partial class ServerTab : UserControl
         }
 
         _blockingFailures[subTab] = failure;
-        ShowReadError(failure);
+        SayPickOutcome(BlockingTabIndex, failure);
     }
 
     /// <summary>
@@ -96,16 +101,10 @@ public partial class ServerTab : UserControl
     private void EndBlockingFailure(int subTab, int rows, string ownText)
     {
         var (grid, strip, message, _, _) = BlockingParts(subTab);
-        ClearReadError();
+        SayPickOutcome(BlockingTabIndex, null);
         ShowGridReadFailure(grid, rows, "");
         EmptyState.SetText(grid, ownText);
         if (_blockingFailures.Remove(subTab, out var failure) && strip.EmptyText == failure) message.Visibility = Visibility.Collapsed;
-    }
-
-    private string LogBlockingFailure(string what, Exception ex)
-    {
-        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of {what} failed: {ex.Message}");
-        return ReadFailedText(what, ex);
     }
 
     private void EmptyFailedBlockingGrid(int subTab, string failure)
@@ -129,7 +128,7 @@ public partial class ServerTab : UserControl
             _ => [BlockingStatsBlockingTruncationBanner, BlockingStatsDeadlockTruncationBanner],
         };
         foreach (var banner in banners) banner.Visibility = Visibility.Collapsed;
-        return LogBlockingFailure("the time covered by the blocking charts", ex);
+        return LogReadFailure("the time covered by the blocking charts", ex);
     }
 
     private static void ShowChartFailure(ScottPlot.WPF.WpfPlot chart, string? failure)

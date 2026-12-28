@@ -1522,7 +1522,7 @@ public partial class ServerTab : UserControl
 
                     UpdateMemoryPressureEventsChart(pressureEvents, hoursBack, fromDate, toDate);
                     /* #4966: where the stored events start, over the SAME UTC window the chart read. */
-                    await ShowEmptyPanelWatchedAsync(MemoryPressureEventsNoDataMessage, MemoryPressureEventsWindowTruncatedBanner,
+                    await ShowPanelNoteAsync(MemoryPressureEventsNoDataMessage, MemoryPressureEventsWindowTruncatedBanner,
                         () => RefreshMemoryPressureEventsBannerAsync(pressureEvents.Count(e => e.MemoryIndicatorsProcess >= 2 || e.MemoryIndicatorsSystem >= 2), hoursBack, fromDate, toDate));
                     break;
                 case 4: // Plan Cache (#8169: under Memory, as in the Viewer)
@@ -1782,9 +1782,13 @@ public partial class ServerTab : UserControl
                 await ShowEmptyStripWatchedAsync(BlockingSlicer, load, BlockedProcessReportsWindowTruncatedBanner, NoBlockedProcessReportsText, outranks,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, windowStart, windowEnd, overRows: false),
                     () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd));
+                mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
             }
             else
+            {
+                mine?.TakeStrip();
                 BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+            }
 
             if (mine?.GridNeedsWholeRange(BlockingSlicer.IsNarrowed) == true)
                 OnBlockingSlicerChanged(BlockingSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -1818,9 +1822,13 @@ public partial class ServerTab : UserControl
                 await ShowEmptyStripWatchedAsync(DeadlockSlicer, load, DeadlocksWindowTruncatedBanner, NoDeadlocksText, NothingNote,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.Deadlocks, windowStart, windowEnd, overRows: false),
                     () => LossSentenceAsync("deadlocks", NoDeadlocksText, windowStart, windowEnd));
+                mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
             }
             else
+            {
+                mine?.TakeStrip();
                 DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+            }
 
             if (mine?.GridNeedsWholeRange(DeadlockSlicer.IsNarrowed) == true)
                 OnDeadlockSlicerChanged(DeadlockSlicer, WholeRange(hoursBack, fromDate, toDate));

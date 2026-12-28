@@ -182,7 +182,7 @@ public partial class ServerTab : UserControl
 
     private async void OnBlockingSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _blockedProcessReads.BeginPick();
+        if (!_blockedProcessReads.TryBeginPick(e.Carried, out var mine)) return;
         /* #11847: a selection the strip carries across its reload raises this inside the refresh pass, so the read runs in the pass's
            scope and is cancelled when the pass is superseded. A cancel must not leave an async void method (the dispatcher shows the
            error dialog), so RunHandlerAsync ends it quietly: the replay reloads the carried selection. */
@@ -202,7 +202,7 @@ public partial class ServerTab : UserControl
 
     private async void OnDeadlockSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _deadlockReads.BeginPick();
+        if (!_deadlockReads.TryBeginPick(e.Carried, out var mine)) return;
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {

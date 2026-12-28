@@ -314,7 +314,7 @@ public partial class ServerTab : UserControl
     /// </summary>
     private string? FailQueriesLoad(int subTab, StripGridReads.Ticket? mine, TimeRangeSlicerControl? unreadStrip, Exception ex, BegunComparison? comparison = null)
     {
-        var failure = LogQueriesFailure(subTab, ex);
+        var failure = LogReadFailure(WhatOf(subTab), ex);
         FailComparison(comparison, unreadStrip is null ? ReadFailedText("the comparison", ex) : failure);
         if (mine is { OwnsStrip: false }) return null;
         if (mine is null || unreadStrip is null) return SubTabNotRead(subTab);
@@ -341,7 +341,7 @@ public partial class ServerTab : UserControl
     /// <summary>A pick on the strip failed: the rows of the earlier pick go. The strip stays, so another part of it can be picked.</summary>
     private void FailQueriesPick(int subTab, StripGridReads.Ticket mine, Exception ex, BegunComparison? comparison = null)
     {
-        var failure = LogQueriesFailure(subTab, ex);
+        var failure = LogReadFailure(WhatOf(subTab), ex);
         FailComparison(comparison, mine.Drew ? ReadFailedText("the comparison", ex) : failure);
         if (mine.Drew || !mine.EmptiesGridAfterFailure()) return;
 
@@ -354,7 +354,7 @@ public partial class ServerTab : UserControl
     /// before the failure, so a caller that writes its own text does that afterwards.</summary>
     private void EndQueriesFailure(int subTab, int rows)
     {
-        ClearReadError();
+        SayPickOutcome(QueriesTabIndex, null);
         ShowGridReadFailure(GridOf(subTab), rows, "");
         var strip = StripOf(subTab);
         if (_failedStripText is { } text && strip.EmptyText == text)
@@ -365,12 +365,6 @@ public partial class ServerTab : UserControl
 
     /// <summary>The sentence of the newest failure, to tell it from a strip's own empty text.</summary>
     private string? _failedStripText;
-
-    private string LogQueriesFailure(int subTab, Exception ex)
-    {
-        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of {WhatOf(subTab)} failed: {ex.Message}");
-        return ReadFailedText(WhatOf(subTab), ex);
-    }
 
     /// <summary>The count of a grid whose read failed: no sentence about an empty window is true of it.</summary>
     private const int RowsNotKnown = -1;

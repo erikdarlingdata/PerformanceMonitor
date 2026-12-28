@@ -167,7 +167,7 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex)
         {
-            if (FailQueriesLoad(ActiveQueriesSubTabIndex, mine, ActiveQueriesSlicer, ex) is { } failure) ShowReadError(failure);
+            if (FailQueriesLoad(ActiveQueriesSubTabIndex, mine, ActiveQueriesSlicer, ex) is { } failure) SayPickOutcome(QueriesTabIndex, failure);
             return;
         }
 
@@ -212,11 +212,11 @@ public partial class ServerTab : UserControl
             await ShowBlockedProcessGridNoteAsync(bprRead.Rows.Count, (fromDate, toDate), mine);
             /* #12948: the strip carries the grid's empty text. #13019: it is read with rows too, for a drill that no
                later load follows. */
-            if (await LoadBlockingSlicerAsync(mine) is { } stripFailure) ShowReadError(stripFailure);
+            if (await LoadBlockingSlicerAsync(mine) is { } stripFailure) SayPickOutcome(BlockingTabIndex, stripFailure);
         }
         catch (Exception ex)
         {
-            if (FailBlockingLoad(BlockedProcessReportsSubTabIndex, mine, ex) is { } failure) ShowReadError(failure);
+            if (FailBlockingLoad(BlockedProcessReportsSubTabIndex, mine, ex) is { } failure) SayPickOutcome(BlockingTabIndex, failure);
         }
     }
 
@@ -239,11 +239,11 @@ public partial class ServerTab : UserControl
             await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, fromDate, toDate, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: mine);
             if (!mine.IsNewest) return;
             await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, ownText, (fromDate, toDate), () => mine.IsNewest);
-            if (await LoadDeadlockSlicerAsync(mine) is { } stripFailure) ShowReadError(stripFailure);
+            if (await LoadDeadlockSlicerAsync(mine) is { } stripFailure) SayPickOutcome(BlockingTabIndex, stripFailure);
         }
         catch (Exception ex)
         {
-            if (FailBlockingLoad(DeadlocksSubTabIndex, mine, ex) is { } failure) ShowReadError(failure);
+            if (FailBlockingLoad(DeadlocksSubTabIndex, mine, ex) is { } failure) SayPickOutcome(BlockingTabIndex, failure);
         }
     }
 
@@ -267,7 +267,7 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex)
         {
-            if (FailQueriesLoad(ActiveQueriesSubTabIndex, mine, ActiveQueriesSlicer, ex) is { } failure) ShowReadError(failure);
+            if (FailQueriesLoad(ActiveQueriesSubTabIndex, mine, ActiveQueriesSlicer, ex) is { } failure) SayPickOutcome(QueriesTabIndex, failure);
             return;
         }
 

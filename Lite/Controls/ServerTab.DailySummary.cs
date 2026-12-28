@@ -59,6 +59,7 @@ public partial class ServerTab : UserControl
                 WatchSentence = r.Watch?.Sentence,
             }).ToList();
             DailyCalendar.ReadFailure = null;
+            SayPickOutcome(DailySummaryTabIndex, null);
             return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)

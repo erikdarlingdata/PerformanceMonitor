@@ -134,6 +134,7 @@ public partial class ServerTab
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
+            LongQueriesWindowTruncatedBanner.Visibility = Visibility.Collapsed; // it can describe an earlier range
             return LogReadFailure("the watched range of the long queries", ex);
         }
     }

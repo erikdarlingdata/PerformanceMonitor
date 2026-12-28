@@ -1491,7 +1491,7 @@ public partial class ServerTab : UserControl
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
-            if (await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate) is { } failure) ShowReadError(failure);
+            if (await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate) is { } failure) SayPickOutcome(QueriesTabIndex, failure);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -1529,7 +1529,7 @@ public partial class ServerTab : UserControl
         if (!mine.IsNewest) return null;
         PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryHeatmapChart, null);
         UpdateQueryHeatmapChart(result);
-        ClearReadError();
+        SayPickOutcome(QueriesTabIndex, null);
         /* #4966: where the stored query_stats rows start, over the SAME UTC window the heatmap read, worded from the
            first column of the chart just drawn. */
         await RefreshQueryHeatmapBannerAsync(result, hoursBack, fromDate, toDate, mine);

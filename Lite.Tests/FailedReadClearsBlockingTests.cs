@@ -66,6 +66,7 @@ public sealed class FailedReadClearsBlockingTests : IDisposable
         internal Held(ServerTab tab, bool deadlocks)
         {
             (_tab, _deadlocks) = (tab, deadlocks);
+            Find<TabControl>(tab, "MainTabControl").SelectedIndex = 8;
             Find<TabControl>(tab, "BlockingSubTabControl").SelectedIndex = deadlocks ? 3 : 2;
             Grid = Find<DataGrid>(tab, deadlocks ? "DeadlockGrid" : "BlockedProcessReportGrid");
             Strip = Find<TimeRangeSlicerControl>(tab, deadlocks ? "DeadlockSlicer" : "BlockingSlicer");
@@ -79,6 +80,7 @@ public sealed class FailedReadClearsBlockingTests : IDisposable
             };
         }
 
+        internal int GridReads => Of(_deadlocks ? "Deadlock" : "BlockedProcess").Count;
         internal DataGrid Grid { get; }
         internal TimeRangeSlicerControl Strip { get; }
         internal TextBlock Banner { get; }
@@ -204,6 +206,26 @@ public sealed class FailedReadClearsBlockingTests : IDisposable
         await SettleAsync();
         Assert.Equal(ownText, held.Text);
         Assert.Equal("Last refresh: 10:00:00", held.Status.Text);
+    });
+
+    /// <summary>The strip still shows the earlier range while the load of another one reads. A drag on it reads nothing, so nothing of that range is left.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ADragOnTheEarlierStrip_ReadsNothing_AndTheFailedLoadClearsIt(bool deadlocks) => WithTabAsync(async tab =>
+    {
+        var held = new Held(tab, deadlocks);
+        await held.DrawFirstAsync();
+        var load = held.Load(Day.AddDays(2));
+        var before = held.GridReads;
+        held.Pick(Day);
+        Assert.Equal(before, held.GridReads);
+
+        await held.FailGridAsync(1);
+        Assert.Contains(Reason, await FailureOfAsync(load), StringComparison.Ordinal);
+        await SettleAsync();
+        Assert.Null(held.Row);
+        Assert.False(held.Strip.HasData);
     });
 
     /// <summary>The older load ends last: its failure takes nothing from the newer one, and its rows do not end the newer one's failure.</summary>
