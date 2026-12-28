@@ -1563,7 +1563,7 @@ public partial class ViewerServerTab
     private async Task LoadQueryStoreSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, DateTime? floor, Task<(List<TimeSliceBucket> Buckets, QueryStoreIntervalWide.WideReadPlan? Plan)> read, ViewerLoadTimer? timer = null)
     {
         var (data, plan) = await read;
-        var runs = await StripRunsAsync("query_store", startUtc, endUtc, data.Count, timer, everyWidth: true);
+        var runs = await StripRunsAsync("query_store", startUtc, endUtc, data.Count, timer, byIntervalStart: true);
         /* A newer load owns the strip. */
         if (!mine.TakeStrip())
         {

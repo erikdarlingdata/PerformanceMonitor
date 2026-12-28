@@ -302,6 +302,9 @@ public sealed class StripSelectionTests
             StripGaps.RunsOverFilledBuckets(minutes, [DayStart.AddMinutes(5), DayStart.AddMinutes(10)], 1, minutes, minutes, intervalStartWindowUtc: window);
         Assert.Equal(new[] { (5, 1), (10, 1) }, Minutes(DayStart.AddSeconds(30)));
         Assert.Equal(new[] { (0, 11) }, Minutes(null));
+
+        /* The selection handles lie over the ends of the strip, so the stem of a lone point there stands beside them. */
+        Assert.Equal(new[] { 9.0, 500.0, 991.0, 3.0 }, new[] { StripGaps.StemX(0, 1000, 8), StripGaps.StemX(500, 1000, 8), StripGaps.StemX(1000, 1000, 8), StripGaps.StemX(3, 10, 8) });
     }
 
     /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>

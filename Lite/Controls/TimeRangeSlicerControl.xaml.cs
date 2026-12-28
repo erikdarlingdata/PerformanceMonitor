@@ -99,9 +99,9 @@ public partial class TimeRangeSlicerControl : UserControl
     /// the correct span when data is sparse, with zero-value buckets for empty hours. Selection defaults to the full range. A
     /// narrowed selection survives a reload (<see cref="SlicerReloadSelection.Carry"/>) and is sent to the host again through
     /// <see cref="RangeChanged"/>, so the grid, loaded for the whole window, reads the range the highlight shows.
-    /// <paramref name="collectedUtc"/> holds the collector's runs over the window. A strip of minutes breaks only where it has none, and any strip ends at the last good run when the newest failed.
+    /// <paramref name="collectedUtc"/> holds the collector's runs over the window. A strip of minutes breaks only where it has none (unless <paramref name="byIntervalStart"/>), and any strip ends at the last good run when the newest failed.
     /// <paramref name="storedStartUtc"/> is where the stored rows start when that is later than the window: a strip of hours has no line before it.
-    /// <paramref name="byIntervalStart"/> says that the read places a row at its interval's start, not its collection time (#13905).
+    /// <paramref name="byIntervalStart"/> says that the read places a row at its interval's start, not its collection time: a strip of minutes then has only the minutes with a row (#13905).
     /// </summary>
     public void LoadData(List<TimeSliceBucket> data, string metricLabel,
         DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60, StripRuns? collectedUtc = null, DateTime? storedStartUtc = null, bool byIntervalStart = false)
@@ -397,8 +397,9 @@ public partial class TimeRangeSlicerControl : UserControl
             foreach (var (start, count) in runs)
             {
                 /* One bucket between two gaps has no line of its own, so it is a stem from the baseline. */
-                ctx.BeginFigure(count == 1 ? new Point(linePoints[start].X, chartBottom) : linePoints[start], false, false);
-                if (count == 1) ctx.LineTo(linePoints[start], true, false);
+                var stemX = StripGaps.StemX(linePoints[start].X, w, HandleWidthPx);
+                ctx.BeginFigure(count == 1 ? new Point(stemX, chartBottom) : linePoints[start], false, false);
+                if (count == 1) ctx.LineTo(new Point(stemX, linePoints[start].Y), true, false);
                 for (int i = start + 1; i < start + count; i++) ctx.LineTo(linePoints[i], true, false);
             }
         }

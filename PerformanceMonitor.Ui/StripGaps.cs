@@ -144,6 +144,11 @@ public static class StripGaps
     /// <summary>The middle value, the smaller of two, so one outage beside another does not pass for the schedule.</summary>
     private static long LowerMedian(long[] values) => values.Order().ElementAt((values.Length - 1) / 2);
 
+    /// <summary>Where the stem of a lone bucket at <paramref name="x"/> stands on a strip <paramref name="width"/> wide: beside the selection handles, which
+    /// lie over the strip's ends and would hide it.</summary>
+    public static double StemX(double x, double width, double handleWidth) =>
+        width > 2 * (handleWidth + 1) ? Math.Clamp(x, handleWidth + 1, width - handleWidth - 1) : x;
+
     /// <summary>
     /// #6651: the pieces the strip's line and area are drawn in, as (first index, count) into the filled buckets. The gap is
     /// decided on the real buckets (<paramref name="realTimes"/>), because <c>FillEmptyBuckets</c> leaves no bucket
