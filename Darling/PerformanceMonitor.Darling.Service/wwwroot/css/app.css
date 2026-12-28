@@ -872,6 +872,7 @@ td.cell-picked { outline: 1px solid var(--accent); outline-offset: -1px; }
 .chart .scatter-dot.drillable:hover { fill-opacity: 1; }
 .chart .hover-line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
 .chart .hover-dot { stroke: var(--bg-dark); stroke-width: 1.5; }
+.chart .partial-dot { stroke-width: 2; pointer-events: none; }
 .chart .series-dot { stroke: var(--bg-dark); stroke-width: 1.5; } /* a single-bucket series' resting marker (no segment to stroke) */
 /* #6291: the Overview's stacked strips: a title and the crosshair's readout over each strip; the baseline band sits behind a line. */
 /* #6929: the strips draw 482 px tall, so the generic 300 px cap above would shrink and letterbox the drawing and put the crosshair off the pointer. */

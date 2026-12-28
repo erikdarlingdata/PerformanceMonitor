@@ -1942,10 +1942,12 @@ function vizLine(data, desc) {
   /* #7682: `footNoteKey` names a text field of the reply drawn as a notice under the chart, only when a series was left out for having no measured value
      (get_cpu_utilization's host_cpu_note: this server cannot report host CPU, so Other and Total are not drawn). */
   const footNote = desc.footNoteKey && seriesCfg.length < allSeriesCfg.length ? getPath(data, desc.footNoteKey) : null;
+  const markTest = typeof desc.markPoint === "function" ? desc.markPoint(data) : null;
   const chart = zoomableLineChart({
     points,
     xKey: desc.xKey,
     series,
+    marks: markTest ? { test: markTest, text: desc.markText } : null,
     annotations,
     gapSeamMs: seam ? seam.getTime() : null,
     bucketMs,

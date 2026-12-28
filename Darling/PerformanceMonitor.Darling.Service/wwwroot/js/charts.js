@@ -270,7 +270,7 @@ function watchPlotWidth(host, draw, key, drawnW) {
  *                (see xStartMs), moved back to the earliest plotted row when that is older.
  */
 export function renderLineChart(spec) {
-  const { points, xKey, series: allSeries, formatValue = (v) => String(v), clampMax = null, unit = null, mode = "line", thresholds = null, annotations = null, onSelect = null, series2: series2Spec = null, onZoom = null, integerTicks = false, sizeUnit = null, windowStart = null, windowEnd = null, gapSeamMs = null, bucketMs = null, watched = null, tooltipOffsetMs = 0 } = spec;
+  const { points, xKey, series: allSeries, formatValue = (v) => String(v), clampMax = null, unit = null, mode = "line", thresholds = null, annotations = null, onSelect = null, series2: series2Spec = null, onZoom = null, integerTicks = false, sizeUnit = null, windowStart = null, windowEnd = null, gapSeamMs = null, bucketMs = null, watched = null, tooltipOffsetMs = 0, marks = null } = spec;
   const { title = null, source = null, zoomed = false, onResetZoom = null, menuKey = null, exportPoints = null } = spec;
   const widthKey = menuKey || spec.widthKey || null;
   const { hiddenKeys = null, onLegend = null, atTime = null } = spec;
@@ -683,6 +683,13 @@ export function renderLineChart(spec) {
           if (dashes.has(s.key)) dashDrawn.add(s.key);
           root.appendChild(svg("polyline", { class: "series-line", "clip-path": clipAttr, points: linePts.join(" "), stroke: normalizeColor(s.color), ...(dashes.has(s.key) ? { "stroke-dasharray": dashes.get(s.key).svg } : {}) }));
         }
+        /* #13975: a ring around each drawn point that `marks` picks. */
+        if (marks) {
+          for (const i of plottable) {
+            if (!marks.test(rows[i].r)) continue;
+            root.appendChild(svg("circle", { class: "partial-dot", "clip-path": clipAttr, cx: xs[i], cy: plotY(readVal(rows[i].r, s.key)), r: 5, stroke: normalizeColor(s.color), fill: "none" }));
+          }
+        }
       }
     }
 
@@ -880,6 +887,7 @@ export function renderLineChart(spec) {
           ])
         );
       }
+      if (marks && marks.test(r)) tooltip.appendChild(el("div", { class: "t-row", text: marks.text }));
       const renderedX = (px / W) * rect.width;
       tooltip.style.display = "block";
       /* Clamp to the box the reader can see: below CHART_MIN_W (200 px) the SVG is wider than its clipped host (#5586). */
