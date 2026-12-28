@@ -133,7 +133,14 @@ sentences.error = mod.timelineStatusSentence({ kind: "error", message: "boom" },
 const domain = { from: Date.parse(T(0)), to: Date.parse(T(60)) };
 const a = mod.brushWindow(Date.parse(T(0)) + 400, Date.parse(T(10)) + 400, domain);
 const b = mod.brushWindow(Date.parse(T(10)) + 400, Date.parse(T(20)), domain);
+const waitTitle = (waits) => mod.buildTimeline({ ...answers, waits }, window).strips[0].title;
 console.log(JSON.stringify({
+  waitTitles: [
+    waitTitle(data({ ...answers.waits.data, instrument: "estimated" })),
+    waitTitle(data({ ...answers.waits.data, instrument: "measured" })),
+    waitTitle({ kind: "error", message: "boom" }),
+    waitTitle(undefined),
+  ],
   stripKeys: model.strips.map((s) => s.key),
   rowKeys: model.rows.map((r) => r.key),
   wait: { labels: strip("waits").series.map((s) => s.label), points: strip("waits").series[0].points.length, note: strip("waits").note },

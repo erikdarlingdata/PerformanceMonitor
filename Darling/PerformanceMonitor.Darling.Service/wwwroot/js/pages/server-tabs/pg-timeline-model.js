@@ -170,8 +170,10 @@ export function buildTimeline(reads, window) {
   const serverRows = rowsOf(reads.server, "points");
   /* The two wait samplers count differently, so the load starts where the sampler changed inside the window. */
   const samplerChanged = parseUtc(reads.waits && reads.waits.kind === "data" && reads.waits.data ? reads.waits.data.instrument_changed_at : null);
+  /* #13957: "Sampled" only when the answer says a sampler fed it. A read still running, failed or empty names no instrument. */
+  const sampled = reads.waits && reads.waits.kind === "data" && reads.waits.data && reads.waits.data.instrument === "estimated";
   const strips = [
-    strip("waits", "Sampled wait load by class", "ms/sec", reads.waits, "wait load", waitSeries,
+    strip("waits", sampled ? "Sampled wait load by class" : "Wait load by class", "ms/sec", reads.waits, "wait load", waitSeries,
       { capNote: samplerChanged ? "Starts at " + axisTime(samplerChanged, true) + ", when the sampler changed" : null }),
     strip("cpu", "CPU", "%", reads.cpu, "instance CPU", [
       { label: "CPU", color: "#2eaef1", points: toTimed(rowsOf(reads.cpu, "samples"), "sample_time", (r) => r.cpu_percent) },

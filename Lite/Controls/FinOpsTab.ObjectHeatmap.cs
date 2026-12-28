@@ -161,7 +161,8 @@ public partial class FinOpsTab : UserControl
         if (_dataService == null) return;
 
         var gen = _loads.Claim(nameof(LoadObjectGrowthAsync));
-        ReadParts[ObjectGrowthDetailGrid].Reading((databaseName, ObjectHeatmapWindowPicker.Value), (serverId, databaseName));
+        /* #13957: the range names the figures too, so another range empties the part as another database does. */
+        ReadParts[ObjectGrowthDetailGrid].Reading((databaseName, ObjectHeatmapWindowPicker.Value), (serverId, databaseName, ObjectHeatmapWindowPicker.Value));
         var (level, drilled) = (_storageLevel, (GetSelectedServerId(), _objDrillDb));
         /* The index level is a drill of these rows and Back returns to them, so they bind behind it. */
         bool Left() => (GetSelectedServerId(), _objDrillDb) != drilled || (_storageLevel != level && _storageLevel == StorageDrillLevel.Parent);

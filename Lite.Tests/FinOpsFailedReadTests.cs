@@ -123,6 +123,28 @@ public sealed class FinOpsFailedReadTests
         Assert.Contains("failed", count.Text, StringComparison.Ordinal);
     });
 
+    /// <summary>#13957: another growth range takes the rows of the one before off the screen while it is read. The same range keeps them.</summary>
+    [Fact]
+    public void AnotherGrowthRange_ShowsLoading_NotTheOldRows() => WithTab(async tab =>
+    {
+        var picker = (TimeRangePicker)tab.FindName("ObjectHeatmapWindowPicker");
+        var grid = (DataGrid)tab.FindName("ObjectGrowthDetailGrid");
+        var message = (TextBlock)tab.FindName("ObjectGrowthNoDataMessage");
+        await CallAsync(tab, "LoadObjectGrowthAsync", First, "a");
+        grid.ItemsSource = new[] { new object() };
+        tab.MarkShown(grid, First, 9);
+
+        var again = CallAsync(tab, "LoadObjectGrowthAsync", First, "a");
+        Assert.NotNull(grid.ItemsSource);
+        await again;
+
+        picker.Value = TimeRangePresets.Find("1w")!;
+        var read = CallAsync(tab, "LoadObjectGrowthAsync", First, "a");
+        Assert.Null(grid.ItemsSource);
+        Assert.Equal(ReadPart.LoadingText, message.Text);
+        await read;
+    });
+
     /// <summary>Each storage level has its own count and title: Back shows the level it returns to, and a drill is named after the row it began on.</summary>
     [Fact]
     public void BackInStorageGrowth_ShowsTheCountAndTitleOfTheLevelItReturnsTo() => WithTab(async tab =>
@@ -547,6 +569,27 @@ public sealed class FinOpsFailedReadTests
         SaysLoading();
         await read;
     });
+
+    /// <summary>#13957: a list that a database filter leaves empty names the database, and does not say "yet".</summary>
+    [Fact]
+    public async Task AnEmptyLockingListUnderAFilter_NamesTheDatabase()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            var server = (ServerConnection)PickFirstOfTwo(tab).SelectedItem;
+            server.ViewFilterDatabases = ["sales"];
+            var serverId = (int)typeof(FinOpsTab).GetMethod("GetSelectedServerId", Private)!.Invoke(tab, null)!;
+
+            await LoadAsync(tab, "LoadIndexLockingGridAsync", serverId);
+
+            var message = (TextBlock)tab.FindName("NoIndexLockingMessage");
+            Assert.Equal(Visibility.Visible, message.Visibility);
+            Assert.Contains("'sales'", message.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("yet", message.Text, StringComparison.Ordinal);
+        }, db.DuckDb);
+    }
 
     /// <summary>#13934: a grid read of the old filter that ends while the new filter's database list is read binds nothing.</summary>
     [Fact]

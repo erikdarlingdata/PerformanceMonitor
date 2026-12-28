@@ -453,6 +453,7 @@
                                     <DataGridTextColumn Header="Mem Ratio" Binding="{Binding MemoryRatio, StringFormat=N2}" Width="Auto" MinWidth="90" ElementStyle="{StaticResource NumericCell}"/>
                                 </DataGrid.Columns>
                             </DataGrid>
+                                <TextBlock x:Name="FinOpsProvisioningTrendMessage" Style="{StaticResource EmptyHint}" VerticalAlignment="Top" Margin="12,42,12,8" Visibility="Collapsed"/>
                             </Grid>
                         </ui:ChartPanel>
 
@@ -471,6 +472,7 @@
                                                 <DataGridTextColumn Header="Execs" Binding="{Binding ExecutionCount, StringFormat=N0}" Width="Auto" MinWidth="70" ElementStyle="{StaticResource NumericCell}"/>
                                             </DataGrid.Columns>
                                         </DataGrid>
+                                            <TextBlock x:Name="FinOpsTopTotalMessage" Style="{StaticResource EmptyHint}" VerticalAlignment="Top" Margin="12,42,12,8" Visibility="Collapsed"/>
                                         </Grid>
                                     </ui:ChartPanel>
                                     <ui:ChartPanel Grid.Column="1" x:Name="FinOpsTopAvgCard" Title="Top Databases by Avg CPU / Execution" Subtitle="The databases that cost the most CPU per execution" Margin="4,0,0,0">
@@ -483,6 +485,7 @@
                                                 <DataGridTextColumn Header="Execs" Binding="{Binding ExecutionCount, StringFormat=N0}" Width="Auto" MinWidth="70" ElementStyle="{StaticResource NumericCell}"/>
                                             </DataGrid.Columns>
                                         </DataGrid>
+                                            <TextBlock x:Name="FinOpsTopAvgMessage" Style="{StaticResource EmptyHint}" VerticalAlignment="Top" Margin="12,42,12,8" Visibility="Collapsed"/>
                                             <!-- Both cards read the same trailing 24 hours; a database gets a Total row from CPU or file I/O alone and an Avg row only
                                                  when it recorded an execution, so an empty Avg card beside a filled Total card means no database recorded one.
                                                  The cell is as tall as the taller card, so the sentence anchors below the grid's column headers (36 px clears

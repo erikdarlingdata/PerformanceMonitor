@@ -73,6 +73,22 @@ public class ViewerPgTimelineTests
         Assert.Equal(new[] { "Stats reset or crash restart", "Postmaster restart" }, rows["restarts"].Marks.Select(m => m.Text));
     }
 
+    /// <summary>#13957: only a sampled read is called sampled. A measured or failed one is not.</summary>
+    [Fact]
+    public void Model_TheWaitStripIsCalledSampled_OnlyWhenASamplerFedIt()
+    {
+        string Title(bool sampled) => PgTimelineModel.Build(new(
+            new([], Sampled: sampled), None<DarlingPgCpuUtilizationReader.CpuSample>(), None<DarlingPgTrendReader.PgServerTrendPoint>(),
+            None<DarlingPgWriteStatsReader.PgCheckpointTrendPoint>(), None<DarlingPgBlockingReader.PgBlockingChainRow>(),
+            None<DarlingPgDeadlockReader.PgDeadlockRow>(), None<DarlingPgServerConfigReader.PgConfigChangeRow>(),
+            None<DarlingPgSchemaChangesReader.PgSchemaChangeRow>(), None<DarlingPgLogEventReader.PgLogEventRow>(),
+            None<DarlingPgLogEventReader.PgLogEventRow>(), None<DarlingPgInstanceEventsReader.PgInstanceEventRow>(),
+            None<ViewerAlertRow>()), Start, End).Strips[0].Title;
+
+        Assert.Equal("Sampled wait load by class", Title(true));
+        Assert.Equal("Wait load by class", Title(false));
+    }
+
     /// <summary>#13296: a class with no wait in a watched bucket reads 0 there, and only a server that made restart points gets a line for them.</summary>
     [Fact]
     public void Model_AQuietBucketReadsZero_AndAStandbyGetsItsRestartPoints()

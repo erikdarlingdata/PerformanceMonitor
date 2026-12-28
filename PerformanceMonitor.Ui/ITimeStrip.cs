@@ -11,7 +11,7 @@ namespace PerformanceMonitor.Ui;
 /// <summary>#13885: the time strip above a grid, as <see cref="FirstPaintLoading"/> sees it. Each desktop app has its own control.</summary>
 public interface ITimeStrip
 {
-    /// <summary>Says "Loading..." in place of bars read for another choice, until a read of <paramref name="choice"/> fills or empties the strip.</summary>
+    /// <summary>Says "Loading..." on a first read, and in place of bars read for another choice, until a read of <paramref name="choice"/> fills or empties the strip.</summary>
     void ShowLoadingUntilRead(object? choice);
 
     /// <summary>The read ended without an answer: a strip that still says "Loading..." says that it did not load.</summary>

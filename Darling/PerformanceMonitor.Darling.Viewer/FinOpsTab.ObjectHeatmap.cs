@@ -242,7 +242,8 @@ public partial class FinOpsTab
     {
         var server = _server;
         var days = GetFinOpsObjectHeatmapDaysBack();
-        ReadParts[FinOpsObjectGrowthDetailGrid].Reading((databaseName, FinOpsObjectHeatmapWindowCombo.Value), (server.ServerId, databaseName));
+        /* #13957: the range names the figures too, so another range empties the part as another database does. */
+        ReadParts[FinOpsObjectGrowthDetailGrid].Reading((databaseName, FinOpsObjectHeatmapWindowCombo.Value), (server.ServerId, databaseName, FinOpsObjectHeatmapWindowCombo.Value));
         var (level, drilledDb, rangePicked) = (_finopsStorageLevel, _finopsObjDrillDb, StillPicked(server, FinOpsObjectHeatmapWindowCombo));
         var read = ++_finopsObjectGrowthReads;
         _finopsObjectGrowthStopped = false;

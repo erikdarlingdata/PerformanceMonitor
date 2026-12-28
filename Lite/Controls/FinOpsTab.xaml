@@ -1163,7 +1163,7 @@
                         </DataGrid.Columns>
                     </DataGrid>
                     <TextBlock x:Name="NoIndexLockingMessage" Text="No locking/contention data recorded yet"
-                               FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
+                               FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" TextAlignment="Center"
                                HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                   </Grid>
 

@@ -137,6 +137,7 @@ public partial class FinOpsTab
                 /* The grid's columns are wider than its page, so while it holds no rows a horizontal scroll bar would scroll a header row
                    over nothing: the bar shows only while there are rows to scroll. */
                 FinOpsIndexLockingDataGrid.HorizontalScrollBarVisibility = data.Count > 0 ? System.Windows.Controls.ScrollBarVisibility.Auto : System.Windows.Controls.ScrollBarVisibility.Hidden;
+                FinOpsNoIndexLockingMessage.Text = IndexLockingListText.Empty(db, filter);
                 FinOpsNoIndexLockingMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 FinOpsIndexLockingCountIndicator.Text = IndexLockingListText.Count(data.Count);
                 MarkShown(FinOpsIndexLockingDataGrid, server);
