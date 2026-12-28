@@ -186,7 +186,7 @@ VALUES ({id}, 'srv-{id}', 'srv-{id}', TRUE, 15, now(), now())");
             while (await reader.ReadAsync(ct))
             {
                 if (reader.GetBoolean(reader.GetOrdinal("is_silenced"))) silenced.Add(reader.GetInt32(0));
-                if (reader.GetValue(reader.FieldCount - 1) is true) repeating.Add(reader.GetInt32(0));
+                if (reader.GetValue(reader.GetOrdinal("repeating_mute_active")) is true) repeating.Add(reader.GetInt32(0));
             }
 
             Assert.Equal(new[] { 3 }, silenced);

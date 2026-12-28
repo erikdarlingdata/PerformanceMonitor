@@ -51,13 +51,13 @@ ORDER BY database_name";
     public static readonly string RcsiWaitsSql = @"
 WITH " + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, database_name, lock_mode
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, database_name, lock_mode, " + SnapshotSessionScope.OfRow("") + @" AS session_scope
     FROM blocked_process_reports
     WHERE server_id = $1
     AND   event_time >= $2
     AND   event_time <= $3
     AND   collection_time >= $4
-    AND   lower(database_name) = ANY($5::text[])") + @"
+    AND   lower(database_name) = ANY($5::text[])", new[] { "session_scope" }) + @"
 SELECT lower(database_name) AS database_name, lock_mode, COUNT(*) AS wait_count
 FROM waits
 GROUP BY lower(database_name), lock_mode";

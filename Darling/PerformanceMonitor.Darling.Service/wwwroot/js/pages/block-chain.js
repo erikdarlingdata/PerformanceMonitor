@@ -157,7 +157,7 @@ export function drawPgBlockingTree(answer) {
   return host;
 }
 
-/* What each opened row holds, by the row's own identity (server, event time, blocked session), so a grid that draws again
+/* What each opened row holds, by the row's own identity (server, event time, blocked session, database), so a grid that draws again
    (the page's refresh redraws every row) finds its chain still open and already read instead of closing it or reading it a
    second time. `body` is the one panel element: the read fills it in, whichever cell currently holds it. Oldest entries are
    dropped past MAX_ENTRIES so a long session does not keep every chain it ever opened. */
@@ -236,11 +236,14 @@ function actionCell(entry, spec, labels) {
 export function blockChainCell(server, row) {
   if (!row || row.event_time == null || row.event_time === "" || row.blocked_spid == null) return document.createTextNode("—");
   const ecid = row.blocked_ecid == null ? 0 : row.blocked_ecid;
-  const entry = entryFor([server, row.event_time, row.blocked_spid, ecid].join("|"));
+  const entry = entryFor([server, row.event_time, row.blocked_spid, ecid, row.database_name || ""].join("|"));
+  const params = { server, event_time: row.event_time, blocked_spid: row.blocked_spid, blocked_ecid: ecid };
+  /* On an Azure SQL Database server two databases can hold one session id at one time (#13667). */
+  if (row.database_name) params.database = row.database_name;
   return actionCell(entry, {
     loading: "Reading the block chain…",
     tool: "get_block_chain",
-    params: { server, event_time: row.event_time, blocked_spid: row.blocked_spid, blocked_ecid: ecid },
+    params,
     draws: (data) => !!data.chain,
     drawn: drawBlockChain,
     none: NONE_TEXT,

@@ -88,7 +88,7 @@ public static class DailySummarySql
         /*blocking-waits*/
         bpr AS (
             /* #7028: the day's blocking WAITS, chosen per hour as the blocking alerts choose them for their rolling
-               hour (BlockingWaits.HourlyChosenWaitsSql): each hour takes its blocked-process-report waits when it has
+               hour (BlockingWaits.HourlyChosenWaitsSql): each hour (on Azure SQL Database each database and hour) takes its blocked-process-report waits when it has
                any, else its DMV snapshot waits, so an hour that paged on DMV waits alone still counts in a day that
                holds reports in another hour. c is the count the band bands and every surface shows, max_wait_ms
                the longest of those waits. A wait lands on the day of its representative report (XE: event_time,
@@ -335,20 +335,20 @@ public static class DailySummarySql
         /* The DMV rows are read once, from the lookback floor (a streak that began before $2 is seen), and the waits
            and the gate both take them from here. */
         @"dmv_src AS (
-    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM v_dmv_blocking_snapshots
-    WHERE server_id = $1 AND collection_time >= " + BlockingSnapshotFloorSql("$2", "$1") + @" AND collection_time < $3
+    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
+    " + DmvSourceWhere + " AND collection_time >= " + BlockingSnapshotFloorSql("$2", "$1") + @"
 ),"
         + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "bpr_waits",
-            @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, database_name FROM v_blocked_process_reports
-    " + BprSourceWhere) + "," + BlockingWaits.WaitsCteSql(
+            @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, database_name, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_blocked_process_reports
+    " + BprSourceWhere, new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
             BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-            @"SELECT blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM dmv_src
-    WHERE collection_time >= $2") + ","
+            @"SELECT blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, session_scope FROM dmv_src
+    WHERE collection_time >= $2", new[] { "session_scope" }) + ","
         /* Hourly buckets from a fixed midnight, so every bucket lies inside one day (date_bin on a day-aligned origin
            is date_trunc('hour')); the DMV side buckets on collection_time, as this statement always has. */
         + BlockingWaits.HourlyChosenWaitsSql(
-            "blk", "bpr_waits", "dmv_waits", "TIMESTAMP '2000-01-01'", false, null, "event_time", "collection_time") + ","
+            "blk", "bpr_waits", "dmv_waits", "TIMESTAMP '2000-01-01'", false, new[] { "session_scope" }, "event_time", "collection_time") + ","
         + BlockingWaits.GatedSnapshotWaitSql(
             "dmv_gated", "SELECT server_id, collection_time, wait_time_ms, blocked_spid, blocking_spid FROM dmv_src",
             "$2", "$3", false,
@@ -360,6 +360,9 @@ public static class DailySummarySql
     /// its keep predicate to it.</summary>
     internal const string BprSourceWhere =
         "WHERE server_id = $1 AND event_time >= $2 AND event_time < $3 AND collection_time >= $4";
+
+    /// <summary>The blocking snapshot source's server and end, one line, for the same use as <see cref="BprSourceWhere"/>.</summary>
+    internal const string DmvSourceWhere = "WHERE server_id = $1 AND collection_time < $3";
 
     /* A property, not a static readonly field: RangeSql is initialised above it and would read a zero. */
     private static int DefaultSnapshotCadenceMinutes =>

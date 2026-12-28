@@ -79,7 +79,10 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         /* #3653 (A5): the cadence rides along so the engine's persistence gate can tell a skipped quiet
            collection from an adjacent one — the same resolved number the freshness bound was taken at. */
         return new CurrentBlockingWaitResult(
-            snapshot.Value.SnapshotTime, snapshot.Value.TotalWaitMs, snapshot.Value.BlockedSessionCount, isFresh, cadence);
+            snapshot.Value.SnapshotTime, snapshot.Value.TotalWaitMs, snapshot.Value.BlockedSessionCount, isFresh, cadence)
+        {
+            BlockedDatabases = snapshot.Value.BlockedDatabases
+        };
     }
 
     /// <summary>#13784: from the record the collectors' runs keep in this process.</summary>

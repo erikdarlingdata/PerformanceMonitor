@@ -61,6 +61,7 @@ public sealed class DarlingMcpHealthTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var summary = await DarlingHealthReader.GetServerSummaryAsync(postgres, resolved.ServerId, asOfUtc,
                 /* The live registry, injected like get_fleet_overview's: an Azure master's counts skip the events of
                    databases monitored as their own targets. Null (tests) keeps the unscoped counts. */
@@ -70,17 +71,17 @@ public sealed class DarlingMcpHealthTools
                 logger: logger,
                 cancellationToken: cancellationToken);
             if (summary.HasNoData)
-                return McpHelpers.Status(
+                return AzureMasterFiguresReply.Attach(McpHelpers.Status(
                     "unavailable",
                     asOfUtc is { } at
                         ? AsOfSnapshot.NoneMessage("CPU, memory or collection", AsOfSnapshot.ServerSummaryLookback, at)
-                        : $"No data available for {resolved.DisplayName}. The collector may not have run yet.");
+                        : $"No data available for {resolved.DisplayName}. The collector may not have run yet."), masterNote);
 
             var now = AsOfSnapshot.EndOrNow(asOfUtc);
             var watched = await DarlingFleetReader.ReadCardsWatchedAsync(
                 postgres, [resolved.ServerId], new HashSet<int>(), now.AddHours(-DarlingHealthReader.ServerSummaryCountsWindowHours), now, now, cancellationToken, logger);
 
-            return JsonSerializer.Serialize(new
+            return AzureMasterFiguresReply.Attach(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 cpu_percent = summary.CpuPercent,
@@ -97,7 +98,7 @@ public sealed class DarlingMcpHealthTools
                 deadlocks_measured = summary.DeadlockCount > 0 || CardWatchReader.DeadlocksWatched(watched, resolved.ServerId, isPostgres: false),
                 counts_window_hours = DarlingHealthReader.ServerSummaryCountsWindowHours,
                 last_collection = McpHelpers.FormatUtcInstant(summary.LastCollectionTime)
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -150,6 +151,7 @@ public sealed class DarlingMcpHealthTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var separatelyMonitored = await ResolveSeparatelyMonitoredAsync(postgres, resolved.ServerId, registryState, logger, cancellationToken);
             var row = await DarlingHealthReader.GetDailySummaryAsync(
                 postgres, resolved.ServerId, date, separatelyMonitored, logger, cancellationToken);
@@ -159,7 +161,7 @@ public sealed class DarlingMcpHealthTools
                day because the two send a caller to different places (nowhere useful, versus collection
                health). What the spine still holds for it rides in the hints, named for what it is. */
             if (row.DataState == DailySummaryDataState.Purged)
-                return McpHelpers.Status(
+                return AzureMasterFiguresReply.Attach(McpHelpers.Status(
                     "unavailable",
                     DailySummaryRetention.PurgedDayMessage(row.SummaryDate, resolved.DisplayName, row.RetentionHorizon),
                     new
@@ -170,19 +172,19 @@ public sealed class DarlingMcpHealthTools
                         retention_horizon = row.RetentionHorizon?.ToString("yyyy-MM-dd"),
                         collection_runs = row.CollectionRuns,
                         alert_count = row.AlertCount,
-                    });
+                    }), masterNote);
 
             /* #7193: HasData is false only when the spine holds nothing for the day, no run and no signal row.
                That is a day the service was down or the server was not yet registered: nothing was observed, so
                "empty" (we looked and found nothing) was the wrong word. This server could have the day and does
                not, which is "unavailable", and it sends the caller to collection health. */
             if (!row.HasData)
-                return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, row.SummaryDate.Date, row.SummaryDate.Date.AddDays(1), McpHelpers.Status(
+                return AzureMasterFiguresReply.Attach(await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, row.SummaryDate.Date, row.SummaryDate.Date.AddDays(1), McpHelpers.Status(
                     "unavailable",
                     $"No data collected for {resolved.DisplayName} on {row.SummaryDate:yyyy-MM-dd}. Nothing was collected that day, so this is a gap in collection, not a quiet day: check get_collection_health.",
-                    new { summary_date = row.SummaryDate.ToString("yyyy-MM-dd"), overall_health = row.HealthBand.ToString() }), cancellationToken);
+                    new { summary_date = row.SummaryDate.ToString("yyyy-MM-dd"), overall_health = row.HealthBand.ToString() }), cancellationToken), masterNote);
 
-            return JsonSerializer.Serialize(new
+            return AzureMasterFiguresReply.Attach(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 summary_date = row.SummaryDate.ToString("yyyy-MM-dd"),
@@ -235,7 +237,7 @@ public sealed class DarlingMcpHealthTools
                    counts. `drills` are DayDrillTarget names (Deadlocks, Blocking, TopQueries). */
                 reasons = DailyHealthBandCalculator.BuildReasons(row.ToSignals(), row.MaxBlockDurationMs),
                 drills = DailyHealthBandCalculator.AvailableDrills(row.ToSignals()).Select(target => target.ToString()),
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -293,6 +295,7 @@ public sealed class DarlingMcpHealthTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             /* Days, not hours: the anchor names a DAY here and only its UTC date is used, because the
                aggregate buckets on date_trunc('day', ...) and a half-day is not a row it can return. The
                range is half-open [from, to) over whole days, so `days_back` days ending ON the anchor day
@@ -328,7 +331,7 @@ public sealed class DarlingMcpHealthTools
                     edge table it cannot report a healthy server as uncollected.
                 */
                 var everCollected = await DarlingDataReader.HasAnyCollectionLogAsync(postgres, resolved.ServerId, cancellationToken);
-                return await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, fromDate, toDate, everCollected
+                return AzureMasterFiguresReply.Attach(await DarlingServerOfflineNote.OrAddedAfterRangeAsync(postgres, resolved.ServerId, fromDate, toDate, everCollected
                     ? McpHelpers.Status(
                         "unavailable",
                         $"No collected days for {resolved.DisplayName} between {fromDate:yyyy-MM-dd} and {lastDay:yyyy-MM-dd}. A day with ANY collection appears here even when every signal was quiet, so this range is outside what the store holds for this server rather than a stretch of quiet days: widen days_back, or move as_of.",
@@ -337,7 +340,7 @@ public sealed class DarlingMcpHealthTools
                     : McpHelpers.Status(
                         "unavailable",
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}, so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
-                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") }), cancellationToken);
+                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") }), cancellationToken), masterNote);
             }
 
             /* #8682: the newest days that fit the response budget. A year of days is 100 KB and more, so days are left off
@@ -406,7 +409,7 @@ public sealed class DarlingMcpHealthTools
             }, McpHelpers.JsonOptions);
             }
 
-            return responseByteBudget is int budget ? McpResponseBudget.FitPrefix(rows.Count, Reply, budget).Json : Reply(rows.Count);
+            return AzureMasterFiguresReply.Attach(responseByteBudget is int budget ? McpResponseBudget.FitPrefix(rows.Count, Reply, AzureMasterFiguresReply.BudgetLess(masterNote, budget)).Json : Reply(rows.Count), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

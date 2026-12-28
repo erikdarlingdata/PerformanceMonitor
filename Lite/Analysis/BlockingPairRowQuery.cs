@@ -40,12 +40,14 @@ internal static class BlockingPairRowQuery
     blocking_host_name,
     blocking_client_app";
 
-    /// <summary>Ordinals 18-20: spid:ecid + monitor_loop, the reconstruction's session identity. Every
+    /// <summary>Ordinals 18-21: spid:ecid + monitor_loop + session scope (#13667), the reconstruction's session identity. Every
     /// pair-row site appends this after contentious_object (ordinal 17) so the shared <see cref="Read"/> sees
-    /// one column order across all three call sites.</summary>
+    /// one column order across all three call sites. The mark is filled by
+    /// <see cref="Services.LocalDataService.SessionScopeAsync"/>.</summary>
     public const string TrailingIdentityColumns = @"blocked_ecid,
     blocking_ecid,
-    monitor_loop";
+    monitor_loop,
+    /*SCOPE:*/ AS session_scope";
 
     /// <summary>Append to the WHERE clause of every pair-row query (covers NULL and the 0 sentinel).</summary>
     public const string SpidFilter = @"AND blocking_spid IS NOT NULL
@@ -77,10 +79,11 @@ AND blocking_spid <> 0";
         BlockingClientApp = reader.IsDBNull(16) ? string.Empty : reader.GetString(16),
         // Ordinal 17: the contended object (every pair-row site appends contentious_object after IdentityColumns).
         ContentiousObject = reader.IsDBNull(17) ? string.Empty : reader.GetString(17),
-        // 18-20: spid:ecid + monitor_loop (every site appends TrailingIdentityColumns after contentious_object).
+        // 18-21: spid:ecid + monitor_loop + session scope (every site appends TrailingIdentityColumns after contentious_object).
         BlockedEcid = reader.IsDBNull(18) ? 0 : Convert.ToInt32(reader.GetValue(18)),
         BlockingEcid = reader.IsDBNull(19) ? 0 : Convert.ToInt32(reader.GetValue(19)),
-        MonitorLoop = reader.IsDBNull(20) ? (int?)null : Convert.ToInt32(reader.GetValue(20))
+        MonitorLoop = reader.IsDBNull(20) ? (int?)null : Convert.ToInt32(reader.GetValue(20)),
+        SessionScope = reader.GetString(21)
     };
 
     /// <summary>
@@ -103,11 +106,12 @@ AND blocking_spid <> 0";
     /// <paramref name="excludeMonitorOnlyPairs"/> cuts a pair of two monitor sessions before the cap (#9340).
     /// <paramref name="separateDatabases"/> are cut there too (<see cref="SeparatelyMonitoredScope.BprFilter"/>, list
     /// from $4), only with that flag (#9346).
+    /// <paramref name="sessionScope"/> is the server's <see cref="Services.LocalDataService.SessionScopeAsync"/>, taken before the read lock.
     /// A <paramref name="plan"/> for <c>dmv_blocking_snapshots</c> at the window start reads the hot table alone for a
     /// window newer than the archive (#7256): <c>event_time</c> is the collection time. Null reads the view.
     /// </summary>
     internal static async Task AppendDmvSnapshotRowsAsync(
-        Func<DuckDBCommand> createCommand, List<BlockingPairRow> rows, int serverId, DateTime start, DateTime end,
+        Func<DuckDBCommand> createCommand, List<BlockingPairRow> rows, int serverId, DateTime start, DateTime end, Func<string, string> sessionScope,
         CancellationToken cancellationToken, bool includeText = true, ArchiveReadPlan? plan = null, bool excludeMonitorOnlyPairs = false,
         IReadOnlyList<string>? separateDatabases = null)
     {
@@ -134,6 +138,7 @@ WHERE server_id = $1 AND event_time >= $2 AND event_time <= $3
 {SeparatelyMonitoredScope.BprFilter(separate, 4)}
 ORDER BY event_time DESC
 LIMIT 5000";
+            sql = sessionScope(sql);
             cmd.CommandText = plan is null ? sql : plan.Apply(sql);
             cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
             cmd.Parameters.Add(new DuckDBParameter { Value = start });
@@ -148,7 +153,7 @@ LIMIT 5000";
         BlockingPairRowMerge.MergeInto(rows, dmv);
     }
 
-    /// <summary>The most levels one text read asks for: each key is five parameters, and a long OR/IN list is slow to plan.</summary>
+    /// <summary>The most levels one text read asks for: each key is six parameters, and a long OR/IN list is slow to plan.</summary>
     private const int ChainLevelTextBatch = 200;
 
     /// <summary>
@@ -161,7 +166,7 @@ LIMIT 5000";
     /// </summary>
     internal static async Task<Dictionary<PairRowKey, (string BlockedSql, string BlockingSql)>> ReadChainLevelTextAsync(
         Func<DuckDBCommand> createCommand, bool dmvSource, int serverId, IReadOnlyCollection<PairRowKey> keys,
-        CancellationToken cancellationToken, ArchiveReadPlan? plan = null)
+        Func<string, string> sessionScope, CancellationToken cancellationToken, ArchiveReadPlan? plan = null)
     {
         var text = new Dictionary<PairRowKey, (string BlockedSql, string BlockingSql)>();
         var list = keys.ToList();
@@ -176,17 +181,18 @@ LIMIT 5000";
             var next = 4;
             foreach (var key in batch)
             {
-                tuples.Add($"(${next}::TIMESTAMP, ${next + 1}::INTEGER, ${next + 2}::INTEGER, ${next + 3}::INTEGER, ${next + 4}::INTEGER)");
-                next += 5;
+                tuples.Add($"(${next}::TIMESTAMP, ${next + 1}::INTEGER, ${next + 2}::INTEGER, ${next + 3}::INTEGER, ${next + 4}::INTEGER, ${next + 5}::VARCHAR)");
+                next += 6;
                 cmd.Parameters.Add(new DuckDBParameter { Value = key.EventTime });
                 cmd.Parameters.Add(new DuckDBParameter { Value = key.BlockedSpid });
                 cmd.Parameters.Add(new DuckDBParameter { Value = key.BlockedEcid });
                 cmd.Parameters.Add(new DuckDBParameter { Value = key.BlockingSpid });
                 cmd.Parameters.Add(new DuckDBParameter { Value = key.BlockingEcid });
+                cmd.Parameters.Add(new DuckDBParameter { Value = key.Scope });
             }
 
             var where = "server_id = $1 AND event_time >= $2 AND event_time <= $3 AND "
-                + "(event_time, COALESCE(blocked_spid, 0), COALESCE(blocked_ecid, 0), blocking_spid, COALESCE(blocking_ecid, 0)) IN ("
+                + "(event_time, COALESCE(blocked_spid, 0), COALESCE(blocked_ecid, 0), blocking_spid, COALESCE(blocking_ecid, 0), /*SCOPE:*/) IN ("
                 + string.Join(", ", tuples) + ")";
             var source = dmvSource
                 ? $"v_dmv_blocking_snapshots WHERE {where}"
@@ -199,9 +205,11 @@ SELECT
     blocking_spid,
     COALESCE(blocking_ecid, 0),
     blocked_sql_text,
-    blocking_sql_text
+    blocking_sql_text,
+    /*SCOPE:*/ AS session_scope
 FROM {source}
 ORDER BY wait_time_ms DESC NULLS LAST";
+            sql = sessionScope(sql);
             cmd.CommandText = dmvSource && plan is not null ? plan.Apply(sql) : sql;
 
             using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
@@ -209,7 +217,7 @@ ORDER BY wait_time_ms DESC NULLS LAST";
             {
                 var key = new PairRowKey(
                     reader.GetDateTime(0), Convert.ToInt32(reader.GetValue(1)), Convert.ToInt32(reader.GetValue(2)),
-                    Convert.ToInt32(reader.GetValue(3)), Convert.ToInt32(reader.GetValue(4)));
+                    Convert.ToInt32(reader.GetValue(3)), Convert.ToInt32(reader.GetValue(4)), reader.GetString(7));
                 /* Longest wait first, so TryAdd keeps that row. */
                 text.TryAdd(key, (reader.IsDBNull(5) ? string.Empty : reader.GetString(5),
                     reader.IsDBNull(6) ? string.Empty : reader.GetString(6)));

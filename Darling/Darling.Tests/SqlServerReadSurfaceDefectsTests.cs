@@ -30,13 +30,13 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class BlockedProcessReportSentinelTests
 {
-    /* The XE select is 38 columns wide: event_time first, the six server-local stamps at 25..30. */
+    /* The XE select has event_time first, the six server-local stamps at 25..30. */
     private static readonly int[] XeStamps = [25, 26, 27, 28, 29, 30];
 
     private static DataTable XeTable()
     {
         var table = new DataTable();
-        for (var i = 0; i < 39; i++)
+        for (var i = 0; i < 40; i++)
         {
             table.Columns.Add("c" + i, i == 0 || XeStamps.Contains(i) ? typeof(DateTime) : typeof(object));
         }

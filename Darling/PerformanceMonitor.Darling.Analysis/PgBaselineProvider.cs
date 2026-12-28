@@ -1123,6 +1123,13 @@ LIMIT 1";
                 windowStart = supplyFloor;
             }
 
+            if (metricName == MetricNames.SessionCount)
+            {
+                using var since = new NpgsqlCommand(SessionStatsCollector.AllDatabasesSinceSql, connection) { CommandTimeout = DarlingAnalysisService.AnalysisCommandTimeoutSeconds };
+                since.Parameters.AddWithValue(serverId);
+                windowStart = SessionStatsCollector.BaselineStart(windowStart, await since.ExecuteScalarAsync(cancellationToken));
+            }
+
             /* #9152: a replay whose analysis time falls between now minus the retention and the oldest row the store keeps
                has no window left once the two floors above move the start up: the start lands at or after the end. That
                is the expected answer for such a replay (nothing is kept for the metric that far back), not a fault: it is
