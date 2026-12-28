@@ -168,6 +168,12 @@ GROUP BY 1 ORDER BY 1", connection);
     public Task AnEndedInterval_IsPartialUntilALaterRun(bool built) => WithStoreAsync(build: false, async (connection, source, hourNow, ct) =>
     {
         var interval = hourNow.AddHours(-2);
+        if (!built)
+        {
+            /* Rows that come after the build make their hour the interval table's. */
+            await BuildAllAsync(source, ct, ClockWithin(hourNow));
+        }
+
         await InsertAsync(connection, interval.AddMinutes(51), "dbA", 1, interval, 10, 1000, ct);
         await InsertAsync(connection, interval.AddMinutes(50), "dbB", 1, interval, 5, 1000, ct);
         if (built)
