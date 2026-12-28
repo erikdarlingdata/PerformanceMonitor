@@ -10,8 +10,10 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace PerformanceMonitor.Ui;
 
@@ -85,5 +87,68 @@ public static class ServerListKeyboard
         {
             list.Focus();
         }
+    }
+
+    /// <summary>The id of the row that has the window's focus, itself or through a control in it. Null when the focus is outside <paramref name="list"/>'s rows.</summary>
+    public static TId? FocusedRowId<TRow, TId>(ListBox list, Func<TRow, TId> idOf)
+        where TRow : class
+        where TId : struct, IEquatable<TId> =>
+        Window.GetWindow(list) is { } window
+            && FocusManager.GetFocusedElement(window) is FrameworkElement { DataContext: TRow row } focused
+            && list.IsAncestorOf(focused)
+                ? idOf(row)
+                : null;
+
+    /// <summary>
+    /// Puts the focus back on the control in the row <paramref name="id"/> names, after the rows were rebuilt or the list was disabled.
+    /// The list itself takes it when that row is gone. Focus that is on another control of the window stays there.
+    /// </summary>
+    public static void RestoreRowFocus<TRow, TId>(ListBox list, TId? id, Func<TRow, TId> idOf)
+        where TRow : class
+        where TId : struct, IEquatable<TId>
+    {
+        if (id is null || !list.IsLoaded || Window.GetWindow(list) is not { } window)
+        {
+            return;
+        }
+
+        /* The rows' containers exist only after layout, and layout can rebuild the rows once more (a rebuilt tag tree reports its selection then). */
+        list.UpdateLayout();
+        if (FocusManager.GetFocusedElement(window) is Visual focused && focused != window && window.IsAncestorOf(focused) && !list.IsAncestorOf(focused))
+        {
+            return;
+        }
+
+        if (FindByIdentity(list.Items.OfType<TRow>(), id, idOf) is { } row)
+        {
+            list.ScrollIntoView(row);
+            list.UpdateLayout();
+            if (list.ItemContainerGenerator.ContainerFromItem(row) is ListBoxItem container)
+            {
+                (FirstFocusableIn(container) ?? container).Focus();
+                return;
+            }
+        }
+
+        list.Focus();
+    }
+
+    private static UIElement? FirstFocusableIn(DependencyObject parent)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is UIElement { Focusable: true } element)
+            {
+                return element;
+            }
+
+            if (FirstFocusableIn(child) is { } nested)
+            {
+                return nested;
+            }
+        }
+
+        return null;
     }
 }

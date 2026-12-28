@@ -160,4 +160,21 @@ const walk = (v) => { if (Array.isArray(v)) v.forEach(walk); else if (v && typeo
 walk(templates.DASHBOARD_TEMPLATES.map((t) => t.make("srv")));
 out.deadlockGrids = { page: blocking.DEADLOCK_COLUMNS.map((c) => c.key), template: templateDeadlockKeys };
 
+/* #13879: the Save XML button of a report the statement filter withheld, for a row that has its XML and for one that loads it on click. */
+const saveState = async (xml, leftOut) => {
+  const column = blocking.BPR_COLUMNS.find((c) => c.key === "blocked_process_report_xml_save");
+  const btn = column.render({ event_time: "2026-01-05T14:30:07Z", xml_left_out: leftOut, blocked_process_report_xml: xml });
+  if (leftOut) {
+    btn.click();
+    await new Promise((done) => setTimeout(done, 0));
+  }
+  return btn.disabled === true;
+};
+const withheldXml = "-- statement text withheld (#4348)";
+const plainXml = "<blocked-process-report />";
+out.saveXmlDisabled = {
+  withheld: await saveState(withheldXml, false), withheldAfterLoad: await saveState(withheldXml, true),
+  plain: await saveState(plainXml, false), plainAfterLoad: await saveState(plainXml, true),
+};
+
 console.log(JSON.stringify(out));

@@ -63,6 +63,17 @@ public sealed class WebDetails7729BehaviourTests
 
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString() ?? "").ToArray();
 
+    /// <summary>#13879: a report whose XML the statement filter withheld has nothing to save.</summary>
+    [Fact]
+    public void SaveXml_IsOffForAWithheldReport_AlsoAfterItsLoad()
+    {
+        var disabled = Run().GetProperty("saveXmlDisabled");
+        Assert.True(disabled.GetProperty("withheld").GetBoolean());
+        Assert.True(disabled.GetProperty("withheldAfterLoad").GetBoolean());
+        Assert.False(disabled.GetProperty("plain").GetBoolean());
+        Assert.False(disabled.GetProperty("plainAfterLoad").GetBoolean());
+    }
+
     [Fact]
     public void AWholeNumber_PrintsWithoutADecimal_AndAFractionKeepsItsPlace()
     {
