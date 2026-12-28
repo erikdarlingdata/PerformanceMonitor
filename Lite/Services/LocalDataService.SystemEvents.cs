@@ -1332,7 +1332,7 @@ ORDER BY event_time DESC";
     /// both times in server-local time. <paramref name="dbClause"/> numbers its parameters from $4.
     /// </summary>
     private static async Task<List<(string EventName, DateTime CompleteSince, DateTime First)>> ReadDefaultTraceCutsAsync(
-        DuckDBConnection connection, int serverId, DateTime preFilterStart, DateTime windowStart, DateTime windowEnd,
+        LockedConnection connection, int serverId, DateTime preFilterStart, DateTime windowStart, DateTime windowEnd,
         string dbClause, List<object> dbValues, int newestPerEvent)
     {
         var next = 4 + dbValues.Count;
