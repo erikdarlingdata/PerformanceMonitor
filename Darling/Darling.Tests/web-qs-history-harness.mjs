@@ -543,6 +543,26 @@ const scenarios = {
     await flush();
     out.copied = clip;
   },
+  /* #13856: the service's own answers (stdin: { plans, snapshots, trend }) in the page's grids: "column text" for each number column. */
+  async answers() {
+    let text = "";
+    for await (const chunk of process.stdin) text += chunk;
+    const given = JSON.parse(text);
+    respond(given.plans);
+    const cell = col().render(row);
+    cell.byText("History").click();
+    await flush();
+    respond(given.snapshots);
+    cell.byText("Show snapshots").click();
+    await flush();
+    const cells = (t) => {
+      const labels = t.children[0].children[0].children.map((th) => th.textContent.replace(/[^\w)]+$/, "").trim());
+      return Object.fromEntries(t.children[1].children[0].children.map((td, i) => [labels[i], td.textContent]));
+    };
+    [out.plans, out.snapshots] = tables(cell).map(cells);
+    const { QUERY_COLUMNS } = await import(pathToFileURL(scratch + "/pages/stats-history.js").href);
+    out.trend = Object.fromEntries(QUERY_COLUMNS.map((c) => [c.label, util.applyFormat(c.format, given.trend.trend[0][c.key])]));
+  },
   async noKey() {
     out.noDb = col().render({ query_id: 1 }).textContent;
     out.noId = col().render({ database_name: "Orders" }).textContent;

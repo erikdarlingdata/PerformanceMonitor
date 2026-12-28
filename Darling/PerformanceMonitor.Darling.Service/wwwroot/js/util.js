@@ -1694,6 +1694,8 @@ export const FORMATTERS = {
   num2: (v, o) => fmtNum(v, axisPlaces(o, 2)),
   /* #13834: an average as num1 writes it, but one that is not 0 and would read so is "<0.1". */
   avgcount: (v, o) => (stepOf(o) == null && Number(v) > 0 && Number(v) < 0.05 ? fmtPerHour(v) : FORMATTERS.num1(v, o)),
+  /* #13856: two places, but a value that is not 0 and would read so is "<0.01". */
+  small2: (v, o) => (stepOf(o) == null && Number(v) > 0 && Number(v) < 0.005 ? "<" + fmtNum(0.01, 2) : FORMATTERS.num2(v, o)),
   avgreads: fmtAverageReads,
   rate: fmtRate,
   pct: fmtPct,
@@ -1702,6 +1704,11 @@ export const FORMATTERS = {
   mb: fmtMb,
   bytes: fmtBytes,
   mbfit: fmtMbFit,
+  /* #13855: an elapsed time ("dd hh:mm:ss.fff") with a day count of one or more gets its unit; other text is drawn as it is. */
+  elapsed: (v) => {
+    const m = /^(\d+) +(\d\d:\d\d:\d\d)/.exec(v || "");
+    return m && Number(m[1]) > 0 ? Number(m[1]) + " d " + m[2] : v || "\u2014";
+  },
   time: localTime,
   reltime: relTime,
   bool: fmtBool,

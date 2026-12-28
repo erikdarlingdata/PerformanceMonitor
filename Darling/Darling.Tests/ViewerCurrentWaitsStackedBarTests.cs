@@ -113,6 +113,33 @@ public sealed class ViewerCurrentWaitsStackedBarTests
         Assert.Equal(new[] { (2d, 5d), (0d, 1d) }, bars[1].Bars.Select(b => (b.ValueBase, b.Value)).ToArray());
     }
 
+    /// <summary>#13858: an average below one is a bar with its own height, on an axis with decimals, and its hover and CSV row say 0.2.</summary>
+    [Fact]
+    public void BlockedSessions_AFraction_IsDrawnHoveredAndExportedAsItIs()
+    {
+        var (text, rows, ticks) = StaTestThread.Run(() =>
+        {
+            var chart = new ScottPlot.WPF.WpfPlot();
+            var hover = new ChartHoverHelper(chart, "sessions", displayZone: () => TimeZoneInfo.Utc);
+            ChartStyle.UseCountAxis(chart);
+            var data = new List<BlockedSessionTrendPoint>
+            {
+                new(T0, "Orders", 2),
+                new(T0, "Sales", 0.2),
+                new(T0.AddHours(3), "Sales", 0.2),
+            };
+            var tallest = ViewerServerTab.AddBlockedSessionBars(chart.Plot, hover, data, Oa(T0.AddHours(-1)), Oa(T0.AddHours(4)));
+            chart.Plot.Axes.SetLimits(Oa(T0.AddHours(-1)), Oa(T0.AddHours(4)), 0, tallest);
+            using var render = chart.Plot.GetImage(1000, 400);
+            return (hover.HoverTextAt(chart.Plot.GetPixel(new ScottPlot.Coordinates(Oa(T0), 2.1))),
+                ChartExportRows.Of(chart.Plot), chart.Plot.Axes.Left.TickGenerator.Ticks);
+        });
+
+        Assert.StartsWith("Sales\n" + 0.2.ToString(System.Globalization.CultureInfo.CurrentCulture) + " sessions\n", text, StringComparison.Ordinal);
+        Assert.Equal(new[] { ("Orders", 2.0), ("Sales", 0.2), ("Sales", 0.2) }, rows.Select(r => (r.Series, r.Value)).ToArray());
+        Assert.Contains(ticks, t => t.IsMajor && t.Position > 0 && t.Position < 1);
+    }
+
     [Fact]
     public void HoverOverAStackedSegment_NamesItsWaitTypeItsOwnValueAndTheTime()
     {

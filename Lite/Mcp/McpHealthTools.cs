@@ -1626,7 +1626,7 @@ public sealed class McpHealthTools
             var filter = string.IsNullOrWhiteSpace(database_name) ? null : new[] { database_name };
 
             /* #7877: bucketed and sized as get_wait_trend is (TrendBuckets.WaitMaxPoints), for the wait types plus the databases the window holds.
-               The desktop chart's readers (GetWaitingTaskTrendAsync, GetBlockedSessionTrendAsync) size their buckets for the chart. The second averages only the collections that found a blocked session. */
+               The desktop chart's readers (GetWaitingTaskTrendAsync, GetBlockedSessionTrendAsync) run the same statements and size their buckets for the chart. */
             var budget = TrendBudget.Mcp(TrendBuckets.WaitMaxPoints);
             var seriesCount = await dataService.CountCurrentWaitsSeriesAsync(resolved.ServerId, hours, asOfUtc: windowEnd, databaseNames: filter);
             var bucketError = TrendBuckets.Resolve(

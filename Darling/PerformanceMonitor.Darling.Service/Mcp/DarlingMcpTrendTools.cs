@@ -536,8 +536,8 @@ public sealed class DarlingMcpTrendTools
             {
                 collection_time = McpHelpers.FormatUtcInstant(r.CollectionTime),
                 execution_count = r.DeltaExecutions,
-                cpu_ms = Math.Round(r.DeltaCpuUs / 1000.0, 2),
-                elapsed_ms = Math.Round(r.DeltaElapsedUs / 1000.0, 2),
+                cpu_ms = TrendPayloads.RoundRate(r.DeltaCpuUs / 1000.0, 2),
+                elapsed_ms = TrendPayloads.RoundRate(r.DeltaElapsedUs / 1000.0, 2),
                 avg_cpu_ms = AverageMs(r.DeltaExecutions > 0 ? r.DeltaCpuUs / 1000.0 / r.DeltaExecutions : 0, roundAverages),
                 avg_elapsed_ms = AverageMs(r.DeltaExecutions > 0 ? r.DeltaElapsedUs / 1000.0 / r.DeltaExecutions : 0, roundAverages),
                 logical_reads = aggregated ? (long?)null : r.DeltaLogicalReads,
@@ -889,8 +889,8 @@ public sealed class DarlingMcpTrendTools
         return node;
     }
 
-    /// <summary>An average in milliseconds, at two places for MCP. The web draws the full value, so a query of a few microseconds is not 0 (#13646).</summary>
-    private static double AverageMs(double averageMs, bool round) => round ? Math.Round(averageMs, 2) : averageMs;
+    /// <summary>An average in milliseconds, at two places for MCP and at two digits below 0.1. The web draws the full value, so a query of a few microseconds is not 0 (#13646).</summary>
+    private static double AverageMs(double averageMs, bool round) => round ? TrendPayloads.RoundRate(averageMs, 2) : averageMs;
 
     /// <summary>#6303: puts <c>procedure_name</c> beside <c>database_name</c> in a procedure trend's answer, data or empty, so a reader sees
     /// which procedure it was limited to. No name leaves the payload byte-for-byte as it was.</summary>

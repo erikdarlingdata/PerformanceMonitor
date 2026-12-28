@@ -171,16 +171,16 @@ const col = (key, label, format = "int") => ({ key, label, format });
 export const QUERY_COLUMNS = [
   col("collection_time", "Collection Time", "time"),
   col("execution_count", "Exec Delta"),
-  col("cpu_ms", "CPU Delta (ms)", "num2"),
-  col("elapsed_ms", "Duration Delta (ms)", "num2"),
+  col("cpu_ms", "CPU Delta (ms)", "small2"),
+  col("elapsed_ms", "Duration Delta (ms)", "small2"),
   col("avg_cpu_ms", "Avg CPU (ms)", "rate"),
   col("avg_elapsed_ms", "Avg Duration (ms)", "rate"),
   col("logical_reads", "Logical Reads"),
   col("avg_reads", "Avg Reads", "avgreads"),
   col("rows", "Rows"),
-  col("avg_rows", "Avg Rows", "num1"),
+  col("avg_rows", "Avg Rows", "avgcount"),
   col("logical_writes", "Writes"),
-  col("avg_writes", "Avg Writes", "num1"),
+  col("avg_writes", "Avg Writes", "avgcount"),
   col("physical_reads", "Physical Reads"),
   col("avg_physical_reads", "Avg Phys Reads", "avgreads"),
   col("spills", "Spilled Pages"),
@@ -194,8 +194,8 @@ const PROCEDURE_COLUMNS = [
   col("time", "Collection Time", "time"),
   col("avg_elapsed_ms", "Avg Duration (ms)", "rate"),
   col("avg_cpu_ms", "Avg CPU (ms)", "rate"),
-  col("elapsed_ms_per_second", "Duration (ms/sec)", "num2"),
-  col("executions_per_second", "Executions (per second)", "num2"),
+  col("elapsed_ms_per_second", "Duration (ms/sec)", "small2"),
+  col("executions_per_second", "Executions (per second)", "small2"),
 ];
 
 function panelFor(kind, key, state, hours, onMetric) {

@@ -164,9 +164,73 @@ FROM
     }
 
     /// <summary>
+    /// The CTEs up to <c>run_marks</c> (<c>sample_time</c>, <c>is_logged</c>): one row per SUCCESS run of the waiting-task collector and one
+    /// per stored sample (#13858), for a bucket that divides by the larger count: a sample without a log row is a run all the same. The log is
+    /// stamped when a run STARTS, its rows a moment later, so a log row takes the sample stored before its run ended, and a run that
+    /// stored none takes its own start. The hour before the window holds a run that crosses its start. $1 server_id, $2/$3 window.
+    /// </summary>
+    private const string WaitingTaskRunSampleCtes = @"run_events AS
+(
+    SELECT
+        collection_time AS event_time,
+        1 AS is_sample,
+        FALSE AS succeeded,
+        CAST(NULL AS TIMESTAMP) AS run_end
+    FROM v_waiting_tasks
+    WHERE server_id = $1
+    AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL 1 HOUR
+    AND   collection_time <= CAST($3 AS TIMESTAMP) + INTERVAL 1 HOUR
+    GROUP BY
+        collection_time
+    UNION ALL
+    SELECT
+        collection_time,
+        0,
+        status = 'SUCCESS',
+        collection_time + to_milliseconds(COALESCE(duration_ms, 0))
+    FROM v_collection_log
+    WHERE server_id = $1
+    AND   collector_name = 'waiting_tasks'
+    AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL 1 HOUR
+    AND   collection_time <= CAST($3 AS TIMESTAMP) + INTERVAL 1 HOUR
+),
+ordered_events AS
+(
+    SELECT
+        event_time,
+        is_sample,
+        succeeded,
+        run_end,
+        LEAD(event_time) OVER (ORDER BY event_time, is_sample) AS next_time,
+        LEAD(is_sample) OVER (ORDER BY event_time, is_sample) AS next_is_sample
+    FROM run_events
+),
+run_samples AS
+(
+    SELECT
+        CASE WHEN next_is_sample = 1 AND next_time <= run_end THEN next_time ELSE event_time END AS sample_time
+    FROM ordered_events
+    WHERE is_sample = 0
+    AND   succeeded
+),
+run_marks AS
+(
+    SELECT
+        sample_time,
+        TRUE AS is_logged
+    FROM run_samples
+    UNION ALL
+    SELECT
+        event_time,
+        FALSE
+    FROM run_events
+    WHERE is_sample = 1
+)";
+
+    /// <summary>
     /// <c>get_current_waits_trend</c>'s waiting-task series (#7877), per wait type and bucket: per-collection totals averaged over every
     /// collection that ran (#7974, absent counts 0), and the largest as the peak. The run count is the bucket's SUCCESS
-    /// <c>waiting_tasks</c> runs in <c>v_collection_log</c> (a run that found nothing writes no row), floored at the series' row count.
+    /// <c>waiting_tasks</c> runs in <c>v_collection_log</c> (a run that found nothing writes no row), or the bucket's stored samples if they are more.
     /// Darling's twin is <c>DarlingDataReader.GetWaitingTaskTrendAsync</c>.
     /// </summary>
     internal async Task<List<CurrentWaitsWaitPoint>> GetCurrentWaitsWaitPointsAsync(int serverId, int hoursBack, DateTime? asOfUtc, int bucketMinutes)
@@ -211,35 +275,32 @@ bucketed AS
         wait_type,
         SUM(total_wait_ms) AS sum_wait_ms,
         MAX(total_wait_ms) AS peak_wait_ms,
-        COUNT(*) AS present_count,
         MIN(collection_time) AS first_collection_time
     FROM per_collection
     GROUP BY
         1, wait_type
 ),
+{WaitingTaskRunSampleCtes},
 runs AS
 (
     SELECT
-        GREATEST(time_bucket(to_minutes(CAST($4 AS INTEGER)), collection_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
-        COUNT(*) AS run_count
-    FROM v_collection_log
-    WHERE server_id = $1
-    AND   collector_name = 'waiting_tasks'
-    AND   status = 'SUCCESS'
-    AND   collection_time > $2
-    AND   collection_time <= $3
+        GREATEST(time_bucket(to_minutes(CAST($4 AS INTEGER)), sample_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
+        GREATEST(COUNT(*) FILTER (WHERE is_logged), COUNT(*) FILTER (WHERE NOT is_logged)) AS run_count
+    FROM run_marks
+    WHERE sample_time > $2
+    AND   sample_time <= $3
     GROUP BY
         1
 )
 SELECT
     b.bucket_start,
     b.wait_type,
-    ROUND(CAST(b.sum_wait_ms AS DOUBLE) / GREATEST(COALESCE(r.run_count, 0), b.present_count)) AS avg_wait_ms,
+    ROUND(CAST(b.sum_wait_ms AS DOUBLE) / r.run_count) AS avg_wait_ms,
     b.peak_wait_ms,
-    GREATEST(COALESCE(r.run_count, 0), b.present_count) AS collection_count,
+    r.run_count AS collection_count,
     b.first_collection_time
 FROM bucketed AS b
-LEFT JOIN runs AS r
+JOIN runs AS r
     ON r.bucket_start = b.bucket_start
 ORDER BY
     b.bucket_start, b.wait_type";
@@ -273,10 +334,20 @@ ORDER BY
     internal async Task<List<CurrentWaitsBlockedPoint>> GetCurrentWaitsBlockedPointsAsync(
         int serverId, int hoursBack, DateTime? asOfUtc, IReadOnlyList<string>? databaseNames, int bucketMinutes)
     {
+        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
+        return (await ReadBlockedSessionAveragesAsync(serverId, startTime, endTime, databaseNames, bucketMinutes)).Select(p => p.Point).ToList();
+    }
+
+    /// <summary>
+    /// The one blocked-session statement, for the tool and the desktop chart (#13858). Each point comes with the first collection
+    /// that found a blocked session, for a chart that stamps a bucket of one collection at its own time.
+    /// </summary>
+    private async Task<List<(CurrentWaitsBlockedPoint Point, DateTime FirstCollectionTime)>> ReadBlockedSessionAveragesAsync(
+        int serverId, DateTime startTime, DateTime endTime, IReadOnlyList<string>? databaseNames, int bucketMinutes)
+    {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
-        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
         var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
         var widthParam = 4 + dbValues.Count;
 
@@ -304,33 +375,32 @@ bucketed AS
         database_name,
         SUM(blocked_count) AS sum_blocked_count,
         MAX(blocked_count) AS peak_blocked_count,
-        COUNT(*) AS present_count
+        MIN(collection_time) AS first_collection_time
     FROM per_collection
     GROUP BY
         1, database_name
 ),
+{WaitingTaskRunSampleCtes},
 runs AS
 (
     SELECT
-        GREATEST(time_bucket(to_minutes(CAST(${widthParam} AS INTEGER)), collection_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
-        COUNT(*) AS run_count
-    FROM v_collection_log
-    WHERE server_id = $1
-    AND   collector_name = 'waiting_tasks'
-    AND   status = 'SUCCESS'
-    AND   collection_time > $2
-    AND   collection_time <= $3
+        GREATEST(time_bucket(to_minutes(CAST(${widthParam} AS INTEGER)), sample_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
+        GREATEST(COUNT(*) FILTER (WHERE is_logged), COUNT(*) FILTER (WHERE NOT is_logged)) AS run_count
+    FROM run_marks
+    WHERE sample_time > $2
+    AND   sample_time <= $3
     GROUP BY
         1
 )
 SELECT
     b.bucket_start,
     b.database_name,
-    CAST(b.sum_blocked_count AS DOUBLE) / GREATEST(COALESCE(r.run_count, 0), b.present_count) AS avg_blocked_count,
+    CAST(b.sum_blocked_count AS DOUBLE) / r.run_count AS avg_blocked_count,
     b.peak_blocked_count,
-    GREATEST(COALESCE(r.run_count, 0), b.present_count) AS collection_count
+    r.run_count AS collection_count,
+    b.first_collection_time
 FROM bucketed AS b
-LEFT JOIN runs AS r
+JOIN runs AS r
     ON r.bucket_start = b.bucket_start
 ORDER BY
     b.bucket_start, b.database_name";
@@ -342,16 +412,16 @@ ORDER BY
             command.Parameters.Add(new DuckDBParameter { Value = db });
         command.Parameters.Add(new DuckDBParameter { Value = bucketMinutes });
 
-        var items = new List<CurrentWaitsBlockedPoint>();
+        var items = new List<(CurrentWaitsBlockedPoint, DateTime)>();
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            items.Add(new CurrentWaitsBlockedPoint(
+            items.Add((new CurrentWaitsBlockedPoint(
                 reader.GetDateTime(0),
                 reader.IsDBNull(1) ? BlockedSessionDatabase.Unknown : reader.GetString(1),
                 reader.IsDBNull(2) ? 0 : Convert.ToDouble(reader.GetValue(2)),
                 reader.IsDBNull(3) ? 0 : ToInt64(reader.GetValue(3)),
-                Convert.ToInt64(reader.GetValue(4))));
+                Convert.ToInt64(reader.GetValue(4))), reader.GetDateTime(5)));
         }
 
         return items;
@@ -391,7 +461,7 @@ LIMIT 1";
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
         var rows = await ReadWaitingTaskAveragesAsync(serverId, startTime, endTime, bucketMinutes);
-        var everyBucketSingleton = rows.All(r => r.Point.CollectionCount == 1);
+        var everyBucketSingleton = TrendBuckets.OneCollectionPerBucket(rows.Select(r => (r.Point.BucketStart, r.FirstCollectionTime, r.Point.CollectionCount)));
 
         return rows
             .OrderBy(r => r.Point.WaitType, StringComparer.Ordinal)
@@ -406,88 +476,32 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Blocked session count trend by database. Counts DISTINCT sessions blocked by ANOTHER session, since a parallel query's exchange
-    /// threads wait on their own session (#7577). The count is a per-snapshot gauge, so a bucket takes the rounded AVERAGE of the
-    /// per-collection counts, never their SUM (#4349). Sessions without a database name are a series of their own, and a database
-    /// filter leaves them out (#13802).
+    /// Blocked sessions by database for charting (#4349): <see cref="GetCurrentWaitsBlockedPointsAsync"/>'s average per collection
+    /// (#13858), bucketed to <see cref="TrendBudget.Chart"/>'s point budget per database. When every bucket holds exactly one collection,
+    /// points are stamped at the raw collection time. Sessions without a database name are a series of their own, listed last, and a
+    /// database filter leaves them out (#13802).
     /// </summary>
     public async Task<List<BlockedSessionTrendPoint>> GetBlockedSessionTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
-        var widthParam = 4 + dbValues.Count;
 
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endTime - startTime).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        command.CommandText = $@"
-WITH per_collection AS
-(
-    SELECT
-        collection_time,
-        database_name,
-        COUNT(DISTINCT session_id) AS blocked_count
-    FROM v_waiting_tasks
-    WHERE server_id = $1
-    AND   blocking_session_id > 0
-    AND   blocking_session_id <> session_id
-    AND   collection_time > $2
-    AND   collection_time <= $3" + dbClause + $@"
-    GROUP BY
-        collection_time,
-        database_name
-)
-SELECT
-    database_name,
-    GREATEST(time_bucket(to_minutes(CAST(${widthParam} AS INTEGER)), collection_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
-    ROUND(AVG(blocked_count)) AS blocked_count,
-    MIN(collection_time) AS first_collection_time,
-    COUNT(*) AS collection_count
-FROM per_collection
-GROUP BY
-    database_name, 2
-ORDER BY
-    database_name, 2";
+        var rows = await ReadBlockedSessionAveragesAsync(serverId, startTime, endTime, databaseNames, bucketMinutes);
+        var everyBucketSingleton = TrendBuckets.OneCollectionPerBucket(rows.Select(r => (r.Point.BucketStart, r.FirstCollectionTime, r.Point.CollectionCount)));
 
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = startTime });
-        command.Parameters.Add(new DuckDBParameter { Value = endTime });
-        foreach (var db in dbValues)
-            command.Parameters.Add(new DuckDBParameter { Value = db });
-        command.Parameters.Add(new DuckDBParameter { Value = bucketMinutes });
-
-        var rows = new List<(string DatabaseName, DateTime BucketStart, DateTime FirstCollectionTime, int BlockedCount)>();
-        var everyBucketSingleton = true;
-
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            if (Convert.ToInt64(reader.GetValue(4)) != 1)
+        return rows
+            .OrderBy(r => r.Point.DatabaseName == BlockedSessionDatabase.Unknown)
+            .ThenBy(r => r.Point.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(r => r.Point.BucketStart)
+            .Select(r => new BlockedSessionTrendPoint
             {
-                everyBucketSingleton = false;
-            }
-
-            rows.Add((
-                reader.IsDBNull(0) ? BlockedSessionDatabase.Unknown : reader.GetString(0),
-                reader.GetDateTime(1),
-                reader.GetDateTime(3),
-                reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2))));
-        }
-
-        var items = new List<BlockedSessionTrendPoint>();
-        foreach (var row in rows)
-        {
-            items.Add(new BlockedSessionTrendPoint
-            {
-                CollectionTime = everyBucketSingleton ? row.FirstCollectionTime : row.BucketStart,
-                DatabaseName = row.DatabaseName,
-                BlockedCount = row.BlockedCount
-            });
-        }
-        return items;
+                CollectionTime = everyBucketSingleton ? r.FirstCollectionTime : r.Point.BucketStart,
+                DatabaseName = r.Point.DatabaseName,
+                BlockedCount = r.Point.AvgBlockedCount
+            })
+            .ToList();
     }
 }
 
@@ -519,6 +533,7 @@ public class WaitingTaskTrendPoint
 {
     public DateTime CollectionTime { get; set; }
     public string WaitType { get; set; } = "";
+    /// <summary>The average per collection of the bucket.</summary>
     public long TotalWaitMs { get; set; }
 }
 
@@ -526,5 +541,6 @@ public class BlockedSessionTrendPoint
 {
     public DateTime CollectionTime { get; set; }
     public string DatabaseName { get; set; } = "";
-    public int BlockedCount { get; set; }
+    /// <summary>The average per collection of the bucket, so it can be a fraction.</summary>
+    public double BlockedCount { get; set; }
 }

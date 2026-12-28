@@ -374,6 +374,95 @@ GROUP BY database_name, query_hash", connection);
         return string.Join("; ", parts);
     }
 
+    /// <summary>
+    /// #13853: once the index over the rows without an interval start is built, the read has narrower bounds and returns the same rows: a late group, a left out database,
+    /// an open interval and rows at the wide bounds. The rows written last show the bounds: two run hours outside their own interval, which Query Store does not store, and
+    /// one of a server whose clock runs further ahead than <see cref="QueryStoreIntervalWide.FirstExecUpperSlack"/>, collected before the rollup's first hour.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheReadBoundedByTheIntervals_ReturnsTheRowsOfTheWideBounds(bool rollup)
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13853 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        using var loadedLegDeadline = LoadedLegDeadline();
+        await using var scratch = await QueryStoreComparisonHourlyReadLiveTests.BuiltDays.CloneAsync(baseCs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var (lo, hi) = (End.AddMinutes(-20).AddHours(-24), End.AddMinutes(-20));
+        Task WriteAsync(string database, long queryId, string hash, DateTime firstExecution, DateTime collectedAt, long executions, DateTime? intervalStart = null) =>
+            QueryStoreComparisonHourlyReadLiveTests.WriteExtraAsync(
+                postgres, collectedAt, QueryStoreComparisonHourlyReadLiveTests.ExtraRow(database, queryId, hash, firstExecution, collectedAt, executions, intervalStart), ct);
+        await ExecAsync(connection, @"
+INSERT INTO collect.query_store_health (config_id, capture_time, server_id, server_name, database_name, interval_length_minutes)
+SELECT 138530 + row_number() OVER (), c, @server_id, 'srv', d, 60
+FROM unnest(ARRAY['dbA', 'dbB', 'dbC']) AS dbs(d)
+CROSS JOIN generate_series(@from::timestamp, @through::timestamp, interval '12 hours') AS caps(c)", ct,
+            ("server_id", ServerId), ("from", SeedFrom), ("through", SeedThrough));
+
+        await WriteAsync("dbA", 73001, "0xE3000001", lo.AddHours(-3), lo.AddMinutes(1), 1_100_000);
+        await WriteAsync("dbA", 73002, "0xE3000002", hi.AddHours(11), hi.AddMinutes(-1), 1_200_000);
+        await ExecAsync(connection, "UPDATE collect.query_store_interval_wide SET interval_start_time_utc = NULL, interval_end_time_utc = NULL WHERE server_id = @server_id AND query_id IN (73001, 73002)", ct, ("server_id", ServerId));
+        await WriteAsync("dbA", 73003, "0xE3000003", lo, lo.AddMinutes(30), 1_300_000);
+        await WriteAsync("dbA", 73004, "0xE3000004", hi.AddSeconds(-1), hi.AddMinutes(5), 1_400_000, intervalStart: hi.AddHours(-1));
+        await WriteAsync("dbA", 73008, "0xE3000008", lo.AddHours(12), lo.AddMinutes(33), 1_450_000);
+        await WriteAsync("dbC", 73005, "0xE3000005", hi.AddHours(-1), hi.AddMinutes(6), 1_500_000);
+        if (!rollup)
+        {
+            await ExecAsync(connection, "DELETE FROM collect.query_store_compose_stamp_hours", ct);
+        }
+
+        await using (var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct))
+        {
+            var hour = TimeSpan.FromHours(1);
+            foreach (var day in new[] { 0, -1 })
+            {
+                var plan = await ViewerDataService.ReadComparisonHourlyPlanAsync(
+                    connection, transaction, ServerId, lo.AddDays(day), hi.AddDays(day), QueryStoreIntervalWide.EdgeMarginFor(hour), ct, useDailyTable: true, longestSpan: hour);
+                Assert.Equal(rollup, plan?.SummaryHours.Contains(lo.AddDays(day).AddHours(1)) ?? false);
+            }
+        }
+
+        var window = new PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window(lo, hi, true)
+        {
+            LeftOut = ["dbC"],
+            Late = [new(lo.AddHours(-1), hi.AddHours(-1), ["dbB"])],
+        };
+        async Task<List<Item>> ReadAsync()
+        {
+            var rows = (await viewer.GetFinishedQueryStoreComparisonAsync(ServerId, window, (from, to) => (from.AddDays(-1), to.AddDays(-1)), null, null, ct))
+                .Select(Of).OrderBy(i => i.ToString(), StringComparer.Ordinal).ToList();
+            Assert.Null(viewer.LastComparisonTableReadFailure);
+            return rows;
+        }
+
+        var wide = await ReadAsync();
+        foreach (var (hash, executions) in new[] { ("0xE3000001", 1_100_000L), ("0xE3000002", 1_200_000L), ("0xE3000003", 1_300_000L), ("0xE3000004", 1_400_000L), ("0xE3000008", 1_450_000L) })
+        {
+            Assert.Contains(wide, i => i.Hash == hash && i.Exec == executions);
+        }
+
+        Assert.DoesNotContain(wide, i => i.Db == "dbC");
+        Assert.Contains(wide, i => i.Db == "dbB" && i.Exec > 0 && i.BExec > 0);
+
+        await QueryStoreBackgroundIndexes.EnsureAsync(
+            connection, QueryStoreBackgroundIndexes.WideNullStartFirstExec, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ct);
+        Assert.True(await QueryStoreBackgroundIndexes.IsBuiltAsync(connection, null, QueryStoreBackgroundIndexes.WideNullStartFirstExec, 30, ct));
+        Assert.Equal(wide, await ReadAsync());
+
+        await WriteAsync("dbA", 73006, "0xE3000006", lo.AddHours(-3), lo.AddMinutes(31), 1_600_000, intervalStart: lo);
+        await WriteAsync("dbA", 73007, "0xE3000007", hi.AddHours(3), hi.AddMinutes(7), 1_700_000, intervalStart: hi.AddHours(-1));
+        if (rollup)
+        {
+            await WriteAsync("dbA", 73009, "0xE3000009", lo.AddHours(14), lo.AddMinutes(32), 1_800_000);
+        }
+
+        Assert.Equal(wide, await ReadAsync());
+    }
+
     /// <summary>#13522: a query tag cuts both windows before their first 100 are picked, in the daily table, the hourly rollup and the interval table alike.</summary>
     [Fact]
     public async Task AQueryTag_PicksItsFirst100AmongTheTagsOwnRows_FromEverySourceOfTheRead()

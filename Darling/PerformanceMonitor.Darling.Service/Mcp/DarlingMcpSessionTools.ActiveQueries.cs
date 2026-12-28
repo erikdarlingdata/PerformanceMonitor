@@ -74,7 +74,7 @@ public sealed partial class DarlingMcpSessionTools
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Showing the newest {page.Rows.Count:N0} of {page.PopulationCount:N0}.")
                 : "";
             description = WaitDrillDownHelper.AnswerText(WaitDrillDownHelper.NoChainDescription, waitClass.Category);
-            return new WaitView("head_blockers", description + " No blocking chains found, showing waiters." + chainCut + newest, null, "collection_time_desc", page.PopulationCount, page.Rows, noHeads);
+            return new WaitView("waiters", description + " No blocking chains found, showing waiters." + chainCut + newest, null, "collection_time_desc", page.PopulationCount, page.Rows, noHeads);
         }
 
         var (sortedBy, key) = waitClass.SortProperty switch

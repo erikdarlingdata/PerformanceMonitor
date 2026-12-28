@@ -198,6 +198,16 @@ public sealed class ActiveQueriesSnapshotListLiveTests
             Assert.False(plain.TryGetProperty("wait_view", out _));
             Assert.False(plain.GetProperty("queries")[0].TryGetProperty("blocked_session_count", out _));
 
+            // #13856: a lock wait that no session blocks has no head, and the view says that its rows are the waiters.
+            await using (var update = postgres.CreateCommand(
+                $"UPDATE collect.query_snapshots SET wait_type = 'LCK_M_IX', blocking_session_id = 0 WHERE server_id = {ServerId} AND session_id = 54"))
+            {
+                await update.ExecuteNonQueryAsync(ct);
+            }
+
+            var unchained = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, wait_type: "LCK_M_IX", related: true, cancellationToken: ct));
+            Assert.Equal("waiters", unchained.GetProperty("wait_view").GetProperty("kind").GetString());
+
             bodySucceeded = true;
         }
         finally

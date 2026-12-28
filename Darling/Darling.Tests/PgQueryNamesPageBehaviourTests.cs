@@ -180,7 +180,7 @@ public sealed class PgQueryNamesPageBehaviourTests
     {
         var run = Run("default");
 
-        var waits = Rows(run, "waits", "Sampled Waits (pg_wait_sampling)");
+        var waits = Rows(run, "waits", "Sampled Waits");
         Assert.Equal(new[] { "no statement", "1247446479259998619", "—" }, waits.Select(r => r["Query ID"]).ToArray());
 
         var kernel = Rows(run, "waits", "OS CPU by Query (pg_stat_kcache)");
@@ -201,7 +201,7 @@ public sealed class PgQueryNamesPageBehaviourTests
     {
         var run = Run("default");
 
-        var waits = Rows(run, "waits", "Sampled Waits (pg_wait_sampling)");
+        var waits = Rows(run, "waits", "Sampled Waits");
         Assert.Equal("—", waits[0]["Query"]);
         Assert.StartsWith("SELECT o.id, o.total, c.name FROM orders", waits[1]["Query"], StringComparison.Ordinal);
 

@@ -281,7 +281,7 @@ internal sealed class ChartHoverHelper
                 {
                     bestYDistance = dy;
                     // For stacked bars, report the segment height (Value - ValueBase), not the top coordinate
-                    double segmentHeight = bar.Value - bar.ValueBase;
+                    double segmentHeight = StackedBarTrend.PartOf(bar);
                     bestPoint = new ScottPlot.DataPoint(new ScottPlot.Coordinates(bar.Position, segmentHeight), 0);
                     namedTime = times is not null && times.TryGetValue(bar.Position, out var named) ? named : bar.Position;
                     bestLabel = label;

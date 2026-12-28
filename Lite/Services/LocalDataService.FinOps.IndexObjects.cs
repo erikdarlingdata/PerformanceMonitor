@@ -611,7 +611,7 @@ ORDER BY schema_name, table_name, the_day";
                 var table = reader.IsDBNull(1) ? "" : reader.GetString(1);
                 var day = reader.IsDBNull(2) ? DateTime.MinValue : reader.GetDateTime(2);
                 var reservedMb = reader.IsDBNull(3) ? 0d : Convert.ToDouble(reader.GetValue(3));
-                samples.Add(new FinOpsObjectDaySample($"{schema}.{table}", day, reservedMb));
+                samples.Add(new FinOpsObjectDaySample(FinOpsHeatmapBuilder.ObjectKey(schema, table), day, reservedMb));
             }
         }
 

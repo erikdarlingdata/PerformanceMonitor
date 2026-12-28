@@ -105,6 +105,15 @@ public sealed class FinOpsStorageGrowthWindowBehaviourTests
         Assert.Equal("Past week", run.GetProperty("picked7").GetProperty("value").GetString());
     }
 
+    /// <summary>#13856: two tables whose names join to one text have two labels in the heatmap.</summary>
+    [Fact]
+    public void TheHeatmapNamesATableByItsKey()
+    {
+        var rows = Run().GetProperty("heatmap").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "[a.b].c", "a.[b.c]" }, rows.Select(r => r.GetProperty("label").GetString()));
+        Assert.All(rows, r => Assert.StartsWith(r.GetProperty("label").GetString() + ", 2026-03-04", r.GetProperty("title").GetString(), StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ThePickSurvivesARebuildForTheSameServer_AndAnotherServerStartsAtThirtyDays()
     {

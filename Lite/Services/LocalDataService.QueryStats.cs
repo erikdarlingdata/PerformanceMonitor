@@ -497,7 +497,7 @@ WITH top_current AS (
     AND   collection_time > $2 AND collection_time <= $3" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY query_hash, database_name
-    ORDER BY SUM(delta_execution_count) DESC
+    ORDER BY SUM(delta_execution_count) DESC, query_hash, database_name
     LIMIT 100
 ),
 top_baseline AS (
@@ -507,7 +507,7 @@ top_baseline AS (
     AND   collection_time > $4 AND collection_time <= $5" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY query_hash, database_name
-    ORDER BY SUM(delta_execution_count) DESC
+    ORDER BY SUM(delta_execution_count) DESC, query_hash, database_name
     LIMIT 100
 ),
 top_hashes AS (
@@ -1352,7 +1352,7 @@ WITH top_current AS (
     AND   collection_time > $2 AND collection_time <= $3" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY database_name, schema_name, object_name
-    ORDER BY SUM(delta_execution_count) DESC
+    ORDER BY SUM(delta_execution_count) DESC, database_name, schema_name, object_name
     LIMIT 100
 ),
 top_baseline AS (
@@ -1362,7 +1362,7 @@ top_baseline AS (
     AND   collection_time > $4 AND collection_time <= $5" + dbClause + @"
     AND   delta_execution_count > 0
     GROUP BY database_name, schema_name, object_name
-    ORDER BY SUM(delta_execution_count) DESC
+    ORDER BY SUM(delta_execution_count) DESC, database_name, schema_name, object_name
     LIMIT 100
 ),
 top_procs AS (

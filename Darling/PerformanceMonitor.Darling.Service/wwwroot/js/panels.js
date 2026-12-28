@@ -1595,7 +1595,7 @@ export function visibleColumns(cols, rows) {
 }
 
 function isNumericCol(c) {
-  return c.align === "right" || ["int", "id", "num1", "num2", "avgcount", "avgreads", "rate", "ms", "mb", "mbfit", "bytes", "pct"].includes(c.format);
+  return c.align === "right" || ["int", "id", "num1", "num2", "small2", "avgcount", "avgreads", "rate", "ms", "mb", "mbfit", "bytes", "pct"].includes(c.format);
 }
 
 /* #7410: a column with `exportOnly: true` is built and not drawn (`.export-only`), so Copy and the CSV carry its value under its label. The Logging
@@ -1642,13 +1642,13 @@ function cell(row, c) {
   if (typeof c.cellClass === "function") { const k = c.cellClass(row); if (k) cls.push(k); }
   /* nullKey names another field of the same row that says why this one is empty (get_file_io_stats' size_note:
      "n/a (log service)" for the log file of a Hyperscale database). The server wrote the sentence; the page only
-     shows it in place of the bare em dash. */
+     shows it in place of the bare em dash. `nullText` is a short text to show while that field has a value, for a sentence too long for a cell. */
   const why = raw == null && c.nullKey ? getPath(row, c.nullKey) : null;
   /* stateZeroDash: an alert-history value column whose stored 0 on a state-only row is not a reading (util.js's isStateZero, the
      rule the Alert History page applies) shows the dash instead of a formatted 0. */
   const shownPlain =
     why != null && why !== ""
-      ? String(why)
+      ? c.nullText ?? String(why)
       : c.stateZeroDash === true && isStateZero(row, c.key)
         ? "—"
       : typeof c.display === "function"

@@ -40,7 +40,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
 
     private static DateTime At(int day, int hour, int minute) => new(2026, 9, day, hour, minute, 0, DateTimeKind.Unspecified);
 
-    private static QueryStoreCollector.Row ExtraRow(string db, long qid, string? hash, DateTime firstExecution, DateTime collectedAt, long executions, DateTime? intervalStart = null) => new()
+    internal static QueryStoreCollector.Row ExtraRow(string db, long qid, string? hash, DateTime firstExecution, DateTime collectedAt, long executions, DateTime? intervalStart = null) => new()
     {
         QueryText = "inline text of extra " + qid.ToString(CultureInfo.InvariantCulture),
         DatabaseName = db, QueryId = qid, PlanId = qid * 10, ExecutionTypeDesc = "Regular",
@@ -135,7 +135,7 @@ public sealed class QueryStoreComparisonHourlyReadLiveTests
         }
     }
 
-    private static async Task WriteExtraAsync(NpgsqlDataSource postgres, DateTime collectedAt, QueryStoreCollector.Row row, CancellationToken ct)
+    internal static async Task WriteExtraAsync(NpgsqlDataSource postgres, DateTime collectedAt, QueryStoreCollector.Row row, CancellationToken ct)
     {
         var runner = new DarlingCollectorRunner(postgres, new CollectorDeltaCalculator());
         var context = new CollectorContext { ServerId = ServerId, ServerName = "srv", CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator() };

@@ -65,6 +65,8 @@ const columnLists = {
 };
 out.averageReadsColumns = Object.entries(columnLists).flatMap(([list, columns]) =>
   (columns ?? []).filter((c) => /^avg_.*reads/.test(c.key)).map((c) => list + "." + c.key + " " + util.applyFormat(c.format, 0.04)));
+/* #13856: every number column of a query's history that has decimals, for a value too small for them. */
+out.smallHistory = columnLists.queryHistory.filter((c) => /_ms$|^avg_/.test(c.key)).map((c) => c.key + " " + util.applyFormat(c.format, 0.001));
 /* A custom view's derived columns: the first row decides the format, so a whole first value must not make the column "int". */
 const { inferFormat } = await imp("derive.js");
 out.averageReadsDerived = [["avg_logical_reads", 0.04], ["avg_physical_reads", 0], ["avg_reads", null], ["avg_read_latency_ms", 0.04], ["total_logical_reads", 4]].map(([k, v]) => k + " " + inferFormat(k, v));

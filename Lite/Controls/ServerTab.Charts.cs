@@ -500,6 +500,8 @@ public partial class ServerTab : UserControl
             ShowChartLegend(MemoryPressureEventsChart);
         }
 
+        /* #13855: empty axes read as a chart that failed to draw. An unwatched range replaces this sentence with its own. */
+        EmptyState.Show(MemoryPressureEventsChart, !hasData, MemoryPressureBars.EmptyText(data.Count), clearOfBaseline: true);
         MemoryPressureEventsChart.Refresh();
         ShowEngineGap(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureRows.Count, keepsOwnEmptyText: true);
         /* #12805: the text stands in the plot's place, as on every other empty card, not over its gridlines. */
@@ -1058,9 +1060,13 @@ public partial class ServerTab : UserControl
     internal static double AddWaitingTaskBars(ScottPlot.Plot plot, ChartHoverHelper? hover, List<WaitingTaskTrendPoint> data, double windowStartOa, double windowEndOa)
         => StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.WaitType, d => d.TotalWaitMs, windowStartOa, windowEndOa);
 
-    /// <summary>#7571: the Blocked Sessions chart's bars, one stack per collection time with the databases stacked on it (see <see cref="AddWaitingTaskBars"/>).</summary>
+    /// <summary>#7571: the Blocked Sessions chart's bars, one stack per collection time with the databases stacked on it (see <see cref="AddWaitingTaskBars"/>).
+    /// A bar is an average per collection, so the axis shows decimals when one is a fraction (#13858).</summary>
     internal static double AddBlockedSessionBars(ScottPlot.Plot plot, ChartHoverHelper? hover, List<BlockedSessionTrendPoint> data, double windowStartOa, double windowEndOa)
-        => StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.DatabaseName, d => d.BlockedCount, windowStartOa, windowEndOa);
+    {
+        PerformanceMonitor.Ui.ChartStyle.UseAverageCountAxis(plot, data.Select(d => d.BlockedCount));
+        return StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.DatabaseName, d => d.BlockedCount, windowStartOa, windowEndOa);
+    }
 
     private void UpdateCurrentWaitsDurationChart(List<WaitingTaskTrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
@@ -1154,7 +1160,6 @@ public partial class ServerTab : UserControl
         CurrentWaitsBlockedChart.Plot.Axes.SetLimitsX(ChartXStart(CurrentWaitsBlockedChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
         ReapplyAxisColors(CurrentWaitsBlockedChart);
         CurrentWaitsBlockedChart.Plot.YLabel("count");
-        PerformanceMonitor.Ui.ChartStyle.UseCountAxis(CurrentWaitsBlockedChart); // #7606: a count, whole-number ticks
         SetChartYLimitsWithLegendPadding(CurrentWaitsBlockedChart, 0, globalMax > 0 ? globalMax : 1);
         ShowChartLegend(CurrentWaitsBlockedChart);
         CurrentWaitsBlockedChart.Refresh();
@@ -1378,7 +1383,7 @@ public partial class ServerTab : UserControl
         {
             var t = DisplayZone.ToDisplay(result.TimeBuckets[i], GetPickerZone());
             return t.ToString("M/d HH:mm");
-        }, horizontal: true);
+        }, horizontal: true, timeOf: i => DisplayZone.ToDisplay(result.TimeBuckets[i], GetPickerZone()));
         QueryHeatmapChart.Plot.Axes.Bottom.TickGenerator = xTicks;
         QueryHeatmapChart.Plot.Axes.Bottom.TickLabelStyle.ForeColor = QueryHeatmapChart.Plot.Axes.Left.TickLabelStyle.ForeColor;
 

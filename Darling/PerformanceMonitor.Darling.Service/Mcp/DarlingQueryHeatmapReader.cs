@@ -395,8 +395,9 @@ internal static class DarlingQueryHeatmapReader
     /// <summary>How many of a cell's ranked hashes the rollup read carries, so a cell topped by WAITFOR shells is named without a second ranking (#13812).</summary>
     internal const int HashesPerCell = 5;
 
-    /// <summary>The magnitude buckets, so the most cells a bin has.</summary>
-    private const int MagnitudeBuckets = 7;
+    /// <summary>What a rollup cell says in place of a text when its hash is zero or missing: statements that have nothing in common share it,
+    /// and the rollup keeps no text of its own (#13856).</summary>
+    internal const string SharedHashText = "-- no text: statements without a query hash of their own share this one";
 
     /// <summary>One microsecond, the resolution of a PostgreSQL timestamp.</summary>
     private const long MicrosecondTicks = 10;
@@ -631,7 +632,8 @@ internal static class DarlingQueryHeatmapReader
             """;
 
     /// <summary>
-    /// #13812: names cells by the first of their ranked hashes whose text is no WAITFOR shell. A hash without a stored text counts as none.
+    /// #13812: names cells by the first of their ranked hashes whose text is no WAITFOR shell. A hash without a stored text counts as none,
+    /// and so does one $5 marks as unknown: its newest text can be another statement's.
     /// $1 server_id, $4 the hashes of all cells one after the other in rank order, $2 and $3 each cell's first and last place in $4 (from 1).
     /// A text is read only when every hash before it in the cell is a shell.
     /// </summary>
@@ -644,7 +646,7 @@ internal static class DarlingQueryHeatmapReader
                 FROM (SELECT g.place FROM generate_series(c.first_place, c.last_place) AS g(place) ORDER BY g.place OFFSET 0) AS p
                 CROSS JOIN LATERAL (SELECT ($4::text[])[p.place] AS query_hash OFFSET 0) AS h
                 LEFT JOIN LATERAL
-            {NewestTextLateral("h.query_hash", "")} AS l ON TRUE
+            {NewestTextLateral("h.query_hash", "AND   ($5::boolean[])[p.place]")} AS l ON TRUE
                 CROSS JOIN LATERAL
                 (
                     SELECT COALESCE(l.query_text, (SELECT d.query_text FROM query_text_dim AS d WHERE d.digest = l.query_text_digest)) AS query_text
@@ -805,7 +807,7 @@ internal static class DarlingQueryHeatmapReader
             namesFailed?.Invoke(ex);
         }
 
-        var rows = cells.Select(c => CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", c.Preview ?? "", previewLength)).ToList();
+        var rows = cells.Select(c => CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", QueryHashIdentity.IsUnknown(c.Hash) ? SharedHashText : c.Preview ?? "", previewLength)).ToList();
         return new StepRead(rows, rows.Count, 0, 0, 0);
     }
 
@@ -818,7 +820,7 @@ internal static class DarlingQueryHeatmapReader
         HeatmapRollupPlan plan, List<RawCell> cells, CancellationToken cancellationToken)
     {
         var open = Enumerable.Range(0, cells.Count)
-            .Where(i => cells[i] is { Preview: { } text, Hashes.Length: > 1 } && WaitForText.StartsWithWaitFor(text))
+            .Where(i => cells[i] is { Preview: { } text, Hashes.Length: > 1 } && !QueryHashIdentity.IsUnknown(cells[i].Hash) && WaitForText.StartsWithWaitFor(text))
             .ToDictionary(i => i, i => cells[i].Hashes![1..]);
         await NameAsync();
 
@@ -833,7 +835,7 @@ internal static class DarlingQueryHeatmapReader
             var last = next.AddTicks(-MicrosecondTicks);
             var before = bin.Key.AddTicks(-MicrosecondTicks);
             var ranked = await ReadRollupCellsAsync(
-                postgres, serverId, metric, before > readFromUtc ? before : readFromUtc, last < endUtc ? last : endUtc, databases, bucketMinutes, MagnitudeBuckets,
+                postgres, serverId, metric, before > readFromUtc ? before : readFromUtc, last < endUtc ? last : endUtc, databases, bucketMinutes, BucketCount,
                 plan with { FromUtc = plan.FromUtc > bin.Key ? plan.FromUtc : bin.Key, ToUtc = plan.ToUtc < next ? plan.ToUtc : next },
                 fullStepsOnly: false, hashesPerCell: int.MaxValue, cancellationToken);
             foreach (var i in bin)
@@ -865,6 +867,7 @@ internal static class DarlingQueryHeatmapReader
             command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = lastPlaces.Select((end, i) => end - asked[i].Value.Length + 1).ToArray() });
             command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = lastPlaces });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = asked.SelectMany(o => o.Value).ToArray() });
+            command.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = asked.SelectMany(o => o.Value).Select(h => !QueryHashIdentity.IsUnknown(h)).ToArray() });
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {

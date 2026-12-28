@@ -1790,6 +1790,12 @@
     <!-- ToolTip Style                                -->
     <!-- ============================================ -->
     <Style TargetType="ToolTip">
+        <!-- #13855: a text tooltip wraps; without this a long sentence is one line, wider than the screen. -->
+        <Style.Resources>
+            <DataTemplate DataType="{x:Type sys:String}">
+                <TextBlock Text="{Binding}" TextWrapping="Wrap" MaxWidth="600"/>
+            </DataTemplate>
+        </Style.Resources>
         <Setter Property="Background" Value="{StaticResource BackgroundLightBrush}"/>
         <Setter Property="Foreground" Value="{StaticResource ForegroundBrush}"/>
         <Setter Property="BorderBrush" Value="{StaticResource BorderLightBrush}"/>

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 
 namespace PerformanceMonitor.Common;
@@ -234,6 +235,22 @@ internal static class TrendBuckets
     {
         var buckets = (windowMinutes + bucketMinutes - 1) / bucketMinutes + 1;
         return buckets * Math.Max(1, seriesCount);
+    }
+
+    /// <summary>Whether every bucket holds one collection, the same one for all its series, so a chart can stamp a bucket at that
+    /// collection's own time without splitting a stack (#13858).</summary>
+    public static bool OneCollectionPerBucket(IEnumerable<(DateTime BucketStart, DateTime FirstCollectionTime, long CollectionCount)> rows)
+    {
+        var timeOf = new Dictionary<DateTime, DateTime>();
+        foreach (var (bucketStart, firstCollectionTime, collectionCount) in rows)
+        {
+            if (collectionCount != 1 || (!timeOf.TryAdd(bucketStart, firstCollectionTime) && timeOf[bucketStart] != firstCollectionTime))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The narrowest ladder width that keeps the window within <paramref name="budget"/> points; a day when
