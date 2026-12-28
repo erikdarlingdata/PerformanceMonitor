@@ -243,7 +243,7 @@ public partial class FinOpsTab
         var server = _server;
         var days = GetFinOpsObjectHeatmapDaysBack();
         ReadParts[FinOpsObjectGrowthDetailGrid].Reading((databaseName, FinOpsObjectHeatmapWindowCombo.Value), (server.ServerId, databaseName));
-        var (drilledDb, rangePicked) = (_finopsObjDrillDb, StillPicked(server, FinOpsObjectHeatmapWindowCombo));
+        var (level, drilledDb, rangePicked) = (_finopsStorageLevel, _finopsObjDrillDb, StillPicked(server, FinOpsObjectHeatmapWindowCombo));
         var read = ++_finopsObjectGrowthReads;
         _finopsObjectGrowthStopped = false;
         var applied = await _finopsObjectGrowthLoads.RunAsync(
@@ -265,7 +265,7 @@ public partial class FinOpsTab
                 MarkShown(FinOpsObjectGrowthDetailGrid, server);
             },
             /* The index level is a drill of these rows and Back returns to them, so they bind behind it, and in front when Back comes first. */
-            () => rangePicked() && _finopsObjDrillDb == drilledDb && _finopsStorageLevel != FinOpsStorageDrillLevel.Parent,
+            () => rangePicked() && _finopsObjDrillDb == drilledDb && (_finopsStorageLevel == level || _finopsStorageLevel != FinOpsStorageDrillLevel.Parent),
             () => ShowFailedStorageRead(server, FinOpsStorageDrillLevel.Objects));
         if (read == _finopsObjectGrowthReads)
         {
