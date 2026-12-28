@@ -1219,6 +1219,7 @@ public sealed class DarlingWebHostService : BackgroundService
                service is registered between the builder and the pin. The helper lives with the MCP host, which
                pins its own builder with it; see DarlingMcpHostService.PinForwardedHeadersOff. */
             DarlingMcpHostService.PinForwardedHeadersOff(builder.Services);
+            DarlingHostBinding.LimitRequestDrain(builder.Services);
 
             var listenerCertificate = serverCertificate;
             builder.WebHost.ConfigureKestrel(options =>

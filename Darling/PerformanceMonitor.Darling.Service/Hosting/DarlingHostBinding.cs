@@ -16,6 +16,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using PerformanceMonitor.Common;
 
@@ -33,6 +35,16 @@ internal static class DarlingHostBinding
     /// which can outlast the start timeout.
     /// </summary>
     internal static string ContentRoot => AppContext.BaseDirectory;
+
+    /// <summary>
+    /// #13894: how long the metrics, MCP and web applications each wait at a stop for requests still running, before Kestrel aborts them.
+    /// They stop before the worker, so <see cref="DarlingWindowsServiceLifetime.ServiceShutdownTimeout"/> counts each one.
+    /// </summary>
+    internal static readonly TimeSpan RequestDrainTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Gives an application's own host <see cref="RequestDrainTimeout"/> in place of the 30 second default.</summary>
+    internal static void LimitRequestDrain(IServiceCollection services) =>
+        services.Configure<HostOptions>(options => options.ShutdownTimeout = RequestDrainTimeout);
 
     /// <summary>The effective bind. <see cref="LoopbackOnly"/> is the secure default;
     /// <see cref="NetworkAndLoopback"/> binds the LAN interface behind the surface's auth gate.</summary>

@@ -15,6 +15,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using PerformanceMonitor.Darling.Service.Chat;
+using PerformanceMonitor.Darling.Service.Hosting;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Service;
@@ -44,13 +46,16 @@ internal sealed class DarlingWindowsServiceLifetime : WindowsServiceLifetime
     internal const int ServiceAcceptPreshutdown = 0x100;
 
     /// <summary>
-    /// The longest the worker's stop takes when every bounded wait runs to its limit (#11703): the sweeps' and daily purge's drains
+    /// The longest the stop takes when every bounded wait runs to its limit (#11703). The hosts registered after the worker stop first
+    /// (#13894): the Slack listener, then the web, MCP and metrics applications. Then the worker: the sweeps' and daily purge's drains
     /// (<see cref="DarlingWorker.ShutdownDrainBudget"/> each), the query-tag sightings' wait and last flush
     /// (<see cref="QueryTagSightingBuffer.ShutdownFlushLimit"/> each), the start history's flush, the sample flush, then <c>pg_ctl stop</c>.
-    /// The other waits observe the stopping token. The MCP and web hosts stop before the worker under the same timeout.
+    /// The other waits observe the stopping token.
     /// </summary>
     internal static TimeSpan ServiceShutdownTimeout =>
-        (DarlingWorker.ShutdownDrainBudget * 2)
+        SlackSocketModeHostService.StopTimeout
+        + (DarlingHostBinding.RequestDrainTimeout * 3)
+        + (DarlingWorker.ShutdownDrainBudget * 2)
         + (QueryTagSightingBuffer.ShutdownFlushLimit * 2)
         + ServiceStartRecorder.FinalFlushBudget
         + DarlingWorker.ShutdownSampleFlushBudget
@@ -58,7 +63,7 @@ internal sealed class DarlingWindowsServiceLifetime : WindowsServiceLifetime
 
     /// <summary>
     /// How long SCM waits after SERVICE_CONTROL_PRESHUTDOWN for STOPPED: <see cref="ServiceShutdownTimeout"/> plus a margin. The install and
-    /// upgrade scripts set the same milliseconds (275000), and docs/darling/install.md gives it for a hand install.
+    /// upgrade scripts set the same milliseconds (315000), and docs/darling/install.md gives it for a hand install.
     /// </summary>
     internal static TimeSpan PreshutdownTimeout => ServiceShutdownTimeout + TimeSpan.FromSeconds(15);
 

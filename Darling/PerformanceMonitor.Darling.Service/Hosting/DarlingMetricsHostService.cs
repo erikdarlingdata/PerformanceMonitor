@@ -181,6 +181,7 @@ internal sealed class DarlingMetricsHostService : IHostedService, IAsyncDisposab
             /* #9013: the slim builder still registers the framework's forwarded-headers filter, which ASPNETCORE_FORWARDEDHEADERS_ENABLED
                turns on; pinned off as on the web and MCP hosts (#5288), so metrics.allowFrom and the token throttle key on the TCP peer. */
             DarlingMcpHostService.PinForwardedHeadersOff(builder.Services);
+            DarlingHostBinding.LimitRequestDrain(builder.Services);
             builder.Logging.ClearProviders();
             var listenAddress = address;
             builder.WebHost.ConfigureKestrel(options =>

@@ -454,7 +454,7 @@ These properties are available:
 
 The MSI and the scripts must not manage the same install. If `install-darling.ps1` already installed the service on this machine, the MSI stops and changes nothing. To switch, run `uninstall-darling.ps1` from the script install's folder, which keeps `darling.json` and the store. Then run the MSI again with the same `INSTALLFOLDER`. To stay on the scripts, keep using `upgrade-darling.ps1`. In the other direction, `install-darling.ps1`, `upgrade-darling.ps1` and `uninstall-darling.ps1` refuse to run over an MSI install. Uninstall an MSI install from Settings, Apps.
 
-A newer MSI upgrades an MSI install in place. It reinstalls into the folder of the first install, and it keeps `darling.json` and the store. Uninstalling from Settings, Apps keeps `darling.json` and the store too, unless you set `PURGEDATA=1`.
+A newer MSI upgrades an MSI install in place. It reinstalls into the folder of the first install, and it keeps `darling.json` and the store. When the store is large, stop the `PerformanceMonitor Darling` service before you upgrade from 3.16.0 or earlier. Uninstalling from Settings, Apps keeps `darling.json` and the store too, unless you set `PURGEDATA=1`.
 
 The upgrade and rollback steps for an existing install are in [Running Darling day to day](admin.md#upgrading-an-existing-install).
 
@@ -588,7 +588,7 @@ Darling needs PowerShell only to install, upgrade and uninstall, and for a few o
 ### Where PowerShell is used
 
 - The scripts `install-darling.ps1`, `upgrade-darling.ps1` and `uninstall-darling.ps1` are PowerShell scripts. `Install-Darling.cmd` only starts `install-darling.ps1` as administrator, with the execution policy bypassed for that one run.
-- The MSI is not a way around PowerShell. Its custom actions run `install-darling.ps1` and `uninstall-darling.ps1` under Windows PowerShell 5.1. A fourth action, the install folder check, runs PowerShell too. An MSI uninstall from Settings, Apps runs it too.
+- The MSI is not a way around PowerShell. Its custom actions run `install-darling.ps1` and `uninstall-darling.ps1` under Windows PowerShell 5.1. The install folder check runs PowerShell too, and so does the action that stops the service before an upgrade. An MSI uninstall from Settings, Apps runs it too.
 - The running service reads the firewall rules with `Get-NetFirewallRule` through `powershell.exe`. It does this once for each network surface (store, MCP and web) when the service starts. The check only reads. If `powershell.exe` cannot run, the service logs one warning for each surface it checks, so up to three. A warning is logged again only when the answer for that surface changes. Collection is not affected.
 - These command line verbs use PowerShell: `--configure-firewall`, the offer to restart the service after `--enable-*` and `--disable-*`, and the `Service:` line in the status output. Without PowerShell, `--configure-firewall` and the restart offer print a PowerShell command, which is no help on a machine without it. For the firewall, use the `netsh` rule in [install step 13](#install-by-hand) instead. To restart, use `sc stop` and `sc start`. When `powershell.exe` cannot start, the status line reads "status unavailable". Use `sc query` for the real state. A working PowerShell prints "not installed (or status unavailable)" for a service that does not exist.
 
@@ -708,10 +708,10 @@ sc create "PerformanceMonitor Darling" binPath= "\"C:\Program Files\PerformanceM
 
 The installer script does not set failure actions, so this path does not set them either.
 
-`install-darling.ps1` (which the MSI also runs) and `upgrade-darling.ps1` set the service's preshutdown time-out to 275 seconds (#11703). The service stops the bundled PostgreSQL when Windows asks it to prepare for a shutdown, and Windows waits only 10 seconds for that by default. The service gives its own stop up to 260 seconds, which is the worker's drains and flushes (up to 50 seconds) and the store's stop (up to 210 seconds), and the extra 15 seconds are for the process to exit. `sc.exe` has no switch for the time-out. A hand install adds the registry value below, which Windows reads at its next restart, and `upgrade-darling.ps1` later sets it at once.
+`install-darling.ps1` (which the MSI also runs) and `upgrade-darling.ps1` set the service's preshutdown time-out to 315 seconds (#11703). The service stops the bundled PostgreSQL when Windows asks it to prepare for a shutdown, and Windows waits only 10 seconds for that by default. The service gives its own stop up to 300 seconds, which is its web, MCP, metrics and Slack parts (up to 40 seconds), the worker's drains and flushes (up to 50 seconds) and the store's stop (up to 210 seconds), and the extra 15 seconds are for the process to exit. `sc.exe` has no switch for the time-out. A hand install adds the registry value below, which Windows reads at its next restart, and `upgrade-darling.ps1` later sets it at once.
 
 ```
-reg add "HKLM\SYSTEM\CurrentControlSet\Services\PerformanceMonitor Darling" /v PreshutdownTimeout /t REG_DWORD /d 275000 /f
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\PerformanceMonitor Darling" /v PreshutdownTimeout /t REG_DWORD /d 315000 /f
 ```
 
 9. Create the operator group. Use this exact description. `uninstall-darling.ps1 -PurgeData` removes only a group that has it. If the group already exists, skip this command.
