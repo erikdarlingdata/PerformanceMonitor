@@ -65,20 +65,21 @@ public sealed partial class DarlingMcpDataTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var cpuStart = windowEnd.AddHours(-hours_back);
             var points = await DarlingDataReader.GetCpuBucketsAsync(postgres, resolved.ServerId, cpuStart, windowEnd, bucketMinutes, cancellationToken);
             if (points.Count == 0)
             {
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", cancellationToken);
-                if (gated != null) return gated;
+                if (gated != null) return AzureMasterFiguresReply.Attach(gated, masterNote);
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before the window notice. */
                 var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "cpu_utilization", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
-                if (precondition != null) return precondition;
+                if (precondition != null) return AzureMasterFiguresReply.Attach(precondition, masterNote);
 
                 /* #7010: the empty answer carries the window floor under hints. The probe goes by collection_time, the samples by the time they were measured (CpuSampleTimeSql). */
                 var emptyNotice = await TableNoticeAsync(postgres, "cpu_utilization_stats", resolved.ServerName, cpuStart, windowEnd, emptyAnswer: true, cancellationToken);
-                return McpHelpers.Status("unavailable", "No CPU utilization data available.", emptyNotice.AsHints());
+                return AzureMasterFiguresReply.Attach(McpHelpers.Status("unavailable", "No CPU utilization data available.", emptyNotice.AsHints()), masterNote);
             }
 
             /* #13645: the probe goes by collection_time, and a first run stores samples measured before it. */
@@ -92,7 +93,7 @@ public sealed partial class DarlingMcpDataTools
             /* #3653 A15/A16: the source-cadence sentence both SKUs publish is TrendPayloads.CpuCadenceNote, the one
                place it is spelled (the ring buffer writes one record a minute on-prem, MI and RDS; Azure SQL DB's
                sys.dm_db_resource_stats one every 15 seconds; samples_in_bucket is the measured count). */
-            return WithWindowNotice(TrendPayloads.CpuUtilization(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints), notice);
+            return AzureMasterFiguresReply.Attach(WithWindowNotice(TrendPayloads.CpuUtilization(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints), notice), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -121,6 +122,7 @@ public sealed partial class DarlingMcpDataTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var now = windowEnd;
             /* #3541 A3: the caller's limit + 1 as the fetch, the extra row as the observed truncation
                signal. The reader's LIMIT 50 sat under a limit the tool accepts up to 1,000. */
@@ -128,17 +130,17 @@ public sealed partial class DarlingMcpDataTools
             if (rows.Count == 0)
             {
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken);
-                if (gated != null) return gated;
+                if (gated != null) return AzureMasterFiguresReply.Attach(gated, masterNote);
 
                 /* #10204: the collector's newest run recorded a named skip: that is the answer. Lite's twin. */
                 if (await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken) is { } precondition)
                 {
-                    return precondition;
+                    return AzureMasterFiguresReply.Attach(precondition, masterNote);
                 }
 
                 /* #7010: the empty answer carries the window floor under hints, as the data answer carries it as keys. */
                 var emptyNotice = await TableNoticeAsync(postgres, "wait_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, cancellationToken);
-                return McpHelpers.Status("unavailable", "No wait stats data available for the specified time range.", emptyNotice.AsHints());
+                return AzureMasterFiguresReply.Attach(McpHelpers.Status("unavailable", "No wait stats data available for the specified time range.", emptyNotice.AsHints()), masterNote);
             }
 
             var truncated = rows.Count > limit;
@@ -182,7 +184,7 @@ public sealed partial class DarlingMcpDataTools
                 order = "total_wait_time_ms_desc",
                 waits = result
             }, McpHelpers.JsonOptions);
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            return AzureMasterFiguresReply.Attach(notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json, masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -293,6 +295,7 @@ public sealed partial class DarlingMcpDataTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var now = windowEnd;
             var start = now.AddHours(-hours_back);
             var points = await DarlingDataReader.GetWaitBucketsAsync(postgres, resolved.ServerId, wait_type, start, now, bucketMinutes, cancellationToken);
@@ -305,7 +308,7 @@ public sealed partial class DarlingMcpDataTools
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken);
                 if (gated != null)
                 {
-                    return gated;
+                    return AzureMasterFiguresReply.Attach(gated, masterNote);
                 }
 
                 /* Distinguish "unknown wait type here" from "nothing collected at all", handing back the
@@ -317,7 +320,7 @@ public sealed partial class DarlingMcpDataTools
                 if ((collected.Count == 0 || collected.Contains(wait_type))
                     && await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", (start, windowEnd), cancellationToken) is { } precondition)
                 {
-                    return precondition;
+                    return AzureMasterFiguresReply.Attach(precondition, masterNote);
                 }
 
                 /* #7010: an empty or unavailable miss over a window the store does not reach back to is not a true negative, so it carries
@@ -328,7 +331,7 @@ public sealed partial class DarlingMcpDataTools
                 var miss = TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitDefaults.All, collected,
                     missNotice.WatchSentence, missNotice.WindowState == "not_held");
                 /* #7167: an empty miss from an offline server answers unavailable, as the get_pg_* reads do. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, WithWindowHints(miss, missNotice), cancellationToken, start);
+                return AzureMasterFiguresReply.Attach(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, WithWindowHints(miss, missNotice), cancellationToken, start), masterNote);
             }
 
             var waitNotice = await TableNoticeAsync(postgres, "wait_stats", resolved.ServerName, start, now, emptyAnswer: false, cancellationToken);
@@ -339,9 +342,9 @@ public sealed partial class DarlingMcpDataTools
                window as the points. */
             var discontinuities = await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, start, now, cancellationToken);
 
-            return WithWindowNotice(TrendPayloads.WaitTrend(
+            return AzureMasterFiguresReply.Attach(WithWindowNotice(TrendPayloads.WaitTrend(
                 resolved.DisplayName, wait_type, hours_back, points, bucketMinutes, bucket_minutes is not null,
-                budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities)), waitNotice);
+                budget.AutoPoints, BaselineDiscontinuities.ToPayload(discontinuities)), waitNotice), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -362,11 +365,12 @@ public sealed partial class DarlingMcpDataTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var stats = await DarlingDataReader.GetLatestMemoryStatsAsync(postgres, resolved.ServerId, cancellationToken);
             if (stats == null)
-                return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken)
+                return AzureMasterFiguresReply.Attach(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_stats", cancellationToken)
-                    ?? McpHelpers.Status("unavailable", "No memory stats available.");
+                    ?? McpHelpers.Status("unavailable", "No memory stats available."), masterNote);
 
             /* ONE edition for the whole answer: the REGISTRY's (servers.sql_engine_edition), read once through the reader every
                other Darling MCP engine gate uses (DarlingEngineCapability.NotCollectedStatusAsync, which this tool also calls on
@@ -374,7 +378,7 @@ public sealed partial class DarlingMcpDataTools
                with its own not_collected answers. The memory read carries no edition of its own. */
             var engineEdition = await DarlingEngineCapability.EngineEditionAsync(postgres, resolved.ServerId, cancellationToken);
 
-            return MemoryStatsPayload(resolved.DisplayName, stats, engineEdition);
+            return AzureMasterFiguresReply.Attach(MemoryStatsPayload(resolved.DisplayName, stats, engineEdition), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -455,6 +459,7 @@ public sealed partial class DarlingMcpDataTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var snapshot = await DarlingDataReader.GetLatestMemoryClerksAsync(postgres, resolved.ServerId, cancellationToken);
 
             if (snapshot.IsEmpty)
@@ -466,11 +471,11 @@ public sealed partial class DarlingMcpDataTools
                     the caller does need is to be told that an empty clerk list is NEVER a quiet period,
                     because on a live SQL Server it cannot be: the DMV always has clerks.
                 */
-                return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_clerks", cancellationToken)
+                return AzureMasterFiguresReply.Attach(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_clerks", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "memory_clerks", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
-                        $"No memory-clerk snapshot is available for {resolved.DisplayName}. This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks. It means nothing the memory_clerks collector stored is still retained, either because it has not run for this server or because its rows have aged out. Check get_collection_health and get_collection_log for the memory_clerks collector.");
+                        $"No memory-clerk snapshot is available for {resolved.DisplayName}. This read returns the LATEST snapshot rather than a window, so an empty result is never a quiet period: a live SQL Server always has memory clerks. It means nothing the memory_clerks collector stored is still retained, either because it has not run for this server or because its rows have aged out. Check get_collection_health and get_collection_log for the memory_clerks collector."), masterNote);
 
             var result = snapshot.Rows.Select(r => new
             {
@@ -478,12 +483,12 @@ public sealed partial class DarlingMcpDataTools
                 memory_mb = Math.Round(r.MemoryMb, 2)
             });
 
-            return JsonSerializer.Serialize(new
+            return AzureMasterFiguresReply.Attach(JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 captured_at = McpHelpers.FormatUtcInstant(snapshot.CapturedAt!.Value),
                 clerks = result
-            }, McpHelpers.JsonOptions);
+            }, McpHelpers.JsonOptions), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -620,17 +625,18 @@ public sealed partial class DarlingMcpDataTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var tempDbStart = windowEnd.AddHours(-hours_back);
             var points = await DarlingDataReader.GetTempDbBucketsAsync(postgres, resolved.ServerId, tempDbStart, windowEnd, bucketMinutes, cancellationToken);
             if (points.Count == 0)
             {
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "tempdb_stats", (windowEnd.AddHours(-hours_back), windowEnd), cancellationToken);
-                if (gated != null) return gated;
+                if (gated != null) return AzureMasterFiguresReply.Attach(gated, masterNote);
 
                 /* #7010: the empty answer carries the window floor under hints. */
                 var emptyNotice = await TableNoticeAsync(postgres, "tempdb_stats", resolved.ServerName, tempDbStart, windowEnd, emptyAnswer: true, cancellationToken);
-                return McpHelpers.Status("unavailable", "No TempDB data available.", emptyNotice.AsHints());
+                return AzureMasterFiguresReply.Attach(McpHelpers.Status("unavailable", "No TempDB data available.", emptyNotice.AsHints()), masterNote);
             }
 
             var notice = await TableNoticeAsync(postgres, "tempdb_stats", resolved.ServerName, tempDbStart, windowEnd, emptyAnswer: false, cancellationToken);
@@ -639,7 +645,7 @@ public sealed partial class DarlingMcpDataTools
             var peakHolder = await DarlingDataReader.GetPeakTempDbLogHolderAsync(postgres, resolved.ServerId, tempDbStart, windowEnd, cancellationToken);
             /* #10369: the peak ranks by percent first, so it may be a spike with no holder columns. The worst row that has a holder is read only then, since a peak that has one already is it. */
             var worstHolder = TempDbLogHolderLine.HasHolder(peakHolder) ? peakHolder : await DarlingDataReader.GetWorstTempDbLogHolderAsync(postgres, resolved.ServerId, tempDbStart, windowEnd, cancellationToken);
-            return WithWindowNotice(TrendPayloads.TempDbTrend(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, newestHolder, peakHolder, worstHolder), notice);
+            return AzureMasterFiguresReply.Attach(WithWindowNotice(TrendPayloads.TempDbTrend(resolved.DisplayName, hours_back, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints, newestHolder, peakHolder, worstHolder), notice), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -662,11 +668,12 @@ public sealed partial class DarlingMcpDataTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var snapshot = await DarlingDataReader.GetLatestPerfmonStatsAsync(postgres, resolved.ServerId, cancellationToken);
             if (snapshot.IsEmpty)
-                return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken)
+                return AzureMasterFiguresReply.Attach(await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "perfmon_stats", cancellationToken)
-                    ?? McpHelpers.Status("unavailable", "No perfmon stats available.");
+                    ?? McpHelpers.Status("unavailable", "No perfmon stats available."), masterNote);
 
             /* #7903: the whole name first, ignoring case; a substring match only when no name equals the filter, so one
                counter's name does not take its longer neighbours. The shared helper is Lite's twin's too. */
@@ -678,10 +685,10 @@ public sealed partial class DarlingMcpDataTools
                does for an unknown counter, instead of counters: [] with no word beside it. */
             if (filtered.Count == 0)
             {
-                return TrendPayloads.PerfmonLatestMiss(
+                return AzureMasterFiguresReply.Attach(TrendPayloads.PerfmonLatestMiss(
                     counter_name, instance_name, capturedAt,
                     snapshot.Rows.Select(r => r.CounterName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList(),
-                    byCounter.Select(r => r.InstanceName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList());
+                    byCounter.Select(r => r.InstanceName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList()), masterNote);
             }
 
             /* One row per counter, built by the shared TrendPayloads.PerfmonLatestRow that Lite's McpPerfmonTools
@@ -691,7 +698,8 @@ public sealed partial class DarlingMcpDataTools
             var result = filtered.Select(PerfmonRowPayload).ToList();
 
             /* #6180: the page is cut to the shared response target (see TrendPayloads.PerfmonLatestReply). */
-            return TrendPayloads.PerfmonLatestReply(resolved.DisplayName, capturedAt, result);
+            return AzureMasterFiguresReply.Attach(TrendPayloads.PerfmonLatestReply(
+                resolved.DisplayName, capturedAt, result, AzureMasterFiguresReply.BudgetLess(masterNote, McpResponseBudget.DefaultBytes)), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

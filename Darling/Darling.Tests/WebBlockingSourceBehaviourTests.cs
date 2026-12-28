@@ -73,6 +73,7 @@ public sealed class WebBlockingSourceBehaviourTests
     [Theory]
     [InlineData("xe", "Source: blocked process reports", "Blocked Process Report Trend")]
     [InlineData("dmv", "Source: DMV snapshots", "Blocking Snapshot Trend")]
+    [InlineData("both", "Source: blocked process reports and DMV snapshots", "Blocking Trend")]
     public void BlockingEventsAndSeverity_NameTheCollectorThatAnswered(string scenario, string expected, string trendTitle)
     {
         var r = Run(scenario);

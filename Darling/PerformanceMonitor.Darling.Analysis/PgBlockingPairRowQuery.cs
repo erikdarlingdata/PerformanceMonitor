@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Analysis;
 
@@ -47,12 +48,13 @@ internal static class PgBlockingPairRowQuery
     blocking_host_name,
     blocking_client_app";
 
-    /// <summary>Ordinals 18-20: spid:ecid + monitor_loop, the reconstruction's session identity. Every
+    /// <summary>Ordinals 18-21: spid:ecid + monitor_loop + session scope (#13667), the reconstruction's session identity. Every
     /// pair-row site appends this after contentious_object (ordinal 17) so the shared <see cref="Read"/> sees
     /// one column order across all call sites.</summary>
     public const string TrailingIdentityColumns = @"blocked_ecid,
     blocking_ecid,
-    monitor_loop";
+    monitor_loop,
+    " + SnapshotSessionScope.OfRowUnqualified + " AS session_scope";
 
     /// <summary>Append to the WHERE clause of every pair-row query (covers NULL and the 0 sentinel).</summary>
     public const string SpidFilter = @"AND blocking_spid IS NOT NULL
@@ -175,39 +177,41 @@ ORDER BY event_time DESC
 LIMIT 5000";
 
     /* #5361: the whole statement text of the pair-rows a chain's levels were built from, by event key. $1 is the
-       server and $2 to $6 are the keys' event times and spid:ecid pairs as five parallel arrays; the blocked-process
-       report read also takes the collection_time floor the pair-row read used, as $7, so it prunes the same chunks.
+       server and $2 to $7 are the keys' event times, spid:ecid pairs and session scopes as parallel arrays; the blocked-process
+       report read also takes the collection_time floor the pair-row read used, as $8, so it prunes the same chunks.
        A missing spid or ecid reads as 0 on both sides, exactly as Read maps it (blocking_spid is never NULL: the
        pair-row read filters it). Rows of one key are the same event; when more than one is stored, the one with the
        longest wait is read, which is the row the reconstruction keeps for an edge. */
-    private const string ChainLevelTextHead = @"
-SELECT DISTINCT ON (v.event_time, COALESCE(v.blocked_spid, 0), COALESCE(v.blocked_ecid, 0), v.blocking_spid, COALESCE(v.blocking_ecid, 0))
+    private const string ChainLevelTextHead = $@"
+SELECT DISTINCT ON (v.event_time, COALESCE(v.blocked_spid, 0), COALESCE(v.blocked_ecid, 0), v.blocking_spid, COALESCE(v.blocking_ecid, 0), session_scope)
     v.event_time,
     COALESCE(v.blocked_spid, 0) AS blocked_spid,
     COALESCE(v.blocked_ecid, 0) AS blocked_ecid,
     v.blocking_spid,
     COALESCE(v.blocking_ecid, 0) AS blocking_ecid,
     v.blocked_sql_text,
-    v.blocking_sql_text
+    v.blocking_sql_text,
+    {SnapshotSessionScope.OfRowV} AS session_scope
 FROM ";
 
-    private const string ChainLevelTextJoin = @" AS v
-JOIN unnest($2::timestamp[], $3::int[], $4::int[], $5::int[], $6::int[])
-    AS k(event_time, blocked_spid, blocked_ecid, blocking_spid, blocking_ecid)
+    private const string ChainLevelTextJoin = $@" AS v
+JOIN unnest($2::timestamp[], $3::int[], $4::int[], $5::int[], $6::int[], $7::text[])
+    AS k(event_time, blocked_spid, blocked_ecid, blocking_spid, blocking_ecid, key_scope)
   ON  v.event_time = k.event_time
   AND v.blocking_spid = k.blocking_spid
   AND COALESCE(v.blocked_spid, 0) = k.blocked_spid
   AND COALESCE(v.blocked_ecid, 0) = k.blocked_ecid
   AND COALESCE(v.blocking_ecid, 0) = k.blocking_ecid
+  AND {SnapshotSessionScope.OfRowV} = k.key_scope
 WHERE v.server_id = $1";
 
     private const string ChainLevelTextTail = @"
-ORDER BY v.event_time, COALESCE(v.blocked_spid, 0), COALESCE(v.blocked_ecid, 0), v.blocking_spid, COALESCE(v.blocking_ecid, 0),
+ORDER BY v.event_time, COALESCE(v.blocked_spid, 0), COALESCE(v.blocked_ecid, 0), v.blocking_spid, COALESCE(v.blocking_ecid, 0), session_scope,
     v.wait_time_ms DESC NULLS LAST";
 
     /// <summary>The whole statement text of the blocked-process-report pair-rows behind a chain's levels (#5361).</summary>
     public const string BprChainLevelTextSql = $@"{ChainLevelTextHead}v_blocked_process_reports{ChainLevelTextJoin}
-AND   v.collection_time >= $7{ChainLevelTextTail}";
+AND   v.collection_time >= $8{ChainLevelTextTail}";
 
     /// <summary>The whole statement text of the DMV-snapshot pair-rows behind a chain's levels (#5361).</summary>
     public const string DmvChainLevelTextSql = $@"{ChainLevelTextHead}v_dmv_blocking_snapshots{ChainLevelTextJoin}{ChainLevelTextTail}";
@@ -233,10 +237,11 @@ AND   v.collection_time >= $7{ChainLevelTextTail}";
         BlockingClientApp = reader.IsDBNull(16) ? string.Empty : reader.GetString(16),
         // Ordinal 17: the contended object (every pair-row site appends contentious_object after IdentityColumns).
         ContentiousObject = reader.IsDBNull(17) ? string.Empty : reader.GetString(17),
-        // 18-20: spid:ecid + monitor_loop (every site appends TrailingIdentityColumns after contentious_object).
+        // 18-21: spid:ecid + monitor_loop + session scope (every site appends TrailingIdentityColumns after contentious_object).
         BlockedEcid = reader.IsDBNull(18) ? 0 : Convert.ToInt32(reader.GetValue(18)),
         BlockingEcid = reader.IsDBNull(19) ? 0 : Convert.ToInt32(reader.GetValue(19)),
-        MonitorLoop = reader.IsDBNull(20) ? (int?)null : Convert.ToInt32(reader.GetValue(20))
+        MonitorLoop = reader.IsDBNull(20) ? (int?)null : Convert.ToInt32(reader.GetValue(20)),
+        SessionScope = reader.GetString(21)
     };
 
     /// <summary>
@@ -293,7 +298,7 @@ AND   v.collection_time >= $7{ChainLevelTextTail}";
     /// Reads the whole statement text of the pair-rows behind the chain levels a drill-down shows (#5361), by event key, from one
     /// source: <paramref name="sql"/> is <see cref="BprChainLevelTextSql"/> (pass the pair-row read's <paramref name="collectedFrom"/>
     /// floor) or <see cref="DmvChainLevelTextSql"/> (pass null). NULL reads as empty text as <see cref="Read"/> does, and a key whose
-    /// row is gone is absent. One round trip: the keys travel as five parallel arrays.
+    /// row is gone is absent. One round trip: the keys travel as parallel arrays.
     /// </summary>
     internal static async Task<Dictionary<PairRowKey, (string BlockedSql, string BlockingSql)>> ReadChainLevelTextAsync(
         NpgsqlConnection connection, string sql, int serverId, IReadOnlyCollection<PairRowKey> keys,
@@ -314,6 +319,7 @@ AND   v.collection_time >= $7{ChainLevelTextTail}";
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = keys.Select(k => k.BlockedEcid).ToArray() });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = keys.Select(k => k.BlockingSpid).ToArray() });
         cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = keys.Select(k => k.BlockingEcid).ToArray() });
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = keys.Select(k => k.Scope).ToArray() });
         if (collectedFrom is { } floor)
             cmd.Parameters.AddWithValue(DateTime.SpecifyKind(floor, DateTimeKind.Unspecified));
 
@@ -322,7 +328,7 @@ AND   v.collection_time >= $7{ChainLevelTextTail}";
         {
             var key = new PairRowKey(
                 reader.GetDateTime(0), Convert.ToInt32(reader.GetValue(1)), Convert.ToInt32(reader.GetValue(2)),
-                Convert.ToInt32(reader.GetValue(3)), Convert.ToInt32(reader.GetValue(4)));
+                Convert.ToInt32(reader.GetValue(3)), Convert.ToInt32(reader.GetValue(4)), reader.GetString(7));
             text[key] = (reader.IsDBNull(5) ? string.Empty : reader.GetString(5), reader.IsDBNull(6) ? string.Empty : reader.GetString(6));
         }
 

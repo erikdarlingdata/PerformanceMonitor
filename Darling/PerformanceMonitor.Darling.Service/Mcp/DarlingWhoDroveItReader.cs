@@ -680,10 +680,10 @@ internal static class DarlingWhoDroveItReader
         return piles;
     }
 
-    /// <summary>One blocked/blocking pair of a DMV blocking snapshot.</summary>
+    /// <summary>One blocked/blocking pair of a DMV blocking snapshot. <c>Scope</c> is what its session ids are unique in (#13667).</summary>
     internal sealed record BlockingPair(
         DateTime CollectionTime, int BlockedSpid, int BlockingSpid, long WaitTimeMs, string? BlockingLogin, string? BlockingHost, string? BlockingApp,
-        string? BlockingSql, string? Database);
+        string? BlockingSql, string? Database, string Scope);
 
     /// <summary>
     /// For each time in $4, the DMV blocking snapshot nearest to it within $5 seconds either side, ties to the earlier. The collector
@@ -705,9 +705,9 @@ internal static class DarlingWhoDroveItReader
         """;
 
     /// <summary>Every blocked/blocking pair of the snapshots in $2 (<c>timestamp[]</c>). $1 server_id.</summary>
-    internal const string BlockingPairsSql = """
+    internal static readonly string BlockingPairsSql = $"""
         SELECT collection_time, blocked_spid, blocking_spid, COALESCE(wait_time_ms, 0), blocking_login_name, blocking_host_name,
-               blocking_client_app, blocking_sql_text, database_name
+               blocking_client_app, blocking_sql_text, database_name, {SnapshotSessionScope.Of("")} AS session_scope
         FROM collect.dmv_blocking_snapshots
         WHERE server_id = $1
         AND   collection_time = ANY($2)
@@ -756,7 +756,7 @@ internal static class DarlingWhoDroveItReader
                 reader.GetDateTime(0), reader.IsDBNull(1) ? 0 : reader.GetInt32(1), reader.IsDBNull(2) ? 0 : reader.GetInt32(2), reader.GetInt64(3),
                 reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetString(5),
                 reader.IsDBNull(6) ? null : reader.GetString(6), reader.IsDBNull(7) ? null : reader.GetString(7),
-                reader.IsDBNull(8) ? null : reader.GetString(8)));
+                reader.IsDBNull(8) ? null : reader.GetString(8), reader.GetString(9)));
         }
 
         return pairs;

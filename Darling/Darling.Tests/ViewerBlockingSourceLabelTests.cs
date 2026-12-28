@@ -60,8 +60,6 @@ public sealed class ViewerBlockingSourceLabelTests
         {
             Assert.Contains("'" + BlockingSourceLabel.BlockedProcessReport + "' AS source", sql, StringComparison.Ordinal);
             Assert.Contains("'" + BlockingSourceLabel.DmvSnapshot + "' AS source", sql, StringComparison.Ordinal);
-            Assert.Contains("source FROM bpr", sql, StringComparison.Ordinal);
-            Assert.Contains("source FROM dmv WHERE NOT EXISTS (SELECT 1 FROM bpr)", sql, StringComparison.Ordinal);
         }
     }
 }

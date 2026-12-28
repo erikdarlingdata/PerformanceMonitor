@@ -31,7 +31,7 @@ public sealed class DailySummaryAzureMasterScopeTests
     }
 
     [Fact]
-    public void Scope_ChangesOnlyTheDeadlockCte_AndTheBlockedReportSource_AndLeavesTheDmvChainByteIdentical()
+    public void Scope_ChangesOnlyTheDeadlockCte_AndTheTwoBlockingSources()
     {
         var plain = DailySummarySql.RangeSql;
         var scoped = DailySummaryAzureMasterScope.Scope(plain);
@@ -42,12 +42,13 @@ public sealed class DailySummaryAzureMasterScopeTests
         Assert.NotEqual(Cte(plain, "deadlocks"), Cte(scoped, "deadlocks"));
         Assert.Contains("COUNT(*) FILTER (WHERE", Cte(scoped, "deadlocks"), StringComparison.Ordinal);
 
-        /* #7028: the keep predicate rides on the blocked-process-report SOURCE, so a sibling's reports never reach the
-           hourly wait chain. The DMV source has no database column and is left alone. */
+        /* #7028, #13667: the keep predicate rides on both blocking SOURCES, so a sibling's reports and snapshots never reach the
+           hourly wait chain. */
         var keep = "(database_name IS NULL OR NOT (lower(database_name) = ANY(SELECT lower(x) FROM unnest($5::text[]) x)))";
         Assert.Contains(DailySummarySql.BprSourceWhere + " AND " + keep, scoped, StringComparison.Ordinal);
+        Assert.Contains(DailySummarySql.DmvSourceWhere + " AND " + keep, scoped, StringComparison.Ordinal);
         Assert.DoesNotContain("unnest($5", plain, StringComparison.Ordinal);
-        Assert.Equal(1, scoped.Split(keep).Length - 1);
+        Assert.Equal(2, scoped.Split(keep).Length - 1);
     }
 
     [Fact]

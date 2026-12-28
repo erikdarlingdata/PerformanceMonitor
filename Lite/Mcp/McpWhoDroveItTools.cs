@@ -384,7 +384,8 @@ public sealed class McpWhoDroveItTools
 
     /// <summary>
     /// The head blocker of one blocking snapshot: a blocking spid that is not itself blocked in the snapshot. With several, the one with the most sessions
-    /// behind it (directly or through a chain), then the longest wait, then the lowest spid, so the choice is the same every read. The Darling twin's rule.
+    /// behind it (directly or through a chain), then the longest wait, then the lowest spid, so the choice is the same every read.
+    /// A session is its spid within its <c>Scope</c>. The Darling twin's rule.
     /// </summary>
     internal static object? HeadBlocker(IReadOnlyList<LocalDataService.BlockingPair> pairs)
     {
@@ -393,19 +394,19 @@ public sealed class McpWhoDroveItTools
             return null;
         }
 
-        var blocked = pairs.Select(p => p.BlockedSpid).ToHashSet();
-        var heads = pairs.Where(p => p.BlockingSpid != 0 && !blocked.Contains(p.BlockingSpid)).GroupBy(p => p.BlockingSpid).ToList();
+        var blocked = pairs.Select(p => (p.Scope, p.BlockedSpid)).ToHashSet();
+        var heads = pairs.Where(p => p.BlockingSpid != 0 && !blocked.Contains((p.Scope, p.BlockingSpid))).GroupBy(p => (p.Scope, Spid: p.BlockingSpid)).ToList();
         if (heads.Count == 0)
         {
             return null;
         }
 
-        var byBlocker = pairs.GroupBy(p => p.BlockingSpid).ToDictionary(g => g.Key, g => g.Select(p => p.BlockedSpid).Distinct().ToList());
-        int Behind(int spid)
+        var byBlocker = pairs.GroupBy(p => (p.Scope, Spid: p.BlockingSpid)).ToDictionary(g => g.Key, g => g.Select(p => (p.Scope, Spid: p.BlockedSpid)).Distinct().ToList());
+        int Behind((string Scope, int Spid) session)
         {
-            var seen = new HashSet<int>();
-            var stack = new Stack<int>();
-            stack.Push(spid);
+            var seen = new HashSet<(string Scope, int Spid)>();
+            var stack = new Stack<(string Scope, int Spid)>();
+            stack.Push(session);
             while (stack.Count > 0)
             {
                 if (byBlocker.TryGetValue(stack.Pop(), out var next))
@@ -424,13 +425,13 @@ public sealed class McpWhoDroveItTools
         }
 
         var best = heads
-            .Select(g => (Spid: g.Key, Rows: g.ToList(), Behind: Behind(g.Key)))
-            .OrderByDescending(h => h.Behind).ThenByDescending(h => h.Rows.Max(r => r.WaitTimeMs)).ThenBy(h => h.Spid)
+            .Select(g => (Session: g.Key, Rows: g.ToList(), Behind: Behind(g.Key)))
+            .OrderByDescending(h => h.Behind).ThenByDescending(h => h.Rows.Max(r => r.WaitTimeMs)).ThenBy(h => h.Session.Spid).ThenBy(h => h.Session.Scope, StringComparer.Ordinal)
             .First();
         var row = best.Rows.OrderByDescending(r => r.WaitTimeMs).First();
         return new
         {
-            spid = best.Spid,
+            spid = best.Session.Spid,
             blocked_sessions = best.Behind,
             wait_time_ms = best.Rows.Max(r => r.WaitTimeMs),
             login_name = row.BlockingLogin,

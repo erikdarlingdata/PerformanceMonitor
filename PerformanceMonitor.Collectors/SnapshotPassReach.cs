@@ -87,7 +87,7 @@ public sealed class SnapshotPassReach
     /* LastPass is null until the server's first pass ends. PartialPasses is newest first and never changed in place: reads run beside the collector. */
     private sealed record State(
         IReadOnlyDictionary<string, DateTime> Reached, bool NewestIsPartial, IReadOnlyList<PartialPass> PartialPasses, DateTime? LastPass,
-        IReadOnlyCollection<string> Listed, DateTime? LastRead);
+        IReadOnlyCollection<string> Listed, DateTime? LastRead, IReadOnlyDictionary<string, DateTime> ReachedBefore);
 
     /// <summary>
     /// Call before the rows of a pass that did not read every database are written, so a read between the write and
@@ -96,7 +96,8 @@ public sealed class SnapshotPassReach
     public void PartialPassWrites(int serverId) =>
         _servers.AddOrUpdate(
             serverId,
-            static _ => new State(new Dictionary<string, DateTime>(StringComparer.Ordinal), true, [], null, [], null),
+            static _ => new State(new Dictionary<string, DateTime>(StringComparer.Ordinal), true, [], null, [], null,
+                new Dictionary<string, DateTime>(StringComparer.Ordinal)),
             static (_, state) => state with { NewestIsPartial = true });
 
     /// <summary>
@@ -113,16 +114,26 @@ public sealed class SnapshotPassReach
         /* The stores keep microseconds. */
         var stored = DateTime.SpecifyKind(new DateTime(collectionTime.Ticks - (collectionTime.Ticks % TimeSpan.TicksPerMicrosecond)), DateTimeKind.Unspecified);
         var times = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        var timesBefore = new Dictionary<string, DateTime>(StringComparer.Ordinal);
         foreach (var database in listed)
         {
             if (before is not null && before.Reached.TryGetValue(database, out var last))
             {
                 times[database] = last;
+                if (before.ReachedBefore.TryGetValue(database, out var older))
+                {
+                    timesBefore[database] = older;
+                }
             }
         }
 
         foreach (var database in reached)
         {
+            if (times.TryGetValue(database, out var last))
+            {
+                timesBefore[database] = last;
+            }
+
             times[database] = stored;
         }
 
@@ -135,7 +146,8 @@ public sealed class SnapshotPassReach
 
         /* A complete pass without a row leaves a partial pass's rows as the newest ones, so the reads stay per database until rows come. */
         _servers[serverId] = new State(times, reached.Count < listed.Count || (!storedRows && before is { NewestIsPartial: true }),
-            kept.Take(MaxPartialPasses).ToList(), stored, listed.ToList(), listed.Count == 0 || reached.Count > 0 ? stored : before?.LastRead);
+            kept.Take(MaxPartialPasses).ToList(), stored, listed.ToList(), listed.Count == 0 || reached.Count > 0 ? stored : before?.LastRead,
+            timesBefore);
 
         /* A server whose passes stopped (removed, disabled) leaves the record: nothing it holds is recent enough to be used. */
         foreach (var server in _servers)
@@ -158,20 +170,27 @@ public sealed class SnapshotPassReach
     /// Every database the server's last pass listed and when a pass last read it, null for one not read yet (#13784). Null when the last pass
     /// read the server in one statement, or none ended.
     /// </summary>
-    public IReadOnlyDictionary<string, DateTime?>? DatabaseReads(int serverId)
+    public IReadOnlyDictionary<string, DateTime?>? DatabaseReads(int serverId) => LastTwoReads(serverId)?.Newest;
+
+    /// <summary>
+    /// <see cref="DatabaseReads"/> and, for the same databases at the same moment, the read before that one: null when none is known (#13667).
+    /// </summary>
+    public (IReadOnlyDictionary<string, DateTime?> Newest, IReadOnlyDictionary<string, DateTime?> Before)? LastTwoReads(int serverId)
     {
         if (!_servers.TryGetValue(serverId, out var state) || state.Listed.Count == 0)
         {
             return null;
         }
 
-        var reads = new Dictionary<string, DateTime?>(StringComparer.OrdinalIgnoreCase);
+        var newest = new Dictionary<string, DateTime?>(StringComparer.OrdinalIgnoreCase);
+        var earlier = new Dictionary<string, DateTime?>(StringComparer.OrdinalIgnoreCase);
         foreach (var database in state.Listed)
         {
-            reads[database] = state.Reached.TryGetValue(database, out var time) ? time : null;
+            newest[database] = state.Reached.TryGetValue(database, out var time) ? time : null;
+            earlier[database] = state.ReachedBefore.TryGetValue(database, out var older) ? older : null;
         }
 
-        return reads;
+        return (newest, earlier);
     }
 
     /// <summary>

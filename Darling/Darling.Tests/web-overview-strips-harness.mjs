@@ -118,6 +118,8 @@ if (scenario === "crosshair") {
   out.at12Text = readoutTexts(drawn.node);
   out.reportsSeries = strips.buildStrips({ ...reads, blocking: data({ source: "blocked-process-report", trend: [{ time: iso(12), count: 3 }] }) })
     .find((s) => s.key === "blocking").series.map((s) => s.label);
+  out.bothSeries = strips.buildStrips({ ...reads, blocking: data({ source: "blocked-process-report and DMV snapshot", trend: [{ time: iso(12), count: 3 }] }) })
+    .find((s) => s.key === "blocking").series.map((s) => s.label);
 } else if (scenario === "zoom") {
   const built = strips.buildStrips(reads);
   let zoomed = null;

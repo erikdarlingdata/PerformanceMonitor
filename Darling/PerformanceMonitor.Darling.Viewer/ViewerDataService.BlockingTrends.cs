@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>One incident-count-per-minute bucket for the Blocking Trends charts (mirror of Lite's
 /// <c>TrendPoint</c>); shared by the blocking-incident and deadlock trend charts, which spike-plot it.</summary>
-/// <remarks>#5244: <c>Source</c> is the arm that answered, "blocked-process-report" or "DMV snapshot" (the blocking trend only; the deadlock trend leaves it null).</remarks>
+/// <remarks>#5244: <c>Source</c> names what the point counts, a tag of <see cref="BlockingWaits"/> (the blocking trend only; the deadlock trend leaves it null).</remarks>
 public sealed record BlockingTrendPoint(DateTime Time, int Count, string? Source = null);
 
 /// <summary>One LCK% wait's per-second rate at a collection (mirror of Lite's <c>LockWaitTrendPoint</c>).
@@ -46,33 +46,42 @@ public sealed record BlockedSessionTrendPoint(DateTime CollectionTime, string Da
 public sealed partial class ViewerDataService
 {
     /// <summary>
-    /// Blocking incidents per minute. XE blocked-process reports are primary, and the DMV snapshot is appended only when the filtered
-    /// XE arm is empty, so nothing double-counts. Both arms and <see cref="BlockedProcessReportsInWindowSql"/> carry
+    /// Blocking incidents per minute. XE blocked-process reports are primary. DMV snapshot rows count only for a scope
+    /// (<see cref="SnapshotSessionScope"/>) with no row in the filtered XE arm (#13667), so nothing double-counts. Both arms and <see cref="BlockedProcessReportsInWindowSql"/> carry
     /// <see cref="BlockingWaits.NotSelfWaitSql"/> (#6645, #6705, #6690): a parallel query waiting on itself is not blocking.
     /// $1 server_id, $2/$3 window (naive UTC), $4 database filter, $5 <see cref="EventWindowFloor"/> of $2 to skip chunks (#4229).
     /// </summary>
     public const string BlockingTrendSql = $"""
         WITH bpr AS (
-            SELECT DATE_TRUNC('minute', event_time) AS bucket, COUNT(*) AS incident_count, 'blocked-process-report' AS source
+            SELECT DATE_TRUNC('minute', event_time) AS bucket, {SnapshotSessionScope.OfRowUnqualified} AS session_scope, COUNT(*) AS incident_count, '{BlockingWaits.ReportSource}' AS source
             FROM v_blocked_process_reports
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $5
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            GROUP BY 1, 2
         ),
         dmv AS (
-            SELECT DATE_TRUNC('minute', event_time) AS bucket, COUNT(*) AS incident_count, 'DMV snapshot' AS source
+            SELECT DATE_TRUNC('minute', event_time) AS bucket, {SnapshotSessionScope.OfRowUnqualified} AS session_scope, COUNT(*) AS incident_count, '{BlockingWaits.SnapshotSource}' AS source
             FROM v_dmv_blocking_snapshots
             WHERE server_id = $1 AND event_time > $2 AND event_time <= $3
             AND   collection_time >= $5
             AND   ($4::text[] IS NULL OR database_name = ANY($4))
             AND   {PerformanceMonitor.Common.BlockingWaits.NotSelfWaitSql}
-            GROUP BY DATE_TRUNC('minute', event_time)
+            AND   (NOT EXISTS (SELECT 1 FROM bpr) OR {SnapshotSessionScope.IsPerDatabaseServer})
+            GROUP BY 1, 2
         )
-        SELECT bucket, incident_count, source FROM bpr
-        UNION ALL
-        SELECT bucket, incident_count, source FROM dmv WHERE NOT EXISTS (SELECT 1 FROM bpr)
+        SELECT
+            bucket,
+            CAST(SUM(incident_count) AS bigint) AS incident_count,
+            {BlockingWaits.CombinedSourceSql} AS source
+        FROM (
+            SELECT bucket, incident_count, source FROM bpr
+            UNION ALL
+            SELECT bucket, incident_count, source FROM dmv
+            WHERE session_scope NOT IN (SELECT session_scope FROM bpr)
+        ) AS arms
+        GROUP BY bucket
         ORDER BY bucket
         """;
 

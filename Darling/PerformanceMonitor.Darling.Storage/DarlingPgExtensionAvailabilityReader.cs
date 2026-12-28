@@ -25,10 +25,8 @@ public static class DarlingPgExtensionAvailabilityReader
 {
     /// <summary>
     /// Whether the daily <c>pg_extension_availability</c> runs of a window read other databases of server <c>$1</c> but not <c>$2</c> (#13617).
-    /// They fan out over the same Excluded Databases list as the other per-database collectors and store rows for every database they read.
-    /// The runs are those in <c>$3</c> to <c>$4</c>, or with none there the newest of the two days before <c>$3</c>. False with no such run,
-    /// for a collector that its schedule limits to named databases (the server's list, an empty one included, wins over the fleet's), and for a database that the server's database list did not hold yet at the
-    /// window's start or at that newest run.
+    /// The runs are those in <c>$3</c> to <c>$4</c>, or with none there the newest of the two days before <c>$3</c>. False with no such run, for a
+    /// schedule that names databases (the server's list wins over the fleet's), and for a database not listed yet at the start.
     /// </summary>
     public const string DatabaseNotReadInWindowSql = @"
 WITH newest AS (

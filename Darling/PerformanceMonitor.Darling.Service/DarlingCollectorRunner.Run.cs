@@ -533,7 +533,8 @@ public sealed partial class DarlingCollectorRunner
         var planFetchFlags = StampPlanFetchFlags(definition.Name, capturePlanXml, server.Target, server.CapturePlans);
         /* #8146: only the deadlocks collector reads this flag (it skips ring-buffer loss accounting for a logical-server registration). */
         var registeredAsLogicalServer = server.Target.IsAzureSqlDb
-            && string.Equals(definition.Name, DeadlocksCollector.Instance.Name, StringComparison.Ordinal)
+            && (string.Equals(definition.Name, DeadlocksCollector.Instance.Name, StringComparison.Ordinal)
+                || string.Equals(definition.Name, SessionStatsCollector.Instance.Name, StringComparison.Ordinal))
             && AzureSweepScope.IsLogicalServerRegistration(
                 server.Target, new SqlConnectionStringBuilder(server.ConnectionString).InitialCatalog);
 
@@ -660,16 +661,15 @@ public sealed partial class DarlingCollectorRunner
                     ? await listOverride(server, cancellationToken)
                     : await GetAzureDatabaseListAsync(server, databaseScope, cancellationToken);
 
-            /* The long-query trace leaves a database monitored as its own server to that registration and never keeps a session
-               in master, so its read does too (LongQueryCompletionsCollector.SkipsSeparatelyMonitoredDatabases). A logical
-               server lists master beside its user databases. master goes first and is not counted as listed: the note below
-               speaks of user databases (#4961). Other collectors read the list as it came. Mirrors Lite. */
+            /* A logical server lists master beside its user databases. A collector that skips master takes it out first and does
+               not count it as listed: the note below speaks of user databases (#4961). A collector that skips the databases
+               monitored as their own servers leaves them to those registrations. Mirrors Lite. */
             var listedDatabaseCount = databases.Count;
 
-            /* #6312: an XE read (attention, blocked_process_report) is of a database-scoped session, which an
+            /* #6312: an XE read (attention, blocked_process_report, long_query_completions) is of a database-scoped session, which an
                Azure SQL Database master cannot host. Reading it answered "XE session is not running" on every sweep and
                counted master as a failed database, so a healthy server carried a failure note and a real failure hid
-               behind it. Left out and not counted as listed, like the long-query read below. Mirrors Lite. */
+               behind it. Mirrors Lite. */
             if (definition.SkipsMasterDatabase)
             {
                 databases = AzureSweepScope.WithoutMaster(databases);
@@ -678,8 +678,6 @@ public sealed partial class DarlingCollectorRunner
 
             if (definition.SkipsSeparatelyMonitoredDatabases)
             {
-                databases = databases.FindAll(LongQueryTraceDatabases.CanHoldSession);
-                listedDatabaseCount = databases.Count;
                 databases = AzureSweepScope.WithoutSeparatelyMonitored(databases, SeparatelyMonitoredDatabasesFor(server));
             }
 
@@ -739,6 +737,10 @@ public sealed partial class DarlingCollectorRunner
             string? azureStoppedAfter = null;
             List<TRow>? passRows = definition.StoresPassAsOneBatch ? [] : null;
             var passReached = new List<string>();
+            var passRowsByDatabase = passRows is not null && definition.CompletesPartialPass
+                ? new Dictionary<string, List<TRow>>(StringComparer.OrdinalIgnoreCase)
+                : null;
+            var passStarted = new List<string>();
 
             /* #9359: the stored clamp entry changes the landed databases call for, written once after the loop. */
             var azureLandedChanges = new List<QueryStoreLandedChange>();
@@ -754,6 +756,7 @@ public sealed partial class DarlingCollectorRunner
                 }
 
                 azureLastStarted = databaseName;
+                passStarted.Add(databaseName);
                 attempted++;
                 grantFanout.Attempted(databaseName);
 
@@ -1115,6 +1118,7 @@ public sealed partial class DarlingCollectorRunner
                     if (passRows is not null)
                     {
                         passRows.AddRange(batch);
+                        passRowsByDatabase?.TryAdd(databaseName, batch);
                     }
                     else if (batch.Count > 0 || StoresEmptyBatch(definition))
                     {
@@ -1366,8 +1370,16 @@ public sealed partial class DarlingCollectorRunner
                 reach?.PartialPassWrites(server.ServerId);
             }
 
+            if (passRows is not null && passRowsByDatabase is not null)
+            {
+                var (remembered, mayStore) = _passRowMemory.Complete(
+                    definition.Name, server.ServerId, databases, passRowsByDatabase, passStarted.Except(passReached), collectionTime);
+                passRows = mayStore ? [.. passRows, .. remembered] : [];
+            }
+
             if (passRows is { Count: > 0 })
             {
+                passRows = definition.MergePassRows(passRows);
                 var passStorage = Stopwatch.StartNew();
                 rowsWritten += await WriteBatchAsync(pgConnection, definition, passRows, server, collectionTime, context, cancellationToken);
                 storageMs += passStorage.ElapsedMilliseconds;

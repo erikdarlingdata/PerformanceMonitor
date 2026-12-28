@@ -104,6 +104,7 @@ const bodiesFor = (source) => ({
 const BODIES = {
   xe: bodiesFor("blocked-process-report"),
   dmv: bodiesFor("DMV snapshot"),
+  both: bodiesFor("blocked-process-report and DMV snapshot"),
   /* Rows, but no source on the answer: nothing to name. */
   noSource: bodiesFor(null),
   /* A value that is neither tag is not drawn, and is never read as markup. */
