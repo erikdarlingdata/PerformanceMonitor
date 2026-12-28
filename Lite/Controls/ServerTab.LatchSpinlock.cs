@@ -124,6 +124,7 @@ public partial class ServerTab : UserControl
     {
         if (rowCount == 0 && (grid.Items.Count > 0 || _latchRangeJudged != range))
         {
+            s_ownTextUnderFailure.Remove(grid); // the text from before a failed read is not judged for this range
             PerformanceMonitor.Ui.EmptyState.SetText(grid, NotJudgedText);
         }
     }

@@ -520,6 +520,7 @@ public sealed class FinOpsFailedReadTests
     public void AReadOfAnotherDatabaseFilter_ShowsLoading_NotTheOldRows(string load, string managerName, string messageName) => WithTab(async tab =>
     {
         var server = (ServerConnection)PickFirstOfTwo(tab).SelectedItem;
+        server.ViewFilterDatabases = ["a", "b"];
         var grid = GridOf(tab, managerName);
         var message = (TextBlock)tab.FindName(messageName);
         void SaysLoading()
@@ -541,7 +542,7 @@ public sealed class FinOpsFailedReadTests
         await read;
         Assert.Single(grid.Items);
 
-        server.ViewFilterDatabases = ["another"];
+        server.ViewFilterDatabases = ["a\nb"]; // one database, not the two
         read = LoadAsync(tab, load, First);
         SaysLoading();
         await read;
