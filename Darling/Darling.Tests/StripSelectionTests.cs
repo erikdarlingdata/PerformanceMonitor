@@ -251,6 +251,11 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (30, 90), (90, 150), (150, 210) }.Select(h => (minutes[h.Item1].ToOADate(), minutes[h.Item2].ToOADate())),
             EventSeries.UnwatchedSpans([new StripRuns(good, minutes)], start, end));
 
+        /* The newest hourly run failed: nobody has read the time since the last good one. */
+        List<DateTime> hourly = [.. Enumerable.Range(0, 4).Select(i => start.AddHours(i))];
+        Assert.Equal(new[] { (hourly[2].ToOADate(), double.PositiveInfinity) },
+            EventSeries.UnwatchedSpans([new StripRuns(hourly[..3], hourly)], start, hourly[3].AddMinutes(1)));
+
         var spans = EventSeries.UnwatchedSpans([new StripRuns(runs, runs), never], start, end);
         Assert.Equal(new[] { (off.ToOADate(), on.ToOADate()) }, spans);
 

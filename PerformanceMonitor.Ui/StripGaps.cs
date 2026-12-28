@@ -104,7 +104,9 @@ public static class StripGaps
             }
         }
 
-        if (IsGap(endUtc.Ticks - looked[^1], Place(looked[^1]), spacings.Length))
+        /* After a newest run that did not look, nobody has read the time since the last good one, whatever the schedule. */
+        var tail = endUtc.Ticks - looked[^1];
+        if ((all[^1] > looked[^1] && tail > GapFloorTicks) || IsGap(tail, Place(looked[^1]), spacings.Length))
         {
             spans.Add((Oa(looked[^1]), double.PositiveInfinity));
         }
