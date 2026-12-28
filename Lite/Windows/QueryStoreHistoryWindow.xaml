@@ -105,11 +105,11 @@
                 </DataGridTemplateColumn>
                 <DataGridTextColumn Header="Module" Binding="{Binding ModuleName}" Width="160"/>
                 <DataGridTextColumn Header="Executions" Binding="{Binding ExecutionCount, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="90"/>
-                <DataGridTextColumn Header="Total Duration (ms)" Binding="{Binding TotalDurationMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                <DataGridTextColumn Header="Total Duration (ms)" Binding="{Binding TotalDurationMs, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
                 <DataGridTextColumn Header="Avg Duration (ms)" Binding="{Binding AvgDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                 <DataGridTextColumn Header="Min Duration (ms)" Binding="{Binding MinDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
                 <DataGridTextColumn Header="Max Duration (ms)" Binding="{Binding MaxDurationMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
-                <DataGridTextColumn Header="Total CPU (ms)" Binding="{Binding TotalCpuMs, StringFormat=N1}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                <DataGridTextColumn Header="Total CPU (ms)" Binding="{Binding TotalCpuMs, Converter={x:Static ui:SmallNumberConverter.OneDecimal}}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
                 <DataGridTextColumn Header="Avg CPU (ms)" Binding="{Binding AvgCpuTimeMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                 <DataGridTextColumn Header="Min CPU (ms)" Binding="{Binding MinCpuTimeMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
                 <DataGridTextColumn Header="Max CPU (ms)" Binding="{Binding MaxCpuTimeMs, Converter={x:Static ui:SmallNumberConverter.TwoDecimals}}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
