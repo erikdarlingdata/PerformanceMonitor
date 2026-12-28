@@ -114,13 +114,14 @@ public sealed class ProcedureStatsAbandonedWriteBaselineTests
         table.Columns.Add("max_spills", typeof(long));
         table.Columns.Add("sql_handle", typeof(string));
         table.Columns.Add("plan_handle", typeof(string));
+        table.Columns.Add("cache_age_seconds", typeof(int));
         foreach (var (planHandle, objectName, counters) in modules)
         {
             table.Rows.Add("example_db", "dbo", objectName, "P", T0.AddHours(-1), T0,
                 counters, counters, counters, counters, counters, counters,
                 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L,
                 counters, 0L, 0L,
-                "0x0300FF7F" + objectName.Length, planHandle);
+                "0x0300FF7F" + objectName.Length, planHandle, 3600);
         }
 
         return table;
