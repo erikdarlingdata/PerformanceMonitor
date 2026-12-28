@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readToolWithinKeptHistory, keptWindowStrip, mount, truncate, loadingStrip, readErrorStrip, emptyStrip, plainEmptyStrip, disclosure, noticeStrip, leftOutNoteStrip, chartNoteText, chartNoteDetail, trendHeadReason, trendHeadNote, fmtInt, fmtMs, elapsedText, localTime, windowFromHours, queryWaitFilter, setQueryWaitFilter } from "../../util.js";
+import { el, readToolWithinKeptHistory, keptWindowStrip, mount, truncate, loadingStrip, readErrorStrip, emptyStrip, plainEmptyStrip, disclosure, noticeStrip, leftOutNoteStrip, chartNoteText, chartNoteDetail, trendHeadReason, trendHeadNote, fmtInt, fmtMs, localTime, windowFromHours, queryWaitFilter, setQueryWaitFilter } from "../../util.js";
 import { setPanelSignal, getPanelSignal, drawController, VIZ } from "../../panels.js";
 import { panelSlot } from "../../refresh-in-place.js";
 import { activeQueriesSnapshotSlot, SNAPSHOT_ROW_CAP } from "../active-snapshots.js";
@@ -632,7 +632,7 @@ const ACTIVE_COLUMNS = [
   { key: "host_name", label: "Host" },
   { key: "program_name", label: "Program" },
   { key: "status", label: "Status" },
-  { key: "elapsed_time_formatted", label: "Elapsed", render: (r) => elapsedText(r.elapsed_time_formatted), copyValue: (r) => r.elapsed_time_formatted },
+  { key: "elapsed_time_formatted", label: "Elapsed", format: "elapsed", copyValue: (r) => r.elapsed_time_formatted },
   { key: "cpu_time_ms", label: "CPU (ms)", format: "int" },
   { key: "logical_reads", label: "Logical Reads", format: "int" },
   { key: "reads", label: "Reads", format: "int" },
