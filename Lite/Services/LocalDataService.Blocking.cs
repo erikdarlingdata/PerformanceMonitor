@@ -207,6 +207,7 @@ LIMIT $4";
 
         async Task<List<TimeSliceBucket>> ReadAsync(string relation)
         {
+        var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
@@ -223,13 +224,15 @@ SELECT
     COALESCE(SUM(reads), 0) AS total_reads,
     COALESCE(SUM(logical_reads), 0) AS total_logical_reads,
     COALESCE(SUM(writes), 0) AS total_writes
-FROM v_query_snapshots
+FROM v_query_snapshots AS w
+" + SnapshotHeadsJoin("(" + SnapshotHeadsSql + ")", "w") + @"
 WHERE server_id = $1
 AND   collection_time > $2
 AND   collection_time <= $3" + dbClause + @"
+AND   " + SnapshotWaitForClause("w") + @"
 GROUP BY " + bucket + @"
 ORDER BY bucket";
-        command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
+        command.CommandText = ApplySessionScope(command.CommandText, perDatabase).Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
@@ -266,6 +269,30 @@ ORDER BY bucket";
     internal static string MonitorSnapshotClause(string column, bool includeMonitor) => includeMonitor
         ? ""
         : " AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramPredicate(column);
+
+    /// <summary>
+    /// The head blockers of the window $2 to $3 of server $1, read once: each (capture, session) that some OTHER session in the SAME capture names as
+    /// its blocker. A session naming itself is not its own victim.
+    /// </summary>
+    private const string SnapshotHeadsSql = @"
+    SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session, /*SCOPE:*/ AS head_scope
+    FROM v_query_snapshots
+    WHERE server_id = $1
+    AND   collection_time > $2
+    AND   collection_time <= $3
+    AND   blocking_session_id > 0
+    AND   blocking_session_id <> session_id
+";
+
+    /// <summary>Joins <paramref name="heads"/> (<see cref="SnapshotHeadsSql"/>, inline or as a CTE) to the snapshot rows of alias <paramref name="row"/>.</summary>
+    private static string SnapshotHeadsJoin(string heads, string row) => $@"LEFT JOIN {heads} AS h
+  ON  h.head_time = {row}.collection_time
+  AND h.head_session = {row}.session_id
+  AND h.head_scope = /*SCOPE:{row}.*/";
+
+    /// <summary>The <c>WAITFOR</c> rule the list, its strip and the wait drill-down share (#13804): a head blocker stays. Needs <see cref="SnapshotHeadsJoin"/>.</summary>
+    private static string SnapshotWaitForClause(string row) =>
+        $"({row}.query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}{row}.query_text{PerformanceMonitor.Common.WaitForText.After} OR h.head_session IS NOT NULL)";
 
     /// <summary>
     /// <see cref="MonitorSnapshotClause"/> for the get_active_queries page, where a monitor session that heads a blocking chain stays (as a WAITFOR head does,
@@ -327,23 +354,11 @@ SELECT
     query_hash,
     request_id
 FROM v_query_snapshots AS w
-LEFT JOIN (
-    /* (capture, session) pairs some OTHER session in the SAME capture names as its blocker. A session naming itself is not its own victim. */
-    SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session, /*SCOPE:*/ AS head_scope
-    FROM v_query_snapshots
-    WHERE server_id = $1
-    AND   collection_time > $2
-    AND   collection_time <= $3
-    AND   blocking_session_id > 0
-    AND   blocking_session_id <> session_id
-) AS h
-  ON  h.head_time = w.collection_time
-  AND h.head_session = w.session_id
-  AND h.head_scope = /*SCOPE:w.*/
+" + SnapshotHeadsJoin("(" + SnapshotHeadsSql + ")", "w") + @"
 WHERE w.server_id = $1
 AND   w.collection_time > $2
 AND   w.collection_time <= $3" + dbClause + @"
-AND   (w.query_text IS NULL OR " + PerformanceMonitor.Common.WaitForText.Before + "w.query_text" + PerformanceMonitor.Common.WaitForText.After + @" OR h.head_session IS NOT NULL)
+AND   " + SnapshotWaitForClause("w") + @"
 ORDER BY w.collection_time DESC, w.cpu_time_ms DESC";
         command.CommandText = ApplySessionScope(command.CommandText, perDatabase).Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 

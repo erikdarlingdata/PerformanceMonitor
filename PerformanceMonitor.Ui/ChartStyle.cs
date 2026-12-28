@@ -141,6 +141,7 @@ namespace PerformanceMonitor.Ui
             var saved = axes.Select(a => (Axis: a, a.Min, a.Max, a.TickGenerator)).ToArray();
 
             applyTheme(chart);
+            ApplyHeatmapColors(chart);
 
             foreach (var (axis, min, max, ticks) in saved)
             {
@@ -152,6 +153,26 @@ namespace PerformanceMonitor.Ui
 
         /// <inheritdoc cref="Restyle(WpfPlot, Action{WpfPlot})"/>
         public static void Restyle(WpfPlot chart) => Restyle(chart, ApplyThemeToChart);
+
+        /// <summary>
+        /// #13804: the theme colours <see cref="ApplyThemeToChart"/> does not reach: the text of a colour bar, and a heatmap's blank
+        /// cells, which are the plot's background.
+        /// </summary>
+        public static void ApplyHeatmapColors(WpfPlot chart)
+        {
+            var text = chart.Plot.Axes.Bottom.TickLabelStyle.ForeColor;
+            foreach (var colorBar in chart.Plot.Axes.GetPanels().OfType<ScottPlot.Panels.ColorBar>())
+            {
+                colorBar.LabelStyle.ForeColor = text;
+                colorBar.Axis.TickLabelStyle.ForeColor = text;
+            }
+
+            foreach (var heatmap in chart.Plot.GetPlottables<ScottPlot.Plottables.Heatmap>())
+            {
+                heatmap.NaNCellColor = chart.Plot.DataBackground.Color;
+                heatmap.Update(); // the blank cells are pixels of the heatmap's bitmap
+            }
+        }
 
         /// <summary>
         /// Minimal chrome for simple single-series charts (the history dialogs): backgrounds, axis, grid, tick label and legend

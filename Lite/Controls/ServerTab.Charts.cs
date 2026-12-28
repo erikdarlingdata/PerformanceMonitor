@@ -935,7 +935,7 @@ public partial class ServerTab : UserControl
         LockWaitTrendChart.Refresh();
     }
 
-    internal void UpdateBlockingTrendChart(List<TrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    internal void UpdateBlockingTrendChart(List<TrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(BlockingTrendChart);
         ApplyTheme(BlockingTrendChart);
@@ -975,39 +975,11 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        /* Build arrays with zero baseline between data points for spike effect */
-        var expandedTimes = new List<double>();
-        var expandedCounts = new List<double>();
-
-        /* Add zero at start */
-        expandedTimes.Add(rangeStart.ToOADate());
-        expandedCounts.Add(0);
-
-        foreach (var point in data.OrderBy(d => d.Time))
-        {
-            var time = point.Time.ToOADate();
-            /* Go to zero just before the spike */
-            expandedTimes.Add(time - 0.0001);
-            expandedCounts.Add(0);
-            /* Spike up */
-            expandedTimes.Add(time);
-            expandedCounts.Add(point.Count);
-            /* Back to zero just after */
-            expandedTimes.Add(time + 0.0001);
-            expandedCounts.Add(0);
-        }
-
-        /* Add zero at end */
-        expandedTimes.Add(rangeEnd.ToOADate());
-        expandedCounts.Add(0);
-
-        var plot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(BlockingTrendChart.Plot.Add.Scatter(expandedTimes.ToArray(), expandedCounts.ToArray()), expandedTimes[2]); /* synthetic spike baseline (±0.0001d offsets), NOT a cadence series - gap-breaking would lock onto the artificial deltas (#1944 review) */
+        var plot = PerformanceMonitor.Ui.EventSeries.Add(BlockingTrendChart.Plot, data.Select(d => (d.Time, (double)d.Count)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Blocking"), dots: false);
         /* #7219: the read counts blocked-process reports, or DMV snapshot rows when the window holds no reports, so the legend, hover
            and axis name the arm that answered. The axis title stays short (the legend has the width): three star-height charts stack here. */
         var sources = data.Select(d => d.Source).ToList();
         plot.LegendText = PerformanceMonitor.Ui.BlockingTrendLabels.LegendFor(sources);
-        plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Blocking"));
-        plot.MarkerSize = 0; /* No markers, just lines */
         if (_blockingTrendHover != null) _blockingTrendHover.Unit = PerformanceMonitor.Ui.BlockingTrendLabels.UnitFor(sources);
         _blockingTrendHover?.Add(plot, PerformanceMonitor.Ui.BlockingTrendLabels.HoverNameFor(sources));
 
@@ -1021,7 +993,7 @@ public partial class ServerTab : UserControl
         BlockingTrendChart.Refresh();
     }
 
-    internal void UpdateDeadlockTrendChart(List<TrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    internal void UpdateDeadlockTrendChart(List<TrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(DeadlockTrendChart);
         ApplyTheme(DeadlockTrendChart);
@@ -1061,36 +1033,8 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        /* Build arrays with zero baseline between data points for spike effect */
-        var expandedTimes = new List<double>();
-        var expandedCounts = new List<double>();
-
-        /* Add zero at start */
-        expandedTimes.Add(rangeStart.ToOADate());
-        expandedCounts.Add(0);
-
-        foreach (var point in data.OrderBy(d => d.Time))
-        {
-            var time = point.Time.ToOADate();
-            /* Go to zero just before the spike */
-            expandedTimes.Add(time - 0.0001);
-            expandedCounts.Add(0);
-            /* Spike up */
-            expandedTimes.Add(time);
-            expandedCounts.Add(point.Count);
-            /* Back to zero just after */
-            expandedTimes.Add(time + 0.0001);
-            expandedCounts.Add(0);
-        }
-
-        /* Add zero at end */
-        expandedTimes.Add(rangeEnd.ToOADate());
-        expandedCounts.Add(0);
-
-        var plot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(DeadlockTrendChart.Plot.Add.Scatter(expandedTimes.ToArray(), expandedCounts.ToArray()), expandedTimes[2]); /* synthetic spike baseline (±0.0001d offsets), NOT a cadence series - gap-breaking would lock onto the artificial deltas (#1944 review) */
+        var plot = PerformanceMonitor.Ui.EventSeries.Add(DeadlockTrendChart.Plot, data.Select(d => (d.Time, (double)d.Count)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Deadlocks"), dots: false);
         plot.LegendText = "Deadlocks";
-        plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Deadlocks"));
-        plot.MarkerSize = 0; /* No markers, just lines */
         _deadlockTrendHover?.Add(plot, "Deadlocks");
 
         DeadlockTrendChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);

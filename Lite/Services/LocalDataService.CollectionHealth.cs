@@ -1166,37 +1166,46 @@ LIMIT $3";
 
     /// <summary>When a collector ran in the window, and in which of those runs it looked at the server: the ones
     /// <see cref="CollectorWatchRules.GoodRunPredicateSql"/> calls good (#13614).</summary>
-    public async Task<PerformanceMonitor.Ui.StripRuns> GetStripRunsAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc)
+    public async Task<PerformanceMonitor.Ui.StripRuns> GetStripRunsAsync(int serverId, string collectorName, DateTime startUtc, DateTime endUtc) =>
+        (await GetStripRunsAsync(serverId, [collectorName], startUtc, endUtc))[collectorName];
+
+    /// <summary><see cref="GetStripRunsAsync(int, string, DateTime, DateTime)"/> for several collectors in one read of the log. Every name has an entry.</summary>
+    public async Task<IReadOnlyDictionary<string, PerformanceMonitor.Ui.StripRuns>> GetStripRunsAsync(
+        int serverId, IReadOnlyList<string> collectorNames, DateTime startUtc, DateTime endUtc)
     {
         /* #7256: as in the log read below, the view would open every Parquet file of the table. */
         return await ReadWindowSkippingEmptyArchiveAsync("collection_log", "collection_time", startUtc, ReadAsync, System.Threading.CancellationToken.None);
 
-        async Task<PerformanceMonitor.Ui.StripRuns> ReadAsync(string relation)
+        async Task<IReadOnlyDictionary<string, PerformanceMonitor.Ui.StripRuns>> ReadAsync(string relation)
         {
             using var connection = await OpenConnectionAsync();
             using var command = connection.CreateCommand();
             command.CommandText = $@"
-SELECT collection_time, ({CollectorWatchRules.GoodRunPredicateSql}) IS TRUE AS looked
+SELECT collection_time, ({CollectorWatchRules.GoodRunPredicateSql}) IS TRUE AS looked, collector_name
 FROM {relation}
 WHERE server_id = $1
-AND   collector_name = $2
-AND   collection_time > $3
-AND   collection_time <= $4";
+AND   collection_time > $2
+AND   collection_time <= $3
+AND   collector_name IN ({string.Join(", ", collectorNames.Select((_, i) => $"${i + 4}"))})";
 
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            command.Parameters.Add(new DuckDBParameter { Value = collectorName });
             command.Parameters.Add(new DuckDBParameter { Value = startUtc });
             command.Parameters.Add(new DuckDBParameter { Value = endUtc });
+            foreach (var name in collectorNames)
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = name });
+            }
 
-            var (looked, all) = (new List<DateTime>(), new List<DateTime>());
+            var runs = collectorNames.ToDictionary(name => name, _ => (Looked: new List<DateTime>(), All: new List<DateTime>()));
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
+                var (looked, all) = runs[reader.GetString(2)];
                 all.Add(reader.GetDateTime(0));
                 if (reader.GetBoolean(1)) looked.Add(reader.GetDateTime(0));
             }
 
-            return new(looked, all);
+            return runs.ToDictionary(r => r.Key, r => new PerformanceMonitor.Ui.StripRuns(r.Value.Looked, r.Value.All));
         }
     }
 

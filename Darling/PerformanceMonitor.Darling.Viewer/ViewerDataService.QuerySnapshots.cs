@@ -138,9 +138,29 @@ public sealed partial class ViewerDataService
     private const int MaxLatestQuerySnapshotRows = 1000;
 
     /// <summary>
+    /// The head blockers of the window $1/$2/$3: each (capture, session) another session of the SAME capture names as its blocker.
+    /// Materialized, so a read that names it once still reads the window for it once and not once for each row.
+    /// </summary>
+    private static readonly string HeadBlockersCte = $"""
+        heads AS MATERIALIZED (
+            SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session, {SnapshotSessionScope.Of("")} AS head_scope
+            FROM query_snapshots
+            WHERE server_id = $1
+            AND   collection_time > $2
+            AND   collection_time <= $3
+            AND   blocking_session_id > 0
+            AND   blocking_session_id <> session_id
+        )
+        """;
+
+    /// <summary>The <c>WAITFOR</c> rule of the grid, its strip and the wait drill-down (#13804): a head blocker stays. Needs <see cref="HeadBlockersCte"/>.</summary>
+    private static readonly string WaitForClause =
+        $"(query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After} OR (collection_time, session_id, {SnapshotSessionScope.Of("")}) IN (SELECT head_time, head_session, head_scope FROM heads))";
+
+    /// <summary>
     /// The rows of the Active-Queries grid population: window $1/$2/$3, database filter $4, include-monitor switch $5, and the
-    /// <c>WAITFOR</c> trim over the head blockers (<c>heads</c> in <see cref="LatestQuerySnapshotsSql"/>). The count, the page and the scan of the page's
-    /// wide columns all take their rows through this one text, so they agree on the population. A head blocker is a membership test on the narrow
+    /// <c>WAITFOR</c> trim over the head blockers (<see cref="HeadBlockersCte"/>). The count, the page, the scan of the page's
+    /// wide columns and the strip all take their rows through this one text, so they agree on the population. A head blocker is a membership test on the narrow
     /// <c>heads</c> keys, not a join, so the planner cannot hash or sort the window's wide rows to join them.
     /// </summary>
     private static readonly string QuerySnapshotPopulation = $"""
@@ -150,7 +170,7 @@ public sealed partial class ViewerDataService
         AND   collection_time <= $3
         AND   ($4::text[] IS NULL OR database_name = ANY($4))
         AND   ($5::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
-        AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After} OR (collection_time, session_id, {SnapshotSessionScope.Of("")}) IN (SELECT head_time, head_session, head_scope FROM heads))
+        AND   {WaitForClause}
         """;
 
     /// <summary>
@@ -170,15 +190,7 @@ public sealed partial class ViewerDataService
         $"{PerformanceMonitor.Common.WaitDrillDownHelper.SortColumn(sortProperty)} DESC NULLS LAST, collection_time DESC, session_id, request_id");
 
     private static string QuerySnapshotPageSql(string order) => $"""
-        WITH heads AS (
-            SELECT DISTINCT collection_time AS head_time, blocking_session_id AS head_session, {SnapshotSessionScope.Of("")} AS head_scope
-            FROM query_snapshots
-            WHERE server_id = $1
-            AND   collection_time > $2
-            AND   collection_time <= $3
-            AND   blocking_session_id > 0
-            AND   blocking_session_id <> session_id
-        ),
+        WITH {HeadBlockersCte},
         matched_count AS (
             SELECT COUNT(*) AS total_count
             {QuerySnapshotPopulation}
@@ -338,6 +350,7 @@ public sealed partial class ViewerDataService
     /// (#4884). The column stays bare in the predicate. $1 server_id, $2 window start, $3 window end (naive UTC), $4 wait_type.
     /// </summary>
     public static readonly string QuerySnapshotsByWaitTypeSql = $"""
+        WITH {HeadBlockersCte}
         SELECT
         {QuerySnapshotColumns}
         FROM query_snapshots
@@ -347,7 +360,7 @@ public sealed partial class ViewerDataService
         AND   ($5::text[] IS NULL OR database_name = ANY($5))
         AND   wait_type IN ($4, $4 || ' ')
         AND   {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate}
-        AND   (query_text IS NULL OR {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After})
+        AND   {WaitForClause}
         ORDER BY collection_time DESC, cpu_time_ms DESC
         """;
 
@@ -553,9 +566,10 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// Active-Queries buckets for the slicer, Lite's <c>GetActiveQuerySlicerDataAsync</c> ported, at the width <see cref="SlicerBuckets"/> picks
     /// for the window ($6 minutes). The default metric is session count (Value = SessionCount).
-    /// $1 server_id, $2 window start, $3 window end (naive UTC).
+    /// $1 to $5 are the grid's (<see cref="QuerySnapshotPopulation"/>), so the strip counts the grid's sessions.
     /// </summary>
     public static readonly string ActiveQuerySlicerSql = $"""
+        WITH {HeadBlockersCte}
         SELECT
             date_bin(CAST($6 AS integer) * INTERVAL '1 minute', collection_time, {TrendBucketSql.OriginSql}) AS bucket,
             COUNT(*) AS session_count,
@@ -564,12 +578,7 @@ public sealed partial class ViewerDataService
             COALESCE(SUM(reads), 0) AS total_reads,
             COALESCE(SUM(logical_reads), 0) AS total_logical_reads,
             COALESCE(SUM(writes), 0) AS total_writes
-        FROM query_snapshots
-        WHERE server_id = $1
-        AND   collection_time > $2
-        AND   collection_time <= $3
-        AND   ($4::text[] IS NULL OR database_name = ANY($4))
-        AND   ($5::boolean OR {PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramNamePredicate})
+        {QuerySnapshotPopulation}
         GROUP BY 1
         ORDER BY bucket
         """;
