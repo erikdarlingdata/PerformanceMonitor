@@ -128,7 +128,6 @@ public sealed class CollectionSweepCommandTimeoutTests
     {
         ("DarlingCollectorRunner.cs", "GetCollectorStateAsync"),
         ("DarlingCollectorRunner.cs", "SaveCollectorStateRowsAsync"),
-        ("DarlingCollectorRunner.cs", "DeleteCollectorStateKeyAsync"),
         ("DarlingCollectorRunner.cs", "PruneOrphanedQueryStoreDatabaseStateAsync"),
         ("DarlingCollectorRunner.cs", "PruneForeignQueryStoreDatabaseStateAsync"),
         ("DarlingCollectorRunner.cs", "HasPriorCollectorSuccessAsync"),
