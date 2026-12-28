@@ -1194,7 +1194,21 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY database_id ORDER BY collection_time DES
     /// picking its own <paramref name="serverId"/> must not take. A skipped local hour moves forward and a repeated one
     /// reads as its first occurrence (<see cref="ServerClock.ToUtc"/>).
     /// </param>
-    public async Task<List<DefaultTraceEventRow>> GetDefaultTraceEventsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, ServerClock? serverClock = null)
+    public async Task<List<DefaultTraceEventRow>> GetDefaultTraceEventsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, ServerClock? serverClock = null) =>
+        (await ReadDefaultTraceEventsAsync(serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc, serverClock, newestPerEvent: null)).Rows;
+
+    /// <summary>
+    /// The Default Trace grid's read (#13918): at least the newest <paramref name="newestPerEvent"/> events of every event name,
+    /// and the names whose older events are left out. <see cref="GetDefaultTraceEventsAsync"/> reads the whole range.
+    /// </summary>
+    public Task<DefaultTraceEventPage> GetNewestDefaultTraceEventsAsync(
+        int serverId, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<string>? databaseNames,
+        ServerClock? serverClock = null, int newestPerEvent = DefaultTraceCountText.NewestPerEvent) =>
+        ReadDefaultTraceEventsAsync(serverId, hoursBack, fromDate, toDate, databaseNames, asOfUtc: null, serverClock, newestPerEvent);
+
+    private async Task<DefaultTraceEventPage> ReadDefaultTraceEventsAsync(
+        int serverId, int hoursBack, DateTime? fromDate, DateTime? toDate, IReadOnlyList<string>? databaseNames,
+        DateTime? asOfUtc, ServerClock? serverClock, int? newestPerEvent)
     {
         using var _q = TimeQuery("GetDefaultTraceEventsAsync", "v_default_trace_events significant-set read");
         using var connection = await OpenConnectionAsync();
@@ -1205,7 +1219,7 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY database_id ORDER BY collection_time DES
            pre-filters on the server-local bounds of that window widened by an hour on each side, which is
            enough to cover a daylight-saving change inside the span. Each row is then converted to UTC through
            the same clock and held to the exact window below (#4766). Bind db filter params immediately after
-           the 3 fixed params ($4+). */
+           the 3 fixed params ($4+), then the cut names and times. */
         var clock = serverClock ?? ServerTimeHelper.ActiveServerClock;
         DateTime windowStartUtc;
         DateTime windowEndUtc;
@@ -1223,6 +1237,12 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY database_id ORDER BY collection_time DES
         var startTime = clock.ToServerLocal(windowStartUtc).AddHours(-1);
         var endTime = clock.ToServerLocal(windowEndUtc).AddHours(1);
         var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
+        var cuts = newestPerEvent is { } newest
+            ? await ReadDefaultTraceCutsAsync(connection, serverId, startTime, clock.ToServerLocal(windowStartUtc), clock.ToServerLocal(windowEndUtc), dbClause, dbValues, newest)
+            : [];
+        var firstCutParameter = 4 + dbValues.Count;
+        var cutClause = string.Concat(cuts.Select((_, i) =>
+            $"\nAND   NOT (event_name IS NOT DISTINCT FROM ${firstCutParameter + (2 * i)} AND event_time < ${firstCutParameter + (2 * i) + 1})"));
 
         /* #5644 W6: DISTINCT drops the stored copies of one event (the Begin and Commit rows of a DDL that an older
            build kept, and an event re-stored by the datetime watermark round trip): a copy repeats every column
@@ -1252,7 +1272,7 @@ SELECT DISTINCT
 FROM v_default_trace_events
 WHERE server_id = $1
 AND   event_time >= $2
-AND   event_time <= $3" + dbClause + @"
+AND   event_time <= $3" + dbClause + cutClause + @"
 ORDER BY event_time DESC";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -1260,6 +1280,11 @@ ORDER BY event_time DESC";
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        foreach (var cut in cuts)
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = cut.EventName });
+            command.Parameters.Add(new DuckDBParameter { Value = cut.CompleteSince });
+        }
 
         var rows = new List<DefaultTraceEventRow>();
         using var reader = await command.ExecuteReaderAsync();
@@ -1295,6 +1320,60 @@ ORDER BY event_time DESC";
                 reader.IsDBNull(13) ? null : reader.GetString(13)));    /* filename */
         }
 
-        return rows;
+        /* A cut at or before the window's start leaves nothing of the window out. */
+        return new DefaultTraceEventPage(rows, cuts
+            .Select(c => new DefaultTraceEventCut(c.EventName, clock.ToUtc(c.CompleteSince), clock.ToUtc(c.First)))
+            .Where(c => c.CompleteSinceUtc > windowStartUtc)
+            .ToList());
+    }
+
+    /// <summary>
+    /// The event names with an older event in the window than their <paramref name="newestPerEvent"/>-th newest one (#13918), with
+    /// both times in server-local time. <paramref name="dbClause"/> numbers its parameters from $4.
+    /// </summary>
+    private static async Task<List<(string EventName, DateTime CompleteSince, DateTime First)>> ReadDefaultTraceCutsAsync(
+        LockedConnection connection, int serverId, DateTime preFilterStart, DateTime windowStart, DateTime windowEnd,
+        string dbClause, List<object> dbValues, int newestPerEvent)
+    {
+        var next = 4 + dbValues.Count;
+        using var command = connection.CreateCommand();
+        command.CommandText = $@"
+SELECT
+    event_name,
+    MIN(event_time) FILTER (WHERE newest_rank = ${next}) AS complete_since,
+    MIN(event_time) FILTER (WHERE event_time > ${next + 1}) AS first_time
+FROM
+(
+    SELECT
+        event_name,
+        event_time,
+        ROW_NUMBER() OVER (PARTITION BY event_name ORDER BY event_time DESC) AS newest_rank
+    FROM v_default_trace_events
+    WHERE server_id = $1
+    AND   event_time >= $2
+    AND   event_time <= $3
+    AND   event_name IS NOT NULL
+    AND   (event_name <> 'ErrorLog' OR severity IS NULL OR severity >= {DefaultTraceEventSignificance.SevereErrorLogMinSeverity}){dbClause}
+) AS ranked
+GROUP BY event_name
+HAVING first_time < complete_since";
+
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = preFilterStart });
+        command.Parameters.Add(new DuckDBParameter { Value = windowEnd });
+        foreach (var db in dbValues)
+            command.Parameters.Add(new DuckDBParameter { Value = db });
+        command.Parameters.Add(new DuckDBParameter { Value = newestPerEvent });
+        command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+
+        var cuts = new List<(string EventName, DateTime CompleteSince, DateTime First)>();
+        using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            cuts.Add((reader.GetString(0), reader.GetDateTime(1), reader.GetDateTime(2)));
+
+        return cuts;
     }
 }
+
+/// <summary>The Default Trace grid's events, and the kinds of event whose older ones are left out (#13918).</summary>
+public sealed record DefaultTraceEventPage(List<DefaultTraceEventRow> Rows, IReadOnlyList<DefaultTraceEventCut> Cuts);

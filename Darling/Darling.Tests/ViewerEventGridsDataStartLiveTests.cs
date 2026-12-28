@@ -175,7 +175,7 @@ public sealed class ViewerSystemEventsDataStartLiveTests
                     banner, Task.FromResult(coverage), "Long Queries", Start, completions.Select(r => r.EventTime), ViewerDataService.LongQueriesRowCap));
             }
 
-            var trace = await _viewer.GetDefaultTraceEventsAsync(serverId, Start, End, cancellationToken: ct);
+            var trace = (await _viewer.GetDefaultTraceEventsAsync(serverId, Start, End, cancellationToken: ct)).Rows;
             Assert.NotEmpty(trace);
             return QueryGridSeed.ReadBanner(banner => ViewerServerTab.ShowEventDataStartAsync(
                 banner, Task.FromResult(coverage), "Default Trace", Start, trace.Select(r => r.EventTimeUtc)));

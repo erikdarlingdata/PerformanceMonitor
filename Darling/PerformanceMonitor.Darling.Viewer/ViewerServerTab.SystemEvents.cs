@@ -302,11 +302,16 @@ public partial class ViewerServerTab
         var dataStartTask = Timed(timer, "Default Trace data start read", _dataService.GetDefaultTraceDataStartAsync(_server.ServerId, startUtc, endUtc));
         var dataReadTask = Timed(timer, "Default Trace read", _dataService.GetDefaultTraceEventsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Default Trace");
-        var data = dataReadTask.Result;
+        var page = dataReadTask.Result;
+        var data = page.Rows;
         ClientStep(timer, "Default Trace grid build", () => _seDefaultTraceFilterMgr!.UpdateData(data));
-        await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "Default Trace", startUtc, data.Select(r => r.EventTimeUtc));
+        /* A cut kind's oldest event is in the store though not in the grid, so the data starts there. */
+        await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "Default Trace", startUtc,
+            data.Select(r => r.EventTimeUtc).Concat(page.Cuts.Select(c => (DateTime?)c.FirstUtc)));
         await ShowEmptyRangeAsync(DefaultTraceNoDataMessage, "default_trace_events", data.Count, startUtc, endUtc);
-        DefaultTraceCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
+        DefaultTraceCountIndicator.Text = PerformanceMonitor.Common.DefaultTraceCountText.For(data.Count, page.Cuts);
+        DefaultTraceCountIndicator.ToolTip = PerformanceMonitor.Common.DefaultTraceCountText.ToolTip(
+            page.Cuts, t => ViewerTimeHelper.FormatForDisplay(t, "yyyy-MM-dd HH:mm:ss"));
     }
 
     /// <summary>
