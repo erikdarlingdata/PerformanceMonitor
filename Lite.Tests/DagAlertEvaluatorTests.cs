@@ -329,6 +329,27 @@ public class DagAlertEvaluatorTests
         Assert.Equal(DagAlertPolicy.LinkReconnectedMetric, ended.MetricName);
     }
 
+    /* The database rows can be stored before the first link row that has a URL. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AlertsOpenedBeforeTheUrlIsKnown_EndOnceItIs(bool linkRowWithoutAUrl)
+    {
+        var e = new DagAlertEvaluator();
+
+        if (linkRowWithoutAUrl)
+        {
+            Assert.False(Assert.Single(Links(e, PrimaryServerId, PrimaryView("DISCONNECTED"), null, null)).IsResolution);
+        }
+
+        Assert.False(Assert.Single(e.EvaluateLag(PrimaryServerId, Lag(900), 300, null)).IsResolution);
+        var links = Links(e, PrimaryServerId, PrimaryView(endpoint: MemberUrl), null, null);
+        var lag = Assert.Single(e.EvaluateLag(PrimaryServerId, Lag(1), 300, null));
+
+        Assert.Equal(linkRowWithoutAUrl ? new[] { DagAlertPolicy.LinkReconnectedMetric } : Array.Empty<string>(), links.Select(a => a.MetricName));
+        Assert.Equal(DagAlertPolicy.LagRecoveredMetric, lag.MetricName);
+    }
+
     /// <summary>The views after the distributed group failed over: the old primary has only its own row, the new one has both.</summary>
     private static (DagLinkReading[] Old, DagLinkReading[] New) AfterFailover(string disconnectedMember) =>
     (
