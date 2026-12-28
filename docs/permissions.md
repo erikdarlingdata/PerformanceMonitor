@@ -296,7 +296,7 @@ GRANT ALTER ANY DATABASE EVENT SESSION TO [YourLogin];
 
 The third grant, `ALTER ANY DATABASE EVENT SESSION`, lets the monitor create its Extended Events sessions in the database. Without it, the Extended Events collectors have no session to read.
 
-On the Basic, S0 and S1 service objectives and in elastic pools, Azure lets only an administrator or a member of the `##MS_ServerStateReader##` server role read [`sys.dm_os_waiting_tasks`](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-objects/sys-dm-os-waiting-tasks-transact-sql). There the `waiting_tasks` and `dmv_blocking_snapshot` collectors need a server login in that role. The steps below create one.
+Azure restricts one view on the Basic, S0 and S1 service objectives and in elastic pools. There only an administrator or a member of the `##MS_ServerStateReader##` server role can read [`sys.dm_os_waiting_tasks`](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-objects/sys-dm-os-waiting-tasks-transact-sql). On these databases the `waiting_tasks` and `dmv_blocking_snapshot` collectors need a server login in that role. The steps below create one.
 
 The contained user cannot read the tempdb space DMVs, and no grant changes that. The `tempdb_stats` collector is refused on every run, and Collection Health shows `NO_PERMISSIONS` for it. A contained user also cannot be put in the server role that can read them, `##MS_ServerStateReader##`. To collect tempdb data, use a server login instead:
 
