@@ -53,6 +53,7 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task<string?> RefreshLatchSpinlockAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var failed = new TabReadFailures();
+        var unjudged = new List<DataGrid>();
         try
         {
             var latchTrendTask = Helpers.MethodProfiler.TimeAsync("LatchSpinlock.LatchTrend", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetLatchStatsTrendAsync(_serverId, hoursBack, fromDate, toDate), failed.Of("the latch wait trend"))));
@@ -70,6 +71,8 @@ public partial class ServerTab : UserControl
             BlankUntilJudged(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count ?? 0, range);
             _latchRangeJudged = null;
             _spinlockStatsFilterMgr!.UpdateData(spinlockSnapshotTask.Result ?? []);
+            if (latchSnapshotTask.Result is { Count: 0 }) unjudged.Add(LatchStatsGrid);
+            if (spinlockSnapshotTask.Result is { Count: 0 }) unjudged.Add(SpinlockStatsGrid);
             /* Said before the coverage notes, whose reads can fail too, and again after them. */
             void Failed()
             {
@@ -87,11 +90,13 @@ public partial class ServerTab : UserControl
             var latchWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.LatchStats, LatchStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, latchTrendRows);
             ShowEmptyChartWatched(LatchStatsChart, LatchStatsWindowTruncatedBanner, latchTrendRows == 0, latchWatched);
             ShowEmptySnapshotWatched(LatchStatsGrid, latchSnapshotTask.Result?.Count ?? 0, latchWatched);
+            unjudged.Remove(LatchStatsGrid);
 
             var spinlockTrendRows = spinlockTrendTask.Result?.Count ?? 0;
             var spinlockWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.SpinlockStats, SpinlockStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, spinlockTrendRows);
             ShowEmptyChartWatched(SpinlockStatsChart, SpinlockStatsWindowTruncatedBanner, spinlockTrendRows == 0, spinlockWatched);
             ShowEmptySnapshotWatched(SpinlockStatsGrid, spinlockSnapshotTask.Result?.Count ?? 0, spinlockWatched);
+            unjudged.Remove(SpinlockStatsGrid);
             _latchRangeJudged = range;
             Failed();
             return failed.First;
@@ -99,12 +104,9 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             var failure = LogReadFailure("the Latches & Spinlocks tab", ex);
-            foreach (var grid in new[] { LatchStatsGrid, SpinlockStatsGrid })
+            foreach (var grid in unjudged)
             {
-                if (PerformanceMonitor.Ui.EmptyState.GetText(grid) == NotJudgedText)
-                {
-                    ShowEmptySnapshotWatched(grid, grid.Items.Count, PerformanceMonitor.Common.WatchVerdict.Unknown);
-                }
+                ShowEmptySnapshotWatched(grid, 0, PerformanceMonitor.Common.WatchVerdict.Unknown);
             }
 
             return failed.First ?? failure;
