@@ -112,6 +112,8 @@ public partial class DuckDbInitializer
             return null;
         }
 
+        /* #13886: only the waits end with the scope. The shared read itself runs outside it (ArchiveWatermarkCache). */
+        var wait = ReadScope.Effective(cancellationToken);
         try
         {
             var generation = ArchiveViewGeneration;
@@ -127,7 +129,7 @@ public partial class DuckDbInitializer
                 ReadLockWaitTally.Current?.RecordArchiveFiles(ArchiveParquetFileCount(table));
                 var timer = Helpers.QueryExecutionContext.CurrentPhases;
                 var started = System.Diagnostics.Stopwatch.GetTimestamp();
-                using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(cancellationToken);
+                using var slot = await (limiter ?? ArchiveReadLimiter.Shared).EnterAsync(wait);
                 timer?.Add(ReadPhaseTimer.ArchiveSlotWait, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 using var connection = open is not null
                     ? await open(timer, cancellationToken)
@@ -143,7 +145,7 @@ public partial class DuckDbInitializer
                 return new ArchiveSpan(
                     reader.IsDBNull(0) ? null : reader.GetDateTime(0),
                     reader.IsDBNull(1) ? null : reader.GetDateTime(1));
-            }, variant: 0, cancellationToken);
+            }, variant: 0, wait);
             return (ArchiveSpan?)span;
         }
         catch (OperationCanceledException)
