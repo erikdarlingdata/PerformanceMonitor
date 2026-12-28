@@ -131,14 +131,18 @@ public static class OverviewCardView
 
     /// <summary>
     /// The line beside the toggle, or null when nothing narrows the grid. A search that emptied the grid says so and must
-    /// not fall through to the all-clear.
+    /// not fall through to the all-clear. Neither may an empty grid while a part of the cards is still being read (<paramref name="stillReading"/>).
     /// </summary>
     public static string? CountText(
-        IReadOnlyList<ServerSummaryItem> cards, int shown, bool attentionOnly, string? search)
+        IReadOnlyList<ServerSummaryItem> cards, int shown, bool attentionOnly, string? search, bool stillReading = false)
     {
         ArgumentNullException.ThrowIfNull(cards);
 
         var searching = ServerOverviewFilter.Normalize(search) is not null;
+        if (stillReading && attentionOnly && shown == 0 && !searching && cards.Count > 0)
+        {
+            return "No server needs attention so far.";
+        }
 
         if (!searching)
         {
@@ -162,7 +166,7 @@ public static class OverviewCardView
            whole fleet, so that case gets its own sentence. */
         if (attentionOnly && Project(cards, attentionOnly: false, search).Count > 0)
         {
-            return "No server matching the search needs attention.";
+            return stillReading ? "No server matching the search needs attention so far." : "No server matching the search needs attention.";
         }
 
         return ServerOverviewFilter.NoMatchText;

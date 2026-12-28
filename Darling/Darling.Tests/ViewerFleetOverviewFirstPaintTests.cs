@@ -489,7 +489,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
         Assert.Null(shown[0].Chips[2]);
         Assert.Null(shown[0].Chips[3]);
         Assert.Equal(1, shown[0].Attention);
-        Assert.Empty(shown[0].Loading);
+        Assert.Equal(["database protection"], shown[0].Loading);
         read.SetResult(Protection("old", 1, 2));
         await load;
         Assert.Equal(2, shown[^1].Attention);
@@ -503,6 +503,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
 
         var (load, read, shown) = HeldLoad(servers, kept);
         Assert.Equal(2, shown[0].Attention);
+        Assert.Empty(shown[0].Loading);
         read.SetResult(Protection("new", 1));
         await load;
 
@@ -548,6 +549,24 @@ public sealed class ViewerFleetOverviewFirstPaintTests
 
         await load;
         Assert.Empty(shown[^1].Loading);
+    }
+
+    [Fact]
+    public async Task OnTheFirstOpen_ThePartIsNamedBeforeTheReadCardsArePainted()
+    {
+        var servers = Fleet();
+        var read = new TaskCompletionSource<Action<ServerSummaryItem>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (reads, _, _) = FleetReads(servers, parts: [new FleetOverviewLoad.ExtrasPart("held", _ => read.Task, _ => { }, "database protection")]);
+        var paints = new List<(bool Read, int Loading)>();
+        var loading = 0;
+
+        var load = FleetOverviewLoad.RunAsync(servers, reads, true, cards => paints.Add((cards.All(c => !c.IsLoading), loading)), _ => { }, _ => { },
+            stillReading: parts => loading = parts.Count);
+        read.SetResult(_ => { });
+        await load;
+
+        Assert.Contains(paints, p => p.Read);
+        Assert.All(paints.Where(p => p.Read), p => Assert.Equal(1, p.Loading));
     }
 
     [Fact]

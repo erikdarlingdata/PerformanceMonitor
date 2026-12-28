@@ -260,13 +260,14 @@ internal static class FleetOverviewLoad
             return changed;
         }
 
-        /* The parts still being read that have no earlier fact to show meanwhile. Returns whether they differ from the ones said last. */
+        /* The parts still being read that have no earlier fact for every card. Returns whether they differ from the ones said last. */
         IReadOnlyList<string> said = [];
         bool SayStillReading()
         {
             IReadOnlyList<string> now = fleet is null
                 ? []
-                : reads.Extras.Where((_, i) => !stamped.Contains(extras[i]) && earlier[i] is null).Select(part => part.Label).ToList();
+                : reads.Extras.Where((_, i) => !stamped.Contains(extras[i])
+                        && servers.Any(s => !wholeIds.Contains(s.ServerId) && earlier[i]?.Covers(s) != true)).Select(part => part.Label).ToList();
             var differs = stillReading is not null && !now.SequenceEqual(said, StringComparer.Ordinal);
             said = now;
             stillReading?.Invoke(now);
@@ -289,8 +290,10 @@ internal static class FleetOverviewLoad
                 Set(slots, indexOf[server.ServerId], fleet.Cards.TryGetValue(server.ServerId, out var card) ? card : null);
             }
 
+            wholeIds = fleet.Whole;
             if (progressive)
             {
+                SayStillReading();
                 paint?.Invoke(Snapshot(slots));
             }
 
@@ -298,7 +301,6 @@ internal static class FleetOverviewLoad
                a card that is showing keeps its values and gains these, and one failed part leaves only its own fact off. A part still reading is NOT
                waited for: the cards and the fleet totals go on without it, and its fact is stamped when it arrives (see the end of this method). A card the
                fleet read returned whole already carries them. */
-            wholeIds = fleet.Whole;
             StampFinishedParts();
 
             /* #13911: a part still reading shows its last good fact until it ends, on the servers that fact was read for. */
@@ -312,6 +314,7 @@ internal static class FleetOverviewLoad
 
             if (progressive)
             {
+                SayStillReading();
                 paint?.Invoke(Snapshot(slots));
             }
         }

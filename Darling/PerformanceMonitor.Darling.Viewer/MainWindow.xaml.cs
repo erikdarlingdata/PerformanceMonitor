@@ -1984,15 +1984,17 @@ public partial class MainWindow : Window
     private void ApplyOverviewAttentionCount(int shown)
     {
         var search = OverviewSearchBox?.Text;
-        var text = OverviewCardView.CountText(_overviewCards, shown, _overviewAttentionOnly, search);
+        var stillReading = FleetStillReadingText.Text.Length > 0;
+        var text = OverviewCardView.CountText(_overviewCards, shown, _overviewAttentionOnly, search, stillReading);
         if (text is not null)
         {
             OverviewAttentionCountText.Text = text;
             /* A search's own sentence ("No server matches the search.") is neither a count of problems nor an
-               all-clear, so it is neutral; the attention sentences keep their colour-follows-the-sentence rule. */
+               all-clear, so it is neutral, as is an empty grid whose facts are still being read. The attention sentences
+               keep their colour-follows-the-sentence rule. */
             OverviewAttentionCountText.SetResourceReference(
                 ForegroundProperty,
-                OverviewCardView.IsSearchLine(shown, _overviewAttentionOnly, search, _overviewCards.Count)
+                OverviewCardView.IsSearchLine(shown, _overviewAttentionOnly, search, _overviewCards.Count) || (stillReading && shown == 0)
                     ? "ForegroundMutedBrush"
                     : shown > 0 ? "WarningBrush" : "SuccessBrush");
             OverviewAttentionCountText.Visibility = Visibility.Visible;

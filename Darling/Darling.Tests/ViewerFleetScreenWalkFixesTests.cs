@@ -236,10 +236,12 @@ public sealed class ViewerFleetScreenWalkFixesTests : IDisposable
     [Fact]
     public void Rollup_WithAPartStillBeingRead_DoesNotClaimAllHealthy()
     {
-        var rollup = OverviewCardView.BuildRollup(new List<ServerSummaryItem> { Healthy("prod-a", 1) }, new FleetTotals(), registeredCount: 1, search: null);
+        var cards = new List<ServerSummaryItem> { Healthy("prod-a", 1) };
+        var rollup = OverviewCardView.BuildRollup(cards, new FleetTotals(), registeredCount: 1, search: null);
 
         Assert.True(OverviewCardView.ShowsAllClear(rollup));
         Assert.False(OverviewCardView.ShowsAllClear(rollup, stillReading: true));
+        Assert.DoesNotContain("healthy", OverviewCardView.CountText(cards, shown: 0, attentionOnly: true, search: null, stillReading: true), StringComparison.Ordinal);
     }
 
     [Fact]
