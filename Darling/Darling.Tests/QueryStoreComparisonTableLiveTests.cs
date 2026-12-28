@@ -751,6 +751,61 @@ WHERE server_id = @server_id AND query_id % 3 = 0", ct, ("server_id", ServerId))
     }
 
     /// <summary>
+    /// #13931: the window names a compared database with a skipped range in either period, also one without a row, and stays the same window. A range between
+    /// the periods, one after a late database's own window, or one the backfill has read names none.
+    /// </summary>
+    [Fact]
+    public async Task TheWindow_NamesTheDatabasesWithASkippedRange_InEitherPeriod()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #13931 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseCs!, 60, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var end = SteadyQueryStoreSeed.PickedEnd;
+
+        Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> WindowAsync(IReadOnlyList<string>? databases = null) =>
+            viewer.ResolveFinishedQueryStoreWindowAsync(SteadyQueryStoreSeed.ServerId, end.AddHours(-4), end, 1, databases, ct);
+
+        var whole = await WindowAsync();
+        Assert.True(whole.HasInterval);
+        Assert.Empty(whole.Skipped);
+        Assert.Equal("", whole.SkippedNote);
+
+        async Task AssertSkippedAsync(string[] expected, string database, DateTime from, DateTime to, IReadOnlyList<string>? databases = null)
+        {
+            await SteadyQueryStoreSeed.SkipAsync(connection, database, (from, to), ct);
+            var window = await WindowAsync(databases);
+            Assert.Equal(expected, window.Skipped);
+            Assert.Equal(expected.Length > 0, window.SkippedNote.Length > 0);
+            if (databases is null)
+            {
+                Assert.Equal((whole.Start, whole.End), (window.Start, window.End));
+            }
+
+            await SteadyQueryStoreSeed.SkipAsync(connection, database, null, ct);
+            Assert.Empty((await WindowAsync(databases)).Skipped);
+        }
+
+        var (inPicked, inBaseline) = (whole.Start.AddMinutes(70), whole.Start.AddDays(-1).AddMinutes(70));
+        await AssertSkippedAsync(["d"], "d", inPicked, inPicked.AddMinutes(50));
+        await AssertSkippedAsync(["d"], "d", inPicked, inPicked.AddMinutes(50), ["d"]);
+        await AssertSkippedAsync([], "d", inPicked, inPicked.AddMinutes(50), ["other"]);
+        await AssertSkippedAsync(["d"], "d", inBaseline, inBaseline.AddMinutes(50));
+        await AssertSkippedAsync([], "d", whole.End.AddDays(-1), whole.Start);
+        await AssertSkippedAsync(["norow"], "norow", inPicked, inPicked.AddMinutes(50));
+
+        await SteadyQueryStoreSeed.FailTheLastReadAsync(connection, 60, end.AddMinutes(-2), ct);
+        whole = await WindowAsync();
+        var own = Assert.Single(whole.Late);
+        Assert.True(own.End < whole.End);
+        await AssertSkippedAsync([], "d", own.End, whole.End);
+        await AssertSkippedAsync(["d"], "d", own.End.AddMinutes(-50), whole.End);
+    }
+
+    /// <summary>
     /// #13665: two databases, one read-only from noon of the current range on, then through the baseline's first part instead. Its rows are not GONE in the one
     /// and not NEW in the other, and the other database's rows are as before.
     /// </summary>

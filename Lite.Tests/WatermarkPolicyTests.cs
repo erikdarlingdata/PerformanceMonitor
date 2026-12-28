@@ -8,7 +8,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Threading.Tasks;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using Xunit;
 
 namespace Lite.Tests;
@@ -131,5 +134,20 @@ public sealed class WatermarkPolicyTests
     public void ReadFloor_OnDefault_IsNull()
     {
         Assert.Null(WatermarkPolicy.ReadFloor(default));
+    }
+
+    /// <summary>#13932: a run of this process counts its own failures, so only a note from before the process start is asked about the names it leaves out.</summary>
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(1, false)]
+    public async Task ANoteThatLeavesNamesOut_AsksForAnOlderRun_OnlyWhenItIsFromBeforeTheProcessStart(int runMinutesAfterStart, bool asks)
+    {
+        var note = string.Format(CultureInfo.InvariantCulture, PartialDatabaseFailureNote.Format, 5, 6, "A, B, C, and 2 more", "timeout");
+        Assert.True(PartialDatabaseFailureNote.LeavesOutNames(note));
+        var start = Now.AddMinutes(runMinutesAfterStart);
+        var older = Now.AddHours(-3);
+        var run = new NewestQueryStoreRun { Value = (start, note) };
+
+        Assert.Equal(asks ? older : start, await run.LastReadOfAsync("D", failing: false, Now, () => Task.FromResult<DateTime?>(older)));
     }
 }

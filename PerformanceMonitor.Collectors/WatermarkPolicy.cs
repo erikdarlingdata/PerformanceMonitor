@@ -101,10 +101,8 @@ public sealed class NewestQueryStoreRun
     public (DateTime? Start, string? Note)? Value { get; set; }
 
     /// <summary>
-    /// The start of the last run that read <paramref name="database"/>. <paramref name="runThatReadIt"/> finds the last run whose note rules a
-    /// failure of the database out. It is asked when the newest run failed on the database (<paramref name="failing"/> or its note).
-    /// <para>It is also asked when the newest run is from before <paramref name="processStart"/> and its note leaves names out, because the
-    /// failure count is empty after a restart. When no run rules a failure out, the database counts as read: it may only be idle.</para>
+    /// The start of the last run that read <paramref name="database"/>. <paramref name="runThatReadIt"/>, the last run whose note rules a failure of it out,
+    /// is asked when the newest run failed on it, or began before <paramref name="processStart"/> (the failure count is empty after a restart) with names left out.
     /// </summary>
     public async Task<DateTime?> LastReadOfAsync(string database, bool failing, DateTime processStart, Func<Task<DateTime?>> runThatReadIt)
     {
@@ -114,6 +112,7 @@ public sealed class NewestQueryStoreRun
             return await runThatReadIt();
         }
 
+        /* When no run rules a failure out, the database counts as read: it may only be idle. */
         return start < processStart && PartialDatabaseFailureNote.LeavesOutNames(note) ? await runThatReadIt() ?? start : start;
     }
 }
