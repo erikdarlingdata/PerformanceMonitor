@@ -872,7 +872,7 @@ public static class DailySummarySql
     /// The <c>queries_daily_cnt</c> CTE (day, distinct query_hash count) over the plain io daily, with the trailing comma
     /// (#11247). <paramref name="dailyTier"/> picks the window end (<c>$3</c>, or <c>$3 - 1 day</c> for the hourly tier).
     /// <paramref name="boundary"/> (day-aligned literal) limits all arms to days from it. <paramref name="before"/>
-    /// (day-aligned literal) limits the arms that read the io daily itself to the days before it.
+    /// (day-aligned literal) limits all arms to the days before it.
     /// </summary>
     private static string IoDailyCountCte(string dailyFrom, string? boundary, bool dailyTier, string? before = null)
     {
@@ -881,7 +881,7 @@ public static class DailySummarySql
         var dayStart = boundary is null ? "$2::timestamp" : $"GREATEST($2::timestamp, {boundary})";
         var bucketBound = boundary is null ? string.Empty : $" AND bucket >= {boundary}";
         var spineBound = (boundary is null ? string.Empty : $" AND g.d >= {boundary}") + (before is null ? string.Empty : $" AND g.d < {before}");
-        var storedBound = boundary is null ? string.Empty : $" AND c.bucket >= {boundary}";
+        var storedBound = (boundary is null ? string.Empty : $" AND c.bucket >= {boundary}") + (before is null ? string.Empty : $" AND c.bucket < {before}");
         var storedEnd = dailyTier ? "c.bucket < $3" : "c.bucket <= $3 - INTERVAL '1 day'";
         var liveEnd = (dailyTier ? "bucket < $3" : "bucket <= $3 - INTERVAL '1 day'") + (before is null ? string.Empty : $" AND bucket < {before}");
         var spineEnd = dailyTier ? "$3::timestamp - INTERVAL '1 microsecond'" : "$3::timestamp - INTERVAL '1 day'";

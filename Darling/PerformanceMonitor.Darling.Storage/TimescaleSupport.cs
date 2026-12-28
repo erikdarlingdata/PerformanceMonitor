@@ -1883,11 +1883,12 @@ public sealed class RollupCoverage
 
     /// <summary>
     /// #13613: the first of the newest days that the io daily <paramref name="ioDaily"/> built before its io hourly had all of
-    /// their hours, or that changed since. Null when its newest day is whole, or when <see cref="IoDailyUnsettled"/> was not read.
+    /// their hours, or that changed since. Null when its newest day is whole. Without <see cref="IoDailyUnsettled"/> only the end of
+    /// the io hourly decides. An older changed day behind a whole one is not reported: the repair that changes it rebuilds its daily.
     /// </summary>
     public DateTime? IoDailyNotWholeFrom(string ioDaily)
     {
-        if (!IoDailyUnsettled.TryGetValue(ioDaily, out var unsettled)
+        if (!TimescaleSupport.IoSupersededDailyRollups.Any(p => string.Equals(p.IoDaily, ioDaily, StringComparison.Ordinal))
             || !_ceilingsByView.TryGetValue(ioDaily, out var ceiling))
         {
             return null;
@@ -1899,6 +1900,7 @@ public sealed class RollupCoverage
             return null;
         }
 
+        var unsettled = IoDailyUnsettled.TryGetValue(ioDaily, out var ranges) ? ranges : [];
         var hoursEnd = _ceilingsByView.TryGetValue(hourly, out var held) ? held : DateTime.MaxValue;
         var end = ceiling.Date;
         while (end.AddDays(-1) >= hoursStart && (hoursEnd < end || unsettled.Any(u => u.From < end && u.To > end.AddDays(-1))))
