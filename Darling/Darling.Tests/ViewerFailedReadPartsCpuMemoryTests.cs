@@ -31,7 +31,6 @@ public sealed class ViewerFailedReadPartsCpuMemoryTests
         "SessionStatsTopAppText,SessionStatsTopHostText,SessionStatsDatabasesText,SessionStatsCollectedText,SessionsByApplicationCollectedText";
 
     [Theory]
-    [InlineData(13846101, "v_cpu_utilization_stats", ViewerServerTab.CpuInnerTabIndex, "CpuChart", "CpuSchedulerChart,CpuSchedulerGrid")]
     [InlineData(13846102, "v_cpu_scheduler_stats", ViewerServerTab.CpuInnerTabIndex, "CpuSchedulerChart,CpuSchedulerGrid", "CpuChart")]
     [InlineData(13846103, "v_tempdb_stats", ViewerServerTab.TempDbInnerTabIndex, "TempDbChart,TempDbSizeChart", "TempDbFileIoChart")]
     [InlineData(13846104, "v_file_io_stats", ViewerServerTab.TempDbInnerTabIndex, "TempDbFileIoChart", "TempDbChart,TempDbSizeChart")]
@@ -52,17 +51,22 @@ public sealed class ViewerFailedReadPartsCpuMemoryTests
             "memory_pressure_events", "plan_cache_stats", "session_stats", "session_summary_stats");
 
     [Theory]
-    [InlineData(ViewerServerTab.CpuInnerTabIndex, "")]
-    [InlineData(ViewerServerTab.MemoryInnerTabIndex, MemoryTexts)]
-    [InlineData(ViewerServerTab.SessionStatsInnerTabIndex, SessionTexts)]
-    public void AFailedRead_LeavesNoFigureInItsTexts_AndHidesNoGridThatAnswered(int tabIndex, string textNames)
+    [InlineData(ViewerServerTab.CpuInnerTabIndex, "", "CpuChart")]
+    [InlineData(ViewerServerTab.CpuInnerTabIndex, "", "CpuSchedulerChart")]
+    [InlineData(ViewerServerTab.MemoryInnerTabIndex, MemoryTexts, null)]
+    [InlineData(ViewerServerTab.SessionStatsInnerTabIndex, SessionTexts, null)]
+    public void AFailedRead_LeavesNoFigureInItsTexts_AndHidesNoGridThatAnswered(int tabIndex, string textNames, string? failedCpuChart)
     {
         RunThemed(async () =>
         {
             var tab = OpenTab(FailingStore(), new DarlingServer(13846120, "failed-read", "failed-read", true, null), tabIndex, strip: null, subTab: 0);
             tab.CpuReadsOverride = new ViewerServerTab.CpuTabReads(
-                (_, _) => Task.FromResult(new List<CpuUtilizationSample>()),
-                (_, _) => Task.FromException<List<CpuSchedulerTrendPoint>>(new TimeoutException("trend")),
+                (_, _) => failedCpuChart == "CpuChart"
+                    ? Task.FromException<List<CpuUtilizationSample>>(new TimeoutException("utilization"))
+                    : Task.FromResult(new List<CpuUtilizationSample>()),
+                (_, _) => failedCpuChart == "CpuSchedulerChart"
+                    ? Task.FromException<List<CpuSchedulerTrendPoint>>(new TimeoutException("trend"))
+                    : Task.FromResult(new List<CpuSchedulerTrendPoint>()),
                 (_, _) => Task.FromResult<CpuSchedulerSnapshot?>(new CpuSchedulerSnapshot(
                     DateTime.UtcNow, 512, 8, 8, 1, 0, 40, 1m, 2, 0, 0, 0, 1, 2, 50m, false, false, false, false,
                     1024, 512, null, false, 1, 1, 0, false)));
@@ -72,12 +76,13 @@ public sealed class ViewerFailedReadPartsCpuMemoryTests
             await tab.LoadInnerTabAsync(tabIndex, new ViewerLoadTimer(0));
 
             Assert.All(texts, text => Assert.DoesNotContain(text.Text, char.IsDigit));
-            if (tabIndex == ViewerServerTab.CpuInnerTabIndex)
+            if (failedCpuChart is not null)
             {
                 var grid = (DataGrid)tab.FindName("CpuSchedulerGrid");
                 Assert.NotEmpty(grid.Items);
                 Assert.Equal(Visibility.Visible, grid.Visibility);
-                Assert.True(Card(Chart(tab, "CpuSchedulerChart")).IsEmpty);
+                Assert.True(Card(Chart(tab, failedCpuChart)).IsEmpty);
+                Assert.NotNull(tab.PartialFailureText);
             }
 
             tab.Dispose();
