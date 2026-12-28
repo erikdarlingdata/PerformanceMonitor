@@ -2485,7 +2485,7 @@
                                             <DataTemplate>
                                                 <Grid>
                                                     <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding QueryPreview, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
-                                                    <TextBlock Text="{Binding MissingTextNote}" Foreground="{DynamicResource ForegroundMutedBrush}" TextTrimming="CharacterEllipsis" Margin="5,2" IsHitTestVisible="False"/>
+                                                    <TextBlock Style="{StaticResource MutedCellTemplateText}" Text="{Binding MissingTextNote}" TextTrimming="CharacterEllipsis" Margin="5,2" IsHitTestVisible="False"/>
                                                 </Grid>
                                             </DataTemplate>
                                         </DataGridTemplateColumn.CellTemplate>
@@ -2677,7 +2677,7 @@
                                 <DataTemplate>
                                     <Grid>
                                         <TextBlock Style="{StaticResource CellTemplateText}" Text="{Binding SampleQueryText, Converter={StaticResource OneLine}}" TextTrimming="CharacterEllipsis" Margin="5,2" ToolTip="{Binding FullQueryText}"/>
-                                        <TextBlock Text="{Binding MissingTextNote}" Foreground="{DynamicResource ForegroundMutedBrush}" TextTrimming="CharacterEllipsis" Margin="5,2" IsHitTestVisible="False"/>
+                                        <TextBlock Style="{StaticResource MutedCellTemplateText}" Text="{Binding MissingTextNote}" TextTrimming="CharacterEllipsis" Margin="5,2" IsHitTestVisible="False"/>
                                     </Grid>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>

@@ -123,6 +123,9 @@ public sealed class FinOpsWindowPickerBehaviourTests
         /* #13906: only the row with no stored text says so, with its hash. */
         Assert.Contains("not stored (0xCC)", text);
         Assert.DoesNotContain("not stored (0xAA)", text);
+        /* Copy and the column filter read that cell as empty. */
+        Assert.Equal(1, c.GetProperty("noted").GetInt32());
+        Assert.Equal("", c.GetProperty("notedReads").GetString());
         var titles = c.GetProperty("titles").EnumerateArray().Select(t => t.GetString()!).ToList();
         Assert.Contains(titles, t => t.Contains("summed across 2 databases", StringComparison.Ordinal));
         Assert.Single(titles, t => t.Contains("summed across", StringComparison.Ordinal));

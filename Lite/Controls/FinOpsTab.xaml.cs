@@ -1195,7 +1195,7 @@ public partial class FinOpsTab : UserControl
         /* Claimed after the cached repaint: a repaint reads nothing, so it must not supersede a load in flight. */
         var gen = _loads.Claim(nameof(LoadServerInventoryAsync));
         _inventoryOverlayReadStartedUtc = DateTime.UtcNow;
-        if (_serverInventoryCache == null) ShowServerInventoryMessage(ReadPart.LoadingText);
+        if (!InventoryShowsRows) ShowServerInventoryMessage(ReadPart.LoadingText);
 
         try
         {
@@ -1252,9 +1252,12 @@ public partial class FinOpsTab : UserControl
         {
             AppLogger.Error("FinOps", $"Failed to load server inventory: {ex.Message}", ex);
             if (_loads.Superseded(nameof(LoadServerInventoryAsync), gen)) return;
-            if (_serverInventoryCache == null) ShowServerInventoryMessage(FinOpsServerInventoryText.ReadFailed);
+            if (!InventoryShowsRows) ShowServerInventoryMessage(FinOpsServerInventoryText.ReadFailed);
         }
     }
+
+    /// <summary>True while the grid holds rows. A changed server list clears the cache and leaves the rows, so the cache cannot answer this.</summary>
+    private bool InventoryShowsRows => _serverInventoryFilterMgr?.UnfilteredRows is { Count: > 0 };
 
     private void ShowServerInventoryMessage(string text)
     {

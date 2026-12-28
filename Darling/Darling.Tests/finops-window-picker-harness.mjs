@@ -153,7 +153,10 @@ try {
   body = JSON.stringify({ rows: [hiRow("Zeta", 2), { ...hiRow("Solo", 1), query_hash: "0xBB" }, { ...hiRow("Old", undefined), query_hash: "0xCC", sample_query_text: "" }], hours_back: 24 });
   const rootHi = highImpact.build("srv-hi", {});
   await new Promise((r) => setTimeout(r, 20));
-  out.highImpactDatabases = { text: rootHi.textContent, titles: titles(rootHi) };
+  const { cellText, cellFilterText } = await import(pathToFileURL(path.join(scratch, "util.js")).href);
+  const cells = (node) => (node.tag === "td" ? [node] : node.children.flatMap(cells));
+  const noted = cells(rootHi).filter((td) => td.textContent.includes("not stored"));
+  out.highImpactDatabases = { text: rootHi.textContent, titles: titles(rootHi), noted: noted.length, notedReads: noted.map((td) => cellText(td) + cellFilterText(td).text).join("") };
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

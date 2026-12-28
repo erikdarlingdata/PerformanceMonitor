@@ -31,6 +31,9 @@ public sealed class ViewerFinOpsListTextTests
         Assert.Contains("0xAB", blank.MissingTextNote, StringComparison.Ordinal);
         Assert.Equal("", blank.SampleQueryText);
         Assert.NotNull(new ExpensiveQueryRow().MissingTextNote);
+        /* A batch that starts with 200 blanks has a blank preview and a stored text. */
+        Assert.Null(new ExpensiveQueryRow { QueryPreview = "   ", FullQueryText = "   SELECT 1" }.MissingTextNote);
+        Assert.Null(new HighImpactQueryRow { SampleQueryText = "   ", FullQueryText = "   SELECT 1" }.MissingTextNote);
         Assert.Null(new HighImpactQueryRow { QueryHash = "0xAB", SampleQueryText = "SELECT 1" }.MissingTextNote);
         Assert.Null(new HighImpactQueryRow { QueryHash = "0xAB", SampleQueryText = SensitiveStatements.PlaceholderText }.MissingTextNote);
     }

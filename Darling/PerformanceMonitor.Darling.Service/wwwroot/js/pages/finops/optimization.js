@@ -13,7 +13,7 @@
 
 import { VIZ } from "../../panels.js";
 import { planColumn } from "../plan-viewer.js";
-import { el, mount, loadingStrip, emptyStrip, dataClaimStrip, captionStrip, noticeStrip, readErrorStrip, errorStrip, readTool, applyFormat } from "../../util.js";
+import { el, mount, loadingStrip, emptyStrip, dataClaimStrip, captionStrip, noticeStrip, readErrorStrip, errorStrip, readTool, applyFormat, textNotStored } from "../../util.js";
 import { gatedEmptyStrip, gatedSections } from "./gate.js";
 import { finopsWindowControl } from "./window.js";
 import { checkLines, checkedTable, displayRow } from "./recommendations.js";
@@ -54,7 +54,7 @@ export const WAIT_COLUMNS = [
 
 export const QUERY_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
-  { key: "query_preview", label: "Query preview", valueList: false, blankNote: () => "Text not stored" },
+  { key: "query_preview", label: "Query preview", valueList: false, blankNote: textNotStored },
   { key: "total_cpu_ms", label: "Total CPU", format: "ms" },
   { key: "avg_cpu_ms_per_exec", label: "CPU/exec (ms)", format: "num2" },
   { key: "total_reads", label: "Total reads", format: "int" },
