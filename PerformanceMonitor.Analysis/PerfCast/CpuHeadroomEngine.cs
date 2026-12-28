@@ -697,7 +697,7 @@ public static class CpuHeadroomEngine
         return sorted[lo] + (sorted[hi] - sorted[lo]) * (rank - lo);
     }
 
-    private static double Round(double value) => Math.Round(value, 2);
+    internal static double Round(double value) => Math.Round(value, 2);
 
     private static int WeekIndex(DateTime hour, DateTime lookbackEnd, int lastWeek) =>
         Math.Min((int)Math.Floor((lookbackEnd - hour).TotalHours - 1e-9) / HoursPerWeek, lastWeek);

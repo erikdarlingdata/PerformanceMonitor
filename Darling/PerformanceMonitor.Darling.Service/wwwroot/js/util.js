@@ -119,8 +119,21 @@ export function truncate(s, max = 120) {
 const wholeTexts = new WeakMap(); // disclosure node -> { text, flat }, for one drawn with `opts.whole`
 const wholeOf = (td) => (td.firstChild && !td.firstChild.nextSibling ? wholeTexts.get(td.firstChild) : undefined);
 
-/** The text of a grid cell, for Copy: a disclosure's whole text once (#13252), else the text shown. */
+const noteCells = new WeakSet(); // cells that show a note in place of a value the row does not have
+
+/** A grid cell whose words are a note, not a value: Copy and the column filter read it as empty. */
+export function noteCell(text) {
+  const td = el("td", { class: "muted", text });
+  noteCells.add(td);
+  return td;
+}
+
+/** What a query's preview cell says when the store holds no text for it. */
+export const textNotStored = (row) => "Text not stored" + (row.query_hash ? " (" + row.query_hash + ")" : "");
+
+/** The text of a grid cell, for Copy: a disclosure's whole text once (#13252), nothing for a note, else the text shown. */
 export function cellText(td) {
+  if (noteCells.has(td)) return "";
   const whole = wholeOf(td);
   return whole ? whole.text : td.textContent;
 }
@@ -128,6 +141,7 @@ export function cellText(td) {
 /** The text of a grid cell, for the column filter: `whole` is true for a disclosure's whole text, which is given on one line, as its
  *  summary shows it. The line is made on the first read and kept, because the filter reads every row on each key press. */
 export function cellFilterText(td) {
+  if (noteCells.has(td)) return { text: "", whole: false };
   const whole = wholeOf(td);
   if (!whole) return { text: td.textContent, whole: false };
   if (whole.flat === null) whole.flat = flatText(whole.text);

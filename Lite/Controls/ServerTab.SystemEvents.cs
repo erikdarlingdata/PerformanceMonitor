@@ -187,9 +187,11 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task LoadDefaultTraceEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        var data = await Task.Run(() => _dataService.GetDefaultTraceEventsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
+        var page = await Task.Run(() => _dataService.GetNewestDefaultTraceEventsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
+        var data = page.Rows;
         _seDefaultTraceFilterMgr!.UpdateData(data);
-        DefaultTraceCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
+        DefaultTraceCountIndicator.Text = DefaultTraceCountText.For(data.Count, page.Cuts);
+        DefaultTraceCountIndicator.ToolTip = DefaultTraceCountText.ToolTip(page.Cuts, t => ServerTimeHelper.FormatServerTime(t));
         await ShowEventPanelAsync(DefaultTraceNoDataMessage, DefaultTraceWindowTruncatedBanner, QueryWindowRelation.DefaultTraceEvents, "default_trace_events", data.Count, hoursBack, fromDate, toDate);
     }
 

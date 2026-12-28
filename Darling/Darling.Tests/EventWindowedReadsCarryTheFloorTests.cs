@@ -42,7 +42,7 @@ public sealed class EventWindowedReadsCarryTheFloorTests
         { nameof(DarlingBlockingTrendReader) + "." + nameof(DarlingBlockingTrendReader.BlockingTrendSql), DarlingBlockingTrendReader.BlockingTrendSql, 2 },
         { nameof(ViewerDataService) + "." + nameof(ViewerDataService.SystemHealthEventsByTypeSql), ViewerDataService.SystemHealthEventsByTypeSql, 1 },
         { nameof(DarlingSystemHealthReader) + "." + nameof(DarlingSystemHealthReader.SystemHealthEventsByTypeSql), DarlingSystemHealthReader.SystemHealthEventsByTypeSql, 1 },
-        { nameof(ViewerDataService) + "." + nameof(ViewerDataService.DefaultTraceEventsByWindowSql), ViewerDataService.DefaultTraceEventsByWindowSql, 1 },
+        { nameof(ViewerDataService) + "." + nameof(ViewerDataService.DefaultTraceEventsByWindowSql), ViewerDataService.DefaultTraceEventsByWindowSql, 3 },
         { nameof(DarlingDefaultTraceReader) + ".EventsByWindowSql", DarlingDefaultTraceReader.EventsByWindowSql, 1 },
         { nameof(ViewerDataService) + "." + nameof(ViewerDataService.BlockingDurationStatsSql), ViewerDataService.BlockingDurationStatsSql, 2 },
         { nameof(DarlingDataReader) + "." + nameof(DarlingDataReader.BlockingDurationStatsSql), DarlingDataReader.BlockingDurationStatsSql, 2 },

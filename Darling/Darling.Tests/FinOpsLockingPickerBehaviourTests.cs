@@ -172,7 +172,7 @@ public sealed class FinOpsLockingPickerBehaviourTests
         var capped = step.GetProperty("cappedText").GetString()!;
         Assert.Contains("Orders", whole, StringComparison.Ordinal);
         Assert.DoesNotContain("Complete:", whole, StringComparison.Ordinal);
-        Assert.Contains("TRUNCATED: more than 1 indexes", capped, StringComparison.Ordinal);
+        Assert.Contains("Showing the top 1 by total lock and latch wait. More indexes have contention.", capped, StringComparison.Ordinal);
     }
 
     /* Index Analysis shares the box, so it gets the stored spelling too (#5244 L8c). Its list still comes from its own read. */

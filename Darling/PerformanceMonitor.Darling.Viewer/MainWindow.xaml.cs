@@ -1056,6 +1056,10 @@ public partial class MainWindow : Window
         {
             JobHistoryContent.BeginFirstOpen();
         }
+        else if (ReferenceEquals(MainTabs.SelectedItem, AvailabilityGroupsTabItem))
+        {
+            AvailabilityGroupsContent.BeginFirstOpen();
+        }
         else if (ReferenceEquals(MainTabs.SelectedItem, StoreHealthTabItem))
         {
             /* #8819: the cue goes up now, not when the lane gets to the load: another tab's refresh can hold the lane for seconds. */
@@ -1361,6 +1365,7 @@ public partial class MainWindow : Window
                     await PerfCastContent.RefreshAsync(replay);
                     break;
                 case TabItem tab when ReferenceEquals(tab, AvailabilityGroupsTabItem):
+                    AvailabilityGroupsContent.FirstOpenRefreshStarted();
                     await RefreshAvailabilityGroupsAsync();
                     break;
                 case TabItem tab when ReferenceEquals(tab, FinOpsTab):
@@ -1880,12 +1885,15 @@ public partial class MainWindow : Window
                 _overviewTotals = totals;
                 _overviewRegisteredCount = list.Count;
                 ApplyFleetRollup(OverviewCardView.BuildRollup(_overviewCards, totals, list.Count, OverviewSearchBox?.Text));
+                /* The first load knows the enabled count only here, and the line needs it to see that a server has no card. */
+                ApplyOverviewAttentionCount(OverviewItemsControl.Items.Count);
             },
             progressive ? _overviewFirstOpen.Take() : null,
             OverviewSlowLoadSink,
             Dispatcher,
             service.OverviewFacts,
-            parts => FleetStillReadingText.Text = FleetOverviewLoadingText.StillReading(parts));
+            parts => FleetStillReadingText.Text = FleetOverviewLoadingText.StillReading(parts),
+            parts => FleetNotReadText.Text = FleetOverviewLoadingText.NotRead(parts));
 
         SetTabStatus(OverviewTab, $"overview: refreshed {ViewerTimeHelper.RefreshedStamp()}");
     }
@@ -1909,8 +1917,10 @@ public partial class MainWindow : Window
            line rather than being silently absorbed into either the healthy or the all-clear text. */
         var stillReading = FleetStillReadingText.Text.Length > 0;
         FleetStillReadingText.Visibility = stillReading ? Visibility.Visible : Visibility.Collapsed;
+        var notRead = FleetNotReadText.Text.Length > 0;
+        FleetNotReadText.Visibility = notRead ? Visibility.Visible : Visibility.Collapsed;
         FleetUnknownStatusText.Visibility = rollup.UnknownCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-        FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup, stillReading) ? Visibility.Visible : Visibility.Collapsed;
+        FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup, stillReading, notRead) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>#11954: shows the cards the first load has so far. The first set (all placeholders) paints at once; each filled card after that
@@ -1962,6 +1972,8 @@ public partial class MainWindow : Window
         OverviewLoadingText.Visibility = Visibility.Collapsed;
         OverviewItemsControl.ItemsSource = null;
         FleetRollupContainer.Visibility = Visibility.Collapsed;
+        FleetStillReadingText.Text = string.Empty;
+        FleetNotReadText.Text = string.Empty;
         ApplyOverviewAttentionCount(shown: 0);
     }
 
@@ -1999,16 +2011,17 @@ public partial class MainWindow : Window
     {
         var search = OverviewSearchBox?.Text;
         var stillReading = FleetStillReadingText.Text.Length > 0;
-        var text = OverviewCardView.CountText(_overviewCards, shown, _overviewAttentionOnly, search, stillReading);
+        var notRead = OverviewCardView.NotAllRead(FleetNotReadText.Text.Length > 0, _overviewCards.Count, _overviewRegisteredCount);
+        var text = OverviewCardView.CountText(_overviewCards, shown, _overviewAttentionOnly, search, stillReading, notRead);
         if (text is not null)
         {
             OverviewAttentionCountText.Text = text;
             /* A search's own sentence ("No server matches the search.") is neither a count of problems nor an
-               all-clear, so it is neutral, as is an empty grid whose facts are still being read. The attention sentences
+               all-clear, so it is neutral, as is an empty grid whose facts are still being read or could not be. The attention sentences
                keep their colour-follows-the-sentence rule. */
             OverviewAttentionCountText.SetResourceReference(
                 ForegroundProperty,
-                OverviewCardView.IsSearchLine(shown, _overviewAttentionOnly, search, _overviewCards.Count) || (stillReading && shown == 0)
+                OverviewCardView.IsSearchLine(shown, _overviewAttentionOnly, search, _overviewCards.Count) || ((stillReading || notRead) && shown == 0)
                     ? "ForegroundMutedBrush"
                     : shown > 0 ? "WarningBrush" : "SuccessBrush");
             OverviewAttentionCountText.Visibility = Visibility.Visible;

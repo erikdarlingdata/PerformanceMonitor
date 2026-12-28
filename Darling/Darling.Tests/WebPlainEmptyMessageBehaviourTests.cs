@@ -571,7 +571,7 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         var message = r.GetProperty("trendMessage").GetString()!;
 
         var wait = Bodies(r, "waitTrendEmpty");
-        Assert.StartsWith("No samples for this wait event in this window.", wait[0], StringComparison.Ordinal);
+        Assert.StartsWith("No waits recorded for this event in this window.", wait[0], StringComparison.Ordinal);
         Assert.Contains(message, wait[0], StringComparison.Ordinal);
 
         var duration = Bodies(r, "durationTrendEmpty");

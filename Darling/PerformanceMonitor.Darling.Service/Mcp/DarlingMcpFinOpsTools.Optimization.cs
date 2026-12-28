@@ -136,7 +136,7 @@ public sealed partial class DarlingMcpFinOpsTools
             avg_reads_per_exec = TrendPayloads.RoundRate(r.AvgReadsPerExec, 2),
             executions = r.Executions,
             /* #5320: judged on the whole statement, then cut to the 200 characters the SQL preview carries. */
-            query_preview = McpHelpers.StatementPreview(r.FullQueryText, 200),
+            query_preview = McpHelpers.StatementPreview(r.FullQueryText?.TrimStart(), 200),
             has_plan = r.QueryPlanXml != null,
             query_hash = r.QueryHash,
             est_cost_usd = OptimizationCostShare(r.TotalCpuMs, r.WindowCpuMs, monthly, FinOpsCost.QueryBudgetHours(hoursBack, nowUtc, r.FirstCollectionUtc)),

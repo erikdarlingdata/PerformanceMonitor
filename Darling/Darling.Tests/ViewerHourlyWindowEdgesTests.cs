@@ -12,6 +12,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
+using PerformanceMonitor.Analysis.Baselines;
 using Xunit;
 
 namespace Darling.Tests;
@@ -19,10 +21,10 @@ namespace Darling.Tests;
 /// <summary>
 /// #5329 lane C2: the viewer's hourly Top Queries and Top Procedures reads bound each read at the materialization
 /// ceiling of the relation that answers the window's END (the service's rule, now one method on
-/// <see cref="RollupCoverage"/>) and show the window's real edges (<see cref="HourlyWindowEdges.Note"/>, the MCP
-/// tools' own text) beside the tier disclosure on the grid's banner. These are the no-database pins;
+/// <see cref="RollupCoverage"/>) and show the window's real edges (<see cref="HourlyWindowEdges.Describe"/>) beside the tier disclosure on the grid's banner. These are the no-database pins;
 /// <c>ViewerHourlyWindowEdgesLiveTests</c> pins the behavior against real rollups.
 /// </summary>
+[Collection("viewer-time-statics")]
 public sealed class ViewerHourlyWindowEdgesTests
 {
     private static readonly DateTime Aligned = new(2026, 1, 5, 10, 0, 0, DateTimeKind.Utc);
@@ -34,9 +36,6 @@ public sealed class ViewerHourlyWindowEdgesTests
             new Dictionary<string, DateTime>(StringComparer.Ordinal),
             RollupAvailability.All,
             ceilings ?? new Dictionary<string, DateTime>(StringComparer.Ordinal));
-
-    private static string Utc(DateTime instant) =>
-        DateTime.SpecifyKind(instant, DateTimeKind.Utc).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
 
     [Fact]
     public void HourlyCeilingSql_IsEmptyWithoutACeiling_AndBoundsTheBucketWithOne()
@@ -142,59 +141,68 @@ public sealed class ViewerHourlyWindowEdgesTests
     }
 
     [Fact]
-    public void HourlyEdgesNote_NamesACeilingTheFloorAndAnUnalignedEnd_AndSaysNothingWhenNoEdgeMoved()
+    public void HourlyEdges_CarryEachEdgeThatMoved_AndAreNullWhenNoneDid()
     {
         var end = new DateTime(2026, 1, 5, 12, 15, 0, DateTimeKind.Utc);
-
-        /* Ceiling known and at or before the end: nothing after it was read, and the note names it. */
         var ceiling = new DateTime(2026, 1, 5, 11, 0, 0, DateTimeKind.Utc);
-        var cut = ViewerDataService.HourlyEdgesNote(Aligned, end, null, ceiling);
-        Assert.NotNull(cut);
-        Assert.Contains("materialized only to " + Utc(ceiling), cut, StringComparison.Ordinal);
-        Assert.Contains("nothing after it was read", cut, StringComparison.Ordinal);
-        Assert.DoesNotContain("ceiling unknown", cut, StringComparison.Ordinal);
+        Assert.Equal(ceiling, ViewerDataService.HourlyEdges(Aligned, end, null, ceiling)?.MaterializedTo);
 
-        /* Ceiling null: no bound, and no ceiling text beyond "unknown". */
-        var unknown = ViewerDataService.HourlyEdgesNote(Aligned, end, null, null);
-        Assert.Contains("materialization ceiling unknown", unknown, StringComparison.Ordinal);
-        Assert.DoesNotContain("materialized only to", unknown, StringComparison.Ordinal);
+        var unknown = ViewerDataService.HourlyEdges(Aligned, end, null, null);
+        Assert.NotNull(unknown);
+        Assert.Null(unknown.Value.ServedEnd);
 
-        /* Ceiling past an unaligned end: the end's bucket is counted whole. */
-        var past = ViewerDataService.HourlyEdgesNote(Aligned, end, null, end.AddHours(3));
-        Assert.Contains("is included whole", past, StringComparison.Ordinal);
+        Assert.True(ViewerDataService.HourlyEdges(Aligned, end, null, end.AddHours(3))?.EndCountedWhole);
 
-        /* An unaligned start whose rollup starts later: the note names the floor and the data it leaves out. */
         var floor = new DateTime(2026, 1, 5, 12, 0, 0, DateTimeKind.Utc);
-        var late = ViewerDataService.HourlyEdgesNote(Unaligned, end, floor, end.AddHours(3));
-        Assert.Contains("no bucket before " + Utc(floor), late, StringComparison.Ordinal);
-        Assert.Contains($"the data from {Utc(Unaligned)} to {Utc(floor)} is not included", late, StringComparison.Ordinal);
+        var late = ViewerDataService.HourlyEdges(Unaligned, end, floor, end.AddHours(3));
+        Assert.Equal(Unaligned, late?.StartDroppedFrom);
+        Assert.Equal(floor, late?.ServedStart);
 
-        /* A floor after an ALIGNED start, with the end cut at the ceiling, names the span actually served. */
-        var floor11 = new DateTime(2026, 1, 5, 11, 0, 0, DateTimeKind.Utc);
-        var servedFrom = ViewerDataService.HourlyEdgesNote(Aligned, end, floor11, floor);
-        Assert.Contains("served from " + Utc(floor11) + " to " + Utc(floor), servedFrom, StringComparison.Ordinal);
+        /* An aligned window with a known ceiling past an aligned end moves no edge, with or without a first bucket at its start. */
+        Assert.Null(ViewerDataService.HourlyEdges(Aligned, floor, null, floor.AddHours(3)));
+        Assert.Null(ViewerDataService.HourlyEdges(Aligned, floor, Aligned, floor.AddHours(3)));
+    }
 
-        /* A floor at or before the start moves no start edge: an aligned window with a known ceiling past an aligned end says nothing. */
-        var alignedEnd = new DateTime(2026, 1, 5, 12, 0, 0, DateTimeKind.Utc);
-        Assert.Null(ViewerDataService.HourlyEdgesNote(Aligned, alignedEnd, null, alignedEnd.AddHours(3)));
-        /* ... and a server whose first bucket IS the aligned start (the per-server probe's answer) moves none either. */
-        Assert.Null(ViewerDataService.HourlyEdgesNote(Aligned, alignedEnd, Aligned, alignedEnd.AddHours(3)));
+    /// <summary>#13906: the banner names its hours in the clock picked when it is drawn, never as the MCP note's UTC stamps.</summary>
+    [Fact]
+    public void HourlyBannerSuffix_NamesTheEdgesInTheClockPickedWhenItIsDrawn()
+    {
+        var (mode, clock) = (ViewerTimeHelper.CurrentDisplayMode, ViewerTimeHelper.ActiveServerClock);
+        try
+        {
+            ViewerTimeHelper.ActiveServerClock = ServerClock.FixedOffset(-300);
+            var end = new DateTime(2026, 1, 5, 14, 20, 0, DateTimeKind.Utc);
+            var whole = ViewerDataService.HourlyEdges(Unaligned, end, null, end.AddHours(3));
+            var cut = ViewerDataService.HourlyEdges(Unaligned, end, null, new DateTime(2026, 1, 5, 13, 0, 0, DateTimeKind.Utc));
+
+            ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.ServerTime;
+            var server = ViewerServerTab.HourlyBannerSuffix("hourly", false, whole)!;
+            Assert.Contains("2026-01-05 06:00", server, StringComparison.Ordinal);
+            Assert.Contains("2026-01-05 10:00", server, StringComparison.Ordinal);
+            Assert.DoesNotMatch(@"\dT\d|\dZ", server);
+            Assert.Contains("30 minutes", server, StringComparison.Ordinal);
+            Assert.Contains("2026-01-05 08:00", ViewerServerTab.HourlyBannerSuffix("hourly", false, cut)!, StringComparison.Ordinal);
+
+            ViewerTimeHelper.CurrentDisplayMode = TimeDisplayMode.UTC;
+            Assert.Contains("2026-01-05 11:00", ViewerServerTab.HourlyBannerSuffix("hourly", false, whole)!, StringComparison.Ordinal);
+        }
+        finally
+        {
+            (ViewerTimeHelper.CurrentDisplayMode, ViewerTimeHelper.ActiveServerClock) = (mode, clock);
+        }
     }
 
     [Fact]
-    public void HourlyBannerSuffix_IsNullForRaw_TheTierSuffixAloneForHourlyWithoutANote_AndCarriesTheNoteOtherwise()
+    public void HourlyBannerSuffix_IsNullForRaw_AndTheTierSuffixAloneForHourlyWithoutAnEdge()
     {
+        var edges = ViewerDataService.HourlyEdges(Aligned, Unaligned, null, null);
         Assert.Null(ViewerServerTab.HourlyBannerSuffix("raw", false, null));
-        Assert.Null(ViewerServerTab.HourlyBannerSuffix("raw", true, "a note a raw read never has"));
+        Assert.Null(ViewerServerTab.HourlyBannerSuffix("raw", true, edges));
 
-        var bare = ViewerServerTab.HourlyBannerSuffix("hourly", false, null);
-        Assert.Contains("Aggregated hourly", bare, StringComparison.Ordinal);
-        Assert.DoesNotContain("Window edges", bare, StringComparison.Ordinal);
-        Assert.Equal(bare, ViewerServerTab.HourlyBannerSuffix("hourly", false, ""));
-
-        var withNote = ViewerServerTab.HourlyBannerSuffix("hourly", false, "the hourly rollup is materialized only to X; nothing after it was read");
-        Assert.StartsWith(bare, withNote, StringComparison.Ordinal);
-        Assert.EndsWith("Window edges: the hourly rollup is materialized only to X; nothing after it was read", withNote, StringComparison.Ordinal);
+        var bare = ViewerServerTab.HourlyBannerSuffix("hourly", false, null)!;
+        var withEdges = ViewerServerTab.HourlyBannerSuffix("hourly", false, edges)!;
+        Assert.StartsWith(bare, withEdges, StringComparison.Ordinal);
+        Assert.True(withEdges.Length > bare.Length);
     }
 
     /// <summary>#5329: on the io route the grid FILLS reads, physical reads and writes, so the banner must not call them
@@ -208,12 +216,7 @@ public sealed class ViewerHourlyWindowEdgesTests
         Assert.Contains("reads, writes, spills", stitched, StringComparison.Ordinal);
         Assert.DoesNotContain("reads, writes", io, StringComparison.Ordinal);
         Assert.Contains("per-caller detail, spills and min/max CPU and duration are not kept", io, StringComparison.Ordinal);
-
-        var withNote = ViewerServerTab.HourlyBannerSuffix("hourly", true, "an edge");
-        Assert.StartsWith(io, withNote, StringComparison.Ordinal);
-        Assert.EndsWith("Window edges: an edge", withNote, StringComparison.Ordinal);
     }
-
 
     [Fact]
     public async Task ObserveAsync_SwallowsTheProbesFault_SoOnlyTheGridReadsExceptionPropagates()
@@ -227,6 +230,5 @@ public sealed class ViewerHourlyWindowEdgesTests
 
         await ViewerDataService.ObserveAsync(Task.CompletedTask);
     }
-
 
 }

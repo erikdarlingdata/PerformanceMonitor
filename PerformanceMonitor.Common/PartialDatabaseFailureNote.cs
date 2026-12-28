@@ -92,7 +92,10 @@ public static class PartialDatabaseFailureNote
     /// <summary>#13437: SQL, for PostgreSQL and DuckDB, that is true when the note in <c>error_message</c> does not name the database
     /// <paramref name="name"/>, an SQL expression. The same names as <see cref="NamedDatabases"/> reads.</summary>
     public static string DoesNotNameSql(string name) =>
-        $"strpos(', ' || split_part(split_part(COALESCE(error_message, ''), '{Marker} (', 2), '{NamesEnd}', 1) || ', ', ', ' || {name} || ', ') = 0";
+        $"strpos(', ' || {NamesSql("error_message")} || ', ', ', ' || {name} || ', ') = 0";
+
+    /// <summary>SQL, for PostgreSQL and DuckDB, for the list of names in the note <paramref name="note"/>, separated by a comma and a space. Empty when it has none.</summary>
+    public static string NamesSql(string note) => $"split_part(split_part(COALESCE({note}, ''), '{Marker} (', 2), '{NamesEnd}', 1)";
 
     private const string NamesEnd = ") - any rows this cycle";
 

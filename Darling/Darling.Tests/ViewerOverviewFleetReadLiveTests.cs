@@ -73,7 +73,7 @@ public sealed class ViewerOverviewFleetReadLiveTests
                 await viewer.ReadIdentityCapacityExtraAsync(Ids, now, ct),
                 await viewer.ReadDatabaseStatesExtraAsync(Ids, now, ct),
                 await viewer.ReadAgentAlertGapsExtraAsync(Ids, now, ct),
-                await viewer.ReadDatabaseProtectionExtraAsync(Ids, now, ct),
+                (await viewer.ReadDatabaseProtectionExtraAsync(Ids, now, ct)).Step,
             };
             foreach (var card in fleet.Cards.Values)
             {
@@ -140,6 +140,50 @@ public sealed class ViewerOverviewFleetReadLiveTests
         c.DatabaseProtectionOverdueCount, string.Join(",", c.AgentAlertGaps.Select(g => g.Code + ":" + string.Join("+", g.Alerts))), c.AgReplicaReason,
         c.DatabaseStates?.Collected, string.Join(",", c.DatabaseStates?.Deviations.Select(d => d.Database + ":" + d.State + ":" + d.Expected) ?? []),
         c.IdentityCapacity?.ColumnsAtBar, c.IdentityCapacity?.CriticalColumns);
+
+    /// <summary>#13925: a server whose protection read fails is reported as not read, and the others keep their chips. A store without the table is
+    /// no failure. The failing row holds a date before year 1, which PostgreSQL stores and DateTime cannot hold.</summary>
+    [Fact]
+    public async Task TheProtectionRead_NamesTheServerItCouldNotRead_AndNoneWhenTheStoreHasNoTable()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live protection read.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            foreach (var (server, created) in new[] { (Busy, "2020-01-01"), (DmvOnly, "0044-03-15 BC") })
+            {
+                await ExecAsync(connection, ct,
+                    "INSERT INTO collect.database_protection (collection_id, collection_time, server_id, server_name, database_name, state_desc, recovery_model_desc, create_date, last_good_checkdb_time, checkdb_state, last_full_backup_time, full_backup_state, last_log_backup_time, log_backup_state) "
+                    + "VALUES ($1,$2,$3,'s','Sales','ONLINE','SIMPLE',CAST($4::text AS timestamp),$5,'checked',$6,'recorded',NULL,'not_expected')",
+                    CollectionIdGenerator.Next(), Ago(30), server, created, Ago(24 * 60.0), Ago(24 * 60.0 * 20));
+            }
+
+            await using var viewer = new ViewerDataService(scratch.ConnectionString);
+            int[] ids = [Busy, DmvOnly, NeverCollected];
+            var read = await viewer.ReadDatabaseProtectionExtraAsync(ids, DateTime.UtcNow, ct);
+            var card = new ServerSummaryItem { ServerId = Busy };
+            read.Step(card);
+
+            Assert.NotNull(card.DatabaseProtectionChipValue);
+            Assert.Equal([DmvOnly], read.NotRead);
+
+            await ExecAsync(connection, ct, "DROP TABLE collect.database_protection CASCADE");
+            Assert.Empty((await viewer.ReadDatabaseProtectionExtraAsync(ids, DateTime.UtcNow, ct)).NotRead);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
 
     [Fact]
     public async Task BothCards_ColourDeadlocksOnTheSavedTiers()

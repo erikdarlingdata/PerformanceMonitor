@@ -12,7 +12,7 @@
 
 import { VIZ } from "../../panels.js";
 import { planColumn } from "../plan-viewer.js";
-import { el, mount, loadingStrip, captionStrip, readErrorStrip, errorStrip, readTool } from "../../util.js";
+import { el, mount, loadingStrip, captionStrip, readErrorStrip, errorStrip, readTool, textNotStored } from "../../util.js";
 import { gatedEmptyStrip } from "./gate.js";
 import { finopsWindowControl } from "./window.js";
 
@@ -50,7 +50,7 @@ const COLUMNS = [
   /* #7729: the column that stays at the left edge when the grid scrolls sideways. */
   { key: "database_name", label: "Database", render: databaseCell, cellClass: () => "name-cell", pin: true },
   { key: "query_hash", label: "Query hash", mono: true },
-  { key: "sample_query_text", label: "Query preview", clamp: true, valueList: false },
+  { key: "sample_query_text", label: "Query preview", clamp: true, valueList: false, blankNote: textNotStored },
   { key: "total_executions", label: "Executions", format: "int" },
   { key: "total_cpu_ms", label: "CPU", format: "ms" },
   { key: "cpu_share_pct", label: "CPU %", format: "num1" },

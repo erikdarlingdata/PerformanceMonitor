@@ -315,6 +315,33 @@ VALUES (1, $1, $2, $3, $4, true, true, false)", Connection);
         });
     }
 
+    /// <summary>#13917: a secondary whose state row names an earlier history key follows the key of its group.</summary>
+    [Fact]
+    public async Task SecondaryWithAnEarlierHistoryKey_KeepsTheGroupsRowsUnderTheKeyInUse()
+    {
+        await WithRigAsync(async (rig, ct) =>
+        {
+            var primary = rig.Server("colstats-node-a");
+            var secondary = rig.Server("colstats-node-b");
+            rig.Source.Probes.Add(Probe("MirrorDb", 9, group: s_group, primary: false));
+            await rig.RunAsync(secondary, ct);
+            await rig.ScalarAsync("UPDATE collect.column_stats_state SET history_key = 'ag:earlier', last_full_read_at = now() RETURNING 1", ct);
+
+            rig.Source.Probes[0] = Probe("MirrorDb", 9, group: s_group, primary: true);
+            rig.Source.Candidates["MirrorDb"] = [Stat(900, 1, s_t0)];
+            await rig.RunAsync(primary, ct);
+            rig.Source.Probes[0] = Probe("MirrorDb", 9, group: s_group, primary: false);
+            await rig.RunAsync(secondary, ct);
+
+            /* The primary is removed. The secondary's row keeps the rows, and its next read as the primary is a full one. */
+            await rig.ScalarAsync("WITH d AS (DELETE FROM collect.column_stats_state WHERE server_id = " + primary.ServerId + " RETURNING 1) SELECT count(*) FROM d", ct);
+            await DarlingRetention.PurgeAsync(rig.Store, timescaleAvailable: false, null, ct);
+
+            Assert.Equal("1", await rig.StoredStatsAsync("MirrorDb", ct));
+            Assert.Equal("1", await rig.ScalarAsync("SELECT count(*) FROM collect.column_stats_state WHERE last_full_read_at IS NULL", ct));
+        });
+    }
+
     [Fact]
     public async Task DroppedAndOutOfScopeDatabases_TheRunDeletesTheirRowsAndState()
     {

@@ -93,12 +93,19 @@ public partial class FinOpsTab
         var server = _server;
         /* The answer binds behind an open drill too: Back shows these rows and starts no read. */
         return await _finopsStorageGrowthLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current)),
-            data => ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
+            async () =>
             {
+                var data = await ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
+                if (data.Count == 0 || data[0].OldSnapshotUtc is not DateTime oldSnapshot) return (Data: data, OldSnapshot: (string?)null);
+                var zone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
+                return (Data: data, OldSnapshot: ViewerTimeHelper.FormatForDisplay(oldSnapshot, zone, "yyyy-MM-dd HH:mm"));
+            },
+            answer => ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
+            {
+                var data = answer.Data;
                 _finopsStorageGrowthFilterMgr!.UpdateData(data);
                 FinOpsNoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                FinOpsStorageCount(FinOpsStorageDrillLevel.Parent).Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
+                FinOpsStorageCount(FinOpsStorageDrillLevel.Parent).Text = PerformanceMonitor.Common.SizeSnapshotAge.CountLine(data.Count, answer.OldSnapshot);
 
                 /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets no
                    empty column. */
@@ -238,13 +245,16 @@ public partial class FinOpsTab
                 /* The heatmap's columns are days of the selected time display on this server's clock, the days the FinOps day tables count. The
                    heatmap read needs the zone, so these two reads follow each other. */
                 var dayZone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
-                return await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days, cancellationToken: ViewerReadScope.Current));
+                return (Zone: dayZone, Heatmap: await ViewerServerTab.Timed(timer, "object growth read", _dataService.GetObjectGrowthHeatmapDataAsync(server.ServerId, databaseName, dayZone, days, cancellationToken: ViewerReadScope.Current)));
             },
             answer =>
             {
-                var (objects, samples) = answer;
+                var (objects, samples) = answer.Heatmap;
                 ViewerServerTab.ClientStep(timer, "object growth grid and heatmap", () => BindFinOpsObjectGrowth(databaseName, objects, samples));
-                FinOpsStorageCount(FinOpsStorageDrillLevel.Objects).Text = objects.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(objects.Count, "object") : "";
+                FinOpsStorageCount(FinOpsStorageDrillLevel.Objects).Text = ObjectGrowthText.Count(objects.Count);
+                FinOpsObjectGrowthSpan.Text = ObjectGrowthText.Span(answer.Heatmap.GrowthFrom, answer.Heatmap.GrowthTo,
+                    at => ViewerTimeHelper.FormatForDisplay(at, answer.Zone, "yyyy-MM-dd HH:mm"));
+                FinOpsObjectGrowthSpan.Visibility = FinOpsObjectGrowthSpan.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
                 MarkShown(FinOpsObjectGrowthDetailGrid, server);
             },
             /* The index level is a drill of these rows and Back returns to them, so they bind behind it. */
@@ -289,6 +299,7 @@ public partial class FinOpsTab
     private void EmptyFinOpsObjectGrowth()
     {
         if (_finopsObjHeatmapPopup is not null) _finopsObjHeatmapPopup.IsOpen = false;
+        HideNote(FinOpsObjectGrowthSpan);
         if (FinOpsObjectGrowthDetailGrid.ItemsSource is null) return;
         BindFinOpsObjectGrowth("", [], []);
         FinOpsObjectGrowthHeatmapChart.Plot.Title("");

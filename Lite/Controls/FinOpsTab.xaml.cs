@@ -149,6 +149,7 @@ public partial class FinOpsTab : UserControl
         {
             ServerTimeHelper.DisplayModeChanged -= OnDisplayModeChanged;
             ServerTimeHelper.DisplayModeChanged += OnDisplayModeChanged;
+            if (_timesShownIn != ServerTimeHelper.CurrentDisplayMode) RedrawTimes(); // it can change while the tab is not shown
             ThemeManager.ThemeChanged -= OnThemeChanged;
             ThemeManager.ThemeChanged += OnThemeChanged;
             OnThemeChanged(ThemeManager.CurrentTheme); // the theme can change while the tab is not shown
@@ -1209,22 +1210,32 @@ public partial class FinOpsTab : UserControl
         FinOpsServerInventory.ReapplyCollectedMetrics(rows, overlay, readFailed);
     }
 
+    private TimeDisplayMode _timesShownIn = ServerTimeHelper.CurrentDisplayMode;
+
     /// <summary>The time display changed: the Server Inventory's Last Updated cells are computed text, so each loaded row raises
-    /// a change for it and the cells and the column's filter read the new mode together. The grid keeps its rows and selection.</summary>
+    /// a change for it and the cells and the column's filter read the new mode together. The grid keeps its rows and selection.
+    /// Storage Growth's databases and the drilled database's objects are read again for the times and days they name.</summary>
     private void OnDisplayModeChanged(object? sender, EventArgs e)
     {
         if (Dispatcher.CheckAccess())
         {
-            RedrawInventoryTimes();
+            RedrawTimes();
         }
         else
         {
-            Dispatcher.BeginInvoke(new Action(RedrawInventoryTimes));
+            Dispatcher.BeginInvoke(new Action(RedrawTimes));
         }
     }
 
-    private void RedrawInventoryTimes()
+    private void RedrawTimes()
     {
+        _timesShownIn = ServerTimeHelper.CurrentDisplayMode;
+        if (GetSelectedServerId() is var serverId and not 0)
+        {
+            if (_storageGrowthNamesATime) _ = LoadStorageGrowthAsync(serverId);
+            if (_storageLevel != StorageDrillLevel.Parent) _ = LoadObjectGrowthAsync(serverId, _objDrillDb);
+        }
+
         if (_serverInventoryCache is not { } rows) return;
         foreach (var row in rows)
         {
@@ -1249,6 +1260,7 @@ public partial class FinOpsTab : UserControl
         /* Claimed after the cached repaint: a repaint reads nothing, so it must not supersede a load in flight. */
         var gen = _loads.Claim(nameof(LoadServerInventoryAsync));
         _inventoryOverlayReadStartedUtc = DateTime.UtcNow;
+        if (!InventoryShowsRows) ShowServerInventoryMessage(ReadPart.LoadingText);
 
         try
         {
@@ -1309,7 +1321,21 @@ public partial class FinOpsTab : UserControl
         catch (Exception ex)
         {
             AppLogger.Error("FinOps", $"Failed to load server inventory: {ex.Message}", ex);
+            if (_loads.Superseded(nameof(LoadServerInventoryAsync), gen)) return;
+            if (!InventoryShowsRows) ShowServerInventoryMessage(FinOpsServerInventoryText.ReadFailed);
         }
+    }
+
+    /* The database level's count line names a time, so a change of the time display reads it again. */
+    private bool _storageGrowthNamesATime;
+
+    /// <summary>True while the grid holds rows. A changed server list clears the cache and leaves the rows, so the cache cannot answer this.</summary>
+    private bool InventoryShowsRows => _serverInventoryFilterMgr?.UnfilteredRows is { Count: > 0 };
+
+    private void ShowServerInventoryMessage(string text)
+    {
+        NoServerInventoryMessage.Text = text;
+        NoServerInventoryMessage.Visibility = Visibility.Visible;
     }
 
     private async System.Threading.Tasks.Task LoadStorageGrowthAsync(int serverId)
@@ -1321,11 +1347,18 @@ public partial class FinOpsTab : UserControl
         {
             var storageGrowthFilter = SelectedDatabaseFilter();   // #5312: UI thread, before the read goes to the pool
             var data = await Task.Run(() => _dataService.GetStorageGrowthAsync(serverId, storageGrowthFilter));
+            string? oldSnapshot = null;
+            if (data.Count > 0 && data[0].OldSnapshotUtc is DateTime oldSnapshotUtc)
+            {
+                oldSnapshot = ServerTimeHelper.FormatInstant(oldSnapshotUtc, await SelectedServerDayZoneAsync(serverId), "yyyy-MM-dd HH:mm");
+            }
+
             if (_loads.Superseded(nameof(LoadStorageGrowthAsync), gen)) return;
+            _storageGrowthNamesATime = oldSnapshot is not null;
             _storageGrowthFilterMgr!.UpdateData(data);
             if (data.Count == 0) _pageReads.Owe(nameof(LoadStorageGrowthAsync));
             NoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            StorageCount(StorageDrillLevel.Parent).Text = data.Count > 0 ? CountText.Plural(data.Count, "database") : "";
+            StorageCount(StorageDrillLevel.Parent).Text = SizeSnapshotAge.CountLine(data.Count, oldSnapshot);
 
             /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets
                no empty column. */

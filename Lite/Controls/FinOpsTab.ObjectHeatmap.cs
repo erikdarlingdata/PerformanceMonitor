@@ -171,9 +171,10 @@ public partial class FinOpsTab : UserControl
             var days = GetObjectHeatmapDaysBack();
             /* The heatmap's columns are days of the selected time display on the selected server's clock, the days the FinOps day tables count. */
             var dayZone = await SelectedServerDayZoneAsync(serverId);
-            var (objects, samples) = await Task.Run(() => _dataService.GetObjectGrowthHeatmapDataAsync(serverId, databaseName, days, dayZone: dayZone));
+            var heatmap = await Task.Run(() => _dataService.GetObjectGrowthHeatmapDataAsync(serverId, databaseName, days, dayZone: dayZone));
             if (_loads.Superseded(nameof(LoadObjectGrowthAsync), gen)) return;
             if (Left()) return;
+            var (objects, samples) = heatmap;
 
             // One canonical, deterministic top-of-chart-first ranking drives BOTH the companion grid and
             // the heatmap rows, so they can never disagree (and stay identical across Dashboard/Lite).
@@ -183,7 +184,10 @@ public partial class FinOpsTab : UserControl
             var orderedObjects = orderedKeys.Select(k => byKey[k]).ToList();
 
             ObjectGrowthDetailGrid.ItemsSource = orderedObjects;
-            StorageCount(StorageDrillLevel.Objects).Text = orderedObjects.Count > 0 ? CountText.Plural(orderedObjects.Count, "object") : "";
+            StorageCount(StorageDrillLevel.Objects).Text = ObjectGrowthText.Count(orderedObjects.Count);
+            ObjectGrowthSpan.Text = ObjectGrowthText.Span(heatmap.GrowthFrom, heatmap.GrowthTo,
+                at => ServerTimeHelper.FormatInstant(at, dayZone, "yyyy-MM-dd HH:mm"));
+            ObjectGrowthSpan.Visibility = ObjectGrowthSpan.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             ObjectGrowthNoDataMessage.Visibility = orderedObjects.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             RenderObjectHeatmap(databaseName, orderedKeys, samples);

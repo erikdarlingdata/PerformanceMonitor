@@ -860,8 +860,16 @@ public partial class FinOpsTab
     private async Task<bool> LoadFinOpsServerInventoryAsync(ViewerLoadTimer? timer)
     {
         var includeRemoved = FinOpsServerChoice.IncludeRemoved(FinOpsShowRemovedCheck.IsChecked);
+        var token = _finopsInventoryLoads.Begin();
+        if (_finopsInventoryShown is null)
+        {
+            FinOpsNoServerInventoryMessage.Text = ReadPart.LoadingText;
+            FinOpsNoServerInventoryMessage.Visibility = Visibility.Visible;
+        }
+
         /* The list holds the whole fleet, so another picked server does not drop it. */
-        return await _finopsInventoryLoads.RunAsync(
+        var applied = await _finopsInventoryLoads.ApplyAsync(
+            token,
             () => ReadServerInventoryAsync(includeRemoved, timer),
             servers =>
             {
@@ -880,10 +888,18 @@ public partial class FinOpsTab
                     _finopsInventoryShown = null;
                     EmptyRows(_finopsServerInventoryFilterMgr);
                     FinOpsServerInventoryCountIndicator.Text = "";
-                    FinOpsNoServerInventoryMessage.Text = "The read of the server list failed, so nothing is shown.";
+                    FinOpsNoServerInventoryMessage.Text = FinOpsServerInventoryText.ReadFailed;
                     FinOpsNoServerInventoryMessage.Visibility = Visibility.Visible;
                 }
             });
+
+        /* A cancelled load answers nothing. With no newer load to replace it, the loading text would stay. */
+        if (!applied && _finopsInventoryLoads.IsCurrent(token) && FinOpsNoServerInventoryMessage.Text == ReadPart.LoadingText)
+        {
+            HideNote(FinOpsNoServerInventoryMessage);
+        }
+
+        return applied;
     }
 
     private async Task<List<ServerPropertyRow>> ReadServerInventoryAsync(bool includeRemoved, ViewerLoadTimer? timer)

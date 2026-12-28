@@ -113,12 +113,15 @@ function databaseNotice(s) {
   const n = (s.rows || []).length;
   let text = n === 1 ? "1 database" : n + " databases";
   text += s.truncated ? "; the top " + n + " of " + (s.database_count ?? "more") + " by 30-day growth." : ".";
+  if (s.snapshot_is_old === true) text += " Growth is counted back from the newest snapshot, collected " + localTime(s.captured_at) + ".";
   return text;
 }
 
 function objectNotice(s) {
   let text = "Top " + (s.rows || []).length + " objects by growth over the last " + (s.window_days ?? "?") + " days";
   text += s.truncated ? "; more exist." : ".";
+  // Null with one snapshot only: there is no growth to explain.
+  if (s.growth_from && s.growth_to) text += " Growth is measured from " + localTime(s.growth_from) + " to " + localTime(s.growth_to) + ".";
   return text;
 }
 

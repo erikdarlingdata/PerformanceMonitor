@@ -107,6 +107,16 @@ try {
   await settle();
   out.databases = { reads: seen(), selects: pickerButton(root, "Range") ? 1 : 0 };
 
+  // #13906: an old newest snapshot is dated in the caption, a current one is not.
+  const captured_at = "2026-03-04T05:06:07Z";
+  out.dated = { when: new Date(captured_at).toLocaleString(), texts: [] };
+  for (const snapshot_is_old of [true, false]) {
+    body = JSON.stringify({ databases: { ...dbBody.databases, captured_at, snapshot_is_old } });
+    const dated = tab.build("srv-dated", {});
+    await settle();
+    out.dated.texts.push(dated.textContent);
+  }
+
   // Open the database: the objects read at the default window (30 days = 720 hours), with the picker.
   body = JSON.stringify(objBody(30));
   fetches.length = 0;

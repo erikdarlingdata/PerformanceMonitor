@@ -608,6 +608,9 @@ public class ServerPropertyRow : System.ComponentModel.INotifyPropertyChanged
 
 public class StorageGrowthRow
 {
+    /// <summary>The server's newest snapshot (naive UTC) when it is older than the collection should leave it, else null.</summary>
+    public DateTime? OldSnapshotUtc { get; set; }
+
     public string DatabaseName { get; set; } = "";
     public decimal CurrentSizeMb { get; set; }
     public decimal? Size7dAgoMb { get; set; }
@@ -675,6 +678,9 @@ public class ExpensiveQueryRow
     public long Executions { get; set; }
     public string QueryPreview { get; set; } = "";
     public string FullQueryText { get; set; } = "";
+
+    /// <summary>What the preview cell says in place of a text the store does not hold, else null. A preview of only leading blanks still has its full text.</summary>
+    public string? MissingTextNote => PerformanceMonitor.Common.MissingStatementText.Note(string.IsNullOrWhiteSpace(FullQueryText) ? QueryPreview : FullQueryText);
 
     /// <summary>The CPU of every query in the window, listed or not.</summary>
     internal decimal WindowCpuMs { get; set; }
@@ -966,6 +972,9 @@ public class HighImpactQueryRow
     public int ImpactScore { get; set; }
     public string SampleQueryText { get; set; } = "";
     public string FullQueryText { get; set; } = "";
+
+    /// <summary>What the preview cell says in place of a text the store does not hold, else null. A preview of only leading blanks still has its full text.</summary>
+    public string? MissingTextNote => PerformanceMonitor.Common.MissingStatementText.Note(string.IsNullOrWhiteSpace(FullQueryText) ? SampleQueryText : FullQueryText, QueryHash);
 
     public string ImpactScoreColor => ImpactScore switch
     {

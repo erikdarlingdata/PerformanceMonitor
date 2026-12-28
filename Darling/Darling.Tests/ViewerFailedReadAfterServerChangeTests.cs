@@ -105,6 +105,36 @@ public sealed class ViewerFailedReadAfterServerChangeTests
         });
     }
 
+    /// <summary>#13906: Server Inventory says it is loading while it has never been filled. A failure replaces that, and a reload keeps the rows.</summary>
+    [Fact]
+    public void ServerInventory_SaysLoadingUntilItsFirstAnswer_AndAReloadKeepsTheRows()
+    {
+        StaTestThread.Run(async () =>
+        {
+            LoadTheme();
+            var tab = new FinOpsTab();
+            tab.Initialize(FailingStore(), null);
+            var message = (TextBlock)tab.FindName("FinOpsNoServerInventoryMessage");
+            const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            Task Load() => (Task)typeof(FinOpsTab).GetMethod("LoadFinOpsServerInventoryAsync", Hidden, Type.EmptyTypes)!.Invoke(tab, null)!;
+
+            var first = Load();
+            Assert.Equal(ReadPart.LoadingText, message.Text);
+            Assert.Equal(Visibility.Visible, message.Visibility);
+            await Assert.ThrowsAnyAsync<Exception>(() => first);
+            Assert.Contains("failed", message.Text, StringComparison.Ordinal);
+
+            var manager = typeof(FinOpsTab).GetField("_finopsServerInventoryFilterMgr", Hidden)!.GetValue(tab)!;
+            manager.GetType().GetMethod("UpdateData")!.Invoke(manager, [OneRow(typeof(ServerPropertyRow))]);
+            typeof(FinOpsTab).GetField("_finopsInventoryShown", Hidden)!.SetValue(tab, false);
+            message.Visibility = Visibility.Collapsed;
+            var reload = Load();
+            Assert.Equal(Visibility.Collapsed, message.Visibility);
+            await Assert.ThrowsAnyAsync<Exception>(() => reload);
+            Assert.Single(((DataGrid)tab.FindName("FinOpsServerInventoryDataGrid")).Items);
+        });
+    }
+
     /// <summary>Each storage level has its own count, and only the count of the level on screen shows.</summary>
     [Theory]
     [InlineData(0, "FinOpsStorageGrowthDataGrid", "12 databases")]
