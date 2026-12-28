@@ -187,13 +187,14 @@ internal sealed class ScratchPostgres : IAsyncDisposable
     /// </summary>
     internal static async Task StartSchedulerAsync(NpgsqlConnection connection, CancellationToken cancellationToken)
     {
+        object? started;
         await using (var start = new NpgsqlCommand("SELECT _timescaledb_functions.start_background_workers()", connection))
         {
             /* The call waits on TimescaleDB's launcher, which starts schedulers one at a time. With a parallel suite
                cloning databases on one cluster, a wait past Npgsql's default 30 seconds failed a test that had nothing
                to do with the scheduler (#7430). A slow start is not this fixture's question. */
             start.CommandTimeout = 120;
-            await start.ExecuteNonQueryAsync(cancellationToken);
+            started = await start.ExecuteScalarAsync(cancellationToken);
         }
 
         /* The scheduler reports idle for the first time after it has read the list and cleared the flag. */
@@ -202,7 +203,8 @@ internal sealed class ScratchPostgres : IAsyncDisposable
             + "AND backend_type = 'TimescaleDB Background Worker Scheduler' AND state = 'idle')", connection);
         await TestWait.UntilAsync(
             async () => (bool)(await idle.ExecuteScalarAsync(cancellationToken))!,
-            $"the TimescaleDB scheduler of {connection.Database} to read its job list", TimeSpan.FromSeconds(120), cancellationToken);
+            $"the TimescaleDB scheduler of {connection.Database} to read its job list (start_background_workers answered {started}, and the state shows only with track_activities on)",
+            TimeSpan.FromSeconds(120), cancellationToken);
     }
 
     /// <summary>An empty database: <c>CREATE DATABASE</c>, then the extension unless <paramref name="plainPostgres"/>.</summary>
