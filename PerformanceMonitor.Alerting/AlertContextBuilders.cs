@@ -74,6 +74,8 @@ public static class AlertContextBuilders
                 item.Fields.Add(("Blocked Query", TruncateStatement(g.BlockedQuery)));
             if (!string.IsNullOrEmpty(g.BlockingQuery))
                 item.Fields.Add(("Blocking Query", TruncateStatement(g.BlockingQuery)));
+            if (g.BlockerState is not null)
+                item.Fields.Add((BlockingIncidentGrouper.BlockerStateLabel, g.BlockerState));
             item.Fields.Add(("Wait Range", g.Incident.WaitRange ?? g.MaxWaitMs.ToString()));
             context.Details.Add(item);
         }
@@ -535,7 +537,8 @@ public static class AlertContextBuilders
                 e.HasReportXml
                     ? new AlertIncidentAttachment(
                         e.BlockedProcessReportXml, AlertIncidentAttachment.BlockedProcessReportFileName)
-                    : null)),
+                    : null,
+                e.BlockerForCard())),
             /* #5320: the card's statement cut judges the whole statement first. Identity reads the raw text,
                so a withheld statement does not change which incident a sample belongs to. */
             statement => TruncateStatement(statement));

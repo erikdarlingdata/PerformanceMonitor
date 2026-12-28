@@ -44,7 +44,7 @@ public partial class ServerTab : UserControl
     private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range, PerformanceMonitor.Ui.StripGridReads.Ticket mine) =>
         ShowGridNoteAsync(BlockedProcessReportGrid, rowCount, NoBlockedProcessReportsText, () =>
             BlockedProcessGridNoteAsync(_dataService, _serverId, _server.DisplayName, () => GridNoteAsync("blocked_process_report", range),
-                range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion), () => mine.IsNewest);
+                range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion, _isCloudSql), () => mine.IsNewest);
 
     /// <summary>
     /// The note of the empty Blocked Process Reports grid, or null. The grid also lists DMV snapshot rows, so either collector watches
@@ -53,7 +53,7 @@ public partial class ServerTab : UserControl
     /// </summary>
     internal static async System.Threading.Tasks.Task<string?> BlockedProcessGridNoteAsync(
         LocalDataService dataService, int serverId, string serverName, Func<System.Threading.Tasks.Task<string?>> reportNote, DateTime startUtc, DateTime endUtc,
-        TimeZoneInfo zone, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind, int sqlMajorVersion)
+        TimeZoneInfo zone, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind, int sqlMajorVersion, bool isCloudSql = false)
     {
         if (await BlockedProcessRefusalAsync(dataService, serverId, serverName, startUtc, endUtc) is { } refusal)
         {
@@ -68,8 +68,27 @@ public partial class ServerTab : UserControl
             return note;
         }
 
-        return (await JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone,
+        var unwatched = (await JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone,
             awsRdsKind: awsRdsKind, sqlMajorVersion: sqlMajorVersion, overRows: false))?.Sentence;
+        return await ReportsOffTextAsync(dataService, serverId, serverName, unwatched ?? NoBlockedProcessReportsText, startUtc, endUtc, isCloudSql) ?? unwatched;
+    }
+
+    /// <summary><paramref name="text"/> with the sentence that blocked process reports are off, or null when they are not known to be off
+    /// over the range. A failed read makes no claim.</summary>
+    private static async System.Threading.Tasks.Task<string?> ReportsOffTextAsync(
+        LocalDataService dataService, int serverId, string serverName, string text, DateTime startUtc, DateTime endUtc, bool isCloudSql)
+    {
+        try
+        {
+            return await System.Threading.Tasks.Task.Run(() => dataService.ReportsOffWithSnapshotCoverAsync(serverId, startUtc, endUtc))
+                ? BlockedProcessThresholdOffNote.EmptyText(text, endUtc, isCloudSql)
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{serverName}] the blocked process threshold read failed: {ex.Message}");
+            return null;
+        }
     }
 
     /// <summary>Why the server refused the blocked process report collector over the range, for the grid and its strip, or null. A failed read
@@ -412,7 +431,25 @@ public partial class ServerTab : UserControl
             ConnectionStatusText.Text = $"Error: {DuckDbMemoryLimitSetting.Describe(ex)}";
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] refresh failed: {ex}");
             ResolveFirstPaintLoading(failed: true);
-        });
+        },
+        () => IsShown());
+
+    /// <summary>Whether this server tab is on screen. A test sets it for a tab that is in no window.</summary>
+    internal Func<bool> IsShown { get; set; }
+
+    private void OnShownOrHidden()
+    {
+        if (!IsShown())
+        {
+            /* A move to another parent hides the tab for a moment, so the coordinator looks again once the move is over. */
+            Dispatcher.InvokeAsync(Refresher.StopTabReadIfHidden);
+        }
+        else if (Refresher.TakeOwedTabRead())
+        {
+            /* #9366: coming back to this server tab is the pick its owed read answers. */
+            _ = RefreshAllDataAsync(LoadStarter.TabPick);
+        }
+    }
 
     /// <summary>A user gesture (range or filter change, manual refresh, tab became visible): refresh everything, latest request wins.</summary>
     private Task RefreshAllDataAsync()
@@ -476,7 +513,7 @@ public partial class ServerTab : UserControl
         /* #11847: every store read this pass starts takes the pass's token (ReadScope), so a newer request that supersedes the pass
            interrupts the read it is waiting on and the replay starts at once instead of queueing behind it. The change stays inside
            this async method: the coordinator and the dispatcher handler that called it run outside the scope. */
-        ReadScope.Enter(ct);
+        ReadScope.Enter(ct, pass: ct);
         var errorBefore = _readErrorShown;
 
         /* #5562: a live range slides and the collector's cadence can be edited, so the picker's text and notes are
@@ -489,12 +526,12 @@ public partial class ServerTab : UserControl
                selected when it runs, not what was selected when the request was made. */
             EnterPickedRead();
             var (tabHoursBack, tabFromDate, tabToDate) = GetCurrentWindowUtc();
-            var failedReads = await RefreshVisibleTabAsync(tabHoursBack, tabFromDate, tabToDate, ct);
+            var (tabRead, failedReads) = await RefreshVisibleTabIfShownAsync(tabHoursBack, tabFromDate, tabToDate, ct);
             /* #8647: when this read is the first half of a split Full replay, the chrome half that follows words the status line,
                so it needs to know which Overview lanes this read could not read. */
             _tabHalfFailedReads = ct.IsCancellationRequested ? null : failedReads;
             /* A tab switch writes no "Last refresh" stamp. A superseded pass leaves the line to its replay. */
-            if (failedReads is null && !ct.IsCancellationRequested && !ReadFailedSince(errorBefore))
+            if (tabRead && failedReads is null && !ct.IsCancellationRequested && !ReadFailedSince(errorBefore))
                 ClearReadError();
             return;
         }
@@ -564,7 +601,7 @@ public partial class ServerTab : UserControl
             using var _profiler = Helpers.MethodProfiler.StartTiming($"ServerTab-{_server?.DisplayName}");
 
             var status = await RefreshStagesAsync(
-                () => readVisibleTab ? RefreshVisibleTabIfShownAsync(hoursBack, fromDate, toDate, ct) : Task.FromResult(tabHalfFailedReads),
+                async () => readVisibleTab ? (await RefreshVisibleTabIfShownAsync(hoursBack, fromDate, toDate, ct)).FailedReads : tabHalfFailedReads,
                 RefreshBadgesAsync,
                 LastRefreshText,
                 ct);
@@ -602,26 +639,27 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// A hidden server tab skips the heavy sub-tab refresh and marks it dirty, so the sub-tab refreshes when the tab is
-    /// selected again (IsVisibleChanged). Returns the reads that failed, otherwise null.
+    /// #13886: every pass reads the sub-tab through here. A hidden server tab skips the read, or has it stopped, and reads when it is
+    /// shown again (<see cref="OnShownOrHidden"/>). Read is false then, and FailedReads names the reads that failed.
     /// </summary>
-    private async Task<string?> RefreshVisibleTabIfShownAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
+    private async Task<(bool Read, string? FailedReads)> RefreshVisibleTabIfShownAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
-        if (IsVisible)
+        string? failedReads = null;
+        var read = await Refresher.ReadTabAsync(async tabToken =>
         {
-            return await RefreshVisibleTabAsync(hoursBack, fromDate, toDate, ct);
-        }
-
-        _refreshPendingWhileHidden = true;
-        return null;
+            /* The read's own token, so hiding the tab stops it and leaves the badges after it their scope. */
+            ReadScope.Enter(tabToken);
+            failedReads = await RefreshVisibleTabAsync(hoursBack, fromDate, toDate, tabToken);
+        }, ct);
+        return (read, read ? failedReads : null);
     }
 
     /// <summary>The two badges every full pass keeps current, whichever tab is visible.</summary>
     private async Task RefreshBadgesAsync()
     {
-        /* Always keep the alert badge current even when the Blocking tab is not visible.
+        /* Always keep the alert badge current even when the Blocking tab is not visible. On screen, that tab's own read raises it.
            RefreshAlertCountsAsync reads this tab's own held UTC window (GetCurrentWindowUtc). */
-        if (MainTabControl.SelectedIndex != BlockingTabIndex)
+        if (MainTabControl.SelectedIndex != BlockingTabIndex || !IsShown())
             await RefreshAlertCountsAsync();
 
         /* #1591: same reasoning as the alert badge above — a permission-denied collector is only visible on the Collection
@@ -791,7 +829,7 @@ public partial class ServerTab : UserControl
             case 18: failedReads = await RefreshLongQueriesAsync(hoursBack, fromDate, toDate); break;
         }
             return 0;
-        }, () => ct.IsCancellationRequested, passStartedAt, timerPass: _passFromTimer), async () =>
+        }, () => ct.IsCancellationRequested, passStartedAt, timerPass: _passFromTimer, left: () => Refresher.TabReadStopped), async () =>
         {
             /* #13796: before the next await, in which a pick can draw good rows and clear the line. */
             if (failedReads is not null) ShowReadError(failedReads);
@@ -946,7 +984,7 @@ public partial class ServerTab : UserControl
                     var qsRows = answer.Rows;
                     if (mine.TakeGrid())
                     {
-                        _queryStoreFilterMgr!.UpdateData(qsRows);
+                        BindQueryStoreRows(qsRows);
                         KeepRowsRange(QueryStoreGrid, answer.StartUtc, answer.EndUtc);
                         _queryStoreGridRows = qsRows.Count;
                         EndQueriesFailure(QueryStoreByDurationSubTabIndex, qsRows.Count);
@@ -961,8 +999,8 @@ public partial class ServerTab : UserControl
                 () =>
                 {
                     unreadStrip = null;
-                    storedStart = ReadStoredStartAsync(QueryWindowRelation.QueryStoreStats, windowStart, windowEnd, ct);
-                    strip = LoadQueryStoreSlicerAsync(mine, storedStart, ct);
+                    storedStart = ReadStoredStartAsync(QueryWindowRelation.QueryStoreStats, windowStart, windowEnd);
+                    strip = LoadQueryStoreSlicerAsync(mine, storedStart);
                 },
                 async () =>
                 {
@@ -1805,7 +1843,8 @@ public partial class ServerTab : UserControl
                 var outranks = NothingNote ?? await BlockedProcessRefusalAsync(_dataService, _serverId, _server.DisplayName, windowStart, windowEnd);
                 await ShowEmptyStripWatchedAsync(BlockingSlicer, load, BlockedProcessReportsWindowTruncatedBanner, NoBlockedProcessReportsText, outranks,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, windowStart, windowEnd, overRows: false),
-                    () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd));
+                    () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd),
+                    said => ReportsOffTextAsync(_dataService, _serverId, _server.DisplayName, said, windowStart, windowEnd, _isCloudSql));
                 if (!ReadScope.IsCancelled) mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
             }
             else

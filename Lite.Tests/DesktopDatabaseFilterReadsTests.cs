@@ -528,6 +528,7 @@ WITH file_totals AS (
         OnTheUiThread(async () =>
         {
             var tab = new ServerTab(TabServer("DbA"), _duckDb, new CredentialResolver(new CredentialService(), null));
+            tab.IsShown = () => true; // the tab is in no window
             try
             {
                 await Call(tab, "RefreshFileIoAsync", 24, null, null);

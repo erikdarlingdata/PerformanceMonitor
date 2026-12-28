@@ -355,11 +355,26 @@ public partial class ViewerServerTab
     private const string NoDeadlocksText = PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks;
 
     /// <summary>
-    /// The Blocked Process Reports range's <see cref="EmptyCaptureNoteAsync"/>, read at most once: the grid and its slicer share it.
-    /// The grid also lists DMV snapshot rows, so either collector watches it.
+    /// The Blocked Process Reports range's <see cref="BlockedProcessReportsNoteAsync"/>, read at most once: the grid and its slicer share it.
     /// </summary>
     private Lazy<Task<string?>> BlockedProcessReportsNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
-        new(() => Timed(timer, "Blocked Process Reports watched range read", EmptyCaptureNoteAsync("blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, "dmv_blocking_snapshot")));
+        new(() => Timed(timer, "Blocked Process Reports watched range read", BlockedProcessReportsNoteAsync(startUtc, endUtc)));
+
+    /// <summary>
+    /// <see cref="EmptyCaptureNoteAsync"/> with the sentence that reports are off, except after an engine gap. The grid also lists DMV
+    /// snapshot rows, so either collector watches it.
+    /// </summary>
+    private async Task<string?> BlockedProcessReportsNoteAsync(DateTime startUtc, DateTime endUtc)
+    {
+        var (gap, visibility) = await EngineGapStateAsync("blocked_process_report", 0, (startUtc, endUtc));
+        if (visibility == Visibility.Visible)
+        {
+            return gap;
+        }
+
+        var note = await UnwatchedOrLossAsync("blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, "dmv_blocking_snapshot");
+        return await _dataService.ReportsOffTextAsync(_server.ServerId, note ?? NoBlockedProcessReportsText, startUtc, endUtc, _server.IsCloudSql) ?? note;
+    }
 
     /// <summary><see cref="BlockedProcessReportsNote"/> for the Deadlocks grid and its slicer.</summary>
     private Lazy<Task<string?>> DeadlocksNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>

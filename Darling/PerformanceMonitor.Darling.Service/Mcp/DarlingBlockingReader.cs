@@ -59,7 +59,6 @@ internal static class DarlingBlockingReader
         public string? BlockedClientApp { get; set; }
         public string? BlockedHostName { get; set; }
         public string? BlockedLoginName { get; set; }
-        public string? BlockingStatus { get; set; }
         public string? BlockingIsolationLevel { get; set; }
         public string? BlockingClientApp { get; set; }
         public string? BlockingHostName { get; set; }
@@ -85,11 +84,6 @@ internal static class DarlingBlockingReader
 
         /// <summary>#5632: when the head blocker's last request ended, in UTC. For an idle (<c>sleeping</c>) head it is how long it has been idle.</summary>
         public DateTime? BlockingLastRequestEndTimeUtc { get; set; }
-
-        /// <summary>#5632: the head blocker's open transaction count (<c>sys.dm_exec_sessions.open_transaction_count</c>). On a report row
-        /// it is the report's own <c>trancount</c> for the blocking process (#7497), null when the report has none or the row was stored
-        /// before V241; a folded DMV row's value fills it only when it is null.</summary>
-        public int? BlockingOpenTransactionCount { get; set; }
 
         /// <summary>#5632: exact bytes of transaction log the head blocker's open transactions have used, summed over every database.
         /// 0 is a transaction that has written no log (a kill rolls back nothing); null is a session with no transaction row.</summary>
@@ -286,59 +280,6 @@ internal static class DarlingBlockingReader
         ORDER BY event_time DESC
         LIMIT $4
         """;
-
-    /// <summary>
-    /// #9518: for one window ($2, $3], the report collector's newest successful run's note and whether the DMV snapshot
-    /// collector had one. The newest run decides (<see cref="BlockedProcessThresholdOffNote"/>). Run only when no event is found.
-    /// <para>$1 server_id, $2/$3 window, $4 report collector name, $5 snapshot collector name.</para>
-    /// </summary>
-    public const string ReportsOffInWindowSql = """
-        SELECT
-            (
-                SELECT r.error_message
-                FROM v_collection_log AS r
-                WHERE r.server_id = $1
-                AND   r.collector_name = $4
-                AND   r.collection_time > $2
-                AND   r.collection_time <= $3
-                AND   r.status = 'SUCCESS'
-                ORDER BY r.collection_time DESC
-                LIMIT 1
-            ) AS newest_report_run_note,
-            EXISTS
-            (
-                SELECT 1
-                FROM v_collection_log AS s
-                WHERE s.server_id = $1
-                AND   s.collector_name = $5
-                AND   s.collection_time > $2
-                AND   s.collection_time <= $3
-                AND   s.status = 'SUCCESS'
-            ) AS snapshot_ran
-        """;
-
-    /// <summary>
-    /// Runs <see cref="ReportsOffInWindowSql"/>: true when the report collector's newest successful run in the window found
-    /// <c>blocked process threshold (s)</c> at 0 and the DMV snapshot collector ran in the window. Both are needed because the
-    /// sentence an empty answer adds says reports are off and snapshots still answer, true only of a window the snapshot
-    /// collector covered. False leaves the answer as it is.
-    /// </summary>
-    public static async Task<bool> ReportsOffWithSnapshotCoverAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
-    {
-        await using var command = postgres.CreateCommand(ReportsOffInWindowSql);
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddInt(command, serverId);
-        DarlingMcpReadParameters.AddTimestamp(command, startUtc);
-        DarlingMcpReadParameters.AddTimestamp(command, endUtc);
-        DarlingMcpReadParameters.AddText(command, BlockedProcessReportCollector.Instance.Name);
-        DarlingMcpReadParameters.AddText(command, DmvBlockingSnapshotCollector.Instance.Name);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        return await reader.ReadAsync(cancellationToken)
-            && !reader.IsDBNull(0)
-            && BlockedProcessThresholdOffNote.TryParse(reader.GetString(0))
-            && reader.GetBoolean(1);
-    }
 
     /// <summary>
     /// Recent blocked-process reports: XE rows plus DMV-fallback rows the XE session did not capture, merged and capped to the

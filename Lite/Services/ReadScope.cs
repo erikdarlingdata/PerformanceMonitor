@@ -22,9 +22,16 @@ namespace PerformanceMonitorLite.Services;
 internal static class ReadScope
 {
     private static readonly AsyncLocal<CancellationToken> Ambient = new();
+    private static readonly AsyncLocal<CancellationToken> PassToken = new();
 
     /// <summary>The scope the calling flow runs in, or a token that never cancels when there is none.</summary>
     internal static CancellationToken Current => Ambient.Value;
+
+    /// <summary>
+    /// #13886: the token of the refresh pass the calling flow belongs to. It lives until the pass ends, where <see cref="Current"/> can be
+    /// the shorter one of a read inside it. A read that outlives the one that started it links to this.
+    /// </summary>
+    internal static CancellationToken Pass => PassToken.Value;
 
     /// <summary>True when the calling flow's scope was cancelled: a failure it sees then is the residue of the stop, not a fault to log.</summary>
     internal static bool IsCancelled => Ambient.Value.IsCancellationRequested;
@@ -33,8 +40,15 @@ internal static class ReadScope
     /// inside the calling async method and does not reach its caller.</summary>
     internal static void Enter(CancellationToken token) => Ambient.Value = token;
 
+    /// <summary><see cref="Enter(CancellationToken)"/>, and names the pass the flow belongs to (<see cref="Pass"/>).</summary>
+    internal static void Enter(CancellationToken token, CancellationToken pass)
+    {
+        Ambient.Value = token;
+        PassToken.Value = pass;
+    }
+
     /// <summary>Takes the calling flow out of any scope.</summary>
-    internal static void Clear() => Ambient.Value = default;
+    internal static void Clear() => Enter(default, default);
 
     /// <summary>The token a read uses: its own when it has one, otherwise the scope's.</summary>
     internal static CancellationToken Effective(CancellationToken own) => own.CanBeCanceled ? own : Ambient.Value;

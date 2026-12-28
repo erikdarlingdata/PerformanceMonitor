@@ -183,6 +183,7 @@ public static class BlockingIncidentGrouper
     /// #3330: this sample's own blocked-process report, so the incident it groups into attaches its own rather than the first in the
     /// window. Null on a DMV-snapshot row, which has no report, so the group takes the first sample with one.
     /// </param>
+    /// <param name="Blocker">#13880: the blocking session at this sample. Null from a producer whose rows do not carry it. Not part of the identity.</param>
     public readonly record struct BlockedEvent(
         string? Database,
         string? ContentiousObject,
@@ -190,7 +191,21 @@ public static class BlockingIncidentGrouper
         string? BlockingQuery,
         long WaitTimeMs,
         string? LockMode = null,
-        AlertIncidentAttachment? Attachment = null);
+        AlertIncidentAttachment? Attachment = null,
+        BlockerFacts? Blocker = null);
+
+    /// <summary>The blocking session as one sample saw it. Both times are UTC. <c>BlockingQuery</c> is that sample's own text, which can
+    /// differ from the event's.</summary>
+    public sealed record BlockerFacts(
+        DateTime? EventTime, int BlockedSpid, int BlockingSpid, string? Status, int? OpenTransactionCount, DateTime? LastBatchEndUtc,
+        string? BlockingQuery);
+
+    /// <summary>The card field that says the head blocker was asleep with an open transaction (#13880).</summary>
+    public const string BlockerStateLabel = "Blocker State";
+
+    /// <summary>True for a session that was asleep and held at least one open transaction.</summary>
+    public static bool IsIdleInTransaction(string? status, int? openTransactionCount) =>
+        openTransactionCount > 0 && string.Equals(status?.Trim(), "sleeping", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>One distinct blocking incident: a representative chain, its true occurrence count and
     /// wait range, and the dedup <see cref="AlertIncident"/>.</summary>
@@ -202,7 +217,8 @@ public static class BlockingIncidentGrouper
         int OccurrenceCount,
         long MinWaitMs,
         long MaxWaitMs,
-        AlertIncident Incident);
+        AlertIncident Incident,
+        string? BlockerState = null);
 
     private static readonly Regex s_stringLiteral = new("'(?:[^']|'')*'", RegexOptions.Compiled);
     private static readonly Regex s_numericLiteral = new(@"\b\d+(\.\d+)?\b", RegexOptions.Compiled);
@@ -282,9 +298,10 @@ public static class BlockingIncidentGrouper
                representative -- the XE and DMV feeds merge into one list, and a DMV-snapshot row has no
                report XML at all. Scoped to the group's own rows, so an incident whose every sample came from
                the DMV fallback gets null rather than a neighbouring incident's report. */
+            var blockerState = BlockerState(rows, representative);
             var enriched = incident with
             {
-                DetailFields = BlockingDetail(representative, cutStatement ?? Truncate),
+                DetailFields = BlockingDetail(representative, blockerState, cutStatement ?? Truncate),
                 Database = IncidentDatabaseHelpers.NormalizeDatabase(representative.Database),
                 Attachment = rows.Select(r => r.Attachment).FirstOrDefault(a => a is { IsComplete: true }),
             };
@@ -292,7 +309,7 @@ public static class BlockingIncidentGrouper
             groups.Add(new BlockingGroup(
                 representative.Database, representative.ContentiousObject,
                 representative.BlockedQuery, representative.BlockingQuery,
-                rows.Count, minWait, maxWait, enriched));
+                rows.Count, minWait, maxWait, enriched, blockerState));
         }
 
         groups.Sort((a, b) => b.OccurrenceCount.CompareTo(a.OccurrenceCount));
@@ -356,15 +373,65 @@ public static class BlockingIncidentGrouper
         return minMs == maxMs ? Sec(maxMs) : Sec(minMs) + "-" + Sec(maxMs);
     }
 
+    /// <summary>
+    /// The text of <see cref="BlockerStateLabel"/>, from the newest sample that knows its blocker, or null when that blocker was
+    /// not asleep with an open transaction. An asleep session waits for nothing, so it is the head of its chain.
+    /// </summary>
+    private static string? BlockerState(List<BlockedEvent> rows, BlockedEvent representative)
+    {
+        var newest = rows
+            .Where(r => r.Blocker is { } facts && IsKnown(facts.Status, facts.OpenTransactionCount))
+            .OrderByDescending(r => r.Blocker!.EventTime ?? DateTime.MinValue)
+            .ThenByDescending(r => IsIdle(r.Blocker!))
+            .FirstOrDefault(r => !IsBlockedItself(r.Blocker!, rows));
+
+        if (newest.Blocker is not { } blocker || !IsIdle(blocker))
+            return null;
+
+        var count = blocker.OpenTransactionCount!.Value;
+        var text = string.Create(CultureInfo.InvariantCulture,
+            $"Asleep with {count} open transaction{(count == 1 ? "" : "s")}, session {blocker.BlockingSpid}");
+        if (blocker.LastBatchEndUtc is { } ended)
+            text += string.Create(CultureInfo.InvariantCulture, $", last batch ended {ended:yyyy-MM-dd HH:mm} UTC");
+        text += ".";
+
+        /* The card shows the representative's statement, which can be another session's. */
+        return !string.IsNullOrWhiteSpace(representative.BlockingQuery)
+            && string.Equals(blocker.BlockingQuery, representative.BlockingQuery, StringComparison.Ordinal)
+                ? text + QueryIsFromItsLastBatch
+                : text;
+    }
+
+    /// <summary>Added to the state only when the statement on the card is the asleep session's own.</summary>
+    public const string QueryIsFromItsLastBatch = " The query shown is from its last batch.";
+
+    private static bool IsIdle(BlockerFacts facts) => IsIdleInTransaction(facts.Status, facts.OpenTransactionCount);
+
+    /// <summary>A sleeping blocker without a transaction count is not known: it can hold a transaction or not.</summary>
+    public static bool IsKnown(string? status, int? openTransactionCount) =>
+        !string.IsNullOrWhiteSpace(status)
+        && (openTransactionCount.HasValue || !string.Equals(status.Trim(), "sleeping", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The middle session of a chain: it waits (<c>suspended</c>), and another sample within a minute has it as the blocked one.
+    /// The reports of one chain can be seconds apart, so its sample can be the newest.</summary>
+    private static bool IsBlockedItself(BlockerFacts facts, List<BlockedEvent> rows) =>
+        string.Equals(facts.Status?.Trim(), "suspended", StringComparison.OrdinalIgnoreCase)
+        && facts.EventTime is { } time
+        && rows.Any(r => r.Blocker is { EventTime: { } other } blocked
+            && blocked.BlockedSpid == facts.BlockingSpid
+            && blocked.BlockingSpid != facts.BlockingSpid
+            && (other - time).Duration() < TimeSpan.FromMinutes(1));
+
     // Forensic detail for a blocking incident's per-event card (#1141): the representative chain's
     // database, contentious object, the blocked/blocking query pair (truncated), and lock mode.
-    private static List<AlertIncidentField> BlockingDetail(BlockedEvent e, Func<string, string> cut)
+    private static List<AlertIncidentField> BlockingDetail(BlockedEvent e, string? blockerState, Func<string, string> cut)
     {
         var f = new List<AlertIncidentField>();
         if (!string.IsNullOrWhiteSpace(e.Database)) f.Add(new AlertIncidentField("Database", e.Database!));
         if (!string.IsNullOrWhiteSpace(e.ContentiousObject)) f.Add(new AlertIncidentField("Contentious Object", e.ContentiousObject!));
         if (!string.IsNullOrWhiteSpace(e.BlockedQuery)) f.Add(new AlertIncidentField("Blocked Query", cut(e.BlockedQuery!)));
         if (!string.IsNullOrWhiteSpace(e.BlockingQuery)) f.Add(new AlertIncidentField("Blocking Query", cut(e.BlockingQuery!)));
+        if (blockerState is not null) f.Add(new AlertIncidentField(BlockerStateLabel, blockerState));
         if (!string.IsNullOrWhiteSpace(e.LockMode)) f.Add(new AlertIncidentField("Lock Mode", e.LockMode!));
         return f;
     }

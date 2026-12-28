@@ -116,12 +116,14 @@ public sealed class WebTrendSeriesBehaviourTests
         Assert.Equal(["Allocated MB"], Labels(chart));
     }
 
-    /// <summary>A collector needs two buckets to draw a line, as in the desktop; one with a single bucket in the window draws none.</summary>
+    /// <summary>#13901: a collector with a single run in the window is a dot beside the lines.</summary>
     [Fact]
-    public void CollectorDuration_DrawsACollectorOnlyWithTwoBuckets()
+    public void CollectorDuration_DrawsASingleRunAsADot()
     {
         var chart = Card(Run("data"), "collectors").GetProperty("charts").EnumerateArray().Single();
-        Assert.Equal(["wait_stats"], Labels(chart));
+        Assert.Equal(["wait_stats", "once_only"], Labels(chart));
+        Assert.Equal(1, chart.GetProperty("lines").GetInt32());
+        Assert.Equal(1, chart.GetProperty("dots").GetInt32());
         /* #7670: a duration axis reads in the unit it tops out in, so the 900 ms peak reads in seconds, not "1,000 ms". */
         Assert.Equal("1.0 s", Top(chart));
     }

@@ -188,7 +188,10 @@ SELECT
     blocking_sql_text,
     blocked_process_report_xml,
     contentious_object,
-    " + SnapshotSessionScope.OfRow("") + @" AS session_scope
+    " + SnapshotSessionScope.OfRow("") + @" AS session_scope,
+    blocking_status,
+    blocking_open_transaction_count,
+    blocking_last_batch_completed AS blocking_last_batch_end
 FROM blocked_process_reports
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -211,7 +214,10 @@ SELECT
     blocking_sql_text,
     CAST(NULL AS text) AS blocked_process_report_xml,
     contentious_object,
-    " + SnapshotSessionScope.OfRow("") + @" AS session_scope
+    " + SnapshotSessionScope.OfRow("") + @" AS session_scope,
+    blocking_status,
+    blocking_open_transaction_count,
+    blocking_last_request_end_time AS blocking_last_batch_end
 FROM dmv_blocking_snapshots
 WHERE server_id = $1
 AND   collection_time >= $2
@@ -250,7 +256,7 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
                 using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    items.Add(new BlockedProcessAlertRow
+                    var row = new BlockedProcessAlertRow
                     {
                         EventTime = reader.IsDBNull(0) ? null : reader.GetDateTime(0),
                         DatabaseName = reader.IsDBNull(1) ? "" : reader.GetString(1),
@@ -262,8 +268,12 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
                         BlockingSqlText = reader.IsDBNull(7) ? "" : reader.GetString(7),
                         BlockedProcessReportXml = reader.IsDBNull(8) ? "" : reader.GetString(8),
                         ContentiousObject = reader.IsDBNull(9) ? "" : reader.GetString(9),
-                        SessionScope = reader.GetString(10)
-                    });
+                        SessionScope = reader.GetString(10),
+                        BlockingStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
+                        BlockingOpenTransactionCount = reader.IsDBNull(12) ? null : reader.GetInt32(12),
+                        BlockingLastBatchEndServerLocal = BlockedProcessReportSentinel.OrNull(reader.IsDBNull(13) ? null : reader.GetDateTime(13))
+                    };
+                    items.Add(row);
                 }
             }
 
@@ -276,7 +286,7 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
                 using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    dmvItems.Add(new BlockedProcessAlertRow
+                    var row = new BlockedProcessAlertRow
                     {
                         EventTime = reader.IsDBNull(0) ? null : reader.GetDateTime(0),
                         DatabaseName = reader.IsDBNull(1) ? "" : reader.GetString(1),
@@ -288,16 +298,38 @@ AND   " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyB
                         BlockingSqlText = reader.IsDBNull(7) ? "" : reader.GetString(7),
                         ContentiousObject = reader.IsDBNull(9) ? "" : reader.GetString(9),
                         SessionScope = reader.GetString(10),
+                        BlockingStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
+                        BlockingOpenTransactionCount = reader.IsDBNull(12) ? null : reader.GetInt32(12),
+                        BlockingLastBatchEndServerLocal = BlockedProcessReportSentinel.OrNull(reader.IsDBNull(13) ? null : reader.GetDateTime(13)),
                         Source = BlockedProcessAlertRow.DmvSnapshotSource
-                    });
+                    };
+                    dmvItems.Add(row);
+                }
+            }
+
+            /* Lite's XE-preferred fallback semantics, verbatim via the shared merge: keep all BPR
+               rows; append a DMV row only where no BPR covers the same SPID pair in the same minute.
+               #12630: no re-cap, which would drop waits from the count. */
+            BlockedProcessReportMerge.AppendDmvFallbackRows(items, dmvItems, cap: int.MaxValue);
+
+            /* The stored ends are on the monitored server's clock. It is read only when a card needs one, and the alert goes out without it. */
+            var idle = items.Where(i => i.IdleBlockerLastBatchEndServerLocal.HasValue).ToList();
+            if (idle.Count > 0)
+            {
+                try
+                {
+                    if (await Mcp.DarlingServerClockReader.ReadOrNullAsync(connection, serverId, AlertPassCommandTimeoutSeconds, cancellationToken) is { } clock)
+                    {
+                        foreach (var row in idle)
+                            row.BlockerLastBatchEndUtc = clock.ToUtc(row.IdleBlockerLastBatchEndServerLocal!.Value);
+                    }
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger?.LogWarning(ex, "The server clock read failed for server {ServerId}, so the blocking alert leaves out when the blocker's last batch ended: {Message}", serverId, ex.Message);
                 }
             }
         }
-
-        /* Lite's XE-preferred fallback semantics, verbatim via the shared merge: keep all BPR
-           rows; append a DMV row only where no BPR covers the same SPID pair in the same minute.
-           #12630: no re-cap, which would drop waits from the count. */
-        BlockedProcessReportMerge.AppendDmvFallbackRows(items, dmvItems, cap: int.MaxValue);
 
         return items;
     }
