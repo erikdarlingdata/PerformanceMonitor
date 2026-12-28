@@ -17,15 +17,19 @@ namespace PerformanceMonitor.Common;
 /// quorum loss the AG views serve cached metadata.</summary>
 /// <param name="IsLocal">Whether this row is the connected replica. Null on stores predating the column. It picks one node's view when
 /// several nodes are monitored (<see cref="AgAlertPolicy"/>).</param>
+/// <param name="GroupId">The group's id, the same text on every node. Two different groups can share a name. Null on rows stored
+/// before the column existed.</param>
 public readonly record struct AgReplicaReading(
     string AgName,
     string ReplicaServerName,
     string? RoleDesc,
     string? ConnectedStateDesc,
-    bool? IsLocal = null);
+    bool? IsLocal = null,
+    string? GroupId = null);
 
 /// <summary>One database-on-one-replica's AG state from the latest <c>ag_database_replica_states</c>
-/// snapshot. <c>RedoQueueSizeKb</c> is the DMV's <c>redo_queue_size</c>, which is KILOBYTES.</summary>
+/// snapshot. <c>RedoQueueSizeKb</c> is the DMV's <c>redo_queue_size</c>, which is KILOBYTES. <c>GroupId</c> is as on
+/// <see cref="AgReplicaReading"/>.</summary>
 public readonly record struct AgDatabaseReading(
     string AgName,
     string DatabaseName,
@@ -33,7 +37,8 @@ public readonly record struct AgDatabaseReading(
     long? SecondaryLagSeconds,
     long? RedoQueueSizeKb,
     bool? IsSuspended,
-    string? SuspendReasonDesc);
+    string? SuspendReasonDesc,
+    string? GroupId = null);
 
 /// <summary>The outcome of <see cref="AgAlertPolicy.JudgeSync"/>. The third case is the one that matters:
 /// "we could not measure this" is NOT "this is fine", and conflating them is how a standing alert gets
