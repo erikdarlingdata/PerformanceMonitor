@@ -127,7 +127,7 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         {
             using var usage = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, "ix-role-unread", cancellationToken: ct));
             using var detail = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(pg, "storage_growth", "ix-role-unread", database_name: InGroup, object_name: "dbo.T", cancellationToken: ct));
-            return (Rows(usage.RootElement, "indexes"), Note(usage.RootElement), detail.RootElement.TryGetProperty("indexes", out var section) ? Rows(section, "rows") : 0, Note(detail.RootElement));
+            return (usage.RootElement.TryGetProperty("indexes", out var rows) ? rows.GetArrayLength() : 0, Note(usage.RootElement), detail.RootElement.TryGetProperty("indexes", out var section) ? section.GetProperty("index_count").GetInt32() : 0, Note(detail.RootElement));
         }
 
         Assert.Equal((2, (string?)null, 1, (string?)null), await ReadAsync());
@@ -139,8 +139,6 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         Assert.Equal(unread.UsageNote, unread.DetailNote);
         Assert.DoesNotContain(unread.UsageNote, new[] { ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.RecentNote });
     }
-
-    private static int Rows(JsonElement parent, string name) => parent.TryGetProperty(name, out var rows) ? rows.GetArrayLength() : 0;
 
     private static string? Note(JsonElement root) =>
         root.TryGetProperty(ReadableSecondaryIndexUsage.NoteKey, out var note) ? note.GetString() : null;
