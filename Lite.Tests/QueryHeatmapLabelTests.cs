@@ -126,6 +126,20 @@ public sealed class QueryHeatmapLabelTests
         Assert.All(times, t => Assert.True(t.Ticks % step.Ticks == 0, $"{t:M/d HH:mm} is not on a step of {step}"));
     }
 
+    /// <summary>#13855: two cells that miss every round step keep their labels, so the time axis is never empty.</summary>
+    [Fact]
+    public void TimeLabels_OfTwoCellsOffTheRoundSteps_AreBothDrawn()
+    {
+        DateTime[] times = [new(2026, 11, 1, 12, 5, 0), new(2026, 11, 1, 12, 25, 0)];
+        var ticks = new HeatmapLabelTicks(times.Length, i => times[i].ToString("M/d HH:mm"), horizontal: true, timeOf: i => times[i]);
+        using var plot = new ScottPlot.Plot();
+        plot.Axes.Bottom.TickGenerator = ticks;
+        plot.Axes.SetLimits(-0.5, 1.5, 0, 1);
+        plot.GetImage(1000, 300);
+
+        Assert.Equal(new[] { 0.0, 1.0 }, ticks.Ticks.Select(t => t.Position).ToArray());
+    }
+
     private static T WithTheme<T>(string theme, Func<T> body)
     {
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };

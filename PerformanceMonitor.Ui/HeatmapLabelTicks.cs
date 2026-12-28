@@ -70,8 +70,9 @@ namespace PerformanceMonitor.Ui
         }
 
         /// <summary>The cells to label: every <paramref name="stride"/>-th, or on a time axis those where a round step starts,
-        /// with the finest step at least <paramref name="stride"/> cells long.</summary>
-        private System.Collections.Generic.IEnumerable<int> Cells(int stride)
+        /// with the finest step at least <paramref name="stride"/> cells long. Few cells far apart can miss every round step: an axis that
+        /// would keep fewer than two labels takes every <paramref name="stride"/>-th cell.</summary>
+        private System.Collections.Generic.List<int> Cells(int stride)
         {
             var step = 0;
             if (_timeOf is not null)
@@ -87,24 +88,27 @@ namespace PerformanceMonitor.Ui
                 step = width == double.MaxValue ? 0 : Array.Find(StepMinutes, m => m >= width * stride);
             }
 
-            if (step == 0)
-            {
-                for (var i = 0; i < _count; i += stride) yield return i;
-                yield break;
-            }
-
+            var cells = new System.Collections.Generic.List<int>();
             var ticksPerStep = TimeSpan.TicksPerMinute * step;
             var last = -stride;
-            for (var i = 0; i < _count; i++)
+            for (var i = 0; step > 0 && i < _count; i++)
             {
                 var time = _timeOf!(i);
                 var starts = i == 0 ? time.Ticks % ticksPerStep == 0 : time.Ticks / ticksPerStep != _timeOf(i - 1).Ticks / ticksPerStep;
                 if (starts && i - last >= stride)
                 {
                     last = i;
-                    yield return i;
+                    cells.Add(i);
                 }
             }
+
+            if (cells.Count < 2)
+            {
+                cells.Clear();
+                for (var i = 0; i < _count; i += stride) cells.Add(i);
+            }
+
+            return cells;
         }
 
         /// <summary>Every n-th cell: the smallest n for which labels <paramref name="labelPixels"/> long keep <paramref name="gapPixels"/> clear
