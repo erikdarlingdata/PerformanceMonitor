@@ -122,6 +122,21 @@ public sealed class WebPerfmonMultiSelectBehaviourTests
     }
 
     [Fact]
+    public void ACounterWithNoRate_HasNoLegendEntry_AndTheNoteNamesIt()
+    {
+        var r = Run("noLine");
+        Assert.Equal(new[] { "Network IO waits" }, Strings(r.GetProperty("chart").GetProperty("labels")));
+        var note = Assert.Single(Strings(r.GetProperty("notes")));
+        Assert.Contains("Batch Requests/sec, Query optimizations/sec, SQL Compilations/sec and 1 more.", note);
+        Assert.Contains("SQL Re-Compilations/sec", Assert.Single(Strings(r.GetProperty("hovers"))));
+        Assert.Equal(0, r.GetProperty("noneCharts").GetInt32());
+        Assert.Collection(Strings(r.GetProperty("noneNotes")),
+            n => Assert.Contains("restarted", n),
+            n => Assert.Contains("and 2 more", n));
+        Assert.Single(Strings(r.GetProperty("noneEmpties")));
+    }
+
+    [Fact]
     public void OneFailedRead_GetsANote_AndTheOtherLinesStillDraw()
     {
         var r = Run("oneFailed");

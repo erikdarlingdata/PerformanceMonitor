@@ -263,7 +263,7 @@ function watchPlotWidth(host, draw, key, drawnW) {
  *                Each event is a dot at its value. A line runs at 0 through each stretch with a spike at every event in it, and nothing is
  *                drawn between stretches. An empty list draws the dots alone. The hover, the menu and the CSV know only the events.
  *   tooltipOffsetMs — optional ms (#7679): how far after its bucket's start each bar is stamped. A stacked bar is centred on its stamp, so an hourly
- *                count is stamped at the middle of the hour, and the hover tooltip subtracts this to name the hour's start. Absent => the stamp, as before.
+ *                count is stamped at the middle of the hour, and the hover tooltip and the CSV subtract this to name the hour's start. Absent => the stamp, as before.
  *   windowExact— optional true (#7386): the window is exact and is never trimmed to the server's data start. A zoomed
  *                chart sets it. Without it, the axis starts at the later of windowStart and the server's data start
  *                (see xStartMs), moved back to the earliest plotted row when that is older.
@@ -928,7 +928,7 @@ export function renderLineChart(spec) {
         return picked;
       }
     : null;
-  attachChartMenu(chart, () => cur.root, { title, source, zoomed, onResetZoom, xKey, series, series2, menuKey, atTime, pickAt }, exportRows);
+  attachChartMenu(chart, () => cur.root, { title, source, zoomed, onResetZoom, xKey, series, series2, menuKey, atTime, pickAt, tooltipOffsetMs }, exportRows);
   return chart;
 }
 
@@ -1573,12 +1573,12 @@ export async function openServerTabAt(server, tMs, item, { beforeRoute = null, s
 const SVG_STYLE_PROPS = ["fill", "stroke", "stroke-width", "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "opacity", "fill-opacity", "stroke-opacity", "font-family", "font-size", "font-weight", "font-variant-numeric", "text-anchor", "display"];
 const IMAGE_SCALE = 2;
 
-/** The chart's series as CSV rows: a header, then one row per (time, series) with a value. Times are UTC. */
-export function chartCsvRows(rows, xKey, series, series2) {
+/** The chart's series as CSV rows: a header, then one row per (time, series) with a value. Times are UTC, less offsetMs, as in the tooltip. */
+export function chartCsvRows(rows, xKey, series, series2, offsetMs = 0) {
   const all = series2 ? series.concat([series2]) : series;
   const out = [["DateTime (UTC)", "Series", "Value"]];
   for (const { t, r } of rows) {
-    const stamp = t.toISOString().slice(0, 19).replace("T", " ");
+    const stamp = new Date(t.getTime() - offsetMs).toISOString().slice(0, 19).replace("T", " ");
     for (const s of all) {
       const v = r[s.key];
       if (v == null || v === "" || isNaN(v)) continue;
@@ -1648,7 +1648,7 @@ const chartMenuStates = new Map();
 const MENU_STATE_TTL_MS = 90000;
 
 function attachChartMenu(chart, rootOf, opts, rows) {
-  const { title, source, zoomed, onResetZoom, xKey, series, series2, menuKey, atTime, pickAt } = opts;
+  const { title, source, zoomed, onResetZoom, xKey, series, series2, menuKey, atTime, pickAt, tooltipOffsetMs } = opts;
   const owner = {};
   const held = menuKey ? chartMenuStates.get(menuKey) : null;
   const restore = held && Date.now() - held.at < MENU_STATE_TTL_MS ? held : null;
@@ -1731,7 +1731,7 @@ function attachChartMenu(chart, rootOf, opts, rows) {
     run: async () => {
       try {
         const tools = await import("./grid-tools.js");
-        tools.downloadCsv(tools.csvFileName(menuFileStem(title)), tools.toCsv(chartCsvRows(rows, xKey, series, series2)));
+        tools.downloadCsv(tools.csvFileName(menuFileStem(title)), tools.toCsv(chartCsvRows(rows, xKey, series, series2, tooltipOffsetMs)));
         say("CSV exported.");
       } catch (e) {
         say("Export failed: " + (e && e.message ? e.message : "the browser refused."));
