@@ -135,6 +135,27 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
         Assert.Equal(new[] { 100L, 200L }, rows.Select(r => r.TotalWaitMs).ToArray());
     }
 
+    /// <summary>#13852, the Viewer's twin: the health check session's waits are left out, and two runs of one minute are averaged, the
+    /// figure <c>get_current_waits_trend</c> gives for the same rows.</summary>
+    [Fact]
+    public async Task WaitingTaskTrend_LeavesOutTheHealthCheckWaits_AndGivesTheToolsAveragePerRun()
+    {
+        var minute = new DateTime(2026, 3, 11, 9, 0, 0);
+        foreach (var (second, ordinaryMs) in new[] { (5, 500L), (25, 100L) })
+        {
+            var at = minute.AddSeconds(second);
+            await SeedWaitingTaskAsync(at, "PAGEIOLATCH_SH", ordinaryMs, blockingSessionId: 0, databaseName: "AppDb");
+            await SeedWaitingTaskAsync(at, "PREEMPTIVE_SP_SERVER_DIAGNOSTICS", 900_000_000, blockingSessionId: 0, databaseName: "AppDb");
+            await SeedWaitingTaskAsync(at, "SP_SERVER_DIAGNOSTICS_SLEEP", 900_000_000, blockingSessionId: 0, databaseName: "AppDb");
+        }
+
+        var rows = await _dataService.GetWaitingTaskTrendAsync(ServerId, fromDate: minute.AddMinutes(-30), toDate: minute.AddMinutes(30));
+        var tool = await _dataService.GetCurrentWaitsWaitPointsAsync(ServerId, 1, minute.AddMinutes(30), 1);
+
+        Assert.Equal(new[] { (minute, "PAGEIOLATCH_SH", 300L) }, rows.Select(r => (r.CollectionTime, r.WaitType, r.TotalWaitMs)).ToArray());
+        Assert.Equal(new[] { (minute, "PAGEIOLATCH_SH", 300L) }, tool.Select(p => (p.BucketStart, p.WaitType, p.AvgWaitMs)).ToArray());
+    }
+
     [Fact]
     public async Task BlockedSessionTrend_SevenDayWindow_ReturnsAtMostBudgetRows()
     {

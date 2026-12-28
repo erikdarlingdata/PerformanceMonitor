@@ -1026,11 +1026,6 @@ internal static partial class DarlingDataReader
     /// run several stores in one process, which a bare static would bleed together.</summary>
     private static readonly ConditionalWeakTable<NpgsqlDataSource, PerServerCollectionHealthMemo> s_collectionHealthMemos = new();
 
-    /// <summary>#11474: the idle waits the trend leaves out, bound as one <c>text[]</c> (upper case, as the clean wait names are stored). It is
-    /// <see cref="IgnoredWaitDefaults.All"/>, the list wait statistics ignores at collection, so a row stored before an entry was added is
-    /// still hidden, and the two reads cannot drift. The sp_server_diagnostics match is in the SQL text.</summary>
-    private static readonly string[] TrendIgnoredWaitTypes = IgnoredWaitDefaults.All.Select(w => w.ToUpperInvariant()).ToArray();
-
     /// <summary>
     /// Blocked-session count per database per collection. Blocked means a task with <c>blocking_session_id > 0</c> and not its
     /// own session (parallel exchange waits, #7577). DISTINCT sessions. Bucketed, divided by EVERY collection that ran (#7974).

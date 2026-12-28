@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -28,7 +29,8 @@ public sealed record BlockingTrendPoint(DateTime Time, int Count, string? Source
 /// </summary>
 public sealed record LockWaitTrendPoint(DateTime CollectionTime, string WaitType, double WaitTimeMsPerSecond);
 
-/// <summary>One wait type's total waiting-task duration at a collection (mirror of Lite's <c>WaitingTaskTrendPoint</c>).
+/// <summary>One wait type's waiting-task duration in one collection, averaged over the collections that ran in the bucket
+/// (mirror of Lite's <c>WaitingTaskTrendPoint</c>).
 /// <para>#4349: bucketed like <see cref="LockWaitTrendPoint"/>, see <see cref="ViewerDataService.GetWaitingTaskTrendAsync"/>.</para>
 /// </summary>
 public sealed record WaitingTaskTrendPoint(DateTime CollectionTime, string WaitType, long TotalWaitMs);
@@ -40,7 +42,7 @@ public sealed record BlockedSessionTrendPoint(DateTime CollectionTime, string Da
 
 /// <summary>
 /// The Blocking tab's trend reads, ported from Lite's <c>LocalDataService</c> (<c>.Blocking.cs</c>, <c>.WaitingTasks.cs</c>).
-/// COUNT(*) is bigint in Postgres and SUM of a bigint is numeric, so the waiting-task total is CAST back to bigint.
+/// COUNT(*) is bigint in Postgres and SUM of a bigint is numeric, so a sum is CAST back to bigint.
 /// The waiting-task reads hit the base <c>waiting_tasks</c> table because the store has no <c>v_waiting_tasks</c> view.
 /// </summary>
 public sealed partial class ViewerDataService
@@ -156,29 +158,6 @@ public sealed partial class ViewerDataService
         GROUP BY wait_type, 2
         HAVING COUNT(rated_seconds) > 0
         ORDER BY wait_type, 2
-        """;
-
-    /// <summary>
-    /// Waiting-task total duration per bucket and wait type (#4349). A snapshot has no interval, so every row counts and a bucket is
-    /// the SUM. Grouped on <c>rtrim(wait_type)</c> because rows stored before #4884 keep a trailing space.
-    /// $1 server_id, $2/$3 window (naive UTC), $4 bucket minutes.
-    /// </summary>
-    public const string WaitingTaskTrendSql = $$"""
-        SELECT
-            rtrim(wait_type) AS wait_type,
-            GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
-            CAST(SUM(wait_duration_ms) AS bigint) AS total_wait_ms,
-            MIN(collection_time) AS first_collection_time,
-            COUNT(*) AS collection_count
-        FROM waiting_tasks
-        WHERE server_id = $1
-        AND   collection_time > $2
-        AND   collection_time <= $3
-        AND   wait_type IS NOT NULL
-        GROUP BY
-            rtrim(wait_type), 2
-        ORDER BY
-            rtrim(wait_type), 2
         """;
 
     /// <summary>
@@ -343,7 +322,8 @@ public sealed partial class ViewerDataService
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
     /// <summary>
-    /// Waiting-task total duration by wait type for one server over the window (Current Waits).
+    /// Waiting-task duration by wait type for one server over the window (Current Waits), read with the service's own statement
+    /// (<see cref="WaitingTaskTrendStatements.TrendSql"/>, #13852): the average per collection, idle waits left out.
     /// <para>#4349: bucketed like <see cref="GetLockWaitTrendAsync"/>, see its remarks.</para>
     /// </summary>
     public async Task<List<WaitingTaskTrendPoint>> GetWaitingTaskTrendAsync(
@@ -352,7 +332,7 @@ public sealed partial class ViewerDataService
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        await using var command = _dataSource.CreateCommand(WaitingTaskTrendSql);
+        await using var command = _dataSource.CreateCommand(WaitingTaskTrendStatements.TrendSql);
         command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime>
@@ -364,6 +344,7 @@ public sealed partial class ViewerDataService
             TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified),
         });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = bucketMinutes });
+        command.Parameters.Add(WaitingTaskTrendStatements.IgnoredWaitTypesParameter());
 
         var rows = new List<(string WaitType, DateTime BucketStart, DateTime FirstCollectionTime, long TotalWaitMs)>();
         var everyBucketSingleton = true;
@@ -377,14 +358,14 @@ public sealed partial class ViewerDataService
             }
 
             rows.Add((
-                reader.IsDBNull(0) ? "" : reader.GetString(0),
-                reader.GetDateTime(1),
-                reader.GetDateTime(3),
+                reader.GetString(1),
+                reader.GetDateTime(0),
+                reader.GetDateTime(5),
                 reader.IsDBNull(2) ? 0 : reader.GetInt64(2)));
         }
 
         var items = new List<WaitingTaskTrendPoint>();
-        foreach (var row in rows)
+        foreach (var row in rows.OrderBy(r => r.WaitType, StringComparer.Ordinal).ThenBy(r => r.BucketStart))
         {
             items.Add(new WaitingTaskTrendPoint(
                 everyBucketSingleton ? row.FirstCollectionTime : row.BucketStart,

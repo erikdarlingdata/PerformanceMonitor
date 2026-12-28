@@ -11,7 +11,9 @@ using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -35,6 +37,7 @@ public sealed class ViewerBlockingTrendBucketingLivePostgresTests
     private const int BlockedSessionBudgetServerId = -974905;
     private const int BlockedSessionSingletonServerId = -974906;
     private const int BlockedSessionMergeServerId = -974907;
+    private const int WaitingTaskIdleServerId = -974908;
 
     private const string ServerName = "viewer-4349-blocking-bucketing-e2e";
 
@@ -165,7 +168,7 @@ public sealed class ViewerBlockingTrendBucketingLivePostgresTests
     }
 
     /// <summary>When the budget covers every collection, waiting-task points are stamped at their own raw
-    /// collection_time and each bucket's total is the SUM of its own single row (a merge test lives
+    /// collection_time and each bucket's figure is its own single row's (a merge test lives
     /// separately below).</summary>
     [Fact]
     public async Task WaitingTaskTrend_BudgetCoversEveryCollection_ReturnsRawTimestampsUnchanged_AgainstDevPostgres()
@@ -203,6 +206,73 @@ public sealed class ViewerBlockingTrendBucketingLivePostgresTests
         {
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, "waiting_tasks", WaitingTaskSingletonServerId, cleanupCt));
+        }
+    }
+
+    /// <summary>#13852: the health check session's waits and an ignored idle wait are left out, and the ordinary wait is its average over
+    /// the three runs of the minute (the third found nothing waiting), the figure the service's read gives for the same rows.</summary>
+    [Fact]
+    public async Task WaitingTaskTrend_LeavesOutIdleWaits_AndGivesTheServicesAveragePerRun_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live waiting-task idle-wait test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, "waiting_tasks", WaitingTaskIdleServerId, ct);
+        await DeleteRowsAsync(connection, "collection_log", WaitingTaskIdleServerId, ct);
+
+        await using var viewer = new ViewerDataService(connectionString!);
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+
+        var bodySucceeded = false;
+        try
+        {
+            var minute = new DateTime(2026, 3, 11, 9, 0, 0);
+            var ignored = IgnoredWaitDefaults.All.First(w => !w.Contains("SP_SERVER_DIAGNOSTICS", StringComparison.Ordinal));
+            foreach (var (second, ordinaryMs) in new[] { (5, 500L), (25, 400L), (45, 0L) })
+            {
+                var at = minute.AddSeconds(second);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'waiting_tasks',$4,100,'SUCCESS',0)",
+                    CollectionIdGenerator.Next(), WaitingTaskIdleServerId, ServerName, DarlingMcpTestData.Naive(at));
+                if (ordinaryMs == 0)
+                {
+                    continue;
+                }
+
+                foreach (var (waitType, ms) in new[]
+                         {
+                             ("PAGEIOLATCH_SH", ordinaryMs), ("PREEMPTIVE_SP_SERVER_DIAGNOSTICS", 900_000_000L),
+                             ("SP_SERVER_DIAGNOSTICS_SLEEP", 900_000_000L), (ignored, 900_000_000L),
+                         })
+                {
+                    await InsertWaitingTaskAsync(connection, WaitingTaskIdleServerId, at,
+                        sessionId: 55, waitType: waitType, waitDurationMs: ms, blockingSessionId: 0, databaseName: "AppDb");
+                }
+            }
+
+            var start = minute.AddMinutes(-5);
+            var end = minute.AddMinutes(5);
+            var rows = await viewer.GetWaitingTaskTrendAsync(WaitingTaskIdleServerId, start, end, ct);
+            var service = await DarlingDataReader.GetWaitingTaskTrendAsync(postgres, WaitingTaskIdleServerId, start, end, 1, ct);
+
+            Assert.Equal(new[] { (minute, "PAGEIOLATCH_SH", 300L) }, rows.Select(r => (r.CollectionTime, r.WaitType, r.TotalWaitMs)).ToArray());
+            Assert.Equal(service.Select(p => (p.BucketStart, p.WaitType, p.AvgWaitMs)).ToArray(), rows.Select(r => (r.CollectionTime, r.WaitType, r.TotalWaitMs)).ToArray());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteRowsAsync(cleanup, "waiting_tasks", WaitingTaskIdleServerId, cleanupCt);
+                await DeleteRowsAsync(cleanup, "collection_log", WaitingTaskIdleServerId, cleanupCt);
+            });
         }
     }
 
