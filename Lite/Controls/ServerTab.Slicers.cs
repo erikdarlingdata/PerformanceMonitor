@@ -110,6 +110,27 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
+    /// Where the rows of a grid and of the strip above it start (#13851), read once for both the strip and the banner
+    /// (<see cref="ProbeWindowFloorOrNullAsync"/>). A load that a newer one replaces can leave it unread, so its fault is observed here.
+    /// </summary>
+    private System.Threading.Tasks.Task<DateTime?> ReadStoredStartAsync(QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, CancellationToken ct = default)
+    {
+        var read = ProbeWindowFloorOrNullAsync(
+            () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc, cancellationToken: ct)),
+            $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ct);
+        _ = read.ContinueWith(t => _ = t.Exception, CancellationToken.None, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted, System.Threading.Tasks.TaskScheduler.Default);
+        return read;
+    }
+
+    /// <summary>The start a strip gets: null when the banner does not call the range cut, and when the read was stopped or failed.</summary>
+    internal static async System.Threading.Tasks.Task<DateTime?> StripStoredStartAsync(System.Threading.Tasks.Task<DateTime?>? read, DateTime startUtc)
+    {
+        if (read is null) return null;
+        await Task.WhenAny(read);
+        return read.Status == System.Threading.Tasks.TaskStatus.RanToCompletion && PerformanceMonitorLite.Mcp.McpQueryTools.IsWindowTruncated(read.Result, startUtc) ? read.Result : null;
+    }
+
+    /// <summary>
     /// The runs for the strip of a blocking or deadlock grid, at every width: it ends where the chart beside it does (#13834). Null for an
     /// empty strip and when the read fails.
     /// </summary>
@@ -230,7 +251,7 @@ public partial class ServerTab : UserControl
 
     // ── Active Queries Slicer ──
 
-    private async System.Threading.Tasks.Task LoadActiveQueriesSlicerAsync(StripGridReads.Ticket? mine = null)
+    private async System.Threading.Tasks.Task LoadActiveQueriesSlicerAsync(StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null)
     {
         if (mine is { OwnsStrip: false }) return;
         var load = BeginStripLoad(ActiveQueriesSlicer);
@@ -245,6 +266,7 @@ public partial class ServerTab : UserControl
             var data = await StripReadAsync("ActiveQueriesSlicer", fromDate, () => Task.Run(() => _dataService.GetActiveQuerySlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, includeMonitorStrip)));
             if (mine is { OwnsStrip: false }) return;
             var runs = await StripRunsAsync("query_snapshots", hoursBack, fromDate, toDate, data.Count);
+            var storedStart = await StripStoredStartAsync(storedStartRead, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate).Item1);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _activeQueriesSlicerData = data;
             _activeQueriesSlicerMetric = "Sessions";
@@ -262,7 +284,7 @@ public partial class ServerTab : UserControl
             else
             {
                 mine?.TakeStrip();
-                ActiveQueriesSlicer.LoadData(data, "Sessions", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+                ActiveQueriesSlicer.LoadData(data, "Sessions", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
             }
 
             if (mine?.GridNeedsWholeRange(ActiveQueriesSlicer.IsNarrowed) == true)
@@ -329,7 +351,7 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>Loads the strip over the two instants the grid read took, so its window is the grid's window.</summary>
-    private async System.Threading.Tasks.Task LoadQueryStatsSlicerAsync(DateTime startUtc, DateTime endUtc, StripGridReads.Ticket? mine = null)
+    private async System.Threading.Tasks.Task LoadQueryStatsSlicerAsync(DateTime startUtc, DateTime endUtc, StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null)
     {
         if (mine is { OwnsStrip: false }) return;
         var load = BeginStripLoad(QueryStatsSlicer);
@@ -341,6 +363,7 @@ public partial class ServerTab : UserControl
             var data = await StripReadAsync("QueryStatsSlicer", startUtc, () => Task.Run(() => _dataService.GetQueryStatsSlicerDataAsync(_serverId, 0, startUtc, endUtc, SelectedDatabaseFilter)));
             if (mine is { OwnsStrip: false }) return;
             var runs = await StripRunsAsync("query_stats", 0, startUtc, endUtc, data.Count);
+            var storedStart = await StripStoredStartAsync(storedStartRead, startUtc);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _queryStatsSlicerData = data;
             /* #12805: the grid under the strip opens sorted by total duration, so the strip does too. */
@@ -359,7 +382,7 @@ public partial class ServerTab : UserControl
             else
             {
                 mine?.TakeStrip();
-                QueryStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+                QueryStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
             }
             UpdateQueryStatsEmptyMessage();
 
@@ -419,7 +442,7 @@ public partial class ServerTab : UserControl
     /// The Query Store strip's load. #11757: the refresh pass that starts it hands its token, which takes the strip's read out of the gate's
     /// queue and interrupts its statement when a newer request supersedes the pass, and a strip whose pass was superseded draws nothing.
     /// </summary>
-    private async System.Threading.Tasks.Task LoadQueryStoreSlicerAsync(StripGridReads.Ticket? mine = null, CancellationToken ct = default)
+    private async System.Threading.Tasks.Task LoadQueryStoreSlicerAsync(StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null, CancellationToken ct = default)
     {
         if (mine is { OwnsStrip: false }) return;
         var load = BeginStripLoad(QueryStoreSlicer);
@@ -430,6 +453,7 @@ public partial class ServerTab : UserControl
             var data = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, ct), ct));
             if (mine is { OwnsStrip: false }) return;
             var runs = await StripRunsAsync("query_store", hoursBack, fromDate, toDate, data.Count);
+            var storedStart = await StripStoredStartAsync(storedStartRead, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate).Item1);
             if (ct.IsCancellationRequested || mine is { OwnsStrip: false })
             {
                 return;
@@ -461,7 +485,7 @@ public partial class ServerTab : UserControl
             else
             {
                 mine?.TakeStrip();
-                QueryStoreSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+                QueryStoreSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
             }
 
             if (mine?.GridNeedsWholeRange(QueryStoreSlicer.IsNarrowed) == true)
@@ -575,7 +599,7 @@ public partial class ServerTab : UserControl
     private string _procStatsSlicerMetric = "TotalCpu";
     private List<TimeSliceBucket>? _procStatsSlicerData;
 
-    private async System.Threading.Tasks.Task LoadProcStatsSlicerAsync(StripGridReads.Ticket? mine = null)
+    private async System.Threading.Tasks.Task LoadProcStatsSlicerAsync(StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null)
     {
         if (mine is { OwnsStrip: false }) return;
         var load = BeginStripLoad(ProcStatsSlicer);
@@ -589,6 +613,7 @@ public partial class ServerTab : UserControl
             var data = await StripReadAsync("ProcStatsSlicer", fromDate, () => Task.Run(() => _dataService.GetProcStatsSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
             if (mine is { OwnsStrip: false }) return;
             var runs = await StripRunsAsync("procedure_stats", hoursBack, fromDate, toDate, data.Count);
+            var storedStart = await StripStoredStartAsync(storedStartRead, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate).Item1);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _procStatsSlicerData = data;
             _procStatsSlicerMetric = "TotalElapsed";
@@ -606,7 +631,7 @@ public partial class ServerTab : UserControl
             else
             {
                 mine?.TakeStrip();
-                ProcStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+                ProcStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
             }
 
             if (mine?.GridNeedsWholeRange(ProcStatsSlicer.IsNarrowed) == true)

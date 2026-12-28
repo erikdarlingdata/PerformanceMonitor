@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Controls;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -33,6 +34,24 @@ public partial class ViewerServerTab
         if (buckets == 0 || (bucketMinutes ?? SlicerBuckets.MinutesFor(startUtc, endUtc)) >= 60) return null;
         return await RunsOrNullAsync(collectorName, startUtc, endUtc, timer);
     }
+
+    /// <summary>
+    /// Where the rows a strip was read from start (#13851): the plan of the interval table, the rollup's first bucket or a raw row before it when the
+    /// strip reads the rollup, else raw's <paramref name="floor"/>. The banner names the same instant.
+    /// </summary>
+    internal static DateTime? StripSourceStart(DateTime? floor, HourlyServed? hourly, QueryStoreIntervalWide.WideReadPlan? slicerPlan = null) =>
+        slicerPlan?.EffectiveStart is { } tableStart ? tableStart
+        : hourly is { SlicerReadsRollup: true, FirstBucket: { } first } && !(floor < first) ? first
+        : floor;
+
+    /// <summary>The start a strip gets: null unless the banner over the grid calls the range cut (<see cref="RawWindowFloor.IsTruncated(DateTime?, DateTime)"/>).</summary>
+    internal static DateTime? StripStoredStart(DateTime? sourceStart, DateTime startUtc) =>
+        RawWindowFloor.IsTruncated(sourceStart, startUtc) ? sourceStart : null;
+
+    /// <summary><see cref="StripStoredStart"/> for a strip whose read picks raw or the rollup. A short range on the raw tier can still read its whole hours from
+    /// the rollup, which can start before raw. With a database filter no row would show that, so that strip keeps its zeros.</summary>
+    private DateTime? RoutedStripStart(List<TimeSliceBucket> data, DateTime? sourceStartUtc, DateTime startUtc, bool readsRollup) =>
+        data is ViewerDataService.HourlySlicerBuckets && !readsRollup && SelectedDatabaseFilter is not null ? null : StripStoredStart(sourceStartUtc, startUtc);
 
     /// <summary>
     /// The runs for the strip of a blocking or deadlock grid, at every width: it ends where the chart beside it does (#13834). Null for an

@@ -915,6 +915,7 @@ public partial class ServerTab : UserControl
         {
             var windowStart = default(DateTime);
             var windowEnd = default(DateTime);
+            System.Threading.Tasks.Task<DateTime?>? storedStart = null;
             /* #11757: the grid read goes through the kept answer. An answer served again skips the read gate and the read; a read goes through the gate as before. */
             var queryTagChoice = _queryTagChoice;
             var databases = SelectedDatabaseFilter;
@@ -939,7 +940,12 @@ public partial class ServerTab : UserControl
                        on the Top Queries case above. */
                     (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 },
-                () => { unreadStrip = null; strip = LoadQueryStoreSlicerAsync(mine, ct); },
+                () =>
+                {
+                    unreadStrip = null;
+                    storedStart = ReadStoredStartAsync(QueryWindowRelation.QueryStoreStats, windowStart, windowEnd, ct);
+                    strip = LoadQueryStoreSlicerAsync(mine, storedStart, ct);
+                },
                 async () =>
                 {
                     await StripBeforeComparisonAsync(comparison, mine, QueryStoreSlicer, strip, ct);
@@ -949,7 +955,7 @@ public partial class ServerTab : UserControl
                 async () =>
                 {
                     if (!mine.IsNewest) return;
-                    await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, windowStart, windowEnd, mine: mine, ct: ct);
+                    await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, windowStart, windowEnd, mine: mine, storedStartRead: storedStart, ct: ct);
                     if (!mine.IsNewest) return;
                     HideBannerSaidByStrip(QueryStoreSlicer, QueryStoreWindowTruncatedBanner, _queryStoreGridRows);
                 },
@@ -1031,13 +1037,14 @@ public partial class ServerTab : UserControl
                     }
 
                     unreadStrip = null;
-                    _ = LoadActiveQueriesSlicerAsync(activeMine);
+                    /* Where the stored snapshots start, over the SAME UTC window the grid just read
+                       (GetLatestQuerySnapshotsAsync goes through GetTimeRange like the three grids below). */
+                    var (windowStart4, windowEnd4) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                    var snapshotsStart = ReadStoredStartAsync(QueryWindowRelation.QuerySnapshots, windowStart4, windowEnd4);
+                    _ = LoadActiveQueriesSlicerAsync(activeMine, snapshotsStart);
                     if (activeMine.IsNewest)
                     {
-                        /* Where the stored snapshots start, over the SAME UTC window the grid just read
-                           (GetLatestQuerySnapshotsAsync goes through GetTimeRange like the three grids below). */
-                        var (windowStart4, windowEnd4) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, windowStart4, windowEnd4, overRows: snapshots.Count > 0, mine: activeMine);
+                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, windowStart4, windowEnd4, overRows: snapshots.Count > 0, mine: activeMine, storedStartRead: snapshotsStart);
                         if (activeMine.IsNewest) HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
                     }
                     if (activeMine.IsNewest) await ShowSnapshotGridNoteAsync(snapshots.Count, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate));
@@ -1061,7 +1068,8 @@ public partial class ServerTab : UserControl
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(QueryStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
                     unreadStrip = null;
-                    await StripBeforeComparisonAsync(statsComparison, statsMine, QueryStatsSlicer, LoadQueryStatsSlicerAsync(topQueriesStart, topQueriesEnd, statsMine));
+                    var statsStart = ReadStoredStartAsync(QueryWindowRelation.QueryStats, topQueriesStart, topQueriesEnd);
+                    await StripBeforeComparisonAsync(statsComparison, statsMine, QueryStatsSlicer, LoadQueryStatsSlicerAsync(topQueriesStart, topQueriesEnd, statsMine, statsStart));
                     if (statsMine.IsNewest)
                     {
                         /* #4284: the comparison and the banner both read UTC collection_time, so they
@@ -1070,7 +1078,7 @@ public partial class ServerTab : UserControl
                         await RefreshQueryStatsComparisonAsync(statsComparison, windowStart, windowEnd);
                         await NewerPickAsync(statsComparison, statsMine);
                         if (!statsMine.IsNewest) break;
-                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryStatsWindowTruncatedBanner, windowStart, windowEnd, mine: statsMine);
+                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryStatsWindowTruncatedBanner, windowStart, windowEnd, mine: statsMine, storedStartRead: statsStart);
                         if (statsMine.IsNewest) HideBannerSaidByStrip(QueryStatsSlicer, QueryStatsWindowTruncatedBanner, queryStats.Count);
                     }
                     break;
@@ -1092,7 +1100,8 @@ public partial class ServerTab : UserControl
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
                     unreadStrip = null;
-                    await StripBeforeComparisonAsync(procComparison, procMine, ProcStatsSlicer, LoadProcStatsSlicerAsync(procMine));
+                    var procsStart = ReadStoredStartAsync(QueryWindowRelation.ProcedureStats, topProcsStart, topProcsEnd);
+                    await StripBeforeComparisonAsync(procComparison, procMine, ProcStatsSlicer, LoadProcStatsSlicerAsync(procMine, procsStart));
                     if (procMine.IsNewest)
                     {
                         /* #4284: UTC comparison and banner window, computed once -- see the twin comment
@@ -1101,7 +1110,7 @@ public partial class ServerTab : UserControl
                         await RefreshProcStatsComparisonAsync(procComparison, windowStart, windowEnd);
                         await NewerPickAsync(procComparison, procMine);
                         if (!procMine.IsNewest) break;
-                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, windowStart, windowEnd, overRows: procStats.Count > 0, mine: procMine);
+                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, windowStart, windowEnd, overRows: procStats.Count > 0, mine: procMine, storedStartRead: procsStart);
                         if (!procMine.IsNewest) break;
                         HideBannerSaidByStrip(ProcStatsSlicer, ProcStatsWindowTruncatedBanner, procStats.Count);
                         await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, windowStart, windowEnd, procMine);
@@ -1159,10 +1168,11 @@ public partial class ServerTab : UserControl
     /// the floor is named (<see cref="EarlierOfFloorAndRowShown"/>): Long Queries shows event time, up to
     /// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/> before the storing run. The Query
     /// Heatmap passes its first column's start (<see cref="FirstColumnDrawn"/>, #4966).</para>
+    /// <para>#13851: a load that already reads the start for its strip hands it over as <paramref name="storedStartRead"/>.</para>
     /// </summary>
-    private async System.Threading.Tasks.Task<WatchVerdict?> RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, bool overRows = true, PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null, CancellationToken ct = default)
+    private async System.Threading.Tasks.Task<WatchVerdict?> RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, bool overRows = true, PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null, CancellationToken ct = default)
     {
-        var floor = await ProbeWindowFloorOrNullAsync(
+        var floor = storedStartRead is not null ? await storedStartRead : await ProbeWindowFloorOrNullAsync(
             () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc, includeAlsoCovered: includeAlsoCovered, cancellationToken: ct)),
             $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ct);
         var watched = await JudgeRelationForBannerAsync(relation, startUtc, endUtc, includeAlsoCovered, overRows, ct);
@@ -1284,12 +1294,12 @@ public partial class ServerTab : UserControl
     /// </summary>
     private async System.Threading.Tasks.Task<WatchVerdict?> RefreshCappedGridBannerAsync<T>(
         QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc,
-        IReadOnlyCollection<T> rows, int rowCap, Func<T, DateTime> rowTimeUtc, DateTime? cappedSourceOldestUtc = null, PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null, CancellationToken ct = default)
+        IReadOnlyCollection<T> rows, int rowCap, Func<T, DateTime> rowTimeUtc, DateTime? cappedSourceOldestUtc = null, PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null, CancellationToken ct = default)
     {
         WatchVerdict? watched = null;
         await CappedGridBannerAsync(rows, rowCap, rowTimeUtc,
             oldestRowShown => ApplyCappedWindowFloorToBanner(banner, oldestRowShown, startUtc, GetPickerZone()),
-            async () => watched = await RefreshWindowTruncatedBannerAsync(relation, banner, startUtc, endUtc, EarliestRowShown(rows, rowTimeUtc), overRows: rows.Count > 0, mine: mine, ct: ct),
+            async () => watched = await RefreshWindowTruncatedBannerAsync(relation, banner, startUtc, endUtc, EarliestRowShown(rows, rowTimeUtc), overRows: rows.Count > 0, mine: mine, storedStartRead: storedStartRead, ct: ct),
             cappedSourceOldestUtc);
         return watched;
     }
@@ -1598,16 +1608,17 @@ public partial class ServerTab : UserControl
                     using (Helpers.MethodProfiler.StartTiming("Locking.BindBlockedGrid"))
                         _blockedProcessFilterMgr!.UpdateData(bpr);
                     ApplySeparatelyMonitoredListNote(BlockedProcessReportNoteText);
+                    /* Where the stored blocked-process coverage starts (#4966), over the SAME UTC window the grid read
+                       resolves from GetTimeRange. */
+                    var (windowStart6, windowEnd6) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                    var blockedStart = ReadStoredStartAsync(QueryWindowRelation.BlockedProcessReports, windowStart6, windowEnd6);
                     if (blockedMine.IsNewest)
                     {
-                        /* Where the stored blocked-process coverage starts (#4966), over the SAME UTC window the grid read
-                           resolves from GetTimeRange. */
-                        var (windowStart6, windowEnd6) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                        await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, windowStart6, windowEnd6, bpr, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: blockedMine);
+                        await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, windowStart6, windowEnd6, bpr, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: blockedMine, storedStartRead: blockedStart);
                         if (blockedMine.IsNewest) await ShowBlockedProcessGridNoteAsync(bpr.Count, (windowStart6, windowEnd6));
                     }
                     load = null;
-                    await LoadBlockingSlicerAsync(blockedMine);
+                    await LoadBlockingSlicerAsync(blockedMine, blockedStart);
                     break;
                 case DeadlocksSubTabIndex: // Deadlocks
                     var deadlockMine = BeginLoad(_deadlockReads, hoursBack, fromDate, toDate);
@@ -1620,16 +1631,17 @@ public partial class ServerTab : UserControl
                     using (Helpers.MethodProfiler.StartTiming("Locking.BindDeadlockGrid"))
                         _deadlockFilterMgr!.UpdateData(dlrDetails);
                     ApplySeparatelyMonitoredListNote(DeadlockNoteText);
+                    /* Where the stored deadlock coverage starts (#4966), over the SAME UTC window the grid read
+                       resolves from GetTimeRange. */
+                    var (windowStart7, windowEnd7) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                    var deadlocksStart = ReadStoredStartAsync(QueryWindowRelation.Deadlocks, windowStart7, windowEnd7);
                     if (deadlockMine.IsNewest)
                     {
-                        /* Where the stored deadlock coverage starts (#4966), over the SAME UTC window the grid read
-                           resolves from GetTimeRange. */
-                        var (windowStart7, windowEnd7) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                        await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, windowStart7, windowEnd7, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: deadlockMine);
+                        await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, windowStart7, windowEnd7, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: deadlockMine, storedStartRead: deadlocksStart);
                         if (deadlockMine.IsNewest) await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, deadlockOwnText, (windowStart7, windowEnd7));
                     }
                     load = null;
-                    await LoadDeadlockSlicerAsync(deadlockMine);
+                    await LoadDeadlockSlicerAsync(deadlockMine, deadlocksStart);
                     break;
                 case 4: // Blocking Stats — blocking + deadlock severity (4 charts + summary strip)
                     var bdsStats = Helpers.MethodProfiler.TimeAsync("Locking.BlockingDurationStats", () => Task.Run(() => SafeQueryAsync(() => _dataService.GetBlockingDurationStatsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter))));
@@ -1675,7 +1687,7 @@ public partial class ServerTab : UserControl
     private string _blockingSlicerMetric = "Events";
     private List<TimeSliceBucket>? _blockingSlicerData;
 
-    private async System.Threading.Tasks.Task LoadBlockingSlicerAsync(PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null)
+    private async System.Threading.Tasks.Task LoadBlockingSlicerAsync(PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null)
     {
         if (mine is { OwnsStrip: false }) return;
         var load = BeginStripLoad(BlockingSlicer);
@@ -1686,6 +1698,7 @@ public partial class ServerTab : UserControl
             var data = await StripReadAsync("BlockingSlicer", fromDate, () => Task.Run(() => _dataService.GetBlockingSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
             if (mine is { OwnsStrip: false }) return;
             var runs = await EventStripRunsAsync(PerformanceMonitor.Ui.EventSeries.BlockingCollectors(data.Exists(b => b.FromSnapshots)), hoursBack, fromDate, toDate, data.Count);
+            var storedStart = await StripStoredStartAsync(storedStartRead, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate).Item1);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             _blockingSlicerData = data;
             _blockingSlicerMetric = "Events";
@@ -1699,7 +1712,7 @@ public partial class ServerTab : UserControl
                     () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd));
             }
             else
-                BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+                BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
 
             if (mine?.GridNeedsWholeRange(BlockingSlicer.IsNarrowed) == true)
                 OnBlockingSlicerChanged(BlockingSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -1713,7 +1726,7 @@ public partial class ServerTab : UserControl
 
     // ── Deadlock Slicer ──
 
-    private async System.Threading.Tasks.Task LoadDeadlockSlicerAsync(PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null)
+    private async System.Threading.Tasks.Task LoadDeadlockSlicerAsync(PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null)
     {
         if (mine is { OwnsStrip: false }) return;
         var load = BeginStripLoad(DeadlockSlicer);
@@ -1724,6 +1737,7 @@ public partial class ServerTab : UserControl
             var data = await StripReadAsync("DeadlockSlicer", fromDate, () => Task.Run(() => _dataService.GetDeadlockSlicerDataAsync(_serverId, hoursBack, fromDate, toDate)));
             if (mine is { OwnsStrip: false }) return;
             var runs = await EventStripRunsAsync(["deadlocks"], hoursBack, fromDate, toDate, data.Count);
+            var storedStart = await StripStoredStartAsync(storedStartRead, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate).Item1);
             if (mine is { OwnsStrip: false }) return; // #13019: a newer load owns the strip
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
@@ -1734,7 +1748,7 @@ public partial class ServerTab : UserControl
                     () => LossSentenceAsync("deadlocks", NoDeadlocksText, windowStart, windowEnd));
             }
             else
-                DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+                DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
 
             if (mine?.GridNeedsWholeRange(DeadlockSlicer.IsNarrowed) == true)
                 OnDeadlockSlicerChanged(DeadlockSlicer, WholeRange(hoursBack, fromDate, toDate));
