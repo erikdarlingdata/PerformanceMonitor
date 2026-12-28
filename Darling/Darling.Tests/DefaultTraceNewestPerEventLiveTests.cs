@@ -73,18 +73,35 @@ public sealed class DefaultTraceNewestPerEventLiveTests
 
         Assert.Equal(["growth", "older", "oldest"], Names(earlier));
         Assert.Empty(earlier.Cuts);
+
+        /* The newest stored offset is winter's, the range is in summer: an event half an hour before the range is not in it. */
+        var summer = new DateTime(2026, 7, 1, 12, 0, 0);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE collect.server_properties SET time_zone_id = 'Eastern Standard Time' WHERE server_id = $1", ServerId);
+            for (var i = 0; i < 4; i++)
+                await InsertAsync(connection, 20 + i, summer.AddMinutes((60 * i) - 30), Created, "other", "summer-" + i, 20 + i, ct, -240);
+        }
+
+        var whole = await viewer.GetDefaultTraceEventsAsync(ServerId, summer, summer.AddHours(6), newestPerEvent: 3, cancellationToken: ct);
+
+        Assert.Equal(["summer-1", "summer-2", "summer-3"], Names(whole));
+        Assert.Empty(whole.Cuts);
     }
 
     private static string?[] Names(DefaultTraceEventPage page) =>
         page.Rows.Select(r => r.ObjectName).OrderBy(n => n, StringComparer.Ordinal).ToArray();
 
     private static Task InsertAsync(
-        NpgsqlConnection connection, long id, DateTime utc, string eventName, string database, string objectName, long sequence, CancellationToken ct) =>
+        NpgsqlConnection connection, long id, DateTime utc, string eventName, string database, string objectName, long sequence, CancellationToken ct,
+        int offsetMinutes = ClockOffsetMinutes) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             """
             INSERT INTO collect.default_trace_events
                 (default_trace_event_id, collection_time, server_id, server_name, event_time, event_name, event_class, database_name, object_name, event_sequence)
             VALUES ($1, $2, $3, 'trace-cut', $4, $5, 46, $6, $7, $8)
             """,
-            id, utc, ServerId, utc.AddMinutes(ClockOffsetMinutes), eventName, database, objectName, sequence);
+            id, utc, ServerId, utc.AddMinutes(offsetMinutes), eventName, database, objectName, sequence);
 }
