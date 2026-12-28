@@ -1965,14 +1965,15 @@ internal sealed partial class DarlingSelfAlertEvaluator
     private string AgGroupKey(int serverId, string agName, string? groupId)
     {
         var own = string.IsNullOrEmpty(groupId) ? "name:" + agName : "id:" + groupId;
-        var key = _agRecreatedGroupKey.GetValueOrDefault(own, own);
-        if (_agGroupKeySeen.TryGetValue((serverId, agName), out var last)
-            && last != key
-            && _agAuthority.TryGetValue(last, out var judge)
-            && judge.ServerId == serverId)
+        if (!_agRecreatedGroupKey.TryGetValue(own, out var key))
         {
-            _agRecreatedGroupKey[own] = last;
-            key = last;
+            /* An id that has its key keeps it: a node that is not the judge can have claimed the new id before the judge saw it. */
+            key = _agGroupKeySeen.TryGetValue((serverId, agName), out var last)
+                && last != own
+                && _agAuthority.TryGetValue(last, out var judge)
+                && judge.ServerId == serverId
+                    ? _agRecreatedGroupKey.GetOrAdd(own, last)
+                    : own;
         }
 
         _agGroupKeySeen[(serverId, agName)] = key;
