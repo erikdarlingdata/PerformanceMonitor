@@ -420,7 +420,7 @@ export const SERVER_TABS = [
           /* #7571: one row per (time, wait type), so one bar per time with a segment per wait type, not a line through every row. */
           mode: "stacked-bar",
           groupKey: "wait_type",
-          subtitle: "A gap means that no task was waiting, or that nothing was collected.",
+          subtitle: "Average per collection. A gap means that no task was waiting, or that nothing was collected.",
           rowsKey: "waiting_tasks",
           xKey: "collection_time",
           series: WAITING_TASK_SERIES,
@@ -432,6 +432,7 @@ export const SERVER_TABS = [
         },
         {
           title: "Blocked Sessions",
+          subtitle: "Average per collection.",
           viz: "line",
           /* #7571: one row per (time, database): a bar per time, a segment per database. */
           mode: "stacked-bar",

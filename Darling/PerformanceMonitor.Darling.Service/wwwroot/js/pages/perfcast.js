@@ -181,6 +181,8 @@ export function perfcastLimitsNote(data) {
   return limits && (limits.findings || []).length && limits.findings_note ? limits.findings_note : null;
 }
 
+const utcMinute = (iso) => String(iso).slice(0, 16).replace("T", " ") + " UTC";
+
 /** One row per listed plan risk query, in the engine's order. */
 export function perfcastPlanRows(planRisk) {
   return ((planRisk && planRisk.queries) || []).map((q) => {
@@ -193,7 +195,7 @@ export function perfcastPlanRows(planRisk) {
       const count = (n, one) => `${wholeText(n)} ${n === 1 ? one : one + "s"}`;
       const runs = "in intervals with " + count(q.executions_in_spill_intervals, "execution");
       spills = q.spills > 0 ? `${count(q.spills, "page")} spilled, ${runs}` : "spilled " + runs;
-      if (q.last_spill_utc) spills += ", last seen " + String(q.last_spill_utc).slice(0, 16).replace("T", " ") + " UTC";
+      if (q.last_spill_utc) spills += ", last seen " + utcMinute(q.last_spill_utc);
     }
     return {
       query_hash: q.query_hash,
@@ -281,6 +283,9 @@ export function perfcastView(out, picks, go) {
     const lists = planRisk.state === "plan_risk";
     if (!lists || planRisk.spills_read === false) {
       nodes.push(el("p", { text: (lists ? "Plan risk: " : `Plan risk (${perfcastWords(planRisk.state)}): `) + planRisk.sentence }));
+    }
+    if (planRisk.spills_known_from_utc) {
+      nodes.push(el("p", { text: `Spills are known from ${utcMinute(planRisk.spills_known_from_utc)} only, not for the whole lookback.` }));
     }
     const rows = perfcastPlanRows(planRisk);
     if (rows.length) {
