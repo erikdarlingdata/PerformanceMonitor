@@ -964,6 +964,13 @@ LIMIT 1";
         var windowStart = DateTime.SpecifyKind(now.AddDays(-CollectionHealthWindow.Days), DateTimeKind.Unspecified);
         var headEnd = CollectionHealthRollupSupport.CeilingHour(windowStart);
         var plan = await CollectionHealthRollupSupport.RollupPlanAsync(connection, headEnd, rollup, CancellationToken.None);
+        /* A failed plan means the raw read. An error that also ended the session (57P01) leaves no connection to run it on. */
+        if (connection.State != System.Data.ConnectionState.Open)
+        {
+            await connection.CloseAsync();
+            await connection.OpenAsync(CancellationToken.None);
+        }
+
         log.EndStep("plan");
 
         /* #4477: any hole hours below the watermark are read raw alongside the rollup instead of forcing this
