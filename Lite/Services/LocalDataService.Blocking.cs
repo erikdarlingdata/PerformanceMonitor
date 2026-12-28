@@ -795,7 +795,7 @@ SELECT
         var dmv = "SELECT " + columns + "CAST(NULL AS VARCHAR) AS blocked_process_report_xml, contentious_object, /*SCOPE:*/ AS session_scope, " + blocker + "blocking_last_request_end_time AS blocking_last_batch_end FROM v_dmv_blocking_snapshots "
             + "WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3" + pairClause;
 
-        async Task<List<BlockedProcessAlertRow>> ReadAsync(DuckDBConnection connection, string source, string sourceName)
+        async Task<List<BlockedProcessAlertRow>> ReadAsync(LockedConnection connection, string source, string sourceName)
         {
             using var command = connection.CreateCommand();
             command.CommandText = ApplySessionScope(

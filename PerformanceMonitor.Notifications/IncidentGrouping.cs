@@ -381,7 +381,7 @@ public static class BlockingIncidentGrouper
             .Where(r => r.Blocker is { } facts && IsKnown(facts))
             .OrderByDescending(r => r.Blocker!.EventTime ?? DateTime.MinValue)
             .ThenByDescending(r => IsIdle(r.Blocker!))
-            .FirstOrDefault(r => !IsBlockedItself(r.Blocker!, rows));
+            .FirstOrDefault(r => IsIdle(r.Blocker!) || !IsBlockedItself(r.Blocker!, rows));
 
         if (newest.Blocker is not { } blocker || !IsIdle(blocker))
             return null;
