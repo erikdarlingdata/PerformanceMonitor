@@ -76,7 +76,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
                     }
 
                     card.DatabaseProtectionChipValue = "stamped";
-                })),
+                }), _ => { }, "test"),
             ],
             (server, _, _) =>
             {
@@ -310,7 +310,7 @@ public sealed class ViewerFleetOverviewFirstPaintTests
             return fails
                 ? Task.FromException<Action<ServerSummaryItem>>(new InvalidOperationException("read failed"))
                 : Task.FromResult<Action<ServerSummaryItem>>(card => card.DatabaseProtectionChipValue = phase);
-        });
+        }, _ => { }, phase);
         var (reads, _, _) = FleetReads(servers, parts: [Part("one", false), Part("broken", true), Part("two", false)], fleet: held.Task);
         var painted = new Paints();
         var finished = new List<ServerSummaryItem>();
