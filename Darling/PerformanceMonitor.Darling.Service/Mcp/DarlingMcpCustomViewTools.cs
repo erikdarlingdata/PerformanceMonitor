@@ -340,14 +340,14 @@ public sealed class DarlingMcpCustomViewTools
     [FrontDoorClass(FrontDoorToolClass.StoreRequired)]
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "run_custom_view_panel"), Description(
-        "Runs one composed (v2) panel and returns DATA: {sql, rows, annotations, notice?}, with no 'status' " +
+        "Runs one composed (v2) panel and returns DATA: {sql, rows, annotations, bucket_minutes?, notice?}, with no 'status' " +
         "field on success. Failures return {status, message}: \"invalid\" for a bad spec or panel, or a " +
         "failed or timed-out query; \"error\" for an internal fault. notice is a partial-window caveat: the " +
         "tier's retention could not cover the window, or the panel's own data starts after the window does, " +
         "the row cap truncated the result, or hours are left out; absent means no gap. Window ends now: " +
         "'hours' (default 24), unless ISO-8601 'windowStart'+'windowEnd' win. Only 'panel' is required. " +
         "<<GUIDE>> " +
-        "Runs a single composed (v2) panel and returns the DATA it produces, {sql, rows, annotations, notice?} " +
+        "Runs a single composed (v2) panel and returns the DATA it produces, {sql, rows, annotations, bucket_minutes?, notice?} " +
         "(notice is a partial-window caveat: the tier's retention could not cover the window, or the panel's own " +
         "data starts after the window does, the row cap truncated the result, or hours are left out; absent means " +
         "no gap. notice also says when a fleet time series on 'auto' was given hour buckets (no server " +

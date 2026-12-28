@@ -205,7 +205,8 @@ if (BUCKETED[scenario] || scenario === "default" || scenario === "many" || scena
   out.cells = panel ? all(panel).filter((n) => n.tag === "td").map((n) => n.textContent) : [];
 }
 /* #13897: charts drawn straight from a spec. "composed" is a Custom View stacked bar with two hour buckets 40 hours apart. "zoom" is a two hour
-   zoom with a row far outside each side, and "zoomReach" one that starts inside a bucket. */
+   zoom with a row far outside each side, "zoomReach" one that starts inside a bucket, and "zoomEnd" one that ends five minutes into its last
+   hour, with each hour's bar stamped at the middle of the hour. */
 const drawn = (...nodes) => nodes.filter(Boolean).flatMap((n) => all(n)).filter((n) => /\bseries-bar\b/.test(n.attrs.class || "")).map((n) => ({ x: Number(n.attrs.x), width: Number(n.attrs.width) }));
 if (scenario === "composed") {
   const result = { bucket_minutes: 60, rows: [ago(50), ago(10)].map((bucket) => ({ bucket, value: 3 })) };
@@ -220,5 +221,11 @@ if (scenario === "composed") {
   const chart = (mode) => modules.charts.renderLineChart(modules.charts.applyChartZoom({ ...spec, mode, ...(mode === "stacked-bar" ? { bucketMs: HOUR } : {}) }, zoom).spec);
   out.bars = drawn(chart("stacked-bar")).sort((a, b) => a.x - b.x);
   out.linePoints = all(chart("line")).filter((n) => /\bseries-line\b/.test(n.attrs.class || "")).map((n) => n.attrs.points.trim().split(/\s+/).length);
+}
+if (scenario === "zoomEnd") {
+  const HOUR = 3600000;
+  const points = [6, 3, 2, 1].map((h) => ({ t: new Date(NOW_MIN - h * HOUR + HOUR / 2).toISOString().slice(0, 19), v: h }));
+  const spec = { points, xKey: "t", series: [{ key: "v", label: "v", color: "#fff" }], mode: "stacked-bar", bucketMs: HOUR, tooltipOffsetMs: HOUR / 2 };
+  out.bars = drawn(modules.charts.renderLineChart(modules.charts.applyChartZoom(spec, { from: NOW_MIN - 11 * HOUR, to: NOW_MIN - HOUR + HOUR / 12 }).spec)).sort((a, b) => a.x - b.x);
 }
 console.log(JSON.stringify(out));

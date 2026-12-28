@@ -186,6 +186,17 @@ public sealed class WaitingTasksBarsBehaviourTests
         Assert.True(bars[0].GetProperty("x").GetDouble() < bars[1].GetProperty("x").GetDouble() - 100);
     }
 
+    /// <summary>#13897: the last bar is moved back into the plot, and does not cover the bar before it.</summary>
+    [Fact]
+    public void AZoomThatEndsEarlyInAnHour_DrawsThatHoursBarBesideTheOneBefore()
+    {
+        var bars = Run("zoomEnd").GetProperty("bars").EnumerateArray().Select(b => (X: b.GetProperty("x").GetDouble(), Width: b.GetProperty("width").GetDouble())).ToArray();
+
+        Assert.Equal(4, bars.Length);
+        Assert.All(bars, b => Assert.InRange(b.Width, 30, 64));
+        Assert.All(bars.Zip(bars.Skip(1)), pair => Assert.True(pair.First.X + pair.First.Width <= pair.Second.X + 0.01, "a bar covers the one before it"));
+    }
+
     [Fact]
     public void MoreThanEightWaitTypes_FoldTheSmallestIntoOther_SoTheBarKeepsItsWholeHeight()
     {

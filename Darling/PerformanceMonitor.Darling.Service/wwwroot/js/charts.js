@@ -556,10 +556,17 @@ export function renderLineChart(spec) {
       /* #13035: the bucket drawn at the axis start takes the room before the next bar, and at least half a bar of the next one's place, so
          neither covers the other. */
       const edgeW = reachesIn >= 0 && reachesIn + 1 < rows.length ? Math.min(barW, Math.max(xs[reachesIn + 1] - barW / 2 - M.l, barW / 2)) : barW;
-      for (let i = 0; i < rows.length; i++) {
+      const left = (i) => (reachesIn >= 0 && i === reachesIn + 1 ? Math.max(barX(i), M.l + edgeW) : barX(i));
+      const right = (i) => (i === reachesIn ? M.l + edgeW : barX(i) + barW);
+      /* #13897: the same at the axis end: a last bar moved back into the plot starts after the bar before it and keeps at least half a bar. */
+      let last = rows.length - 1;
+      while (last > 0 && !barShown(rowTimes[last])) last--;
+      const apart = last > 0 && barShown(rowTimes[last - 1]) && ((rowTimes[last] - rowTimes[last - 1]) / spanMs) * plotW >= barW;
+      const lastX = apart ? Math.max(left(last), Math.min(right(last - 1), right(last) - barW / 2)) : left(last);
+      for (let i = 0; i <= last; i++) {
         if (!barShown(rowTimes[i])) continue;
-        const bx = reachesIn >= 0 && i === reachesIn + 1 ? Math.max(barX(i), M.l + edgeW) : barX(i);
-        const width = i === reachesIn ? edgeW : barX(i) + barW - bx;
+        const bx = i === last ? lastX : left(i);
+        const width = (apart && i === last - 1 ? Math.min(right(i), lastX) : right(i)) - bx;
         for (let k = 0; k < series.length; k++) {
           const yTop = plotY(stackTops[i][k]);
           const yBot = plotY(k === 0 ? 0 : stackTops[i][k - 1]);
