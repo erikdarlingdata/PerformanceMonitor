@@ -72,16 +72,16 @@ internal static class DarlingObjectStatsReader
     public const string ObjectSizeGrowthSql = DarlingTableSizeGrowthReader.Sql;
 
     public static Task<List<TableSizeGrowthRow>> GetObjectSizeGrowthAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime cutoff7dUtc, DateTime cutoff30dUtc, int top, CancellationToken cancellationToken = default) =>
-        GetObjectSizeGrowthAsync(postgres, serverId, cutoff7dUtc, cutoff30dUtc, top, DatabaseFilter.All, cancellationToken);
+        NpgsqlDataSource postgres, int serverId, int top, CancellationToken cancellationToken = default) =>
+        GetObjectSizeGrowthAsync(postgres, serverId, top, DatabaseFilter.All, cancellationToken);
 
     /// <summary>#5244: per-table size and growth over a SET of databases (<see cref="DatabaseFilter.All"/> = every database).
     /// #6388: the read lives in <see cref="DarlingTableSizeGrowthReader"/>; this passes the MCP read deadline.</summary>
     public static Task<List<TableSizeGrowthRow>> GetObjectSizeGrowthAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime cutoff7dUtc, DateTime cutoff30dUtc, int top, DatabaseFilter databases,
+        NpgsqlDataSource postgres, int serverId, int top, DatabaseFilter databases,
         CancellationToken cancellationToken = default) =>
         DarlingTableSizeGrowthReader.GetAsync(
-            postgres, serverId, cutoff7dUtc, cutoff30dUtc, top, databases, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            postgres, serverId, top, databases, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /* ─────────────────────────── index usage ─────────────────────────── */
 

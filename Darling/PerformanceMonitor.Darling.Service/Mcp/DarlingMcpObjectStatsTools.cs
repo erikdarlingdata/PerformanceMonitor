@@ -49,7 +49,7 @@ public sealed class DarlingMcpObjectStatsTools
     private const int ObjectLockingTop = 75;
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_table_index_sizes"), Description("Gets the 100 largest tables with per-table size, growth (7d/30d/daily rate), and row counts from the latest daily snapshot. Indexes are rolled up per table. Use to find storage hot-spots and fast-growing tables for capacity planning. Growth is measured only over history the store actually holds: each baseline is the snapshot nearest 7 or 30 days ago within a day, named in the history block (baseline_7d_snapshot / baseline_30d_snapshot, null when none lies that near) with the days of snapshots held and whether each is reachable; growth_7d_mb / growth_30d_mb / growth_pct_30d are null (with the reason in growth_note) when no snapshot lies within a day of the mark or its span to the latest snapshot is not 6 to 8 or 29 to 31 days, never re-labelled from another, and growth_over_available_history_* always spans exactly growth_window_days. A table absent from a baseline snapshot (created since) reports null growth for that window, not 0. tables_returned and truncated bound the page: truncated is true when more tables follow it, and next_offset is then the offset that reads on. The page is also held to the 32,768-byte response budget, whole tables only: budget_truncated = true says tables were left off the end for the budget, and budget_note says how many of how many fit.")]
+    [McpServerTool(Name = "get_table_index_sizes"), Description("Gets the 100 largest tables with per-table size, growth (7d/30d/daily rate), and row counts from the latest daily snapshot. Indexes are rolled up per table. Use to find storage hot-spots and fast-growing tables for capacity planning. Growth is measured only over history the store actually holds: each baseline is the snapshot nearest 7 or 30 days before the newest one, within a day, named in the history block (baseline_7d_snapshot / baseline_30d_snapshot, null when none lies that near) with the days of snapshots held and whether each is reachable; growth_7d_mb / growth_30d_mb / growth_pct_30d are null (with the reason in growth_note) when no snapshot lies within a day of the mark, never re-labelled from another, and growth_over_available_history_* always spans exactly growth_window_days. A table absent from a baseline snapshot (created since) reports null growth for that window, not 0. tables_returned and truncated bound the page: truncated is true when more tables follow it, and next_offset is then the offset that reads on. The page is also held to the 32,768-byte response budget, whole tables only: budget_truncated = true says tables were left off the end for the budget, and budget_note says how many of how many fit.")]
     public static Task<string> GetTableIndexSizes(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -89,11 +89,10 @@ public sealed class DarlingMcpObjectStatsTools
 
         try
         {
-            var now = DateTime.UtcNow;
             /* Over-fetch by one so truncation is observed, not inferred from a full page (#3541 A3's rule). The read is
                largest first with a full tie-break, so the tables before the offset are the ones earlier pages listed. */
             var rows = await DarlingObjectStatsReader.GetObjectSizeGrowthAsync(
-                postgres, resolved.ServerId, now.AddDays(-7), now.AddDays(-30), offset + TableSizesTop + 1, databases, cancellationToken);
+                postgres, resolved.ServerId, offset + TableSizesTop + 1, databases, cancellationToken);
             if (rows.Count == 0)
             {
                 /* #5244: a filter that matches no table is a different answer from a server that collects no index stats.
@@ -175,7 +174,7 @@ public sealed class DarlingMcpObjectStatsTools
                     earliest_snapshot = McpHelpers.FormatUtcInstant(span.EarliestSnapshotTime),
                     latest_snapshot = McpHelpers.FormatUtcInstant(span.LatestSnapshotTime),
                     history_days_available = span.DaysOfData,
-                    /* The snapshot each nominal-window baseline was read from (the snapshot nearest its cutoff within a day either
+                    /* The snapshot each nominal-window baseline was read from (the snapshot nearest its mark within a day either
                        side), null when none lies within a day of it. Two figures that agree were measured from two snapshots or from one, and
                        a reader can see which, and how far apart the two baselines sit. */
                     baseline_7d_snapshot = McpHelpers.FormatUtcInstant(span.Snapshot7dTime),
@@ -206,7 +205,7 @@ public sealed class DarlingMcpObjectStatsTools
 
     /// <summary>
     /// The history block's note: why a nominal window is not covered. Null when both are. A window has no baseline when no
-    /// snapshot lies within a day of its cutoff (a young store, or a gap) or the nearest one sits outside the span its figure may
+    /// snapshot lies within a day of its mark (a young store, or a gap) or the nearest one sits outside the span its figure may
     /// cover (<see cref="GrowthBaselineReach"/>). Lite's twin words it identically.
     /// </summary>
     internal static string? HistoryNote(TableSizeGrowthRow span)
@@ -233,14 +232,14 @@ public sealed class DarlingMcpObjectStatsTools
             + " rather than measured from a snapshot outside its window. Read growth_over_available_history_*: it spans exactly growth_window_days.";
     }
 
-    /// <summary>Why one window has no covering baseline: no snapshot is that old, none lies within a day of the cutoff, or the nearest one is out of the window's reach.</summary>
+    /// <summary>Why one window has no covering baseline: no snapshot is that old, none lies within a day of the mark, or the nearest one is out of the window's reach.</summary>
     private static string BaselineClause(DateTime? snapshot, DateTime latest, int daysOfData, int windowDays) =>
         snapshot is null
-            ? GrowthBaselineReach.StoreYoungerThan(daysOfData, windowDays) ? $"no snapshot {windowDays}+ days old exists" : GrowthBaselineReach.NoneWithinToleranceClause(windowDays)
+            ? GrowthBaselineReach.StoreYoungerThan(daysOfData, windowDays) ? GrowthBaselineReach.NoneThatOldClause(windowDays) : GrowthBaselineReach.NoneWithinToleranceClause(windowDays)
             : GrowthBaselineReach.OutOfReachClause(snapshot, latest, windowDays)!;
 
     /// <summary>
-    /// Why a row's growth figures are null (#3541 A12): no snapshot old enough, none within a day of the cutoff, the nearest is
+    /// Why a row's growth figures are null (#3541 A12): no snapshot old enough, none within a day of the mark, the nearest is
     /// outside the span the figure may cover, the table was not in the snapshot (created since), or there is no span. Null when
     /// every figure is defined. Lite's twin words it identically.
     /// </summary>
@@ -250,19 +249,19 @@ public sealed class DarlingMcpObjectStatsTools
         if (r.DaysOfData < 1)
             notes.Add("the store holds a single day of snapshots for this server, so no growth is knowable yet: every growth figure is null, not 0");
         if (r.Snapshot7dTime is null)
-            notes.Add((GrowthBaselineReach.StoreYoungerThan(r.DaysOfData, GrowthBaselineReach.ShortWindowDays) ? "no snapshot 7+ days old exists" : GrowthBaselineReach.NoneWithinToleranceClause(GrowthBaselineReach.ShortWindowDays)) + ", so growth_7d_mb is null");
+            notes.Add((GrowthBaselineReach.StoreYoungerThan(r.DaysOfData, GrowthBaselineReach.ShortWindowDays) ? GrowthBaselineReach.NoneThatOldClause(GrowthBaselineReach.ShortWindowDays) : GrowthBaselineReach.NoneWithinToleranceClause(GrowthBaselineReach.ShortWindowDays)) + ", so growth_7d_mb is null");
         else if (!r.Covers7d)
             notes.Add("the 7-day baseline snapshot is outside the span a 7-day figure may cover (history.baseline_7d_snapshot names it and history.note says where it sits), so growth_7d_mb is null");
         else if (r.ReservedMb7dAgo is null)
-            notes.Add($"this table was not in the {r.Snapshot7dTime:o} snapshot (created since), so growth_7d_mb is null: its whole current size is newer than 7 days");
+            notes.Add($"this table was not in the {r.Snapshot7dTime:o} snapshot (created since), so growth_7d_mb is null: its whole current size is newer than that snapshot");
         if (r.Snapshot30dTime is null)
-            notes.Add((GrowthBaselineReach.StoreYoungerThan(r.DaysOfData, GrowthBaselineReach.LongWindowDays) ? "no snapshot 30+ days old exists" : GrowthBaselineReach.NoneWithinToleranceClause(GrowthBaselineReach.LongWindowDays)) + ", so growth_30d_mb and growth_pct_30d are null");
+            notes.Add((GrowthBaselineReach.StoreYoungerThan(r.DaysOfData, GrowthBaselineReach.LongWindowDays) ? GrowthBaselineReach.NoneThatOldClause(GrowthBaselineReach.LongWindowDays) : GrowthBaselineReach.NoneWithinToleranceClause(GrowthBaselineReach.LongWindowDays)) + ", so growth_30d_mb and growth_pct_30d are null");
         else if (!r.Covers30d)
             notes.Add("the 30-day baseline snapshot is outside the span a 30-day figure may cover (history.baseline_30d_snapshot names it and history.note says where it sits), so growth_30d_mb and growth_pct_30d are null");
         else if (r.ReservedMb30dAgo is null)
             notes.Add($"this table was not in the {r.Snapshot30dTime:o} snapshot (created since), so growth_30d_mb and growth_pct_30d are null");
         else if (r.ReservedMb30dAgo <= 0)
-            notes.Add("the table was empty 30 days ago, so growth_pct_30d has no denominator and is null (growth_30d_mb carries the absolute)");
+            notes.Add("the table was empty in the 30-day baseline snapshot, so growth_pct_30d has no denominator and is null (growth_30d_mb carries the absolute)");
         if (r.DaysOfData >= 1 && r.ReservedMbOldest is null)
             notes.Add($"this table was not in the earliest snapshot ({r.EarliestSnapshotTime:o}), so growth_over_available_history_* and daily_growth_rate_mb are null");
         else if (r.DaysOfData >= 1 && r.ReservedMbOldest <= 0)

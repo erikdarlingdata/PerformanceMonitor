@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// One table's size and growth row, indexes rolled up, with raw baselines (#3541 A12). A window the store cannot reach is no
 /// measurement, not a smaller one, so a baseline is null with no old enough snapshot or no table in it.
 /// </summary>
-/// <param name="ReservedMb7dAgo">Reserved MB at the snapshot nearest the 7-day cutoff within
+/// <param name="ReservedMb7dAgo">Reserved MB at the snapshot nearest 7 days before the latest one, within
 /// <see cref="GrowthBaselineReach.Tolerance"/>, else null.</param>
 /// <param name="ReservedMb30dAgo">Same for 30 days.</param>
 /// <param name="ReservedMbOldest">Reserved MB at the earliest snapshot, null when the table was not in it.</param>
@@ -35,8 +35,8 @@ public sealed record TableSizeGrowthRow(
     DateTime? Snapshot7dTime, DateTime? Snapshot30dTime, DateTime EarliestSnapshotTime, DateTime LatestSnapshotTime, int DaysOfData)
 {
     /// <summary>Whether the 7-day baseline snapshot exists and sits within reach of its window (<see cref="GrowthBaselineReach"/>):
-    /// the span from it to the latest snapshot is 6 to 8 days to the nearest day. A collector whose latest snapshot is itself
-    /// days old finds its baseline only a day or two before it, and a figure measured over that is not a 7-day figure.</summary>
+    /// the span from it to the latest snapshot is 6 to 8 days to the nearest day. <see cref="DarlingTableSizeGrowthReader"/> only
+    /// returns such a baseline, or none.</summary>
     public bool Covers7d => GrowthBaselineReach.Covers(Snapshot7dTime, LatestSnapshotTime, GrowthBaselineReach.ShortWindowDays);
 
     /// <summary>Same for the 30-day baseline: the span is 29 to 31 days.</summary>
@@ -51,7 +51,7 @@ public sealed record TableSizeGrowthRow(
     public double? Growth30dMb => Covers30d && ReservedMb30dAgo is { } b ? CurrentReservedMb - b : null;
 
     /// <summary>Percent growth over the 30-day baseline; null without a baseline, and null when the baseline
-    /// is 0 (no denominator — a table that was empty 30 days ago has no ratio, not an infinite one).</summary>
+    /// is 0 (no denominator — a table that was empty then has no ratio, not an infinite one).</summary>
     public double? GrowthPct30d => Covers30d && ReservedMb30dAgo is > 0 ? (CurrentReservedMb - ReservedMb30dAgo.Value) * 100.0 / ReservedMb30dAgo.Value : null;
 
     /// <summary>Growth since the store's earliest snapshot — the honest figure when the nominal windows
@@ -73,16 +73,17 @@ public static class DarlingTableSizeGrowthReader
     public const int TopTables = 100;
 
     /// <summary>
-    /// Per-table size and growth over the daily snapshots, indexes rolled up at the latest. $1 server_id, $2/$3 the 7 and 30-day
-    /// cutoffs, $4 cap, $6 tolerance seconds (<see cref="GrowthBaselineReach.Tolerance"/>, later on a tie). Ranked by reserved size.
-    /// <para>#5244: $5 is the database filter (text[], NULL = all, <see cref="DatabaseFilter.Clause"/>), on the snapshot CTEs not
+    /// Per-table size and growth over the daily snapshots, indexes rolled up at the latest. $1 server_id, $2 cap, $4 tolerance
+    /// seconds (<see cref="GrowthBaselineReach.Tolerance"/>, later on a tie). The 7 and 30-day marks count back from the latest
+    /// snapshot, so the figures stand however old it is (#13890). Ranked by reserved size.
+    /// <para>#5244: $3 is the database filter (text[], NULL = all, <see cref="DatabaseFilter.Clause"/>), on the snapshot CTEs not
     /// <c>boundaries</c>, so anchors and baselines stay the server's. The cap applies after it.</para>
     /// <para>Baselines are never folded through COALESCE, which would label a nearer baseline with a farther window's name (#3541
-    /// A12). Cutoff snapshots resolve once so CTEs and times agree. #8570: each snapshot time is an index probe on
+    /// A12). Baseline snapshots resolve once so CTEs and times agree. #8570: each snapshot time is an index probe on
     /// <c>idx_index_object_stats_server_time</c>, not MIN/MAX. <c>collection_time</c> is never NULL, so DESC puts none first.</para>
     /// </summary>
     public const string Sql = """
-        WITH span AS (
+        WITH ends AS MATERIALIZED (
             SELECT
             (
                 SELECT collection_time
@@ -97,13 +98,25 @@ public static class DarlingTableSizeGrowthReader
                 WHERE server_id = $1
                 ORDER BY collection_time ASC
                 LIMIT 1
-            ) AS earliest_time,
+            ) AS earliest_time
+        ),
+        marks AS (
+            SELECT
+                latest_time,
+                earliest_time,
+                latest_time - interval '7 days' AS mark_7d,
+                latest_time - interval '30 days' AS mark_30d
+            FROM ends
+        ),
+        span AS (
+            SELECT
+                m.*,
             (
                 SELECT collection_time
                 FROM v_index_object_stats
                 WHERE server_id = $1
-                AND   collection_time <= $2::timestamp
-                AND   collection_time >= $2::timestamp - make_interval(secs => $6)
+                AND   collection_time <= m.mark_7d
+                AND   collection_time >= m.mark_7d - make_interval(secs => $4)
                 ORDER BY collection_time DESC
                 LIMIT 1
             ) AS before_7d,
@@ -111,8 +124,8 @@ public static class DarlingTableSizeGrowthReader
                 SELECT collection_time
                 FROM v_index_object_stats
                 WHERE server_id = $1
-                AND   collection_time > $2::timestamp
-                AND   collection_time <= $2::timestamp + make_interval(secs => $6)
+                AND   collection_time > m.mark_7d
+                AND   collection_time <= m.mark_7d + make_interval(secs => $4)
                 ORDER BY collection_time ASC
                 LIMIT 1
             ) AS after_7d,
@@ -120,8 +133,8 @@ public static class DarlingTableSizeGrowthReader
                 SELECT collection_time
                 FROM v_index_object_stats
                 WHERE server_id = $1
-                AND   collection_time <= $3::timestamp
-                AND   collection_time >= $3::timestamp - make_interval(secs => $6)
+                AND   collection_time <= m.mark_30d
+                AND   collection_time >= m.mark_30d - make_interval(secs => $4)
                 ORDER BY collection_time DESC
                 LIMIT 1
             ) AS before_30d,
@@ -129,11 +142,12 @@ public static class DarlingTableSizeGrowthReader
                 SELECT collection_time
                 FROM v_index_object_stats
                 WHERE server_id = $1
-                AND   collection_time > $3::timestamp
-                AND   collection_time <= $3::timestamp + make_interval(secs => $6)
+                AND   collection_time > m.mark_30d
+                AND   collection_time <= m.mark_30d + make_interval(secs => $4)
                 ORDER BY collection_time ASC
                 LIMIT 1
             ) AS after_30d
+            FROM marks m
         ),
         boundaries AS (
             SELECT
@@ -142,11 +156,11 @@ public static class DarlingTableSizeGrowthReader
                 CAST(latest_time AS date) - CAST(earliest_time AS date) AS days_of_data,
                 CASE WHEN before_7d IS NULL THEN after_7d
                      WHEN after_7d IS NULL THEN before_7d
-                     WHEN after_7d - $2::timestamp <= $2::timestamp - before_7d THEN after_7d
+                     WHEN after_7d - mark_7d <= mark_7d - before_7d THEN after_7d
                      ELSE before_7d END AS snapshot_7d_time,
                 CASE WHEN before_30d IS NULL THEN after_30d
                      WHEN after_30d IS NULL THEN before_30d
-                     WHEN after_30d - $3::timestamp <= $3::timestamp - before_30d THEN after_30d
+                     WHEN after_30d - mark_30d <= mark_30d - before_30d THEN after_30d
                      ELSE before_30d END AS snapshot_30d_time
             FROM span
         ),
@@ -158,7 +172,7 @@ public static class DarlingTableSizeGrowthReader
                 COUNT(*) AS index_count
             FROM v_index_object_stats
             WHERE server_id = $1 AND collection_time = (SELECT latest_time FROM boundaries)
-            AND ($5::text[] IS NULL OR database_name = ANY($5))
+            AND ($3::text[] IS NULL OR database_name = ANY($3))
             AND LEFT(table_name, 1) IS DISTINCT FROM '#'
             GROUP BY database_name, schema_name, table_name
         ),
@@ -166,21 +180,21 @@ public static class DarlingTableSizeGrowthReader
             SELECT database_name, schema_name, table_name, SUM(reserved_mb) AS reserved_mb
             FROM v_index_object_stats
             WHERE server_id = $1 AND collection_time = (SELECT snapshot_7d_time FROM boundaries)
-            AND ($5::text[] IS NULL OR database_name = ANY($5))
+            AND ($3::text[] IS NULL OR database_name = ANY($3))
             GROUP BY database_name, schema_name, table_name
         ),
         past_30d AS (
             SELECT database_name, schema_name, table_name, SUM(reserved_mb) AS reserved_mb
             FROM v_index_object_stats
             WHERE server_id = $1 AND collection_time = (SELECT snapshot_30d_time FROM boundaries)
-            AND ($5::text[] IS NULL OR database_name = ANY($5))
+            AND ($3::text[] IS NULL OR database_name = ANY($3))
             GROUP BY database_name, schema_name, table_name
         ),
         oldest AS (
             SELECT database_name, schema_name, table_name, SUM(reserved_mb) AS reserved_mb
             FROM v_index_object_stats
             WHERE server_id = $1 AND collection_time = (SELECT earliest_time FROM boundaries)
-            AND ($5::text[] IS NULL OR database_name = ANY($5))
+            AND ($3::text[] IS NULL OR database_name = ANY($3))
             GROUP BY database_name, schema_name, table_name
         )
         SELECT
@@ -205,7 +219,7 @@ public static class DarlingTableSizeGrowthReader
         LEFT JOIN past_30d p30 ON p30.database_name = l.database_name AND p30.schema_name = l.schema_name AND p30.table_name = l.table_name
         LEFT JOIN oldest o ON o.database_name = l.database_name AND o.schema_name = l.schema_name AND o.table_name = l.table_name
         ORDER BY l.current_reserved_mb DESC NULLS LAST, l.database_name, l.schema_name, l.table_name
-        LIMIT $4
+        LIMIT $2
         """;
 
     /// <summary>
@@ -213,15 +227,13 @@ public static class DarlingTableSizeGrowthReader
     /// databases only, capped after the filter; the snapshot anchors stay the server's.
     /// </summary>
     public static async Task<List<TableSizeGrowthRow>> GetAsync(
-        NpgsqlDataSource postgres, int serverId, DateTime cutoff7dUtc, DateTime cutoff30dUtc, int top, DatabaseFilter databases,
+        NpgsqlDataSource postgres, int serverId, int top, DatabaseFilter databases,
         int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
         var rows = new List<TableSizeGrowthRow>();
         await using var command = postgres.CreateCommand(Sql);
         command.CommandTimeout = commandTimeoutSeconds;
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff7dUtc, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(cutoff30dUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = top });
         command.Parameters.Add(databases.Parameter());
         command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = GrowthBaselineReach.Tolerance.TotalSeconds });

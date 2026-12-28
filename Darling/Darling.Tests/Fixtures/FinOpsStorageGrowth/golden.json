@@ -309,11 +309,11 @@
         "DatabaseName": "StaleGamma",
         "CurrentSizeMb": 600.00,
         "Size7dAgoMb": null,
-        "Size30dAgoMb": null,
+        "Size30dAgoMb": 450.00,
         "Growth7dMb": null,
-        "Growth30dMb": null,
-        "DailyGrowthRateMb": null,
-        "GrowthPct30d": null,
+        "Growth30dMb": 150.00,
+        "DailyGrowthRateMb": 5.00,
+        "GrowthPct30d": 33.3333333333333333,
         "HasSiblingRow": false,
         "HasLogServiceFile": false
       }

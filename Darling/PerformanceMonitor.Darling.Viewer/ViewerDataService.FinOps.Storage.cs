@@ -237,10 +237,8 @@ LIMIT $3";
     /// </summary>
     public async Task<List<StorageGrowthRow>> GetStorageGrowthAsync(int serverId, IReadOnlyList<string>? databaseNames = null, CancellationToken cancellationToken = default)
     {
-        var now = DateTime.UtcNow;
-
         var rows = await DarlingFinOpsStorageGrowthReader.GetStorageGrowthAsync(
-            _dataSource, serverId, now, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            _dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         var mapped = rows.Select(StorageGrowthRow.From);
         if (databaseNames is { Count: > 0 })
         {

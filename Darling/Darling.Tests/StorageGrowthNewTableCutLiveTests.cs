@@ -189,7 +189,7 @@ public sealed class StorageGrowthNewTableCutLiveTests
         }
 
         await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var rows = await DarlingFinOpsStorageGrowthReader.GetStorageGrowthAsync(ds, ServerId, now, 30, ct);
+        var rows = await DarlingFinOpsStorageGrowthReader.GetStorageGrowthAsync(ds, ServerId, 30, ct);
 
         Assert.Equal(new[] { "b_large", "c_middle", "a_small" }, rows.Select(r => r.DatabaseName).ToArray());
     }

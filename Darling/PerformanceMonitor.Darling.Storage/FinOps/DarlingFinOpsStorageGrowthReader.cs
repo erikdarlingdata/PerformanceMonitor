@@ -17,7 +17,7 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
-/// <summary>One database's size now against 7 and 30 days ago. The past sizes, growth, daily rate and percent are
+/// <summary>One database's size at the server's newest snapshot against 7 and 30 days before it. The past sizes, growth, daily rate and percent are
 /// null when the database has no past snapshot to compare with, never 0. The rate is over the 30-day baseline, or the 7-day one
 /// without it (<see cref="SnapshotGrowthRate"/>).</summary>
 public sealed record StorageGrowthDto(
@@ -78,7 +78,7 @@ public static class DarlingFinOpsStorageGrowthReader
         return unbounded is DateTime unboundedStamp ? unboundedStamp : null;
     }
 
-    /// <summary>The words for a blank baseline cell (shown as n/a): no snapshot within a day of <paramref name="days"/> days ago. Null when there is a baseline.</summary>
+    /// <summary>The words for a blank baseline cell (shown as n/a): no snapshot within a day of <paramref name="days"/> days before the newest one. Null when there is a baseline.</summary>
     public static string? NoBaselineNote(int days, decimal? baselineSizeMb) =>
         baselineSizeMb == null ? $"No sample from {days} days ago" : null;
 
@@ -90,13 +90,13 @@ public static class DarlingFinOpsStorageGrowthReader
         return joined.Length == 0 ? null : joined;
     }
 
-    /// <summary>How far from its mark (7 or 30 days ago) a baseline snapshot may be: one day either side. Beyond that the baseline
+    /// <summary>How far from its mark (7 or 30 days before the newest snapshot) a baseline snapshot may be: one day either side. Beyond that the baseline
     /// is not "N days ago" and the grid says there is no sample from that long ago. The table-size read judges its baselines by
     /// the same day (<see cref="GrowthBaselineReach"/>), so a database's "7 days ago" and a table's are one span.</summary>
     public static readonly TimeSpan BaselineTolerance = GrowthBaselineReach.Tolerance;
 
     /// <summary>
-    /// The snapshot NEAREST <paramref name="mark"/> (7 or 30 days before now), only when it is within <see cref="BaselineTolerance"/>
+    /// The snapshot NEAREST <paramref name="mark"/> (7 or 30 days before the latest snapshot), only when it is within <see cref="BaselineTolerance"/>
     /// of the mark and strictly older than <paramref name="latestSnapshot"/>, otherwise null, so Growth % is never measured against a sample far from the mark.
     /// With no snapshot near the mark the grid shows n/a with "No sample from N days ago".
     /// </summary>
@@ -299,10 +299,9 @@ LEFT JOIN past_30d p30 ON p30.database_name = l.database_name
 ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_size_mb DESC NULLS LAST, l.database_name";
 
     public static async Task<List<StorageGrowthDto>> GetStorageGrowthAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime nowUtc, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
         var items = new List<StorageGrowthDto>();
-        var now = nowUtc;
 
         var latestSnapshot = await GetLatestDatabaseSizeSnapshotAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken);
         if (latestSnapshot is null)
@@ -310,14 +309,11 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
             return items;
         }
 
-        /* Each baseline is the snapshot nearest its mark and within a day of it, and strictly older than the latest one (the probe
-           bounds it): comparing the latest snapshot with itself would read as growth 0 over zero days. With none that near, or one that
-           does not reach the window from a stale latest snapshot (#13890), the baseline is null (n/a, "No sample from N days ago"). */
-        var past7Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, now.AddDays(-7), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
-        var past30Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, now.AddDays(-30), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
-
-        if (!GrowthBaselineReach.Covers(past7Snapshot, latestSnapshot.Value, GrowthBaselineReach.ShortWindowDays)) past7Snapshot = null;
-        if (!GrowthBaselineReach.Covers(past30Snapshot, latestSnapshot.Value, GrowthBaselineReach.LongWindowDays)) past30Snapshot = null;
+        /* The marks count back from the latest snapshot, not from now, so growth spans 7 or 30 days however old that snapshot is
+           (#13890). Each baseline is the snapshot nearest its mark and within a day of it. With none that near it is null (n/a, "No
+           sample from N days ago"). */
+        var past7Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, latestSnapshot.Value.AddDays(-GrowthBaselineReach.ShortWindowDays), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
+        var past30Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, latestSnapshot.Value.AddDays(-GrowthBaselineReach.LongWindowDays), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
 
         await using var command = dataSource.CreateCommand(StorageGrowthSql);
         command.CommandTimeout = commandTimeoutSeconds;

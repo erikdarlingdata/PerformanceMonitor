@@ -316,7 +316,7 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
         Assert.Null(row.Growth7dMb);
     }
 
-    /// <summary>#13890: collection stopped near a mark, so the snapshot nearest the mark is an hour before the newest one. An hour is no 7-day or 30-day growth.</summary>
+    /// <summary>#13890: collection stopped 7.5 or 30.5 days ago and the store holds one hour. An hour is no 7-day or 30-day growth.</summary>
     [Theory]
     [InlineData(7.5)]
     [InlineData(30.5)]
@@ -330,6 +330,19 @@ VALUES ($1, $2, $3, 'GrowthSrv', $4, 7, 1, 'ROWS', $5, $6, $7, NULL)";
         Assert.Equal(1000m, row.CurrentSizeMb);
         Assert.Equal((null, null, null, null), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb, row.GrowthPct30d));
         Assert.Equal((null, null), (row.Size7dAgoMb, row.Size30dAgoMb));
+    }
+
+    /// <summary>#13890: the marks count back from the newest snapshot, so a server that stopped 60 hours ago keeps its 7-day and 30-day growth.</summary>
+    [Fact]
+    public async Task AServerThatStopped60HoursAgo_KeepsItsGrowthOverExactly7And30Days()
+    {
+        for (var age = 0; age <= 40; age++)
+            await SeedAsync("stopped", 220 - 3 * age, 2.5 + age);
+
+        var row = await ReadAsync("stopped");
+
+        Assert.Equal((21m, 90m, 3m), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb));
+        Assert.Equal((199m, 130m), (row.Size7dAgoMb, row.Size30dAgoMb));
     }
 
     [Fact]

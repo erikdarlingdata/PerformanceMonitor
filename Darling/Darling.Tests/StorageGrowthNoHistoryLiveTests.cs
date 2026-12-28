@@ -20,7 +20,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// The Storage Growth grid compares each database's current size with its size 7 and 30 days ago. A database with
+/// The Storage Growth grid compares each database's current size with its size 7 and 30 days before the newest snapshot. A database with
 /// no row in a past snapshot has no growth to report for that window, so the growth, the daily rate and the percent
 /// read as unknown (null, shown as n/a), never as 0. A database with history reads as it always did.
 /// </summary>
@@ -162,7 +162,7 @@ public sealed class StorageGrowthNoHistoryLiveTests
 
             await using var viewer = new ViewerDataService(cs!);
 
-            /* Collection stopped 20 days ago: "at or before 7 days ago" is the latest snapshot itself, which is no comparison. */
+            /* Collection stopped 20 days ago with one snapshot, which is no comparison. */
             await SeedAsync(connection, "stale", now.AddDays(-20), 500m, ct);
             var stale = Assert.Single(await viewer.GetStorageGrowthAsync(ServerId, cancellationToken: ct));
             Assert.Null(stale.Size7dAgoMb);
@@ -199,7 +199,41 @@ public sealed class StorageGrowthNoHistoryLiveTests
         }
     }
 
-    /// <summary>#13890: collection stopped near a mark, so the snapshot nearest the mark is an hour before the newest one. An hour is no 7-day or 30-day growth.</summary>
+    /// <summary>#13890: the marks count back from the newest snapshot, so a server that stopped 60 hours ago keeps its 7-day and 30-day growth.</summary>
+    [Fact]
+    public async Task AServerThatStopped60HoursAgo_KeepsItsGrowthOverExactly7And30Days()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live storage growth test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DeleteRowsAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var latest = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddHours(-60);
+            for (var age = 0; age <= 40; age++)
+                await SeedAsync(connection, "stopped", latest.AddDays(-age), 220m - 3m * age, ct);
+
+            await using var viewer = new ViewerDataService(cs!);
+            var row = Assert.Single(await viewer.GetStorageGrowthAsync(ServerId, cancellationToken: ct));
+            Assert.Equal((21m, 90m, 3m), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb));
+            Assert.Equal((199m, 130m), (row.Size7dAgoMb, row.Size30dAgoMb));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, DeleteRowsAsync);
+        }
+    }
+
+    /// <summary>#13890: collection stopped 7.5 or 30.5 days ago and the store holds one hour. An hour is no 7-day or 30-day growth.</summary>
     [Fact]
     public async Task AServerThatStoppedNearAMark_HasNoGrowthOrRate_FromAnHourOfHistory()
     {

@@ -618,10 +618,10 @@ public class StorageGrowthRow
     public decimal? DailyGrowthRateMb { get; set; }
     public decimal? GrowthPct30d { get; set; }
 
-    /// <summary>The tooltip on a blank 7-day baseline cell (shown as n/a): no sample within a day of 7 days ago. Null when there is one.</summary>
+    /// <summary>The tooltip on a blank 7-day baseline cell (shown as n/a): no sample within a day of 7 days before the newest one. Null when there is one.</summary>
     public string? Size7dAgoNote => Size7dAgoMb == null ? "No sample from 7 days ago" : null;
 
-    /// <summary>The tooltip on a blank 30-day baseline cell (shown as n/a): no sample within a day of 30 days ago. Null when there is one.</summary>
+    /// <summary>The tooltip on a blank 30-day baseline cell (shown as n/a): no sample within a day of 30 days before the newest one. Null when there is one.</summary>
     public string? Size30dAgoNote => Size30dAgoMb == null ? "No sample from 30 days ago" : null;
 
     /// <summary>True when the database has the one row another database on an Azure SQL Database server gets: its

@@ -17,35 +17,35 @@ namespace PerformanceMonitorLite.Services;
 public partial class LocalDataService
 {
     /// <summary>
-    /// The newest snapshot and the 7-day and 30-day baselines. $1 server_id, $2 the 7-day mark, $3 the 30-day mark. A baseline is the
-    /// snapshot nearest its mark and only within one day of it, else NULL (n/a), so an old sample is never labelled as that age.
+    /// The CTEs <c>snaps</c> (every snapshot time <c>t</c> of server $1 in <paramref name="view"/>), <c>base_7d</c> and <c>base_30d</c>
+    /// (the snapshot nearest 7 and 30 days before the newest one, within <see cref="GrowthBaselineReach.Tolerance"/>, the later on a
+    /// tie, no row when none is that near). The marks count back from the newest snapshot, so growth spans 7 or 30 days however old
+    /// that snapshot is (#13890). The view is read once.
     /// </summary>
-    private const string StorageGrowthSnapshotsSql = @"
-WITH snaps AS (
+    private static string GrowthBaselineCtes(string view) => $@"snaps AS MATERIALIZED (
     SELECT DISTINCT collection_time AS t
-    FROM v_database_size_stats
+    FROM {view}
     WHERE server_id = $1
 ),
-base_7d AS (
-    SELECT t
-    FROM snaps
-    WHERE t < (SELECT MAX(t) FROM snaps)
-    AND   abs(epoch(t) - epoch(CAST($2 AS TIMESTAMP))) <= 86400
-    ORDER BY abs(epoch(t) - epoch(CAST($2 AS TIMESTAMP))), t DESC
+{GrowthBaselineCte("base_7d", GrowthBaselineReach.ShortWindowDays)},
+{GrowthBaselineCte("base_30d", GrowthBaselineReach.LongWindowDays)}";
+
+    private static string GrowthBaselineCte(string name, int windowDays) => $@"{name} AS (
+    SELECT s.t
+    FROM snaps AS s
+    CROSS JOIN (SELECT MAX(t) - INTERVAL {windowDays} DAY AS mark FROM snaps) AS m
+    WHERE abs(epoch_us(s.t) - epoch_us(m.mark)) <= {GrowthBaselineReach.Tolerance.Ticks / TimeSpan.TicksPerMicrosecond}
+    ORDER BY abs(epoch_us(s.t) - epoch_us(m.mark)), s.t DESC
     LIMIT 1
-),
-base_30d AS (
-    SELECT t
-    FROM snaps
-    WHERE t < (SELECT MAX(t) FROM snaps)
-    AND   abs(epoch(t) - epoch(CAST($3 AS TIMESTAMP))) <= 86400
-    ORDER BY abs(epoch(t) - epoch(CAST($3 AS TIMESTAMP))), t DESC
-    LIMIT 1
-)
+)";
+
+    /// <summary>The newest snapshot and the 7-day and 30-day baselines of server $1, NULL where there is none (n/a in the grid).</summary>
+    private static readonly string StorageGrowthSnapshotsSql = $@"
+WITH {GrowthBaselineCtes("v_database_size_stats")}
 SELECT (SELECT MAX(t) FROM snaps), (SELECT t FROM base_7d), (SELECT t FROM base_30d)";
 
     /// <summary>
-    /// Per-database size now, 7 days ago and 30 days ago. $1 server_id, $2 the newest snapshot, $3 the 7-day baseline, $4 the 30-day
+    /// Per-database size at the newest snapshot, and 7 and 30 days before it. $1 server_id, $2 the newest snapshot, $3 the 7-day baseline, $4 the 30-day
     /// baseline (<see cref="StorageGrowthSnapshotsSql"/>, either may be NULL).
     ///
     /// <para>A file with no size in the latest snapshot is left out of all three sums (the <c>NOT EXISTS</c> against
@@ -154,7 +154,6 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
     {
         using var connection = await OpenConnectionAsync();
         var items = new List<StorageGrowthRow>();
-        var now = DateTime.UtcNow;
 
         DateTime latest;
         DateTime? past7d;
@@ -163,8 +162,6 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
         {
             snapshotsCommand.CommandText = StorageGrowthSnapshotsSql;
             snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
-            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = now.AddDays(-7) });
-            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = now.AddDays(-30) });
             using var snapshots = await snapshotsCommand.ExecuteReaderAsync();
             if (!await snapshots.ReadAsync() || snapshots.IsDBNull(0))
             {
@@ -175,10 +172,6 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
             past7d = snapshots.IsDBNull(1) ? null : snapshots.GetDateTime(1);
             past30d = snapshots.IsDBNull(2) ? null : snapshots.GetDateTime(2);
         }
-
-        /* From a stale newest snapshot the baseline can be an hour before it: that is no 7-day or 30-day growth (#13890). */
-        if (!GrowthBaselineReach.Covers(past7d, latest, GrowthBaselineReach.ShortWindowDays)) past7d = null;
-        if (!GrowthBaselineReach.Covers(past30d, latest, GrowthBaselineReach.LongWindowDays)) past30d = null;
 
         using var command = connection.CreateCommand();
         command.CommandText = StorageGrowthSql;

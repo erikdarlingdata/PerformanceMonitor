@@ -478,7 +478,7 @@ ORDER BY n";
     [Fact]
     public async Task StorageGrowth_AStaleServerReadsUnknown_AndTheRateUsesTheRealElapsedDays()
     {
-        // Collection stopped 20 days ago: "at or before 7 days ago" is the latest snapshot itself, which is no comparison.
+        // Collection stopped 20 days ago with one snapshot, which is no comparison.
         await SeedAsync("staledb", 1, "staledb_data", 500, null, Collected.AddDays(-20));
         var stale = Assert.Single(await new LocalDataService(_duckDb).GetStorageGrowthAsync(ServerId));
         Assert.Null(stale.Size7dAgoMb);

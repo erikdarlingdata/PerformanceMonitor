@@ -82,10 +82,10 @@ public sealed class TableSizeGrowthBaselineReachTests
         Assert.NotNull(note);
         Assert.Contains("growth_7d_mb is null", note, StringComparison.Ordinal);
         Assert.DoesNotContain("created since", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("no snapshot 7+ days old exists", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("no snapshot is 7+ days older than the newest", note, StringComparison.Ordinal);
 
         var history = DarlingMcpObjectStatsTools.HistoryNote(row)!;
-        Assert.Contains($"the snapshot nearest 7 days ago is from {gap:o}", history, StringComparison.Ordinal);
+        Assert.Contains($"the snapshot nearest 7 days before the newest is from {gap:o}", history, StringComparison.Ordinal);
         Assert.Contains("30 days before the latest snapshot", history, StringComparison.Ordinal);
         Assert.Contains("outside the 6 to 8 days a 7-day figure may span", history, StringComparison.Ordinal);
     }
@@ -175,7 +175,7 @@ public sealed class TableSizeGrowthBaselineReachTests
         Assert.Null(row.Growth30dMb);
 
         var note = DarlingMcpObjectStatsTools.GrowthNote(row)!;
-        Assert.DoesNotContain("newer than 7 days", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("newer than that snapshot", note, StringComparison.Ordinal);
         Assert.Contains("growth_7d_mb is null", note, StringComparison.Ordinal);
         Assert.Contains($"this table was not in the {gap:o} snapshot (created since), so growth_30d_mb and growth_pct_30d are null", note, StringComparison.Ordinal);
     }
@@ -183,8 +183,7 @@ public sealed class TableSizeGrowthBaselineReachTests
     [Fact]
     public void AStalledCollector_WhoseLatestSnapshotIsDaysOld_DoesNotLabelATwoDaySpanAs7Days()
     {
-        /* The latest snapshot is five days old, so the newest snapshot at or before the 7-day cutoff is only two days
-           before it. */
+        /* The read does not return such a baseline. The row still refuses one that is only two days before the latest snapshot. */
         var row = Row(current: 352, at7d: 346, at30d: 262, snapshot7d: Latest.AddDays(-2), snapshot30d: Latest.AddDays(-30));
 
         Assert.Null(row.Growth7dMb);
@@ -198,8 +197,8 @@ public sealed class TableSizeGrowthBaselineReachTests
         var row = Row(current: 160, at7d: null, at30d: null, snapshot7d: null, snapshot30d: null, daysOfData: 3);
 
         var note = DarlingMcpObjectStatsTools.GrowthNote(row)!;
-        Assert.Contains("no snapshot 7+ days old exists, so growth_7d_mb is null", note, StringComparison.Ordinal);
-        Assert.Contains("no snapshot 30+ days old exists, so growth_30d_mb and growth_pct_30d are null", note, StringComparison.Ordinal);
+        Assert.Contains("no snapshot is 7+ days older than the newest, so growth_7d_mb is null", note, StringComparison.Ordinal);
+        Assert.Contains("no snapshot is 30+ days older than the newest, so growth_30d_mb and growth_pct_30d are null", note, StringComparison.Ordinal);
         Assert.Contains("3 days of index snapshots", DarlingMcpObjectStatsTools.HistoryNote(row), StringComparison.Ordinal);
     }
 
@@ -214,13 +213,13 @@ public sealed class TableSizeGrowthBaselineReachTests
         Assert.Equal(90, row.Growth30dMb);
 
         var note = DarlingMcpObjectStatsTools.GrowthNote(row)!;
-        Assert.Contains("no snapshot lies within a day of 7 days ago", note, StringComparison.Ordinal);
+        Assert.Contains("no snapshot lies within a day of 7 days before the newest", note, StringComparison.Ordinal);
         Assert.Contains("so growth_7d_mb is null", note, StringComparison.Ordinal);
-        Assert.DoesNotContain("7+ days old", note, StringComparison.Ordinal);
+        Assert.DoesNotContain("7+ days older", note, StringComparison.Ordinal);
 
         var history = DarlingMcpObjectStatsTools.HistoryNote(row)!;
         Assert.Contains("40 days of index snapshots", history, StringComparison.Ordinal);
-        Assert.Contains("no snapshot lies within a day of 7 days ago", history, StringComparison.Ordinal);
+        Assert.Contains("no snapshot lies within a day of 7 days before the newest", history, StringComparison.Ordinal);
         Assert.Contains("growth_7d_mb is null", history, StringComparison.Ordinal);
         Assert.DoesNotContain("do not exist", history, StringComparison.Ordinal);
     }
