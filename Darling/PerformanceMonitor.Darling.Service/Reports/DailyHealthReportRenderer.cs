@@ -146,7 +146,8 @@ internal static class DailyHealthReportRenderer
         if (server.LowDisk.Count > 0)
         {
             sb.Append("\n  Low disk: ").Append(Capped(server.LowDisk.Select(d =>
-                d.Volume + " " + Gb(d.FreeGb) + " GB free (" + d.FreePercent.ToString("0", CultureInfo.InvariantCulture) + "%)")));
+                d.Volume + " " + Gb(d.FreeGb) + " GB free"
+                + (d.FreePercent is { } percent ? " (" + percent.ToString("0", CultureInfo.InvariantCulture) + "%)" : ""))));
         }
 
         if (server.InstanceEvents.Count > 0)
@@ -267,7 +268,10 @@ internal static class DailyHealthReportRenderer
             if (server.LowDisk.Count > 0)
             {
                 Row(sb, "Low disk", string.Join("<br/>", server.LowDisk.Select(d =>
-                    E(d.Volume) + " - " + Gb(d.FreeGb) + " GB free of " + Gb(d.TotalGb) + " GB (" + d.FreePercent.ToString("0", CultureInfo.InvariantCulture) + "%)")));
+                    E(d.Volume) + " - " + Gb(d.FreeGb) + " GB free"
+                    + (d is { TotalGb: { } total, FreePercent: { } percent }
+                        ? " of " + Gb(total) + " GB (" + percent.ToString("0", CultureInfo.InvariantCulture) + "%)"
+                        : ""))));
             }
 
             if (server.InstanceEvents.Count > 0)

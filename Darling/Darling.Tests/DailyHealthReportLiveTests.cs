@@ -28,6 +28,7 @@ public sealed class DailyHealthReportLiveTests
 {
     private const int ServerId = -704_101;
     private const string ServerName = "darling-7041-sql";
+    private const int NoVolumeServerId = -704_102;
 
     [Fact]
     public async Task Build_CountsOnlyThePeriod_AndReportsAlertsJobsAndLowDisk()
@@ -95,6 +96,56 @@ public sealed class DailyHealthReportLiveTests
             Assert.Contains("Blocking x3 (2 held)", rendered.Html, StringComparison.Ordinal);
             Assert.Contains("Nightly load", rendered.Html, StringComparison.Ordinal);
             Assert.StartsWith(data.Title + ": " + data.Servers.Count, rendered.Subject, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, CleanupAsync);
+        }
+    }
+
+    /// <summary>
+    /// #13309: the low disk list names a full fixed drive that holds no database files, from the newest run in the period. A drive that is
+    /// also a volume is listed once, and a server with no volume lists no drive.
+    /// </summary>
+    [Fact]
+    public async Task Build_ReportsAFullDriveWithoutDatabaseFiles_AndADriveThatIsAVolumeOnce()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the #13309 Daily Health Report live test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await CleanupAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(connectionString!);
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, NoVolumeServerId, "darling-13309-no-volume", ct);
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+
+            await InsertVolumeAsync(connection, ct, 1, now.AddHours(-1), "D:\\", 100_000, 50_000);
+            await InsertVolumeAsync(connection, ct, 2, now.AddHours(-1), "E:\\", 100_000, 2_000);
+
+            await InsertDriveAsync(connection, ct, 1, ServerId, now.AddHours(-2), "C:\\", 3_072m);
+            await InsertDriveAsync(connection, ct, 2, ServerId, now.AddHours(-2), "D:\\", 50_000m);
+            await InsertDriveAsync(connection, ct, 3, ServerId, now.AddHours(-2), "e:", 2_000m);
+            await InsertDriveAsync(connection, ct, 4, ServerId, now.AddHours(-2), "G:\\", null);
+            await InsertDriveAsync(connection, ct, 5, ServerId, now.AddHours(-3), "F:\\", 100m);
+            await InsertDriveAsync(connection, ct, 6, NoVolumeServerId, now.AddHours(-2), "C:\\", 100m);
+
+            var data = await new DailyHealthReportBuilder(dataSource).BuildDataAsync(now, ct);
+
+            var server = Assert.Single(data.Servers, s => s.ServerId == ServerId);
+            Assert.Equal(new[] { "C:\\", "E:\\" }, server.LowDisk.Select(d => d.Volume).Order(StringComparer.Ordinal).ToArray());
+            Assert.Equal(3.0, server.LowDisk.Single(d => d.Volume == "C:\\").FreeGb);
+            Assert.Empty(Assert.Single(data.Servers, s => s.ServerId == NoVolumeServerId).LowDisk);
 
             bodySucceeded = true;
         }
@@ -241,11 +292,21 @@ VALUES ($1, $2, $3, $4, 1, 1, FALSE, $5, NULL, FALSE, FALSE, NULL, NULL)",
               VALUES ($1, $2, $3, $4, $5, $6, $7)",
             7_041_000L + id, at, ServerId, ServerName, mount, totalMb, freeMb);
 
+    private static Task InsertDriveAsync(NpgsqlConnection connection, CancellationToken ct, long id, int serverId, DateTime at, string drive, decimal? freeMb) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO fixed_drive_stats (collection_id, collection_time, server_id, server_name, drive_path, free_mb)
+              VALUES ($1, $2, $3, $4, $5, $6)",
+            7_041_000L + id, at, serverId, ServerName, drive, (object?)freeMb ?? DBNull.Value);
+
     private static async Task CleanupAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_alert_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM job_history WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM database_size_stats WHERE server_id = $1", ServerId);
-        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
+        foreach (var serverId in new[] { ServerId, NoVolumeServerId })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM fixed_drive_stats WHERE server_id = $1", serverId);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", serverId);
+        }
     }
 }

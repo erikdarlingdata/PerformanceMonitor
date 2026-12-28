@@ -177,6 +177,7 @@ public partial class ViewerServerTab
                     : await Timed(timer, "Blocking trend watched range read", UnwatchedOrLossAsync("blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, "dmv_blocking_snapshot"));
                 var deadlocksUnwatched = deadlocks.Count > 0 ? null
                     : await Timed(timer, "Deadlock trend watched range read", UnwatchedOrLossAsync("deadlocks", NoDeadlocksText, startUtc, endUtc));
+                var (blockingSpans, deadlockSpans) = await UnwatchedSpansAsync([.. blocking.Select(b => b.Source)], deadlocks.Count > 0, startUtc, endUtc, timer);
                 ClientStep(timer, "Lock Wait trend chart draw", () =>
                 {
                     RenderLockWaitTrendChart(lockWaits);
@@ -184,12 +185,12 @@ public partial class ViewerServerTab
                 });
                 ClientStep(timer, "Blocking trend chart draw", () =>
                 {
-                    RenderBlockingTrendChart(blocking);
+                    RenderBlockingTrendChart(blocking, blockingSpans);
                     ChartPanel.ShowUnwatched(BlockingTrendChart, blockingUnwatched);
                 });
                 ClientStep(timer, "Deadlock trend chart draw", () =>
                 {
-                    RenderDeadlockTrendChart(deadlocks);
+                    RenderDeadlockTrendChart(deadlocks, deadlockSpans);
                     ChartPanel.ShowUnwatched(DeadlockTrendChart, deadlocksUnwatched);
                 });
                 /* Lock Wait is a rate series: its points are date_bin bucket starts clamped to the window start, not events, so a point
@@ -237,12 +238,13 @@ public partial class ViewerServerTab
                     : await Timed(timer, "Blocking stats lost events read", _dataService.LossSentenceAsync(_server.ServerId, "blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, BannerTime)));
                 var deadlocksNote = statsUnwatched.Deadlocks ?? (deadlockCounts.Count > 0 || deadlockSeverity.Count > 0 ? null
                     : await Timed(timer, "Deadlock stats lost events read", _dataService.LossSentenceAsync(_server.ServerId, "deadlocks", NoDeadlocksText, startUtc, endUtc, BannerTime)));
+                var (blockingSpans, deadlockSpans) = await UnwatchedSpansAsync([.. durationStats.Select(b => b.Source)], deadlockSeverity.Count > 0, startUtc, endUtc, timer);
                 ClientStep(timer, "Blocking stats chart draw", () =>
                 {
-                    RenderBlockingDurationChart(durationStats);
-                    RenderBlockingTotalDurationChart(durationStats);
-                    RenderDeadlockWaitChart(deadlockSeverity);
-                    RenderDeadlockTotalWaitChart(deadlockSeverity);
+                    RenderBlockingDurationChart(durationStats, blockingSpans);
+                    RenderBlockingTotalDurationChart(durationStats, blockingSpans);
+                    RenderDeadlockWaitChart(deadlockSeverity, deadlockSpans);
+                    RenderDeadlockTotalWaitChart(deadlockSeverity, deadlockSpans);
                     ChartPanel.ShowUnwatched(BlockingDurationChart, blockingNote);
                     ChartPanel.ShowUnwatched(BlockingTotalDurationChart, blockingNote);
                     ChartPanel.ShowUnwatched(DeadlockWaitChart, deadlocksNote);
@@ -806,7 +808,7 @@ public partial class ViewerServerTab
         LockWaitTrendChart.Refresh();
     }
 
-    internal void RenderBlockingTrendChart(List<BlockingTrendPoint> data)
+    internal void RenderBlockingTrendChart(List<BlockingTrendPoint> data, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(BlockingTrendChart);
         ApplyTheme(BlockingTrendChart);
@@ -837,38 +839,10 @@ public partial class ViewerServerTab
             return;
         }
 
-        /* Build arrays with zero baseline between data points for spike effect */
-        var expandedTimes = new List<double>();
-        var expandedCounts = new List<double>();
-
-        /* Add zero at start */
-        expandedTimes.Add(rangeStart.ToOADate());
-        expandedCounts.Add(0);
-
-        foreach (var point in data.OrderBy(d => d.Time))
-        {
-            var time = point.Time.ToOADate();
-            /* Go to zero just before the spike */
-            expandedTimes.Add(time - 0.0001);
-            expandedCounts.Add(0);
-            /* Spike up */
-            expandedTimes.Add(time);
-            expandedCounts.Add(point.Count);
-            /* Back to zero just after */
-            expandedTimes.Add(time + 0.0001);
-            expandedCounts.Add(0);
-        }
-
-        /* Add zero at end */
-        expandedTimes.Add(rangeEnd.ToOADate());
-        expandedCounts.Add(0);
-
-        var plot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(BlockingTrendChart.Plot.Add.Scatter(expandedTimes.ToArray(), expandedCounts.ToArray()), expandedTimes[2]); /* synthetic spike baseline (±0.0001d offsets), NOT a cadence series - gap-breaking would lock onto the artificial deltas (#1944 review) */
+        var plot = PerformanceMonitor.Ui.EventSeries.Add(BlockingTrendChart.Plot, data.Select(d => (d.Time, (double)d.Count)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Blocking"), dots: false);
         /* #7219: the read counts blocked-process reports, or DMV snapshot rows when the window holds no reports; name the arm that answered. */
         var sources = data.Select(d => d.Source).ToList();
         plot.LegendText = PerformanceMonitor.Ui.BlockingTrendLabels.LegendFor(sources);
-        plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Blocking"));
-        plot.MarkerSize = 0; /* No markers, just lines */
         if (_blockingTrendHover != null) _blockingTrendHover.Unit = PerformanceMonitor.Ui.BlockingTrendLabels.UnitFor(sources);
         _blockingTrendHover?.Add(plot, PerformanceMonitor.Ui.BlockingTrendLabels.HoverNameFor(sources));
 
@@ -882,7 +856,7 @@ public partial class ViewerServerTab
         BlockingTrendChart.Refresh();
     }
 
-    internal void RenderDeadlockTrendChart(List<BlockingTrendPoint> data)
+    internal void RenderDeadlockTrendChart(List<BlockingTrendPoint> data, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(DeadlockTrendChart);
         ApplyTheme(DeadlockTrendChart);
@@ -913,36 +887,8 @@ public partial class ViewerServerTab
             return;
         }
 
-        /* Build arrays with zero baseline between data points for spike effect */
-        var expandedTimes = new List<double>();
-        var expandedCounts = new List<double>();
-
-        /* Add zero at start */
-        expandedTimes.Add(rangeStart.ToOADate());
-        expandedCounts.Add(0);
-
-        foreach (var point in data.OrderBy(d => d.Time))
-        {
-            var time = point.Time.ToOADate();
-            /* Go to zero just before the spike */
-            expandedTimes.Add(time - 0.0001);
-            expandedCounts.Add(0);
-            /* Spike up */
-            expandedTimes.Add(time);
-            expandedCounts.Add(point.Count);
-            /* Back to zero just after */
-            expandedTimes.Add(time + 0.0001);
-            expandedCounts.Add(0);
-        }
-
-        /* Add zero at end */
-        expandedTimes.Add(rangeEnd.ToOADate());
-        expandedCounts.Add(0);
-
-        var plot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(DeadlockTrendChart.Plot.Add.Scatter(expandedTimes.ToArray(), expandedCounts.ToArray()), expandedTimes[2]); /* synthetic spike baseline (±0.0001d offsets), NOT a cadence series - gap-breaking would lock onto the artificial deltas (#1944 review) */
+        var plot = PerformanceMonitor.Ui.EventSeries.Add(DeadlockTrendChart.Plot, data.Select(d => (d.Time, (double)d.Count)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Deadlocks"), dots: false);
         plot.LegendText = "Deadlocks";
-        plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Deadlocks"));
-        plot.MarkerSize = 0; /* No markers, just lines */
         _deadlockTrendHover?.Add(plot, "Deadlocks");
 
         DeadlockTrendChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
@@ -959,7 +905,7 @@ public partial class ViewerServerTab
     /// Max and Avg block duration (ms) per minute, the per-incident severity signal. Two series on one ms axis. Total duration
     /// is on its own chart (<see cref="RenderBlockingTotalDurationChart"/>) because its magnitude dwarfs these.
     /// </summary>
-    internal void RenderBlockingDurationChart(List<BlockingDurationStatsPoint> data)
+    internal void RenderBlockingDurationChart(List<BlockingDurationStatsPoint> data, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(BlockingDurationChart);
         ViewerChartCards.SetSubtitle(BlockingDurationChart, null); // #8151: nothing drawn, nothing named
@@ -988,24 +934,15 @@ public partial class ViewerServerTab
             return;
         }
 
-        var ordered = data.OrderBy(d => d.Time).ToList();
-        var times = PadEnds(ordered.Select(d => d.Time.ToOADate()).ToArray(), rangeStart.ToOADate(), rangeEnd.ToOADate());
-        var maxValues = PadEnds(ordered.Select(d => (double)d.MaxDurationMs).ToArray(), 0, 0);
-        var avgValues = PadEnds(ordered.Select(d => d.AvgDurationMs).ToArray(), 0, 0);
-
-        var maxPlot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(BlockingDurationChart.Plot.Add.TimeSeries(times, maxValues), times[1]);
+        var maxPlot = PerformanceMonitor.Ui.EventSeries.Add(BlockingDurationChart.Plot, data.Select(d => (d.Time, (double)d.MaxDurationMs)), rangeStart, rangeEnd, unwatched, SeriesColors[0], dots: true);
         maxPlot.LegendText = "Max Block Duration";
-        maxPlot.Color = ScottPlot.Color.FromHex(SeriesColors[0]);
-        ChartStyle.StyleScatter(maxPlot);
         _blockingDurationHover?.Add(maxPlot, "Max Block Duration");
 
-        var avgPlot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(BlockingDurationChart.Plot.Add.TimeSeries(times, avgValues), times[1]);
+        var avgPlot = PerformanceMonitor.Ui.EventSeries.Add(BlockingDurationChart.Plot, data.Select(d => (d.Time, d.AvgDurationMs)), rangeStart, rangeEnd, unwatched, SeriesColors[1], dots: true);
         avgPlot.LegendText = "Avg Block Duration";
-        avgPlot.Color = ScottPlot.Color.FromHex(SeriesColors[1]);
-        ChartStyle.StyleScatter(avgPlot);
         _blockingDurationHover?.Add(avgPlot, "Avg Block Duration");
 
-        double globalMax = maxValues.Length > 0 ? maxValues.Max() : 0;
+        double globalMax = data.Max(d => d.MaxDurationMs);
 
         BlockingDurationChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
         BlockingDurationChart.Plot.Axes.SetLimitsX(ChartXStart(BlockingDurationChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
@@ -1021,7 +958,7 @@ public partial class ViewerServerTab
     /// Total block duration (ms) per minute, the sum of every block's wait in the bucket. Its own chart and axis so it does
     /// not swamp the Max/Avg chart, colored with the blocking identity like the Trends blocking-incident chart.
     /// </summary>
-    private void RenderBlockingTotalDurationChart(List<BlockingDurationStatsPoint> data)
+    private void RenderBlockingTotalDurationChart(List<BlockingDurationStatsPoint> data, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(BlockingTotalDurationChart);
         ViewerChartCards.SetSubtitle(BlockingTotalDurationChart, null); // #8151: nothing drawn, nothing named
@@ -1050,17 +987,11 @@ public partial class ViewerServerTab
             return;
         }
 
-        var ordered = data.OrderBy(d => d.Time).ToList();
-        var times = PadEnds(ordered.Select(d => d.Time.ToOADate()).ToArray(), rangeStart.ToOADate(), rangeEnd.ToOADate());
-        var totals = PadEnds(ordered.Select(d => (double)d.TotalDurationMs).ToArray(), 0, 0);
-
-        var plot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(BlockingTotalDurationChart.Plot.Add.TimeSeries(times, totals), times[1]);
+        var plot = PerformanceMonitor.Ui.EventSeries.Add(BlockingTotalDurationChart.Plot, data.Select(d => (d.Time, (double)d.TotalDurationMs)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Blocking"), dots: true);
         plot.LegendText = "Total Block Duration";
-        plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Blocking"));
-        ChartStyle.StyleScatter(plot);
         _blockingTotalDurationHover?.Add(plot, "Total Block Duration");
 
-        double globalMax = totals.Length > 0 ? totals.Max() : 0;
+        double globalMax = data.Max(d => d.TotalDurationMs);
 
         BlockingTotalDurationChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
         BlockingTotalDurationChart.Plot.Axes.SetLimitsX(ChartXStart(BlockingTotalDurationChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
@@ -1077,7 +1008,7 @@ public partial class ViewerServerTab
     /// The deadlock analog of <see cref="RenderBlockingDurationChart"/>. Total wait is on its own chart
     /// (<see cref="RenderDeadlockTotalWaitChart"/>) because its magnitude dwarfs these.
     /// </summary>
-    private void RenderDeadlockWaitChart(List<DeadlockSeverityStatsPoint> data)
+    private void RenderDeadlockWaitChart(List<DeadlockSeverityStatsPoint> data, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(DeadlockWaitChart);
         ApplyTheme(DeadlockWaitChart);
@@ -1105,24 +1036,15 @@ public partial class ViewerServerTab
             return;
         }
 
-        var ordered = data.OrderBy(d => d.Time).ToList();
-        var times = PadEnds(ordered.Select(d => d.Time.ToOADate()).ToArray(), rangeStart.ToOADate(), rangeEnd.ToOADate());
-        var maxValues = PadEnds(ordered.Select(d => (double)d.MaxWaitMs).ToArray(), 0, 0);
-        var avgValues = PadEnds(ordered.Select(d => d.AvgWaitMs).ToArray(), 0, 0);
-
-        var maxPlot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(DeadlockWaitChart.Plot.Add.TimeSeries(times, maxValues), times[1]);
+        var maxPlot = PerformanceMonitor.Ui.EventSeries.Add(DeadlockWaitChart.Plot, data.Select(d => (d.Time, (double)d.MaxWaitMs)), rangeStart, rangeEnd, unwatched, SeriesColors[0], dots: true);
         maxPlot.LegendText = "Max Deadlock Wait";
-        maxPlot.Color = ScottPlot.Color.FromHex(SeriesColors[0]);
-        ChartStyle.StyleScatter(maxPlot);
         _deadlockWaitHover?.Add(maxPlot, "Max Deadlock Wait");
 
-        var avgPlot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(DeadlockWaitChart.Plot.Add.TimeSeries(times, avgValues), times[1]);
+        var avgPlot = PerformanceMonitor.Ui.EventSeries.Add(DeadlockWaitChart.Plot, data.Select(d => (d.Time, d.AvgWaitMs)), rangeStart, rangeEnd, unwatched, SeriesColors[1], dots: true);
         avgPlot.LegendText = "Avg Deadlock Wait";
-        avgPlot.Color = ScottPlot.Color.FromHex(SeriesColors[1]);
-        ChartStyle.StyleScatter(avgPlot);
         _deadlockWaitHover?.Add(avgPlot, "Avg Deadlock Wait");
 
-        double globalMax = maxValues.Length > 0 ? maxValues.Max() : 0;
+        double globalMax = data.Max(d => d.MaxWaitMs);
 
         DeadlockWaitChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
         DeadlockWaitChart.Plot.Axes.SetLimitsX(ChartXStart(DeadlockWaitChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
@@ -1138,7 +1060,7 @@ public partial class ViewerServerTab
     /// does not swamp the Max/Avg chart, colored with the Deadlocks identity. The analog of
     /// <see cref="RenderBlockingTotalDurationChart"/>.
     /// </summary>
-    private void RenderDeadlockTotalWaitChart(List<DeadlockSeverityStatsPoint> data)
+    private void RenderDeadlockTotalWaitChart(List<DeadlockSeverityStatsPoint> data, IReadOnlyList<(double From, double To)>? unwatched = null)
     {
         ClearChart(DeadlockTotalWaitChart);
         ApplyTheme(DeadlockTotalWaitChart);
@@ -1166,17 +1088,11 @@ public partial class ViewerServerTab
             return;
         }
 
-        var ordered = data.OrderBy(d => d.Time).ToList();
-        var times = PadEnds(ordered.Select(d => d.Time.ToOADate()).ToArray(), rangeStart.ToOADate(), rangeEnd.ToOADate());
-        var totals = PadEnds(ordered.Select(d => (double)d.TotalWaitMs).ToArray(), 0, 0);
-
-        var plot = PerformanceMonitor.Ui.ChartAxisStart.PaddedFrom(DeadlockTotalWaitChart.Plot.Add.TimeSeries(times, totals), times[1]);
+        var plot = PerformanceMonitor.Ui.EventSeries.Add(DeadlockTotalWaitChart.Plot, data.Select(d => (d.Time, (double)d.TotalWaitMs)), rangeStart, rangeEnd, unwatched, ChartPalette.SeriesColor("Deadlocks"), dots: true);
         plot.LegendText = "Total Deadlock Wait";
-        plot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("Deadlocks"));
-        ChartStyle.StyleScatter(plot);
         _deadlockTotalWaitHover?.Add(plot, "Total Deadlock Wait");
 
-        double globalMax = totals.Length > 0 ? totals.Max() : 0;
+        double globalMax = data.Max(d => d.TotalWaitMs);
 
         DeadlockTotalWaitChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
         DeadlockTotalWaitChart.Plot.Axes.SetLimitsX(ChartXStart(DeadlockTotalWaitChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
@@ -1185,20 +1101,6 @@ public partial class ViewerServerTab
         SetChartYLimitsWithLegendPadding(DeadlockTotalWaitChart, 0, globalMax > 0 ? globalMax : 1);
         ShowChartLegend(DeadlockTotalWaitChart);
         DeadlockTotalWaitChart.Refresh();
-    }
-
-    /// <summary>
-    /// Prepends <paramref name="lead"/> and appends <paramref name="trail"/> so a sparse series spans the whole window instead
-    /// of ending at its last event. Pass rangeStart and rangeEnd for times and 0 and 0 for values (no activity is zero
-    /// duration), which keeps the four Blocking Stats charts aligned to the shared window.
-    /// </summary>
-    private static double[] PadEnds(double[] values, double lead, double trail)
-    {
-        var result = new double[values.Length + 2];
-        result[0] = lead;
-        Array.Copy(values, 0, result, 1, values.Length);
-        result[^1] = trail;
-        return result;
     }
 
     /// <summary>

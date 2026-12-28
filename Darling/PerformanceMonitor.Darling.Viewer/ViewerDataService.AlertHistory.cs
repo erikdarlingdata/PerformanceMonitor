@@ -107,9 +107,9 @@ public sealed class ViewerAlertRow
     /// reads in the viewer's local time like every other row of the list (<see cref="MultiServerTime"/>).</summary>
     public bool MixedServers { get; set; }
 
-    public string CurrentValueDisplay => AlertMetricClassifier.FormatHistoryValue(MetricName, CurrentValue);
+    public string CurrentValueDisplay => AlertContextSerializer.FormatHistoryValue(MetricName, CurrentValue, ContextJson);
 
-    public string ThresholdValueDisplay => AlertMetricClassifier.FormatHistoryValue(MetricName, ThresholdValue);
+    public string ThresholdValueDisplay => AlertContextSerializer.FormatHistoryValue(MetricName, ThresholdValue, ContextJson);
 
     /// <summary>
     /// The operator-facing delivery status from the one renderer both SKUs share. <c>producerHadTrayChannel: false</c>: the

@@ -59,6 +59,69 @@ public static class StripGaps
     }
 
     /// <summary>
+    /// The spans in which a collector did not look, as OLE dates for a chart (#13798). A chart's range can be days, so a jump between two runs
+    /// that looked is judged by the spacings of all runs beside it: a changed schedule is no gap, and failed runs do not stretch what is usual.
+    /// A span at the start or end of the range is open there (infinity). With fewer than three runs the whole range counts as not looked at.
+    /// </summary>
+    internal static IReadOnlyList<(double From, double To)> SpansWithoutRuns(StripRuns runs, DateTime startUtc, DateTime endUtc)
+    {
+        static long[] Ticks(IEnumerable<DateTime> times) => times.Select(t => t.Ticks).Distinct().Order().ToArray();
+        static long[] Spacings(long[] times) => times.Zip(times.Skip(1), (a, b) => b - a).ToArray();
+        static double Oa(long ticks) => new DateTime(ticks).ToOADate();
+
+        var (looked, all) = (Ticks(runs.Looked), Ticks(runs.All.Concat(runs.Looked)));
+        if (looked.Length == 0 || all.Length < 3)
+        {
+            return Everything;
+        }
+
+        var spacings = Spacings(all);
+        var overall = LowerMedian(spacings);
+
+        /* The usual spacing around a jump: the longer of the two sides, so a jump at a change of schedule is held to the slower one.
+           before and after are the places in all of the runs at its two ends. */
+        bool IsGap(long jump, int before, int after)
+        {
+            var left = spacings[Math.Max(0, before - SideSpacings)..before];
+            var right = spacings[after..Math.Min(spacings.Length, after + SideSpacings)];
+            var usual = Math.Max(left.Length < 2 ? 0 : LowerMedian(left), right.Length < 2 ? 0 : LowerMedian(right));
+            return jump > Math.Max(GapFactor * (usual == 0 ? overall : usual), GapFloorTicks);
+        }
+
+        int Place(long run) => Array.BinarySearch(all, run);
+
+        var spans = new List<(double From, double To)>();
+        if (IsGap(looked[0] - startUtc.Ticks, 0, Place(looked[0])))
+        {
+            spans.Add((double.NegativeInfinity, Oa(looked[0])));
+        }
+
+        for (var i = 0; i + 1 < looked.Length; i++)
+        {
+            if (IsGap(looked[i + 1] - looked[i], Place(looked[i]), Place(looked[i + 1])))
+            {
+                spans.Add((Oa(looked[i]), Oa(looked[i + 1])));
+            }
+        }
+
+        if (IsGap(endUtc.Ticks - looked[^1], Place(looked[^1]), spacings.Length))
+        {
+            spans.Add((Oa(looked[^1]), double.PositiveInfinity));
+        }
+
+        return spans;
+    }
+
+    /// <summary>One open span: nothing says that anyone looked.</summary>
+    internal static readonly IReadOnlyList<(double From, double To)> Everything = [(double.NegativeInfinity, double.PositiveInfinity)];
+
+    /// <summary>How many spacings on each side of a jump say what is usual there.</summary>
+    private const int SideSpacings = 3;
+
+    /// <summary>The middle value, the smaller of two, so one outage beside another does not pass for the schedule.</summary>
+    private static long LowerMedian(long[] values) => values.Order().ElementAt((values.Length - 1) / 2);
+
+    /// <summary>
     /// #6651: the pieces the strip's line and area are drawn in, as (first index, count) into the filled buckets. The gap is
     /// decided on the real buckets (<paramref name="realTimes"/>), because <c>FillEmptyBuckets</c> leaves no bucket
     /// out and hides it. Times are compared as buckets of <paramref name="bucketMinutes"/>, the width of the strip (#13506).

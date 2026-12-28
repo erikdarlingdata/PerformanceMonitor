@@ -500,6 +500,14 @@ public sealed class DarlingMcpPgTableBloatTools
             start, end, BloatTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
             watched: DarlingMcpWindowNotice.WatchedByTable(postgres, BloatTable, registeredName, start, end, logger, cancellationToken));
 
+        var cleanRun = probe.SnapshotsInWindow == 0
+            ? await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, serverId, "pg_table_bloat_stats", start, end, cancellationToken)
+            : null;
+        if (cleanRun is not null)
+        {
+            notice = notice.WithCleanRun();
+        }
+
         var hints = DarlingMcpWindowNotice.AttachToHints(new
         {
             server = serverName,
@@ -521,8 +529,7 @@ public sealed class DarlingMcpPgTableBloatTools
                 hints), cancellationToken, start);
         }
 
-        if (probe.SnapshotsInWindow == 0
-            && await DarlingRuntimePrecondition.CleanRunInWindowAsync(postgres, serverId, "pg_table_bloat_stats", start, end, cancellationToken) is { } ranAt)
+        if (cleanRun is { } ranAt)
         {
             var answer = McpHelpers.Status(
                 "empty",

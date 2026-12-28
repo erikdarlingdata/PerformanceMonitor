@@ -12,6 +12,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using ScottPlot.WPF;
 using Xunit;
 
@@ -136,5 +137,48 @@ public sealed class ViewerFinOpsPvsLayoutTests
                 app.Resources.MergedDictionaries.Remove(added);
             }
         }
+    }
+
+    /// <summary>#13798: the dates under the trend chart have the theme's text colour, and follow a theme change while the chart is open.</summary>
+    [Theory]
+    [InlineData("Dark", "Light")]
+    [InlineData("Light", "Dark")]
+    [InlineData("CoolBreeze", "Dark")]
+    public void TrendChartDates_HaveTheThemesTextColour_AlsoAfterAThemeChange(string theme, string next)
+    {
+        var colours = StaTestThread.Run(() =>
+        {
+            _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var previous = ThemeManager.CurrentTheme;
+            ThemeManager.ThemeUriProvider = name => new Uri($"pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/{name}Theme.xaml");
+            try
+            {
+                ThemeManager.Apply(theme);
+                var tab = new FinOpsTab();
+                var window = new Window { Content = tab, Width = 1280, Height = 800, Left = 0, Top = 0 };
+                StaTestThread.ShowOffScreen(window);
+                try
+                {
+                    var chart = (WpfPlot)tab.FindName("FinOpsPvsTrendChart");
+                    var trend = new List<PvsTrendPoint> { new("SalesDatabase", DateTime.UtcNow.AddDays(-2), 10, 1), new("SalesDatabase", DateTime.UtcNow, 20, 2) };
+                    typeof(FinOpsTab).GetMethod("RenderPvsTrendChart", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tab, new object[] { trend });
+                    var drawn = (chart.Plot.Axes.Bottom.TickLabelStyle.ForeColor.ToHex(), ChartStyle.GetThemeColors().Text.ToHex());
+                    ThemeManager.Apply(next);
+                    return new[] { drawn, (chart.Plot.Axes.Bottom.TickLabelStyle.ForeColor.ToHex(), ChartStyle.GetThemeColors().Text.ToHex()) };
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+            finally
+            {
+                ThemeManager.Apply(previous);
+                ThemeManager.ThemeUriProvider = ThemeManager.ThemeUri;
+            }
+        });
+
+        Assert.NotEqual(colours[0].Item2, colours[1].Item2);
+        Assert.All(colours, c => Assert.Equal(c.Item2, c.Item1));
     }
 }

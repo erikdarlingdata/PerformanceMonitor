@@ -304,6 +304,7 @@ VALUES ($1, 'windowenddb', $2, $3, NULL, $3, $4, $5, $6, $7, 100, $8, $9, $10, f
         cmd.Parameters.AddWithValue(ServerId);
         cmd.Parameters.AddWithValue(s_before);
         cmd.Parameters.AddWithValue(windowEnd);
+        cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = DBNull.Value });
         using var reader = await cmd.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct));
         return Convert.ToInt64(reader.GetValue(reader.GetOrdinal("high_dop_queries")), CultureInfo.InvariantCulture);
