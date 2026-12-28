@@ -500,6 +500,8 @@ public partial class ServerTab : UserControl
             ShowChartLegend(MemoryPressureEventsChart);
         }
 
+        /* #13855: empty axes read as a chart that failed to draw. An unwatched range replaces this sentence with its own. */
+        EmptyState.Show(MemoryPressureEventsChart, !hasData, MemoryPressureBars.EmptyText(data.Count), clearOfBaseline: true);
         MemoryPressureEventsChart.Refresh();
         ShowEngineGap(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureRows.Count, keepsOwnEmptyText: true);
         /* #12805: the text stands in the plot's place, as on every other empty card, not over its gridlines. */
@@ -1378,7 +1380,7 @@ public partial class ServerTab : UserControl
         {
             var t = DisplayZone.ToDisplay(result.TimeBuckets[i], GetPickerZone());
             return t.ToString("M/d HH:mm");
-        }, horizontal: true);
+        }, horizontal: true, timeOf: i => DisplayZone.ToDisplay(result.TimeBuckets[i], GetPickerZone()));
         QueryHeatmapChart.Plot.Axes.Bottom.TickGenerator = xTicks;
         QueryHeatmapChart.Plot.Axes.Bottom.TickLabelStyle.ForeColor = QueryHeatmapChart.Plot.Axes.Left.TickLabelStyle.ForeColor;
 

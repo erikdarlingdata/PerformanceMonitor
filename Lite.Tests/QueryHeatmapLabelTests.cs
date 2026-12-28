@@ -14,6 +14,7 @@ using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using Darling.Tests;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
@@ -103,6 +104,40 @@ public sealed class QueryHeatmapLabelTests
         {
             try { Directory.Delete(dir, recursive: true); } catch { /* best-effort cleanup */ }
         }
+    }
+
+    /// <summary>#13855: the time labels sit on round steps of the clock at every range the page offers, up to 30 days of 5-minute cells.</summary>
+    [Theory]
+    [InlineData(288)]
+    [InlineData(2016)]
+    [InlineData(8640)]
+    public void TimeLabels_SitOnRoundSteps_AtEveryRange(int cells)
+    {
+        DateTime TimeOf(int i) => new DateTime(2026, 11, 1, 3, 35, 0).AddMinutes(5 * i);
+        var ticks = new HeatmapLabelTicks(cells, i => TimeOf(i).ToString("M/d HH:mm"), horizontal: true, timeOf: TimeOf);
+        using var plot = new ScottPlot.Plot();
+        plot.Axes.Bottom.TickGenerator = ticks;
+        plot.Axes.SetLimits(-0.5, cells - 0.5, 0, 1);
+        plot.GetImage(1000, 300);
+
+        var times = ticks.Ticks.Select(t => TimeOf((int)t.Position)).ToList();
+        Assert.True(times.Count >= 3, $"only {times.Count} labels");
+        var step = times[1] - times[0];
+        Assert.All(times, t => Assert.True(t.Ticks % step.Ticks == 0, $"{t:M/d HH:mm} is not on a step of {step}"));
+    }
+
+    /// <summary>#13855: two cells that miss every round step keep their labels, so the time axis is never empty.</summary>
+    [Fact]
+    public void TimeLabels_OfTwoCellsOffTheRoundSteps_AreBothDrawn()
+    {
+        DateTime[] times = [new(2026, 11, 1, 12, 5, 0), new(2026, 11, 1, 12, 25, 0)];
+        var ticks = new HeatmapLabelTicks(times.Length, i => times[i].ToString("M/d HH:mm"), horizontal: true, timeOf: i => times[i]);
+        using var plot = new ScottPlot.Plot();
+        plot.Axes.Bottom.TickGenerator = ticks;
+        plot.Axes.SetLimits(-0.5, 1.5, 0, 1);
+        plot.GetImage(1000, 300);
+
+        Assert.Equal(new[] { 0.0, 1.0 }, ticks.Ticks.Select(t => t.Position).ToArray());
     }
 
     private static T WithTheme<T>(string theme, Func<T> body)
