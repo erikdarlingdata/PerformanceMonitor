@@ -109,10 +109,43 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         Assert.Equal(recently, Note(former.RootElement));
     }
 
+    /// <summary>#13879: a role read that fails keeps the usage rows, and the answer says neither "secondary" nor nothing.</summary>
+    [Fact]
+    public async Task ARoleThatCannotBeRead_KeepsTheIndexRows_AndIsNotKnown()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live unread role test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var pg = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedAsync(connection, 1387901, "ix-role-unread", DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified), [], ct);
+
+        async Task<(int Usage, string? UsageNote, int Detail, string? DetailNote)> ReadAsync()
+        {
+            using var usage = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(pg, "ix-role-unread", cancellationToken: ct));
+            using var detail = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(pg, "storage_growth", "ix-role-unread", database_name: InGroup, object_name: "dbo.T", cancellationToken: ct));
+            return (Rows(usage.RootElement, "indexes"), Note(usage.RootElement), detail.RootElement.TryGetProperty("indexes", out var section) ? Rows(section, "rows") : 0, Note(detail.RootElement));
+        }
+
+        Assert.Equal((2, (string?)null, 1, (string?)null), await ReadAsync());
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE dag_link_states RENAME TO dag_link_states_gone");
+        var unread = await ReadAsync();
+        Assert.Equal((2, 1), (unread.Usage, unread.Detail));
+        Assert.NotNull(unread.UsageNote);
+        Assert.Equal(unread.UsageNote, unread.DetailNote);
+        Assert.DoesNotContain(unread.UsageNote, new[] { ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.RecentNote });
+    }
+
+    private static int Rows(JsonElement parent, string name) => parent.TryGetProperty(name, out var rows) ? rows.GetArrayLength() : 0;
+
     private static string? Note(JsonElement root) =>
         root.TryGetProperty(ReadableSecondaryIndexUsage.NoteKey, out var note) ? note.GetString() : null;
 
-    private static async Task SeedAsync(
+    internal static async Task SeedAsync(
         NpgsqlConnection c, int id, string name, DateTime now, (DateTime At, string Group, string Role, string Database)[] groups, CancellationToken ct,
         string? linkRole = null, DateTime? standbyAt = null)
     {
