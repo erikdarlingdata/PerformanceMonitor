@@ -172,7 +172,7 @@ public sealed class StripSelectionTests
     }
 
     /// <summary>#13834: the newest run failed, so the strip ends at the last good one, as the chart beside it does. Under five minutes is no gap,
-    /// and a good newest run keeps its zeros.</summary>
+    /// and a good newest run keeps its zeros. The time counts to the end of the window, inside the last hour too. When no run looked, only a row is drawn.</summary>
     [Fact]
     public void AFailedNewestRun_EndsTheStripAtTheLastGoodOne()
     {
@@ -187,6 +187,15 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (0, 120) }, Runs(116, 119));
         Assert.Equal(new[] { (0, 120) }, Runs(104, 104));
         Assert.Equal(new[] { (0, 118) }, Runs(117, 119, width: 60));
+
+        var midnight = DayStart.Date;
+        var hours = Enumerable.Range(0, 4).Select(i => midnight.AddHours(i)).ToList();
+        var good = Enumerable.Range(0, 180).Select(i => midnight.AddMinutes(i)).ToList();
+        System.Collections.Generic.List<(int, int)> EndsAt(int minute) =>
+            StripGaps.RunsOverFilledBuckets(hours, [midnight], 60, good, [.. good, midnight.AddMinutes(181)], midnight.AddMinutes(minute));
+        Assert.Equal(new[] { (0, 3) }, EndsAt(230));
+        Assert.Equal(new[] { (0, 4) }, EndsAt(182));
+        Assert.Equal(new[] { (2, 1) }, StripGaps.RunsOverFilledBuckets(hours, [hours[2]], 60, [], good));
     }
 
     /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>

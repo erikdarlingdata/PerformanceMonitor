@@ -59,13 +59,13 @@ captures AS (
 )
 SELECT
     s.program_name,
-    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS DECIMAL(18,4)) AS avg_connections,
+    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS DECIMAL(18,8)) AS avg_connections,
     MAX(s.connection_count) AS max_connections,
-    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS DECIMAL(18,4)) AS avg_running,
+    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS DECIMAL(18,8)) AS avg_running,
     MAX(s.running_count) AS max_running,
-    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS DECIMAL(18,4)) AS avg_sleeping,
+    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS DECIMAL(18,8)) AS avg_sleeping,
     MAX(s.sleeping_count) AS max_sleeping,
-    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS DECIMAL(18,4)) AS avg_dormant,
+    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS DECIMAL(18,8)) AS avg_dormant,
     MAX(s.dormant_count) AS max_dormant,
     CAST(SUM(s.total_cpu_time_ms) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_cpu_time_ms), 0) AS BIGINT) AS avg_cpu_time_ms,
     MAX(s.total_cpu_time_ms) AS max_cpu_time_ms,

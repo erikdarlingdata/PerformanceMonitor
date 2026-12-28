@@ -111,7 +111,7 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
         var row = Assert.Single(await new LocalDataService(_fixture.DuckDb).GetApplicationConnectionsAsync(ServerId, ct));
 
         /* 100, 6, 84 and 1 over 24 captures. The last one is under 0.05 and is not 0 (#13834). */
-        Assert.Equal((4.2m, 0.3m, 3.5m, 0.0417m, 1L), (row.AvgConnections, row.AvgRunning, row.AvgSleeping, row.AvgDormant, row.SampleCount));
+        Assert.Equal((4.2m, 0.3m, 3.5m, 0.04166667m, 1L), (row.AvgConnections, row.AvgRunning, row.AvgSleeping, row.AvgDormant, row.SampleCount));
     }
 
     /// <summary>#13431: the run log outlives the rows of session_stats. A run that had rows and has none now is out of the average, a run that found no session is in it.</summary>

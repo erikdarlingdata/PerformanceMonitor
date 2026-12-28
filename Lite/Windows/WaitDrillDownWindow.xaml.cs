@@ -430,10 +430,15 @@ public partial class WaitDrillDownWindow : Window
         }
     }
 
+    /// <summary>The newest "Copy Repro Script" click: a plan that arrives after a later click, or after the window closed, copies nothing.</summary>
+    private int _reproClick;
+
     /// <summary>"Copy Repro Script" as in the Active Queries grid: the stored plan adds the parameters, and without one the script is built from the row.</summary>
     private async void CopyReproScript_Click(object sender, RoutedEventArgs e)
     {
         if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not QuerySnapshotRow { QueryText.Length: > 0 } row) return;
+        const string what = "The script was built without the plan of this row, which could not be read";
+        var click = ++_reproClick;
         string? planXml = null;
         Exception? planNotRead = null;
         if (row.HasQueryPlan)
@@ -445,16 +450,15 @@ public partial class WaitDrillDownWindow : Window
             catch (Exception ex)
             {
                 planNotRead = ex;
+                AppLogger.Warn("WaitDrillDown", $"{what}: {ex.Message}");
             }
         }
 
+        if (click != _reproClick || this.IsGone()) return;
         ClipboardText.TrySetDataObject(ReproScriptBuilder.BuildReproScript(row.QueryText, row.DatabaseName, planXml, row.TransactionIsolationLevel,
             "Active Queries", _isAzureSqlDb, "SQL Server Performance Monitor Lite"));
 
-        if (planNotRead is null) return;
-        const string what = "The script was built without the plan of this row, which could not be read";
-        AppLogger.Warn("WaitDrillDown", $"{what}: {planNotRead.Message}");
-        if (!this.IsGone()) InAppMessage.Show(this, "Plan Not Read", $"{what}: {DuckDbMemoryLimitSetting.Describe(planNotRead)}");
+        if (planNotRead is not null) InAppMessage.Show(this, "Plan Not Read", $"{what}: {DuckDbMemoryLimitSetting.Describe(planNotRead)}");
     }
 
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)

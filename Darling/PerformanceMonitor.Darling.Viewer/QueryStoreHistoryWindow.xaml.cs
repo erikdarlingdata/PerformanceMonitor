@@ -305,6 +305,7 @@ public partial class QueryStoreHistoryWindow : Window
         catch (Exception ex)
         {
             viewer.Cleanup();
+            if (this.IsGone()) return;
             MessageBox.Show(this, $"Failed to load the execution plan:\n\n{ex.Message}",
                 "Plan Load Error", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;

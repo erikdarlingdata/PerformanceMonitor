@@ -267,7 +267,7 @@ public sealed class FinOpsApplicationConnectionsViewLiveTests
         using var tool = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(ds, "application_connections", EmptyServerName, 24, 10, cancellationToken: ct));
         var row = Assert.Single(tool.RootElement.GetProperty("rows").EnumerateArray());
         /* 100, 6, 84 and 1 over 24 captures. The last one is under 0.05 and is not 0 (#13834). */
-        Assert.Equal([4.2m, 0.3m, 3.5m, 0.0417m],
+        Assert.Equal([4.2m, 0.3m, 3.5m, 0.04166667m],
             new[] { "avg_connections", "avg_running", "avg_sleeping", "avg_dormant" }.Select(n => row.GetProperty(n).GetDecimal()));
         Assert.Equal((100L, 1L), (row.GetProperty("max_connections").GetInt64(), row.GetProperty("sample_count").GetInt64()));
     }

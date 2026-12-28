@@ -136,10 +136,11 @@ public static class StripGaps
     /// On a strip of minutes the threshold comes from <paramref name="collectedTimes"/>, the runs of the collector, alone: its rows can carry
     /// the time of an event. Fewer than three runs do not tell how often it runs. All its runs (<paramref name="allRunTimes"/>) do then, the ones
     /// that did not look included (#13645), and with fewer than three of those there is no gap. Filled buckets between two real buckets
-    /// further apart than the threshold are left out. A shorter hole keeps its zeros. The time after a failed newest run is left out at any width, when the caller has the runs.
+    /// further apart than the threshold are left out. A shorter hole keeps its zeros. The time after a failed newest run is left out at any width, when the caller has the runs,
+    /// up to <paramref name="windowEndUtc"/>, which can lie inside the last bucket. When no run looked, only the buckets with a row are drawn.
     /// </summary>
     public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null,
-        IReadOnlyList<DateTime>? allRunTimes = null)
+        IReadOnlyList<DateTime>? allRunTimes = null, DateTime? windowEndUtc = null)
     {
         /* A minute without a row is a quiet one unless the collector did not run, and only its runs tell. An hour without a row tells by itself. */
         var minutes = bucketMinutes < 60;
@@ -183,19 +184,20 @@ public static class StripGaps
         if (bucketTimes.Count > 0 && collectedTimes is { Count: > 0 } && allRunTimes is { Count: > 0 })
         {
             var (lastLooked, lastRun) = (collectedTimes.Max(t => t.Ticks), allRunTimes.Max(t => t.Ticks));
-            if (lastRun > lastLooked && Math.Max(bucketTimes[^1].Ticks, lastRun) - lastLooked > GapFloorTicks)
+            if (lastRun > lastLooked && Math.Max((windowEndUtc ?? bucketTimes[^1]).Ticks, lastRun) - lastLooked > GapFloorTicks)
             {
                 gaps.Add((Buckets(realTimes.Concat(collectedTimes))[^1], long.MaxValue));
             }
         }
 
+        var onlyRows = collectedTimes is { Count: 0 } && allRunTimes is { Count: > 0 } ? Buckets(realTimes).ToHashSet() : null;
         var runs = new List<(int Start, int Count)>();
         var start = -1;
         var count = 0;
         for (var i = 0; i < bucketTimes.Count; i++)
         {
             var t = SlicerBuckets.Floor(bucketTimes[i], bucketMinutes).Ticks;
-            var missing = gaps.Exists(g => t > g.Lo && t < g.Hi);
+            var missing = onlyRows?.Contains(t) == false || gaps.Exists(g => t > g.Lo && t < g.Hi);
             if (!missing)
             {
                 if (count == 0)

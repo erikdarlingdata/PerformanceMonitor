@@ -403,10 +403,14 @@ public partial class WaitDrillDownWindow : Window
         }
     }
 
+    /// <summary>The newest "Copy Repro Script" click: a plan that arrives after a later click, or after the window closed, copies nothing.</summary>
+    private int _reproClick;
+
     /// <summary>"Copy Repro Script" as in the Active Queries grid: the stored plan adds the parameters, and without one the script is built from the row.</summary>
     private async void CopyReproScript_Click(object sender, RoutedEventArgs e)
     {
         if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not ViewerQuerySnapshotRow row) return;
+        var click = ++_reproClick;
         var planXml = row.QueryPlan;
         if (row.HasQueryPlan && string.IsNullOrEmpty(planXml))
         {
@@ -420,6 +424,7 @@ public partial class WaitDrillDownWindow : Window
             }
         }
 
+        if (click != _reproClick || PerformanceMonitor.Ui.WindowOpenState.IsGone(this)) return;
         if (ViewerServerTab.BuildReproScriptForRow(row, planXml, "SQL Server Performance Monitor", _isAzureSqlDb) is { Length: > 0 } script)
         {
             ClipboardText.TrySetDataObject(script);
