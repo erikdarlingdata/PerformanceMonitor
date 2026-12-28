@@ -132,18 +132,19 @@ public static class SchemaHistoryReader
             }
         }
 
-        if (!result.Any(m => AgAlertPolicy.IdSaysOnlyTheName(m.AgName, m.GroupId.ToString())))
+        var nameOnly = result.Where(m => AgAlertPolicy.IdSaysOnlyTheName(m.AgName, m.GroupId.ToString())).Select(m => m.GroupId).Distinct().ToArray();
+        if (nameOnly.Length == 0)
         {
             return result;
         }
 
-        var ids = await ReadHistoryIdsAsync(c, serverId, nowUtc, ct);
+        var ids = await ReadHistoryIdsAsync(c, serverId, nameOnly, nowUtc, ct);
         return result.Select(m => m with { GroupId = SchemaHistoryKey.IdFor(m.AgName, m.GroupId, ids.TryGetValue(m.DatabaseName, out var id) ? id : null) }).ToList();
     }
 
-    /// <summary>Each database's own id in its availability group, from the server's newest protection snapshot within a week, when a history is
-    /// stored under it. Until the primary writes one, the group's id still finds the older history.</summary>
-    private static async Task<Dictionary<string, Guid>> ReadHistoryIdsAsync(NpgsqlConnection c, int serverId, DateTime nowUtc, CancellationToken ct)
+    /// <summary>Each database's own id in its availability group, from the server's newest protection snapshot within a week, unless its
+    /// history is still under one of <paramref name="groups"/> only.</summary>
+    private static async Task<Dictionary<string, Guid>> ReadHistoryIdsAsync(NpgsqlConnection c, int serverId, Guid[] groups, DateTime nowUtc, CancellationToken ct)
     {
         var q = new Sql();
         var server = q.P(NpgsqlDbType.Integer, serverId);
@@ -151,7 +152,8 @@ public static class SchemaHistoryReader
         q.Text.Append("SELECT p.database_name, p.group_database_id FROM collect.database_protection AS p WHERE p.server_id = ").Append(server)
             .Append(" AND p.collection_time = (SELECT max(collection_time) FROM collect.database_protection WHERE server_id = ").Append(server)
             .Append(" AND collection_time >= ").Append(since).Append(") AND p.group_database_id IS NOT NULL")
-            .Append(" AND EXISTS (SELECT 1 FROM collect.schema_objects AS o WHERE o.server_id IS NULL AND o.ag_group_id = p.group_database_id AND o.database_name = p.database_name)");
+            .Append(" AND (EXISTS (SELECT 1 FROM collect.schema_objects AS o WHERE o.server_id IS NULL AND o.ag_group_id = p.group_database_id AND o.database_name = p.database_name)")
+            .Append(" OR NOT EXISTS (SELECT 1 FROM collect.schema_objects AS o WHERE o.server_id IS NULL AND o.ag_group_id = ANY(").Append(q.P(NpgsqlDbType.Array | NpgsqlDbType.Uuid, groups)).Append(") AND o.database_name = p.database_name))");
         var result = new Dictionary<string, Guid>(StringComparer.Ordinal);
         await using var cmd = q.Command(c, null);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
