@@ -792,10 +792,10 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
         await AssertNamedAsync(null);
         await AssertNamedAsync("Alpha");
 
-        /* The lookup takes the newest 300 cells, and one that fails names none and leaves its transaction usable. */
+        /* The lookup takes the newest 100 cells, and one that fails names none and leaves its transaction usable. */
         List<(DateTime, int)> asked = [(H9.AddMinutes(30), 2)];
         asked[0] = (asked[0].Item1, (await BuiltCellsAsync(connection, HeatmapMetric.Duration, H9, null, ct)).First(c => c.TimeBin.Minute == 30).BucketIndex);
-        asked.AddRange(Enumerable.Range(1, 299).Select(i => (H9.AddDays(1).AddMinutes(5 * i), 0)));
+        asked.AddRange(Enumerable.Range(1, 99).Select(i => (H9.AddDays(1).AddMinutes(5 * i), 0)));
         await using var transaction = await connection.BeginTransactionAsync(ct);
         var failures = new List<Exception>();
         async Task<string[]> NamesAsync() =>
@@ -804,7 +804,7 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
         asked.Add((H9.AddDays(3), 0));
         Assert.Empty(await NamesAsync());
         Assert.Empty(failures);
-        asked.RemoveAt(300);
+        asked.RemoveAt(100);
         await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.query_text_dim RENAME TO query_text_dim_away");
         Assert.Empty(await NamesAsync());
         Assert.Single(failures);

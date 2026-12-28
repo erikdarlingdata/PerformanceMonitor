@@ -26,7 +26,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class QueryHeatmapNames
 {
     /// <summary>The most cells one read looks up, the newest first. The lookup reads each cell's whole bin from the raw rows, so its time grows with the cells.</summary>
-    public const int MaxCells = 300;
+    public const int MaxCells = 100;
 
     private const string Savepoint = "heatmap_names";
 
