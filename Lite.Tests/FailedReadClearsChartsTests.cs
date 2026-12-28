@@ -74,7 +74,7 @@ public sealed class FailedReadClearsChartsTests : IDisposable
         Assert.All(all, name => AssertDrawn(tab, name));
 
         Break(table);
-        Assert.False(string.IsNullOrWhiteSpace(await LoadAsync(tab, load)));
+        Assert.False(string.IsNullOrWhiteSpace(await LoadAsync(tab, load, hours: 12)));
         Assert.All(Names(cleared), name =>
         {
             var chart = (WpfPlot)tab.FindName(name);
@@ -99,6 +99,14 @@ public sealed class FailedReadClearsChartsTests : IDisposable
     public Task AFailedMemoryRead_ClearsTheFigures_AndSaysWhy(int subTab, string table) => WithTabAsync(async tab =>
     {
         Show(tab, 5, subTab);
+        if (subTab == 0)
+        {
+            /* The figures come from the hot table while it has a row, so the rows go behind the view, as archival leaves them. */
+            Execute("CREATE TABLE archived_memory_stats AS SELECT * FROM memory_stats");
+            Execute("DELETE FROM memory_stats");
+            Execute("CREATE OR REPLACE VIEW v_memory_stats AS SELECT * FROM archived_memory_stats");
+        }
+
         var figure = subTab switch { 0 => "PhysicalMemoryText", 1 => "MemoryClerksTotalText", 4 => "PlanCacheTotalPlansText", 5 => "ResourceSemaphoreCollectedText", _ => null };
         var note = subTab switch { 0 => "MemoryCollectedText", 3 => "MemoryPressureEventsNoDataMessage", 4 => "PlanCacheRecommendationText", _ => null };
         string TextOf(string name) => ((TextBlock)tab.FindName(name)).Text;
@@ -182,7 +190,7 @@ public sealed class FailedReadClearsChartsTests : IDisposable
         Assert.NotEqual(0, late.Count); // the older read has its rows
 
         Break(table);
-        await LoadAsync(tab, load);
+        var failure = await LoadAsync(tab, load, hours: 12);
         for (var turn = 0; !older.IsCompleted && turn < 1000; turn++)
         {
             late.RunHeld();
@@ -190,6 +198,7 @@ public sealed class FailedReadClearsChartsTests : IDisposable
         }
 
         Assert.True(older.IsCompletedSuccessfully);
+        Assert.NotNull(failure);
         Assert.Empty(((WpfPlot)tab.FindName(chart)).Plot.PlottableList);
         Assert.True(ServerTab.CardOf((WpfPlot)tab.FindName(chart))!.IsEmpty);
     });
@@ -226,10 +235,11 @@ public sealed class FailedReadClearsChartsTests : IDisposable
 
     private static object? Call(ServerTab tab, string method, params object?[] args) => typeof(ServerTab).GetMethod(method, Private)!.Invoke(tab, args);
 
-    private static async Task<string?> LoadAsync(ServerTab tab, string method)
+    /// <summary>The type lists are cached by the length of their window, so a list read that has to fail takes another length.</summary>
+    private static async Task<string?> LoadAsync(ServerTab tab, string method, int hours = 24)
     {
         var now = DateTime.UtcNow;
-        var load = (Task)Call(tab, method, 24, now.AddHours(-24), now)!;
+        var load = (Task)Call(tab, method, hours, now.AddHours(-hours), now)!;
         await load;
         return load is Task<string?> named ? await named : null;
     }
