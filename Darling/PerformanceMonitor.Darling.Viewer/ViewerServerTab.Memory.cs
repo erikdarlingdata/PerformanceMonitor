@@ -121,6 +121,9 @@ public partial class ViewerServerTab
         {
             ClientStep(timer, "Memory pressure events chart draw", () => RenderMemoryPressureEventsChart(pressure, startUtc, endUtc));
             await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressure);
+            var notesTask = ShowPressureNotesAsync(pressure);
+            await LoadParts.SettleAsync(notesTask);
+            parts.Answered(notesTask, "Memory pressure events note read");
         }
 
         var clerksListed = parts.Answered(clerkTypesTask, "Memory clerk list read", MemoryClerksChart);
@@ -156,11 +159,10 @@ public partial class ViewerServerTab
         parts.Answered(semaphoreTask, "Resource Semaphore read");
         parts.Finish();
 
-        /* Last, so a note read that fails costs no chart or grid. */
-        if (pressure is not null)
+        async Task ShowPressureNotesAsync(List<MemoryPressureEventRow> rows)
         {
-            await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressure.Count, range: (startUtc, endUtc)));
-            await ShowMemoryPressureWatchedAsync(pressure, startUtc, endUtc, timer);
+            await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", rows.Count, range: (startUtc, endUtc)));
+            await ShowMemoryPressureWatchedAsync(rows, startUtc, endUtc, timer);
         }
     }
 
