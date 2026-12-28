@@ -982,9 +982,9 @@ internal sealed partial class DarlingSelfAlertEvaluator
        the group id is repeated and closed under the one it has. */
     private readonly ConcurrentDictionary<string, string> _agOpenDisconnectIdentity = new(StringComparer.Ordinal);
 
-    /* #13872: the group key each server last reported for a group name, and the key a group that was created again keeps. */
-    private readonly ConcurrentDictionary<(int ServerId, string AgName), string> _agGroupKeySeen = new();
-    private readonly ConcurrentDictionary<string, string> _agRecreatedGroupKey = new(StringComparer.Ordinal);
+    /* #13872: the alert key of each group id, and the one each server last used for a group name (AgGroupKey). */
+    private readonly ConcurrentDictionary<string, string> _agKeyOfGroupId = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(int ServerId, string AgName), string> _agLastKeySeen = new();
     private readonly ConcurrentDictionary<string, bool> _activeAgSyncBehind = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _lastAgSyncBehindAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _agDatabaseSuspended = new(StringComparer.Ordinal);

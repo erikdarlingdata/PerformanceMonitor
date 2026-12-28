@@ -1960,23 +1960,17 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
     /// <summary>What tells one Availability Group from another: its id, because two groups can share a name (#13872). A row stored
     /// before the id column existed has only the name. The prefix keeps an id and a name apart. A group name is unique on one
-    /// server, so when the judge of a group reports its name with another id, the group was created again: the new id keeps the
-    /// old key, and an alert that is open for it still ends.</summary>
+    /// server, so when a server reports its name with a new id, the group was created again: the new id keeps the old key, and an
+    /// alert that is open for it still ends. The first report of an id settles its key for every server.</summary>
     private string AgGroupKey(int serverId, string agName, string? groupId)
     {
-        var own = string.IsNullOrEmpty(groupId) ? "name:" + agName : "id:" + groupId;
-        if (!_agRecreatedGroupKey.TryGetValue(own, out var key))
+        if (string.IsNullOrEmpty(groupId))
         {
-            /* An id that has its key keeps it: a node that is not the judge can have claimed the new id before the judge saw it. */
-            key = _agGroupKeySeen.TryGetValue((serverId, agName), out var last)
-                && last != own
-                && _agAuthority.TryGetValue(last, out var judge)
-                && judge.ServerId == serverId
-                    ? _agRecreatedGroupKey.GetOrAdd(own, last)
-                    : own;
+            return "name:" + agName;
         }
 
-        _agGroupKeySeen[(serverId, agName)] = key;
+        var key = _agKeyOfGroupId.GetOrAdd(groupId, id => _agLastKeySeen.GetValueOrDefault((serverId, agName), "id:" + id));
+        _agLastKeySeen[(serverId, agName)] = key;
         return key;
     }
 
