@@ -111,7 +111,7 @@ Windows release builds are signed through SignPath. Lite and the Darling Viewer 
 
 - Network mode with no `tls` block serves the dashboard and the MCP server over plain HTTP on the LAN. The service logs a warning at every start and nothing else stops it. The sign-in and the session cookie then cross the segment in clear.
 - The health port has no token. In a container it answers on every interface.
-- Seven parsers read deadlock, blocked-process and plan XML with `XElement.Parse`, which allows internal entity expansion up to the .NET limit of 10 million characters. Only the monitored server can send such a document, and the cost is a slow parse.
+- Several parsers read deadlock, blocked-process and plan XML with `XElement.Parse`, which allows internal entity expansion up to the .NET limit of 10 million characters. Only the monitored server can send such a document, and the cost is a slow parse.
 - A webhook destination can be a private address. The guard blocks only link-local and cloud metadata ranges, and only an operator can set a destination.
 - SMTP with TLS off and a webhook over `http://` are allowed with a warning.
 - The remediation login resolves a `file:` or `env:` password reference from the store row without the allow list that the main secret path applies. MCP and the dashboard refuse to write such a reference, so only `darling.json` or the store owner can plant one.
