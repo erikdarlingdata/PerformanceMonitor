@@ -107,6 +107,7 @@ public partial class FinOpsTab
     /// <summary>
     /// A sub-tab switch reloads through the overlap-guarded <see cref="RefreshActiveSubTabAsync"/>. Build-time and
     /// bubbled child selections are ignored (<see cref="FrameworkElement.IsLoaded"/> and the sub-TabControl's own selection).
+    /// The loads of the page that was left are cancelled (#13974). A return to that page loads it again.
     /// </summary>
     private async void FinOpsSubTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -116,8 +117,20 @@ public partial class FinOpsTab
         }
 
         ApplyServerGate();
+        _serverLoads.Leave();
+        _fleetLoads.Leave();
+        if (_dataService is not null && ServerSelector.SelectedItem is DarlingServer server && !SelectedSubTabIsNotCollected)
+        {
+            SayFirstLoad(server, FinOpsSubTabControl.SelectedIndex);
+        }
+
         await RefreshActiveSubTabAsync();
     }
+
+    /// <summary>True when the picked server has no data for the active sub-tab, which then shows one line that says so and reads nothing.</summary>
+    private bool SelectedSubTabIsNotCollected
+        => FinOpsServerChoice.NotCollectedLine(ServerSelector.SelectedItem as DarlingServer, crossServer: SelectedSubTabIsCrossServer,
+            recommendations: FinOpsSubTabControl.SelectedIndex == FinOpsRecommendationsSubTabIndex) is not null;
 
     /// <summary>
     /// Loads the FinOps tab's ACTIVE sub-tab only (Lite's visible-only rule). The shell's
@@ -128,8 +141,7 @@ public partial class FinOpsTab
     {
         /* A PostgreSQL target has no SQL Server data for any single-server panel: run none of their reads (ApplyServerGate
            shows the one line). Server Inventory lists the fleet and always runs. */
-        if (FinOpsServerChoice.NotCollectedLine(ServerSelector.SelectedItem as DarlingServer, crossServer: SelectedSubTabIsCrossServer,
-                recommendations: FinOpsSubTabControl.SelectedIndex == FinOpsRecommendationsSubTabIndex) is not null)
+        if (SelectedSubTabIsNotCollected)
         {
             return true;
         }
@@ -183,18 +195,7 @@ public partial class FinOpsTab
     {
         var server = _server;
         var token = _finopsUtilizationLoads.Begin();
-        var sizeChartFilter = BeginFilteredRead(server, db: null, FinOpsDbSizeChart);
-        if (ReadParts[FinOpsSummaryContent].Loading(server.ServerId))
-        {
-            FinOpsProvisioningStatusBorder.Visibility = Visibility.Collapsed;
-        }
-
-        /* #13957: the panels below the figures say so too. They bind after the summary shows. */
-        foreach (var panel in new FrameworkElement[] { FinOpsTopTotalGrid, FinOpsTopAvgGrid, FinOpsProvisioningTrendGrid })
-        {
-            ReadParts[panel].Loading(server.ServerId);
-        }
-
+        var sizeChartFilter = BeginUtilizationRead(server);
         bool Picked() => IsPicked(server);
 
         UtilizationEfficiencyRow? data = null;
@@ -270,6 +271,24 @@ public partial class FinOpsTab
                 MarkShown(FinOpsProvisioningTrendGrid, server);
             }), Picked, () => ShowFailedRead(server, FinOpsProvisioningTrendGrid)));
         return applied.Contains(true);
+    }
+
+    /// <summary>The panels of the page that hold no figures of <paramref name="server"/> say that they are loading. Returns the size chart's database filter.</summary>
+    private IReadOnlyList<string>? BeginUtilizationRead(DarlingServer server)
+    {
+        var sizeChartFilter = BeginFilteredRead(server, db: null, FinOpsDbSizeChart);
+        if (ReadParts[FinOpsSummaryContent].Loading(server.ServerId))
+        {
+            FinOpsProvisioningStatusBorder.Visibility = Visibility.Collapsed;
+        }
+
+        /* #13957: the panels below the figures say so too. They bind after the summary shows. */
+        foreach (var panel in new FrameworkElement[] { FinOpsTopTotalGrid, FinOpsTopAvgGrid, FinOpsProvisioningTrendGrid })
+        {
+            ReadParts[panel].Loading(server.ServerId);
+        }
+
+        return sizeChartFilter;
     }
 
     /// <summary>The page of a server with no utilization row: the empty text, and no figure of an earlier read.</summary>
@@ -861,6 +880,16 @@ public partial class FinOpsTab
     /// <summary>The "Show removed servers" choice the list on screen was read for, null when no list is shown.</summary>
     private bool? _finopsInventoryShown;
 
+    /// <summary>The page says that it is loading while it shows no list.</summary>
+    private void SayInventoryLoads()
+    {
+        if (_finopsInventoryShown is null)
+        {
+            FinOpsNoServerInventoryMessage.Text = ReadPart.LoadingText;
+            FinOpsNoServerInventoryMessage.Visibility = Visibility.Visible;
+        }
+    }
+
     private async Task<bool> LoadFinOpsServerInventoryAsync() { return await LoadFinOpsServerInventoryAsync(null); }
 
     /// <summary>#8549: the inventory read and the fleet metrics read are each booked on the load's clock by name.</summary>
@@ -868,11 +897,7 @@ public partial class FinOpsTab
     {
         var includeRemoved = FinOpsServerChoice.IncludeRemoved(FinOpsShowRemovedCheck.IsChecked);
         var token = _finopsInventoryLoads.Begin();
-        if (_finopsInventoryShown is null)
-        {
-            FinOpsNoServerInventoryMessage.Text = ReadPart.LoadingText;
-            FinOpsNoServerInventoryMessage.Visibility = Visibility.Visible;
-        }
+        SayInventoryLoads();
 
         /* The list holds the whole fleet, so another picked server does not drop it. */
         var applied = await _finopsInventoryLoads.ApplyAsync(
