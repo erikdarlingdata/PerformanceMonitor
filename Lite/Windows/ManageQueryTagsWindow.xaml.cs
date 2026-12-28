@@ -90,6 +90,7 @@ public partial class ManageQueryTagsWindow : Window
     private string ServerName(int? id) => id is null ? "All servers" : _serverChoices.FirstOrDefault(c => c.Id == id)?.Name ?? $"Server {id}";
 
     private int _reload;
+    private bool _reselecting;
     private bool _closed;
     private int _assignmentsLoad;
     private int? _shownAssignmentsTag;
@@ -214,9 +215,28 @@ public partial class ManageQueryTagsWindow : Window
         AssignGrid.ItemsSource = rows.Select(r => new QueryTagAssignmentView(r, ServerName(r.ServerId))).ToList();
     }
 
-    private void ReloadRules() =>
-        RuleGrid.ItemsSource = _rules.Select(r => new QueryTagRuleView(
+    /* The opened rule stays selected and the form keeps what is typed in it. Only a changed enabled state is taken over. */
+    private void ReloadRules()
+    {
+        var opened = (RuleGrid.SelectedItem as QueryTagRuleView)?.Row;
+        var rows = _rules.Select(r => new QueryTagRuleView(
             r, r.TagId is int t ? _tags.FirstOrDefault(x => x.Id == t)?.Name ?? $"#{t}" : "(from comment)", ServerName(r.ServerId))).ToList();
+        _reselecting = true;
+        try
+        {
+            RuleGrid.ItemsSource = rows;
+            RuleGrid.SelectedItem = rows.FirstOrDefault(v => v.Row.Id == opened?.Id);
+        }
+        finally
+        {
+            _reselecting = false;
+        }
+
+        if (RuleGrid.SelectedItem is QueryTagRuleView again && again.Row.Enabled != opened?.Enabled)
+        {
+            EnabledBox.IsChecked = again.Row.Enabled;
+        }
+    }
 
     private async void TagTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
     {
@@ -452,7 +472,7 @@ public partial class ManageQueryTagsWindow : Window
 
     private void RuleGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (RuleGrid.SelectedItem is not QueryTagRuleView view)
+        if (_reselecting || RuleGrid.SelectedItem is not QueryTagRuleView view)
         {
             return;
         }
@@ -480,13 +500,23 @@ public partial class ManageQueryTagsWindow : Window
                 return;
             }
 
-            await WriteAsync("adding the rule", "Add rule", () => Task.Run(() => _model.AddRuleAsync(form)));
+            if (await WriteAsync("adding the rule", "Add rule", () => Task.Run(() => _model.AddRuleAsync(form))))
+            {
+                /* The form holds the new rule's values: a save must not write them to the rule that was selected before. */
+                RuleGrid.SelectedItem = null;
+            }
         }
     }
 
     private async void SaveRule_Click(object sender, RoutedEventArgs e)
     {
-        if (RuleGrid.SelectedItem is QueryTagRuleView view && ReadForm() is { } form)
+        if (RuleGrid.SelectedItem is not QueryTagRuleView view)
+        {
+            StatusText.Text = "Select a rule to save.";
+            return;
+        }
+
+        if (ReadForm() is { } form)
         {
             var opened = view.Row;
             await WriteAsync("saving the rule", "Save rule", () => Task.Run(() => _model.UpdateRuleAsync(opened, form)));
