@@ -607,8 +607,12 @@ public class AnalysisService
                 QuietPasses.For(_duckDb).RecordUnread(context.ServerId, WindowCoverage.NotAllClearNote(
                     context.Coverage, CollectionCaveats.Describe(context.CollectionFailures, LastCollectionFamilyCount)));
             }
+            else if (context.StoresFindings && findings.Count > 0)
+            {
+                QuietPasses.For(_duckDb).ReadAgain(context.ServerId);
+            }
             /* #13771: nothing is stored for a pass with no finding, so the tab learns here that the stored batch is out of date. */
-            else if (context.StoresFindings && findings.Count == 0
+            else if (context.StoresFindings
                 && context.TimeRangeEnd - context.TimeRangeStart >= TimeSpan.FromHours(QuietPasses.WindowHours)
                 && context.Coverage?.ReachesEnd(context.TimeRangeEnd) == true)
             {

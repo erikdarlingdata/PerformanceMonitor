@@ -32,18 +32,23 @@ public sealed class QuietPasses
     internal void Record(int serverId, DateTime timeUtc, string? note) => _byServer[serverId] = new QuietPassEntry(timeUtc, note);
 
     /// <summary>#13879: a pass that could not read most fact families ends no finding: the last quiet pass keeps its time, and
-    /// without one the time is before every finding. Its note says why an empty list is not an all-clear.</summary>
+    /// without one the time is before every finding. Its note stands above the stored findings, or says why an empty list is not an all-clear.</summary>
     internal void RecordUnread(int serverId, string? note) =>
-        _byServer.AddOrUpdate(serverId, _ => new QuietPassEntry(DateTime.MinValue, note), (_, last) => last with { Note = note });
+        _byServer.AddOrUpdate(serverId, _ => new QuietPassEntry(DateTime.MinValue, null, note), (_, last) => last with { UnreadNote = note });
 
     /// <summary>A pass read the server's present state again and stored its findings: the note of an unread pass no longer holds.</summary>
     internal void ReadAgain(int serverId)
     {
+        while (_byServer.TryGetValue(serverId, out var last) && last.UnreadNote is not null
+            && !_byServer.TryUpdate(serverId, last with { UnreadNote = null }, last))
+        {
+        }
     }
 
     /// <summary>The server's last quiet pass since the app started, or null.</summary>
     public QuietPassEntry? Last(int serverId) => _byServer.TryGetValue(serverId, out var pass) ? pass : null;
 }
 
-/// <summary>A pass that found nothing: its window's end (<see cref="DateTime.MinValue"/> when it ends no finding), and why that is not an all-clear, or null when it is.</summary>
+/// <summary>A pass that found nothing: its window's end (<see cref="DateTime.MinValue"/> when it ends no finding), and why that is not an all-clear, or null when it is.
+/// <c>UnreadNote</c> is the note of a later pass that could not read most fact families, or null.</summary>
 public sealed record QuietPassEntry(DateTime TimeUtc, string? Note, string? UnreadNote = null);

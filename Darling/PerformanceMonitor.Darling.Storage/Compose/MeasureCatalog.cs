@@ -245,6 +245,9 @@ public sealed record ComposeMeasure
     /// too much over a long range of every server, so a longer one reads the table by stored time (#13879).</summary>
     public TimeSpan? MeasuredRowsLongestRange { get; init; }
 
+    /// <summary>Whether a range is too long for <see cref="MeasuredRows"/>.</summary>
+    public bool ReadsByStoredTime(DateTime startUtc, DateTime endUtc) => endUtc - startUtc > MeasuredRowsLongestRange;
+
     /// <summary>The collector stores -1 in this column for a value it could not measure (#12594). The compiler reads that -1 as NULL, so
     /// panels, alert rules and backtests all see no data. A real 0 stays 0 and the stored rows do not change.</summary>
     public bool MinusOneIsNoData { get; init; }
@@ -700,14 +703,14 @@ public static class MeasureCatalog
         new ComposeMeasure
         {
             Key = "sqlserver_cpu_utilization", DisplayName = "SQL Server CPU %", Category = CatCpu, SourceTable = "cpu_utilization_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "sqlserver_cpu_utilization", MeasuredRows = CpuSampleTimeSql.PanelRows,
+            Archetype = MeasureArchetype.Gauge, Column = "sqlserver_cpu_utilization", MeasuredRows = CpuSampleTimeSql.PanelRows, MeasuredRowsLongestRange = CpuSampleTimeSql.LongestPanelRange,
             NativeUnit = "percent", DefaultUnit = "percent", UnitFamily = FamilyPercent,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },
         new ComposeMeasure
         {
             Key = "other_process_cpu_utilization", DisplayName = "Other-process CPU %", Category = CatCpu, SourceTable = "cpu_utilization_stats",
-            Archetype = MeasureArchetype.Gauge, Column = "other_process_cpu_utilization", MeasuredRows = CpuSampleTimeSql.PanelRows,
+            Archetype = MeasureArchetype.Gauge, Column = "other_process_cpu_utilization", MeasuredRows = CpuSampleTimeSql.PanelRows, MeasuredRowsLongestRange = CpuSampleTimeSql.LongestPanelRange,
             NativeUnit = "percent", DefaultUnit = "percent", UnitFamily = FamilyPercent,
             DefaultTimeAgg = ComposeAggregate.Avg, ValidAggs = GaugeAggs, AllowedDimensions = NoDims,
         },

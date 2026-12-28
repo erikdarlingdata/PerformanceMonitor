@@ -697,6 +697,7 @@ internal static class ComposePanelRunner
                     ComposeStoreAvailability.BuildRowCapNotice(plan.Mode, rows.Count, rows.Count >= ComposeLimits.HardRowCap ? EarliestBucket(rows) : null),
                     defaultTopNCut ? ComposeStoreAvailability.BuildDefaultTopNNotice(plan.TopN) : null,
                     HoldsNothing(rows) ? null : QueryStoreHourStraddleNotice(plan, compiled.Route),
+                    plan.Mode is PanelMode.TimeSeries or PanelMode.RankedTimeSeries && plan.Measure.ReadsByStoredTime(start, end) && !HoldsNothing(rows) ? StoredTimeNotice : null,
                     ComposeSourceRouter.FleetAutoHourNoteFor(plan, (end - start).TotalSeconds, fleetScope)) is string notice)
             {
                 payload["notice"] = notice;

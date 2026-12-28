@@ -225,8 +225,8 @@ SELECT
     /// (#13748, <see cref="DistributedGroupRole"/>), and when it was taken. <c>other_primary_at</c> is the time of the newest group snapshot in
     /// <paramref name="agRelation"/> when a local primary group there is not such a secondary, which leaves the server a primary. A group snapshot
     /// more than an hour older than the link snapshot does not count (#13879). A server with a local group that is only the primary in the link
-    /// snapshot itself is not in the result.</summary>
-    private static string ForwardersSql(string agRelation, string linkRelation) => @"SELECT f.server_id, f.collection_time, MAX(g.collection_time) AS other_primary_at
+    /// snapshot itself is not in the result, nor is one whose later link run in <paramref name="logRelation"/> found no distributed group.</summary>
+    private static string ForwardersSql(string agRelation, string linkRelation, string logRelation) => @"SELECT f.server_id, f.collection_time, MAX(g.collection_time) AS other_primary_at
     FROM (
         SELECT server_id, collection_time, LIST(lower(member_ag_name)) FILTER (WHERE role_desc = 'SECONDARY') AS groups,
             LIST(lower(member_ag_name)) FILTER (WHERE role_desc = 'PRIMARY') AS primary_groups
@@ -248,6 +248,13 @@ SELECT
       AND NOT list_contains(f.groups, lower(g.ag_name))
     WHERE f.groups IS NOT NULL
     AND   (f.primary_groups IS NULL OR list_has_all(f.groups, f.primary_groups))
+    AND   NOT EXISTS (
+        SELECT 1
+        FROM " + logRelation + @" AS g
+        WHERE g.server_id = f.server_id
+        AND   g.collection_time > f.collection_time
+        AND   g.collector_name = 'dag_link_states'
+        AND   " + DistributedGroupRole.EmptyRunSql + @")
     GROUP BY f.server_id, f.collection_time";
 
     /// <summary>#13748: whether a server whose own read says Primary gets its data through a distributed group. Asked for such a server only.</summary>
@@ -256,7 +263,7 @@ SELECT
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
         const string Recent = " WHERE server_id = $1 AND collection_time >= $2)";
-        command.CommandText = "SELECT COUNT(*) FROM (" + ForwardersSql("(SELECT * FROM v_ag_replica_states" + Recent, "(SELECT * FROM v_dag_link_states" + Recent)
+        command.CommandText = "SELECT COUNT(*) FROM (" + ForwardersSql("(SELECT * FROM v_ag_replica_states" + Recent, "(SELECT * FROM v_dag_link_states" + Recent, "(SELECT * FROM v_collection_log" + Recent)
             + ") AS f WHERE f.other_primary_at IS NULL";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow.AddHours(-1) });
@@ -328,6 +335,8 @@ SELECT
             "server_id, collection_time, is_local, role_desc, ag_name");
         var linkRelation = await HotFirstRelationAsync(connection, knownIds, "dag_link_states", "v_dag_link_states",
             "server_id, collection_time, is_local, role_desc, member_ag_name");
+        var logRelation = await HotFirstRelationAsync(connection, knownIds, "collection_log", "v_collection_log",
+            "server_id, collection_time, collector_name, status, rows_collected");
 
         command.CommandText = @"
 WITH known_servers AS (
@@ -337,7 +346,7 @@ ag_role AS (
     " + NewestAgRoleSql(agRelation) + @"
 ),
 forwarders AS (
-    " + ForwardersSql(agRelation, linkRelation) + @"
+    " + ForwardersSql(agRelation, linkRelation, logRelation) + @"
 ),
 cpu_24h AS (
     SELECT

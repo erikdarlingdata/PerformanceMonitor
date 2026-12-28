@@ -482,7 +482,7 @@ internal sealed class ObjectUsageResetLedger
         if (_unread.TryGetValue(step.NodeKey, out var unread))
         {
             /* An index cleared on its own lost the use that the instance held, so the time stays blind for good.
-               An unknown start proves neither, so the time stays blind and a later snapshot can still settle it. */
+               An unknown start with no such index proves neither, so a later snapshot can still settle it. */
             if (!clear && step.SameStart && indexResets == 0)
             {
                 foreach (var i in unread)
@@ -491,7 +491,7 @@ internal sealed class ObjectUsageResetLedger
                 }
             }
 
-            if (clear || step.SameStart)
+            if (clear || step.SameStart || indexResets > 0)
             {
                 _unread.Remove(step.NodeKey);
             }

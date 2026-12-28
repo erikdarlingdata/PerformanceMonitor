@@ -708,8 +708,12 @@ public sealed class RecommendationsViewModel
         return (current, batchStands ? current[0].Finding.AnalysisTime : quiet);
     }
 
-    /// <summary>The note above the list (#13879).</summary>
-    internal static string? NoteAboveCards(IReadOnlyList<ViewerFindingRow> rows, AnalysisStateMarker? state, string? replicaNote) => replicaNote;
+    /// <summary>The note above the list. Findings that a later pass left standing because it could not judge the server carry that pass's
+    /// message (#13879). With no finding, the list itself shows it.</summary>
+    internal static string? NoteAboveCards(IReadOnlyList<ViewerFindingRow> rows, AnalysisStateMarker? state, string? replicaNote) =>
+        rows.Count > 0 && state is { WindowEmpty: true, QuietPassUtc: null }
+            ? replicaNote is null ? state.Message : state.Message + " " + replicaNote
+            : replicaNote;
 
     /// <summary>
     /// The tab's status line: when the newest analysis ran, in the display mode with its zone, converted on

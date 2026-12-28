@@ -349,8 +349,9 @@ function reportCell(row) {
     btn.disabled = true;
     status.textContent = " Loading...";
     try {
-      await loadReportXml(row);
-      mount(host, xmlDisclosure(row.blocked_process_report_xml));
+      const xml = await loadReportXml(row);
+      mount(host, xmlDisclosure(xml));
+      if (row.onReportXml) row.onReportXml(xml);
     } catch (e) {
       btn.disabled = false;
       status.textContent = " " + (e && e.message ? e.message : String(e));
@@ -365,6 +366,10 @@ function reportCell(row) {
 function loadAndSaveButton(row) {
   const btn = el("button", { class: "btn small", type: "button", text: "Save XML" });
   btn.setAttribute("title", "This report was left out of the read to keep the reply small. Saving reads it first.");
+  /* The Report cell of the same row can load the report first. */
+  row.onReportXml = (xml) => {
+    if (isWithheldMarker(xml)) turnOff(btn, WITHHELD_XML_TITLE);
+  };
   btn.addEventListener("click", async () => {
     btn.disabled = true;
     try {

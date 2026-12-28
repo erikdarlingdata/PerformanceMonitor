@@ -33,13 +33,16 @@ public static class CpuSampleTimeSql
     /// seconds between two reads. An Azure SQL Database stamp is exact, so there only the same stamp is a copy.</summary>
     public const int StoredCopySeconds = 20;
 
+    /// <summary>The longest range of a composed panel that reads <see cref="PanelRows"/>.</summary>
+    public static readonly TimeSpan LongestPanelRange = TimeSpan.FromDays(7);
+
     /// <summary>The time a stamp was measured at, from <c>stamped.stamp</c> and <c>stamped.ahead</c>.</summary>
     private static string PlacedTime(string engineEdition) => string.Create(CultureInfo.InvariantCulture, $"""
-        stamped.stamp - INTERVAL '1 second' * (CASE
+        stamped.stamp - make_interval(secs => CASE
                     WHEN {engineEdition} = 5 THEN 0
                     WHEN ABS(stamped.ahead - 900 * ROUND(stamped.ahead / 900)) <= {NewestSampleToleranceSeconds} THEN 900 * ROUND(stamped.ahead / 900)
                     ELSE stamped.ahead
-                END)::double precision
+                END)
         """);
 
     /// <summary>A stamp, and how far its collection's newest stamp is ahead of <c>collection_time</c>, over the window <c>batch</c>.</summary>
@@ -47,7 +50,7 @@ public static class CpuSampleTimeSql
         COALESCE(sample_time_utc, sample_time) AS stamp,
                     EXTRACT(EPOCH FROM (
                         CASE WHEN sample_time_utc IS NULL THEN MAX(sample_time) OVER batch ELSE MAX(sample_time_utc) OVER batch END
-                            - collection_time)) AS ahead
+                            - collection_time))::double precision AS ahead
         """;
 
     /// <summary>The rows of a composed panel (#13879): every server's samples in <c>[start, end]</c>, a stored copy left out, with the time
@@ -79,6 +82,7 @@ public static class CpuSampleTimeSql
                         WINDOW batch AS (PARTITION BY f.server_id, f.collection_time)
                     ) AS stamped
                     LEFT JOIN collect.servers AS reg ON reg.server_id = stamped.server_id
+                    OFFSET 0 /* the measured time is worked out once per row, not at every use */
                 ) AS placed
                 WHERE placed.measured_at >= {start}
                 AND   placed.measured_at <= {end}

@@ -997,7 +997,7 @@ public static class ComposeCompiler
                     hasServerScope ? ServerScope("", serverScopeParam, unregisteredParam, authorizedParam, serverIdsParam) : null,
                     hasServerScope && unregisteredParam is null ? ServerScope("cv.", serverScopeParam, null, authorizedParam, serverIdsParam) : null,
                     catalogFactClauses, catalogKeyClauses)
-                : !route.IsCagg && !context.ByStoredTime && plan.Measure.MeasuredRows is { } measuredRows
+                : !route.IsCagg && !context.ByStoredTime && !plan.Measure.ReadsByStoredTime(context.StartUtc, context.EndUtc) && plan.Measure.MeasuredRows is { } measuredRows
                 ? measuredRows(startParam, endParam, hasServerScope ? FactScope() : null)
                 : BuildFactRelation(plan.Measure.SourceTable, route, timeColumn, startParam, endParam, context, wideStartParam, pushableFilterClauses, hasServerScope ? FactScope() : null, restrictDedupe, edgeStartParam, edgeEndParam, plan.Aggregate, stampRelation, splitRawParam, perCapture,
                 sharedQsDedupe ? QueryStoreSharedCte : null, readMiddleByTime));
