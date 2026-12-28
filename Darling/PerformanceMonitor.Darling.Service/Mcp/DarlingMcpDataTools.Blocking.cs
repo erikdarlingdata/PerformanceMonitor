@@ -183,7 +183,7 @@ public sealed partial class DarlingMcpDataTools
 
     /// <summary>
     /// #5244: <see cref="GetBlockingStats(NpgsqlDataSource,string,int,string,string,MonitoredServerRegistryState,ILogger,CancellationToken)"/> with the blocking series limited to
-    /// a SET of databases. Deadlocks carry no database column, so that series stays whole and the texts say "blocking or deadlocks". The
+    /// a SET of databases. The deadlock series always covers every database, so the texts say "blocking or deadlocks". The
     /// empty answer names the chosen databases rather than claiming the whole window was clear.
     /// </summary>
     internal static async Task<string> GetBlockingStats(
@@ -263,8 +263,8 @@ public sealed partial class DarlingMcpDataTools
                     McpHelpers.Status(
                         nothingLooked ? "unavailable" : "empty",
                         oneHalf is not null ? oneHalf + emptyTail : emptyNotice.QuietUnlessCut(
-                            /* #5244: with a database filter only the blocking half was limited to it (deadlocks are not
-                               split by database here), so the sentence says exactly that instead of "no blocking". */
+                            /* #5244: with a database filter only the blocking half was limited to it (the deadlock
+                               series covers every database), so the sentence says exactly that instead of "no blocking". */
                             factual: databases.IsAll
                                 ? $"No blocking or deadlocks {span}"
                                 : $"No blocking{DarlingMcpBlockingTools.ForChosenDatabases(databases)} "
