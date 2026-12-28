@@ -200,7 +200,7 @@ public sealed class DarlingMcpLatchSpinlockToolsSurfaceAndSqlTests
     [Theory]
     [InlineData("PAGEIOLATCH_SH", "I/O bottleneck - check disk latency, add memory")]
     [InlineData("PAGELATCH_EX", "Page contention - check for hot pages, tempdb issues")]
-    [InlineData("BUFFER", "Buffer pool contention - check for memory pressure")]
+    [InlineData("BUFFER", "Buffer pool contention - check for memory pressure or hot pages")]
     // #4149: ACCESS_METHODS_DATASET_PARENT and ACCESS_METHODS_SCAN_RANGE_GENERATOR name parallel scans.
     [InlineData("ACCESS_METHODS_DATASET_PARENT", "Index/heap access, or parallel scan coordination (DATASET_PARENT, SCAN_RANGE_GENERATOR)")]
     [InlineData("ACCESS_METHODS_SCAN_RANGE_GENERATOR", "Index/heap access, or parallel scan coordination (DATASET_PARENT, SCAN_RANGE_GENERATOR)")]

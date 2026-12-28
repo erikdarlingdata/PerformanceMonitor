@@ -98,6 +98,23 @@ public class DarlingMcpPgIoToolsTests
         Assert.Contains("does not measure I/O time", note, StringComparison.Ordinal);
     }
 
+    /// <summary>#13898: before PostgreSQL 18 the bytes extended are estimated like the bytes read and written. A row that measures another
+    /// volume gets no estimate, and one without a block size has none to give.</summary>
+    [Fact]
+    public void ExtendBytes_AreEstimatedFromTheBlockSize_OnlyWhereNothingIsMeasured()
+    {
+        var old = Rows(timed: true)[0];
+        JsonElement Row(DarlingPgIoReader.PgIoRow r) =>
+            Parse(DarlingMcpPgIoTools.BuildIoJson("srv", 24, Page([r]), 20, timingSetting: true)).GetProperty("combinations")[0];
+
+        var estimated = Row(old);
+        Assert.Equal(10 * 8_192m, estimated.GetProperty("extend_bytes").GetDecimal());
+        Assert.Equal("estimated_from_block_size", estimated.GetProperty("bytes_source").GetString());
+        Assert.Equal(24_576m, Row(old with { OpBytes = 0, ByteCountersTracked = true, ExtendBytesTracked = true, ExtendBytes = 24_576 }).GetProperty("extend_bytes").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, Row(old with { OpBytes = 0, ByteCountersTracked = true }).GetProperty("extend_bytes").ValueKind);
+        Assert.Equal(JsonValueKind.Null, Row(old with { OpBytes = 0 }).GetProperty("extend_bytes").ValueKind);
+    }
+
     /// <summary>
     /// The busiest field keeps its key — the web tile reads it by name — and <c>busiest_basis</c> beside it
     /// says what the ranking actually used: read time when the server measures it, the read COUNT when it

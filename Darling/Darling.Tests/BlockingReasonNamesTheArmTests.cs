@@ -53,7 +53,7 @@ public sealed class BlockingReasonNamesTheArmTests
             HealthSeverity.Warning,
             ServerHealthClassifier.BlockingSeverity(1, 0, Day, SnapshotOn, 120));
         Assert.Equal(
-            "Blocking 1 (peak snapshot 2.0 min)",
+            "Blocking 1 (peak snapshot 2.0 min by the alert's gate)",
             ServerHealthClassifier.BlockingReason(1, 0, Day, SnapshotOn, 120));
     }
 
@@ -90,10 +90,10 @@ public sealed class BlockingReasonNamesTheArmTests
 
         // The snapshot arm Critical beats a Warning wait, and ties with a Critical rate go to the snapshot.
         Assert.Equal(
-            "Blocking 1 (peak snapshot 6.0 min)",
+            "Blocking 1 (peak snapshot 6.0 min by the alert's gate)",
             ServerHealthClassifier.BlockingReason(1, 12, Day, SnapshotOn, 360));
         Assert.Equal(
-            "Blocking 100 (peak snapshot 6.0 min)",
+            "Blocking 100 (peak snapshot 6.0 min by the alert's gate)",
             ServerHealthClassifier.BlockingReason(100, 0, TimeSpan.FromHours(2), SnapshotOn, 360));
     }
 
@@ -203,7 +203,7 @@ public sealed class BlockingReasonNamesTheArmTests
             BlockingSeverity = ServerHealthClassifier.BlockingSeverity(1, 0, Day, SnapshotOn, 120),
         };
 
-        Assert.Contains("Blocking 1 (peak snapshot 2.0 min)", DarlingFleetReader.BuildReason(card), StringComparison.Ordinal);
+        Assert.Contains("Blocking 1 (peak snapshot 2.0 min by the alert's gate)", DarlingFleetReader.BuildReason(card), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -245,6 +245,6 @@ public sealed class BlockingReasonNamesTheArmTests
         };
 
         Assert.Equal(HealthSeverity.Warning, snapshot.BlockingSeverity);
-        Assert.Contains("Blocking 1 (peak snapshot 2.0 min)", FleetRollup.BuildReason(snapshot), StringComparison.Ordinal);
+        Assert.Contains("Blocking 1 (peak snapshot 2.0 min by the alert's gate)", FleetRollup.BuildReason(snapshot), StringComparison.Ordinal);
     }
 }

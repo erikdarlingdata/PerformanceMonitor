@@ -268,11 +268,9 @@ public class DarlingPgDatabaseReaderTests
         Assert.Contains("cannot name the QUERY", finding, StringComparison.Ordinal);
         Assert.Contains("get_pg_top_queries", finding, StringComparison.Ordinal);
 
-        /* And the Aurora caveat, because that read is Aurora-only — on stock PostgreSQL this counter is the
-           only temp-file evidence available anywhere, and pointing at a tool that cannot answer there would
-           be worse than pointing at nothing. */
-        Assert.Contains("Aurora", finding, StringComparison.Ordinal);
-        Assert.Contains("stock PostgreSQL", finding, StringComparison.Ordinal);
+        /* Both reads answer on Aurora and stock PostgreSQL alike (#13898). */
+        Assert.Contains("get_pg_log_events", finding, StringComparison.Ordinal);
+        Assert.DoesNotContain("stock PostgreSQL", finding, StringComparison.Ordinal);
     }
 
     /// <summary>

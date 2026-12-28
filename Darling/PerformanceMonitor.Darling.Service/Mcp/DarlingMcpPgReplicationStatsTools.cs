@@ -32,14 +32,14 @@ public sealed class DarlingMcpPgReplicationStatsTools
 {
     /// <summary>
     /// #8920: the claim and tail of an empty answer. Aurora readers use the shared storage volume and never appear in <c>pg_stat_replication</c>, so on
-    /// Aurora the empty answer is permanent and the "check the slots" advice does not apply. Reader lag would need <c>aurora_replica_status()</c>, which no collector reads.
+    /// Aurora the empty answer is permanent and the "check the slots" advice does not apply. Reader lag comes from CloudWatch, in <c>get_pg_instance_events</c>.
     /// </summary>
     internal static (string Factual, string CoveredClaim, string Tail) EmptyWords(bool isAurora, string displayName, string window) => isAurora
         ? ($"No standby was streaming from {displayName} {window}",
             ". On an Aurora target that is the expected answer.",
             " Aurora readers use the shared storage volume instead of streaming replication, so they never appear in "
             + "pg_stat_replication and this read is always empty on an Aurora writer. That is not a replication fault. "
-            + "Reader lag would need aurora_replica_status(), which Performance Monitor does not read.")
+            + "get_pg_instance_events has each reader's lag, from CloudWatch (AuroraReplicaLag).")
         : ($"No replica was connected to {displayName} {window}",
             ". On a server with no replicas that is the expected answer.",
             " If a "

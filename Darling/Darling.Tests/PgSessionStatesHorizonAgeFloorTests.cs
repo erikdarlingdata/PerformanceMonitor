@@ -45,6 +45,21 @@ public sealed class PgSessionStatesHorizonAgeFloorTests
         Assert.Contains("10,000", finding, StringComparison.Ordinal);
     }
 
+    /// <summary>#13898: a small horizon age makes a short writer only when no sample saw its transaction open for long. A row
+    /// without a measured duration claims neither.</summary>
+    [Theory]
+    [InlineData(30, true, null)]
+    [InlineData(18 * 60_000, false, "open for 18m")]
+    [InlineData(-1, false, null)]
+    public void ASmallHorizonAge_IsAShortWriterOnlyWhenTheTransactionWasShort(long peakXactMs, bool shortWriter, string? openFor)
+    {
+        var finding = DarlingMcpPgSessionStatesTools.HorizonFinding(ShortWriter() with { PeakXactDurationMs = peakXactMs });
+
+        Assert.Equal(shortWriter, finding.Contains("short writer", StringComparison.Ordinal));
+        Assert.Equal(openFor is not null, finding.Contains("a transaction was open for", StringComparison.Ordinal));
+        Assert.Contains(openFor ?? "It becomes a finding if the age climbs.", finding, StringComparison.Ordinal);
+    }
+
     /// <summary>The Viewer paints the red off the same rule, so the short writer is not red there either.</summary>
     [Fact]
     public void TheViewer_DoesNotPaintTheShortWriterRed()

@@ -2491,14 +2491,14 @@ internal static class PgDisplay
     /// <summary>
     /// #8920: the sentence under an empty standby grid. Aurora readers read the shared storage volume and never
     /// appear in <c>pg_stat_replication</c>, so on an Aurora target an empty grid is the permanent answer and must
-    /// not invite a search for a replication fault. Reader lag would need <c>aurora_replica_status()</c>, which no
-    /// collector reads yet.
+    /// not invite a search for a replication fault. Reader lag comes from CloudWatch, in the
+    /// Instance Signals grid.
     /// </summary>
     internal static string ReplicationStatsEmptyNote(string? engineKind) => MonitoredEngineKind.IsAurora(engineKind)
         ? "No standby was streaming from this server in this window. Aurora readers use the shared storage "
           + "volume instead of streaming replication, so they never appear in pg_stat_replication and this "
-          + "grid is always empty on an Aurora writer. That is not a replication fault. Reader lag would "
-          + "need aurora_replica_status(), which Performance Monitor does not read."
+          + "grid is always empty on an Aurora writer. That is not a replication fault. Each reader's "
+          + "lag, from CloudWatch, is in Instance Signals on the Activity tab."
         : "No standby was streaming from this server in this window. On a REPLICA that is the expected "
           + "answer: pg_stat_replication is the primary-side view and reports nothing unless this "
           + "server is cascading to a downstream of its own. On a primary it means nothing is "

@@ -92,6 +92,22 @@ public sealed class AutogrowthStepBySizeTests
         Assert.Contains(FactRemediation.GrowthStepRule, plain.Remediation);
     }
 
+    /// <summary>#13898: the verbs follow the number of files.</summary>
+    [Theory]
+    [InlineData(1, "1 file grows by percentage", "as it grows", " is set to grow")]
+    [InlineData(2, "2 files grow by percentage", "as they grow", " are set to grow")]
+    public void TheAdviceVerbs_FollowTheFileCount(int files, string headline, string tail, string investigation)
+    {
+        var fact = new Fact { Key = "FILE_AUTOGROWTH_PERCENT", Value = files };
+        fact.Metadata["file_count"] = files;
+
+        var advice = FactAdvice.Compose("FILE_AUTOGROWTH_PERCENT", new Dictionary<string, Fact> { ["FILE_AUTOGROWTH_PERCENT"] = fact })!;
+
+        Assert.StartsWith(headline, advice.Headline);
+        Assert.EndsWith(tail, advice.Headline);
+        Assert.Contains(investigation, advice.Investigation);
+    }
+
     [Fact]
     public void TheAdviceSentenceIsBuiltFromTheTierTables()
     {

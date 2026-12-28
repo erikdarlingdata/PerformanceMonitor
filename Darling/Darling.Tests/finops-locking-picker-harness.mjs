@@ -242,7 +242,7 @@ try {
   toolBody = () => ({ truncated: false, note: "Complete: every index with lock/latch contention at the latest snapshot is included.", objects: [lockRow] });
   const whole = tab.build("srv-whole", {});
   await wait(40);
-  toolBody = () => ({ truncated: true, note: "TRUNCATED: more than 1 indexes have lock/latch contention at the latest snapshot.", objects: [lockRow] });
+  toolBody = () => ({ truncated: true, note: "Showing the top 1 by total lock and latch wait. More indexes have contention; raise limit to see more.", objects: [lockRow] });
   const capped = tab.build("srv-capped", {});
   await wait(40);
   out.noteStrip = { wholeText: whole.textContent, cappedText: capped.textContent };

@@ -53,9 +53,9 @@ export function pgWaitTrendSpecs(ctx) {
       hideWhenNotCollected: true,
       resetKey: "counter_reset",
       resetLabel: "Profile reset",
-      emptyText: "No samples for this wait event in the window. A trend needs at least two snapshots to difference, so a short window is legitimately empty here even while the event is being sampled.",
+      emptyText: "No waits recorded for this event in the window. A trend needs at least two collections to difference, so a short window can be empty here even while the event is being collected.",
       /* #7410: the plain sentence for a true negative; the tool's text, which names the instrument, is behind "More detail". */
-      emptyLine: "No samples for this wait event in this window. A trend needs at least two snapshots, so a short window shows nothing.",
+      emptyLine: "No waits recorded for this event in this window. A trend needs at least two collections, so a short window shows nothing.",
     },
   ];
 }

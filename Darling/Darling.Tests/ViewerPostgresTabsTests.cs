@@ -1195,6 +1195,7 @@ public sealed class ViewerPostgresTabsTests
             ["PgIoRow.ExtendBytes"] = "not shown: Extends carries the count, and extend VOLUME has no reading the other two do not already give",
             ["PgIoRow.WriteBytesTracked"] = "WriteVolume — whether the server measures it for this row (#13527)",
             ["PgIoRow.ExtendBytesTracked"] = "not shown, like ExtendBytes",
+            ["PgIoRow.ExtendVolume"] = "not shown, like ExtendBytes",
             ["PgIoRow.TimedReads"] = "AvgReadMs — the divisor, and the note says when it is not all reads (#13450)",
             ["PgIoRow.IsWal"] = "ObjectType — the same fact, and the time cells and the note use it (#13450)",
             ["PgIoRow.AnyBytesTracked"] = "OpSize / ReadVolume / WriteVolume — a measured row has no block size and no '(est.)'",

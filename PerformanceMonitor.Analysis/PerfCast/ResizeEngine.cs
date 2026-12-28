@@ -544,15 +544,15 @@ public static class ResizeEngine
         return (StateCoresGap, gapBody);
     }
 
-    /// <summary>The peak to 2 places, or "just over" or "just under" the limit when 2 places would put the peak on the wrong side of it.</summary>
+    /// <summary>The peak to 2 places, as the fields beside the sentence show it (#13898), or "just over" or "just under" the limit when 2 places would put the peak on the wrong side of it.</summary>
     private static string PeakText(double peak, double limit) =>
         peak > limit && Round(peak) <= limit
             ? string.Create(CultureInfo.InvariantCulture, $"just over {limit:0.##}%")
             : peak < limit && Round(peak) >= limit
                 ? string.Create(CultureInfo.InvariantCulture, $"just under {limit:0.##}%")
-                : string.Create(CultureInfo.InvariantCulture, $"{peak:0.##}%");
+                : string.Create(CultureInfo.InvariantCulture, $"{Round(peak):0.##}%");
 
-    private static double Round(double value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
+    private static double Round(double value) => CpuHeadroomEngine.Round(value);
 
     /// <summary>A multiplier as <see cref="CpuHeadroomEngine.ShownMultiplierText"/> writes it (to 2 places, or a positive one under 0.005 to two
     /// significant digits, #11073), or in full when 2 places show 1.0, so a multiplier other than 1 never reads as today's queries.</summary>

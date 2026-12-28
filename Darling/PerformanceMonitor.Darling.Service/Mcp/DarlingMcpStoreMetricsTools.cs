@@ -1359,7 +1359,7 @@ public sealed class DarlingMcpStoreMetricsTools
     /// <summary>#13741: the words for the one row whose size is two tables'.</summary>
     private static string? SizeNote(DarlingStoreMetricsReader.StoreMetricRow r)
         => r.ObjectKind == StoreSelfMetrics.DimensionObjectKind && r.ObjectName == PayloadDimensions.QueryPlanDimTable
-            ? StoreSelfMetrics.PlanContentSizeNote
+            ? StoreSelfMetrics.PlanContentSizeNote + " Rows stored before 3.17 count plan_content's TOAST too, so toast_bytes steps down at that upgrade."
             : null;
 
     /// <summary>The #3783 TOAST facts for one latest row — null for every kind but <c>dimension</c>, so the

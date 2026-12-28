@@ -458,6 +458,12 @@ internal static class TrendBuckets
         + "A level is averaged, never summed, and peak_* is the highest single sample inside the bucket, so a spike survives the rollup. "
         + Sizing(requested, budgetPoints);
 
+    /// <summary>What a point of <c>get_pg_connection_trend</c> is (#13898): one capture, the one with the most connections, not a sum.</summary>
+    public static string PeakCaptureNote(int bucketMinutes, bool requested, int budgetPoints) =>
+        $"Each point is the capture with the most connections in one {Adjective(bucketMinutes)} bucket and is stamped at the bucket's start (a point in the window's first bucket at the window's start). "
+        + "Its state counts are that capture's, never summed or averaged. new_sessions_per_minute is the rate over the whole bucket. "
+        + Sizing(requested, budgetPoints);
+
     /// <summary>
     /// What a point of <c>get_query_trend</c> is, on both SKUs (#7907, #8063): the collections of one bucket, counts summed, averages
     /// weighted by executions, the DOP pair and the plan facts from the plans that ran. Its own sentence, because its figures are sums and
