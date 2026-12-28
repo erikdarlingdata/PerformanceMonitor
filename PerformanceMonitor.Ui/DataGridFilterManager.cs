@@ -97,11 +97,11 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         if (!HasActiveFilters())
         {
             ShowFilteredOutState(false);
-            SetItemsSourcePreservingSort(newData);
+            SetItemsSourcePreservingSort(newData, fromRead: true);
             return;
         }
 
-        ApplyFilters();
+        ApplyFilters(fromRead: true);
     }
 
     /// <summary>
@@ -269,14 +269,14 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         return _filters.Count > 0 && _filters.Values.Any(f => f.IsActive);
     }
 
-    private void ApplyFilters()
+    private void ApplyFilters(bool fromRead = false)
     {
         if (_unfilteredData == null) return;
 
         if (!HasActiveFilters())
         {
             ShowFilteredOutState(false);
-            SetItemsSourcePreservingSort(_unfilteredData);
+            SetItemsSourcePreservingSort(_unfilteredData, fromRead);
             return;
         }
 
@@ -291,7 +291,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
         }).ToList();
 
         ShowFilteredOutState(_unfilteredData.Count > 0 && filteredData.Count == 0);
-        SetItemsSourcePreservingSort(filteredData);
+        SetItemsSourcePreservingSort(filteredData, fromRead);
     }
 
     /// <summary>The property each bound column shows, by its binding path, read once per path.</summary>
@@ -357,7 +357,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
     private static System.Reflection.MethodInfo? MultiSelectorMethod(string name) =>
         typeof(System.Windows.Controls.Primitives.MultiSelector).GetMethod(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
-    private void SetItemsSourcePreservingSort(System.Collections.IEnumerable? newSource)
+    private void SetItemsSourcePreservingSort(System.Collections.IEnumerable? newSource, bool fromRead = false)
     {
         var savedSorts = DataGridSort.Save(_dataGrid);
         var selectedKey = _dataGrid.SelectedItem is T selected ? RowKey(selected) : null;
@@ -376,7 +376,7 @@ public class DataGridFilterManager<T> : IDataGridFilterManager
             }
         }
 
-        _dataGrid.ItemsSource = newSource;
+        EmptyState.SetRows(_dataGrid, newSource, fromRead);
 
         /* Every selected row survives the swap as the new row that shows the same values (#10089), the old current row staying the
            grid's SelectedItem. A single-row selection keeps the first match only. */

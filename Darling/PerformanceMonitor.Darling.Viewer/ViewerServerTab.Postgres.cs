@@ -860,6 +860,7 @@ public partial class ViewerServerTab
         try
         {
             await LoadPgActivityAsync();
+            if (!pass.IsCancellationRequested) FirstPaint.Resolve(PgActivityTab.Content as DependencyObject);
         }
         catch (Exception) when (pass.IsCancellationRequested)
         {

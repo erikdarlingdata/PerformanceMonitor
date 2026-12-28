@@ -171,6 +171,16 @@ public sealed class ViewerOlderAnswerTests
         /// <summary>The range a history window opened from the row on screen gets.</summary>
         internal (DateTime StartUtc, DateTime EndUtc) HistoryRange => _tab.RowsRangeUtc(_grid);
 
+        /// <summary>The rows on screen, and whether the grid and its strip say "Loading...".</summary>
+        internal (int Rows, bool Grid, bool Strip) Shown => (_grid.Items.Count, EmptyState.IsShowingLoading(_grid), Strip.IsShowingLoading);
+
+        /// <summary><see cref="ChooseRange"/> as the picker's handler does it, with the tab's grids.</summary>
+        internal void PickRange(string range)
+        {
+            ChooseRange(range);
+            _tab.ShowPickedChoice();
+        }
+
         internal string SaysInTheGrid => ((TextBlock)_tab.FindName("QueryStoreComparisonEmptyText")).Text;
 
         internal object? Compared => _comparison.ItemsSource is IEnumerable items ? items.Cast<object>().SingleOrDefault() : null;
@@ -513,6 +523,54 @@ public sealed class ViewerOlderAnswerTests
         held.Reads[4].Fail(new InvalidOperationException("grid"));
         await SettleAsync();
         Assert.Equal((EmptyState.LoadingText, false), (held.ComparisonSays, held.ShowsPlainGrid));
+    });
+
+    /// <summary>#13885: another range is picked. The grid and its strip say "Loading..." until the read of the newest pick ends, whatever an older read
+    /// answers. A read of the same range keeps the rows, and a failed one leaves neither old rows nor "Loading...".</summary>
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void AnotherRange_ShowsLoading_UntilTheReadOfTheNewestPickEnds(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true);
+        held.PickRange("1w");
+        var load = await held.LoadAsync(Day);
+        held.Reads[0].Answer(held.NewRow());
+        await UntilAsync(() => held.StripReads.Count == 1);
+        held.StripReads[0].Answer();
+        await load;
+        await SettleAsync();
+        Assert.Equal((1, false, false), held.Shown);
+
+        load = await held.LoadAsync(Day);
+        Assert.Equal((1, false, false), held.Shown);
+        held.PickRange("4h");
+        Assert.Equal((0, true, true), held.Shown);
+        held.Reads[1].Answer(held.NewRow());
+        await UntilAsync(() => held.StripReads.Count == 2);
+        held.StripReads[1].Answer();
+        await load;
+        held.PickRange("1w");
+        await SettleAsync();
+        Assert.Equal((0, true, true), held.Shown);
+
+        load = await held.LoadAsync(Day);
+        var newest = held.NewRow();
+        held.Reads[2].Answer(newest);
+        await UntilAsync(() => held.StripReads.Count == 3);
+        held.StripReads[2].Answer();
+        await load;
+        await SettleAsync();
+        Assert.Equal((1, false, false), held.Shown);
+        Assert.Same(newest, held.Row);
+
+        held.PickRange("4h");
+        load = await held.LoadAsync(Day);
+        held.Reads[3].Fail(new InvalidOperationException("grid"));
+        await Assert.ThrowsAnyAsync<Exception>(() => load);
+        await SettleAsync();
+        Assert.Equal((0, false, false), held.Shown);
     });
 
     /// <summary>#13806: a failed load or pick takes the rows of the earlier range away and says so, until the next good read. A failed load takes the

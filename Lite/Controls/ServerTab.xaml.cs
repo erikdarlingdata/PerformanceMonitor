@@ -72,7 +72,8 @@ public partial class ServerTab : UserControl
     private FirstPaintLoading? _firstPaint;
     /// <summary>#8647: puts "Loading..." where a sub-tab's empty-state sentence goes until its first read returns, and takes it away when that pass ends.</summary>
     private FirstPaintLoading FirstPaint => _firstPaint ??= new FirstPaintLoading(_chartHelper, ApplyTheme,
-        QueriesSubTabControl, CpuSubTabControl, MemorySubTabControl, BlockingSubTabControl, SystemEventsSubTabControl, ConfigChangesSubTabControl);
+        QueriesSubTabControl, CpuSubTabControl, MemorySubTabControl, BlockingSubTabControl, SystemEventsSubTabControl, ConfigChangesSubTabControl)
+        { ChoiceOf = ChoiceOf };
     private List<SelectableItem> _waitTypeItems = new();
     private List<string> _waitTypesByWaitTime = new();
     private List<SelectableItem> _perfmonCounterItems = new();

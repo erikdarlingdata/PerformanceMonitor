@@ -411,6 +411,7 @@ public partial class ServerTab : UserControl
         {
             ConnectionStatusText.Text = $"Error: {DuckDbMemoryLimitSetting.Describe(ex)}";
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] refresh failed: {ex}");
+            ResolveFirstPaintLoading(failed: true);
         });
 
     /// <summary>A user gesture (range or filter change, manual refresh, tab became visible): refresh everything, latest request wins.</summary>
@@ -486,6 +487,7 @@ public partial class ServerTab : UserControl
         {
             /* The window and the selected tab are read now, at the pass's own start, so a replay loads whatever is
                selected when it runs, not what was selected when the request was made. */
+            EnterPickedRead();
             var (tabHoursBack, tabFromDate, tabToDate) = GetCurrentWindowUtc();
             var failedReads = await RefreshVisibleTabAsync(tabHoursBack, tabFromDate, tabToDate, ct);
             /* #8647: when this read is the first half of a split Full replay, the chrome half that follows words the status line,
@@ -556,6 +558,7 @@ public partial class ServerTab : UserControl
             RangePicker.Refresh();
 
             /* The window is the held range as UTC instants (#4766): every read below takes the same two instants. */
+            EnterPickedRead();
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
             using var _profiler = Helpers.MethodProfiler.StartTiming($"ServerTab-{_server?.DisplayName}");
@@ -573,6 +576,7 @@ public partial class ServerTab : UserControl
         {
             ShowReadError(DuckDbMemoryLimitSetting.Describe(ex));
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshAllDataAsync failed: {ex}");
+            if (!ct.IsCancellationRequested) ResolveFirstPaintLoading(failed: true);
         }
         finally
         {
@@ -725,6 +729,7 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task<string?> RefreshVisibleTabAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct = default)
     {
         var passStartedAt = FirstLoad.Timestamp();
+        ShowFirstPaintLoading(MainTabControl.SelectedItem as TabItem); // #13885: also the landing tab, and a range set while the tab was hidden
 
         /* #11847: the small reads before the tab's own (engine edition and version, the charts' data start, the collector runs)
            start together, so the prelude costs its slowest read and not their sum. Collector runs wait for the engine facts only

@@ -61,7 +61,7 @@ public partial class ServerTab
         }
 
         _queryTagChoice = next;
-        BeginPickedComparison();
+        ShowPickedChoice();
         await RefreshAllDataAsync(Helpers.LoadStarter.Refresh);
     }
 

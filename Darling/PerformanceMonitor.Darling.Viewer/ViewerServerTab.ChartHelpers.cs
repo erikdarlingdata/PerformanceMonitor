@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Ui;
@@ -23,9 +24,47 @@ public partial class ViewerServerTab
     private FirstPaintLoading? _firstPaint;
     /// <summary>#8647: "Loading..." where a sub-tab's empty-state sentence goes until its first read returns.</summary>
     private FirstPaintLoading FirstPaint => _firstPaint ??= new FirstPaintLoading(_chartHelper, ApplyTheme,
-        QueriesSubTabControl, FileIoSubTabs, BlockingSubTabs, SystemEventsSubTabControl);
+        QueriesSubTabControl, FileIoSubTabs, BlockingSubTabs, SystemEventsSubTabControl)
+        { ChoiceOf = ChoiceOf };
 
     private void ShowFirstPaintLoading() => FirstPaint.Show((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+
+    /// <summary>What a person has picked now: the range, the databases and the query tag. A range that slides with now stays the same choice.</summary>
+    private ComparisonChoice PickedChoice => CurrentComparisonChoice with { Compare = 0 };
+
+    private HashSet<FrameworkElement>? _readWithTag;
+    private HashSet<FrameworkElement>? _readByDatabaseOnly;
+    private HashSet<FrameworkElement>? _readWithoutPick;
+
+    /// <summary>#13885: the part of <see cref="PickedChoice"/> that decides what <paramref name="surface"/> shows.</summary>
+    private object? ChoiceOf(FrameworkElement surface)
+    {
+        _readWithTag ??= [QueryStatsGrid, QueryStatsSlicer, ProcedureStatsGrid, ProcStatsSlicer, QueryStoreGrid, QueryStoreSlicer, LongQueryCompletionsGrid];
+        _readByDatabaseOnly ??= [DatabaseConfigGrid, DatabaseScopedConfigGrid, QueryStoreHealthGrid, AutomaticTuningGrid];
+        /* The comparison grids say "Loading..." through ComparisonPanel. The live grid and the index check answer a button. */
+        _readWithoutPick ??= [QueryStatsComparisonGrid, ProcStatsComparisonGrid, QueryStoreComparisonGrid, CurrentActiveQueriesGrid, SessionsByApplicationGrid,
+            RunningJobsGrid, ServerConfigGrid, TraceFlagsGrid, ConfigAuditGrid, CollectionCaveatsGrid, CollectionHealthGrid, SweepPressureStatsGrid,
+            HeaviestCollectorsGrid, AlertingReadsGrid, PgCollectionCaveatsGrid, PgAlertingReadsGrid, PgCollectorHealthGrid, PgSecurityChecksGrid,
+            PgConfigAuditGrid, PgServerConfigGrid, PgLoggingAuditGrid, PgIndexCandidateResultsGrid];
+
+        if (_readWithoutPick.Contains(surface)) return null;
+        var picked = PickedChoice;
+        return _readByDatabaseOnly.Contains(surface) ? picked.Databases : _readWithTag.Contains(surface) ? picked : picked with { Tag = null };
+    }
+
+    /// <summary>#13885: marks the calling load with the choice of now.</summary>
+    private void EnterPickedRead()
+    {
+        var choice = PickedChoice;
+        ReadChoice.Enter(this, tab => tab.PickedChoice == choice);
+    }
+
+    /// <summary>#13885: another range, database filter or query tag was picked: the tab on screen says so at once, before its read starts.</summary>
+    internal void ShowPickedChoice()
+    {
+        BeginPickedComparison();
+        ShowFirstPaintLoading();
+    }
 
     private void ClearChart(ScottPlot.WPF.WpfPlot chart)
     {

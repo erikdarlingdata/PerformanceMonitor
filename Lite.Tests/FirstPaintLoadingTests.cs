@@ -12,6 +12,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using Darling.Tests;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using Xunit;
 
@@ -174,6 +175,138 @@ public sealed class FirstPaintLoadingTests
             Assert.DoesNotContain("Loading...", Said(chart));
             Assert.False(EmptyState.IsShowingLoading(table));
             Assert.False(calendar.IsLoading);
+        });
+
+    private sealed record Item(string Name, int Reads);
+
+    private static DataGrid ItemGrid(string name)
+    {
+        var grid = new DataGrid { Name = name, AutoGenerateColumns = false, CanUserAddRows = false };
+        grid.Columns.Add(new DataGridTextColumn { Binding = new System.Windows.Data.Binding("Name"), SortMemberPath = "Name" });
+        grid.Columns.Add(new DataGridTextColumn { Binding = new System.Windows.Data.Binding("Reads"), SortMemberPath = "Reads" });
+        return grid;
+    }
+
+    private static string[] Names(DataGrid grid) => grid.Items.OfType<Item>().Select(i => i.Name).ToArray();
+
+    /// <summary>#13885: rows of another range or filter give way to "Loading..." at once, with the texts about them. The same choice keeps
+    /// the rows and the selection. The sort and the column filters stay, also a filter set while the read runs.</summary>
+    [Fact]
+    public void AnotherChoice_HidesTheRowsUntilItsRead_AndTheSameChoiceKeepsThem() =>
+        StaTestThread.Run(() =>
+        {
+            var grid = ItemGrid("ItemsGrid");
+            var message = new TextBlock { Name = "ItemsNoDataMessage", Text = "About the first range." };
+            var cell = new Grid();
+            cell.Children.Add(grid);
+            cell.Children.Add(message);
+            var choice = "day";
+            var first = new FirstPaintLoading(new ChartRenderHelper(), _ => { }) { ChoiceOf = _ => choice };
+            var rows = new DataGridFilterManager<Item>(grid);
+
+            first.Show(cell);
+            rows.UpdateData([new("a", 1), new("b", 2), new("c", 3)]);
+            grid.Items.SortDescriptions.Add(new System.ComponentModel.SortDescription("Reads", System.ComponentModel.ListSortDirection.Descending));
+            grid.SelectedIndex = 1;
+            first.Show(cell);
+            Assert.False(EmptyState.IsShowingLoading(grid));
+            Assert.Equal(["c", "b", "a"], Names(grid));
+            Assert.Equal("b", ((Item)grid.SelectedItem).Name);
+
+            choice = "week";
+            first.Show(cell);
+            Assert.True(EmptyState.IsShowingLoading(grid));
+            Assert.Empty(Names(grid));
+            Assert.True(message.Clip?.IsEmpty());
+
+            rows.SetFilter(new ColumnFilterState { ColumnName = "Name", Operator = FilterOperator.NotEquals, Value = "a" });
+            Assert.True(EmptyState.IsShowingLoading(grid));
+            Assert.Empty(Names(grid));
+
+            rows.UpdateData([new("a", 9), new("d", 4), new("e", 5)]);
+            Assert.False(EmptyState.IsShowingLoading(grid));
+            Assert.Equal(["e", "d"], Names(grid));
+            Assert.Null(message.Clip);
+        });
+
+    /// <summary>#13885: an answer read for the choice before changes nothing, a pass that ends without an answer shows no old rows, and the
+    /// next good read shows its rows, also when it answers with the list the grid already holds.</summary>
+    [Fact]
+    public void AnOlderAnswerKeepsLoading_AndAReadThatNeverAnswers_ShowsNoOldRows() =>
+        StaTestThread.Run(() =>
+        {
+            var grid = ItemGrid("ItemsGrid");
+            var cell = new Grid();
+            cell.Children.Add(grid);
+            var choice = "day";
+            var first = new FirstPaintLoading(new ChartRenderHelper(), _ => { }) { ChoiceOf = _ => choice };
+            var rows = new DataGridFilterManager<Item>(grid);
+            List<Item> day = [new("a", 1)];
+            void Answer(string readFor, List<Item> answer)
+            {
+                ReadChoice.Enter(first, _ => readFor == choice);
+                rows.UpdateData(answer);
+            }
+
+            first.Show(cell);
+            Answer("day", day);
+            choice = "week";
+            first.Show(cell);
+            Answer("day", [new("old", 1)]);
+            Assert.True(EmptyState.IsShowingLoading(grid));
+            Assert.Empty(Names(grid));
+
+            var window = new Window { Content = cell, Width = 400, Height = 300 };
+            try
+            {
+                StaTestThread.ShowOffScreen(window);
+                first.Resolve(cell);
+                Assert.False(EmptyState.IsShowingLoading(grid));
+                Assert.Empty(Names(grid));
+
+                Answer("week", [new("w", 1)]);
+                Assert.Equal(["w"], Names(grid));
+
+                /* Back to the day before the week's next read: the kept answer is the same list. */
+                Answer("week", day);
+                choice = "day";
+                first.Show(cell);
+                Assert.Empty(Names(grid));
+                Answer("day", day);
+                Assert.Equal(["a"], Names(grid));
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+    /// <summary>#13885: a grid no pick changes keeps its rows.</summary>
+    [Fact]
+    public void AGridThatDoesNotDependOnThePick_KeepsItsRows() =>
+        StaTestThread.Run(() =>
+        {
+            var current = ItemGrid("CurrentGrid");
+            var ranged = ItemGrid("RangedGrid");
+            var root = new StackPanel();
+            foreach (var grid in new[] { current, ranged })
+            {
+                var cell = new Grid();
+                cell.Children.Add(grid);
+                root.Children.Add(cell);
+            }
+
+            var choice = "day";
+            var first = new FirstPaintLoading(new ChartRenderHelper(), _ => { }) { ChoiceOf = s => ReferenceEquals(s, current) ? null : choice };
+            first.Show(root);
+            current.ItemsSource = new List<Item> { new("now", 1) };
+            ranged.ItemsSource = new List<Item> { new("day", 1) };
+            choice = "week";
+            first.Show(root);
+
+            Assert.Equal((false, true), (EmptyState.IsShowingLoading(current), EmptyState.IsShowingLoading(ranged)));
+            Assert.Equal(["now"], Names(current));
+            Assert.Empty(Names(ranged));
         });
 
     /// <summary>#8728: the Queries sub-tabs keep a collapsed comparison grid in the main grid's cell. Its "Loading..." must not outlive the read.</summary>

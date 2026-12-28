@@ -171,7 +171,7 @@ public partial class ViewerServerTab : UserControl
         _serverStore?.SetViewFilterDatabases(_server.ServerName, _selectedDatabases.ToList());
 
         ReapplyDatabaseFilterToLiveRows();
-        BeginPickedComparison();
+        ShowPickedChoice();
         await RefreshActiveInnerTabAsync();
     }
 }

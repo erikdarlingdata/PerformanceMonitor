@@ -569,6 +569,7 @@ public partial class ViewerServerTab : UserControl
                         _loadPassName = InnerTabLoadName(loadedTab, InnerTabHeaderAt(loadedTab));
                         try
                         {
+                            EnterPickedRead();
                             await LoadInnerTabAsync(loadedTab, timer, pass.Token);
                         }
                         finally
@@ -581,7 +582,8 @@ public partial class ViewerServerTab : UserControl
 
                     timer = null;
                     /* #8647: whatever on the sub-tab still says "Loading..." after its read was never filled; it must not outlive the read. */
-                    if (InnerTabs.SelectedIndex == loadedTab) FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+                    /* #13885: a load that is asked for already answers for the newer pick, so its "Loading..." stays. */
+                    if (InnerTabs.SelectedIndex == loadedTab && !_refreshRequested) FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
                 }
                 while (InnerTabs.SelectedIndex != loadedTab);
 
@@ -603,7 +605,7 @@ public partial class ViewerServerTab : UserControl
         {
             /* A failure that escapes the refresh is reported by the shell under this server's name. The sub-tab it was loading is
                still on its loading look: "Loading..." does not outlive the refresh, and the Overview's lanes say they did not load. */
-            FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject);
+            FirstPaint.Resolve((InnerTabs.SelectedItem as TabItem)?.Content as DependencyObject, failed: true);
             ShowOverviewNotLoaded(InnerTabs.SelectedIndex);
             throw;
         }

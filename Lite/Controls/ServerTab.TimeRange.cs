@@ -363,14 +363,14 @@ public partial class ServerTab : UserControl
         if (!IsLoaded)
         {
             /* #13796: "Apply to All" on a server tab that is not selected. The tab reads the range when it is shown. */
-            BeginPickedComparison();
+            ShowPickedChoice();
             _refreshPendingWhileHidden = true;
             return;
         }
 
         PersistSelectedTimeRange(e.Spec);
 
-        BeginPickedComparison();
+        ShowPickedChoice();
         await RefreshAllDataAsync(LoadStarter.RangePick);
     }
 

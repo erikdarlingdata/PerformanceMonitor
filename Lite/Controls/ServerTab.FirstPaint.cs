@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Ui;
@@ -38,18 +39,53 @@ public partial class ServerTab : UserControl
         }
     }
 
+    /// <summary>What a person has picked now: the range, the databases and the query tag. A range that slides with now stays the same choice.</summary>
+    private ComparisonChoice PickedChoice => CurrentComparisonChoice with { Compare = 0 };
+
+    private HashSet<FrameworkElement>? _readWithTag;
+    private HashSet<FrameworkElement>? _readByDatabaseOnly;
+    private HashSet<FrameworkElement>? _readWithoutPick;
+
+    /// <summary>#13885: the part of <see cref="PickedChoice"/> that decides what <paramref name="surface"/> shows.</summary>
+    private object? ChoiceOf(FrameworkElement surface)
+    {
+        _readWithTag ??= [QueryStatsGrid, QueryStatsSlicer, ProcedureStatsGrid, ProcStatsSlicer, QueryStoreGrid, QueryStoreSlicer, LongQueryCompletionsGrid];
+        _readByDatabaseOnly ??= [DatabaseConfigGrid, DatabaseScopedConfigGrid, QueryStoreHealthGrid, AutomaticTuningGrid];
+        /* The comparison grids say "Loading..." through ComparisonPanel. */
+        _readWithoutPick ??= [QueryStatsComparisonGrid, ProcStatsComparisonGrid, QueryStoreComparisonGrid, RunningJobsGrid, ServerConfigGrid, TraceFlagsGrid,
+            ConfigAuditGrid, CollectionHealthGrid, SweepPressureStatsGrid, HeaviestCollectorsGrid, AlertingReadsGrid];
+
+        if (_readWithoutPick.Contains(surface)) return null;
+        var picked = PickedChoice;
+        return _readByDatabaseOnly.Contains(surface) ? picked.Databases : _readWithTag.Contains(surface) ? picked : picked with { Tag = null };
+    }
+
+    /// <summary>#13885: marks the calling pass with the choice of now. Call it where the pass reads its window.</summary>
+    private void EnterPickedRead()
+    {
+        var choice = PickedChoice;
+        ReadChoice.Enter(this, tab => tab.PickedChoice == choice);
+    }
+
+    /// <summary>#13885: another range, database filter or query tag was picked: the tab on screen says so at once, before its read starts.</summary>
+    private void ShowPickedChoice()
+    {
+        BeginPickedComparison();
+        ShowFirstPaintLoading(MainTabControl.SelectedItem as TabItem);
+    }
+
     /// <summary>
     /// #8647: the pass that read the picked tab ended without being superseded. A surface still saying "Loading..." was never
-    /// filled, so it gets the empty look and the card line says it could not be read.
+    /// filled, so it gets the empty look and the card line says it could not be read. <paramref name="failed"/>: the pass itself failed.
     /// </summary>
-    private void ResolveFirstPaintLoading()
+    private void ResolveFirstPaintLoading(bool failed = false)
     {
         if (MainTabControl.SelectedItem is not TabItem { Content: DependencyObject content })
         {
             return;
         }
 
-        FirstPaint.Resolve(content);
+        FirstPaint.Resolve(content, failed);
 
         if (SkippedCyclesSummary.IsVisible && SkippedCyclesSummary.Text == SkippedCyclesUnreadText)
         {
