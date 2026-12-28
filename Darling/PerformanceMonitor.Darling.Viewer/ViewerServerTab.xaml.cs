@@ -162,6 +162,11 @@ public partial class ViewerServerTab : UserControl
             ex => ViewerLogger.Warn("ViewerServerTab", $"collector schedule read failed, notes use the shipped cadence | {ex.GetType().Name}: {ex.Message}"));
         _server = server;
         _serverStore = serverStore;
+        /* #13806: a strip drawn under another choice than the one of now takes no pick. */
+        _queryStatsReads = new(() => CurrentComparisonChoice);
+        _procStatsReads = new(() => CurrentComparisonChoice);
+        _queryStoreReads = new(() => CurrentComparisonChoice);
+        _activeQueriesReads = new(() => (CurrentComparisonChoice with { Compare = 0, Tag = null }, ActiveQueriesIncludeMonitor));
         /* #1319: seed the per-server database filter from the viewer registry (viewer-servers.json). */
         if (_serverStore != null)
         {

@@ -36,7 +36,7 @@ public sealed class ViewerOlderAnswerTests
     private const string NoStore = "Host=/no-such-socket-dir;Port=5432;Database=darling;Username=darling;Timeout=5";
     private static readonly DateTime Day = new(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    /// <summary>One Queries grid with its held reads. A grid read answers one row, a comparison read one item.</summary>
+    /// <summary>One Queries grid with its held reads. A grid read answers one row, or none for null, a comparison read one item.</summary>
     private sealed class HeldGrid
     {
         private readonly ViewerServerTab _tab;
@@ -46,7 +46,7 @@ public sealed class ViewerOlderAnswerTests
         private readonly DataGrid _comparison;
         internal readonly TimeRangeSlicerControl Strip;
         internal readonly List<(Action Answer, Action Fail)> StripReads = [];
-        internal readonly List<(DateTime Start, Action<object> Answer, Action<Exception> Fail)> Reads = [];
+        internal readonly List<(DateTime Start, Action<object?> Answer, Action<Exception> Fail)> Reads = [];
         internal readonly List<Action<object>> Comparisons = [];
         internal readonly List<Action> ComparisonFailures = [];
         internal readonly List<string> Statuses = [];
@@ -60,9 +60,9 @@ public sealed class ViewerOlderAnswerTests
             _tab.StatusChanged += Statuses.Add;
             _tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
             {
-                TopQueriesGrid = (start, _) => Hold(start, row => new ViewerRoutedRead<ViewerQueryStatsRow>([(ViewerQueryStatsRow)row], "raw", null)),
-                TopProceduresGrid = (start, _) => Hold(start, row => new ViewerRoutedRead<ViewerProcedureStatsRow>([(ViewerProcedureStatsRow)row], "raw", null)),
-                QueryStoreGrid = (start, _) => Hold(start, row => (new List<ViewerQueryStoreRow> { (ViewerQueryStoreRow)row }, (QueryStoreIntervalWide.WideReadPlan?)null)),
+                TopQueriesGrid = (start, _) => Hold(start, row => new ViewerRoutedRead<ViewerQueryStatsRow>(Rows<ViewerQueryStatsRow>(row), "raw", null)),
+                TopProceduresGrid = (start, _) => Hold(start, row => new ViewerRoutedRead<ViewerProcedureStatsRow>(Rows<ViewerProcedureStatsRow>(row), "raw", null)),
+                QueryStoreGrid = (start, _) => Hold(start, row => (Rows<ViewerQueryStoreRow>(row), (QueryStoreIntervalWide.WideReadPlan?)null)),
                 TopQueriesSlicer = holdStrip ? (start, _) => HoldStrip(start, buckets => buckets) : null,
                 TopProceduresSlicer = holdStrip ? (start, _) => HoldStrip(start, buckets => buckets) : null,
                 QueryStoreSlicer = holdStrip ? (start, _) => HoldStrip(start, buckets => (buckets, (QueryStoreIntervalWide.WideReadPlan?)null)) : null,
@@ -99,7 +99,9 @@ public sealed class ViewerOlderAnswerTests
             await PickAsync(start.AddHours(12), hours);
         }
 
-        private Task<T> Hold<T>(DateTime start, Func<object, T> answerOf)
+        private static List<T> Rows<T>(object? row) => row is null ? [] : [(T)row];
+
+        private Task<T> Hold<T>(DateTime start, Func<object?, T> answerOf)
         {
             var held = new TaskCompletionSource<T>();
             Reads.Add((start, row => held.SetResult(answerOf(row)), held.SetException));
@@ -143,9 +145,15 @@ public sealed class ViewerOlderAnswerTests
         internal async Task PickAsync(DateTime start, int hours = 1)
         {
             var before = Reads.Count;
-            typeof(ViewerServerTab).GetMethod(_pick, Private)!.Invoke(_tab, [null, new SlicerRangeEventArgs(start, start.AddHours(hours))]);
+            Drag(start, hours);
             await UntilAsync(() => Reads.Count > before);
         }
+
+        internal void Drag(DateTime start, int hours = 1) =>
+            typeof(ViewerServerTab).GetMethod(_pick, Private)!.Invoke(_tab, [null, new SlicerRangeEventArgs(start, start.AddHours(hours))]);
+
+        /// <summary>What the plain grid says when it has no rows.</summary>
+        internal string? GridText => EmptyState.GetText(_grid);
 
         /// <summary>What the next strip read answers instead of a day of hourly buckets.</summary>
         internal List<TimeSliceBucket>? StripAnswer;
@@ -436,14 +444,19 @@ public sealed class ViewerOlderAnswerTests
         held.Reads[^1].Answer(held.NewRow());
         await AnswerComparisonAsync();
         held.ChooseDatabase("other");
-        await held.PickAsync(Day);
+        load = await held.LoadAsync(Day);
         Assert.Equal((EmptyState.LoadingText, null), (held.ComparisonSays, held.Compared));
+        reads = held.Reads.Count;
+        held.Reads[^1].Answer(held.NewRow());
+        held.StripReads[^1].Answer();
+        await UntilAsync(() => held.Reads.Count > reads); // the strip carries its second half over
+        await load;
         held.Reads[^1].Answer(held.NewRow());
         await AnswerComparisonAsync();
 
         /* Compare is switched off with rows on screen. */
         held.CompareOff();
-        await held.PickAsync(Day);
+        await held.LoadAsync(Day);
         Assert.Equal((null, true), (held.ComparisonSays, held.ShowsPlainGrid));
 
         async Task<object> AnswerComparisonAsync()
@@ -486,11 +499,153 @@ public sealed class ViewerOlderAnswerTests
         await SettleAsync();
         Assert.Equal((3, EmptyState.LoadingText, null), (held.Reads.Count, held.ComparisonSays, held.Compared));
 
-        await held.PickAsync(Day);
+        /* The strip on screen is of the older choice, so a drag on it starts nothing either (#13806). */
+        held.Drag(Day);
+        await SettleAsync();
+        Assert.Equal((3, EmptyState.LoadingText, null), (held.Reads.Count, held.ComparisonSays, held.Compared));
+
+        load = await held.LoadAsync(Day);
+        held.Reads[3].Answer(held.NewRow());
+        held.StripReads[2].Answer();
+        await UntilAsync(() => held.Reads.Count == 5); // the strip carries its second half over
+        await load;
         held.ChooseRange("4h");
-        held.Reads[3].Fail(new InvalidOperationException("grid"));
+        held.Reads[4].Fail(new InvalidOperationException("grid"));
         await SettleAsync();
         Assert.Equal((EmptyState.LoadingText, false), (held.ComparisonSays, held.ShowsPlainGrid));
+    });
+
+    /// <summary>#13806: a failed load or pick takes the rows of the earlier range away and says so, until the next good read. A failed load takes the
+    /// strip too. An older load that fails after a newer one drew takes nothing. Without a store an empty Top Procedures answer has no note, so it gets a row.</summary>
+    [Theory]
+    [InlineData("Top Queries", false)]
+    [InlineData("Top Queries", true)]
+    [InlineData("Top Procedures", false)]
+    [InlineData("Top Procedures", true)]
+    [InlineData("Query Store", false)]
+    public void AFailedRead_EmptiesTheGrid_UntilTheNextGoodRead(string grid, bool pick) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true);
+        await LoadedAsync(Day, held.NewRow());
+        Assert.NotNull(held.Row);
+
+        if (pick)
+        {
+            await held.PickAsync(Day.AddHours(5));
+            held.Reads[^1].Fail(new InvalidOperationException("grid"));
+            await UntilAsync(() => held.Statuses.Count > 0);
+        }
+        else
+        {
+            var failing = await held.LoadAsync(Day.AddDays(2));
+            held.Reads[^1].Fail(new InvalidOperationException("grid"));
+            await Assert.ThrowsAnyAsync<Exception>(() => failing);
+        }
+
+        await SettleAsync();
+        Assert.Null(held.Row);
+        Assert.Equal((ViewerServerTab.GridNotLoadedText, true), (held.ComparisonSays, held.ShowsPlainGrid));
+        Assert.Equal(pick, held.Strip.HasData);
+
+        var next = grid == "Top Procedures" ? held.NewRow() : null;
+        await LoadedAsync(Day.AddDays(3), next);
+        Assert.Same(next, held.Row);
+        Assert.Null(held.ComparisonSays);
+        Assert.NotEqual(ViewerServerTab.GridNotLoadedText, held.GridText);
+
+        var older = await held.LoadAsync(Day.AddDays(4));
+        var newest = held.NewRow();
+        await LoadedAsync(Day.AddDays(5), newest);
+        held.Reads[^2].Fail(new InvalidOperationException("older"));
+        await Assert.ThrowsAnyAsync<Exception>(() => older);
+        await SettleAsync();
+        Assert.Same(newest, held.Row);
+        Assert.True(held.Strip.HasData);
+        Assert.Null(held.ComparisonSays);
+
+        async Task LoadedAsync(DateTime start, object? row)
+        {
+            var load = await held.LoadAsync(start);
+            held.Reads[^1].Answer(row);
+            held.StripReads[^1].Answer();
+            await load;
+        }
+    });
+
+    /// <summary>#13806: the same rule on Active Queries, whose strip shares its message with the grid.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFailedActiveQueriesRead_EmptiesTheGrid_UntilTheNextGoodRead(bool pick) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var reads = new List<TaskCompletionSource<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>();
+        Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)> Hold()
+        {
+            reads.Add(new());
+            return reads[^1].Task;
+        }
+
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads { ActiveQueriesLoad = (_, _) => Hold(), ActiveQueriesPick = (_, _) => Hold() };
+        var grid = (DataGrid)tab.FindName("QuerySnapshotsGrid");
+        var label = (TextBlock)tab.FindName("LatestSnapshotIndicator");
+        var strip = (TimeRangeSlicerControl)tab.FindName("ActiveQueriesSlicer");
+        object? Row() => grid.ItemsSource is IEnumerable rows ? rows.Cast<object>().SingleOrDefault() : null;
+        void Read() => _ = pick
+            ? typeof(ViewerServerTab).GetMethod("OnActiveQueriesSlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(Day, Day.AddHours(1))])
+            : ((Task)typeof(ViewerServerTab).GetMethod("LoadActiveQueriesAsync", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!).ContinueWith(ended => ended.Exception, TaskScheduler.Default);
+
+        Read();
+        var row = new ViewerQuerySnapshotRow();
+        reads[0].SetResult((2000, [row]));
+        await UntilAsync(() => ReferenceEquals(row, Row()) && label.Text.Length > 0);
+        await SettleAsync();
+        strip.LoadData([.. Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 })], "Sessions", Day, Day.AddDays(1));
+
+        Read();
+        reads[1].SetException(new InvalidOperationException("grid"));
+        await UntilAsync(() => Row() is null);
+        await SettleAsync();
+        Assert.Equal((ViewerServerTab.GridNotLoadedText, "", pick), (EmptyState.GetText(grid), label.Text, strip.HasData));
+
+        Read();
+        row = new ViewerQuerySnapshotRow();
+        reads[2].SetResult((1, [row]));
+        await UntilAsync(() => ReferenceEquals(row, Row()));
+        await SettleAsync();
+        Assert.NotEqual(ViewerServerTab.GridNotLoadedText, EmptyState.GetText(grid));
+        Assert.NotEqual(ViewerServerTab.GridNotLoadedText, strip.EmptyText is null ? null : ((TextBlock)tab.FindName("ActiveQueriesEmptyMessage")).Text);
+    });
+
+    /// <summary>#13806: the days of the month before do not stand under the name of a month whose read failed.</summary>
+    [Fact]
+    public void AFailedMonth_EmptiesTheCalendar_AndSaysSo() => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var calendar = (PerformanceCalendar)tab.FindName("DailyCalendar");
+        calendar.Days = [new PerformanceCalendarDay { Date = Day }];
+
+        await Assert.ThrowsAnyAsync<Exception>(() => (Task)typeof(ViewerServerTab).GetMethod("LoadCalendarMonthAsync", Private)!.Invoke(tab, [Day.AddMonths(1), null])!);
+
+        Assert.Empty(calendar.Days!);
+        Assert.False(string.IsNullOrEmpty(typeof(PerformanceCalendar).GetProperty("ReadFailure")?.GetValue(calendar) as string));
+    });
+
+    /// <summary>#13806: the rows of a comparison ran only in the baseline, so while the next answer is read the strip still says that the range has no data.</summary>
+    [Fact]
+    public void AComparisonOfGoneRows_KeepsTheStripsSentence_WhileTheNextAnswerIsRead() => RunThemed(async () =>
+    {
+        DataGrid plain = new(), comparison = new();
+        TextBlock banner = new(), message = new(), stripMessage = new() { Text = "No data in this range." };
+        var stripNote = new Border();
+        var panel = new ComparisonPanel(plain, comparison, banner, message, stripMessage, stripNote);
+        var choice = ComparisonChoice.Of(1, TimeRangePresets.Find("4h")!, null, null);
+        panel.Show(new(choice, Day, Day.AddHours(4)), "banner");
+        panel.UpdateData(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 0, BaselineExecutionCount = 5 } }, "banner");
+
+        panel.Show(new(choice, Day.AddMinutes(1), Day.AddHours(4).AddMinutes(1)), "banner");
+        await SettleAsync();
+        Assert.Equal(Visibility.Visible, stripNote.Visibility);
     });
 
     /// <summary>#13010: the pick has drawn and waits for its comparison when a load fails and empties the grid.</summary>
