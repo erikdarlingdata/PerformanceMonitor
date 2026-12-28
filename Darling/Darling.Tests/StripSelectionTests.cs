@@ -255,7 +255,7 @@ public sealed class StripSelectionTests
         IReadOnlyList<(double, double)> Hourly(DateTime rangeEnd, double lastGoodMinutesAgo)
         {
             var last = rangeEnd.AddMinutes(-lastGoodMinutesAgo);
-            List<DateTime> looked = [last.AddHours(-2), last.AddHours(-1), last];
+            List<DateTime> looked = [.. Enumerable.Range(0, 5).Select(i => last.AddHours(i - 4))];
             return EventSeries.UnwatchedSpans([new StripRuns(looked, [.. looked, rangeEnd.AddMinutes(-1)])], looked[0], rangeEnd);
         }
 
