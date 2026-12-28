@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
@@ -24,19 +25,30 @@ public sealed class LockedConnection : IDisposable, IAsyncDisposable
     private readonly IDisposable _lock;
     private readonly Action? _commandCreated;
     private readonly CancellationToken _scope;
-    private readonly List<CancellationTokenRegistration> _registrations = new();
+    private readonly CancellationTokenRegistration _scopeStop;
+
+    /* Guards the fields below, and holds the connection open while an interrupt is sent. Never held across a statement: the UI thread takes it. */
+    private readonly object _stopGate = new();
+    private readonly HashSet<DuckDBCommand> _liveCommands = new();
+    private Timer? _interruptAgain;
     private bool _disposed;
+
+    private static readonly TimeSpan InterruptInterval = TimeSpan.FromMilliseconds(50);
 
     /// <param name="commandCreated">Test seam (#9195): called once per command this connection creates, so a test can count the
     /// statements a read issues without timing it. Null in the shipped app.</param>
-    /// <param name="scope">#11847: the refresh pass's token the read opened under (<c>ReadScope</c>). Every command this connection
-    /// creates is interrupted when it fires. <c>default</c> (no scope) registers nothing.</param>
+    /// <param name="scope">#11847: the refresh pass's token the read opened under (<c>ReadScope</c>). When it fires, the
+    /// connection's commands are interrupted until they are disposed, and it creates no more. <c>default</c> (no scope) registers nothing.</param>
     public LockedConnection(DuckDBConnection connection, IDisposable @lock, Action? commandCreated = null, CancellationToken scope = default)
     {
         _connection = connection;
         _lock = @lock;
         _commandCreated = commandCreated;
         _scope = scope;
+        if (scope.CanBeCanceled)
+        {
+            _scopeStop = scope.Register(static state => ((LockedConnection)state!).Stop(), this);
+        }
     }
 
     /// <summary>
@@ -47,69 +59,109 @@ public sealed class LockedConnection : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Creates a command on the underlying connection.
-    /// This is the only method callers need — all 50 call sites use CreateCommand() exclusively.
+    /// This is the only method callers need.
     /// </summary>
+    /// <exception cref="OperationCanceledException">The scope was stopped, so the read's next statement must not run (#13933).</exception>
     public DuckDBCommand CreateCommand()
     {
         _commandCreated?.Invoke();
-        var command = _connection.CreateCommand();
-        if (_scope.CanBeCanceled)
+        if (!_scope.CanBeCanceled)
         {
-            /* #11847: the scope's cancel reaches the statement the command is running, through duckdb_interrupt, so a superseded pass's
-               read stops and releases the read lock instead of running to the end. The registration is released with the command. */
-            var registration = _scope.Register(static state =>
-            {
-                try
-                {
-                    ((DuckDBCommand)state!).Cancel();
-                }
-                catch (Exception)
-                {
-                    /* The callback runs inside the canceller's Cancel() call (the coordinator's, on the UI thread). A command that was
-                       disposed or has nothing running must not turn that call into a throw. */
-                }
-            }, command);
-            lock (_registrations)
-            {
-                _registrations.Add(registration);
-            }
-
-            command.Disposed += (_, _) => registration.Dispose();
+            return _connection.CreateCommand();
         }
 
-        return command;
+        lock (_stopGate)
+        {
+            _scope.ThrowIfCancellationRequested();
+            var command = _connection.CreateCommand();
+            _liveCommands.Add(command);
+            command.Disposed += (_, _) => Release(command);
+            return command;
+        }
+    }
+
+    /// <summary>
+    /// #11847: the scope's cancel interrupts the running statement, so a superseded read releases the read lock. DuckDB clears the
+    /// interrupt when a statement begins, so it is sent again until no command is left (#13933). Runs inside the canceller's
+    /// Cancel() call, on the UI thread for the coordinator's.
+    /// </summary>
+    private void Stop()
+    {
+        lock (_stopGate)
+        {
+            if (_disposed || _liveCommands.Count == 0)
+            {
+                return;
+            }
+
+            _interruptAgain = new Timer(static state => ((LockedConnection)state!).Interrupt(), this, InterruptInterval, InterruptInterval);
+        }
+
+        Interrupt();
+    }
+
+    /// <summary>Interrupts the connection's statement while a command of this connection is alive. Never throws: it runs in the canceller's
+    /// call or on a timer thread.</summary>
+    private void Interrupt()
+    {
+        lock (_stopGate)
+        {
+            try
+            {
+                /* The interrupt is the connection's, so one command's Cancel is enough. */
+                _liveCommands.FirstOrDefault()?.Cancel();
+            }
+            catch (Exception)
+            {
+                /* A connection that is no longer open has no statement to stop. */
+            }
+        }
+    }
+
+    private void Release(DuckDBCommand command)
+    {
+        lock (_stopGate)
+        {
+            if (_liveCommands.Remove(command) && _liveCommands.Count == 0)
+            {
+                EndInterrupts();
+            }
+        }
+    }
+
+    private void EndInterrupts()
+    {
+        _interruptAgain?.Dispose();
+        _interruptAgain = null;
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        ReleaseRegistrations();
+        if (!TryBeginDispose()) return;
         _connection.Dispose();
         _lock.Dispose();
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
-        ReleaseRegistrations();
+        if (!TryBeginDispose()) return;
         await _connection.DisposeAsync();
         _lock.Dispose();
     }
 
-    /// <summary>#11847: a command's registration is released with the command, and whatever a command that never raised
-    /// <c>Disposed</c> left is released here, before the connection goes, so a late cancel never reaches a closed connection.</summary>
-    private void ReleaseRegistrations()
+    /// <summary>Ends the interrupts before the connection goes, so a late stop never reaches a closed connection. False when already disposed.</summary>
+    private bool TryBeginDispose()
     {
-        lock (_registrations)
+        lock (_stopGate)
         {
-            foreach (var registration in _registrations)
-            {
-                registration.Dispose();
-            }
-
-            _registrations.Clear();
+            if (_disposed) return false;
+            _disposed = true;
+            _liveCommands.Clear();
+            EndInterrupts();
         }
+
+        /* Outside the gate: this waits for a stop that is running, and that stop takes the gate. */
+        _scopeStop.Dispose();
+        return true;
     }
 }
