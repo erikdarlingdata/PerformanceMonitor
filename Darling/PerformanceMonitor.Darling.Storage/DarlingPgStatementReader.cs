@@ -730,8 +730,7 @@ public static class DarlingPgStatementReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            /* Same value on every row by construction (OVER () with no partition); reading it on each is
-               cheaper than a branch and the last write wins with the same number. */
+            /* The rank statement's total and WAL flag, the same on every row. */
             windowTotalExecTimeMs = reader.IsDBNull(15) ? 0 : reader.GetInt64(15);
             windowReportsWal = reader.IsDBNull(24) || reader.GetBoolean(24);
             rows.Add(ReadRow(reader));
