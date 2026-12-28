@@ -440,7 +440,7 @@ public static class DarlingPgStatementReader
 
     /// <summary>The window total over the kept keys and the WAL flag over every key, so a statement that is not on the page still counts (#12244).</summary>
     private const string RankTotalsSql =
-        "coalesce(CAST(SUM(total_ms) FILTER (WHERE is_kept) OVER () AS bigint), 0) AS window_total_exec_time_ms, bool_or(reports_wal) OVER () AS window_reports_wal";
+        "CAST(SUM(CASE WHEN is_kept THEN total_ms ELSE 0 END) OVER () AS bigint) AS window_total_exec_time_ms, bool_or(reports_wal) OVER () AS window_reports_wal";
 
     /// <summary>
     /// The rows of the kept keys, over <c>pg_statement_stats AS p</c>. The ANY is implied by the pair test and is there for the scan,
