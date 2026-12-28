@@ -353,7 +353,7 @@ raw_points AS
            stored an end (collected before the column); the rated step below then falls back to the spacing
            to the previous point. Computed here, where the end can still be aggregated per point. */
         extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))) AS own_interval_seconds,
-        /* #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was. */
+        /* #13895: the shortest covered time of the databases whose interval was not read after its end or that holds a part of a skipped range (#13927). NULL when there is none. */
         MIN(open_covered_seconds) AS open_covered_seconds
     FROM per_database
     GROUP BY point_time
@@ -437,7 +437,7 @@ SELECT
     /* #8073: the point's stored executions (an hour's sum on the rollup arm, the interval's on the raw arms), a count
        the store holds whether or not the point's length is knowable. */
     CAST(stored_executions AS bigint) AS execution_count,
-    /* #8575: the shortest time an open interval's rates cover, null on a closed interval and on every rollup point. */
+    /* #8575: the shortest time a partial interval's rates cover, null on any other and on every rollup point. */
     covered_seconds,
     /* #11187: the interval's stored end, null on a rollup point (an hour bucket, not a Query Store interval) and on a point that stored none. */
     interval_end

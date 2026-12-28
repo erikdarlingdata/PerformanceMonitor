@@ -77,7 +77,7 @@ internal static class DarlingTrendReader
         /// <summary>#8575: set only on a Query Store point whose interval no good run has read after its end (#13895): the shortest time,
         /// in seconds, that an open database's totals cover: from the interval's start to the newest stored row or the last read of the running
         /// interval, whichever is later. Each database is rated over its own time, and the rates are null when this is under
-        /// <see cref="DarlingMcpTrendTools.PartialIntervalMinSeconds"/>. Null on a closed interval, a rollup point and every plan-cache point.</summary>
+        /// <see cref="DarlingMcpTrendTools.PartialIntervalMinSeconds"/>. Null on an interval that is not partial, a rollup point and every plan-cache point.</summary>
         public double? PartialCoveredSeconds { get; init; }
 
         /// <summary>#11187: set only on a raw Query Store point: the stored end of its interval (naive UTC, as <see cref="CollectionTime"/>
@@ -1128,7 +1128,7 @@ internal static class DarlingTrendReader
                     extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
                     extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
                 ) AS interval_seconds,
-                /* #13895: the shortest covered time of the databases whose interval was not read after its end. NULL when every one was. */
+                /* #13895: the shortest covered time of the databases whose interval was not read after its end or that holds a part of a skipped range (#13927). NULL when there is none. */
                 MIN(open_covered_seconds) AS open_covered_seconds
             FROM per_database
             GROUP BY point_time
@@ -1153,7 +1153,7 @@ internal static class DarlingTrendReader
             CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
             /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
             CAST(stored_executions AS bigint) AS execution_count,
-            /* #8575: the shortest time an open interval's rates cover, null on a closed one. */
+            /* #8575: the shortest time a partial interval's rates cover, null on any other. */
             covered_seconds,
             /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
             interval_end
@@ -1449,7 +1449,7 @@ internal static class DarlingTrendReader
                 /* An unbucketed point is its own single interval: no peak finer than itself to report, and at
                    most one unrated collection — itself. */
                 UnratedCollections = reader.IsDBNull(1) ? 1 : 0,
-                /* #8575: the open interval's covered seconds, the statement's last column; null on a closed one. */
+                /* #8575: a partial interval's covered seconds, the statement's last column; null on any other. */
                 PartialCoveredSeconds = reader.FieldCount > 4 && !reader.IsDBNull(4) ? Convert.ToDouble(reader.GetValue(4)) : null,
                 /* #11187: the interval's stored end, the statement's last column; null where the point stored none and on a rollup point. */
                 IntervalEnd = reader.FieldCount > 5 && !reader.IsDBNull(5) ? reader.GetDateTime(5) : null,

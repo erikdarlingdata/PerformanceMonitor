@@ -2198,9 +2198,9 @@ public class QueryTrendPoint
     /// Null on an unbucketed point, which is its own single collection — unrated or not, per <see cref="HasRate"/>.</summary>
     public long? UnratedInBucket { get; set; }
 
-    /// <summary>#8575: set only on a Query Store point whose interval no good run has read after its end (#13895): the shortest time,
+    /// <summary>#8575: set only on a Query Store point whose interval no good run has read after its end (#13895) or that holds a part of a skipped range (#13927): the shortest time,
     /// in seconds, that an open database's totals cover: from the interval's start to the newest stored row or the last read of the running interval,
-    /// whichever is later. Each database is rated over its own time, and the rates are null when this is under 60 seconds. Null on a closed interval and
+    /// whichever is later. Each database is rated over its own time, and the rates are null when this is under 60 seconds. Null on any other interval and
     /// on every other trend. Darling's twin is <c>QueryDurationTrendPoint.PartialCoveredSeconds</c>.</summary>
     public double? PartialCoveredSeconds { get; set; }
 

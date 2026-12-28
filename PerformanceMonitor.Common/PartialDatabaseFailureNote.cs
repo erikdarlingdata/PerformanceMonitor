@@ -97,6 +97,10 @@ public static class PartialDatabaseFailureNote
     /// <summary>SQL, for PostgreSQL and DuckDB, for the list of names in the note <paramref name="note"/>, separated by a comma and a space. Empty when it has none.</summary>
     public static string NamesSql(string note) => $"split_part(split_part(COALESCE({note}, ''), '{Marker} (', 2), '{NamesEnd}', 1)";
 
+    /// <summary>#13927: SQL, for PostgreSQL and DuckDB, that is true when the note in <c>error_message</c> names every database that failed, so
+    /// <see cref="DoesNotNameSql"/> can be trusted.</summary>
+    public static readonly string NamesAllSql = $"{NamesSql("error_message")} NOT LIKE '%, and % more'";
+
     private const string NamesEnd = ") - any rows this cycle";
 
     /// <summary>Reads "&lt;failed&gt; of &lt;total&gt;" ending at <paramref name="end"/> (the index of the space

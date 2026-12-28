@@ -218,9 +218,50 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
     }
 
     /// <summary>
-    /// #13927: per database, the ranges a run skipped after a pause and the backfill has not read yet.
+    /// #13927: per database, the ranges a run skipped after a pause and the backfill has not read yet. A hole starts at the database's last execution, and the runs
+    /// before the pause read on from there, so a range starts at the last of them. Ranges that no interval of the answer can reach are left out.
     /// </summary>
-    private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadQueryStoreHolesAsync(LockedConnection connection, int serverId)
+    private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadQueryStoreHolesAsync(LockedConnection connection, int serverId, DateTime start, DateTime end)
+    {
+        var holes = (await ReadStoredHolesAsync(connection, serverId)).Where(hole => hole.To > start.AddDays(-1) && hole.From < end.AddDays(1)).ToList();
+        if (holes.Count == 0)
+        {
+            return holes;
+        }
+
+        var runs = new List<(DateTime Start, DateTime End, bool Good, string? Note)>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = $@"
+SELECT collection_time, collection_time + to_milliseconds(COALESCE(duration_ms, 0)), COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.NamesAllSql}, false), error_message
+FROM v_collection_log
+WHERE server_id = $1
+AND   collector_name = 'query_store'
+AND   collection_time > $2
+AND   collection_time <= $3
+ORDER BY collection_time";
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            command.Parameters.Add(new DuckDBParameter { Value = holes.Min(hole => hole.From) });
+            command.Parameters.Add(new DuckDBParameter { Value = holes.Max(hole => hole.From) + WatermarkPolicy.MaxCatchup });
+            using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                runs.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetBoolean(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
+            }
+        }
+
+        /* The last run before the first that did not read the database. A run a catch-up after the last execution makes a hole itself, so none later counts. The
+           log's time is just before the time that run reads back from, so its end is what counts. */
+        return holes.Select(hole =>
+        {
+            var read = runs.SkipWhile(run => run.Start <= hole.From)
+                .TakeWhile(run => run.End <= hole.From + WatermarkPolicy.MaxCatchup && run.Good && !PartialDatabaseFailureNote.NamedDatabases(run.Note).Contains(hole.Database))
+                .LastOrDefault();
+            return read.Start > hole.From ? (hole.Database, read.Start, hole.To) : hole;
+        }).Where(hole => hole.Item2 < hole.To).ToList();
+    }
+
+    private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadStoredHolesAsync(LockedConnection connection, int serverId)
     {
         using var command = connection.CreateCommand();
         command.CommandText = @"
@@ -240,7 +281,7 @@ AND   starts_with(state_key, $3)";
             if (QueryStoreBackfillState.TryDecodeHoles(reader.IsDBNull(1) ? null : reader.GetString(1), out var ranges))
             {
                 var database = reader.GetString(0)[QueryStoreBackfillState.HoleKeyPrefix.Length..];
-                holes.AddRange(ranges.Select(range => (database, range.FromUtc, range.ToUtc)));
+                holes.AddRange(ranges.Select(range => (database, DateTime.SpecifyKind(range.FromUtc, DateTimeKind.Unspecified), DateTime.SpecifyKind(range.ToUtc, DateTimeKind.Unspecified))));
             }
         }
 
@@ -256,7 +297,7 @@ AND   starts_with(state_key, $3)";
         {
             var index = firstIndex + values.Count;
             rows.Add(string.Create(CultureInfo.InvariantCulture, $"(${index}, CAST(${index + 1} AS TIMESTAMP), CAST(${index + 2} AS TIMESTAMP))"));
-            values.AddRange([database, DateTime.SpecifyKind(from, DateTimeKind.Unspecified), DateTime.SpecifyKind(to, DateTimeKind.Unspecified)]);
+            values.AddRange([database, from, to]);
         }
 
         return rows.Count == 0

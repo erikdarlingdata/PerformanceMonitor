@@ -18,10 +18,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <para>A run stores no row for a database with nothing new, and leaves the running interval out when it read it less than
 /// <see cref="QueryStoreOpenIntervalState.RefreshEvery"/> before. The stamp of <see cref="QueryStoreOpenIntervalState"/> says when the last run that read it
 /// began. A database without a stamp, such as one read from a replica, was read at most that long before the last good run began.</para>
-/// <para>#13927: after a pause a run reads at most <see cref="WatermarkPolicy.MaxCatchup"/> back. An interval that ended in the skipped range is open while the
-/// hole of <see cref="QueryStoreBackfillState"/> holds its end, and is covered to its newest stored row. One whose start is in a hole was read after its end, but
-/// without the plans that last ran in the hole, so it is marked and rated over its whole length. A hole inside one interval marks nothing: a database that only
-/// went idle has one too.</para>
+/// <para>#13927: after a pause a run reads at most <see cref="WatermarkPolicy.MaxCatchup"/> back. The skipped range is the hole of
+/// <see cref="QueryStoreBackfillState"/> from the last run before the pause on. An interval that ended in it is open until the backfill has read its end. One
+/// that ended later was read after its end, but without the plans that last ran in the range, so it is marked and rated over its whole length.</para>
 /// </summary>
 public static class QueryStoreTrendOpenInterval
 {
@@ -117,10 +116,11 @@ open_reads AS MATERIALIZED
 ),
 holes AS MATERIALIZED
 (
-    /* #13927: per database, the ranges a run skipped and the backfill has not read yet. A malformed part voids the value, as in QueryStoreBackfillState.TryDecodeHoles. */
+    /* #13927: per database, the ranges a run skipped and the backfill has not read yet. A malformed part voids the value, as in QueryStoreBackfillState.TryDecodeHoles.
+       A hole starts at the database's last execution, and the runs before the pause read on from there. */
     SELECT
         v.name,
-        range_agg(CASE WHEN v.from_time < v.to_time THEN tsrange(v.from_time, v.to_time, '(]') END) AS ranges
+        range_agg(CASE WHEN GREATEST(v.from_time, l.began) < v.to_time THEN tsrange(GREATEST(v.from_time, l.began), v.to_time, '(]') END) AS ranges
     FROM
     (
         SELECT
@@ -133,6 +133,27 @@ holes AS MATERIALIZED
         AND   c.collector_name = '{QueryStoreBackfillState.StateCollectorName}'
         AND   starts_with(c.state_key, '{QueryStoreBackfillState.HoleKeyPrefix}')
     ) AS v
+    LEFT JOIN LATERAL
+    (
+        /* The last run before the first that did not read the database. A run a catch-up after the last execution makes a hole itself, so none later counts. */
+        SELECT MAX(q.began) AS began
+        FROM
+        (
+            SELECT
+                r.collection_time - COALESCE(r.duration_ms, 0) * interval '1 millisecond' - interval '1 minute' AS began,
+                bool_and(COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.DoesNotNameSql("v.name")} AND {PartialDatabaseFailureNote.NamesAllSql}, false))
+                    OVER (ORDER BY r.collection_time) AS all_read
+            FROM collect.collection_log AS r
+            WHERE r.server_id = $1
+            AND   r.collector_name = 'query_store'
+            AND   r.collection_time > v.from_time
+            AND   r.collection_time <= v.from_time + interval '{CatchupMinutes} minutes'
+            /* No interval of the answer reaches a hole outside these days. */
+            AND   v.to_time > $2 - interval '1 day'
+            AND   v.from_time < $3 + interval '1 day'
+        ) AS q
+        WHERE q.all_read
+    ) AS l ON true
     GROUP BY v.name
     HAVING bool_and(COALESCE(v.from_time < v.to_time, false))
 )
@@ -155,7 +176,7 @@ per_database AS
         /* A numeric product takes the decimals of both factors, and a rate with 26 of them is too wide for a .NET decimal. */
         CASE WHEN w.rated_seconds > 0 AND w.rated_seconds <> w.longest_seconds THEN w.duration_ms::double precision * w.longest_seconds / w.rated_seconds ELSE w.duration_ms END AS duration_ms,
         CASE WHEN w.rated_seconds > 0 AND w.rated_seconds <> w.longest_seconds THEN w.executions::double precision * w.longest_seconds / w.rated_seconds ELSE w.executions END AS executions,
-        CASE WHEN w.covered_seconds < w.own_seconds OR w.starts_in_hole THEN w.rated_seconds END AS open_covered_seconds
+        CASE WHEN w.covered_seconds < w.own_seconds OR w.reaches_hole THEN w.rated_seconds END AS open_covered_seconds
     FROM
     (
         SELECT
@@ -168,11 +189,13 @@ per_database AS
                 d.*,
                 extract(epoch FROM (date_trunc('second', d.interval_end_time_utc) - date_trunc('second', d.point_time))) AS own_seconds,
                 /* NULL for an interval that was read after its end. With no known read an interval is over at its end. GREATEST leaves a NULL out.
-                   No run read the end of one in a hole, so there the reads say nothing. */
+                   No run read the end of one in a hole, so there only the last read before the hole counts. */
                 CASE WHEN d.in_hole OR d.interval_end_time_utc > GREATEST(COALESCE(d.last_read, now() AT TIME ZONE 'UTC'), d.open_read)
                      THEN extract(epoch FROM
                      (
-                         date_trunc('second', CASE WHEN d.in_hole THEN d.snapshot_time ELSE GREATEST(d.snapshot_time, d.open_read, d.last_read - interval '{RefreshMinutes} minutes') END)
+                         date_trunc('second', CASE WHEN d.in_hole
+                             THEN GREATEST(d.snapshot_time, (SELECT MAX(lower(u.hole)) FROM unnest(d.ranges) AS u(hole) WHERE u.hole @> d.interval_end_time_utc) - interval '{RefreshMinutes} minutes')
+                             ELSE GREATEST(d.snapshot_time, d.open_read, d.last_read - interval '{RefreshMinutes} minutes') END)
                          - date_trunc('second', d.point_time)
                      ))
                 END AS covered_seconds
@@ -183,9 +206,9 @@ per_database AS
                     g.*,
                     COALESCE(f.began, (SELECT began FROM read_through)) AS last_read,
                     o.began AS open_read,
+                    h.ranges,
                     COALESCE(multirange_contains_elem(h.ranges, g.interval_end_time_utc), false) AS in_hole,
-                    /* The ranges are (from, to], and a start counts in [from, to). */
-                    COALESCE(multirange_contains_elem(h.ranges, g.point_time + interval '1 microsecond'), false) AS starts_in_hole
+                    COALESCE(h.ranges && CASE WHEN g.point_time < g.interval_end_time_utc THEN tsrange(g.point_time, g.interval_end_time_utc, '()') END, false) AS reaches_hole
                 FROM
                 (
                     SELECT
@@ -215,6 +238,8 @@ per_database AS
         var text = $"split_part({hole}, '|', {part})";
         return $"CASE WHEN {hole} ~ '^{Time}[|]{Time}$' AND pg_input_is_valid({text}, 'timestamp') THEN {text}::timestamp END";
     }
+
+    private static string CatchupMinutes => WatermarkPolicy.MaxCatchup.TotalMinutes.ToString(CultureInfo.InvariantCulture);
 
     private static string RefreshMinutes => QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes.ToString(CultureInfo.InvariantCulture);
 }

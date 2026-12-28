@@ -228,7 +228,7 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
     /// <summary>
     /// #13927: collection stopped at 11:10 and began again at 14:00, one hour back. The 11:00 hour is partial while a hole of the database holds its end, whatever
     /// the later runs and the stamp say, and whole once the hole is cut below its end. The hours before and after the hole, and a database without one, are whole.
-    /// An hour that began in the hole is partial over its whole length, and a hole inside one hour marks nothing.
+    /// An hour that holds only a part of the hole that is before its end is partial over its whole length.
     /// </summary>
     [Fact]
     public Task AnIntervalThatEndedInARecordedHole_IsPartial_UntilTheHoleIsCutBelowItsEnd() => WithStoreAsync(async (connection, postgres, ct) =>
@@ -247,11 +247,11 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         await LogRunAsync(connection, ct, resumed.AddMinutes(5), "SUCCESS");
         await StampAsync(connection, ct, Db, StampOf(resumed.AddMinutes(4)));
 
-        async Task AssertHourAsync(string? hole, bool partial, bool lastPartial = false)
+        async Task AssertHourAsync(string? hole, bool partial, bool lastPartial = false, double? wholeCovered = null)
         {
             await HoleAsync(connection, ct, Db, hole);
             await AssertEveryStatementAsync(postgres, Newest.AddHours(-1), resumed, ct,
-                (1, null, 3600), (partial ? 1 + 2 : 7800 / 3600d, partial ? 600 : null, 7800), (1, lastPartial ? 3600 : null, 3600));
+                (1, null, 3600), (partial ? 1 + 2 : 7800 / 3600d, partial ? 600 : wholeCovered, 7800), (1, lastPartial ? 3600 : null, 3600));
         }
 
         var to = resumed.AddHours(-1);
@@ -262,12 +262,43 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         await AssertHourAsync(HoleOf(stopped, end), partial: true);
         await AssertHourAsync(HoleOf(stopped, to.AddMinutes(55)), partial: true, lastPartial: true);
         await AssertHourAsync(HoleOf(to, to.AddMinutes(55)), partial: false, lastPartial: true);
-        await AssertHourAsync(HoleOf(to.AddMinutes(1), to.AddMinutes(55)), partial: false);
+        await AssertHourAsync(HoleOf(to.AddMinutes(1), to.AddMinutes(55)), partial: false, lastPartial: true);
+        await AssertHourAsync(HoleOf(stopped, end.AddSeconds(-1)), partial: false, wholeCovered: 3600);
 
-        foreach (var whole in new[] { HoleOf(stopped, end.AddSeconds(-1)), HoleOf(end, to), hole + ",x", hole + "," + HoleOf(to, stopped), hole.Replace("2026-03-10", "2026-02-30", StringComparison.Ordinal), null })
+        foreach (var whole in new[] { HoleOf(end, to), hole + ",x", hole + "," + HoleOf(to, stopped), hole.Replace("2026-03-10", "2026-02-30", StringComparison.Ordinal), null })
         {
             await AssertHourAsync(whole, partial: false);
         }
+    });
+
+    /// <summary>
+    /// #13927: a database whose last work was at 11:10 was still read by the runs until collection stopped, so the 11:00 hour is covered to half an hour before the
+    /// last of them, and whole when that one began after 12:00. A run from the first that failed on the database on does not count, also when its note leaves names out.
+    /// </summary>
+    [Theory]
+    [InlineData(Db)]
+    [InlineData("A, B, C, and 2 more")]
+    public Task AnIntervalThatEndedInAHole_IsCoveredByTheLastRunBeforeThePause(string failed) => WithStoreAsync(async (connection, postgres, ct) =>
+    {
+        var stopped = Newest.AddMinutes(10);
+        var end = Newest.AddHours(1);
+        await SeedAsync(connection, ct, stopped, 96, Newest, 600, 1000);
+        await SeedAsync(connection, ct, end.AddMinutes(1), 97, Newest, 7200, 1000, "Other");
+        await CopyToIntervalTableAsync(connection, ct);
+        await LogRunAsync(connection, ct, Newest.AddMinutes(185), "SUCCESS");
+        await HoleAsync(connection, ct, Db, HoleOf(stopped, end.AddHours(1)));
+
+        Task AssertHourAsync(double perSecond, double? covered) => AssertEveryStatementAsync(postgres, Newest, end, ct, (perSecond, covered, 7800));
+
+        await AssertHourAsync(1 + 2, 600);
+        /* Ended at 11:51:01, so it began at 11:50. */
+        await LogRunAsync(connection, ct, Newest.AddMinutes(51).AddSeconds(1), "SUCCESS");
+        await AssertHourAsync(0.5 + 2, 1200);
+        await LogRunAsync(connection, ct, end.AddMinutes(6), "SUCCESS");
+        await AssertHourAsync(7800 / 3600d, null);
+        await LogRunAsync(connection, ct, Newest.AddMinutes(55), "SUCCESS",
+            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, failed, "refused"));
+        await AssertHourAsync(0.5 + 2, 1200);
     });
 
     /// <summary>#13927: a stamp later than now is no read, as for the collector, so it does not close the interval that the last run left open.</summary>

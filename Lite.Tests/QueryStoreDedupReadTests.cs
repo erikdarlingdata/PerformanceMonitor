@@ -1315,7 +1315,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     /// <summary>
     /// #13927: collection stopped at 11:10 and began again at 14:00, one hour back. The 11:00 hour is partial while a hole of the database holds its end, whatever
     /// the later runs and the stamp say, and whole once the hole is cut below its end. The hours before and after the hole, and a database without one, are whole.
-    /// An hour that began in the hole is partial over its whole length, and a hole inside one hour marks nothing.
+    /// An hour that holds only a part of the hole that is before its end is partial over its whole length.
     /// </summary>
     [Fact]
     public async Task QueryStoreDurationTrend_AnIntervalThatEndedInARecordedHole_IsPartial_UntilTheHoleIsCutBelowItsEnd()
@@ -1331,11 +1331,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await LogQueryStoreRunAsync(resumed.AddMinutes(4), "SUCCESS");
         await StampAsync(Db, StampOf(resumed.AddMinutes(4)));
 
-        async Task AssertHourAsync(string hole, bool partial, bool lastPartial = false)
+        async Task AssertHourAsync(string hole, bool partial, bool lastPartial = false, double? wholeCovered = null)
         {
             await StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + Db, hole);
             await AssertTrendAsync(newest.AddHours(-1), resumed,
-                (1, null, 3600), (partial ? 1 + 2 : 7800 / 3600d, partial ? 600 : null, 7800), (1, lastPartial ? 3600 : null, 3600));
+                (1, null, 3600), (partial ? 1 + 2 : 7800 / 3600d, partial ? 600 : wholeCovered, 7800), (1, lastPartial ? 3600 : null, 3600));
         }
 
         var to = resumed.AddHours(-1);
@@ -1346,10 +1346,42 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(stopped, end), partial: true);
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(stopped, to.AddMinutes(55)), partial: true, lastPartial: true);
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(to, to.AddMinutes(55)), partial: false, lastPartial: true);
-        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(to.AddMinutes(1), to.AddMinutes(55)), partial: false);
-        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(stopped, end.AddSeconds(-1)), partial: false);
+        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(to.AddMinutes(1), to.AddMinutes(55)), partial: false, lastPartial: true);
+        await AssertHourAsync(QueryStoreBackfillState.EncodeHole(stopped, end.AddSeconds(-1)), partial: false, wholeCovered: 3600);
         await AssertHourAsync(QueryStoreBackfillState.EncodeHole(end, to), partial: false);
         await AssertHourAsync(hole + ",x", partial: false);
+    }
+
+    /// <summary>
+    /// #13927: a database whose last work was at 11:10 was still read by the runs until collection stopped, so the 11:00 hour is covered to half an hour before the
+    /// last of them, and whole when that one began after 12:00. A run from the first that failed on the database on does not count, also when its note leaves names out.
+    /// The run that made the hole does not count either, though the log has it a moment before the time it read back from.
+    /// </summary>
+    [Theory]
+    [InlineData(Db)]
+    [InlineData("A, B, C, and 2 more")]
+    public async Task QueryStoreDurationTrend_AnIntervalThatEndedInAHole_IsCoveredByTheLastRunBeforeThePause(string failed)
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        var stopped = newest.AddMinutes(10);
+        var end = newest.AddHours(1);
+        await SeedTrendAsync(stopped, 8801, newest, 600, Db);
+        await SeedTrendAsync(end.AddMinutes(1), 8802, newest, 7200, "Other");
+        await LogQueryStoreRunAsync(newest.AddHours(3), "SUCCESS");
+        await StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + Db, QueryStoreBackfillState.EncodeHole(stopped, end.AddHours(1)));
+
+        Task AssertHourAsync(double perSecond, double? covered) => AssertTrendAsync(newest, end, (perSecond, covered, 7800));
+
+        await AssertHourAsync(1 + 2, 600);
+        await LogQueryStoreRunAsync(stopped.AddHours(1).AddMilliseconds(-1), "SUCCESS");
+        await AssertHourAsync(1 + 2, 600);
+        await LogQueryStoreRunAsync(newest.AddMinutes(50), "SUCCESS");
+        await AssertHourAsync(0.5 + 2, 1200);
+        await LogQueryStoreRunAsync(end.AddMinutes(5), "SUCCESS");
+        await AssertHourAsync(7800 / 3600d, null);
+        await LogQueryStoreRunAsync(newest.AddMinutes(55), "SUCCESS",
+            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, failed, "refused"));
+        await AssertHourAsync(0.5 + 2, 1200);
     }
 
     /// <summary>#13927: a stamp later than now is no read, as for the collector, so it does not close the interval that the last run left open.</summary>
