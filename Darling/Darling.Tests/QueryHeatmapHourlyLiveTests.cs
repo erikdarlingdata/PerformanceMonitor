@@ -753,20 +753,21 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
             At(31, "0xW", 900, Shell), At(31, "0xWDIM", 850, digest: DigestOf("shell")), At(32, "0xNEXT", 800, digest: DimDigest), At(32, "0xLOW", 10, "SELECT low"),
             At(41, "0xW", 900, Shell), At(41, "0xNOTEXT", 800), At(42, "0xLOW", 10, "SELECT low"),
             At(51, "0xW", 900, Shell),
+            At(1, "0x0000000000000000", 900, Shell), At(2, "0x0000000000000000", 800, "SELECT zero"),
         ];
         for (var h = 0; h < 7; h++)
         {
             await SeedHourAsync(connection, H8.AddHours(h), rows, ct);
         }
 
-        (int Minute, string Hash, long Count)[] expected = [(30, "0xNEXT", 4), (40, "0xNOTEXT", 3), (50, "0xW", 1)];
+        (int Minute, string Hash, long Count)[] expected = [(0, "0x0000000000000000", 1), (30, "0xNEXT", 4), (40, "0xNOTEXT", 3), (50, "0xW", 1)];
         async Task AssertNamedAsync(string? database)
         {
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
             var viewed = await ViewerCellsAsync(viewer, HeatmapMetric.Duration, database is null ? null : [database], ct);
             Assert.True(viewed.Count >= 15, $"{viewed.Count} cells");
             Assert.Equal(expected, viewed.Select(c => (c.TimeBin.Minute, c.Hash!, c.Count)).Distinct().Order());
-            Assert.All(viewed, c => Assert.Equal(c.Hash switch { "0xNEXT" => DimText, "0xW" => Shell, _ => "" }, c.Text));
+            Assert.All(viewed, c => Assert.Equal(c.Hash switch { "0xNEXT" => DimText, "0xW" => Shell, "0xNOTEXT" => "", _ => "SELECT zero" }, c.Text));
 
             var tool = await PerformanceMonitor.Darling.Service.Mcp.DarlingQueryHeatmapReader.GetQueryHeatmapAsync(
                 dataSource, ServerId, PerformanceMonitor.Darling.Service.Mcp.HeatmapMetric.Duration, ReadStart, ReadEnd, DatabaseFilter.One(database), 5, 5000, 80, ct);
@@ -787,9 +788,28 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
             await AssertNamedAsync(database);
         }
 
-        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_heatmap_hourly SET top_query_hash = '0xW', top_query_text = $1", Shell);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.query_heatmap_hourly SET top_query_hash = CASE WHEN top_query_hash LIKE '0x00%' THEN top_query_hash ELSE '0xW' END, top_query_text = $1", Shell);
         await AssertNamedAsync(null);
         await AssertNamedAsync("Alpha");
+
+        /* The lookup takes the newest 300 cells, and one that fails names none and leaves its transaction usable. */
+        List<(DateTime, int)> asked = [(H9.AddMinutes(30), 2)];
+        asked[0] = (asked[0].Item1, (await BuiltCellsAsync(connection, HeatmapMetric.Duration, H9, null, ct)).First(c => c.TimeBin.Minute == 30).BucketIndex);
+        asked.AddRange(Enumerable.Range(1, 299).Select(i => (H9.AddDays(1).AddMinutes(5 * i), 0)));
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var failures = new List<Exception>();
+        async Task<string[]> NamesAsync() =>
+            [.. (await QueryHeatmapNames.TryReadAsync(connection, transaction, ServerId, 0, null, 5, ReadStart, ReadEnd, asked, 30, failures.Add, ct)).Select(n => $"{n.Index} {n.Hash}")];
+        Assert.Equal(["0 0xNEXT"], await NamesAsync());
+        asked.Add((H9.AddDays(3), 0));
+        Assert.Empty(await NamesAsync());
+        Assert.Empty(failures);
+        asked.RemoveAt(300);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.query_text_dim RENAME TO query_text_dim_away");
+        Assert.Empty(await NamesAsync());
+        Assert.Single(failures);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE collect.query_text_dim_away RENAME TO query_text_dim");
+        Assert.Equal(["0 0xNEXT"], await NamesAsync());
     });
 
     /// <summary>An hour of the mid the build has not reached comes from raw, and the answer is the raw answer.</summary>

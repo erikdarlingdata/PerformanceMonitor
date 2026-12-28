@@ -392,6 +392,12 @@ internal static class DarlingQueryHeatmapReader
         return floor > startUtc ? floor : null;
     }
 
+    /// <summary>How many of a cell's ranked hashes the rollup read carries, so a cell topped by WAITFOR shells is named without a second ranking (#13812).</summary>
+    internal const int HashesPerCell = 5;
+
+    /// <summary>The magnitude buckets, so the most cells a bin has.</summary>
+    private const int MagnitudeBuckets = 7;
+
     /// <summary>One microsecond, the resolution of a PostgreSQL timestamp.</summary>
     private const long MicrosecondTicks = 10;
 
@@ -481,12 +487,11 @@ internal static class DarlingQueryHeatmapReader
     /// start.</para>
     /// <para>The rollup has no text: each winner takes its hash's newest raw row text, else <c>query_text_dim</c>. A hash
     /// whose raw rows aged out reads empty. <paramref name="shortAnswerReadsNoText"/> (a slice re-read wider when short)
-    /// probes text only when winners reach the cap. <paramref name="namesLast"/> adds $9, the hashes (WAITFOR shells) that name a cell
-    /// only when it holds no other (#13812).</para>
+    /// probes text only when winners reach the cap. The last column holds the cell's first <paramref name="hashesPerCell"/> hashes in
+    /// rank order, the winner's first (#13812).</para>
     /// </summary>
-    public static string BuildQueryHeatmapRollupSql(HeatmapMetric metric, string hourlyRelation, bool shortAnswerReadsNoText = false, bool namesLast = false)
+    public static string BuildQueryHeatmapRollupSql(HeatmapMetric metric, string hourlyRelation, bool shortAnswerReadsNoText = false, int hashesPerCell = HashesPerCell)
     {
-        var namesLastOrder = namesLast ? "(query_hash = ANY($9::text[])) IS TRUE, " : "";
         var textGate = shortAnswerReadsNoText ? "AND   (SELECT COUNT(*) FROM winners) >= $6" : "";
         var rawMetric = MetricExpression(metric);
         var hourlyMetric = metric == HeatmapMetric.Cpu
@@ -565,34 +570,51 @@ internal static class DarlingQueryHeatmapReader
                     time_bin,
                     bucket_index,
                     query_hash,
+                    hash_rn,
                     SUM(CASE WHEN hash_rn = 1 THEN 1 ELSE 0 END) OVER (PARTITION BY time_bin, bucket_index) AS query_count,
-                    /* A tie on the execution count is decided by the hash bytes, a NULL hash first: the viewer's rule (#10243), so a cell has one answer. */
-                    ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index ORDER BY {namesLastOrder}delta_execution_count DESC, query_hash COLLATE "C" DESC NULLS FIRST) AS rn
+                    /* A tie on the execution count is decided by the hash bytes, a NULL hash first: the viewer's rule (#10243), so a cell has one answer.
+                       Each hash's top row comes before all other rows, so the first places are the cell's first hashes. */
+                    ROW_NUMBER() OVER (PARTITION BY time_bin, bucket_index ORDER BY (hash_rn > 1), delta_execution_count DESC, query_hash COLLATE "C" DESC NULLS FIRST) AS rn
                 FROM hashed
             ),
             winners AS (
-                SELECT time_bin, bucket_index, query_count, query_hash
-                FROM ranked
-                WHERE rn = 1
-                ORDER BY time_bin DESC, bucket_index
-                LIMIT $6
+                SELECT c.time_bin, c.bucket_index, c.query_count, c.hashes, c.hashes[1] AS query_hash
+                FROM
+                (
+                    SELECT time_bin, bucket_index, query_count, ARRAY_AGG(query_hash ORDER BY rn) AS hashes
+                    FROM ranked
+                    WHERE rn <= {hashesPerCell}
+                    AND   hash_rn = 1
+                    GROUP BY time_bin, bucket_index, query_count
+                    ORDER BY time_bin DESC, bucket_index
+                    LIMIT $6
+                ) AS c
             )
             SELECT
                 w.time_bin,
                 w.bucket_index,
                 w.query_count,
                 w.query_hash AS top_query_hash,
-                COALESCE(l.query_text, d.query_text) AS top_query_text
+                COALESCE(l.query_text, d.query_text) AS top_query_text,
+                w.hashes
             FROM winners AS w
             LEFT JOIN LATERAL
+            {NewestTextLateral("w.query_hash", textGate)} AS l ON TRUE
+            LEFT JOIN query_text_dim AS d ON d.digest = l.query_text_digest
+            ORDER BY w.time_bin DESC, w.bucket_index
+            """;
+    }
+
+    /// <summary>The newest stored text of the hash <paramref name="hash"/> names, as a lateral subquery of at most one row. $1 is the server.</summary>
+    private static string NewestTextLateral(string hash, string gate) => $"""
             (
                 (
                     SELECT q.query_text, q.query_text_digest, q.collection_time
                     FROM query_stats AS q
-                    WHERE w.query_hash IS NOT NULL
-                    {textGate}
+                    WHERE {hash} IS NOT NULL
+                    {gate}
                     AND   q.server_id = $1
-                    AND   q.query_hash = w.query_hash
+                    AND   q.query_hash = {hash}
                     AND   (q.query_text IS NOT NULL OR EXISTS (SELECT 1 FROM query_text_dim AS d0 WHERE d0.digest = q.query_text_digest))
                     ORDER BY q.collection_time DESC
                     LIMIT 1
@@ -601,8 +623,8 @@ internal static class DarlingQueryHeatmapReader
                 (
                     SELECT q.query_text, q.query_text_digest, q.collection_time
                     FROM query_stats AS q
-                    WHERE w.query_hash IS NULL
-                    {textGate}
+                    WHERE {hash} IS NULL
+                    {gate}
                     AND   q.server_id = $1
                     AND   q.query_hash IS NULL
                     AND   (q.query_text IS NOT NULL OR EXISTS (SELECT 1 FROM query_text_dim AS d0 WHERE d0.digest = q.query_text_digest))
@@ -611,11 +633,34 @@ internal static class DarlingQueryHeatmapReader
                 )
                 ORDER BY collection_time DESC
                 LIMIT 1
-            ) AS l ON TRUE
-            LEFT JOIN query_text_dim AS d ON d.digest = l.query_text_digest
-            ORDER BY w.time_bin DESC, w.bucket_index
+            )
             """;
-    }
+
+    /// <summary>
+    /// #13812: names cells by the first of their ranked hashes whose text is no WAITFOR shell. A hash without a stored text counts as none.
+    /// $1 server_id, $4 the hashes of all cells one after the other in rank order, $2 and $3 each cell's first and last place in $4 (from 1).
+    /// A text is read only when every hash before it in the cell is a shell.
+    /// </summary>
+    internal static string BuildRollupNamesSql() => $"""
+            SELECT c.ord, n.query_hash, n.query_text
+            FROM unnest($2::integer[], $3::integer[]) WITH ORDINALITY AS c(first_place, last_place, ord)
+            INNER JOIN LATERAL
+            (
+                SELECT h.query_hash, x.query_text
+                FROM (SELECT g.place FROM generate_series(c.first_place, c.last_place) AS g(place) ORDER BY g.place OFFSET 0) AS p
+                CROSS JOIN LATERAL (SELECT ($4::text[])[p.place] AS query_hash OFFSET 0) AS h
+                LEFT JOIN LATERAL
+            {NewestTextLateral("h.query_hash", "")} AS l ON TRUE
+                CROSS JOIN LATERAL
+                (
+                    SELECT COALESCE(l.query_text, (SELECT d.query_text FROM query_text_dim AS d WHERE d.digest = l.query_text_digest)) AS query_text
+                    OFFSET 0
+                ) AS x
+                WHERE x.query_text IS NULL OR {WaitForText.Before}x.query_text{WaitForText.After}
+                ORDER BY p.place
+                LIMIT 1
+            ) AS n ON TRUE
+            """;
 
     /// <summary>
     /// #8570: <see cref="GetQueryHeatmapAsync"/> with the rollup route: whole hours from the rollup when
@@ -675,11 +720,12 @@ internal static class DarlingQueryHeatmapReader
     /// <summary>
     /// The bounded or whole read, with the test seams of <paramref name="hooks"/> (see <see cref="HeatmapReadHooks"/>). <paramref name="replyCut"/> set (#11967) is the cut the
     /// reply makes on the cells: only the cells it keeps have their whole text read (see <see cref="CompleteTextsAsync"/>), and the rows of the cells it drops are not for a reply.
+    /// <paramref name="namesFailed"/> gets the failure of a lookup of names in place of WAITFOR shells, which leaves the cells as they are (#13812).
     /// </summary>
     internal static async Task<HeatmapRead> GetQueryHeatmapRoutedAsync(
         NpgsqlDataSource postgres, RollupCoverage coverage, int serverId, HeatmapMetric metric, DateTime startUtc, DateTime endUtc,
         DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool boundTheRead, HeatmapReadHooks? hooks, HeatmapReplyCut? replyCut, CancellationToken cancellationToken,
-        bool deferWholeTexts = false)
+        bool deferWholeTexts = false, Action<Exception>? namesFailed = null)
     {
         var plan = PlanRollup(coverage, metric, bucketMinutes, startUtc, endUtc);
         var source = SourceOf(plan);
@@ -697,7 +743,7 @@ internal static class DarlingQueryHeatmapReader
                 cancellationToken.ThrowIfCancellationRequested();
                 var sliceStart = boundary.AddTicks(-MicrosecondTicks);
                 var slicePlan = plan is not null && plan.FromUtc < boundary ? plan with { FromUtc = boundary } : plan;
-                var slice = await RunAsync(postgres, serverId, metric, sliceStart, endUtc, databases, bucketMinutes, limit, previewLength, slicePlan, useBuiltHours: true, fullStepsOnly: true, hooks, replyCut, cancellationToken, deferWholeTexts);
+                var slice = await RunAsync(postgres, serverId, metric, sliceStart, endUtc, databases, bucketMinutes, limit, previewLength, slicePlan, useBuiltHours: true, fullStepsOnly: true, hooks, replyCut, cancellationToken, deferWholeTexts, namesFailed);
                 statements++;
                 rawReads += slice.RawReads;
                 lookups += slice.Lookups;
@@ -721,7 +767,7 @@ internal static class DarlingQueryHeatmapReader
             }
         }
 
-        var whole = await RunAsync(postgres, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, plan, boundTheRead, fullStepsOnly: false, hooks, replyCut, cancellationToken, deferWholeTexts);
+        var whole = await RunAsync(postgres, serverId, metric, startUtc, endUtc, databases, bucketMinutes, limit, previewLength, plan, boundTheRead, fullStepsOnly: false, hooks, replyCut, cancellationToken, deferWholeTexts, namesFailed);
         return new HeatmapRead(whole.Rows, source, plan, startUtc, statements + 1, whole.BuiltHours, rawReads + whole.RawReads, lookups + whole.Lookups);
     }
 
@@ -738,28 +784,14 @@ internal static class DarlingQueryHeatmapReader
     private static async Task<StepRead> RunAsync(
         NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime readFromUtc, DateTime endUtc,
         DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, HeatmapRollupPlan? plan, bool useBuiltHours, bool fullStepsOnly, HeatmapReadHooks? hooks, HeatmapReplyCut? replyCut, CancellationToken cancellationToken,
-        bool deferWholeTexts = false)
+        bool deferWholeTexts = false, Action<Exception>? namesFailed = null)
     {
         if (plan is null)
         {
-            return await ReadRawStepAsync(postgres, serverId, metric, readFromUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours, fullStepsOnly, hooks, replyCut, cancellationToken, deferWholeTexts);
+            return await ReadRawStepAsync(postgres, serverId, metric, readFromUtc, endUtc, databases, bucketMinutes, limit, previewLength, useBuiltHours, fullStepsOnly, hooks, replyCut, cancellationToken, deferWholeTexts, namesFailed);
         }
 
-        /* #13812: the text of a winner is known only after the ranking, so cells topped by a WAITFOR shell are ranked again without its hash. */
-        var shellHashes = new HashSet<string>(StringComparer.Ordinal);
-        List<RawCell> cells;
-        for (var round = 1; ; round++)
-        {
-            cells = await ReadRollupCellsAsync(postgres, serverId, metric, readFromUtc, endUtc, databases, bucketMinutes, limit, plan, fullStepsOnly, shellHashes, cancellationToken);
-            var found = cells.Where(c => c.Hash is not null && QueryHeatmapNames.NeedsName(c.QueryCount, c.Hash, c.Preview)).Select(c => c.Hash!).ToList();
-            var before = shellHashes.Count;
-            shellHashes.UnionWith(found);
-            if (shellHashes.Count == before || round == TopFill.MaxRounds)
-            {
-                break;
-            }
-        }
-
+        var cells = await ReadRollupCellsAsync(postgres, serverId, metric, readFromUtc, endUtc, databases, bucketMinutes, limit, plan, fullStepsOnly, HashesPerCell, cancellationToken);
         if (hooks?.AfterRollupStep is { } afterRollupStep)
         {
             await afterRollupStep(cells.Count, cells.Count(c => c.Preview is not null));
@@ -770,17 +802,92 @@ internal static class DarlingQueryHeatmapReader
             return new StepRead(new List<HeatmapCellRow>(), cells.Count, 0, 0, 0);
         }
 
+        try
+        {
+            await NameRollupCellsAsync(postgres, serverId, metric, readFromUtc, endUtc, databases, bucketMinutes, plan, cells, cancellationToken);
+        }
+        catch (Exception ex) when (QueryHeatmapNames.IsLookupFailure(ex, cancellationToken))
+        {
+            namesFailed?.Invoke(ex);
+        }
+
         var rows = cells.Select(c => CellRow(c.TimeBin, c.BucketIndex, c.QueryCount, c.Hash ?? "", c.Preview ?? "", previewLength)).ToList();
         return new StepRead(rows, rows.Count, 0, 0, 0);
     }
 
-    /// <summary>One run of <see cref="BuildQueryHeatmapRollupSql"/>. The hashes in <paramref name="shellHashes"/> rank last in their cells.</summary>
+    /// <summary>
+    /// #13812: names the cells a WAITFOR shell tops by their next ranked hash that is none. The ranking read carries the first
+    /// <see cref="HashesPerCell"/> hashes of a cell. Only a cell where all of them are shells has its bin ranked again, for the rest.
+    /// </summary>
+    private static async Task NameRollupCellsAsync(
+        NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime readFromUtc, DateTime endUtc, DatabaseFilter databases, int bucketMinutes,
+        HeatmapRollupPlan plan, List<RawCell> cells, CancellationToken cancellationToken)
+    {
+        var open = Enumerable.Range(0, cells.Count)
+            .Where(i => cells[i] is { Preview: { } text, Hashes.Length: > 1 } && WaitForText.StartsWithWaitFor(text))
+            .ToDictionary(i => i, i => cells[i].Hashes![1..]);
+        await NameAsync();
+
+        foreach (var i in open.Keys.Where(i => cells[i].QueryCount <= HashesPerCell).ToList())
+        {
+            open.Remove(i);
+        }
+
+        foreach (var bin in open.Keys.GroupBy(i => cells[i].TimeBin).ToList())
+        {
+            var next = bin.Key.AddMinutes(bucketMinutes);
+            var last = next.AddTicks(-MicrosecondTicks);
+            var before = bin.Key.AddTicks(-MicrosecondTicks);
+            var ranked = await ReadRollupCellsAsync(
+                postgres, serverId, metric, before > readFromUtc ? before : readFromUtc, last < endUtc ? last : endUtc, databases, bucketMinutes, MagnitudeBuckets,
+                plan with { FromUtc = plan.FromUtc > bin.Key ? plan.FromUtc : bin.Key, ToUtc = plan.ToUtc < next ? plan.ToUtc : next },
+                fullStepsOnly: false, hashesPerCell: int.MaxValue, cancellationToken);
+            foreach (var i in bin)
+            {
+                open[i] = ranked.Find(c => c.TimeBin == bin.Key && c.BucketIndex == cells[i].BucketIndex)?.Hashes ?? [];
+            }
+        }
+
+        await NameAsync();
+
+        /* Names the open cells it finds a query for and takes them off the list. */
+        async Task NameAsync()
+        {
+            var asked = open.Where(o => o.Value.Length > 0).ToList();
+            if (asked.Count == 0)
+            {
+                return;
+            }
+
+            var lastPlaces = new int[asked.Count];
+            for (var i = 0; i < asked.Count; i++)
+            {
+                lastPlaces[i] = (i == 0 ? 0 : lastPlaces[i - 1]) + asked[i].Value.Length;
+            }
+
+            await using var command = postgres.CreateCommand(BuildRollupNamesSql());
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = lastPlaces.Select((end, i) => end - asked[i].Value.Length + 1).ToArray() });
+            command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = lastPlaces });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = asked.SelectMany(o => o.Value).ToArray() });
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var index = asked[(int)reader.GetInt64(0) - 1].Key;
+                cells[index] = cells[index] with { Hash = reader.IsDBNull(1) ? null : reader.GetString(1), Preview = reader.IsDBNull(2) ? null : reader.GetString(2) };
+                open.Remove(index);
+            }
+        }
+    }
+
+    /// <summary>One run of <see cref="BuildQueryHeatmapRollupSql"/>.</summary>
     private static async Task<List<RawCell>> ReadRollupCellsAsync(
         NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime readFromUtc, DateTime endUtc, DatabaseFilter databases, int bucketMinutes, int limit,
-        HeatmapRollupPlan plan, bool fullStepsOnly, HashSet<string> shellHashes, CancellationToken cancellationToken)
+        HeatmapRollupPlan plan, bool fullStepsOnly, int hashesPerCell, CancellationToken cancellationToken)
     {
         var cells = new List<RawCell>();
-        await using var command = postgres.CreateCommand(BuildQueryHeatmapRollupSql(metric, plan.HourlyRelation, shortAnswerReadsNoText: fullStepsOnly, namesLast: shellHashes.Count > 0));
+        await using var command = postgres.CreateCommand(BuildQueryHeatmapRollupSql(metric, plan.HourlyRelation, shortAnswerReadsNoText: fullStepsOnly, hashesPerCell));
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         DarlingMcpReadParameters.AddWindow(command, serverId, readFromUtc, endUtc);
         command.Parameters.Add(databases.Parameter());
@@ -788,10 +895,6 @@ internal static class DarlingQueryHeatmapReader
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = plan.FromUtc, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = plan.ToUtc, NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp });
-        if (shellHashes.Count > 0)
-        {
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = shellHashes.ToArray() });
-        }
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
@@ -802,7 +905,8 @@ internal static class DarlingQueryHeatmapReader
                 reader.IsDBNull(1) ? 0 : Convert.ToInt32(reader.GetValue(1)),
                 reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2)),
                 reader.IsDBNull(3) ? null : reader.GetString(3),
-                reader.IsDBNull(4) ? null : reader.GetString(4)));
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.GetFieldValue<string?[]>(5)));
         }
 
         return cells;
@@ -824,8 +928,8 @@ internal static class DarlingQueryHeatmapReader
     }
 
     /// <summary>One cell of a raw statement or of the hourly cell table, before its text is complete: the viewer's five columns, the text the
-    /// preview of at most <see cref="QueryHeatmapHourly.PreviewWidth"/> characters.</summary>
-    private sealed record RawCell(DateTime TimeBin, int BucketIndex, long QueryCount, string? Hash, string? Preview);
+    /// preview of at most <see cref="QueryHeatmapHourly.PreviewWidth"/> characters. A rollup cell has the whole text and its first ranked hashes.</summary>
+    private sealed record RawCell(DateTime TimeBin, int BucketIndex, long QueryCount, string? Hash, string? Preview, string?[]? Hashes = null);
 
     /// <summary>
     /// #10243: the raw read of (<paramref name="readFromUtc"/>, <paramref name="endUtc"/>], newest cells first, at most
@@ -842,7 +946,7 @@ internal static class DarlingQueryHeatmapReader
     private static async Task<StepRead> ReadRawStepAsync(
         NpgsqlDataSource postgres, int serverId, HeatmapMetric metric, DateTime readFromUtc, DateTime endUtc,
         DatabaseFilter databases, int bucketMinutes, int limit, int previewLength, bool useBuiltHours, bool fullStepsOnly, HeatmapReadHooks? hooks, HeatmapReplyCut? replyCut, CancellationToken cancellationToken,
-        bool deferWholeTexts = false)
+        bool deferWholeTexts = false, Action<Exception>? namesFailed = null)
     {
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
@@ -903,9 +1007,9 @@ internal static class DarlingQueryHeatmapReader
 
         /* #13812: a kept cell a WAITFOR shell tops is named by its next ranked query. The count stays. */
         var shells = Enumerable.Range(0, kept.Count).Where(i => QueryHeatmapNames.NeedsName(kept[i].QueryCount, kept[i].Hash, kept[i].Preview)).ToList();
-        foreach (var (index, hash, text) in await QueryHeatmapNames.ReadAsync(
+        foreach (var (index, hash, text) in await QueryHeatmapNames.TryReadAsync(
             connection, transaction, serverId, (int)metric, databases.Names, bucketMinutes, readFromUtc, endUtc,
-            shells.ConvertAll(i => (kept[i].TimeBin, kept[i].BucketIndex)), McpCommandDeadlines.ReadSeconds, cancellationToken))
+            shells.ConvertAll(i => (kept[i].TimeBin, kept[i].BucketIndex)), McpCommandDeadlines.ReadSeconds, namesFailed, cancellationToken))
         {
             kept[shells[index]] = kept[shells[index]] with { Hash = hash, Preview = text };
         }

@@ -519,7 +519,7 @@ public partial class ViewerServerTab
             }
 
             HideComparison(normalGrid, comparisonGrid);
-            _partialFailureText = $"The comparison timed out after {seconds} s, pick it again to retry.";
+            _partialFailureText = "The comparison timed out, pick it again to retry.";
             StatusChanged?.Invoke(RefreshedStatus(_server.DisplayName, _partialFailureText, ViewerTimeHelper.RefreshedStamp()));
             return null;
         }

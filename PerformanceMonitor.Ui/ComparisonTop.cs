@@ -44,7 +44,8 @@ public static class ComparisonTop
     {
         ArgumentNullException.ThrowIfNull(read);
         var rows = await read(Top + FirstExtra).ConfigureAwait(false);
-        if (rows.Count(IsShell) > FirstExtra)
+        /* Fewer rows than one window's candidates: neither window was cut, so a second read has nothing to add. */
+        if (rows.Count >= Top + FirstExtra && rows.Count(IsShell) > FirstExtra)
         {
             rows = await read(Top + MaxExtra).ConfigureAwait(false);
         }

@@ -245,6 +245,27 @@ VALUES ($1, $2, $3, 'TestSrv', 'TestDb', $4, $4, 'Regular', $2, $2, $5, $6, $8, 
         Assert.All(store.Skip(1), r => Assert.DoesNotContain("WAITFOR", r.QueryText));
     }
 
+    /// <summary>#13812: a comparison is read again for more than five shells only when a window was cut.</summary>
+    [Theory]
+    [InlineData(40, 6, 1)]
+    [InlineData(105, 5, 1)]
+    [InlineData(105, 6, 2)]
+    public async Task AComparison_IsReadAgainOnlyWhenShellsTookPlacesOfACutWindow(int found, int shells, int expectedReads)
+    {
+        var reads = 0;
+        var rows = await PerformanceMonitor.Ui.ComparisonTop.ReadAsync(_ =>
+        {
+            reads++;
+            return Task.FromResult(Enumerable.Range(0, found).Select(i => new PerformanceMonitor.Ui.QueryStatsComparisonItem
+            {
+                QueryHash = $"0x{i:X4}", QueryText = i < shells ? "WAITFOR DELAY '00:00:01'" : "SELECT 1", ExecutionCount = 1000 - i,
+            }).ToList());
+        });
+
+        Assert.Equal(expectedReads, reads);
+        Assert.Equal(Math.Min(100, found - shells), rows.Count);
+    }
+
     [Fact]
     public void NextCandidates_StopsWhenFullShortOfCandidatesOrAtTheBound()
     {

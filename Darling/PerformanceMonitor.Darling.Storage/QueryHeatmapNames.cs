@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -24,6 +25,11 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class QueryHeatmapNames
 {
+    /// <summary>The most cells one read looks up, the newest first. The lookup reads each cell's whole bin from the raw rows, so its time grows with the cells.</summary>
+    public const int MaxCells = 300;
+
+    private const string Savepoint = "heatmap_names";
+
     /// <summary>
     /// $1 server_id, $2 bin minutes, $3 databases (text[] or NULL), $4 bins, $5 magnitude buckets, $6 window start (exclusive), $7 end (inclusive).
     /// The rows of a cell rank as the cell statement's array does, and texts are read in that order until one is no shell.
@@ -65,11 +71,54 @@ public static class QueryHeatmapNames
             """;
     }
 
-    /// <summary>Whether a cell is named by a shell and can hold another query. One named hash alone in a cell has no next one.</summary>
+    /// <summary>
+    /// Whether a cell is named by a shell and can hold another query. One hash alone in a cell has no next one, unless it is NULL or all zero:
+    /// different statements share those.
+    /// </summary>
     public static bool NeedsName(long queryCount, string? hash, string? text) =>
-        text is not null && WaitForText.StartsWithWaitFor(text) && (queryCount > 1 || string.IsNullOrEmpty(hash));
+        text is not null && WaitForText.StartsWithWaitFor(text) && (queryCount > 1 || QueryHashIdentity.IsUnknown(hash));
 
-    /// <summary>Names the cells at <paramref name="cells"/>: the index in that list, with the hash and the preview of the query that takes the shell's place.</summary>
+    /// <summary>
+    /// <see cref="ReadAsync"/> for a heatmap that shows its cells without the names too: a failed or timed-out lookup goes to
+    /// <paramref name="failed"/> and names no cell, and the transaction stays usable. A cancel is thrown.
+    /// </summary>
+    public static async Task<List<(int Index, string? Hash, string? Text)>> TryReadAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, int metric, IReadOnlyList<string>? databaseNames, int binMinutes,
+        DateTime startUtc, DateTime endUtc, IReadOnlyList<(DateTime TimeBin, int BucketIndex)> cells, int commandTimeoutSeconds, Action<Exception>? failed, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(cells);
+        if (cells.Count == 0)
+        {
+            return new List<(int, string?, string?)>();
+        }
+
+        if (transaction is not null)
+        {
+            await transaction.SaveAsync(Savepoint, cancellationToken);
+        }
+
+        try
+        {
+            return await ReadAsync(connection, transaction, serverId, metric, databaseNames, binMinutes, startUtc, endUtc, cells, commandTimeoutSeconds, cancellationToken);
+        }
+        catch (Exception ex) when (IsLookupFailure(ex, cancellationToken))
+        {
+            failed?.Invoke(ex);
+            if (transaction is not null && connection.State == ConnectionState.Open)
+            {
+                await transaction.RollbackAsync(Savepoint, cancellationToken);
+            }
+
+            return new List<(int, string?, string?)>();
+        }
+    }
+
+    /// <summary>Whether a name lookup failed by itself, a time-out included, and not because the caller cancelled.</summary>
+    public static bool IsLookupFailure(Exception failure, CancellationToken cancellationToken) =>
+        failure is NpgsqlException or TimeoutException && !cancellationToken.IsCancellationRequested;
+
+    /// <summary>Names the newest <see cref="MaxCells"/> of <paramref name="cells"/>: the index in that list, with the hash and the preview of the query that takes the shell's place.</summary>
     public static async Task<List<(int Index, string? Hash, string? Text)>> ReadAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, int serverId, int metric, IReadOnlyList<string>? databaseNames, int binMinutes,
         DateTime startUtc, DateTime endUtc, IReadOnlyList<(DateTime TimeBin, int BucketIndex)> cells, int commandTimeoutSeconds, CancellationToken cancellationToken)
@@ -81,20 +130,21 @@ public static class QueryHeatmapNames
             return names;
         }
 
+        var asked = Enumerable.Range(0, cells.Count).OrderByDescending(i => cells[i].TimeBin).Take(MaxCells).ToList();
         static DateTime Unspecified(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Unspecified);
         await using var command = new NpgsqlCommand(BuildSql(metric), connection, transaction) { CommandTimeout = commandTimeoutSeconds };
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = binMinutes });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = databaseNames is { Count: > 0 } ? databaseNames.ToArray() : DBNull.Value });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = cells.Select(c => Unspecified(c.TimeBin)).ToArray() });
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = cells.Select(c => c.BucketIndex).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = asked.Select(i => Unspecified(cells[i].TimeBin)).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = asked.Select(i => cells[i].BucketIndex).ToArray() });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(startUtc) });
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = Unspecified(endUtc) });
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            names.Add((Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) - 1, reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
+            names.Add((asked[Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture) - 1], reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
         }
 
         return names;

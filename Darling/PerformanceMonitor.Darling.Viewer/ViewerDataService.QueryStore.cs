@@ -1619,7 +1619,7 @@ public sealed partial class ViewerDataService
             SELECT database_name, query_hash
             FROM current_ids
             GROUP BY database_name, query_hash
-            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut of 100 are kept in one order
+            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut are kept in one order
                on every read, and the table read and the raw read keep the same ones. */
             ORDER BY SUM(exec_count) DESC, query_hash, database_name
             LIMIT 100
@@ -1628,7 +1628,7 @@ public sealed partial class ViewerDataService
             SELECT database_name, query_hash
             FROM baseline_ids
             GROUP BY database_name, query_hash
-            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut of 100 are kept in one order
+            /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut are kept in one order
                on every read, and the table read and the raw read keep the same ones. */
             ORDER BY SUM(exec_count) DESC, query_hash, database_name
             LIMIT 100

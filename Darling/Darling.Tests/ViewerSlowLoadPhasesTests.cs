@@ -1372,8 +1372,7 @@ public sealed class ViewerSlowLoadPhasesTests
             comparisonVisibility = ((DataGrid)tab.FindName(comparisonGridName)).Visibility;
         });
 
-        var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        Assert.Contains(statuses, s => s.Contains($"The comparison timed out after {seconds} s, pick it again to retry.", StringComparison.Ordinal));
+        Assert.Contains(statuses, s => s.Contains("The comparison timed out, pick it again to retry.", StringComparison.Ordinal));
         Assert.DoesNotContain(statuses, s => s.Contains("did not load", StringComparison.Ordinal) && s.Contains("comparison", StringComparison.OrdinalIgnoreCase));
         Assert.Equal(Visibility.Visible, gridVisibility);
         Assert.Equal(Visibility.Collapsed, comparisonVisibility);
