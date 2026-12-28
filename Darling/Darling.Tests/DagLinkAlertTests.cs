@@ -324,6 +324,32 @@ public sealed class DagLinkAlertTests
         Assert.Equal(DagAlertPolicy.LinkReconnectedMetric, Assert.Single(h.History.Records).MetricName);
     }
 
+    /* The database rows can be stored before the first link row that has a URL. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AlertsOpenedBeforeTheUrlIsKnown_EndOnceItIs(bool linkRowWithoutAUrl)
+    {
+        var h = new DarlingSelfAlertTests.Harness { AgLagAlertSeconds = 300 };
+        var e = h.Build();
+
+        if (linkRowWithoutAUrl)
+        {
+            await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", PrimaryView("DISCONNECTED"), Ct);
+        }
+
+        await e.ApplyDagLagAsync(PrimaryServerId, "primary-server", Lag(900), Ct);
+        var opened = h.Deliverer.Outcomes.Count;
+        await e.ApplyDagLinkHealthAsync(PrimaryServerId, "primary-server", PrimaryView(endpoint: MemberUrl), Ct);
+        await e.ApplyDagLagAsync(PrimaryServerId, "primary-server", Lag(1), Ct);
+
+        Assert.Equal(linkRowWithoutAUrl ? 2 : 1, opened);
+        Assert.Equal(opened, h.Deliverer.Outcomes.Count);
+        Assert.Equal(
+            linkRowWithoutAUrl ? new[] { DagAlertPolicy.LinkReconnectedMetric, DagAlertPolicy.LagRecoveredMetric } : new[] { DagAlertPolicy.LagRecoveredMetric },
+            h.History.Records.Select(r => r.MetricName));
+    }
+
     /// <summary>The views after the distributed group failed over: the old primary has only its own row, the new one has both.</summary>
     private static (DagLinkReading[] Old, DagLinkReading[] New) AfterFailover(string disconnectedMember) =>
     (
