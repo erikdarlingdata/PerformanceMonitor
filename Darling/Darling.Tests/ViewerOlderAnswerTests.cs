@@ -1605,7 +1605,7 @@ public sealed class ViewerOlderAnswerTests
         tab.ShowPickedChoice();
         Assert.Equal("evicted 3 times", note.Text); // the same range keeps both
 
-        ((TimeRangePicker)tab.FindName("RangePicker")).Value = TimeRangePresets.Find("1w")!;
+        ((TimeRangePicker)tab.FindName("RangePicker")).Value = TimeRangeSpec.FixedRange(Day, Day.AddDays(1));
         tab.ShowPickedChoice();
         Assert.Equal((true, ""), (EmptyState.IsShowingLoading(grid), note.Text));
         return Task.CompletedTask;
