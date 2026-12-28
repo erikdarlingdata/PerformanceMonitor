@@ -59,6 +59,7 @@ internal sealed record HistoryRowPlan(string? PlanXml, bool IsOther)
         catch (Exception ex)
         {
             failed = ExceptionDispatchInfo.Capture(ex);
+            AppLogger.Warn("HistoryRowPlan", $"The stored plan could not be read, the live server is asked: {ex.Message}");
         }
 
         var livePlan = await live();
