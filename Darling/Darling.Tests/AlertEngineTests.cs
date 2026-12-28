@@ -187,10 +187,15 @@ public sealed class AlertEngineTests
             return collectors.Select(c => CollectorReadsOf?.Invoke(c) ?? new CollectorReads(c, DateTime.MaxValue, 1)).ToList();
         }
 
+        /// <summary>What happens while the snapshot is read, after its answer is taken.</summary>
+        public Action? DuringBlockingWaitRead { get; set; }
+
         public Task<CurrentBlockingWaitResult?> GetCurrentBlockingWaitAsync(string serverKey, CancellationToken cancellationToken = default)
         {
             BlockingWaitFetches++;
-            return Task.FromResult(BlockingWait);
+            var answer = BlockingWait;
+            DuringBlockingWaitRead?.Invoke();
+            return Task.FromResult(answer);
         }
 
         public Task<List<DeadlockAlertRow>> GetRecentDeadlocksAsync(string serverKey, int hoursBack, CancellationToken cancellationToken = default)
@@ -2219,7 +2224,11 @@ public sealed class AlertEngineTests
         await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
         Assert.Equal(azure ? 0 : 1, h.Resolutions.Count);
 
-        shopRead = newestRun;
+        /* A run that ends while the snapshot is read is not in that snapshot, so it is no proof for this check. */
+        h.Adapter.DuringBlockingWaitRead = () => shopRead = newestRun;
+        await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
+        Assert.Equal(azure ? 0 : 1, h.Resolutions.Count);
+
         await engine.EvaluateServerAsync(Harness.Snapshot(isAzureSqlDb: azure));
         Assert.Single(h.Resolutions);
     }

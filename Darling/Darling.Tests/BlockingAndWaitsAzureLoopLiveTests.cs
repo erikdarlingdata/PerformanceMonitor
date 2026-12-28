@@ -105,7 +105,10 @@ public sealed class BlockingAndWaitsAzureLoopLiveTests
         }
     }
 
-    /// <summary>The one row a collector's statement returns: session 82 blocks session 71 in every database. <c>master</c> gives no name.</summary>
+    /// <summary>
+    /// The one row a collector's statement returns: session 82 blocks session 71 in every database. <c>master</c> gives no name, and the server
+    /// spells <c>beta</c> in another case than the registration, as Azure SQL Database accepts.
+    /// </summary>
     private static DataTable Rows(string collector, string database)
     {
         var table = new DataTable();
@@ -114,7 +117,7 @@ public sealed class BlockingAndWaitsAzureLoopLiveTests
             ? [(short)71, "LCK_M_X", 4500L, (short)82, name, DBNull.Value]
             :
             [
-                name, 71, 0, DBNull.Value, 82, 0, DBNull.Value, 4500L, "X", "sleeping", "[dbo].[Orders]", "UPDATE", "BEGIN TRAN",
+                database == "beta" ? "BETA" : name, 71, 0, DBNull.Value, 82, 0, DBNull.Value, 4500L, "X", "sleeping", "[dbo].[Orders]", "UPDATE", "BEGIN TRAN",
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
                 DBNull.Value, DBNull.Value, DBNull.Value, DBNull.Value,
             ];
