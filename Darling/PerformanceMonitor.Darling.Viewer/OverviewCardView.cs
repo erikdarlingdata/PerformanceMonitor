@@ -121,27 +121,37 @@ public static class OverviewCardView
     /// <summary>
     /// Whether the "All N enabled servers healthy" line is shown. <see cref="FleetRollup.IsAllClear"/> is vacuously true
     /// when a search matches nothing, which would print "All 0 enabled servers healthy". <see cref="CountText"/> covers
-    /// that state. While a part of the cards is still being read (<paramref name="stillReading"/>), nobody knows yet (#13911).
+    /// that state. While a part of the cards is still being read (<paramref name="stillReading"/>), nobody knows yet (#13911),
+    /// and when a part could not be read (<paramref name="notRead"/>), nobody knows at all (#13925).
     /// </summary>
-    public static bool ShowsAllClear(FleetRollup rollup, bool stillReading = false)
+    public static bool ShowsAllClear(FleetRollup rollup, bool stillReading = false, bool notRead = false)
     {
         ArgumentNullException.ThrowIfNull(rollup);
-        return !stillReading && rollup.TotalServers > 0 && rollup.IsAllClear;
+        return !stillReading && !notRead && rollup.TotalServers > 0 && rollup.IsAllClear;
     }
+
+    /// <summary>Whether a fact of the shown fleet is missing: a part was not read (<paramref name="partNotRead"/>), or an enabled server has no card
+    /// because its own read failed. The cards that are left cannot say that every server is healthy (#13925).</summary>
+    public static bool NotAllRead(bool partNotRead, int cardCount, int enabledCount) =>
+        partNotRead || cardCount < enabledCount;
+
+    private const string NothingFoundNotAllRead = "Nothing found, but not everything could be read.";
 
     /// <summary>
     /// The line beside the toggle, or null when nothing narrows the grid. A search that emptied the grid says so and must
-    /// not fall through to the all-clear. Neither may an empty grid while a part of the cards is still being read (<paramref name="stillReading"/>).
+    /// not fall through to the all-clear. Neither may an empty grid while a part of the cards is still being read (<paramref name="stillReading"/>)
+    /// or could not be read (<paramref name="notRead"/>).
     /// </summary>
     public static string? CountText(
-        IReadOnlyList<ServerSummaryItem> cards, int shown, bool attentionOnly, string? search, bool stillReading = false)
+        IReadOnlyList<ServerSummaryItem> cards, int shown, bool attentionOnly, string? search, bool stillReading = false,
+        bool notRead = false)
     {
         ArgumentNullException.ThrowIfNull(cards);
 
         var searching = ServerOverviewFilter.Normalize(search) is not null;
-        if (stillReading && attentionOnly && shown == 0 && !searching && cards.Count > 0)
+        if ((stillReading || notRead) && attentionOnly && shown == 0 && !searching && cards.Count > 0)
         {
-            return "No server needs attention so far.";
+            return stillReading ? "No server needs attention so far." : NothingFoundNotAllRead;
         }
 
         if (!searching)
@@ -166,7 +176,9 @@ public static class OverviewCardView
            whole fleet, so that case gets its own sentence. */
         if (attentionOnly && Project(cards, attentionOnly: false, search).Count > 0)
         {
-            return stillReading ? "No server matching the search needs attention so far." : "No server matching the search needs attention.";
+            return stillReading ? "No server matching the search needs attention so far."
+                : notRead ? NothingFoundNotAllRead
+                : "No server matching the search needs attention.";
         }
 
         return ServerOverviewFilter.NoMatchText;
