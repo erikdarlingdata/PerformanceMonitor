@@ -1691,6 +1691,8 @@ export const FORMATTERS = {
     return fmtNum(v, stepOf(o) == null && isFinite(n) && Number(n.toFixed(1)) % 1 === 0 ? 0 : axisPlaces(o, 1));
   },
   num2: (v, o) => fmtNum(v, axisPlaces(o, 2)),
+  /* #13834: an average as num1 writes it, but one that is not 0 and would read so is "<0.1". */
+  avgcount: (v, o) => (stepOf(o) == null && Number(v) > 0 && Number(v) < 0.05 ? fmtPerHour(v) : FORMATTERS.num1(v, o)),
   avgreads: fmtAverageReads,
   rate: fmtRate,
   pct: fmtPct,

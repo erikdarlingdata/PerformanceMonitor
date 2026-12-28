@@ -573,6 +573,10 @@ public partial class FinOpsTab : UserControl
     {
         if (_dataService == null) return;
         var gen = _loads.Claim(nameof(LoadUtilizationAsync));
+        if (ReadParts[SummaryContent].Loading(serverId))
+        {
+            ProvisioningStatusBorder.Visibility = Visibility.Collapsed;
+        }
 
         try
         {

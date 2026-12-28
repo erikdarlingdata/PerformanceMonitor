@@ -99,7 +99,7 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
                 .Select((run, i) => $@"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
                    VALUES ({i + 1}, {ServerId}, 'S', '{run.Collector}', TIMESTAMP '{now.AddMinutes(-run.Minutes):yyyy-MM-dd HH:mm:ss}', 5, '{run.Status}', {(run.Minutes == 60 ? 1 : 0)})")
                 .Append($@"INSERT INTO session_stats (collection_id, collection_time, server_id, server_name, program_name, connection_count, running_count, sleeping_count, dormant_count)
-                   VALUES (1, TIMESTAMP '{now.AddMinutes(-60):yyyy-MM-dd HH:mm:ss}', {ServerId}, 'S', 'Burst', 100, 6, 84, 10)");
+                   VALUES (1, TIMESTAMP '{now.AddMinutes(-60):yyyy-MM-dd HH:mm:ss}', {ServerId}, 'S', 'Burst', 100, 6, 84, 1)");
             foreach (var sql in statements.ToList())
             {
                 using var command = connection.CreateCommand();
@@ -110,8 +110,8 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
 
         var row = Assert.Single(await new LocalDataService(_fixture.DuckDb).GetApplicationConnectionsAsync(ServerId, ct));
 
-        /* 100, 6, 84 and 10 over 24 captures. */
-        Assert.Equal((4.2m, 0.3m, 3.5m, 0.4m, 1L), (row.AvgConnections, row.AvgRunning, row.AvgSleeping, row.AvgDormant, row.SampleCount));
+        /* 100, 6, 84 and 1 over 24 captures. The last one is under 0.05 and is not 0 (#13834). */
+        Assert.Equal((4.2m, 0.3m, 3.5m, 0.0417m, 1L), (row.AvgConnections, row.AvgRunning, row.AvgSleeping, row.AvgDormant, row.SampleCount));
     }
 
     /// <summary>#13431: the run log outlives the rows of session_stats. A run that had rows and has none now is out of the average, a run that found no session is in it.</summary>

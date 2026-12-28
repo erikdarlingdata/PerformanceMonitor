@@ -104,17 +104,20 @@ public static class StripGaps
             }
         }
 
-        /* While the newest run failed, nobody has read the time since the last good one, whatever the schedule. Only a range that ends now
-           tells: a run after the end of an earlier one can have read it. */
-        var tail = endUtc.Ticks - looked[^1];
-        var tailUnread = all[^1] > looked[^1] && tail > GapFloorTicks && endUtc.Ticks > DateTime.UtcNow.Ticks - GapFloorTicks;
-        if (tailUnread || IsGap(tail, Place(looked[^1]), spacings.Length))
+        if (TailUnread(looked[^1], all[^1], endUtc.Ticks) || IsGap(endUtc.Ticks - looked[^1], Place(looked[^1]), spacings.Length))
         {
             spans.Add((Oa(looked[^1]), double.PositiveInfinity));
         }
 
         return spans;
     }
+
+    /// <summary>
+    /// While the newest run failed, nobody has read the time since the last good one, whatever the schedule. Only a range that ends now
+    /// tells: a run after the end of an earlier one can have read it. The rule of the charts and of the strip above a grid (#13829, #13834).
+    /// </summary>
+    private static bool TailUnread(long lastLooked, long lastRun, long end) =>
+        lastRun > lastLooked && end - lastLooked > GapFloorTicks && end > DateTime.UtcNow.Ticks - GapFloorTicks;
 
     /// <summary>One open span: nothing says that anyone looked.</summary>
     internal static readonly IReadOnlyList<(double From, double To)> Everything = [(double.NegativeInfinity, double.PositiveInfinity)];
@@ -132,7 +135,7 @@ public static class StripGaps
     /// On a strip of minutes the threshold comes from <paramref name="collectedTimes"/>, the runs of the collector, alone: its rows can carry
     /// the time of an event. Fewer than three runs do not tell how often it runs. All its runs (<paramref name="allRunTimes"/>) do then, the ones
     /// that did not look included (#13645), and with fewer than three of those there is no gap. Filled buckets between two real buckets
-    /// further apart than the threshold are left out. A shorter hole keeps its zeros.
+    /// further apart than the threshold are left out. A shorter hole keeps its zeros. The time after a failed newest run is left out at any width.
     /// </summary>
     public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null,
         IReadOnlyList<DateTime>? allRunTimes = null)
@@ -172,6 +175,16 @@ public static class StripGaps
             if (bucketTimes[^1].Ticks - real[^1] > threshold.Value)
             {
                 gaps.Add((real[^1], long.MaxValue));
+            }
+        }
+
+        if (bucketTimes.Count > 0 && collectedTimes is { Count: > 0 } && allRunTimes is { Count: > 0 })
+        {
+            /* The bucket that now is in has not ended yet. */
+            var end = Math.Min(bucketTimes[^1].AddMinutes(bucketMinutes).Ticks, DateTime.UtcNow.Ticks);
+            if (TailUnread(collectedTimes.Max(t => t.Ticks), allRunTimes.Max(t => t.Ticks), end))
+            {
+                gaps.Add((Buckets(realTimes.Concat(collectedTimes))[^1], long.MaxValue));
             }
         }
 

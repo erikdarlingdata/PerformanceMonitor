@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage.FinOps;
 
@@ -58,13 +59,13 @@ captures AS (
 )
 SELECT
     s.program_name,
-    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS DECIMAL(18,1)) AS avg_connections,
+    CAST(SUM(s.connection_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.connection_count), 0) AS DECIMAL(18,4)) AS avg_connections,
     MAX(s.connection_count) AS max_connections,
-    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS DECIMAL(18,1)) AS avg_running,
+    CAST(SUM(s.running_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.running_count), 0) AS DECIMAL(18,4)) AS avg_running,
     MAX(s.running_count) AS max_running,
-    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS DECIMAL(18,1)) AS avg_sleeping,
+    CAST(SUM(s.sleeping_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.sleeping_count), 0) AS DECIMAL(18,4)) AS avg_sleeping,
     MAX(s.sleeping_count) AS max_sleeping,
-    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS DECIMAL(18,1)) AS avg_dormant,
+    CAST(SUM(s.dormant_count) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.dormant_count), 0) AS DECIMAL(18,4)) AS avg_dormant,
     MAX(s.dormant_count) AS max_dormant,
     CAST(SUM(s.total_cpu_time_ms) * 1.0 / NULLIF(MAX(w.n) - COUNT(*) + COUNT(s.total_cpu_time_ms), 0) AS BIGINT) AS avg_cpu_time_ms,
     MAX(s.total_cpu_time_ms) AS max_cpu_time_ms,
@@ -97,13 +98,13 @@ ORDER BY max_connections DESC";
         {
             items.Add(new ApplicationConnectionUsage(
                 ApplicationName: reader.IsDBNull(0) ? "" : reader.GetString(0),
-                AvgConnections: reader.IsDBNull(1) ? 0m : Convert.ToDecimal(reader.GetValue(1)),
+                AvgConnections: reader.IsDBNull(1) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(1)), 1),
                 MaxConnections: reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2)),
-                AvgRunning: reader.IsDBNull(3) ? 0m : Convert.ToDecimal(reader.GetValue(3)),
+                AvgRunning: reader.IsDBNull(3) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(3)), 1),
                 MaxRunning: reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4)),
-                AvgSleeping: reader.IsDBNull(5) ? 0m : Convert.ToDecimal(reader.GetValue(5)),
+                AvgSleeping: reader.IsDBNull(5) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(5)), 1),
                 MaxSleeping: reader.IsDBNull(6) ? 0 : Convert.ToInt32(reader.GetValue(6)),
-                AvgDormant: reader.IsDBNull(7) ? 0m : Convert.ToDecimal(reader.GetValue(7)),
+                AvgDormant: reader.IsDBNull(7) ? 0m : SmallNumber.Rounded(Convert.ToDecimal(reader.GetValue(7)), 1),
                 MaxDormant: reader.IsDBNull(8) ? 0 : Convert.ToInt32(reader.GetValue(8)),
                 AvgCpuTimeMs: reader.IsDBNull(9) ? 0L : Convert.ToInt64(reader.GetValue(9)),
                 MaxCpuTimeMs: reader.IsDBNull(10) ? 0L : Convert.ToInt64(reader.GetValue(10)),

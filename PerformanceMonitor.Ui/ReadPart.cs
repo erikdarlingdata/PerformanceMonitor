@@ -87,6 +87,18 @@ public sealed class ReadPart(int subTab, TextBlock? message, TextBlock? count, A
         Empty(anotherIsPicked ? LoadingText : NoServerText);
     }
 
+    /// <summary>The first read of <paramref name="serverId"/> begins: a panel without that server's figures says that it is loading (#13834). True when it does.</summary>
+    public bool Loading(int serverId)
+    {
+        if (!_shown.MustEmpty(serverId))
+        {
+            return false;
+        }
+
+        Empty(LoadingText);
+        return true;
+    }
+
     /// <summary>
     /// A read of <paramref name="serverId"/> failed. Figures of another server or pick are emptied, the same one's stay with a note.
     /// A bind after <paramref name="boundBefore"/> belongs to the load that failed.

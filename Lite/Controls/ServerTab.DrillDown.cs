@@ -83,7 +83,7 @@ public partial class ServerTab : UserControl
 
         var window = new Windows.WaitDrillDownWindow(
             _dataService, _serverId, _server.ServerName, waitType, 1, GetPickerZone(), fromDate, toDate,
-            _credentialResolver.GetConnectionString(_server));
+            _credentialResolver.GetConnectionString(_server), _isAzureSqlDatabase);
         window.Owner = Window.GetWindow(this);
         window.ShowDialog();
     }

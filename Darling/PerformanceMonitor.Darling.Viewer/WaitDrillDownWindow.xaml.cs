@@ -29,6 +29,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 public partial class WaitDrillDownWindow : Window
 {
     private readonly ViewerDataService _dataService;
+    private readonly bool _isAzureSqlDb;
     private readonly int _serverId;
     private readonly string _serverName;
     private readonly string _waitType;
@@ -41,7 +42,7 @@ public partial class WaitDrillDownWindow : Window
     private System.Threading.CancellationTokenSource? _actualPlanCts;
 
     public WaitDrillDownWindow(
-        ViewerDataService dataService, int serverId, string serverName, string waitType, DateTime fromUtc, DateTime toUtc)
+        ViewerDataService dataService, int serverId, string serverName, string waitType, DateTime fromUtc, DateTime toUtc, bool isAzureSqlDb = false)
     {
         InitializeComponent();
         /* Opens taller than a 768 screen's work area, so cap it to the work area of the monitor it is on the way the Add Server
@@ -51,6 +52,7 @@ public partial class WaitDrillDownWindow : Window
         _dataService = dataService;
         _serverId = serverId;
         _serverName = serverName;
+        _isAzureSqlDb = isAzureSqlDb;
         _waitType = waitType;
         _fromUtc = fromUtc;
         _toUtc = toUtc;
@@ -398,6 +400,39 @@ public partial class WaitDrillDownWindow : Window
     /// and floats the actual plan. Identifier-only: the service resolves the text from query_snapshots by (collection_time,
     /// session_id, request_id) and refuses it when its digest is not the confirmed text's. Consent, flag and read-only guard are <see cref="ViewerActualPlanFlow"/>, which owns the side-effect risk of
     /// re-executing a mid-flight statement.</summary>
+    /// <summary>A row without query text has nothing to build a script from, so its menu leaves the entry out (#13834).</summary>
+    private void ContextMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        foreach (var item in ((ContextMenu)sender).Items.OfType<MenuItem>().Where(i => i.Tag is "ReproScript"))
+        {
+            item.Visibility = (ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is ViewerQuerySnapshotRow { QueryText.Length: > 0 }
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>"Copy Repro Script" as in the Active Queries grid: the stored plan adds the parameters, and without one the script is built from the row.</summary>
+    private async void CopyReproScript_Click(object sender, RoutedEventArgs e)
+    {
+        if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not ViewerQuerySnapshotRow row) return;
+        var planXml = row.QueryPlan;
+        if (row.HasQueryPlan && string.IsNullOrEmpty(planXml))
+        {
+            try
+            {
+                planXml = await _dataService.GetQuerySnapshotPlanXmlAsync(_serverId, row.CollectionTime, row.SessionId, row.RequestId, live: false, row.DatabaseName);
+            }
+            catch (Exception ex)
+            {
+                ViewerLogger.Info("WaitDrillDown", $"The stored plan for a repro script could not be read: {ex.Message}");
+            }
+        }
+
+        if (ViewerServerTab.BuildReproScriptForRow(row, planXml, "SQL Server Performance Monitor", _isAzureSqlDb) is { Length: > 0 } script)
+        {
+            ClipboardText.TrySetDataObject(script);
+        }
+    }
+
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)
     {
         if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not ViewerQuerySnapshotRow row) return;

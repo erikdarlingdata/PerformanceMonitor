@@ -171,6 +171,28 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (0, 120) }, Runs(every5.ToArray()));
     }
 
+    /// <summary>#13834: the newest run failed, so the strip ends at the last good one, as the chart beside it does. Under five minutes is no gap,
+    /// an earlier range cannot tell, and a good newest run keeps its zeros.</summary>
+    [Fact]
+    public void AFailedNewestRun_EndsTheStripAtTheLastGoodOne()
+    {
+        static System.Collections.Generic.List<(int, int)> Runs(DateTime end, int lastGoodMinutesAgo, int newestMinutesAgo)
+        {
+            var last = StripMinute(end);
+            var minutes = Enumerable.Range(0, 120).Select(i => last.AddMinutes(i - 119)).ToList();
+            var looked = Enumerable.Range(0, 7).Select(i => last.AddMinutes(-lastGoodMinutesAgo - 15 * i)).ToList();
+            return StripGaps.RunsOverFilledBuckets(minutes, [], 1, looked, [.. looked, last.AddMinutes(-newestMinutesAgo)]);
+        }
+
+        static DateTime StripMinute(DateTime t) => new(t.Ticks - t.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
+
+        var now = DateTime.UtcNow;
+        Assert.Equal(new[] { (0, 105) }, Runs(now, 15, 0));
+        Assert.Equal(new[] { (0, 120) }, Runs(now, 3, 0));
+        Assert.Equal(new[] { (0, 120) }, Runs(now, 15, 15));
+        Assert.Equal(new[] { (0, 120) }, Runs(now.AddHours(-1), 15, 0));
+    }
+
     /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>
     [Fact]
     public void AZoom_StaysAnOrderedPartOfTheStrip()
