@@ -16,6 +16,7 @@ using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Darling.Storage;
 
@@ -122,6 +123,7 @@ WHERE {keyPredicate} AND database_name = $2 AND valid_to IS NULL", c, tx) { Comm
         if (w.MovedFrom is { } moved && moved != w.Key)
         {
             await LockHistoryAsync(c, tx, moved, w.DatabaseName, ct);
+            await CarryHistoryAsync(c, tx, w, moved, ct);
             await CloseMovedHistoryAsync(c, tx, w, moved, ct);
         }
 
@@ -229,6 +231,27 @@ WHERE {keyPredicate} AND database_name = $2 AND valid_to IS NULL", c, tx) { Comm
     {
         await using var cmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", c, tx) { CommandTimeout = WriteCommandTimeoutSeconds };
         Param(cmd, NpgsqlDbType.Text, area + "|" + historyKeyText + "|" + database);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /* #13907: a history under a group id that is only a hash of the group's name can hold two unrelated databases. When this server alone
+       wrote it, it is this database's and moves whole. Otherwise it stays for CloseMovedHistoryAsync. */
+    private static async Task CarryHistoryAsync(NpgsqlConnection c, NpgsqlTransaction tx, SchemaDatabaseWrite w, SchemaHistoryKey moved, CancellationToken ct)
+    {
+        if (moved.AgGroupId is not { } from || w.Key.AgGroupId is not { } to || !AgAlertPolicy.IdSaysOnlyTheName(w.Key.AgName, from.ToString()))
+        {
+            return;
+        }
+
+        await using var cmd = new NpgsqlCommand(@"
+UPDATE collect.schema_objects AS o SET ag_group_id = $2
+WHERE o.server_id IS NULL AND o.ag_group_id = $1 AND o.database_name = $3
+AND NOT EXISTS (SELECT 1 FROM collect.schema_objects AS x WHERE x.server_id IS NULL AND x.ag_group_id = $1 AND x.database_name = $3 AND x.detected_on_server_id <> $4)
+AND NOT EXISTS (SELECT 1 FROM collect.schema_objects AS x WHERE x.server_id IS NULL AND x.ag_group_id = $2 AND x.database_name = $3)", c, tx) { CommandTimeout = WriteCommandTimeoutSeconds };
+        Param(cmd, NpgsqlDbType.Uuid, from);
+        Param(cmd, NpgsqlDbType.Uuid, to);
+        Param(cmd, NpgsqlDbType.Text, w.DatabaseName);
+        Param(cmd, NpgsqlDbType.Integer, w.DetectedOnServerId);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

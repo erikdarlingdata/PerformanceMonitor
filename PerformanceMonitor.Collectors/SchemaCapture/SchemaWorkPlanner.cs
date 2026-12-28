@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -53,7 +54,13 @@ public enum SchemaDatabaseWork
 }
 
 /// <summary>Where a database's history is kept: the server, or the availability group for a database that belongs to one.</summary>
-public readonly record struct SchemaHistoryKey(int? ServerId, Guid? AgGroupId, string? AgName);
+public readonly record struct SchemaHistoryKey(int? ServerId, Guid? AgGroupId, string? AgName)
+{
+    /// <summary>The id that keys a group's history of one database: the group's, or the database's own id in the group when the group's id is
+    /// only a hash of its name (#13907). Unrelated groups can share such an id.</summary>
+    public static Guid IdFor(string? agName, Guid groupId, Guid? groupDatabaseId) =>
+        groupDatabaseId is { } database && AgAlertPolicy.IdSaysOnlyTheName(agName, groupId.ToString()) ? database : groupId;
+}
 
 /// <summary>
 /// #7643: the plan for one database. <see cref="Reason"/> is why a reconcile or a skip happens (null for a plain skip with no
@@ -141,7 +148,7 @@ public static class SchemaWorkPlanner
             }
 
             /* The database joined or left an availability group: its history moves to the other key, where it starts again with a
-               baseline. The write closes the old key's current versions at the pass, and they age out with retention (DarlingRetention). */
+               baseline. SchemaVersionStore closes or carries over what the old key holds. */
             if ((state.HistoryServerId is not null || state.HistoryAgGroupId is not null)
                 && (state.HistoryServerId != key.ServerId || state.HistoryAgGroupId != key.AgGroupId))
             {
@@ -394,7 +401,9 @@ public static class SchemaWorkPlanner
     }
 
     internal static SchemaHistoryKey KeyFor(int serverId, SchemaDatabaseProbe p) =>
-        p.AgGroupId is { } group ? new SchemaHistoryKey(null, group, p.AgName) : new SchemaHistoryKey(serverId, null, null);
+        p.AgGroupId is { } group
+            ? new SchemaHistoryKey(null, SchemaHistoryKey.IdFor(p.AgName, group, p.AgDatabaseId), p.AgName)
+            : new SchemaHistoryKey(serverId, null, null);
 
     private static SchemaDatabasePlan Make(SchemaDatabaseProbe p, SchemaDatabaseWork work, string? reason, SchemaHistoryKey key) =>
         new(p.Name, work, reason, NoIds, key, []);

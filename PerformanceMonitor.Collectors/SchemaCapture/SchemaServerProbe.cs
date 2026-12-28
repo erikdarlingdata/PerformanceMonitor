@@ -19,7 +19,7 @@ namespace PerformanceMonitor.Collectors;
 /// <summary>
 /// #7643: what the server says about one user database. The AG fields are null outside an availability group.
 /// <see cref="RecoveryForkGuid"/> changes on a restore or recovery onto a new fork, so the stored history does not
-/// describe it.
+/// describe it. <see cref="AgDatabaseId"/> is the database's own id in its group, the same on every replica.
 /// </summary>
 public sealed record SchemaDatabaseProbe(
     string Name, int DatabaseId, string StateDesc, bool IsReadOnly, bool IsInStandby, int? SourceDatabaseId, bool HasAccess,
@@ -49,7 +49,8 @@ SELECT /* PerformanceMonitorLite */
     ag_group_id = drs.group_id,
     ag_name = ag.name,
     is_primary_replica = drs.is_primary_replica,
-    ag_is_distributed = ag.is_distributed
+    ag_is_distributed = ag.is_distributed,
+    group_database_id = d.group_database_id
 FROM sys.databases AS d
 LEFT JOIN sys.database_recovery_status AS rs
   ON rs.database_id = d.database_id
@@ -81,7 +82,8 @@ SELECT /* PerformanceMonitorLite */
     ag_group_id = CONVERT(uniqueidentifier, NULL),
     ag_name = CONVERT(sysname, NULL),
     is_primary_replica = CONVERT(bit, NULL),
-    ag_is_distributed = CONVERT(bit, NULL)
+    ag_is_distributed = CONVERT(bit, NULL),
+    group_database_id = CONVERT(uniqueidentifier, NULL)
 FROM sys.databases AS d
 WHERE d.name = DB_NAME()
 OPTION(RECOMPILE);";
@@ -103,7 +105,8 @@ OPTION(RECOMPILE);";
                 reader.IsDBNull(7) ? null : reader.GetGuid(7),
                 reader.IsDBNull(8) ? null : reader.GetGuid(8),
                 reader.IsDBNull(9) ? null : reader.GetString(9),
-                reader.IsDBNull(10) ? null : reader.GetBoolean(10)),
+                reader.IsDBNull(10) ? null : reader.GetBoolean(10),
+                reader.IsDBNull(12) ? null : reader.GetGuid(12)),
                 !reader.IsDBNull(11) && reader.GetBoolean(11)));
         }
 
