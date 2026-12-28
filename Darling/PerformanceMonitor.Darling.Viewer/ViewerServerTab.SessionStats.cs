@@ -49,11 +49,30 @@ public partial class ViewerServerTab
         /* #9112: both reads are named on the load's clock, the chart draw is a named client step. */
         var dataTask = Timed(timer, "Session Stats read", _dataService.GetSessionStatsAsync(_server.ServerId, startUtc, endUtc));
         var applicationsTask = Timed(timer, "Sessions by Application read", _dataService.GetSessionsByApplicationAsync(_server.ServerId));
-        await Task.WhenAll(dataTask, applicationsTask);
+        await LoadParts.SettleAsync(Task.WhenAll(dataTask, applicationsTask));
         /* Both reads are done; the engine-gap probe below is a store read, so release or it is priced at this width. */
         readFanOut.Release();
-        ClientStep(timer, "Session Stats chart draw", () => RenderSessionStatsChart(dataTask.Result));
-        await RenderSessionsByApplicationAsync(applicationsTask.Result, timer);
+        var parts = new LoadParts(this, timer, "Session Stats");
+        if (parts.Answered(dataTask, "Session Stats read", SessionStatsChart))
+        {
+            ClientStep(timer, "Session Stats chart draw", () => RenderSessionStatsChart(dataTask.Result));
+        }
+        else
+        {
+            UpdateSessionStatsSummary(null);
+        }
+
+        var applications = parts.Answered(applicationsTask, "Sessions by Application read", SessionsByApplicationGrid) ? applicationsTask.Result : null;
+        if (applications is null)
+        {
+            SessionsByApplicationCollectedText.Text = HistoryTime.SnapshotCollected(null, "--");
+        }
+
+        parts.Finish();
+        if (applications is not null)
+        {
+            await RenderSessionsByApplicationAsync(applications, timer);
+        }
     }
 
     /// <summary>The session-status trend: hands the settable-window bounds + snapshots to the shared
@@ -64,6 +83,7 @@ public partial class ViewerServerTab
         double xMin = ChartXStart(startUtc, endUtc);
         double xMax = endUtc.ToOADate();
 
+        NoteDrawn(SessionStatsChart);
         SessionStatsRenderer.Render(SessionStatsChart, _sessionStatsHover, data, xMin, xMax);
         if (data.Count > 0)
         {

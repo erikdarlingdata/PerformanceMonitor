@@ -53,14 +53,25 @@ public partial class ViewerServerTab
         /* The summary strip's totals come from a dedicated uncapped aggregate (not a capped grid),
            so "Total Plans" is exact (Dashboard parity). */
         var summaryTask = Timed(timer, "Plan Cache summary read", reads.PlanCacheSummary(startUtc, endUtc));
-        await Task.WhenAll(trendTask, summaryTask, byTypeTask);
+        await LoadParts.SettleAsync(Task.WhenAll(trendTask, summaryTask, byTypeTask));
 
         /* The three reads are done; the by-type engine-gap probe below is a store read, so release or it is priced at this width. */
         readFanOut.Release();
 
-        ClientStep(timer, "Plan Cache chart draw", () => RenderPlanCacheChart(trendTask.Result));
-        ClientStep(timer, "Plan Cache summary build", () => RenderPlanCacheSummary(summaryTask.Result));
-        await RenderPlanCacheByTypeAsync(byTypeTask.Result, startUtc, endUtc, timer);
+        var parts = new LoadParts(this, timer, "Plan Cache");
+        if (parts.Answered(trendTask, "Plan Cache trend read", PlanCacheChart))
+        {
+            ClientStep(timer, "Plan Cache chart draw", () => RenderPlanCacheChart(trendTask.Result));
+        }
+
+        var summary = parts.Answered(summaryTask, "Plan Cache summary read") ? summaryTask.Result : null;
+        ClientStep(timer, "Plan Cache summary build", () => RenderPlanCacheSummary(summary));
+        var byType = parts.Answered(byTypeTask, "Plan Cache by type read", PlanCacheByTypeGrid) ? byTypeTask.Result : null;
+        parts.Finish();
+        if (byType is not null)
+        {
+            await RenderPlanCacheByTypeAsync(byType, startUtc, endUtc, timer);
+        }
     }
 
     private void RenderPlanCacheChart(List<PlanCacheTrendPoint> data)
@@ -112,9 +123,9 @@ public partial class ViewerServerTab
     /// <summary>The summary strip: TRUE total plans at the latest snapshot (uncapped, from the dedicated
     /// aggregate) + the oldest cached plan's age (a plan-cache-stability signal — older = more stable),
     /// mirroring the Dashboard's Plan Cache summary.</summary>
-    private void RenderPlanCacheSummary(PlanCacheSummary summary)
+    private void RenderPlanCacheSummary(PlanCacheSummary? summary)
     {
-        if (summary.TotalPlans <= 0 && summary.OldestPlanCreateTime is null)
+        if (summary is null || (summary.TotalPlans <= 0 && summary.OldestPlanCreateTime is null))
         {
             PlanCacheTotalPlansText.Text = "--";
             PlanCacheOldestPlanText.Text = "--";

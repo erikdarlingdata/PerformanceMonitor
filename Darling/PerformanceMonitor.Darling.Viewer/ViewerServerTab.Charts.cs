@@ -155,7 +155,12 @@ public partial class ViewerServerTab : IDisposable
 
         /* The chart draws when its own read returns and the scheduler draws in its own loader. WhenAll awaits both, so a failed read
            does not leave the other task unobserved (with the store down both fail, and an unobserved one logs as an Error, #5022). */
-        await Task.WhenAll(DrawCpuChartAsync(), schedulerTask);
+        var chartTask = DrawCpuChartAsync();
+        await LoadParts.SettleAsync(Task.WhenAll(chartTask, schedulerTask));
+        var parts = new LoadParts(this, timer, "CPU");
+        parts.Answered(chartTask, "CPU read", CpuChart);
+        parts.Answered(schedulerTask, "CPU scheduler read"); // its loader marks its own chart and grid
+        parts.Finish();
 
         async Task DrawCpuChartAsync()
         {
@@ -185,26 +190,48 @@ public partial class ViewerServerTab : IDisposable
             Timed(timer, "TempDB log holder read", _dataService.GetNewestTempDbLogHolderAsync(_server.ServerId, startUtc, endUtc)),
             ex => ViewerLogger.Warn("ViewerServerTab", $"TempDB log holder: the read failed, so it is shown as not known | {ex.GetType().Name}: {ex.Message}"),
             ViewerReadScope.Current);
-        var trend = await trendTask;
-        var fileIo = await fileIoTask;
+        await LoadParts.SettleAsync(Task.WhenAll(trendTask, fileIoTask, holderTask));
         var holder = await holderTask;
+        var parts = new LoadParts(this, timer, "tempdb");
+        var trend = parts.Answered(trendTask, "TempDB trend read", TempDbChart, TempDbSizeChart) ? trendTask.Result : null;
+        var fileIo = parts.Answered(fileIoTask, "TempDB file I/O read", TempDbFileIoChart) ? fileIoTask.Result : null;
 
         /* Both reads are bucketed (#4234/#4349) and already windowed server-side on endUtc; no client-side
            post-filter is needed for a custom range. */
-        ClientStep(timer, "TempDB usage chart draw", () =>
+        if (trend is not null)
         {
-            RenderTempDbUsageChart(trend, startUtc, endUtc);
-            ViewerChartCards.SetSubtitle(TempDbChart, holder.Short, holder.Full);
-        });
-        ClientStep(timer, "TempDB size chart draw", () => RenderTempDbSizeChart(trend, startUtc, endUtc));
-        ClientStep(timer, "TempDB file I/O chart draw", () => RenderTempDbFileIoChart(fileIo, startUtc, endUtc));
+            ClientStep(timer, "TempDB usage chart draw", () => RenderTempDbUsageChart(trend, startUtc, endUtc));
+            ClientStep(timer, "TempDB size chart draw", () => RenderTempDbSizeChart(trend, startUtc, endUtc));
+        }
+        else
+        {
+            TempDbNoDataMessage.Visibility = System.Windows.Visibility.Collapsed;
+        }
+
+        if (fileIo is not null)
+        {
+            ClientStep(timer, "TempDB file I/O chart draw", () => RenderTempDbFileIoChart(fileIo, startUtc, endUtc));
+        }
+        else
+        {
+            TempDbFileIoNoDataMessage.Visibility = System.Windows.Visibility.Collapsed;
+        }
+
+        ViewerChartCards.SetSubtitle(TempDbChart, holder.Short, holder.Full);
+        parts.Finish();
 
         /* #6861: a refused tempdb_stats leaves the trend empty, and the note says why in the MCP's words, without its closing paragraph for an MCP client. The file I/O chart
            reads file_io_stats, so it neither feeds nor clears the note. */
-        await Timed(timer, "TempDB engine gap read", ShowEngineGapAsync(TempDbNoDataMessage, "tempdb_stats", trend.Count, range: (startUtc, endUtc)));
+        if (trend is not null)
+        {
+            await Timed(timer, "TempDB engine gap read", ShowEngineGapAsync(TempDbNoDataMessage, "tempdb_stats", trend.Count, range: (startUtc, endUtc)));
+        }
 
-        (TempDbFileIoNoDataMessage.Text, TempDbFileIoNoDataMessage.Visibility) =
-            TempDbFileIoGapState(_server.DisplayName, _server.EngineEdition, fileIo.Count);
+        if (fileIo is not null)
+        {
+            (TempDbFileIoNoDataMessage.Text, TempDbFileIoNoDataMessage.Visibility) =
+                TempDbFileIoGapState(_server.DisplayName, _server.EngineEdition, fileIo.Count);
+        }
     }
 
     /// <summary>The line under the CPU chart when no sample carries other-process CPU (#7682).</summary>

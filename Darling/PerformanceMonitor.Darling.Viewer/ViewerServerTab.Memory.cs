@@ -93,35 +93,83 @@ public partial class ViewerServerTab
 
         /* #5022: a join that throws skips the banner step below, so the probe would go unawaited. The helper watches it then, and a probe
            that fails later is a warning and not an unobserved-exception Error. */
-        await AwaitReadWatchingProbeAsync(
-            Task.WhenAll(latestTask, trendTask, grantTrendTask, clerkTypesTask, grantChartTask, pressureTask), pressureDataStartTask, "Memory Pressure Events");
+        await LoadParts.SettleAsync(AwaitReadWatchingProbeAsync(
+            Task.WhenAll(latestTask, trendTask, grantTrendTask, clerkTypesTask, grantChartTask, pressureTask), pressureDataStartTask, "Memory Pressure Events"));
 
         /* The six are done, and this method reads the store twice more below — the clerk chart and the
            whole Plan Cache sub-tab, which declares its own fan-out. Release here or those inherit this
            width and the nested one multiplies against a contention count that no longer exists. */
         readFanOut.Release();
 
-        ClientStep(timer, "Memory summary build", () => RenderMemorySummary(latestTask.Result));
-        ClientStep(timer, "Memory chart draw", () => RenderMemoryChart(trendTask.Result, grantTrendTask.Result, startUtc, endUtc));
-        ClientStep(timer, "Memory grant charts draw", () => RenderMemoryGrantCharts(grantChartTask.Result, startUtc, endUtc));
-        ClientStep(timer, "Memory pressure events chart draw", () => RenderMemoryPressureEventsChart(pressureTask.Result, startUtc, endUtc));
-        await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressureTask.Result);
-        await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureTask.Result.Count, range: (startUtc, endUtc)));
-        await ShowMemoryPressureWatchedAsync(pressureTask.Result, startUtc, endUtc, timer);
-        ClientStep(timer, "Memory clerk picker build", () => PopulateMemoryClerkPicker(clerkTypesTask.Result));
+        var parts = new LoadParts(this, timer, "Memory");
+        var latest = parts.Answered(latestTask, "Memory summary read") ? latestTask.Result : null;
+        ClientStep(timer, "Memory summary build", () => RenderMemorySummary(latest));
+        /* One chart draws both trends, so either failure costs it. */
+        if (parts.Answered(trendTask, "Memory trend read", MemoryChart) & parts.Answered(grantTrendTask, "Memory grant trend read", MemoryChart))
+        {
+            ClientStep(timer, "Memory chart draw", () => RenderMemoryChart(trendTask.Result, grantTrendTask.Result, startUtc, endUtc));
+        }
+
+        if (parts.Answered(grantChartTask, "Memory grant chart read", MemoryGrantSizingChart, MemoryGrantActivityChart))
+        {
+            ClientStep(timer, "Memory grant charts draw", () => RenderMemoryGrantCharts(grantChartTask.Result, startUtc, endUtc));
+        }
+
+        var pressure = parts.Answered(pressureTask, "Memory pressure events read", MemoryPressureEventsChart, MemoryPressureEventsTruncationBanner)
+            ? pressureTask.Result : null;
+        if (pressure is not null)
+        {
+            ClientStep(timer, "Memory pressure events chart draw", () => RenderMemoryPressureEventsChart(pressure, startUtc, endUtc));
+            await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressure);
+            var notesTask = ShowPressureNotesAsync(pressure);
+            await LoadParts.SettleAsync(notesTask);
+            parts.Answered(notesTask, "Memory pressure events note read");
+        }
+
+        var clerksListed = parts.Answered(clerkTypesTask, "Memory clerk list read", MemoryClerksChart);
+        if (clerksListed)
+        {
+            ClientStep(timer, "Memory clerk picker build", () => PopulateMemoryClerkPicker(clerkTypesTask.Result));
+        }
+        else
+        {
+            _memoryClerksPickerGen++; // a picker redraw still under way does not draw over the mark
+            ShowNoMemoryClerkTotals();
+        }
 
         /* #11847: the clerk chart (one read, from the picker just built), the Plan Cache sub-tab (under Memory, matching the Dashboard's
            Memory > Plan Cache) and the Resource Semaphore sub-tab (#6388) take nothing from each other, so their six reads start together
            and the tail costs its slowest read, not their sum. The clerk chart's read is created inside a scope of its own that names
            all six; the two sub-tabs name them as their own width plus the reads beside them. WhenAll awaits all three, so a failed one
            leaves no other unobserved. */
-        Task clerksChartTask;
-        using (ViewerReadFanOut.Of(6))
+        var clerksChartTask = Task.CompletedTask;
+        if (clerksListed)
         {
-            clerksChartTask = UpdateMemoryClerksChartFromPickerAsync(timer);
+            using (ViewerReadFanOut.Of(6))
+            {
+                clerksChartTask = UpdateMemoryClerksChartFromPickerAsync(timer);
+            }
         }
 
-        await Task.WhenAll(clerksChartTask, LoadPlanCacheAsync(timer, readsBeside: 3), LoadResourceSemaphoreAsync(timer, readsBeside: 4));
+        /* Each of the three marks what its own failed reads feed. */
+        var planCacheTask = LoadPlanCacheAsync(timer, readsBeside: 3);
+        var semaphoreTask = LoadResourceSemaphoreAsync(timer, readsBeside: 4);
+        await LoadParts.SettleAsync(Task.WhenAll(clerksChartTask, planCacheTask, semaphoreTask));
+        parts.Answered(planCacheTask, "Plan Cache read");
+        parts.Answered(semaphoreTask, "Resource Semaphore read");
+        parts.Finish();
+
+        async Task ShowPressureNotesAsync(List<MemoryPressureEventRow> rows)
+        {
+            await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", rows.Count, range: (startUtc, endUtc)));
+            await ShowMemoryPressureWatchedAsync(rows, startUtc, endUtc, timer);
+        }
+    }
+
+    private void ShowNoMemoryClerkTotals()
+    {
+        MemoryClerksTotalText.Text = "--";
+        MemoryClerksTopText.Text = "--";
     }
 
     /// <summary>#9112: the Memory tab's store reads, its nested Plan Cache and Resource Semaphore sub-tabs' included, so a test can hand the tab
@@ -809,8 +857,18 @@ public partial class ViewerServerTab
         {
             /* The chart was cleared above, so a failed read reaches the status line, as a slicer's does; a superseded run says nothing. */
             var status = PickerChartReadFailure.StatusText("memory-clerks", ex, gen, _memoryClerksPickerGen);
-            if (status is not null)
+            if (status is not null && !ViewerReadScope.Current.IsCancellationRequested)
+            {
+                ShowNoMemoryClerkTotals();
+                MarkNotLoaded(MemoryClerksChart, NotLoadedText("Memory Clerks", "Memory clerk trend read", ex));
+                if (timer is not null)
+                {
+                    _partialFailureText ??= ViewerRefreshFailure.Report(
+                        $"{_server.DisplayName}: Memory Clerks", "Memory clerk trend read", timer.FailedRead(ex)?.Ms ?? 0, ex, hasRange: true);
+                }
+
                 StatusChanged?.Invoke(status);
+            }
         }
     }
 

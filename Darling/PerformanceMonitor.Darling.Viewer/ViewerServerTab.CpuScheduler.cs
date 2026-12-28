@@ -72,15 +72,32 @@ public partial class ViewerServerTab
         var reads = CpuReads;
         var trendTask = Timed(timer, "CPU scheduler trend read", reads.SchedulerTrend(startUtc, endUtc));
         var snapshotTask = Timed(timer, "CPU scheduler snapshot read", reads.SchedulerSnapshot(startUtc, endUtc));
-        await Task.WhenAll(trendTask, snapshotTask);
+        await LoadParts.SettleAsync(Task.WhenAll(trendTask, snapshotTask));
+        var parts = new LoadParts(this, timer, "CPU Scheduler");
+        var trend = parts.Answered(trendTask, "CPU scheduler trend read", CpuSchedulerChart) ? trendTask.Result : null;
+        var snapshotAnswered = parts.Answered(snapshotTask, "CPU scheduler snapshot read", CpuSchedulerGrid);
 
-        ClientStep(timer, "CPU scheduler chart draw", () => RenderCpuSchedulerChart(trendTask.Result));
-        ClientStep(timer, "CPU scheduler grid build", () => CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result));
+        if (trend is not null)
+        {
+            ClientStep(timer, "CPU scheduler chart draw", () => RenderCpuSchedulerChart(trend));
+        }
 
         var gap = CpuSchedulerGapNote(_server.DisplayName, _server.EngineEdition, _server.EngineKind);
-        PerformanceMonitor.Ui.CpuSchedulerPageState.Show(CpuSchedulerGrid, CpuSchedulerNoDataMessage, CpuSchedulerPage,
-            gap, trendTask.Result.Count > 0, "No CPU scheduler data in this window.");
-        if (gap is not null && trendTask.Result.Count == 0)
+        if (snapshotAnswered)
+        {
+            ClientStep(timer, "CPU scheduler grid build", () => CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result));
+            /* A chart whose read failed does not say that there is no data, so an empty grid says it itself. */
+            PerformanceMonitor.Ui.CpuSchedulerPageState.Show(CpuSchedulerGrid, CpuSchedulerNoDataMessage, CpuSchedulerPage,
+                gap, trend is not { Count: 0 }, "No CPU scheduler data in this window.");
+        }
+        else
+        {
+            /* An earlier empty snapshot hides the grid, and the failure is told in it. */
+            CpuSchedulerGrid.Visibility = Visibility.Visible;
+        }
+
+        parts.Finish();
+        if (snapshotAnswered && gap is not null && trend is { Count: 0 })
         {
             /* The note says why, so the chart says nothing of its own. */
             ClearChart(CpuSchedulerChart);
@@ -101,6 +118,7 @@ public partial class ViewerServerTab
     private void RenderCpuSchedulerChart(List<CpuSchedulerTrendPoint> data)
     {
         var (startUtc, endUtc) = GetWindowUtc();
+        NoteDrawn(CpuSchedulerChart);
         CpuSchedRenderer.Render(CpuSchedulerChart, _cpuSchedulerHover, data,
             ChartXStart(startUtc, endUtc), endUtc.ToOADate());
         if (data.Count == 0) return;
