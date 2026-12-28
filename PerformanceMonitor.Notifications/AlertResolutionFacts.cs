@@ -16,7 +16,7 @@ namespace PerformanceMonitor.Notifications;
 /// What one alert resolution says on every channel (#5825). Email renders <see cref="Rows"/> as its table. Teams, Slack, the
 /// generic webhook and the PagerDuty resolve carry <see cref="DetailText"/>.
 /// </summary>
-/// <param name="Title">The resolution's own name, such as "CPU Resolved": the headline.</param>
+/// <param name="Title">The headline: the resolution's own name, such as "CPU Resolved", or that the alert ended without a re-check.</param>
 /// <param name="AlertName">The alert that cleared, as it fired (its firing metric name).</param>
 /// <param name="ServerName">The server the alert was about.</param>
 /// <param name="FiredAtUtc">The episode's first delivered fire.</param>
@@ -24,10 +24,13 @@ namespace PerformanceMonitor.Notifications;
 /// <param name="LastValue">The value the last delivered fire sent; blank when none is known.</param>
 /// <param name="Message">The resolution's own line, such as "CPU has returned to normal".</param>
 /// <param name="TriageUrl">The triage link the fire carried, or null.</param>
+/// <param name="NotRechecked">The alert ended at its time limit and no run looked again (#13826).</param>
 public sealed record AlertResolutionFacts(
     string Title, string AlertName, string ServerName, DateTime FiredAtUtc, DateTime ClearedAtUtc,
-    string? LastValue, string? Message, string? TriageUrl)
+    string? LastValue, string? Message, string? TriageUrl, bool NotRechecked = false)
 {
+    private string EndWord => NotRechecked ? "Ended" : "Cleared";
+
     /// <summary>How long the alert lasted, never negative.</summary>
     public TimeSpan Lasted => ClearedAtUtc > FiredAtUtc ? ClearedAtUtc - FiredAtUtc : TimeSpan.Zero;
 
@@ -39,7 +42,7 @@ public sealed record AlertResolutionFacts(
             ("Server", ServerName),
             ("Alert", AlertName),
             ("Fired (UTC)", FiredAtUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)),
-            ("Cleared (UTC)", ClearedAtUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)),
+            ($"{EndWord} (UTC)", ClearedAtUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)),
             ("Lasted", DurationText(Lasted)),
         };
         if (!string.IsNullOrWhiteSpace(LastValue))
@@ -57,7 +60,7 @@ public sealed record AlertResolutionFacts(
         var text = new System.Text.StringBuilder(Message ?? "");
         text.Append(CultureInfo.InvariantCulture, $"\nAlert: {AlertName}");
         text.Append(CultureInfo.InvariantCulture, $"\nFired: {FiredAtUtc:yyyy-MM-dd HH:mm:ss} UTC");
-        text.Append(CultureInfo.InvariantCulture, $"\nCleared: {ClearedAtUtc:yyyy-MM-dd HH:mm:ss} UTC");
+        text.Append(CultureInfo.InvariantCulture, $"\n{EndWord}: {ClearedAtUtc:yyyy-MM-dd HH:mm:ss} UTC");
         text.Append(CultureInfo.InvariantCulture, $"\nLasted: {DurationText(Lasted)}");
         if (!string.IsNullOrWhiteSpace(LastValue))
         {

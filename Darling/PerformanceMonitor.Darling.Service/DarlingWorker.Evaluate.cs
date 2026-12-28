@@ -2047,6 +2047,7 @@ public sealed partial class DarlingWorker
         string collectorName, int reachMinutes, DateTime now, CancellationToken cancellationToken)
     {
         var key = snapshot.ServerKey;
+        var notRechecked = false;
         if (newestReading.TryGetValue(key, out var readingUtc)
             && !await CollectorWatchReader.LookedAgainAsync(_postgres!, serverId, collectorName, readingUtc, now, cancellationToken))
         {
@@ -2058,11 +2059,12 @@ public sealed partial class DarlingWorker
 
             message = string.Create(CultureInfo.InvariantCulture,
                 $"{snapshot.ServerName}: {metricName} alert resolved - no later run of the {collectorName} collector succeeded in {limitMinutes} minutes, so it could not be re-checked");
+            notRechecked = true;
         }
 
         active[key] = false;
         newestReading.TryRemove(key, out _);
-        await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, title, message);
+        await NotifyPgResolutionAsync(key, snapshot.ServerName, metricName, title, message, notRechecked: notRechecked);
     }
 
     /// <summary>
@@ -2773,7 +2775,8 @@ public sealed partial class DarlingWorker
     /// look like the alert itself failed.
     /// </summary>
     private async Task NotifyPgResolutionAsync(
-        string serverKey, string serverName, string metricName, string title, string message, string? subject = null)
+        string serverKey, string serverName, string metricName, string title, string message, string? subject = null,
+        bool notRechecked = false)
     {
         /* title, not metricName: AlertFiringLog deliberately uses different strings for Fired ("Deadlocks
            Detected") vs Resolved ("Deadlocks Cleared") so the pair is distinguishable without reading the
@@ -2788,7 +2791,7 @@ public sealed partial class DarlingWorker
 
         try
         {
-            var resolution = new AlertResolution(serverKey, serverName, metricName, title, message, subject);
+            var resolution = new AlertResolution(serverKey, serverName, metricName, title, message, subject, notRechecked);
             /* #5825: through the deliverer, so a delivered fire's clear goes where the fire went. */
             if (_alertDeliverer is not null)
             {
