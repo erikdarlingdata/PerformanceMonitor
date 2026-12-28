@@ -117,8 +117,8 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         Assert.False(WatchVerdict.Unknown.OutweighsRefusal);
 
         Assert.Equal("This range has not started yet, so nothing was watched.", notStarted.Judge().Sentence);
-        Assert.EndsWith(" The longest gap in it is 3:00 to 6:00.", freshHole.Judge(t => t.ToString("H:mm")).Sentence, StringComparison.Ordinal);
-        Assert.EndsWith(" The longest gap in it is 2:00 to 8:00.", (freshHole with { LostRuns = 1 }).Judge(t => t.ToString("H:mm")).Sentence, StringComparison.Ordinal);
+        Assert.Contains(" 3:00 to 6:00", freshHole.Judge(t => t.ToString("H:mm")).Sentence, StringComparison.Ordinal);
+        Assert.Contains(" 2:00 to 8:00", (freshHole with { LostRuns = 1 }).Judge(t => t.ToString("H:mm")).Sentence, StringComparison.Ordinal);
         var stopped = Held() with { LastOkUtc = Start.AddHours(2) };
         Assert.Equal("Only 2026-05-01 00:00:00 UTC to 2026-05-01 02:00:00 UTC was watched, and nothing was found in it.", stopped.Judge().Sentence);
         Assert.Equal("Only 0:00 to 2:00 was watched.", stopped.Judge(t => t.Hour + ":00", overRows: true).Sentence);
@@ -137,6 +137,32 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         Assert.False((historyEdge with { HoleCount = 1, HoleFromUtc = Start.AddHours(8), HoleToUtc = Start.AddHours(16) }).Judge().OnlyOlderPartUnknown);
         Assert.Equal(WatchKind.AllClear, WatchVerdict.Either(stopped.Judge(), Held().Judge()).Kind);
         Assert.Equal(WatchKind.PartlyWatched, WatchVerdict.Both(stopped.Judge(), Held().Judge()).Kind);
+    }
+
+    /// <summary>#13971: a range watched from end to end apart from its gaps names the gap, not its own two ends.</summary>
+    [Fact]
+    public void AWholeRangeWithGaps_NamesTheGap_AndNotItsOwnEnds()
+    {
+        var one = Held() with { HoleCount = 1, HoleFromUtc = Start.AddHours(2), HoleToUtc = Start.AddHours(8) };
+        var three = one with { HoleCount = 3 };
+        var fresh = Held(catchesUp: true) with { FreshHoleCount = 3, FreshHoleFromUtc = Start.AddHours(2), FreshHoleToUtc = Start.AddHours(8) };
+        var gap = $"{WatchedRange.DefaultTime(Start.AddHours(2))} to {WatchedRange.DefaultTime(Start.AddHours(8))}";
+        foreach (var overRows in new[] { false, true })
+        {
+            foreach (var range in new[] { one, three, fresh })
+            {
+                var verdict = range.Judge(overRows: overRows);
+                Assert.Equal((WatchKind.PartlyWatched, Start, End), (verdict.Kind, verdict.FromUtc, verdict.ToUtc));
+                Assert.Contains(gap, verdict.Sentence, StringComparison.Ordinal);
+                Assert.DoesNotContain(WatchedRange.DefaultTime(Start), verdict.Sentence, StringComparison.Ordinal);
+                Assert.DoesNotContain(WatchedRange.DefaultTime(End), verdict.Sentence, StringComparison.Ordinal);
+                Assert.Equal(!overRows, verdict.Sentence!.Contains("found", StringComparison.Ordinal));
+            }
+        }
+
+        var firstPart = (three with { LastOkUtc = Start.AddHours(12) }).Judge().Sentence;
+        Assert.Contains($"{WatchedRange.DefaultTime(Start)} to {WatchedRange.DefaultTime(Start.AddHours(12))}", firstPart, StringComparison.Ordinal);
+        Assert.Contains(gap, firstPart, StringComparison.Ordinal);
     }
 
     /// <summary>#13524: time that no run can read any more takes the all clear away, and is named before what the runs say.</summary>

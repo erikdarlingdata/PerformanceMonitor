@@ -76,6 +76,12 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     /// <summary>What <see cref="WatchedRange.LostSentence"/> says about this range, also part of <see cref="Sentence"/>, or null (#13524).</summary>
     public string? LostNote { get; init; }
 
+    /// <summary>The part of <see cref="Sentence"/> that names the longest gap, or null when it names none.</summary>
+    public string? GapSentence { get; init; }
+
+    /// <summary><see cref="Sentence"/> without its claim that nothing was found, for an answer that names what was found. Set on a range that was partly watched.</summary>
+    public string? SentenceOverRows { get; init; }
+
     /// <summary>All the gaps together, zero when the sentence names none (#13522).</summary>
     public TimeSpan UnwatchedGaps { get; init; }
 
@@ -326,6 +332,14 @@ public sealed record WatchedRange(
     public WatchVerdict Judge(Func<DateTime, string>? formatTime = null, bool overRows = false)
     {
         var time = formatTime ?? DefaultTime;
+        var verdict = JudgeRange(time, overRows);
+        return verdict.Kind == WatchKind.PartlyWatched
+            ? verdict with { SentenceOverRows = overRows ? verdict.Sentence : JudgeRange(time, overRows: true).Sentence }
+            : verdict;
+    }
+
+    private WatchVerdict JudgeRange(Func<DateTime, string> time, bool overRows)
+    {
         var verdict = JudgeRuns(time, overRows) with { StartsBeforeRunHistory = ServerAddedUtc <= StartUtc && StartUtc < LogFromUtc };
         if (LostSentence(Lost, time) is { } lost)
         {
@@ -433,7 +447,8 @@ public sealed record WatchedRange(
         }
 
         var hole = CountedHole();
-        if (from <= StartUtc + StartGap && ends && hole is null)
+        var whole = from <= StartUtc + StartGap && ends;
+        if (whole && hole is null)
         {
             /* Rows in the range show that something looked, so a banner above rows keeps the all-clear. */
             if (LiesBetweenRuns && !CatchesUp && !overRows)
@@ -451,17 +466,22 @@ public sealed record WatchedRange(
 
         /* One good run, or two that read the same on this screen, is one time and not a span (#13041). */
         var span = time(from) == time(to) ? time(from) : $"{time(from)} to {time(to)}";
-        return new(
-            WatchKind.PartlyWatched,
-            (historyEdge
+        /* A whole range apart from its gaps is told by the gap: its own two ends would read as watched throughout (#13971). */
+        var gapSentence = hole is not { } named ? null
+            : !whole ? $"The longest gap in it is {time(named.From)} to {time(named.To)}."
+            : $"Nothing was watched from {time(named.From)} to {time(named.To)}{(named.Count > 1 ? ", the longest gap in this range." : ".")}";
+        var sentence = whole
+            ? gapSentence + (overRows ? "" : " Nothing was found in the rest of the range.")
+            : (historyEdge
                 ? $"The run history starts at {time(LogFromUtc!.Value)}, so only {span} is known to have been watched"
                 : $"Only {span} was watched")
                 + (overRows ? "." : ", and nothing was found in it.")
-                + (hole is { } h ? $" The longest gap in it is {time(h.From)} to {time(h.To)}." : ""),
-            from, to)
+                + (gapSentence is null ? "" : " " + gapSentence);
+        return new(WatchKind.PartlyWatched, sentence, from, to)
         {
             StoppedAtUtc = ends ? null : lastOk,
             OnlyOlderPartUnknown = historyEdge && ends && hole is null,
+            GapSentence = gapSentence,
             LongestGap = hole is { } longest ? longest.To - longest.From : TimeSpan.Zero,
             UnwatchedGaps = hole is { } counted ? counted.Total : TimeSpan.Zero,
         };
@@ -469,9 +489,9 @@ public sealed record WatchedRange(
 
     /// <summary>The longest hole that no run caught up on, or null. When runs catch up, only one that ends at a fresh run is left (#13020).
     /// <c>Total</c> is the length of all the holes it is the longest of (#13522).</summary>
-    private (DateTime From, DateTime To, TimeSpan Total)? CountedHole() =>
-        HoleCount > 0 && HoleFromUtc is { } from && HoleToUtc is { } to && !CaughtUp(from, to) && OutlastsPace(from, to) ? (from, to, HoleTotal)
-        : FreshHoleCount > 0 && FreshHoleFromUtc is { } freshFrom && FreshHoleToUtc is { } freshTo && OutlastsPace(freshFrom, freshTo) ? (freshFrom, freshTo, FreshHoleTotal)
+    private (DateTime From, DateTime To, TimeSpan Total, long Count)? CountedHole() =>
+        HoleCount > 0 && HoleFromUtc is { } from && HoleToUtc is { } to && !CaughtUp(from, to) && OutlastsPace(from, to) ? (from, to, HoleTotal, HoleCount)
+        : FreshHoleCount > 0 && FreshHoleFromUtc is { } freshFrom && FreshHoleToUtc is { } freshTo && OutlastsPace(freshFrom, freshTo) ? (freshFrom, freshTo, FreshHoleTotal, FreshHoleCount)
         : null;
 
     /// <summary>The hole is longer than the collector's own pace over the range explains.</summary>
