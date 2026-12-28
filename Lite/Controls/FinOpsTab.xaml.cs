@@ -351,7 +351,8 @@ public partial class FinOpsTab : UserControl
             productName: "SQL Server Performance Monitor Lite")),
         /* #5639: every Get Actual Plan click passes its own server (ActualPlanRunTarget); this name is only the
            fallback for a click that did not. */
-        "");
+        "",
+        describeError: ex => DuckDbMemoryLimitSetting.Describe(ex));
 
     private string? GetSelectedConnectionString()
         => ServerSelector.SelectedItem is ServerConnection s && _credentialResolver != null
@@ -366,25 +367,21 @@ public partial class FinOpsTab : UserControl
     {
         var queryHash = row.QueryHash;
         if (!QueryModificationDetector.IsUsableQueryHash(queryHash)) return null;
-        string? plan = null;
-        if (serverId != 0 && _dataService != null)
-        {
-            try { plan = await System.Threading.Tasks.Task.Run(() => _dataService.GetCachedQueryPlanAsync(serverId, queryHash)); }
-            catch { /* fall through to the live server */ }
-        }
-        if (string.IsNullOrEmpty(plan))
-        {
-            if (server != null && _credentialResolver is { } resolver)
+        /* #13825: a failed stored read is thrown when the live server gives no plan either. */
+        return await HistoryRowPlan.StoredThenLiveAsync(
+            async () => serverId != 0 && _dataService is { } store
+                ? await Task.Run(() => store.GetCachedQueryPlanAsync(serverId, queryHash))
+                : null,
+            async () =>
             {
+                if (server == null || _credentialResolver is not { } resolver) return null;
                 var dataService = _dataService;
                 var edition = dataService == null
                     ? CollectorEngineCapability.UnknownEngineEdition
                     : await Task.Run(() => Mcp.McpEngineCapability.EngineEditionAsync(dataService, serverId));
                 var connStr = resolver.GetLivePlanConnectionString(server, edition, row.DatabaseName);
-                plan = await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, queryHash));
-            }
-        }
-        return plan;
+                return await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(connStr, queryHash));
+            });
     }
 
     private async void FinOpsViewPlan_Click(object sender, RoutedEventArgs e)

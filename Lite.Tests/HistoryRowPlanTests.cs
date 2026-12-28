@@ -73,9 +73,8 @@ public sealed class HistoryRowPlanTests : IDisposable
     public async Task AFailedStoreRead_AsksTheServer_AndIsThrownWhenTheServerHasNoSuchPlan()
     {
         static Task<string?> Failed() => throw new InvalidOperationException("read failed");
-        Assert.Equal("<live />", await HistoryRowPlan.StoredThenLiveAsync("0xOWN", Failed, () => Task.FromResult<string?>("<live />")));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => HistoryRowPlan.StoredThenLiveAsync("0xOWN", Failed, () => Task.FromResult<string?>(null)));
-        Assert.Null(await HistoryRowPlan.StoredThenLiveAsync(null, Failed, () => Task.FromResult<string?>(null)));
+        Assert.Equal("<live />", await HistoryRowPlan.StoredThenLiveAsync(Failed, () => Task.FromResult<string?>("<live />")));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => HistoryRowPlan.StoredThenLiveAsync(Failed, () => Task.FromResult<string?>(null)));
     }
 
     private async Task RowAsync(long id, DateTime at, string planHash, string? planXml, string database = "Db")
