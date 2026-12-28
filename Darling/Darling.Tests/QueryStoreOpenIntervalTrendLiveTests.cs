@@ -394,12 +394,9 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         {
             var series = await viewer.GetQueryStoreDurationTrendAsync(ServerId, asOf.AddHours(-6), asOf, cancellationToken: ct);
             Assert.Equal(counted, series.PartialPoints);
-            var note = PerformanceMonitor.Common.QueryStorePartialPoints.Note(counted);
-            foreach (var text in new[] { ViewerServerTab.DescribeQueryStoreTrendCoverage(series), ViewerServerTab.ShortTrendCoverage(series, null) })
-            {
-                Assert.Equal(counted > 0, text.Contains(PerformanceMonitor.Common.QueryStorePartialPoints.Note(Math.Max(counted, 1)), StringComparison.Ordinal));
-                Assert.EndsWith(note, text, StringComparison.Ordinal);
-            }
+            var shown = Math.Max(counted, 1);
+            Assert.Equal(counted > 0, ViewerServerTab.DescribeQueryStoreTrendCoverage(series).EndsWith(PerformanceMonitor.Common.QueryStorePartialPoints.Note(shown), StringComparison.Ordinal));
+            Assert.Equal(counted > 0, ViewerServerTab.ShortTrendCoverage(series, null).EndsWith(PerformanceMonitor.Common.QueryStorePartialPoints.ShortNote(shown), StringComparison.Ordinal));
 
             var web = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, ServerName, 6, asOf.ToString("s") + "Z", DatabaseFilter.All, ct)).RootElement;
             Assert.Equal(counted, web.GetProperty("trend").EnumerateArray().Count(p => p.TryGetProperty("partial", out var partial) && partial.GetBoolean()));

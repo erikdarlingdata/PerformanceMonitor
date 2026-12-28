@@ -44,6 +44,14 @@ public static class QueryStorePartialPoints
         return points.Count(p => p.CoveredSeconds is not null && (p.End ?? p.Start) <= endedByUtc);
     }
 
+    /// <summary>The note's first words, for the desktop charts, which show the whole <see cref="Note"/> as a tooltip. "" for none.</summary>
+    public static string ShortNote(int count) => count switch
+    {
+        <= 0 => "",
+        1 => "1 point was read only in part.",
+        _ => count.ToString(CultureInfo.InvariantCulture) + " points were read only in part.",
+    };
+
     /// <summary>The note for that many partial points, "" for none.</summary>
     public static string Note(int count) => count switch
     {

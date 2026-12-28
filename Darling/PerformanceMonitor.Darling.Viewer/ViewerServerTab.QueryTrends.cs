@@ -228,7 +228,7 @@ public partial class ViewerServerTab
     /// <see cref="StraddlingIntervalNote"/>, and points read only in part add <see cref="QueryStorePartialPoints.Note"/> (#13950).
     /// </summary>
     internal static string DescribeQueryStoreTrendCoverage(QueryStoreTrendSeries series)
-        => WithQueryStoreNotes(series, ComposeTrendCoverage(
+        => WithQueryStoreNotes(series, QueryStorePartialPoints.Note(series.PartialPoints), ComposeTrendCoverage(
             series.Route.UseRollup
                 ? $"{series.Source} (one point per hour before {ViewerTimeHelper.FormatForDisplay(series.Route.RawStartUtc, "yyyy-MM-dd HH:mm")}, one per Query Store interval from it)"
                 : $"{series.Source} (one point per Query Store interval)",
@@ -238,9 +238,9 @@ public partial class ViewerServerTab
                 : "the store holds nothing earlier in this window that this chart can show exactly"));
 
     /// <summary>The coverage words, each note of the series after them as a sentence of its own.</summary>
-    private static string WithQueryStoreNotes(QueryStoreTrendSeries series, string words)
+    private static string WithQueryStoreNotes(QueryStoreTrendSeries series, string partialNote, string words)
     {
-        foreach (var note in new[] { series.CountsStraddlingIntervalsTwice ? StraddlingIntervalNote : string.Empty, QueryStorePartialPoints.Note(series.PartialPoints) })
+        foreach (var note in new[] { series.CountsStraddlingIntervalsTwice ? StraddlingIntervalNote : string.Empty, partialNote })
         {
             words = note.Length == 0 ? words : words.TrimEnd('.') + ". " + note;
         }
@@ -291,7 +291,7 @@ public partial class ViewerServerTab
                 ? series.EffectiveStartUtc : null);
 
     internal static string ShortTrendCoverage(QueryStoreTrendSeries series, DateTime? serverDataStartUtc)
-        => WithQueryStoreNotes(series, ComposeShortTrendCoverage(
+        => WithQueryStoreNotes(series, QueryStorePartialPoints.ShortNote(series.PartialPoints), ComposeShortTrendCoverage(
             series.Route.UseRollup ? "Hourly averages, then one point per Query Store interval" : "One point per Query Store interval",
             series.HeadUnserved && !NoteShows(serverDataStartUtc, series.EffectiveStartUtc) ? series.EffectiveStartUtc : null));
 
