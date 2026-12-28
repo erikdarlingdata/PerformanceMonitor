@@ -1763,8 +1763,9 @@ public partial class MainWindow : Window
         }
 
         /* The registry's facts and the freshness band on a card, however it was read (the fleet read and the per-server one stamp the same way). */
-        void StampCard(ServerSummaryItem summary, DarlingServer server, BlockingBandThresholds blockingTiers)
+        void StampCard(ServerSummaryItem summary, DarlingServer server, DeadlockRateThresholds deadlockTiers, BlockingBandThresholds blockingTiers)
         {
+            summary.DeadlockRateThresholds = deadlockTiers;
             summary.BlockingBandThresholds = blockingTiers;
             summary.ServerName = server.ServerName;
             /* #3029: the engine discriminator comes from the REGISTRY row, which already carries it
@@ -1796,22 +1797,26 @@ public partial class MainWindow : Window
             summary.ApplyFreshness(nowUtc);
         }
 
+        var timer = progressive ? _overviewFirstOpen.Take() : null;
         /* #12948: one read for the page. It never throws but for a cancel, and every path that builds a card stamps from it. */
-        var cardsWatched = service.ReadCardsWatchedAsync(
-            list.Select(s => s.ServerId).ToList(), list.Where(s => s.IsPostgres).Select(s => s.ServerId).ToHashSet(), nowUtc);
+        var cardsWatched = ViewerDataService.BookFleetPartAsync(timer, "cards watched", service.ReadCardsWatchedAsync(
+            list.Select(s => s.ServerId).ToList(), list.Where(s => s.IsPostgres).Select(s => s.ServerId).ToHashSet(), nowUtc));
         var reads = new FleetOverviewLoad.Reads(
             () => service.GetDeadlockRateThresholdsAsync(),
             () => service.GetBlockingBandThresholdsAsync(),
             /* #11968: every card from one fleet read, not one summary read per server. The facts that read leaves off come from Extras, each read for the whole fleet beside it. */
-            async (fleetServers, deadlockTiers, blockingTiers) =>
+            async (fleetServers, deadlockRead, blockingRead) =>
             {
-                var read = await service.GetServerSummariesAsync(fleetServers, nowUtc, deadlockTiers);
+                /* #13938: the statements start beside the tier reads, and the tiers are stamped on the cards here. */
+                var read = await service.GetServerSummariesAsync(fleetServers, nowUtc, null, timer, default);
+                var deadlockTiers = await deadlockRead;
+                var blockingTiers = await blockingRead;
                 var stampWatched = await cardsWatched;
                 foreach (var server in fleetServers)
                 {
                     if (read.Cards.TryGetValue(server.ServerId, out var card))
                     {
-                        StampCard(card, server, blockingTiers);
+                        StampCard(card, server, deadlockTiers, blockingTiers);
                         stampWatched(card);
                     }
                 }
@@ -1846,7 +1851,7 @@ public partial class MainWindow : Window
             async (server, deadlockTiers, blockingTiers) =>
             {
                 var summary = await service.GetServerSummaryAsync(server.ServerId, server.DisplayName, deadlockTiers);
-                StampCard(summary, server, blockingTiers);
+                StampCard(summary, server, deadlockTiers, blockingTiers);
                 (await cardsWatched)(summary);
                 return summary;
             },
@@ -1893,7 +1898,7 @@ public partial class MainWindow : Window
                 /* The first load knows the enabled count only here, and the line needs it to see that a server has no card. */
                 ApplyOverviewAttentionCount(OverviewItemsControl.Items.Count);
             },
-            progressive ? _overviewFirstOpen.Take() : null,
+            timer,
             OverviewSlowLoadSink,
             Dispatcher,
             service.OverviewFacts,

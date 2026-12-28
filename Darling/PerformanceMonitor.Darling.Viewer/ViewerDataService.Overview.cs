@@ -653,14 +653,13 @@ WHERE id = 1";
     /// EXTENSION_MISSING and NEVER_RUN count as neither. The deadlocks collector's band (and the PostgreSQL arm's, #3539) comes back too,
     /// null when it left no row, because the fleet deadlock total's coverage depends on it (#3029).
     /// </summary>
-    private async Task<(int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand, string? CpuBand)> GetCollectorHealthCountsAsync(int serverId, CancellationToken cancellationToken)
+    private async Task<(int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand, string? CpuBand)> GetCollectorHealthCountsAsync(int serverId, CancellationToken cancellationToken) =>
+        CollectorHealthCounts(await GetFleetCollectionHealthByServerAsync(cancellationToken), serverId);
+
+    /// <summary>The counts of <see cref="GetCollectorHealthCountsAsync"/> from a fleet answer the caller already has. A server it leaves out has no rows.</summary>
+    private static (int Healthy, int Warning, int Failing, int NotCollected, int NoPermission, int Total, string? DeadlockBand, string? PgDeadlockBand, string? CpuBand) CollectorHealthCounts(
+        Dictionary<int, List<CollectorHealthRow>> byServer, int serverId)
     {
-        /* #4226: the fleet-wide rollup-backed read, memoized, instead of this server's OWN raw
-           CollectionHealthSql scan — the Overview loader's per-server loop now shares one store round trip
-           (or a handful, on a cold cache) instead of issuing 43. A server absent from the fleet result (never
-           collected, or disabled between the fleet read and this call) reads as no rows, same as the old
-           per-server scan finding none. */
-        var byServer = await GetFleetCollectionHealthByServerAsync(cancellationToken);
         var rows = byServer.TryGetValue(serverId, out var serverRows) ? serverRows : new List<CollectorHealthRow>();
         /* #6828: the one shared tally, so a WARNING collector is not counted healthy here and the counts match get_collection_health's rows
            and the service's fleet card for the same server. */

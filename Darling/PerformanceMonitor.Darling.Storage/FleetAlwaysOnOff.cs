@@ -32,23 +32,29 @@ ORDER BY server_id, collection_time DESC";
     /// with no evidence the log-driven bands stand.</summary>
     public static async Task<HashSet<int>> ReadAsync(NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var off = new HashSet<int>();
         try
         {
             await using var command = postgres.CreateCommand(Sql);
             command.CommandTimeout = commandTimeoutSeconds;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                if (reader.IsDBNull(1) || !reader.GetBoolean(1))
-                {
-                    off.Add(reader.GetInt32(0));
-                }
-            }
+            return await ReadRowsAsync(reader, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            off.Clear();
+            return new HashSet<int>();
+        }
+    }
+
+    /// <summary>The answer in <paramref name="reader"/>'s current result set, the rows of <see cref="Sql"/>. A failure throws.</summary>
+    public static async Task<HashSet<int>> ReadRowsAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    {
+        var off = new HashSet<int>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            if (reader.IsDBNull(1) || !reader.GetBoolean(1))
+            {
+                off.Add(reader.GetInt32(0));
+            }
         }
 
         return off;
