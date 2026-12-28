@@ -76,7 +76,7 @@ AND   collection_time = $2";
                 }
             }
 
-            /* #13748: the databases of a group that is the forwarder of a distributed group count too. */
+            /* #13748: the databases of a group that is the forwarder of a distributed group count too, until a link run finds no such group. */
             var forwarders = new List<string>();
             if (withForwarders)
             {
@@ -97,7 +97,11 @@ AND   d.collection_time = (
     AND   n.role_desc IN ('PRIMARY', 'SECONDARY'))
 AND   d.is_local
 AND   d.role_desc = 'SECONDARY'
-AND   d.member_ag_name IS NOT NULL";
+AND   d.member_ag_name IS NOT NULL
+AND   NOT EXISTS (
+    SELECT 1 FROM v_collection_log AS g
+    WHERE g.server_id = $1 AND g.collection_time > d.collection_time AND g.collection_time <= $2 AND g.collection_time >= $3
+    AND   g.collector_name = 'dag_link_states' AND " + DistributedGroupRole.EmptyRunSql + @")";
                     cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
                     cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(asOfUtc, DateTimeKind.Unspecified) });
                     cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(replicaTime!.Value, DateTimeKind.Unspecified) - AgReplicaScope.SnapshotFreshness });

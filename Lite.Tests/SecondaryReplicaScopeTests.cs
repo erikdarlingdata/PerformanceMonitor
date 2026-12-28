@@ -505,6 +505,31 @@ VALUES ($1,$2,$3,'n',$4,101,$5,'Regular',$6,$7,'SELECT 1','0xQH',100,$8,$8,$9,fa
         await AssertFactsAsync(2, 1, ForwarderNote);
     }
 
+    private static Task LogLinkRunAsync(DuckDBConnection c, DateTime at, string status, int rows) =>
+        ExecAsync(c, "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected) VALUES ($1,$2,$3,'n','dag_link_states',$4,900,$5)",
+            Interlocked.Decrement(ref s_id), at, ServerId, status, rows);
+
+    /// <summary>#13879: a link run without a distributed group stores no row, so its log row ends the role. A failed run, a run that wrote
+    /// rows and an earlier empty run do not.</summary>
+    [Fact]
+    public async Task ARemovedDistributedGroup_EndsWithTheNextEmptyLinkRun()
+    {
+        var end = Now();
+        await SeedAsync(async c =>
+        {
+            await SeedAgAsync(c, end.AddMinutes(-10), secondaryRole: "PRIMARY");
+            await LogLinkRunAsync(c, end.AddMinutes(-11), "SUCCESS", 0);
+            await SeedLinkAsync(c, end.AddMinutes(-10), "SECONDARY");
+            await LogLinkRunAsync(c, end.AddMinutes(-10).AddSeconds(1), "SUCCESS", 2);
+            await LogLinkRunAsync(c, end.AddMinutes(-9), "ERROR", 0);
+        });
+        Assert.Equal(ForwarderNote, await SecondaryReplicaScope.NoteAsync(_duckDb, ServerId));
+
+        await SeedAsync(c => LogLinkRunAsync(c, end.AddMinutes(-5), "SUCCESS", 0));
+        Assert.Null(await SecondaryReplicaScope.NoteAsync(_duckDb, ServerId));
+        Assert.Equal(ForwarderNote, await SecondaryReplicaScope.NoteAsync(_duckDb, ServerId, end.AddMinutes(-7)));
+    }
+
     /// <summary>#13766: each window of a comparison uses the link snapshot of its own end, not the newest one.</summary>
     [Fact]
     public async Task AForwarderThatBecameTheGlobalPrimary_IsJudgedPerWindow()

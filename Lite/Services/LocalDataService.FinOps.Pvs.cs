@@ -198,7 +198,8 @@ ORDER BY lower(p.database_name), p.database_name, p.collection_time";
 
     /// <summary>
     /// #13738: the local databases of each group that is the SECONDARY member of a distributed availability group, from the newest snapshots at
-    /// or before <paramref name="asOfUtc"/>. Darling's twin is <c>PgPvsMissingRowReads.ForwarderDatabasesSql</c>. A failed read names none.
+    /// or before <paramref name="asOfUtc"/>, unless a later link run found no distributed group.
+    /// Darling's twin is <c>PgPvsMissingRowReads.ForwarderDatabasesSql</c>. A failed read names none.
     /// </summary>
     private async Task<List<string>> GetPvsForwarderDatabasesAsync(int serverId, DateTime asOfUtc)
     {
@@ -216,6 +217,10 @@ AND   l.collection_time <= $2 AND l.collection_time >= $3
 AND   l.collection_time = (SELECT MAX(x.collection_time) FROM v_dag_link_states AS x WHERE x.server_id = $1 AND x.collection_time <= $2 AND x.collection_time >= $3)
 AND   l.is_local
 AND   upper(l.role_desc) = 'SECONDARY'
+AND   NOT EXISTS (
+    SELECT 1 FROM v_collection_log AS g
+    WHERE g.server_id = $1 AND g.collection_time > l.collection_time AND g.collection_time <= $2 AND g.collection_time >= $3
+    AND   g.collector_name = 'dag_link_states' AND " + DistributedGroupRole.EmptyRunSql + @")
 AND   d.server_id = $1
 AND   d.collection_time <= $2 AND d.collection_time >= $3
 AND   d.collection_time = (SELECT MAX(x.collection_time) FROM v_ag_database_replica_states AS x WHERE x.server_id = $1 AND x.collection_time <= $2 AND x.collection_time >= $3)
