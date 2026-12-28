@@ -13,6 +13,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage.FinOps;
@@ -286,7 +287,7 @@ public sealed partial class DarlingMcpFinOpsTools
 
     internal static async Task<string> ReadStorageGrowthAsync(
         NpgsqlDataSource postgres, (int ServerId, string ServerName, string DisplayName) resolved, int hoursBack, int limit,
-        string? databaseName, string? objectName, CancellationToken ct)
+        string? databaseName, string? objectName, CancellationToken ct, ILogger? logger = null)
     {
         if (StorageGrowthWindowDaysFor(hoursBack) is not int windowDays)
             return McpHelpers.Refusal("hours_back",
@@ -346,7 +347,11 @@ public sealed partial class DarlingMcpFinOpsTools
         var indexes = await DarlingFinOpsStorageGrowthReader.GetObjectIndexDetailAsync(
             postgres, resolved.ServerId, databaseName, match.SchemaName, match.TableName, timeout, ct);
         var indexGate = indexes.Count == 0 ? await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", ct) : null;
-        var secondary = await DarlingReadableSecondaryDatabases.ReadAsync(postgres, resolved.ServerId, indexes.Select(i => ((string?)i.DatabaseName, i.CollectionTime)), timeout, ct);
+        /* The role only explains the counters, so its failure never costs the rows (#13879). */
+        var secondary = await ExplainingRead.OrElseAsync(
+            token => DarlingReadableSecondaryDatabases.ReadAsync(postgres, resolved.ServerId, indexes.Select(i => ((string?)i.DatabaseName, i.CollectionTime)), timeout, token),
+            SecondaryCopies.NotKnown,
+            ex => logger?.LogWarning(ex, "The readable-secondary role could not be read, so {Tool} answers that it is not known.", "get_finops storage_growth"), ct);
         return McpHelpers.WithReadableSecondaryNote(
             BuildStorageGrowthIndexesPayload(resolved.DisplayName, hoursBack, database, indexes, indexGate),
             secondary.NoteFor(indexes.Select(i => i.DatabaseName)));
