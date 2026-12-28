@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -22,7 +23,14 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// without it (<see cref="SnapshotGrowthRate"/>).</summary>
 public sealed record StorageGrowthDto(
     string DatabaseName, decimal CurrentSizeMb, decimal? Size7dAgoMb, decimal? Size30dAgoMb, decimal? Growth7dMb,
-    decimal? Growth30dMb, decimal? DailyGrowthRateMb, decimal? GrowthPct30d, bool HasSiblingRow, bool HasLogServiceFile);
+    decimal? Growth30dMb, decimal? DailyGrowthRateMb, decimal? GrowthPct30d, bool HasSiblingRow, bool HasLogServiceFile)
+{
+    /// <summary>The newest snapshot of the server, naive UTC: every row's current size is from it.</summary>
+    public DateTime? SnapshotTime { get; init; }
+
+    /// <summary>True when that snapshot is older than the collection should leave it (<see cref="DarlingFinOpsStorageGrowthReader.SnapshotIsOldSql"/>).</summary>
+    public bool SnapshotIsOld { get; init; }
+}
 
 /// <summary>One table in the ranked object-growth summary. The growth figures are null when the database has only one
 /// snapshot in the window, so there is nothing to compare with. A table missing from the earliest snapshot was created
@@ -298,6 +306,27 @@ LEFT JOIN past_7d p7 ON p7.database_name = l.database_name
 LEFT JOIN past_30d p30 ON p30.database_name = l.database_name
 ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_size_mb DESC NULLS LAST, l.database_name";
 
+    /// <summary>Whether a <c>database_size_stats</c> snapshot is older than the server's collection should leave it (#13906).
+    /// $1 server_id, $2 the snapshot, $3 now, both naive UTC.</summary>
+    public static readonly string SnapshotIsOldSql =
+        "SELECT $2::timestamp < " + CollectorFreshnessSql.Cutoff(
+            "database_size_stats", SizeSnapshotAge.IntervalMultiplier, "$1", "$3::timestamp", SizeSnapshotAge.FloorMinutes.ToString(CultureInfo.InvariantCulture));
+
+    private static async Task<bool> SnapshotIsOldAsync(
+        NpgsqlDataSource dataSource, int serverId, DateTime snapshot, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        /* The bound is never shorter than the floor, so a snapshot inside it needs no schedule read. */
+        if (now - snapshot <= TimeSpan.FromMinutes(SizeSnapshotAge.FloorMinutes)) return false;
+
+        await using var command = dataSource.CreateCommand(SnapshotIsOldSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(snapshot, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     public static async Task<List<StorageGrowthDto>> GetStorageGrowthAsync(
         NpgsqlDataSource dataSource, int serverId, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
@@ -314,6 +343,8 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
            sample from N days before the newest"). */
         var past7Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, latestSnapshot.Value.AddDays(-GrowthBaselineReach.ShortWindowDays), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
         var past30Snapshot = await GetDatabaseSizeSnapshotNearestAsync(dataSource, serverId, latestSnapshot.Value.AddDays(-GrowthBaselineReach.LongWindowDays), latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
+
+        var snapshotIsOld = await SnapshotIsOldAsync(dataSource, serverId, latestSnapshot.Value, commandTimeoutSeconds, cancellationToken);
 
         await using var command = dataSource.CreateCommand(StorageGrowthSql);
         command.CommandTimeout = commandTimeoutSeconds;
@@ -338,7 +369,11 @@ ORDER BY growth_30d_mb DESC NULLS LAST, growth_7d_mb DESC NULLS LAST, l.current_
                     : past7Snapshot is DateTime from7d ? SnapshotGrowthRate.PerDay(growth7d, from7d, latestSnapshot.Value) : null,
                 GrowthPct30d: reader.IsDBNull(6) ? null : Convert.ToDecimal(reader.GetValue(6)),
                 HasSiblingRow: !reader.IsDBNull(7) && reader.GetBoolean(7),
-                HasLogServiceFile: !reader.IsDBNull(8) && reader.GetBoolean(8)));
+                HasLogServiceFile: !reader.IsDBNull(8) && reader.GetBoolean(8))
+            {
+                SnapshotTime = latestSnapshot.Value,
+                SnapshotIsOld = snapshotIsOld,
+            });
         }
         return items;
     }

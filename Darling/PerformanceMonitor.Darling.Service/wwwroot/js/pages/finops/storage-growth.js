@@ -113,6 +113,7 @@ function databaseNotice(s) {
   const n = (s.rows || []).length;
   let text = n === 1 ? "1 database" : n + " databases";
   text += s.truncated ? "; the top " + n + " of " + (s.database_count ?? "more") + " by 30-day growth." : ".";
+  if (s.snapshot_is_old === true) text += " Growth is counted back from the newest snapshot, collected " + localTime(s.captured_at) + ".";
   return text;
 }
 

@@ -225,6 +225,20 @@ public sealed class StorageGrowthNoHistoryLiveTests
             Assert.Equal((21m, 90m, 3m), (row.Growth7dMb, row.Growth30dMb, row.DailyGrowthRateMb));
             Assert.Equal((199m, 130m), (row.Size7dAgoMb, row.Size30dAgoMb));
 
+            /* #13906: the hourly collection stopped, so the level dates its newest snapshot, until a current one arrives. */
+            Assert.Equal(latest, row.OldSnapshotUtc);
+            await using var postgres = NpgsqlDataSource.Create(cs!);
+            using (var answer = System.Text.Json.JsonDocument.Parse(await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpFinOpsTools.ReadStorageGrowthAsync(
+                postgres, (ServerId, ServerName, ServerName), 24, 10, null, null, ct)))
+            {
+                var section = answer.RootElement.GetProperty("databases");
+                Assert.True(section.GetProperty("snapshot_is_old").GetBoolean());
+                Assert.StartsWith(latest.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), section.GetProperty("captured_at").GetString(), StringComparison.Ordinal);
+            }
+
+            await SeedAsync(connection, "stopped", DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow), 223m, ct);
+            Assert.Null(Assert.Single(await viewer.GetStorageGrowthAsync(ServerId, cancellationToken: ct)).OldSnapshotUtc);
+
             bodySucceeded = true;
         }
         finally

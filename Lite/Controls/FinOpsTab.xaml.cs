@@ -1171,6 +1171,7 @@ public partial class FinOpsTab : UserControl
 
     private void RedrawInventoryTimes()
     {
+        if (_storageGrowthNamesATime && GetSelectedServerId() is var serverId and not 0) _ = LoadStorageGrowthAsync(serverId);
         if (_serverInventoryCache is not { } rows) return;
         foreach (var row in rows)
         {
@@ -1253,6 +1254,9 @@ public partial class FinOpsTab : UserControl
         }
     }
 
+    /* The database level's count line names a time, so a change of the time display reads it again. */
+    private bool _storageGrowthNamesATime;
+
     private async System.Threading.Tasks.Task LoadStorageGrowthAsync(int serverId)
     {
         if (_dataService == null) return;
@@ -1263,11 +1267,18 @@ public partial class FinOpsTab : UserControl
         {
             var storageGrowthFilter = SelectedDatabaseFilter();   // #5312: UI thread, before the read goes to the pool
             var data = await Task.Run(() => _dataService.GetStorageGrowthAsync(serverId, storageGrowthFilter));
+            string? oldSnapshot = null;
+            if (data.Count > 0 && data[0].OldSnapshotUtc is DateTime oldSnapshotUtc)
+            {
+                oldSnapshot = ServerTimeHelper.FormatInstant(oldSnapshotUtc, await SelectedServerDayZoneAsync(serverId), "yyyy-MM-dd HH:mm");
+            }
+
             if (_loads.Superseded(nameof(LoadStorageGrowthAsync), gen)) return;
+            _storageGrowthNamesATime = oldSnapshot is not null;
             _storageGrowthFilterMgr!.UpdateData(data);
             _storageGrowthNeedReload = data.Count == 0;
             NoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            StorageCount(StorageDrillLevel.Parent).Text = data.Count > 0 ? CountText.Plural(data.Count, "database") : "";
+            StorageCount(StorageDrillLevel.Parent).Text = SizeSnapshotAge.CountLine(data.Count, oldSnapshot);
 
             /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets
                no empty column. */

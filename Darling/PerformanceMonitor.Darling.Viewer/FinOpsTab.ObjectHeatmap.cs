@@ -86,12 +86,19 @@ public partial class FinOpsTab
         var server = _server;
         /* The answer binds behind an open drill too: Back shows these rows and starts no read. */
         return await _finopsStorageGrowthLoads.RunAsync(
-            () => ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current)),
-            data => ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
+            async () =>
             {
+                var data = await ViewerServerTab.Timed(timer, "storage growth read", _dataService.GetStorageGrowthAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
+                if (data.Count == 0 || data[0].OldSnapshotUtc is not DateTime oldSnapshot) return (Data: data, OldSnapshot: (string?)null);
+                var zone = await ViewerServerTab.Timed(timer, "display zone read", _dataService.DisplayDayZoneAsync(server.ServerId, cancellationToken: ViewerReadScope.Current));
+                return (Data: data, OldSnapshot: ViewerTimeHelper.FormatForDisplay(oldSnapshot, zone, "yyyy-MM-dd HH:mm"));
+            },
+            answer => ViewerServerTab.ClientStep(timer, "storage growth bind", () =>
+            {
+                var data = answer.Data;
                 _finopsStorageGrowthFilterMgr!.UpdateData(data);
                 FinOpsNoStorageGrowthMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                FinOpsStorageCount(FinOpsStorageDrillLevel.Parent).Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
+                FinOpsStorageCount(FinOpsStorageDrillLevel.Parent).Text = PerformanceMonitor.Common.SizeSnapshotAge.CountLine(data.Count, answer.OldSnapshot);
 
                 /* The Note column holds words only for a database whose size leaves its log out, so a server with none gets no
                    empty column. */
