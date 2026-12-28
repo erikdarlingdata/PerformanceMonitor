@@ -417,7 +417,7 @@ public sealed class WaitsDatabaseFilterLiveTests
             /* The two tools' JSON carries the same word under a top-level source key. */
             var statsJson = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, MixedServerName, 1, DatabaseFilter.Of([DbA]), seed.End.ToString("o"), cancellationToken: ct)).RootElement;
             Assert.Equal("DMV snapshot", statsJson.GetProperty("source").GetString());
-            var statsJsonAb = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, MixedServerName, 1, DatabaseFilter.Of([DbA, DbB]), seed.End.ToString("o"), null, ct)).RootElement;
+            var statsJsonAb = JsonDocument.Parse(await DarlingMcpDataTools.GetBlockingStats(postgres, MixedServerName, 1, DatabaseFilter.Of([DbA, DbB]), seed.End.ToString("o"), cancellationToken: ct)).RootElement;
             Assert.Equal("blocked-process-report", statsJsonAb.GetProperty("source").GetString());
 
             /* N1: get_blocking_trend's own JSON, by exact tag for both filters, so a trend tool that hard-codes one source fails here
