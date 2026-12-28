@@ -482,10 +482,12 @@ public sealed class DarlingMcpSchemaToolsLiveTests
         });
     }
 
-    /// <summary>#13907: a secondary of a group without a cluster finds the history under the database's id in the group, which the protection
-    /// collector stores. Without that row the group's id is all there is.</summary>
-    [Fact]
-    public async Task AgMemberships_GroupWhoseIdIsOnlyItsName_AnswerTheDatabasesId()
+    /// <summary>#13907: a server of a group without a cluster finds the history under the database's id in the group once the primary writes it
+    /// there, also a former primary whose own state still names the group's id. Until then the history under the group's id answers.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Resolve_GroupWhoseIdIsOnlyItsName_FollowsTheHistoryToTheDatabasesId(bool wasPrimary)
     {
         await WithStoreAsync(async (s, ct) =>
         {
@@ -497,9 +499,20 @@ public sealed class DarlingMcpSchemaToolsLiveTests
                 "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, group_id) VALUES ($1,$2,$3,$4,$5,$6,$7)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)), secondary, "schema-secondary", "AGX", Db, hash.ToString("D"));
 
-            async Task<Guid> GroupAsync() =>
-                Assert.Single(await SchemaHistoryReader.ReadAgMembershipsAsync(s.Connection, secondary, Db, DateTime.UtcNow, ct)).GroupId;
+            await SchemaCaptureStateStore.SaveAsync(s.Connection, new SchemaCaptureStateRow { ServerId = secondary, DatabaseName = string.Empty, LastSeenInScopeAt = s_t0 }, ct);
+            if (wasPrimary)
+            {
+                await SchemaCaptureStateStore.SaveAsync(
+                    s.Connection, new SchemaCaptureStateRow { ServerId = secondary, DatabaseName = Db, HistoryAgGroupId = hash, WasPrimary = true, LastSeenInScopeAt = s_t0 }, ct);
+            }
 
+            async Task<Guid?> GroupAsync(string? database = Db) =>
+                (await SchemaHistoryKeyResolver.ResolveAsync(s.Connection, secondary, database, DateTime.UtcNow, ct)).Keys[^1].AgGroupId;
+
+            Task WriteAsync(Guid group) => SchemaVersionStore.ApplyAsync(
+                s.Connection, Write(new[] { Table(10, "Orders", new[] { "Id" }) }, s_t0, baseline: true, by: "baseline", key: new SchemaHistoryKey(null, group, "AGX")), ct);
+
+            await WriteAsync(hash);
             Assert.Equal(hash, await GroupAsync());
 
             foreach (var (id, hoursAgo) in new[] { (older, 30), (current, 1) })
@@ -510,7 +523,11 @@ public sealed class DarlingMcpSchemaToolsLiveTests
                     CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(DateTime.UtcNow.AddHours(-hoursAgo)), secondary, "schema-secondary", Db, id);
             }
 
+            Assert.Equal(hash, await GroupAsync());
+
+            await WriteAsync(current);
             Assert.Equal(current, await GroupAsync());
+            Assert.Equal(current, await GroupAsync(database: null));
         });
     }
 

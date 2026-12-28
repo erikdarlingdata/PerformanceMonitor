@@ -828,6 +828,27 @@ public sealed class SchemaCapturePassTests
         });
     }
 
+    /// <summary>#13907: a database that is now in another group of the same name, with an id of its own, starts a history. It does not take the
+    /// first group's.</summary>
+    [Fact]
+    public async Task Pass_DatabaseInAnotherGroupOfTheSameName_LeavesTheFirstGroupsHistory()
+    {
+        await WithRigAsync(async (rig, ct) =>
+        {
+            var server = rig.Server();
+            var clustered = Guid.NewGuid();
+            Show(rig, null, Table(100, "Orders", "Id"));
+            await rig.PassAsync(server, ct);
+
+            Show(rig, Guid.NewGuid(), Table(200, "Stock", "Id"));
+            rig.Source.Probes[0] = rig.Source.Probes[0] with { AgGroupId = clustered };
+            await rig.PassAsync(server, ct);
+
+            Assert.Equal("Stock", await rig.ScalarAsync($"SELECT string_agg(object_name, ',') FROM collect.schema_objects WHERE ag_group_id = '{clustered}'", ct));
+            Assert.Equal("1", await Versions(rig, $"ag_group_id = '{s_nameOnly}' AND valid_to IS NOT NULL", ct));
+        });
+    }
+
     /// <summary>
     /// A database that leaves the group on this server while another server of the group still writes the group's history: the group's
     /// current versions are that server's live history, so this server leaves them open.
