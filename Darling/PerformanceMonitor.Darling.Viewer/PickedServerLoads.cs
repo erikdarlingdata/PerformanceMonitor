@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -20,12 +21,12 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 internal sealed class PickedServerLoads
 {
-    private readonly List<(CancellationTokenSource Cancel, Task Ended)> _running = [];
+    private readonly List<(BackgroundCancelSource Cancel, Task Ended)> _running = [];
 
     /// <summary>Runs <paramref name="load"/> in a scope that <see cref="Leave"/> cancels, and hands it the token.</summary>
     internal async Task RunAsync(Func<CancellationToken, Task> load)
     {
-        using var cancel = new CancellationTokenSource();
+        using var cancel = new BackgroundCancelSource();
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entry = (cancel, ended.Task);
         _running.Add(entry);
@@ -41,13 +42,13 @@ internal sealed class PickedServerLoads
         }
     }
 
-    /// <summary>Cancels every load that runs now. The driver opens a connection for each cancel request, so CancelAsync keeps that off the UI thread.</summary>
+    /// <summary>Cancels every load that runs now.</summary>
     /// <returns>True when a load ran.</returns>
     internal bool Leave()
     {
         foreach (var (cancel, _) in _running)
         {
-            _ = cancel.CancelAsync();
+            cancel.Cancel();
         }
 
         return _running.Count > 0;
