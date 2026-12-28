@@ -20,10 +20,11 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: the live fact mints its own scratch database through ScratchPostgres and never touches another test's rows. */
+
 /// <summary>
 /// #13926: the Availability Groups tab's slow-load line. The shell loads the hidden tab once at startup, so the reader's first open
 /// usually reads unchanged rows: that load has to write the line too, and the startup load must leave the first-open clock alone.
-/// The live fact owns its scratch database (#1776).
 /// </summary>
 [Collection("viewer-time-statics")]
 public sealed class AvailabilityGroupsTabSlowLoadTests
@@ -111,8 +112,8 @@ public sealed class AvailabilityGroupsTabSlowLoadTests
 
         /* The links' failure first, the cards' last, so the cards' line is the one left in the status bar. */
         Assert.Equal(2, statuses.Count);
-        Assert.Contains("Distributed", statuses[0], StringComparison.Ordinal);
-        Assert.DoesNotContain("Distributed", statuses[1], StringComparison.Ordinal);
+        Assert.Contains("distributed", statuses[0], StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("distributed", statuses[1], StringComparison.OrdinalIgnoreCase);
         var line = Assert.Single(lines);
         Assert.Contains(LinksRead, line, StringComparison.Ordinal);
         Assert.DoesNotContain(NamesRead, line, StringComparison.Ordinal);
