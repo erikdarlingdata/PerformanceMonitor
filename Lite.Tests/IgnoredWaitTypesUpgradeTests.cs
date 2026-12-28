@@ -263,7 +263,6 @@ public class IgnoredWaitTypesUpgradeTests
 
             var after = JsonNode.Parse(File.ReadAllText(userPath))!.AsObject();
             Assert.Equal(before, Waits(after));
-            Assert.Equal(126, Waits(after).Length);
             Assert.Equal(before.OrderBy(w => w), Seen(after).OrderBy(w => w));
             Assert.Contains("RBIO_COMM_RETRY", Waits(after));
             Assert.Contains("SQP_STATS_REPORTING", Waits(after));
