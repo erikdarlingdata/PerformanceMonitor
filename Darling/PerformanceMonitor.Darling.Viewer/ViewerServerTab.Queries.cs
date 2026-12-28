@@ -1563,7 +1563,7 @@ public partial class ViewerServerTab
     private async Task LoadQueryStoreSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, DateTime? floor, Task<(List<TimeSliceBucket> Buckets, QueryStoreIntervalWide.WideReadPlan? Plan)> read, ViewerLoadTimer? timer = null)
     {
         var (data, plan) = await read;
-        var runs = await StripRunsAsync("query_store", startUtc, endUtc, data.Count, timer);
+        var runs = await StripRunsAsync("query_store", startUtc, endUtc, data.Count, timer, everyWidth: true);
         /* A newer load owns the strip. */
         if (!mine.TakeStrip())
         {
@@ -1580,7 +1580,7 @@ public partial class ViewerServerTab
                 async () => await ReadRangeNoteAsync("query_store", startUtc, endUtc, readRaw: plan is null, timer) ?? QueryStoreEmptyWindowText);
         }
         else
-            QueryStoreSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs, StripStoredStart(StripSourceStart(floor, null, plan), startUtc));
+            QueryStoreSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs, StripStoredStart(StripSourceStart(floor, null, plan), startUtc), byIntervalStart: true);
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>

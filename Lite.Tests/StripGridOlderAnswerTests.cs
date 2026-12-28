@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
@@ -1185,6 +1186,40 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         reads[0].SetResult(new List<QueryStatsHistoryRow>());
         await SettleAsync();
         Assert.Equal("0x02", Line());
+    });
+
+    /// <summary>#13905: the Query Store strip has no point for the bucket that starts before its range.</summary>
+    [Fact]
+    public Task TheQueryStoreStrip_HasNoPointForABucketThatStartsBeforeItsRange() => WithTabAsync(async tab =>
+    {
+        typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [Day.AddMinutes(6), Day.AddHours(6)]);
+        var (hoursBack, fromDate, toDate) = (ValueTuple<int, DateTime?, DateTime?>)typeof(ServerTab).GetMethod("GetCurrentWindowUtc", Private)!.Invoke(tab, null)!;
+        var (from, _) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+        var firstHour = from.Date.AddHours(from.Hour);
+        var server = new ServerConnection { ServerName = "StripGridServer", DisplayName = "StripGridServer" };
+        var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        using (var readLock = _duckDb.AcquireReadLock())
+        {
+            using var connection = _duckDb.CreateConnection();
+            await connection.OpenAsync();
+            for (var hour = 1; hour <= 4; hour++)
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = @"
+INSERT INTO query_store_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc, first_execution_time,
+     execution_count, avg_cpu_time_us, avg_duration_us, runtime_stats_interval_id, interval_start_time_utc, replica_role)
+VALUES ($1, $2, $3, 'StripGridServer', 'TestDb', 1, 1, 'Regular', $2, 1, 1000, 2000, $1, $2, 'PRIMARY')";
+                command.Parameters.Add(new DuckDBParameter { Value = (long)hour });
+                command.Parameters.Add(new DuckDBParameter { Value = firstHour.AddHours(hour) });
+                command.Parameters.Add(new DuckDBParameter { Value = serverId });
+                await command.ExecuteNonQueryAsync();
+            }
+        }
+
+        await (Task)typeof(ServerTab).GetMethod("LoadQueryStoreSlicerAsync", Private)!.Invoke(tab, [null, null, CancellationToken.None])!;
+
+        Assert.Equal(new[] { (1, 5) }, ((TimeRangeSlicerControl)tab.FindName("QueryStoreSlicer")).DrawnRuns);
     });
 
     private async Task WithTabAsync(Func<ServerTab, Task> body)

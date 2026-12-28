@@ -100,12 +100,12 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// The runs in which a strip's collector looked, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
-    /// of hours, and when the read fails: the strip then shows no gap.
+    /// of hours unless <paramref name="everyWidth"/> (the Query Store strip, #13905), and when the read fails: the strip then shows no gap.
     /// </summary>
-    private async System.Threading.Tasks.Task<StripRuns?> StripRunsAsync(string collectorName, int hoursBack, DateTime? fromDate, DateTime? toDate, int buckets)
+    private async System.Threading.Tasks.Task<StripRuns?> StripRunsAsync(string collectorName, int hoursBack, DateTime? fromDate, DateTime? toDate, int buckets, bool everyWidth = false)
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-        if (buckets == 0 || StripReadsOverride is not null || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
+        if (buckets == 0 || StripReadsOverride is not null || (!everyWidth && SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60)) return null;
         return (await RunsOrNullAsync([collectorName], startUtc, endUtc))?[collectorName];
     }
 
@@ -456,7 +456,7 @@ public partial class ServerTab : UserControl
 
             var data = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, ct), ct));
             if (mine is { OwnsStrip: false }) return;
-            var runs = await StripRunsAsync("query_store", hoursBack, fromDate, toDate, data.Count);
+            var runs = await StripRunsAsync("query_store", hoursBack, fromDate, toDate, data.Count, everyWidth: true);
             var storedStart = await StripStoredStartAsync(storedStartRead, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate).Item1);
             if (ct.IsCancellationRequested || mine is { OwnsStrip: false })
             {
@@ -489,7 +489,7 @@ public partial class ServerTab : UserControl
             else
             {
                 mine?.TakeStrip();
-                QueryStoreSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
+                QueryStoreSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart, byIntervalStart: true);
             }
 
             if (mine?.GridNeedsWholeRange(QueryStoreSlicer.IsNarrowed) == true)

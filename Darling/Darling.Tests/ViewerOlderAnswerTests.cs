@@ -836,6 +836,21 @@ public sealed class ViewerOlderAnswerTests
         Assert.Contains($"Stored rows start at {ViewerServerTab.BannerTime(shown.AddMinutes(namedMinutes))}.", ((TextBlock)tab.FindName("QueryStoreComparisonBanner")).Text, StringComparison.Ordinal);
     });
 
+    /// <summary>#13905: the Query Store strip has no point for the bucket that starts before its range.</summary>
+    [Fact]
+    public void TheQueryStoreStrip_HasNoPointForABucketThatStartsBeforeItsRange() => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            QueryStoreGrid = (_, _) => Task.FromResult((new List<ViewerQueryStoreRow> { new() }, (QueryStoreIntervalWide.WideReadPlan?)null)),
+            QueryStoreSlicer = (_, _) => Task.FromResult((Enumerable.Range(1, 5).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1, TotalElapsed = 1 }).ToList(), (QueryStoreIntervalWide.WideReadPlan?)null)),
+        };
+        await (Task)typeof(ViewerServerTab).GetMethod("LoadQueryStoreAsync", Private)!.Invoke(tab, [Day.AddMinutes(6), Day.AddHours(6), null])!;
+
+        Assert.Equal(new[] { (1, 5) }, ((TimeRangeSlicerControl)tab.FindName("QueryStoreSlicer")).DrawnRuns);
+    });
+
     /// <summary>#13665: the captures of an older comparison do not mark the rows of a newer one, and those of the newer one do.</summary>
     [Fact]
     public void TheCapturesOfAnOlderComparison_MarkNoRowOfANewerOne() => RunThemed(async () =>

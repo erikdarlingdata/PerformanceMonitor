@@ -277,6 +277,25 @@ public sealed class StripSelectionTests
         Assert.Null(ViewerServerTab.StripStoredStart(DayStart.AddDays(-3), DayStart));
     }
 
+    /// <summary>#13905: a strip whose rows sit at their interval's start has no point before the window or after the last good run.</summary>
+    [Fact]
+    public void AStripByIntervalStart_HasNoPointForABucketItsReadCannotFill()
+    {
+        System.Collections.Generic.List<(int, int)> Drawn(int fromMinute, int lastRunMinute, int[] bucketHours, int[] rowHours, bool byStart = true)
+        {
+            var ran = new[] { DayStart.AddMinutes(lastRunMinute) };
+            return StripGaps.RunsOverFilledBuckets([.. bucketHours.Select(h => DayStart.AddHours(h))], [.. rowHours.Select(h => DayStart.AddHours(h))], 60, ran, ran,
+                intervalStartWindowUtc: byStart ? DayStart.AddMinutes(fromMinute) : null);
+        }
+
+        Assert.Equal(new[] { (1, 2) }, Drawn(426, 570, [7, 8, 9], [8, 9]));
+        Assert.Equal(new[] { (0, 3) }, Drawn(426, 570, [7, 8, 9], [8, 9], byStart: false));
+        Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 8, 9]));
+        Assert.Equal(new[] { (0, 1) }, Drawn(360, 418, [6, 7], [6]));
+        Assert.Equal(new[] { (0, 2) }, Drawn(360, 425, [6, 7], [6])); // collected and idle
+        Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 9]));
+    }
+
     /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>
     [Fact]
     public void AZoom_StaysAnOrderedPartOfTheStrip()

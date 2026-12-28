@@ -27,11 +27,11 @@ public partial class ViewerServerTab
 {
     /// <summary>
     /// The runs in which a strip's collector looked, which tell a quiet minute from one without collection (#13506). Null for an empty strip or one
-    /// of hours, and when the read fails: the strip then shows no gap.
+    /// of hours unless <paramref name="everyWidth"/> (the Query Store strip, #13905), and when the read fails: the strip then shows no gap.
     /// </summary>
-    private async Task<StripRuns?> StripRunsAsync(string collectorName, DateTime startUtc, DateTime endUtc, int buckets, ViewerLoadTimer? timer, int? bucketMinutes = null)
+    private async Task<StripRuns?> StripRunsAsync(string collectorName, DateTime startUtc, DateTime endUtc, int buckets, ViewerLoadTimer? timer, int? bucketMinutes = null, bool everyWidth = false)
     {
-        if (buckets == 0 || (bucketMinutes ?? SlicerBuckets.MinutesFor(startUtc, endUtc)) >= 60) return null;
+        if (buckets == 0 || ((bucketMinutes ?? SlicerBuckets.MinutesFor(startUtc, endUtc)) >= 60 && (!everyWidth || QueriesReadsOverride?.QueryStoreSlicer is not null))) return null;
         return await RunsOrNullAsync(collectorName, startUtc, endUtc, timer);
     }
 
