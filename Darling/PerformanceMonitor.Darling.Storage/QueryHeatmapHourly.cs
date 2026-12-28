@@ -152,7 +152,8 @@ WHERE server_id = ANY($1::integer[])
     /// <summary>
     /// Fills one hour of the cell table for a set of servers, in one read of the hour. $1 server ids, $2 hour. The rows are the heatmap
     /// statement's: <c>delta_execution_count &gt; 0</c> and the metric not NULL. <c>per_hash</c> keeps each (database, cell, hash)'s
-    /// most-executed row as a byte array whose leading count bytes make the largest array the most-executed row. The database sets count
+    /// most-executed row as a byte array. Its first byte puts a WAITFOR shell below every other row (#13812), and the count bytes after it make
+    /// the largest array the most-executed row: different statements share a NULL or zero hash, so the rows are ranked, not the hashes. The database sets count
     /// and take the maximum of those rows. The all-databases set merges them by hash first.
     /// </summary>
     public static readonly string BuildHourSql = $@"
@@ -182,15 +183,6 @@ WITH base AS MATERIALIZED
 binned AS
 ({string.Join("\n    UNION ALL", Enumerable.Range(0, MetricExpressions.Length).Select(MetricBranch))}
 ),
-per_hash AS
-(
-    SELECT
-        server_id, metric, database_name, time_bin, bucket_index,
-        query_hash COLLATE ""C"" AS query_hash,
-        MAX(ARRAY[int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(query_text, 'UTF8'), query_text_digest]) AS top_row
-    FROM binned
-    GROUP BY server_id, metric, database_name, time_bin, bucket_index, query_hash COLLATE ""C""
-),
 /* #13812: a WAITFOR shell names a cell only when the cell holds nothing else. Each text is looked up once per hour. */
 shell_texts AS
 (
@@ -199,29 +191,34 @@ shell_texts AS
     INNER JOIN collect.query_text_dim AS d ON d.digest = b.query_text_digest
     WHERE NOT ({PerformanceMonitor.Common.WaitForText.Before}d.query_text{PerformanceMonitor.Common.WaitForText.After})
 ),
-marked AS
+per_hash AS
 (
-    SELECT p.*,
-           CASE WHEN p.top_row[3] IS NOT NULL THEN NOT ({PerformanceMonitor.Common.WaitForText.Before}convert_from(p.top_row[3], 'UTF8'){PerformanceMonitor.Common.WaitForText.After})
-                ELSE COALESCE(p.top_row[4] IN (SELECT digest FROM shell_texts), false) END AS shell
-    FROM per_hash AS p
+    SELECT
+        server_id, metric, database_name, time_bin, bucket_index,
+        query_hash COLLATE ""C"" AS query_hash,
+        MAX(ARRAY[
+            CASE WHEN CASE WHEN query_text IS NOT NULL THEN {PerformanceMonitor.Common.WaitForText.Before}query_text{PerformanceMonitor.Common.WaitForText.After}
+                           ELSE query_text_digest IS NULL OR query_text_digest NOT IN (SELECT digest FROM shell_texts) END THEN '\x01'::bytea ELSE '\x00'::bytea END,
+            int8send(delta_execution_count), convert_to(query_hash, 'UTF8'), convert_to(query_text, 'UTF8'), query_text_digest]) AS top_row
+    FROM binned
+    GROUP BY server_id, metric, database_name, time_bin, bucket_index, query_hash COLLATE ""C""
 ),
 db_cells AS
 (
-    SELECT server_id, metric, database_name, time_bin, bucket_index, COUNT(*) AS query_count, COALESCE(MAX(top_row) FILTER (WHERE NOT shell), MAX(top_row)) AS top_row
-    FROM marked
+    SELECT server_id, metric, database_name, time_bin, bucket_index, COUNT(*) AS query_count, MAX(top_row) AS top_row
+    FROM per_hash
     WHERE database_name IS NOT NULL
     GROUP BY server_id, metric, database_name, time_bin, bucket_index
 ),
 merged AS
 (
-    SELECT server_id, metric, time_bin, bucket_index, query_hash, COALESCE(MAX(top_row) FILTER (WHERE NOT shell), MAX(top_row)) AS top_row, BOOL_AND(shell) AS shell
-    FROM marked
+    SELECT server_id, metric, time_bin, bucket_index, query_hash, MAX(top_row) AS top_row
+    FROM per_hash
     GROUP BY server_id, metric, time_bin, bucket_index, query_hash
 ),
 all_cells AS
 (
-    SELECT server_id, metric, CAST(NULL AS text) AS database_name, time_bin, bucket_index, COUNT(*) AS query_count, COALESCE(MAX(top_row) FILTER (WHERE NOT shell), MAX(top_row)) AS top_row
+    SELECT server_id, metric, CAST(NULL AS text) AS database_name, time_bin, bucket_index, COUNT(*) AS query_count, MAX(top_row) AS top_row
     FROM merged
     GROUP BY server_id, metric, time_bin, bucket_index
 ),
@@ -233,8 +230,8 @@ cells AS
 )
 SELECT
     server_id, $2::timestamp, metric, database_name, time_bin, bucket_index, query_count,
-    convert_from(top_row[2], 'UTF8'),
-    LEFT(COALESCE(convert_from(top_row[3], 'UTF8'), (SELECT d.query_text FROM collect.query_text_dim AS d WHERE d.digest = cells.top_row[4])), {PreviewWidth})
+    convert_from(top_row[3], 'UTF8'),
+    LEFT(COALESCE(convert_from(top_row[4], 'UTF8'), (SELECT d.query_text FROM collect.query_text_dim AS d WHERE d.digest = cells.top_row[5])), {PreviewWidth})
 FROM cells;";
 
     /// <summary>

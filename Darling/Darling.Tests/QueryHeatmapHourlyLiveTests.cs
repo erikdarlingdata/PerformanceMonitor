@@ -753,14 +753,14 @@ SELECT (to_regclass('collect.query_heatmap_hourly') IS NOT NULL)::int + (to_regc
             At(31, "0xW", 900, Shell), At(31, "0xWDIM", 850, digest: DigestOf("shell")), At(32, "0xNEXT", 800, digest: DimDigest), At(32, "0xLOW", 10, "SELECT low"),
             At(41, "0xW", 900, Shell), At(41, "0xNOTEXT", 800), At(42, "0xLOW", 10, "SELECT low"),
             At(51, "0xW", 900, Shell),
-            At(1, "0x0000000000000000", 900, Shell), At(2, "0x0000000000000000", 800, "SELECT zero"),
+            At(1, "0x0000000000000000", 900, Shell), At(2, "0x0000000000000000", 800, "SELECT zero"), At(2, "0xLOW", 10, "SELECT low"),
         ];
         for (var h = 0; h < 7; h++)
         {
             await SeedHourAsync(connection, H8.AddHours(h), rows, ct);
         }
 
-        (int Minute, string Hash, long Count)[] expected = [(0, "0x0000000000000000", 1), (30, "0xNEXT", 4), (40, "0xNOTEXT", 3), (50, "0xW", 1)];
+        (int Minute, string Hash, long Count)[] expected = [(0, "0x0000000000000000", 2), (30, "0xNEXT", 4), (40, "0xNOTEXT", 3), (50, "0xW", 1)];
         async Task AssertNamedAsync(string? database)
         {
             await using var viewer = new ViewerDataService(scratch.ConnectionString);
