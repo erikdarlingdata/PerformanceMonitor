@@ -424,6 +424,7 @@ export const SERVER_TABS = [
           rowsKey: "waiting_tasks",
           xKey: "collection_time",
           series: WAITING_TASK_SERIES,
+          bucketKey: "bucket_minutes",
           /* #7655: the series is milliseconds of wait, and the legend lists wait types, so the axis is the one place the unit can be. The
              ticks print it in the unit of the largest tick (46,800 ms reads 47 s), as the other duration axes do. */
           format: "ms",
@@ -440,6 +441,7 @@ export const SERVER_TABS = [
           rowsKey: "blocked_sessions",
           xKey: "collection_time",
           series: BLOCKED_SESSION_SERIES,
+          bucketKey: "bucket_minutes",
           /* #7877: each point is the MEAN of the collections in its bucket (0.4 sessions is real), so a fractional format, and not "int", which
              would print 0.4 as 0 and also declare a count axis (whole-number ticks) for a series that is no longer whole. #7974: the mean is over
              every collection that ran, so a database blocked in 1 of 60 is 0.017 and "num1" printed that as 0.0 though blocking happened. "rate"

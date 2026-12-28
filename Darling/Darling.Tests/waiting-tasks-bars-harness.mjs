@@ -108,7 +108,25 @@ const meanBlocked = [
   { collection_time: ago(1), database_name: "Sales", blocked_count: 2 },
 ];
 
+/* #13897: the reply states its bucket. "sparse" has two buckets with data 4.5 hours apart, "sparseHour" the same at hour buckets, "sparseOne"
+   one of them, and "dense" a bucket every 15 minutes ("denseUnstated" is the same rows from a reply that states no width). */
+const BUCKETED = {
+  sparse: [15, [ago(8), ago(3.5)]],
+  sparseHour: [60, [ago(8), ago(3.5)]],
+  sparseOne: [15, [ago(8)]],
+  dense: [15, Array.from({ length: 90 }, (_, i) => ago((90 - i) / 4))],
+  denseUnstated: [null, Array.from({ length: 90 }, (_, i) => ago((90 - i) / 4))],
+};
+
 const answerFor = (name) => {
+  if (name === "get_current_waits_trend" && BUCKETED[scenario]) {
+    const [bucket_minutes, times] = BUCKETED[scenario];
+    return {
+      server: "a", ...(bucket_minutes ? { bucket_minutes } : {}),
+      waiting_tasks: times.map((collection_time) => ({ collection_time, wait_type: "CXCONSUMER", total_wait_ms: 40 })),
+      blocked_sessions: times.map((collection_time) => ({ collection_time, database_name: "Sales", blocked_count: 1 })),
+    };
+  }
   if (name === "get_current_waits_trend") {
     return { server: "a", waiting_tasks: scenario === "many" ? manyWaits : scenario === "close" ? closeWaits : scenario === "lone" ? loneWaits : WAITS, blocked_sessions: scenario === "names" ? nameBlocked : scenario === "mean" ? meanBlocked : BLOCKED };
   }
@@ -162,7 +180,7 @@ const chartReport = (panel) => {
 };
 
 const out = {};
-if (scenario === "default" || scenario === "many" || scenario === "close" || scenario === "lone" || scenario === "names" || scenario === "mean") {
+if (BUCKETED[scenario] || scenario === "default" || scenario === "many" || scenario === "close" || scenario === "lone" || scenario === "names" || scenario === "mean") {
   const root = await draw("blocking");
   out.waiting = chartReport(panelOf(root, "Waiting Tasks"));
   out.blocked = chartReport(panelOf(root, "Blocked Sessions"));

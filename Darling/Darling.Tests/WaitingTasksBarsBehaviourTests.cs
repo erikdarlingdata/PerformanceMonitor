@@ -138,6 +138,30 @@ public sealed class WaitingTasksBarsBehaviourTests
         Assert.All(Ints(waiting, "widths"), w => Assert.True(w >= 8 && w <= 12, "a lone bar was " + w + " px wide, not the 8 px floor"));
     }
 
+    /// <summary>#13897: a few far-apart buckets with data draw bars one bucket wide, the same as one bucket alone, not 64 px slabs.</summary>
+    [Fact]
+    public void FarApartBuckets_DrawBarsOneBucketWide_NotTheWidestBar()
+    {
+        foreach (var chart in new[] { "waiting", "blocked" })
+        {
+            var two = Ints(Run("sparse").GetProperty(chart), "widths");
+            // 15 minutes of a 24 hour axis: one width for both bars, the same as a single bar's.
+            Assert.Equal(Ints(Run("sparseOne").GetProperty(chart), "widths"), two);
+            Assert.InRange(Assert.Single(two), 8, 12);
+            // An hour of the same axis is about four times as wide, and still not the 64 px the gap between the two would allow.
+            Assert.InRange(Assert.Single(Ints(Run("sparseHour").GetProperty(chart), "widths")), 25, 45);
+        }
+    }
+
+    [Fact]
+    public void ABucketInEveryStep_DrawsTheSameBars_WhetherOrNotTheReplyStatesTheWidth()
+    {
+        foreach (var chart in new[] { "waiting", "blocked" })
+        {
+            Assert.Equal(Ints(Run("denseUnstated").GetProperty(chart), "widths"), Ints(Run("dense").GetProperty(chart), "widths"));
+        }
+    }
+
     [Fact]
     public void MoreThanEightWaitTypes_FoldTheSmallestIntoOther_SoTheBarKeepsItsWholeHeight()
     {
