@@ -85,6 +85,21 @@ public partial class AvailabilityGroupsTab : UserControl
     /// <summary>Reloads the fleet's AG topology (the shell calls this when the tab becomes visible / on the timer).</summary>
     public Task RefreshAgAsync() => LoadAsync();
 
+    /* The first open's clock (see ViewerFirstOpen): the shell starts it when the tab becomes visible. */
+    private readonly ViewerFirstOpen _firstOpen = new();
+
+    /// <summary>Where a slow load's line goes; null is the Viewer log's "SlowLoad" source. A test swaps it to read the line.</summary>
+    internal Action<string>? SlowLoadSink { get; set; }
+
+    /// <summary>The tab's slow-load threshold. A test lowers it to read a line without a slow store.</summary>
+    internal int FirstOpenSlowThresholdMs { get => _firstOpen.SlowThresholdMs; set => _firstOpen.SlowThresholdMs = value; }
+
+    /// <summary>The shell calls this when it makes the tab visible, so a wait behind another tab's refresh counts in a slow first open's line.</summary>
+    internal void BeginFirstOpen() => _firstOpen.Begin();
+
+    /// <summary>The shell calls this when the fleet lane starts the tab's refresh.</summary>
+    internal void FirstOpenRefreshStarted() => _firstOpen.RefreshStarted();
+
     private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await LoadAsync();
 
     private async Task LoadAsync()
