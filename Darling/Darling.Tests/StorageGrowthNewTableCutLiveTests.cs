@@ -96,6 +96,42 @@ public sealed class StorageGrowthNewTableCutLiveTests
         Assert.DoesNotContain(seriesTables, t => t.StartsWith("Shrink", StringComparison.Ordinal));
     }
 
+    /// <summary>#13906: the drill measures from the snapshot the table sizes read uses, also when it lies before the window's first day or the
+    /// collection stopped inside the window. The daily sizes stay those of the window.</summary>
+    [Fact]
+    public async Task ThirtyDayGrowth_IsTheTableSizesFigure_FromTheSnapshotNearestTheMark()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live storage growth test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        var newest = new DateTime(2026, 3, 31, 6, 0, 0, DateTimeKind.Unspecified);
+        var (before, after) = (newest.AddDays(-30).AddHours(-3), newest.AddDays(-30).AddHours(10));
+        await using var c = new NpgsqlConnection(scratch.ConnectionString);
+        await c.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(c, ct);
+        await DarlingMcpTestData.RegisterServerAsync(c, ServerId, ServerName, ct);
+        await using var ds = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        await SeedAsync(c, "Orders", newest, 200m, ct);
+        var single = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(ds, ServerId, "cutdb", newest.AddDays(-29), 30, 5, 30, ct);
+        Assert.Equal((null, newest), (single.GrowthFrom, single.GrowthTo));
+
+        await SeedAsync(c, "Orders", before, 100m, ct);
+        await SeedAsync(c, "Orders", after, 110m, ct);
+        var sizes = Assert.Single(await DarlingTableSizeGrowthReader.GetAsync(ds, ServerId, 10, DatabaseFilter.All, 30, ct));
+        Assert.Equal(100d, sizes.Growth30dMb);
+
+        foreach (var (now, shown) in new[] { (newest.AddHours(5), new[] { 110d, 200d }), (newest.AddDays(20), [200d]) })
+        {
+            var drill = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(ds, ServerId, "cutdb", now.AddDays(-30), 30, 5, 30, ct);
+            Assert.Equal(sizes.Growth30dMb, (double?)Assert.Single(drill.Objects).Growth30dMb);
+            Assert.Equal((before, newest), (drill.GrowthFrom, drill.GrowthTo));
+            Assert.Equal(shown, drill.Samples.OrderBy(s => s.Day).Select(s => s.ReservedMb).ToArray());
+        }
+    }
+
     /// <summary>#13890: the daily rate is over the time between the two snapshots compared, whatever window was asked for.</summary>
     [Fact]
     public async Task TheDailyRate_IsOverTheTimeBetweenTheSnapshotsCompared()
