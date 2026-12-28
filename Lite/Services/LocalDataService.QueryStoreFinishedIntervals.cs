@@ -64,9 +64,13 @@ public sealed partial class LocalDataService
         }
 
         var window = QueryStoreFinishedIntervals.Resolve(start, end, newest, periods, lastReads, databaseNames);
-        return window.HasInterval
-            ? window.WithSkipped(await ReadQueryStoreHolesAsync(connection, serverId, start.AddDays(-Math.Max(shiftDays, 0)), end), shiftDays, databaseNames)
-            : window;
+        if (!window.HasInterval)
+        {
+            return window;
+        }
+
+        var skipped = await ReadQueryStoreHolesAsync(connection, serverId, start.AddDays(-Math.Max(shiftDays, 0)), end, databaseNames);
+        return window.WithSkipped(skipped.Select(hole => (hole.Database, hole.MarkFrom, hole.To)), shiftDays, databaseNames);
     }
 
     /// <summary>

@@ -160,9 +160,9 @@ public static class QueryStoreFinishedIntervalReader
     /// <summary>#13931: per database, the ranges collection skipped and the backfill has not read yet: $1 server, $2 and $3 the range of both periods.</summary>
     public static readonly string SkippedRangesSql = $"""
         WITH {QueryStoreTrendOpenInterval.HolesCte}
-        SELECT h.name, lower(r.skipped), upper(r.skipped)
+        SELECT h.database_name, lower(r.skipped), upper(r.skipped)
         FROM holes AS h
-        CROSS JOIN LATERAL unnest(h.ranges) AS r(skipped)
+        CROSS JOIN LATERAL unnest(h.marked) AS r(skipped)
         """;
 
     /// <summary>The compared window for a picked range on one server. <paramref name="shiftDays"/>: how many days before it the baseline is (#13437), 0 for none.</summary>
