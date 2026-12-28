@@ -1863,6 +1863,8 @@ public sealed class McpHealthTools
                 /* #5244: which collector the blocking series came from (null when it has no rows): the blocked-process reports, or the
                    DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 source = BlockingWaits.Combine(blocking.Select(b => b.Source)),
+                /* Not limited to the chosen database: the deadlock series never is. */
+                separately_monitored_note = PerformanceMonitorLite.Analysis.SeparatelyMonitoredScope.ListNote(resolved.ServerId),
                 blocking_duration = blocking.Select(b => new
                 {
                     time = McpHelpers.FormatUtcInstant(b.Time),

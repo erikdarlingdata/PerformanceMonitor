@@ -2253,6 +2253,7 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
                                     <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
@@ -2268,20 +2269,22 @@
                                         <ScottPlot:WpfPlot x:Name="LockWaitTrendChart"/>
                                     </ui:ChartPanel>
                                 </Border>
-                                <TextBlock x:Name="BlockingTrendTruncationBanner" Grid.Row="2" Visibility="Collapsed"
+                                <TextBlock x:Name="BlockingTrendsNoteText" Grid.Row="2" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,2,10,4" FontSize="11"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <TextBlock x:Name="BlockingTrendTruncationBanner" Grid.Row="3" Visibility="Collapsed"
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#22FFAA00"/>
-                                <Border Grid.Row="3" Margin="0,4,0,4">
+                                <Border Grid.Row="4" Margin="0,4,0,4">
                                     <ui:ChartPanel Title="Blocking Trend">
                                         <ScottPlot:WpfPlot x:Name="BlockingTrendChart"/>
                                     </ui:ChartPanel>
                                 </Border>
-                                <TextBlock x:Name="DeadlockTrendTruncationBanner" Grid.Row="4" Visibility="Collapsed"
+                                <TextBlock x:Name="DeadlockTrendTruncationBanner" Grid.Row="5" Visibility="Collapsed"
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#22FFAA00"/>
-                                <Border Grid.Row="5" Margin="0,4,0,0">
+                                <Border Grid.Row="6" Margin="0,4,0,0">
                                     <ui:ChartPanel Title="Deadlocks">
                                         <ScottPlot:WpfPlot x:Name="DeadlockTrendChart"/>
                                     </ui:ChartPanel>
@@ -2587,6 +2590,7 @@
                             <Grid ui:ChartGroup.IsAligned="True" Height="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}" MinHeight="480">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="*" MinHeight="{x:Static ui:ChartLayout.MinPlotHeight}"/>
@@ -2596,36 +2600,38 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="BlockingStatsNoteText" Grid.Row="0" Grid.ColumnSpan="2" Visibility="Collapsed" TextWrapping="Wrap" Margin="10,2,10,4" FontSize="11"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <!-- One note per chart pair (#4966): blocking pair from the blocked-process-report sources, deadlock pair from deadlocks. -->
-                                <TextBlock x:Name="BlockingStatsBlockingTruncationBanner" Grid.Row="0" Grid.ColumnSpan="2" Visibility="Collapsed"
+                                <TextBlock x:Name="BlockingStatsBlockingTruncationBanner" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed"
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#22FFAA00"/>
-                                <Border Grid.Row="1" Grid.Column="0" Margin="0,0,4,4">
+                                <Border Grid.Row="2" Grid.Column="0" Margin="0,0,4,4">
                                     <ui:ChartPanel Title="Block Duration">
                                         <ScottPlot:WpfPlot x:Name="BlockingDurationChart"/>
                                     </ui:ChartPanel>
                                 </Border>
-                                <Border Grid.Row="1" Grid.Column="1" Margin="4,0,0,4">
+                                <Border Grid.Row="2" Grid.Column="1" Margin="4,0,0,4">
                                     <ui:ChartPanel Title="Total Block Duration">
                                         <ScottPlot:WpfPlot x:Name="BlockingTotalDurationChart"/>
                                     </ui:ChartPanel>
                                 </Border>
-                                <TextBlock x:Name="BlockingStatsDeadlockTruncationBanner" Grid.Row="2" Grid.ColumnSpan="2" Visibility="Collapsed"
+                                <TextBlock x:Name="BlockingStatsDeadlockTruncationBanner" Grid.Row="3" Grid.ColumnSpan="2" Visibility="Collapsed"
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#22FFAA00"/>
-                                <Border Grid.Row="3" Grid.Column="0" Margin="0,4,4,0">
+                                <Border Grid.Row="4" Grid.Column="0" Margin="0,4,4,0">
                                     <ui:ChartPanel Title="Deadlock Wait">
                                         <ScottPlot:WpfPlot x:Name="DeadlockWaitChart"/>
                                     </ui:ChartPanel>
                                 </Border>
-                                <Border Grid.Row="3" Grid.Column="1" Margin="4,4,0,0">
+                                <Border Grid.Row="4" Grid.Column="1" Margin="4,4,0,0">
                                     <ui:ChartPanel Title="Total Deadlock Wait">
                                         <ScottPlot:WpfPlot x:Name="DeadlockTotalWaitChart"/>
                                     </ui:ChartPanel>
                                 </Border>
-                                <Border Grid.Row="4" Grid.ColumnSpan="2" Background="{DynamicResource BackgroundDarkBrush}" CornerRadius="4" Padding="12,8" Margin="0,4,0,0">
+                                <Border Grid.Row="5" Grid.ColumnSpan="2" Background="{DynamicResource BackgroundDarkBrush}" CornerRadius="4" Padding="12,8" Margin="0,4,0,0">
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                         <TextBlock Text="Blocking Events:" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundDimBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
                                         <TextBlock x:Name="BlockingStatsEventCountText" Text="--" VerticalAlignment="Center" Margin="0,0,20,0"/>

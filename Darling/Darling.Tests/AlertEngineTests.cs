@@ -1813,6 +1813,7 @@ public sealed class AlertEngineTests
             Assert.Equal((metric, metric == "Blocking Detected" ? blockingPages : deadlockPages), (metric, h.Deliverer.Outcomes.Count));
             var resolution = Assert.Single(h.Resolutions);
             Assert.Equal(metric == "Blocking Detected" ? "Blocking Cleared" : "Deadlocks Cleared", resolution.Title);
+            Assert.Equal((metric, reason is not null), (metric, resolution.NotRechecked));
             Assert.Contains(reason ?? (metric == "Blocking Detected" ? "last 60 minutes" : "No deadlocks in the last hour"), resolution.Message, StringComparison.Ordinal);
 
             /* Closed: a further quiet check asks nothing and says nothing. */
@@ -2167,10 +2168,10 @@ public sealed class AlertEngineTests
     /// until 30 minutes after the snapshot went stale.
     /// </summary>
     [Theory]
-    [InlineData(true, 10, "back under 60s")]
-    [InlineData(false, 10, null)]
-    [InlineData(false, 45, "could not be re-checked")]
-    public async Task BlockingWait_AStaleSnapshot_ClearsOnlyAfterALaterRun(bool laterRun, int minutesLater, string? text)
+    [InlineData(true, 10, "back under 60s", false)]
+    [InlineData(false, 10, null, false)]
+    [InlineData(false, 45, "could not be re-checked", true)]
+    public async Task BlockingWait_AStaleSnapshot_ClearsOnlyAfterALaterRun(bool laterRun, int minutesLater, string? text, bool notRechecked)
     {
         var h = new Harness();
         h.Settings.BlockingEnabled = true;
@@ -2190,6 +2191,7 @@ public sealed class AlertEngineTests
         if (text is not null)
         {
             Assert.Contains(text, h.Resolutions[0].Message, StringComparison.Ordinal);
+            Assert.Equal(notRechecked, h.Resolutions[0].NotRechecked);
         }
     }
 
@@ -4495,6 +4497,7 @@ public sealed class AlertEngineTests
             var resolution = Assert.Single(h.Resolutions);
             Assert.Equal("Long-Running Queries Cleared", resolution.Title);
             Assert.Contains(text, resolution.Message, StringComparison.Ordinal);
+            Assert.Equal(text != "No queries over threshold", resolution.NotRechecked);
         }
 
         /* Closed: a further empty read asks nothing and says nothing. */

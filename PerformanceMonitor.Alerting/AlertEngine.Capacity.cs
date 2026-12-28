@@ -278,7 +278,8 @@ public sealed partial class AlertEngine
                         "Long-Running Queries Cleared",                             /* :401 */
                         standing.Reason is null
                             ? $"{serverName}: No queries over threshold"            /* :402 */
-                            : $"{serverName}: Long-Running Query alert resolved - {standing.Reason}"), ct);
+                            : $"{serverName}: Long-Running Query alert resolved - {standing.Reason}",
+                        NotRechecked: standing.Reason is not null), ct);
                 }
             }
             _checkFailures.Succeeded((key, "long-running queries"));
@@ -850,7 +851,8 @@ public sealed partial class AlertEngine
                         EscalationSeed.VolumeFreeSpaceResolvedTitle,                               /* :545 */
                         unread.Count == 0
                             ? $"{serverName}: All volumes back above threshold"     /* :546 */
-                            : $"{serverName}: Volume Free Space alert resolved - no current reading for {string.Join(", ", unread)}, so the free space there could not be re-checked"), ct);
+                            : $"{serverName}: Volume Free Space alert resolved - no current reading for {string.Join(", ", unread)}, so the free space there could not be re-checked",
+                        NotRechecked: unread.Count > 0), ct);
                 }
             }
             _checkFailures.Succeeded((key, "volume free space"));
@@ -1109,7 +1111,8 @@ public sealed partial class AlertEngine
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, "Version Store (PVS)",
                         "Version Store (PVS) Resolved",
-                        clear.Reason is null ? $"{serverName}: All version stores back below threshold" : $"{serverName}: {clear.Reason}"), ct);
+                        clear.Reason is null ? $"{serverName}: All version stores back below threshold" : $"{serverName}: {clear.Reason}",
+                        NotRechecked: clear.Reason is not null), ct);
                 }
             }
             _checkFailures.Succeeded((key, "PVS pressure"));
@@ -1316,10 +1319,12 @@ public sealed partial class AlertEngine
 
                 if (!suppressed)
                 {
+                    var unread = FileGrowthWindow.UnreadReason(breachedDatabases, files, fileGrowthLookback);
                     await NotifyResolutionAsync(new AlertResolution(
                         key, serverName, "Database File Growth",
                         "Database File Growth Resolved",
-                        $"{serverName}: {FileGrowthWindow.UnreadReason(breachedDatabases, files, fileGrowthLookback) ?? "no file is growing past the threshold or filling its volume"}"), ct);
+                        $"{serverName}: {unread ?? "no file is growing past the threshold or filling its volume"}",
+                        NotRechecked: unread is not null), ct);
                 }
             }
             _checkFailures.Succeeded((key, "database file growth"));
