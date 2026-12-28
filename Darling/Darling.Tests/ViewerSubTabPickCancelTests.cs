@@ -12,11 +12,14 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -100,6 +103,72 @@ public sealed class ViewerSubTabPickCancelTests
         Assert.DoesNotContain(lines, l => l.Contains("first open", StringComparison.Ordinal) || l.Contains("Queries", StringComparison.Ordinal));
 
         Assert.True(pickedLoads >= 1);
+    }
+
+    /* #13976: the driver sends its cancel from the token's callback, which can hang with the store. The pick does not wait for it. */
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APick_ReturnsWhileTheLeftReadsCancelStillBlocks_AndTheCancelRuns(bool range)
+    {
+        var endedAtReturn = true;
+        var entered = 0;
+        var ended = 0;
+        RunThemed(async () =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            using var release = new ManualResetEventSlim();
+            var holds = 0;
+            var tab = NewTab(17, "pick-blocked-cancel-alias", [], [], range ? MonitoredEngineKind.Postgres : null);
+            tab.LoadStartHook = async (_, token) =>
+            {
+                if (holds++ > 0)
+                {
+                    return;
+                }
+
+                token.Register(() =>
+                {
+                    Volatile.Write(ref entered, 1);
+                    release.Wait(Bound);
+                    Volatile.Write(ref ended, 1);
+                });
+                await Task.Delay(Timeout.Infinite, token);
+            };
+            var inner = (TabControl)tab.FindName("InnerTabs");
+            inner.SelectedIndex = range ? ViewerServerTab.PgActivityInnerTabIndex : ViewerServerTab.QueriesInnerTabIndex;
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var first = tab.RefreshActiveInnerTabAsync();
+                await TestWait.UntilAsync(() => holds > 0, "the held load to start", Bound, ct);
+
+                if (range)
+                {
+                    typeof(ViewerServerTab).GetMethod("RangePicker_RangeChanged", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(tab, [null, new TimeRangeChangedEventArgs(tab.HeldRange, tab.RangePicker.Resolve()!)]);
+                }
+                else
+                {
+                    inner.SelectedIndex = ViewerServerTab.FileIoInnerTabIndex;
+                }
+
+                endedAtReturn = Volatile.Read(ref ended) == 1;
+                await TestWait.UntilAsync(() => Volatile.Read(ref entered) == 1, "the left read's cancel to start", Bound, ct);
+                release.Set();
+                await TestWait.UntilAsync(() => Volatile.Read(ref ended) == 1, "the left read's cancel to end", Bound, ct);
+                await Task.WhenAny(first, Task.Delay(Bound, ct));
+            }
+            finally
+            {
+                release.Set();
+                window.Close();
+            }
+        });
+
+        Assert.False(endedAtReturn, "the pick waited for the cancel");
+        Assert.Equal(1, ended);
     }
 
     /* A load that runs without a token is not cut short, so the picked tab waits behind it with no overlap, and the status line names
@@ -359,7 +428,7 @@ public sealed class ViewerSubTabPickCancelTests
         await Task.WhenAll(clients);
     }
 
-    private static ViewerServerTab NewTab(int serverId, string alias, List<string> lines, List<string> statuses)
+    private static ViewerServerTab NewTab(int serverId, string alias, List<string> lines, List<string> statuses, string? engineKind = null)
     {
         /* A port nothing listens on: the reads around the held load fail at once. */
         var probe = new TcpListener(IPAddress.Loopback, 0);
@@ -368,7 +437,7 @@ public sealed class ViewerSubTabPickCancelTests
         probe.Stop();
         var tab = new ViewerServerTab(
             new ViewerDataService($"Host=127.0.0.1;Port={port};Database=darling;Username=darling;Timeout=1"),
-            new DarlingServer(serverId, alias + "-host.invalid", alias, true, null))
+            new DarlingServer(serverId, alias + "-host.invalid", alias, true, null, engineKind: engineKind))
         {
             /* Zero makes a first open that ends normally write its line, so a cancelled one that wrote none shows. */
             FirstOpenSlowThresholdMs = 0,

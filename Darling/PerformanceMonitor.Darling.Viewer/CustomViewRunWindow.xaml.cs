@@ -30,8 +30,8 @@ public partial class CustomViewRunWindow : Window
 {
     private readonly ViewerDataService _dataService;
     private readonly CustomView _view;
-    private CancellationTokenSource? _cts;
-    private readonly CancellationTokenSource _closing = new();
+    private BackgroundCancelSource? _cts;
+    private readonly BackgroundCancelSource _closing = new();
 
     /// <summary>Reads the server list. A test swaps it to hold the read.</summary>
     internal Func<CancellationToken, Task<List<DarlingServer>>> ReadServers { get; set; }
@@ -95,7 +95,7 @@ public partial class CustomViewRunWindow : Window
     private async Task RunAsync()
     {
         _cts?.Cancel();
-        var cts = _cts = new CancellationTokenSource();
+        var cts = _cts = new BackgroundCancelSource();
         var choice = ServerBox.SelectedItem as ServerChoice;
         var server = choice?.Name;
         var (items, error) = ViewerCustomViewRun.Plan(_view.DefinitionJson, server);
@@ -126,6 +126,8 @@ public partial class CustomViewRunWindow : Window
                 {
                     host.Children.Add(Muted("Running..."));
                     var run = await _dataService.RunComposedPanelAsync(item.Body!, cts.Token);
+                    /* A read can answer after its cancel. Its cards are no longer on screen. */
+                    cts.Token.ThrowIfCancellationRequested();
                     host.Children.Clear();
                     Show(host, item, run);
                 }

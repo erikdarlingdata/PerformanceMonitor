@@ -31,7 +31,7 @@ public sealed class PlanNavigationController
     private readonly string _serverName;
     private readonly Action<string>? _setStatus;
     private readonly Func<Exception, string> _describeError;
-    private CancellationTokenSource? _actualPlanCts;
+    private BackgroundCancelSource? _actualPlanCts;
     private bool _actualPlanInProgress;
 
     /// <param name="owner">Host window, owns the dialogs and cancels a running capture when closed.</param>
@@ -200,7 +200,7 @@ public sealed class PlanNavigationController
             }
 
             _actualPlanCts?.Dispose();
-            _actualPlanCts = new CancellationTokenSource();
+            _actualPlanCts = new BackgroundCancelSource();
 
             string? actualPlanXml;
             try

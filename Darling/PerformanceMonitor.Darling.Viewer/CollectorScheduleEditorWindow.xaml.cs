@@ -82,7 +82,7 @@ public partial class CollectorScheduleEditorWindow : Window
     public bool Saved { get; private set; }
 
     /* #11044: the Save's re-read is cancelled when the window closes, and a Save whose window closed during it writes nothing. */
-    private readonly CancellationTokenSource _closing = new();
+    private readonly BackgroundCancelSource _closing = new();
     private bool _closed;
 
     /// <summary>The Save's re-read of the schedule rows (#11044), the store's read unless a test sets it.</summary>

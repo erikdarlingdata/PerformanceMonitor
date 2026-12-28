@@ -250,7 +250,7 @@ public partial class ViewerServerTab
         ShowPlanLoading(label);
         PlanLoadingLabel.Text = $"Fetching live plan: {label}";
         _planLoadCts?.Dispose();
-        _planLoadCts = new CancellationTokenSource();
+        _planLoadCts = new BackgroundCancelSource();
     }
 
     /// <summary>Surfaces a non-fetched outcome (not-in-cache info, or a failure/timeout warning).</summary>

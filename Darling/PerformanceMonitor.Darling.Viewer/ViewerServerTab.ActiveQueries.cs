@@ -550,7 +550,7 @@ public partial class ViewerServerTab
         {
             ShowPlanLoading(label);
             _planLoadCts?.Dispose();
-            _planLoadCts = new CancellationTokenSource();
+            _planLoadCts = new BackgroundCancelSource();
 
             try
             {

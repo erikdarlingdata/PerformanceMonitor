@@ -51,7 +51,7 @@ public partial class PerfCastTab : UserControl
 
     private Func<ViewerPerfCastQuery, CancellationToken, Task<ViewerPerfCastRead>>? _read;
     private readonly ScopedLoadGenerations _loads = new();
-    private CancellationTokenSource? _inFlight;
+    private BackgroundCancelSource? _inFlight;
     private bool _binding;
     private LevelShiftChoice _levelShift = LevelShiftChoice.Unresolved;
 
@@ -351,7 +351,7 @@ public partial class PerfCastTab : UserControl
             return;
         }
 
-        var cts = new CancellationTokenSource();
+        var cts = new BackgroundCancelSource();
         _inFlight = cts;
         /* #11075: the load's clock goes with the query, so each store read is booked by name, and a load that reaches the slow-load
            threshold writes one SlowLoad line naming the server and the slow read. A refresh's load runs on the refresh's clock, so its

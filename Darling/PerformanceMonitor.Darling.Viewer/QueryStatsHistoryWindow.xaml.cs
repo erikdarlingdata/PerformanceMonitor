@@ -40,7 +40,7 @@ public partial class QueryStatsHistoryWindow : Window
     private readonly DataGridFilterManager<ViewerQueryStatsHistoryRow> _filterManager;
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
-    private System.Threading.CancellationTokenSource? _actualPlanCts;
+    private BackgroundCancelSource? _actualPlanCts;
 
     public QueryStatsHistoryWindow(
         ViewerDataService dataService, int serverId, string serverName, string databaseName, string queryHash,
@@ -320,7 +320,7 @@ public partial class QueryStatsHistoryWindow : Window
         var label = $"Actual Plan - {_queryHash}";
 
         _actualPlanCts?.Dispose();
-        _actualPlanCts = new System.Threading.CancellationTokenSource();
+        _actualPlanCts = new BackgroundCancelSource();
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
             this, _dataService, _serverId, _serverName, _databaseName,

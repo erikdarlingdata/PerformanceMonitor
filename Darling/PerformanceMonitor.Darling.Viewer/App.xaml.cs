@@ -87,6 +87,7 @@ public partial class App : Application
         ThemeManager.OverridesFilePath = Path.Combine(
             Path.GetDirectoryName(ViewerAppSettingsStore.DefaultFilePath())!, ThemeColorOverrides.FileName);
         ThemeManager.LogWarning = message => ViewerLogger.Warn("Theme", message);
+        BackgroundCancelSource.LogWarning = message => ViewerLogger.Warn("App", message);
         ThemeManager.LogInfo = message => ViewerLogger.Info("Theme", message);
 
         /* Apply the saved color theme through ThemeManager (App.xaml merges Dark as the design-time
