@@ -263,7 +263,7 @@ export function perfcastView(out, picks, go) {
     title: "PerfCast limits",
     columns: [
       { key: "subject", label: "Subject" },
-      { key: "use", label: "Use (CPU: last day's p95)" },
+      { key: "use", label: "Use (CPU: latest daily p95)" },
       { key: "limit", label: "Limit" },
       { key: "basis", label: "Basis" },
       { key: "state_text", label: "State" },

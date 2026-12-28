@@ -112,7 +112,7 @@
                 </DataGrid.RowStyle>
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Subject" Binding="{Binding Subject}" Width="180"/>
-                    <DataGridTextColumn Header="Use (CPU: last day's p95)" Binding="{Binding TodayUse}" Width="170"/>
+                    <DataGridTextColumn Header="Use (CPU: latest daily p95)" Binding="{Binding TodayUse}" Width="180"/>
                     <DataGridTextColumn Header="Limit" Binding="{Binding Limit}" Width="110"/>
                     <DataGridTextColumn Header="Basis" Binding="{Binding Basis}" Width="200"/>
                     <DataGridTextColumn Header="State" Binding="{Binding State}" Width="150"/>
