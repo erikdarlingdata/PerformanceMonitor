@@ -149,38 +149,6 @@ public sealed class FinOpsSupersededLoadTests : IClassFixture<SharedDuckDbFixtur
 
     private const int ServerId = -9060;
 
-    [Fact]
-    public void WholeLoadScope_BeginCancelsThePreviousLoadAndOnlyThat()
-    {
-        var scope = new WholeLoadScope();
-
-        using var first = scope.Begin();
-        Assert.False(first.Token.IsCancellationRequested);
-
-        using var second = scope.Begin();
-        Assert.True(first.Token.IsCancellationRequested);
-        Assert.False(second.Token.IsCancellationRequested);
-
-        using var third = scope.Begin();
-        Assert.True(second.Token.IsCancellationRequested);
-        Assert.False(third.Token.IsCancellationRequested);
-    }
-
-    [Fact]
-    public void WholeLoadScope_AFinishedLoadIsNotCancelledByTheNextOne_AndDisposingOutOfOrderIsSafe()
-    {
-        var scope = new WholeLoadScope();
-
-        var first = scope.Begin();
-        var second = scope.Begin();
-
-        /* The older lease ends after it was superseded, the newer one ends, and a later load begins: none of it throws. */
-        first.Dispose();
-        second.Dispose();
-        using var third = scope.Begin();
-        Assert.False(third.Token.IsCancellationRequested);
-    }
-
     /// <summary>Every FinOps read the whole-tab load starts with the load's token, by the call the tab makes.</summary>
     private static IEnumerable<(string Name, Func<LocalDataService, CancellationToken, Task> Read)> TabReads()
     {
@@ -235,7 +203,6 @@ public sealed class FinOpsSupersededLoadTests : IClassFixture<SharedDuckDbFixtur
     public async Task ASupersededLoadsRead_WaitingOnTheStoreLock_LeavesWhenTheNextLoadBegins_AndTheNextOneStillRuns()
     {
         var data = new LocalDataService(_duckDb);
-        var scope = new WholeLoadScope();
 
         /* The writer holds the lock on its own thread: the lock belongs to the thread that took it. */
         var writerHasIt = new ManualResetEventSlim(false);
@@ -251,17 +218,17 @@ public sealed class FinOpsSupersededLoadTests : IClassFixture<SharedDuckDbFixtur
         {
             Assert.True(writerHasIt.Wait(TimeSpan.FromSeconds(20)), "the writer never took the lock");
 
-            using var older = scope.Begin();
+            using var older = new CancellationTokenSource();
             /* The older load's read queues behind the writer, as one does behind a collection write. */
             var olderRead = Task.Run(() => data.GetHighImpactQueriesAsync(ServerId, 24, older.Token));
             await Task.Delay(300);
             Assert.False(olderRead.IsCompleted);
 
-            using var newer = scope.Begin();
+            using var newer = new CancellationTokenSource();
+            await older.CancelAsync();
             var finished = await Task.WhenAny(olderRead, Task.Delay(TimeSpan.FromSeconds(30)));
             Assert.Same(olderRead, finished);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => olderRead);
-            Assert.False(newer.Token.IsCancellationRequested);
 
             releaseWriter.Set();
             await writer;

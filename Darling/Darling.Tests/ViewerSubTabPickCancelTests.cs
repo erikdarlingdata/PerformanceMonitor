@@ -158,6 +158,60 @@ public sealed class ViewerSubTabPickCancelTests
         Assert.True(pickedStartedAfterRelease, "the picked load never started");
     }
 
+    /* #13891: leaving the tab ends its load and drops the refresh queued behind it. The refresh the shell asks for on the return loads again. */
+    [Fact]
+    public void LeavingTheTab_EndsItsLoad_AndTheQueuedOne_WithNoLine()
+    {
+        var statuses = new List<string>();
+        var saidWhileAway = new List<string>();
+        var loads = 0;
+        var loadsWhileAway = 0;
+        var endedByLeaving = false;
+        RunThemed(async () =>
+        {
+            var heldStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var tab = NewTab(15, "leave-cancel-alias", [], statuses);
+            tab.LoadStartHook = async (_, token) =>
+            {
+                loads++;
+                heldStarted.TrySetResult();
+                await release.Task.WaitAsync(token);
+            };
+            ((TabControl)tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.FileIoInnerTabIndex;
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var first = tab.RefreshActiveInnerTabAsync();
+                Assert.Same(heldStarted.Task, await Task.WhenAny(heldStarted.Task, Task.Delay(Bound)));
+                await tab.RefreshActiveInnerTabAsync();
+                statuses.Clear();
+
+                window.Content = null;
+                await Task.WhenAny(first, Task.Delay(Bound));
+                endedByLeaving = first.IsCompleted;
+                loadsWhileAway = loads;
+                saidWhileAway.AddRange(statuses);
+                release.SetResult();
+                await first;
+
+                window.Content = tab;
+                await tab.RefreshActiveInnerTabAsync();
+            }
+            finally
+            {
+                release.TrySetResult();
+                window.Close();
+            }
+        });
+
+        Assert.True(endedByLeaving, "the load went on after the tab was left");
+        Assert.Equal(1, loadsWhileAway);
+        Assert.Empty(saidWhileAway);
+        Assert.True(loads > loadsWhileAway, "the return loaded nothing");
+    }
+
     /* The cancel reaches a store read the tab's loaders start without a token. The store here accepts the connection, finishes the startup
        and then never answers the query, and the connection's command timeout is thirty seconds away, so the read ends inside the bound only
        because the scope's token cancelled it. */

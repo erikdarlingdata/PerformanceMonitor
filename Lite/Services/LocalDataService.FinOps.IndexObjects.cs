@@ -627,7 +627,7 @@ ORDER BY schema_name, table_name, the_day";
             _ => GetReadableSecondaryDatabasesAsync(serverId, rows.Select(r => ((string?)r.DatabaseName, (DateTime?)r.CollectionTime))),
             SecondaryCopies.NotKnown,
             ex => AppLogger.Warn("FinOps", $"The readable-secondary role could not be read, so the index detail says that it is not known: {ex.Message}"),
-            System.Threading.CancellationToken.None);
+            ReadScope.Current);
         return (rows, secondary.NoteFor(rows.Select(r => r.DatabaseName)));
     }
 

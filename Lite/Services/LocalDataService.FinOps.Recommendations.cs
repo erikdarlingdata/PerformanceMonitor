@@ -74,9 +74,9 @@ SELECT @role;";
         try
         {
             using var command = new SqlCommand(sql, connection) { CommandTimeout = 30 };
-            return await command.ExecuteScalarAsync() as string ?? "Standalone";
+            return await command.ExecuteScalarAsync(ReadScope.Current) as string ?? "Standalone";
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Error("FinOps", $"AG replica role detection failed: {ex.Message}", ex);
             onCheckFailed("Enterprise features", ex);
@@ -108,7 +108,7 @@ SELECT @count;";
         try
         {
             using var command = new SqlCommand(sql, connection) { CommandTimeout = 30 };
-            var result = await command.ExecuteScalarAsync();
+            var result = await command.ExecuteScalarAsync(ReadScope.Current);
             return result != null && result != DBNull.Value ? Convert.ToInt32(result) : 0;
         }
         catch (Exception ex)
@@ -182,8 +182,8 @@ AND   collection_time >= $2";
         try
         {
             using var command = new SqlCommand(LicensedCoresSql, connection) { CommandTimeout = 30 };
-            using var reader = await command.ExecuteReaderAsync();
-            if (await reader.ReadAsync())
+            using var reader = await command.ExecuteReaderAsync(ReadScope.Current);
+            if (await reader.ReadAsync(ReadScope.Current))
             {
                 hardware = hardware with
                 {
@@ -202,8 +202,8 @@ AND   collection_time >= $2";
         try
         {
             using var command = new SqlCommand(EditionMemorySql, connection) { CommandTimeout = 30 };
-            using var reader = await command.ExecuteReaderAsync();
-            if (await reader.ReadAsync())
+            using var reader = await command.ExecuteReaderAsync(ReadScope.Current);
+            if (await reader.ReadAsync(ReadScope.Current))
             {
                 hardware = hardware with
                 {
@@ -270,6 +270,8 @@ AND   collection_time >= $2";
         var failures = new FinOpsCheckFailures();
         void CheckFailed(string label, Exception ex)
         {
+            /* A stopped read is no failed check (#13891): it ends the whole pass. */
+            ReadScope.Current.ThrowIfCancellationRequested();
             AppLogger.Error("FinOps", $"Recommendation check failed ({label}): {ex.Message}", ex);
             failures.Add(label, ex);
         }
@@ -287,16 +289,16 @@ AND   collection_time >= $2";
         try
         {
             using var sqlConn = new SqlConnection(connectionString);
-            await sqlConn.OpenAsync();
+            await sqlConn.OpenAsync(ReadScope.Current);
 
             using var editionCmd = new SqlCommand(
                 "SELECT CAST(SERVERPROPERTY('Edition') AS nvarchar(128)), " +
                 "CAST(SERVERPROPERTY('ProductMajorVersion') AS integer)", sqlConn);
             editionCmd.CommandTimeout = 30;
-            using var editionReader = await editionCmd.ExecuteReaderAsync();
+            using var editionReader = await editionCmd.ExecuteReaderAsync(ReadScope.Current);
             string edition = "";
             int majorVersion = 0;
-            if (await editionReader.ReadAsync())
+            if (await editionReader.ReadAsync(ReadScope.Current))
             {
                 edition = editionReader.IsDBNull(0) ? "" : editionReader.GetString(0);
                 majorVersion = editionReader.IsDBNull(1) ? 0 : editionReader.GetInt32(1);
@@ -420,8 +422,8 @@ END;", sqlConn);
                     var tdeRead = false;
                     try
                     {
-                        using var featReader = await featCmd.ExecuteReaderAsync();
-                        while (await featReader.ReadAsync())
+                        using var featReader = await featCmd.ExecuteReaderAsync(ReadScope.Current);
+                        while (await featReader.ReadAsync(ReadScope.Current))
                         {
                             if (!featReader.IsDBNull(0))
                                 tdeAllNames.Add(featReader.GetString(0));
@@ -429,7 +431,7 @@ END;", sqlConn);
 
                         tdeRead = true;
                     }
-                    catch (SqlException ex)
+                    catch (SqlException ex) when (!ReadScope.IsCancelled)
                     {
                         AppLogger.Error("FinOps", $"TDE check failed: {ex.Message}", ex);
                     }
@@ -635,7 +637,7 @@ AND   collection_time >= $2";
         // 4. Unused index cost quantification (live SQL query)
         try
         {
-            var spExists = await CheckSpIndexCleanupExistsAsync(utilityConnectionString);
+            var spExists = await CheckSpIndexCleanupExistsAsync(utilityConnectionString, ReadScope.Current);
             if (!spExists)
             {
                 recommendations.Add(new RecommendationRow
@@ -658,7 +660,7 @@ AND   collection_time >= $2";
         try
         {
             using var sqlConn = new SqlConnection(connectionString);
-            await sqlConn.OpenAsync();
+            await sqlConn.OpenAsync(ReadScope.Current);
 
             /* The query reads the database the connection opens in; when that is a secondary copy here, the primary reports it (#5558). */
             var compressionSkipped = AgReplicaScope.IsSkipped(secondary, sqlConn.Database);
@@ -691,8 +693,8 @@ ORDER BY
             var candidates = new List<(string Schema, string Table, string Index, string Type, decimal SizeMb)>();
             if (!compressionSkipped)
             {
-                using var compReader = await compCmd.ExecuteReaderAsync();
-                while (await compReader.ReadAsync())
+                using var compReader = await compCmd.ExecuteReaderAsync(ReadScope.Current);
+                while (await compReader.ReadAsync(ReadScope.Current))
                 {
                     candidates.Add((
                         compReader.IsDBNull(0) ? "" : compReader.GetString(0),
@@ -774,7 +776,7 @@ ORDER BY
         try
         {
             using var sqlConn = new SqlConnection(connectionString);
-            await sqlConn.OpenAsync();
+            await sqlConn.OpenAsync(ReadScope.Current);
 
             using var devTestCmd = new SqlCommand(@"
 SELECT name
@@ -784,8 +786,8 @@ AND   database_id > 4", sqlConn);
             devTestCmd.CommandTimeout = 30;
 
             var devDbs = new List<string>();
-            using var devReader = await devTestCmd.ExecuteReaderAsync();
-            while (await devReader.ReadAsync())
+            using var devReader = await devTestCmd.ExecuteReaderAsync(ReadScope.Current);
+            while (await devReader.ReadAsync(ReadScope.Current))
             {
                 if (!devReader.IsDBNull(0))
                     devDbs.Add(devReader.GetString(0));

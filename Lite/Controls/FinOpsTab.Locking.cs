@@ -37,7 +37,7 @@ public partial class FinOpsTab : UserControl
         ShowLockingView(LockingLevel.Parent);
         await PopulateLockingDbSelectorAsync(serverId);
         /* #13689: a grid read for a server that was left meanwhile would supersede the picked server's read. */
-        if (GetSelectedServerId() != serverId) return;
+        if (ReadScope.IsCancelled || GetSelectedServerId() != serverId) return;
         await LoadIndexLockingGridAsync(serverId);
     }
 
@@ -55,6 +55,10 @@ public partial class FinOpsTab : UserControl
             if (_loads.Superseded(nameof(PopulateLockingDbSelectorAsync), gen)) return;
             BindLockingDbSelector(dbs);
             MarkShown(LockingDbSelector, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
@@ -108,7 +112,7 @@ public partial class FinOpsTab : UserControl
             {
                 optimizedLockingNote = await Task.Run(() => _dataService.GetOptimizedLockingNoteAsync(serverId, db, lockingFilter));
             }
-            catch (Exception noteEx)
+            catch (Exception noteEx) when (!ReadScope.IsCancelled)
             {
                 /* A failed flag read leaves the note collapsed; the grid above has loaded. */
                 AppLogger.Error("FinOps", $"Failed to load optimized locking note: {noteEx.Message}", noteEx);
@@ -120,6 +124,10 @@ public partial class FinOpsTab : UserControl
             OptimizedLockingNoteText.Text = optimizedLockingNote ?? "";
             OptimizedLockingNoteText.Visibility = optimizedLockingNote is null ? Visibility.Collapsed : Visibility.Visible;
             MarkShown(OptimizedLockingNoteText, serverId, gen);
+        }
+        catch (Exception) when (ReadScope.IsCancelled)
+        {
+            /* Stopped, as in LoadUtilizationAsync. */
         }
         catch (Exception ex)
         {
@@ -147,10 +155,10 @@ public partial class FinOpsTab : UserControl
     private async void LockingDbSelector_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressLockingDbChange || !IsLoaded || _dataService == null) return;
-        var serverId = GetSelectedServerId();
-        if (serverId == 0) return;
+        if (GetSelectedServerId() == 0) return;
         ShowLockingView(LockingLevel.Parent);
-        await LoadIndexLockingGridAsync(serverId);
+        /* The same key as the whole panel: a pick takes the place of a load that still reads the grid for the pick before. */
+        await LoadShownAsync(nameof(LoadIndexLockingAsync), LoadIndexLockingGridAsync);
     }
 
     private void IndexLockingGrid_DoubleClick(object sender, MouseButtonEventArgs e)

@@ -293,6 +293,52 @@ public sealed class ViewerFinOpsNewestAnswerTests
         });
     }
 
+    /// <summary>#13891: leaving the page ends its running read, of one server or of the whole fleet, with no line and no rows. The load the shell
+    /// asks for when the page is shown again reads once.</summary>
+    [Theory]
+    [InlineData(8, "FinOpsApplicationConnectionsDataGrid", false)]
+    [InlineData(8, "FinOpsApplicationConnectionsDataGrid", true)]
+    [InlineData(9, "FinOpsServerInventoryDataGrid", false)]
+    public void LeavingThePage_EndsItsRead(int subTab, string gridName, bool lostConnection)
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore { HangsUpOnCancel = lostConnection };
+            var tab = NewTab(store, subTab);
+            var window = new Window { Content = tab, Width = 1000, Height = 700, Left = 0, Top = 0 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                await Within(tab.RefreshActiveSubTabAsync());
+                var grid = (DataGrid)tab.FindName(gridName);
+                var rows = Plant([grid]);
+                var status = new List<string>();
+                tab.StatusChanged += status.Add;
+                var held = store.Hold();
+                var refresh = tab.RefreshActiveSubTabAsync();
+                await Within(held.Reached);
+
+                window.Content = null;
+                await Within(refresh);
+                Assert.Same(rows, grid.ItemsSource);
+                Assert.Empty(status);
+
+                store.LetThrough();
+                window.Content = tab;
+                var begun = tab.RefreshesBegun;
+                await Within(tab.RefreshActiveSubTabAsync());
+                Assert.Equal(begun + 1, tab.RefreshesBegun);
+                Assert.NotSame(rows, grid.ItemsSource);
+                Assert.Contains("refreshed", Assert.Single(status), StringComparison.Ordinal);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
     /// <summary>A switch empties every panel, on screen or not, and one read later the panel has its own empty text again.</summary>
     [Fact]
     public void ASwitch_LeavesNoPanelWithRowsOfTheServerBefore()
