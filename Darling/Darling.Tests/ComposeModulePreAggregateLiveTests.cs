@@ -57,7 +57,10 @@ public sealed class ComposeModulePreAggregateLiveTests
     private static int KeyHashBatches(string plan)
     {
         var matches = s_keyHash.Matches(plan);
-        Assert.True(matches.Count == 1, $"the module keys are hashed {matches.Count} times:\n{plan}");
+        Assert.True(matches.Count == 1, $"the module keys are hashed {matches.Count} times:\n"
+            + string.Join('\n', plan.Split('\n').Where(line => line.Contains("Join", StringComparison.Ordinal) || line.Contains("Loop", StringComparison.Ordinal)
+                || line.Contains("Cond", StringComparison.Ordinal) || line.Contains("Batches", StringComparison.Ordinal) || line.Contains("Function Scan", StringComparison.Ordinal)
+                || line.Contains("Aggregate", StringComparison.Ordinal) || line.Contains("Sort", StringComparison.Ordinal)).Select(line => line.Trim()).TakeLast(30)));
         return int.Parse(matches[0].Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
