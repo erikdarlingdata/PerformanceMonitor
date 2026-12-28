@@ -157,7 +157,7 @@ public partial class FinOpsTab
         FinOpsStorageBreadcrumb.Text = level switch
         {
             FinOpsStorageDrillLevel.Objects => $"Storage Growth  ›  {_finopsObjDrillDb}",
-            FinOpsStorageDrillLevel.Indexes => $"Storage Growth  ›  {_finopsObjDrillDb}  ›  {_finopsObjDrillSchema}.{_finopsObjDrillTable}",
+            FinOpsStorageDrillLevel.Indexes => $"Storage Growth  ›  {_finopsObjDrillDb}  ›  {FinOpsHeatmapBuilder.ObjectKey(_finopsObjDrillSchema, _finopsObjDrillTable)}",
             _ => "Storage Growth"
         };
     }
@@ -248,8 +248,8 @@ public partial class FinOpsTab
         /* One canonical, deterministic top-of-chart-first ranking drives BOTH the companion grid and the
            heatmap rows, so they can never disagree (and stay identical across Dashboard/Lite). */
         var orderedKeys = FinOpsHeatmapBuilder.RankTopGrowers(
-            objects.Select(o => ($"{o.SchemaName}.{o.TableName}", (double)(o.Growth30dMb ?? 0m))), objects.Count);
-        var byKey = objects.ToDictionary(o => $"{o.SchemaName}.{o.TableName}");
+            objects.Select(o => (FinOpsHeatmapBuilder.ObjectKey(o.SchemaName, o.TableName), (double)(o.Growth30dMb ?? 0m))), objects.Count);
+        var byKey = objects.ToDictionary(o => FinOpsHeatmapBuilder.ObjectKey(o.SchemaName, o.TableName));
         var orderedObjects = orderedKeys.Select(k => byKey[k]).ToList();
 
         FinOpsObjectGrowthDetailGrid.ItemsSource = orderedObjects;

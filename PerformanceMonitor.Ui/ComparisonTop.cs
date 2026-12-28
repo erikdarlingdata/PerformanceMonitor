@@ -39,24 +39,28 @@ public static class ComparisonTop
             ? s_cut.Replace(sql, string.Create(CultureInfo.InvariantCulture, $"LIMIT {candidates}"))
             : throw new InvalidOperationException("The comparison statement has no LIMIT 100 cut.");
 
-    /// <summary>Reads the candidates, texts included, and answers the rows to show. <paramref name="read"/> gets the candidates per window.</summary>
-    public static async Task<List<QueryStatsComparisonItem>> ReadAsync(Func<int, Task<List<QueryStatsComparisonItem>>> read)
+    /// <summary>
+    /// Reads the candidates, texts included, and answers the rows to show. <paramref name="read"/> gets the candidates per window.
+    /// <paramref name="alsoLeftOut"/> names rows that give their place to the next one as a shell does (#13856).
+    /// </summary>
+    public static async Task<List<QueryStatsComparisonItem>> ReadAsync(
+        Func<int, Task<List<QueryStatsComparisonItem>>> read, Func<QueryStatsComparisonItem, bool>? alsoLeftOut = null)
     {
         ArgumentNullException.ThrowIfNull(read);
+        bool LeftOut(QueryStatsComparisonItem row) => IsShell(row) || alsoLeftOut?.Invoke(row) == true;
         var rows = await read(Top + FirstExtra).ConfigureAwait(false);
         /* Fewer rows than one window's candidates: neither window was cut, so a second read has nothing to add. */
-        if (rows.Count >= Top + FirstExtra && rows.Count(IsShell) > FirstExtra)
+        if (rows.Count >= Top + FirstExtra && rows.Count(LeftOut) > FirstExtra)
         {
             rows = await read(Top + MaxExtra).ConfigureAwait(false);
         }
 
-        return Keep(rows);
+        return Keep(rows.Where(r => !LeftOut(r)).ToList());
     }
 
-    /// <summary>The rows that are no shell and in the top of either window, in the order they came.</summary>
-    internal static List<QueryStatsComparisonItem> Keep(IReadOnlyCollection<QueryStatsComparisonItem> rows)
+    /// <summary>The rows in the top of either window, in the order they came.</summary>
+    private static List<QueryStatsComparisonItem> Keep(List<QueryStatsComparisonItem> queries)
     {
-        var queries = rows.Where(r => !IsShell(r)).ToList();
         var kept = TopOf(queries, r => r.ExecutionCount).Concat(TopOf(queries, r => r.BaselineExecutionCount)).ToHashSet();
         return queries.Where(kept.Contains).ToList();
     }

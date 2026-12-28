@@ -81,6 +81,13 @@ public sealed class WebDetails7729BehaviourTests
         Assert.Equal(
             new[]
             {
+                "cpu_ms <0.01", "elapsed_ms <0.01", "avg_cpu_ms 0.001", "avg_elapsed_ms 0.001", "avg_reads 0.001", "avg_rows <0.1", "avg_writes <0.1",
+                "avg_physical_reads 0.001",
+            },
+            Strings(r.GetProperty("smallHistory"))); // #13856
+        Assert.Equal(
+            new[]
+            {
                 "topQueries.avg_reads 0.04", "topProcedures.avg_reads 0.04", "applications.avg_reads 0.04", "applications.avg_logical_reads 0.04",
                 "expensive.avg_reads_per_exec 0.04", "queryHistory.avg_reads 0.04", "queryHistory.avg_physical_reads 0.04",
             },

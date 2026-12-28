@@ -120,7 +120,7 @@ public partial class FinOpsTab
         var server = _server;
         var token = _finopsLockingGridLoads.Begin();
         _finopsLockingGridDb = db;
-        ReadParts[FinOpsIndexLockingDataGrid].Reading(db ?? "");
+        ReadParts[FinOpsIndexLockingDataGrid].Reading(db ?? "", (server.ServerId, db));
         var gridRead = ViewerServerTab.Timed(timer, "index locking read", _dataService.GetIndexLockingAsync(server.ServerId, 200, db, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));
         /* Writers on an optimized-locking database wait on transaction-ID locks the grid's counters do not count. */
         var noteRead = ViewerServerTab.Timed(timer, "optimized locking note read", _dataService.GetOptimizedLockingNoteAsync(server.ServerId, SelectedDatabaseFilter, cancellationToken: ViewerReadScope.Current));

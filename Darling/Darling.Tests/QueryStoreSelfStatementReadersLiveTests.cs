@@ -101,6 +101,48 @@ public sealed class QueryStoreSelfStatementReadersLiveTests
         Assert.Equal([hashes.Single(h => h.EndsWith(Normal.ToString("X8", System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal))], comparisonAfter.Select(r => r.QueryHash).ToList());
     }
 
+    /// <summary>
+    /// #13856: before the key backfill the comparison learns only from the text which statements are the monitor's own. They and the WAITFOR
+    /// shells together are more than the first read's extra candidates, and the list still holds its 100 queries.
+    /// </summary>
+    [Fact]
+    public async Task OwnStatementsAndShellsAtTheTop_GiveTheirPlacesInTheComparisonToTheNextQueries()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), "Set DARLING_TEST_PG to a Postgres connection string to run the #13856 live tests.");
+        var ct = TestContext.Current.CancellationToken;
+        var now = LiveClock.Now();
+        const int FirstId = 1000;
+        const int LeftOut = 7;
+        await using var rig = await QueryStoreRegressionsFailureGroupsLiveTests.OpenAsync(async (runner, server, context, today, start) =>
+        {
+            for (var i = 0; i < LeftOut + 105; i++)
+            {
+                await QueryStoreRegressionsFailureGroupsLiveTests.WriteAsync(runner, server, context, "Regular", 9700 + i, now.AddHours(-3), FirstId + i, 1_000 - i, 2_000, 4_000, ct);
+            }
+        }, ct);
+
+        await using (var texts = new NpgsqlCommand(
+            @"UPDATE query_store_stats SET query_text = NULL WHERE server_id = $1;
+              INSERT INTO query_store_text (server_id, database_name, query_id, query_sql_text, last_seen)
+              SELECT $1, $2, $3 + i, CASE WHEN i < 4 THEN 'SELECT /* ' || $4 || ' */ ' || i WHEN i < 7 THEN 'WAITFOR DELAY ''00:00:0' || i || '''' ELSE 'SELECT ' || i END, $5
+              FROM generate_series(0, 111) AS i".Replace("$1", ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                .Replace("$2", "'" + Db + "'", StringComparison.Ordinal)
+                .Replace("$3", FirstId.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+                .Replace("$4", "'" + QueryStoreCollector.SelfQueryMarker + "'", StringComparison.Ordinal)
+                .Replace("$5", "now()::timestamp", StringComparison.Ordinal), rig.Connection))
+        {
+            await texts.ExecuteNonQueryAsync(ct);
+        }
+
+        Assert.False(await QueryStoreSelfKeys.ReadyAsync(rig.Connection, null, 30, ct));
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        var rows = await viewer.GetQueryStoreComparisonAsync(ServerId, now.AddHours(-24), now.AddMinutes(1), now.AddHours(-48), now.AddHours(-24), null, ct);
+
+        Assert.Equal(
+            Enumerable.Range(FirstId + LeftOut, 100).Select(id => "0x" + id.ToString("X8", System.Globalization.CultureInfo.InvariantCulture)),
+            rows.OrderByDescending(r => r.ExecutionCount).Select(r => r.QueryHash));
+    }
+
     [Fact]
     public async Task TheMonitorsOwnStatement_StoredOnlyInTheTextTable_IsHiddenFromEveryRankedQueryStoreReader()
     {

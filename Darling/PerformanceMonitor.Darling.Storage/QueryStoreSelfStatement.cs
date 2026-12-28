@@ -63,7 +63,7 @@ public static class QueryStoreSelfStatement
     public const string ComparisonStatsSlot = "/*SELFKEY:stats*/";
 
     /// <summary>#7730: <paramref name="sql"/> with the key-table test in each <see cref="ComparisonStatsSlot"/>, for a store whose backfill
-    /// has run. The tail's text test stays for the marker texts of a store the backfill has not reached.</summary>
+    /// has run. On a store the backfill has not reached, the reader tests the text of the rows it gets.</summary>
     public static string WithComparisonKeyTest(string sql)
     {
         ArgumentNullException.ThrowIfNull(sql);

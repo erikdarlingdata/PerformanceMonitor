@@ -694,7 +694,7 @@ public sealed partial class ViewerDataService
             /*TAG:object:database_name,schema_name,object_name*/
             AND   delta_execution_count > 0
             GROUP BY database_name, schema_name, object_name
-            ORDER BY SUM(delta_execution_count) DESC
+            ORDER BY SUM(delta_execution_count) DESC, database_name, schema_name, object_name
             LIMIT 100
         ),
         top_baseline AS (
@@ -706,7 +706,7 @@ public sealed partial class ViewerDataService
             /*TAG:object:database_name,schema_name,object_name*/
             AND   delta_execution_count > 0
             GROUP BY database_name, schema_name, object_name
-            ORDER BY SUM(delta_execution_count) DESC
+            ORDER BY SUM(delta_execution_count) DESC, database_name, schema_name, object_name
             LIMIT 100
         ),
         top_procs AS (

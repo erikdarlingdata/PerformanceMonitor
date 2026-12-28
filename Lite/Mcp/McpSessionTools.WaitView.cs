@@ -55,7 +55,7 @@ public sealed partial class McpSessionTools
                 ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" Showing the newest {pageRows.Count:N0} of {population:N0}.")
                 : "";
             description = WaitDrillDownHelper.AnswerText(WaitDrillDownHelper.NoChainDescription, waitClass.Category);
-            return new WaitView("head_blockers", description + " No blocking chains found, showing waiters." + chainCut + newest, null, "collection_time_desc", population, pageRows, noHeads);
+            return new WaitView("waiters", description + " No blocking chains found, showing waiters." + chainCut + newest, null, "collection_time_desc", population, pageRows, noHeads);
         }
 
         var (sortedBy, key) = waitClass.SortProperty switch

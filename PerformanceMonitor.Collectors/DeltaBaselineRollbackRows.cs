@@ -59,7 +59,7 @@ public sealed class DeltaBaselineRollbackRows<TRow> : List<TRow>, IBaselineRollb
         }
     }
 
-    /// <summary>Adds a snapshot taken elsewhere for this run (a pass window on another clock) to what the rollback restores.</summary>
+    /// <summary>Adds a snapshot taken elsewhere for this run (a pass window the collector moves itself) to what the rollback restores.</summary>
     public void CaptureSnapshot(IDeltaBaselineSnapshot? snapshot)
     {
         if (snapshot is not null)

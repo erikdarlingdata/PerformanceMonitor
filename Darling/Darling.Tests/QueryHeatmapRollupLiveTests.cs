@@ -229,11 +229,11 @@ public sealed class QueryHeatmapRollupLiveTests
             (int Hour, string[] Ranked, string Name)[] cells =
             [
                 (-5, ["W1", "W2", "W3", "REAL", "LOW"], "REAL"),
-                (-4, ["WNULL", "REAL"], "REAL"),
+                (-4, ["W7", "REAL"], "REAL"),
                 (-3, ["W1", "W2", "W3", "W4", "W5", "W6", "REAL", "LOW"], "REAL"),
                 (-2, ["W2", "W1"], "W2"),
                 (-1, ["W1", "W2", "W3", "W4", "W5", "W6"], "W1"),
-                (0, ["W3", "W2", "W1", "WNULL", "W4", "W5", "LOW", "REAL"], "LOW"),
+                (0, ["W3", "W2", "W1", "W7", "W4", "W5", "LOW", "REAL"], "LOW"),
             ];
             foreach (var (hour, ranked, _) in cells)
             {
@@ -245,7 +245,6 @@ public sealed class QueryHeatmapRollupLiveTests
             }
 
             await Exec(connection, "UPDATE collect.query_stats SET query_text = 'WAITFOR DELAY ' || length(query_hash) WHERE query_hash LIKE 'W%'", ct);
-            await Exec(connection, "UPDATE collect.query_stats SET query_hash = NULL WHERE query_hash = 'WNULL'", ct);
             await RefreshAsync(connection, t.End.AddHours(-7), t.End, ct);
             var (pg, coverage) = await OpenAsync(scratch, ct);
             await using var _ = pg;
@@ -271,6 +270,54 @@ public sealed class QueryHeatmapRollupLiveTests
 
                 Assert.All(routed.Rows, r => Assert.Equal(r.TopQueryHash.StartsWith('W'), r.TopQueryText.StartsWith("WAITFOR", StringComparison.Ordinal)));
             }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, (_, _) => Task.CompletedTask);
+        }
+    }
+
+    /// <summary>#13856: a zero or NULL hash is shared by statements that have nothing in common, so its rollup cell shows the text of none of them,
+    /// and a WAITFOR that is the newest of them does not give the cell to another query.</summary>
+    [Fact]
+    public async Task RollupRoute_ShowsNoStatementOfAZeroHash()
+    {
+        const string Zero = "0x0000000000000000";
+        var ct = TestContext.Current.CancellationToken;
+        var t = NewTimeline();
+        var store = await CreateStoreAsync(ct);
+        await using var scratch = store.Scratch;
+        await using var connection = store.Connection;
+        var bodySucceeded = false;
+        try
+        {
+            await InsertAsync(connection, t.End.AddHours(-4).AddMinutes(10), Zero, 100, 500_000, ct);
+            await InsertAsync(connection, t.End.AddHours(-3).AddMinutes(10), "0xREAL", 100, 500_000, ct);
+            await InsertAsync(connection, t.End.AddHours(-2).AddMinutes(10), Zero, 50, 250_000, ct);
+            await Exec(connection, "UPDATE collect.query_stats SET query_text = 'SELECT newest' WHERE delta_execution_count = 50", ct);
+            foreach (var (hour, ranked) in new (int, string[])[] { (-6, [Zero, "0xLOW"]), (-5, ["0xSHELL", "NONE", "0xLOW"]), (-1, [Zero, "NONE"]) })
+            {
+                for (var i = 0; i < ranked.Length; i++)
+                {
+                    await InsertAsync(connection, t.End.AddHours(hour).AddMinutes(20), ranked[i], 40 - i, (40 - i) * 5_000, ct);
+                }
+            }
+
+            await Exec(connection, "UPDATE collect.query_stats SET query_text = 'WAITFOR DELAY' WHERE query_hash = '0xSHELL' OR collection_time = (SELECT MAX(collection_time) FROM collect.query_stats)", ct);
+            await Exec(connection, "UPDATE collect.query_stats SET query_hash = NULL WHERE query_hash = 'NONE'", ct);
+            await RefreshAsync(connection, t.End.AddHours(-7), t.End, ct);
+            var (pg, coverage) = await OpenAsync(scratch, ct);
+            await using var _ = pg;
+
+            var routed = await DarlingQueryHeatmapReader.GetQueryHeatmapRoutedAsync(
+                pg, coverage, ServerId, HeatmapMetric.Duration, t.End.AddHours(-6), t.End, DatabaseFilter.One(null), 60, 5000, 80, ct);
+
+            Assert.Equal(DarlingQueryHeatmapReader.SourceHourlyRollup, routed.Source);
+            Assert.Equal([Zero, "", Zero, "0xREAL", Zero, Zero], routed.Rows.OrderBy(r => r.TimeBucket).Select(r => r.TopQueryHash));
+            Assert.Equal("SELECT 0xREAL", routed.Rows.Single(r => r.TopQueryHash == "0xREAL").TopQueryText);
+            Assert.All(routed.Rows.Where(r => r.TopQueryHash != "0xREAL"), r => Assert.StartsWith("-- no text", r.TopQueryText, StringComparison.Ordinal));
 
             bodySucceeded = true;
         }
