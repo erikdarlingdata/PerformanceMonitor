@@ -127,8 +127,8 @@ public sealed class WebPerfmonMultiSelectBehaviourTests
         var r = Run("noLine");
         Assert.Equal(new[] { "Network IO waits" }, Strings(r.GetProperty("chart").GetProperty("labels")));
         var note = Assert.Single(Strings(r.GetProperty("notes")));
-        Assert.Contains("Batch Requests/sec, SQL Compilations/sec, SQL Re-Compilations/sec and 1 more.", note);
-        Assert.Contains("Query optimizations/sec", Assert.Single(Strings(r.GetProperty("hovers"))));
+        Assert.Contains("Batch Requests/sec, Query optimizations/sec, SQL Compilations/sec and 1 more.", note);
+        Assert.Contains("SQL Re-Compilations/sec", Assert.Single(Strings(r.GetProperty("hovers"))));
         Assert.Equal(0, r.GetProperty("noneCharts").GetInt32());
         Assert.Contains("and 2 more", Assert.Single(Strings(r.GetProperty("noneNotes"))));
         Assert.Single(Strings(r.GetProperty("noneEmpties")));
