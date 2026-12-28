@@ -59,10 +59,13 @@ public sealed class FinOpsFailedReadTests
 
         /* A newer load of the same panel is under way, so this one's failure touches nothing. */
         var superseded = LoadAsync(tab, load, Second);
+        (int, string, string, Visibility) Shown() => (grid.Items.Count, count.Text, message.Text, message.Visibility);
+        var during = Shown();
         var loads = typeof(FinOpsTab).GetField("_loads", Private)!.GetValue(tab)!;
         loads.GetType().GetMethod("Claim", Private | BindingFlags.Public, [typeof(string)])!.Invoke(loads, [load]);
         await superseded;
-        Assert.Single(grid.Items);
+        Assert.Equal(during, Shown());
+        Assert.DoesNotContain("failed", message.Text, StringComparison.Ordinal);
 
         await LoadAsync(tab, load, Second);
         Assert.Empty(grid.Items);
@@ -553,6 +556,7 @@ public sealed class FinOpsFailedReadTests
         WithTab(async tab =>
         {
             var server = (ServerConnection)PickFirstOfTwo(tab).SelectedItem;
+            var serverId = (int)typeof(FinOpsTab).GetMethod("GetSelectedServerId", Private)!.Invoke(tab, null)!;
             var message = (TextBlock)tab.FindName("NoIndexLockingMessage");
             var service = (LocalDataService)typeof(FinOpsTab).GetField("_dataService", Private)!.GetValue(tab)!;
             using var oldRead = new ManualResetEventSlim();
@@ -568,10 +572,10 @@ public sealed class FinOpsFailedReadTests
             };
             try
             {
-                var old = LoadAsync(tab, "LoadIndexLockingGridAsync", First);
+                var old = LoadAsync(tab, "LoadIndexLockingGridAsync", serverId);
                 await reached[0].Task.WaitAsync(TimeSpan.FromSeconds(60));
                 server.ViewFilterDatabases = ["another"];
-                var whole = LoadAsync(tab, "LoadIndexLockingAsync", First);
+                var whole = LoadAsync(tab, "LoadIndexLockingAsync", serverId);
                 await reached[1].Task.WaitAsync(TimeSpan.FromSeconds(60));
 
                 oldRead.Set();

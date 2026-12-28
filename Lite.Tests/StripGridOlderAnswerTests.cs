@@ -375,7 +375,16 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         var bars = parts.OfType<ItemsControl>().Single();
         bool SaysLoading() => parts.OfType<TextBlock>().Any(t => t.Visibility == Visibility.Visible && t.Text == EmptyState.LoadingText);
 
-        tab.SetTimeRange(TimeRangeSpec.FixedRange(Day, Day.AddDays(1)));
+        /* The tab is not loaded, so the picker's handler starts no read. */
+        var suppress = typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!;
+        void Pick(DateTime start)
+        {
+            suppress.SetValue(tab, false);
+            tab.SetTimeRange(TimeRangeSpec.FixedRange(start, start.AddDays(1)));
+            suppress.SetValue(tab, true);
+        }
+
+        Pick(Day);
         var load = held.Load(Day);
         await held.AnswerStripAsync(0, Day);
         await load;
@@ -383,11 +392,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         cards.Items = new List<MetricBarItem> { new() { Label = "old database", Value = 1 } };
         Assert.Equal((Visibility.Visible, false), (bars.Visibility, SaysLoading()));
 
-        /* The tab is not loaded, so the picker's handler starts no read. */
-        var suppress = typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!;
-        suppress.SetValue(tab, false);
-        tab.SetTimeRange(TimeRangeSpec.FixedRange(Day.AddDays(2), Day.AddDays(3)));
-        suppress.SetValue(tab, true);
+        Pick(Day.AddDays(2));
         await SettleAsync();
         Assert.True(EmptyState.IsShowingLoading(grid));
         Assert.Equal((Visibility.Collapsed, true), (bars.Visibility, SaysLoading()));
