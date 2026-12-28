@@ -277,7 +277,7 @@ public sealed class StripSelectionTests
         Assert.Null(ViewerServerTab.StripStoredStart(DayStart.AddDays(-3), DayStart));
     }
 
-    /// <summary>#13905: a strip whose rows sit at their interval's start has no point before the window or after the last good run.</summary>
+    /// <summary>#13905: a strip whose rows sit at their interval's start has no point before the window or in an hour no good run has seen the end of (#13937).</summary>
     [Fact]
     public void AStripByIntervalStart_HasNoPointForABucketItsReadCannotFill()
     {
@@ -292,7 +292,8 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (0, 3) }, Drawn(426, 570, [7, 8, 9], [8, 9], byStart: false));
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 8, 9]));
         Assert.Equal(new[] { (0, 1) }, Drawn(360, 418, [6, 7], [6]));
-        Assert.Equal(new[] { (0, 2) }, Drawn(360, 425, [6, 7], [6])); // collected and idle
+        Assert.Equal(new[] { (0, 1) }, Drawn(360, 425, [6, 7], [6])); // the last run is inside the hour, whose rows can still come
+        Assert.Equal(new[] { (0, 2) }, Drawn(360, 480, [6, 7], [6])); // a run after the hour: it was idle
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 9]));
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 430, [7, 8, 9], [7, 9])); // the last run in the range was before an idle hour that a later run read
 

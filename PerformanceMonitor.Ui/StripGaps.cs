@@ -160,7 +160,7 @@ public static class StripGaps
     /// up to <paramref name="windowEndUtc"/>, which can lie inside the last bucket. When no run looked, only the buckets with a row are drawn.
     /// On a strip of hours, the ones before <paramref name="storedStartUtc"/> are left out up to the first row: nothing is stored of them (#13851).
     /// <paramref name="intervalStartWindowUtc"/> is the window's start on a strip whose read places a row at its interval's start (#13905): a bucket
-    /// without a row is left out when it starts before the window, which the read cannot fill whole, or after both the last row and the last good run (the last row alone when no run is known).
+    /// without a row is left out when it starts before the window, which the read cannot fill whole, or ends after both the last row and the last good run (the last row alone when no run is known): a run inside a bucket cannot tell that the rest of it is idle (#13937).
     /// On a strip of minutes only the ones with a row are drawn, because a minute without one can lie inside an interval.
     /// </summary>
     public static List<(int Start, int Count)> RunsOverFilledBuckets(IReadOnlyList<DateTime> bucketTimes, IReadOnlyList<DateTime> realTimes, int bucketMinutes, IReadOnlyList<DateTime>? collectedTimes = null,
@@ -231,7 +231,7 @@ public static class StripGaps
         {
             var t = SlicerBuckets.Floor(bucketTimes[i], bucketMinutes).Ticks;
             var missing = onlyRows?.Contains(t) == false || gaps.Exists(g => t > g.Lo && t < g.Hi)
-                || (rows?.Contains(t) == false && (minutes || bucketTimes[i] < intervalStartWindowUtc || bucketTimes[i] > readThrough));
+                || (rows?.Contains(t) == false && (minutes || bucketTimes[i] < intervalStartWindowUtc || bucketTimes[i].AddMinutes(bucketMinutes) > readThrough));
             if (!missing)
             {
                 if (count == 0)
