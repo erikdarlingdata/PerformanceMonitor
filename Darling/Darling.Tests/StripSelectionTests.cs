@@ -301,6 +301,19 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 9]));
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 430, [7, 8, 9], [7, 9])); // the last run in the range was before an idle hour that a later run read
 
+        /* A run reads back one hour, so a longer pause leaves time that no run read, at the strip's end or inside it. */
+        System.Collections.Generic.List<(int, int)> Paused(int[] bucketHours, int[] rowHours, params int[] runMinutes)
+        {
+            var ran = runMinutes.Select(m => day.AddMinutes(m)).ToArray();
+            return StripGaps.RunsOverFilledBuckets([.. bucketHours.Select(h => day.AddHours(h))], [.. rowHours.Select(h => day.AddHours(h))], 60, ran, ran,
+                intervalStartWindowUtc: day.AddHours(bucketHours[0]), maxCatchup: PerformanceMonitor.Collectors.WatermarkPolicy.MaxCatchup);
+        }
+
+        Assert.Equal(new[] { (0, 1) }, Paused([9, 10], [9], 595, 715));
+        Assert.Equal(new[] { (0, 1), (2, 1) }, Paused([9, 10, 11], [9, 11], 550, 715, 725));
+        Assert.Equal(new[] { (0, 2) }, Paused([9, 10], [9], 595, 650, 665));
+        Assert.Equal(new[] { (0, 2) }, Paused([9, 10], [9], 595, 656, 717)); // a run each 61 minutes is a schedule, not a pause
+
         /* No run is known: its read failed, or the store holds none. The last row ends the strip. */
         foreach (var none in new DateTime[]?[] { null, [] })
         {
