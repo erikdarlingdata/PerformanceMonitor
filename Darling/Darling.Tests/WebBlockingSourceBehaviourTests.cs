@@ -111,7 +111,7 @@ public sealed class WebBlockingSourceBehaviourTests
             .Where(p => p.GetProperty("notices").EnumerateArray().Any(n => n.GetString()!.Contains("included here", System.StringComparison.Ordinal)))
             .Select(p => p.GetProperty("title").GetString());
 
-        Assert.Equal(["Blocked Process Report Trend", "Deadlock Trend"], noted);
+        Assert.Equal(["Blocked Process Report Trend", "Deadlock Trend", "Blocking Severity", "Deadlock Severity"], noted);
     }
 
     /// <summary>#13750: with the blocked process threshold at 0 the Blocking tab says once why there are no reports and how to turn them on, and the

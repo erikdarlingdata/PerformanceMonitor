@@ -162,6 +162,9 @@ public sealed class AlertResolutionDeliveryTests
             Assert.Equal(!notRechecked, sent.Contains("resolved", StringComparison.Ordinal));
         }
 
+        /* The documented value that receivers match on. The title and the detail say that no run looked again. */
+        Assert.Equal("resolved", JsonDocument.Parse(generic.Bodies[1]).RootElement.GetProperty("value").GetString());
+
         Assert.Equal(!notRechecked, smtp.Messages[1].Contains("Alert Resolved", StringComparison.Ordinal));
 
         Assert.Equal("resolve", JsonDocument.Parse(pagerDuty[1]).RootElement.GetProperty("event_action").GetString());
