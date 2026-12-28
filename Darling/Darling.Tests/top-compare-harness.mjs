@@ -54,6 +54,7 @@ class FakeNode {
   removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parent = null; changed(); }
   addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
   fire(t) { for (const fn of this.listeners[t] || []) fn({ target: this }); }
+  click() {}
 }
 class FakeText extends FakeNode { constructor(t) { super("#text"); this._text = t; } }
 globalThis.Node = FakeNode;
@@ -309,7 +310,17 @@ async function lists(tc, q) {
     const rows = walk(body, "tr").map((tr) => tr.children.filter((c) => c.tag === "td").map((c) => c.textContent)).filter((c) => c.length > 0);
     const asked = urls.filter((u) => u.searchParams.has("keys")).map((u) => u.searchParams.get("as_of") + " " + u.searchParams.get("keys")).sort();
     const execsClass = walk(body, "tr").map((tr) => tr.children.filter((c) => c.tag === "td")).filter((c) => c.length > 0).map((c) => String(c[5].className));
-    return { rows, execsClass, requests: urls.length, asked, note: body.children[0].textContent.replace(/^.*? to .*?\./, "").trim() };
+    /* #13800: the lines Export CSV writes. */
+    let file = null;
+    const { setTimeout: later } = globalThis;
+    const createObjectURL = URL.createObjectURL;
+    globalThis.setTimeout = () => 0; /* the timer that frees the file would hold this script open */
+    URL.createObjectURL = (blob) => { file = blob; return "blob:csv"; };
+    walk(body, "button").filter((b) => b.textContent === "Export CSV").forEach((b) => b.fire("click"));
+    URL.createObjectURL = createObjectURL;
+    globalThis.setTimeout = later;
+    const csv = file ? (await file.text()).replace(/^\uFEFF/, "").split("\r\n") : [];
+    return { rows, csv, execsClass, requests: urls.length, asked, note: body.children[0].textContent.replace(/^.*? to .*?\./, "").trim() };
   };
   const end = Date.parse("2026-10-21T12:00:00Z");
   const whole = (rows) => ({ queries: rows, truncated: false, window_truncated: false });

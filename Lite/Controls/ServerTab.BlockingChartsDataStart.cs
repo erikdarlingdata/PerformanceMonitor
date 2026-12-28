@@ -142,7 +142,9 @@ public partial class ServerTab
         var watched = await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.WaitingTasks, CurrentWaitsWindowTruncatedBanner, start, end, overRows: waits > 0);
         /* The two charts share one banner, so it goes only when both plots carry the sentence. */
         PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(CurrentWaitsDurationChart, waits == 0 ? watched?.Sentence : null);
-        PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(CurrentWaitsBlockedChart, blocked == 0 ? watched?.Sentence : null);
+        PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(CurrentWaitsBlockedChart, blocked == 0 && watched is not null
+            ? watched.Sentence ?? PerformanceMonitor.Ui.BlockedSessionsEmptyText.For(SelectedDatabaseFilter is { Count: > 0 })
+            : null);
         if (waits == 0 && blocked == 0 && watched?.Sentence is not null)
         {
             CurrentWaitsWindowTruncatedBanner.Visibility = System.Windows.Visibility.Collapsed;

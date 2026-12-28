@@ -96,8 +96,8 @@ public static class ComparisonBaselineNote
     public static bool HasNoBaselineData(IEnumerable<ComparisonItemBase> items) =>
         !items.Any(i => i.BaselineExecutionCount > 0);
 
-    /// <summary>#13253: added when an hourly rollup without reads answered a window, so the blank columns have a reason.</summary>
-    public const string NoReads = " - reads are blank, because part or all of the hourly history read here has none";
+    /// <summary>#13253: added when an hourly rollup without reads answered a window, so the dashes have a reason.</summary>
+    public const string NoReads = " - reads are not known, because part or all of the hourly history read here has none";
 
     /// <summary>
     /// #13253: the banner text as the rows are bound. With no baseline row at all, no row is NEW until <see cref="NoteEmpty"/> has the

@@ -209,6 +209,249 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(2, held.GridReads);
     });
 
+    /// <summary>#13800: a comparison grid says that it is loading from the start of its load to its answer, and only the newest load ends that.</summary>
+    [Theory]
+    [InlineData("QueryStats", "QueryStatsGrid")]
+    [InlineData("ProcStats", "ProcedureStatsGrid")]
+    public Task AComparison_SaysThatItIsLoading_UntilItsOwnAnswer(string name, string plainGrid) => WithTabAsync(async tab =>
+    {
+        var queries = name == "QueryStats";
+        var plain = (DataGrid)tab.FindName(plainGrid);
+        var comparison = (DataGrid)tab.FindName(name + "ComparisonGrid");
+        var text = (TextBlock)tab.FindName(name + "ComparisonEmptyText");
+        var compareTo = (ComboBox)tab.FindName("CompareToCombo");
+        var (gridReads, comparisons, strips) = (new List<TaskCompletionSource<object>>(), new List<TaskCompletionSource<object>>(), new List<TaskCompletionSource<object>>());
+        tab.StripReadsOverride = (what, _) =>
+        {
+            var held = new TaskCompletionSource<object>();
+            (what == name + "Comparison" ? comparisons : what == name + "Slicer" ? strips : gridReads).Add(held);
+            return held.Task;
+        };
+        string? Says() => text.Visibility == Visibility.Visible ? text.Text : null;
+        bool ShowsPlainGrid() => plain.Visibility == Visibility.Visible && comparison.Visibility != Visibility.Visible;
+        void Pick(DateTime start, int hours = 1, bool carried = false) => typeof(ServerTab).GetMethod($"On{name}SlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(start, start.AddHours(hours), carried: carried)]);
+        object Rows() => queries ? new List<QueryStatsRow> { new() } : (ValueTuple<List<ProcedureStatsRow>, IReadOnlyList<string>?>)([new()], null);
+        object Compared() => queries
+            ? new List<PerformanceMonitor.Ui.QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }
+            : new List<PerformanceMonitor.Ui.ProcedureStatsComparisonItem> { new() { ExecutionCount = 1 } };
+        const string loading = PerformanceMonitor.Ui.EmptyState.LoadingText;
+
+        compareTo.SelectedIndex = 1;
+        Pick(Day);
+        Assert.Equal((loading, false), (Says(), ShowsPlainGrid()));
+        gridReads[0].SetResult(Rows());
+        await UntilAsync(() => comparisons.Count == 1);
+        Assert.Equal((loading, false), (Says(), ShowsPlainGrid()));
+
+        /* Another range during the read. */
+        Pick(Day.AddHours(5));
+        comparisons[0].SetResult(Compared());
+        await SettleAsync();
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
+        gridReads[1].SetResult(Rows());
+        await UntilAsync(() => comparisons.Count == 2);
+        comparisons[1].SetResult(Compared());
+        await UntilAsync(() => comparison.HasItems);
+        Assert.Null(Says());
+
+        /* The same range again keeps its rows on screen. */
+        Pick(Day.AddHours(5));
+        Assert.Equal((null, true), (Says(), comparison.HasItems));
+
+        /* A failed grid read, then a failed comparison. */
+        Pick(Day);
+        Assert.Equal(loading, Says());
+        gridReads[3].SetException(new InvalidOperationException("grid"));
+        await UntilAsync(() => Says() == ServerTab.ReadFailedText("the comparison"));
+        Pick(Day);
+        Assert.Equal(loading, Says());
+        gridReads[4].SetResult(Rows());
+        await UntilAsync(() => comparisons.Count == 3);
+        comparisons[2].SetException(new InvalidOperationException("comparison"));
+        await UntilAsync(() => Says() == ServerTab.ReadFailedText("the comparison"));
+
+        /* Compare is switched off during the read. */
+        Pick(Day);
+        Assert.Equal(loading, Says());
+        compareTo.SelectedIndex = 0;
+        Pick(Day);
+        Assert.Equal((null, true), (Says(), ShowsPlainGrid()));
+        gridReads[5].SetResult(Rows());
+        await SettleAsync();
+        Assert.Equal((null, true), (Says(), ShowsPlainGrid()));
+
+        /* A refresh keeps the rows of the range picked on the strip until that range is read again. The load's own grid read goes to the empty store. */
+        ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = queries ? 2 : 3;
+        typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [Day, Day.AddDays(1)]);
+        compareTo.SelectedIndex = 1;
+        Task Load() => (Task)typeof(ServerTab).GetMethod("RefreshQueriesAsync", Private)!.Invoke(tab, [24, Day, Day.AddDays(1)])!;
+        void AnswerStrip() => strips[^1].SetResult(Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 }).ToList());
+        var load = Load();
+        await UntilAsync(() => strips.Count == 1);
+        await UntilAsync(() => comparisons.Count == 4); // no range is picked on the strip, so the comparison does not wait for it
+        AnswerStrip();
+        await AnswerComparisonAsync(4);
+        await load;
+        typeof(TimeRangeSlicerControl).GetField("_rangeStart", Private)!.SetValue(tab.FindName(name + "Slicer"), 0.5);
+        Pick(Day.AddHours(12), hours: 12);
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
+        gridReads[^1].SetResult(Rows());
+        await AnswerComparisonAsync(5);
+        var shown = comparison.ItemsSource;
+        load = Load();
+        Assert.Equal((null, shown), (Says(), comparison.ItemsSource));
+        await UntilAsync(() => strips.Count == 2);
+        await SettleAsync();
+        Assert.Equal(5, comparisons.Count); // the whole range is not compared
+        var reads = gridReads.Count;
+        AnswerStrip();
+        await UntilAsync(() => gridReads.Count > reads);
+        await SettleAsync();
+        Assert.Equal((5, null, shown), (comparisons.Count, Says(), comparison.ItemsSource));
+        gridReads[^1].SetResult(Rows());
+        await AnswerComparisonAsync(6);
+        await load;
+
+        /* A selection carried on by a quarter of its length keeps the rows, by more it does not. */
+        shown = comparison.ItemsSource;
+        Pick(Day.AddHours(15), hours: 12, carried: true);
+        Assert.Equal((null, shown), (Says(), comparison.ItemsSource));
+        Pick(Day.AddHours(15).AddMinutes(1), hours: 12, carried: true);
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
+
+        /* A range picked an hour later is another one, and its failure leaves no older rows. */
+        Pick(Day.AddHours(11), hours: 12);
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
+        gridReads[^1].SetException(new InvalidOperationException("grid"));
+        await UntilAsync(() => Says() == ServerTab.ReadFailedText("the comparison"));
+        Assert.Null(comparison.ItemsSource);
+
+        /* So is the same range of another database. */
+        Pick(Day);
+        gridReads[^1].SetResult(Rows());
+        await AnswerComparisonAsync(7);
+        Pick(Day.AddHours(2));
+        ((HashSet<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("other");
+
+        /* The pick was made for the databases before, so its answer starts no comparison. */
+        gridReads[^1].SetResult(Rows());
+        await SettleAsync();
+        Assert.Equal((7, loading, null), (comparisons.Count, Says(), comparison.ItemsSource));
+        Pick(Day);
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
+        gridReads[^1].SetResult(Rows());
+        await AnswerComparisonAsync(8);
+
+        /* Compare is switched off with rows on screen. */
+        compareTo.SelectedIndex = 0;
+        Pick(Day);
+        Assert.Equal((null, true), (Says(), ShowsPlainGrid()));
+
+        async Task AnswerComparisonAsync(int count)
+        {
+            await UntilAsync(() => comparisons.Count == count);
+            var before = comparison.ItemsSource;
+            comparisons[^1].SetResult(Compared());
+            await UntilAsync(() => comparison.HasItems && !ReferenceEquals(before, comparison.ItemsSource));
+        }
+    });
+
+    /// <summary>#13800: a refresh whose strip carries a selection over ends with the comparison of that selection, so a tick meanwhile starts nothing.
+    /// When another range is chosen before its strip answers, the selection starts nothing either.</summary>
+    [Theory]
+    [InlineData("QueryStats")]
+    [InlineData("ProcStats")]
+    public Task ARefresh_LastsUntilItsCarriedRangeIsCompared_AndLeavesANewerChoiceLoading(string name) => WithTabAsync(async tab =>
+    {
+        var queries = name == "QueryStats";
+        var comparison = (DataGrid)tab.FindName(name + "ComparisonGrid");
+        var text = (TextBlock)tab.FindName(name + "ComparisonEmptyText");
+        var (gridReads, comparisons, strips) = (new List<TaskCompletionSource<object>>(), new List<TaskCompletionSource<object>>(), new List<TaskCompletionSource<object>>());
+        tab.StripReadsOverride = (what, _) =>
+        {
+            var held = new TaskCompletionSource<object>();
+            (what == name + "Comparison" ? comparisons : what == name + "Slicer" ? strips : gridReads).Add(held);
+            return held.Task;
+        };
+        object Rows() => queries ? new List<QueryStatsRow> { new() } : (ValueTuple<List<ProcedureStatsRow>, IReadOnlyList<string>?>)([new()], null);
+        object Compared() => queries
+            ? new List<PerformanceMonitor.Ui.QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }
+            : new List<PerformanceMonitor.Ui.ProcedureStatsComparisonItem> { new() { ExecutionCount = 1 } };
+        void Choose(DateTime from) => typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, from.AddDays(1)]);
+        void AnswerStrip() => strips[^1].SetResult(Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 }).ToList());
+        Task Request(string method) => (Task)typeof(ServerTab).GetMethod(method, Private)!.Invoke(tab, null)!;
+
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = ServerTab.QueriesTabIndex;
+        ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = queries ? 2 : 3;
+        Choose(Day);
+        ((ComboBox)tab.FindName("CompareToCombo")).SelectedIndex = 1;
+        var pass = Request("RefreshVisibleTabOnlyAsync");
+        await UntilAsync(() => strips.Count == 1);
+        AnswerStrip();
+        await UntilAsync(() => comparisons.Count == 1);
+        comparisons[0].SetResult(Compared());
+        await pass;
+        typeof(TimeRangeSlicerControl).GetField("_rangeStart", Private)!.SetValue(tab.FindName(name + "Slicer"), 0.5);
+
+        /* The carried range is compared inside the pass. */
+        var reads = gridReads.Count;
+        pass = Request("RefreshVisibleTabOnlyAsync");
+        await UntilAsync(() => strips.Count == 2);
+        AnswerStrip();
+        await UntilAsync(() => gridReads.Count > reads);
+        gridReads[^1].SetResult(Rows());
+        await UntilAsync(() => comparisons.Count == 2);
+        await SettleAsync();
+        Assert.False(pass.IsCompleted);
+        var tick = Request("RefreshAllDataOnTimerAsync");
+        await SettleAsync();
+        Assert.Equal((2, 2), (strips.Count, comparisons.Count));
+        var before = comparison.ItemsSource;
+        comparisons[1].SetResult(Compared());
+        await UntilAsync(() => comparison.HasItems && !ReferenceEquals(before, comparison.ItemsSource));
+        await pass;
+        await tick;
+
+        /* Another range is chosen while the next refresh reads its strip. */
+        reads = gridReads.Count;
+        var load = (Task)typeof(ServerTab).GetMethod("RefreshQueriesAsync", Private)!.Invoke(tab, [24, Day, Day.AddDays(1)])!;
+        await UntilAsync(() => strips.Count == 3);
+        Choose(Day.AddDays(-7));
+        tab.BeginPickedComparison();
+        Assert.Equal((Visibility.Visible, EmptyState.LoadingText, null), (text.Visibility, text.Text, comparison.ItemsSource));
+        AnswerStrip();
+        await load;
+        await SettleAsync();
+        Assert.Equal((reads, 2), (gridReads.Count, comparisons.Count));
+        Assert.Equal((Visibility.Visible, EmptyState.LoadingText, null), (text.Visibility, text.Text, comparison.ItemsSource));
+    });
+
+    /// <summary>#13800: the Query Store comparison, whose reads go to the empty store: it says that it is loading until its own sentence, never the plain grid's.</summary>
+    [Fact]
+    public Task AQueryStoreComparison_SaysThatItIsLoading_UntilItsOwnSentence() => WithTabAsync(async tab =>
+    {
+        var plain = (DataGrid)tab.FindName("QueryStoreGrid");
+        var comparison = (DataGrid)tab.FindName("QueryStoreComparisonGrid");
+        var text = (TextBlock)tab.FindName("QueryStoreComparisonEmptyText");
+        var compareTo = (ComboBox)tab.FindName("CompareToCombo");
+        (string? Says, bool Plain) Shows() => (text.Visibility == Visibility.Visible ? text.Text : null, plain.Visibility == Visibility.Visible && comparison.Visibility != Visibility.Visible);
+        void Pick(DateTime start) => typeof(ServerTab).GetMethod("OnQueryStoreSlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(start, start.AddHours(1))]);
+
+        compareTo.SelectedIndex = 1;
+        foreach (var start in new[] { Day, Day.AddMinutes(10) })
+        {
+            Pick(start);
+            Assert.Equal((EmptyState.LoadingText, false), Shows());
+            await UntilAsync(() => comparison.ItemsSource is not null && Shows().Says is { } said && !string.IsNullOrWhiteSpace(said) && said != EmptyState.LoadingText);
+            Assert.NotEqual(ServerTab.ReadFailedText("the comparison"), Shows().Says);
+            Assert.False(Shows().Plain);
+        }
+
+        compareTo.SelectedIndex = 0;
+        Pick(Day);
+        Assert.Equal((null, true), Shows());
+    });
+
     /// <summary>#13502: the live rows land after a refresh drew its grid and before its strip is in, so the range the strip carries over does not read over them.</summary>
     [Fact]
     public Task ACarriedRange_LeavesTheLiveSnapshotAlone() => WithTabAsync(async tab =>

@@ -420,6 +420,7 @@ public partial class ViewerServerTab : UserControl
             return;
         }
 
+        BeginPickedComparison(); // #13800: the choice can have changed on another tab
         await RefreshAfterSubTabPickAsync();
     }
 

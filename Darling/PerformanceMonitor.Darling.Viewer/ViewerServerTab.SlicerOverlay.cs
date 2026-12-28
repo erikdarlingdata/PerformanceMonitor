@@ -31,13 +31,35 @@ public partial class ViewerServerTab
     private async Task<StripRuns?> StripRunsAsync(string collectorName, DateTime startUtc, DateTime endUtc, int buckets, ViewerLoadTimer? timer, int? bucketMinutes = null)
     {
         if (buckets == 0 || (bucketMinutes ?? SlicerBuckets.MinutesFor(startUtc, endUtc)) >= 60) return null;
+        return await RunsOrNullAsync(collectorName, startUtc, endUtc, timer);
+    }
+
+    /// <summary>
+    /// The spans the blocking and the deadlock charts draw no line over, because no collector looked (#13798). A chart without events needs
+    /// none. The reads run together, because the first draw waits for them.
+    /// </summary>
+    private async Task<(IReadOnlyList<(double From, double To)> Blocking, IReadOnlyList<(double From, double To)> Deadlocks)> UnwatchedSpansAsync(
+        IReadOnlyCollection<string?> blockingSources, bool hasDeadlocks, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
+        var blocking = blockingSources.Count == 0 ? [] : EventSeries.BlockingCollectors(blockingSources);
+        string[] collectors = hasDeadlocks ? [.. blocking, "deadlocks"] : blocking;
+        if (collectors.Length == 0) return ([], []);
+        using var readFanOut = ViewerReadFanOut.Of(collectors.Length);
+        var runs = await Task.WhenAll(collectors.Select(c => RunsOrNullAsync(c, startUtc, endUtc, timer)));
+        return (blocking.Length == 0 ? [] : EventSeries.UnwatchedSpans(runs.Take(blocking.Length), startUtc, endUtc),
+            hasDeadlocks ? EventSeries.UnwatchedSpans(runs.TakeLast(1), startUtc, endUtc) : []);
+    }
+
+    /// <summary>A collector's runs over the range, or null when the read fails.</summary>
+    private async Task<StripRuns?> RunsOrNullAsync(string collectorName, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
         try
         {
-            return await Timed(timer, "strip collector runs read", _dataService.GetStripRunsAsync(_server.ServerId, collectorName, startUtc, endUtc));
+            return await Timed(timer, "collector runs read", _dataService.GetStripRunsAsync(_server.ServerId, collectorName, startUtc, endUtc));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ViewerLogger.Warn("ViewerServerTab", $"The {collectorName} runs behind a time strip could not be read | {ex.GetType().Name}: {ex.Message}");
+            ViewerLogger.Warn("ViewerServerTab", $"The {collectorName} runs behind a time strip or chart could not be read | {ex.GetType().Name}: {ex.Message}");
             return null;
         }
     }

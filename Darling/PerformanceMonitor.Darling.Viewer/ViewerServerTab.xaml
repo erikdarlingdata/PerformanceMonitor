@@ -1272,28 +1272,28 @@
                                     <DataGridTextColumn Binding="{Binding ExecutionDeltaDisplay}" SortMemberPath="ExecutionDeltaPct" ElementStyle="{StaticResource ExecutionDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" ToolTip="{x:Static ui:ComparisonItemBase.ExecutionDeltaToolTip}" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding KnownDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg Dur (ms)" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAvgDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base Dur (ms)" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding DurationDeltaDisplay}" SortMemberPath="DurationDeltaPct" ElementStyle="{StaticResource DurationDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Dur &#x0394;" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="95">
+                                    <DataGridTextColumn Binding="{Binding KnownCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAvgCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base CPU (ms)" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding CpuDeltaDisplay}" SortMemberPath="CpuDeltaPct" ElementStyle="{StaticResource CpuDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="CPU &#x0394;" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgReads, Converter={x:Static ui:AverageReadsConverter.Instance}}" ElementStyle="{StaticResource NumericCell}" Width="85">
+                                    <DataGridTextColumn Binding="{Binding KnownReads, Converter={x:Static ui:AverageReadsConverter.Instance}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="85">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg Reads" ToolTip="Logical reads per execution" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAvgReads, Converter={x:Static ui:AverageReadsConverter.Instance}}" ElementStyle="{StaticResource NumericCell}" Width="95">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineReads, Converter={x:Static ui:AverageReadsConverter.Instance}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
                                         <DataGridTextColumn.Header><TextBlock Text="Base Reads" ToolTip="Logical reads per execution in the baseline period" FontWeight="Bold" VerticalAlignment="Center"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding ReadsDeltaDisplay}" SortMemberPath="ReadsDeltaPct" ElementStyle="{StaticResource ReadsDeltaCell}" Width="80">
@@ -1507,28 +1507,28 @@
                                     <DataGridTextColumn Binding="{Binding ExecutionDeltaDisplay}" SortMemberPath="ExecutionDeltaPct" ElementStyle="{StaticResource ExecutionDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" ToolTip="{x:Static ui:ComparisonItemBase.ExecutionDeltaToolTip}" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding KnownDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg Dur (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAvgDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base Dur (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding DurationDeltaDisplay}" SortMemberPath="DurationDeltaPct" ElementStyle="{StaticResource DurationDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Dur &#x0394;" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="95">
+                                    <DataGridTextColumn Binding="{Binding KnownCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg CPU (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAvgCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base CPU (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding CpuDeltaDisplay}" SortMemberPath="CpuDeltaPct" ElementStyle="{StaticResource CpuDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="CPU &#x0394;" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgReads, Converter={x:Static ui:AverageReadsConverter.Instance}}" ElementStyle="{StaticResource NumericCell}" Width="85">
+                                    <DataGridTextColumn Binding="{Binding KnownReads, Converter={x:Static ui:AverageReadsConverter.Instance}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="85">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg Reads" ToolTip="Logical reads per execution" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAvgReads, Converter={x:Static ui:AverageReadsConverter.Instance}}" ElementStyle="{StaticResource NumericCell}" Width="95">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineReads, Converter={x:Static ui:AverageReadsConverter.Instance}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
                                         <DataGridTextColumn.Header><TextBlock Text="Base Reads" ToolTip="Logical reads per execution in the baseline period" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding ReadsDeltaDisplay}" SortMemberPath="ReadsDeltaPct" ElementStyle="{StaticResource ReadsDeltaCell}" Width="80">
@@ -1817,28 +1817,28 @@
                                     <DataGridTextColumn Binding="{Binding ExecutionDeltaDisplay}" SortMemberPath="ExecutionDeltaPct" ElementStyle="{StaticResource ExecutionDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Exec &#x0394;" ToolTip="{x:Static ui:ComparisonItemBase.ExecutionDeltaToolTip}" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="100">
+                                    <DataGridTextColumn Binding="{Binding KnownDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="100">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg Dur (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAvgDurationMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineDurationMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base Dur (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding DurationDeltaDisplay}" SortMemberPath="DurationDeltaPct" ElementStyle="{StaticResource DurationDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="Dur &#x0394;" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="95">
+                                    <DataGridTextColumn Binding="{Binding KnownCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg CPU (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAvgCpuMs, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="110">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineCpuMs, StringFormat=N2, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="110">
                                         <DataGridTextColumn.Header><TextBlock Text="Base CPU (ms)" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding CpuDeltaDisplay}" SortMemberPath="CpuDeltaPct" ElementStyle="{StaticResource CpuDeltaCell}" Width="80">
                                         <DataGridTextColumn.Header><TextBlock Text="CPU &#x0394;" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding AvgReads, Converter={x:Static ui:AverageReadsConverter.Instance}}" ElementStyle="{StaticResource NumericCell}" Width="85">
+                                    <DataGridTextColumn Binding="{Binding KnownReads, Converter={x:Static ui:AverageReadsConverter.Instance}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="85">
                                         <DataGridTextColumn.Header><TextBlock Text="Avg Reads" ToolTip="Logical reads per execution" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
-                                    <DataGridTextColumn Binding="{Binding BaselineAvgReads, Converter={x:Static ui:AverageReadsConverter.Instance}}" ElementStyle="{StaticResource NumericCell}" Width="95">
+                                    <DataGridTextColumn Binding="{Binding KnownBaselineReads, Converter={x:Static ui:AverageReadsConverter.Instance}, TargetNullValue='—'}" ElementStyle="{StaticResource NumericCell}" Width="95">
                                         <DataGridTextColumn.Header><TextBlock Text="Base Reads" ToolTip="Logical reads per execution in the baseline period" FontWeight="Bold"/></DataGridTextColumn.Header>
                                     </DataGridTextColumn>
                                     <DataGridTextColumn Binding="{Binding ReadsDeltaDisplay}" SortMemberPath="ReadsDeltaPct" ElementStyle="{StaticResource ReadsDeltaCell}" Width="80">
@@ -2146,9 +2146,8 @@
                                        Foreground="{DynamicResource ForegroundMutedBrush}"
                                        TextWrapping="Wrap"
                                        Text="SQL Server's own plan correction findings. Each database's setting is on Configuration, Automatic Tuning." ToolTip="From sys.dm_db_tuning_recommendations, with query text from Query Store. SQL Server drops recommendations when it restarts, so a stored row may be the only record of a regression."/>
-                            <!-- "Showing since <start>" when this server's plan corrections start after the range does, or the newest
-                                 200 rows (the read's cap) reach back no further than the row named: the earlier of the collector's
-                                 coverage (DataWindowFloor) and the earliest row shown, or the oldest row of a full page (#4966). -->
+                            <!-- "Showing since <start>" when this server's plan corrections start after the range does: the earlier of the
+                                 collector's coverage (DataWindowFloor) and the earliest row shown (#4966). A full grid names its limit (#13802). -->
                             <TextBlock Grid.Row="1" x:Name="PlanCorrectionsTruncationBanner" Visibility="Collapsed"
                                        Padding="8,4" FontWeight="Bold"
                                        Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"

@@ -124,6 +124,11 @@ VALUES ($1, $2, $3, 'grouped-read', 'max degree of parallelism', $4, $4, true, f
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(WindowStart);
         command.Parameters.AddWithValue(WindowEnd);
+        if (sql == PgFactCollector.QueryStatsSql)
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Bigint, Value = DBNull.Value });
+        }
+
         await using var reader = await command.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct));
         var values = new object?[reader.FieldCount];

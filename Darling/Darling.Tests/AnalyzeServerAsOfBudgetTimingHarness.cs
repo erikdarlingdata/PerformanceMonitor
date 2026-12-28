@@ -277,6 +277,11 @@ LIMIT 25", c);
             cmd.Parameters.AddWithValue(serverId);
             cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, start);
             cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Timestamp, end);
+            if (sql == PgFactCollector.QueryStatsSql)
+            {
+                cmd.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Bigint, Value = DBNull.Value });
+            }
+
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
                 say(r.GetString(0));

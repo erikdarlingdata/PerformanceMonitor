@@ -7,6 +7,7 @@ using System.Numerics;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.PlanAnalysis;
 using PerformanceMonitorLite.Database;
@@ -84,6 +85,44 @@ LIMIT " + FactRanked.MaxObjects + ";";
     }
 
     /// <summary>
+    /// #13799: the schedulers an unlimited MAXDOP is held to, $1 server, $2 the scheduler stats lookback start, $3 the window's end: the newest
+    /// online count, else the CPU count, which affinity and edition limits do not lower.
+    /// </summary>
+    private const string SchedulerLimitSql = @"
+SELECT COALESCE(
+    (SELECT scheduler_count
+     FROM v_cpu_scheduler_stats
+     WHERE server_id = $1
+     AND   collection_time >= $2
+     AND   collection_time <= $3
+     AND   scheduler_count > 0
+     ORDER BY collection_time DESC
+     LIMIT 1),
+    (SELECT CASE WHEN cpu_count >= 1 THEN cpu_count END
+     FROM v_server_properties
+     WHERE server_id = $1
+     AND   collection_time <= $3
+     ORDER BY collection_time DESC
+     LIMIT 1))";
+
+    private async Task<long?> ReadSchedulerLimitAsync(AnalysisContext context)
+    {
+        var start = context.LatestValueStartFor(CpuSchedulerStatsCollector.Instance.Name);
+        var plan = await _duckDb.PlanArchiveReadAsync(FactArchiveSpans.CpuSchedulerStats, start, context.CancellationToken);
+        using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(context.CancellationToken);
+
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = plan.Apply(SchedulerLimitSql);
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
+        cmd.Parameters.Add(new DuckDBParameter { Value = start });
+        cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+        var limit = await cmd.ExecuteScalarAsync(context.CancellationToken);
+        return limit is null or DBNull ? null : ToInt64(limit);
+    }
+
+    /// <summary>
     /// Collects query-level aggregate facts from query_stats.
     /// Focuses on spills (memory grant misestimates) and high-parallelism queries.
     /// </summary>
@@ -91,6 +130,8 @@ LIMIT " + FactRanked.MaxObjects + ";";
     {
         try
         {
+            /* #13799: read before this family's own lock, with its own archive plan. */
+            var schedulerLimit = await ReadSchedulerLimitAsync(context);
             /* #11634: every statement below filters collection_time at or after the window start, so the plan opts in to the files cut. */
             var plan = await PlanQueryStatsReadAsync(context, RawDataClips.QueryStatsFamily);
             using var readLock = _duckDb.AcquireReadLock(context.CancellationToken);
@@ -109,9 +150,9 @@ LIMIT " + FactRanked.MaxObjects + ";";
                setting can produce right now is impossible under today's configuration, so it provably
                predates whatever change set that configuration and must not be counted. Lowering
                MAXDOP is the ordinary remediation for this very finding, so without the cross-check
-               the finding survives its own fix. A current_maxdop of 0 (unlimited) or unknown (no
-               v_server_config row yet) makes no configuration impossible, so the count is unchanged
-               in both of those cases. The setting is the newest capture at or before $3, the analysis
+               the finding survives its own fix. A current_maxdop of 0 (unlimited) is held to the
+               schedulers (#13799, SchedulerLimitSql). An
+               unknown setting or scheduler count leaves the count alone. The setting is the newest capture at or before $3, the analysis
                window's end, so a pass over an earlier window is held to the setting that window had.
                LEFT JOIN ... ON true rather than a correlated subquery: the CTE is at most one row, so
                the join stays one-to-one and the config read is evaluated once, not per query row. */
@@ -125,6 +166,10 @@ WITH current_maxdop AS
     AND   capture_time <= $3
     ORDER BY capture_time DESC
     LIMIT 1
+),
+current_schedulers AS
+(
+    SELECT CAST($4 AS BIGINT) AS scheduler_limit
 )
 SELECT
     SUM(v.delta_spills) AS total_spills,
@@ -138,6 +183,7 @@ SELECT
     SUM(v.delta_worker_time) AS total_cpu_time_us
 FROM v_query_stats AS v
 LEFT JOIN current_maxdop AS m ON true
+LEFT JOIN current_schedulers AS s ON true
 WHERE v.server_id = $1
 AND   v.collection_time >= $2
 AND   v.collection_time <= $3
@@ -146,6 +192,7 @@ AND   v.sample_interval_seconds IS DISTINCT FROM 0"; /* #11356: an interval-0 ro
             cmd.Parameters.Add(new DuckDBParameter { Value = context.ServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeStart });
             cmd.Parameters.Add(new DuckDBParameter { Value = context.TimeRangeEnd });
+            cmd.Parameters.Add(new DuckDBParameter { Value = (object?)schedulerLimit ?? DBNull.Value });
 
             cmd.CommandText = plan.Apply(cmd.CommandText, context.TimeRangeStart);
             using var reader = await cmd.ExecuteReaderAsync(context.CancellationToken);

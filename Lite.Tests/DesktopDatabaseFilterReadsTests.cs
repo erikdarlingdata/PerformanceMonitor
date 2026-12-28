@@ -226,13 +226,13 @@ WITH file_totals AS (
 
         var picked = await _service.GetDatabaseSizeLatestWithCostShareAsync(ServerId, OnlyA, 300m);
         var a = Assert.Single(picked);
-        Assert.Equal(100m, Math.Round(a.MonthlyCostShare, 6));
+        Assert.Equal(100m, Math.Round((decimal)a.MonthlyCostShare!, 6));
 
         var all = await _service.GetDatabaseSizeLatestWithCostShareAsync(ServerId, null, 300m);
-        Assert.Equal(new[] { 100m, 200m }, all.Select(r => Math.Round(r.MonthlyCostShare, 6)).ToArray());
+        Assert.Equal(new[] { 100m, 200m }, all.Select(r => Math.Round((decimal)r.MonthlyCostShare!, 6)).ToArray());
 
         var noCost = await _service.GetDatabaseSizeLatestWithCostShareAsync(ServerId, OnlyA, 0m);
-        Assert.Equal(0m, Assert.Single(noCost).MonthlyCostShare);
+        Assert.Equal((decimal?)null, Assert.Single(noCost).MonthlyCostShare);
     }
 
     [Fact]
@@ -248,7 +248,7 @@ WITH file_totals AS (
 
         var a = Assert.Single(picked);
         Assert.Equal(100m, a.TotalSizeMb);
-        Assert.Equal(100m, Math.Round(a.MonthlyCostShare, 6));
+        Assert.Equal(100m, Math.Round((decimal)a.MonthlyCostShare!, 6));
     }
 
     [Fact]

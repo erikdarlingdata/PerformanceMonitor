@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Threading.Tasks;
 
 namespace PerformanceMonitor.Ui;
 
@@ -26,9 +27,21 @@ internal sealed class StripGridReads
     private int _emptiedPick;
     private int _drawnAlone;
     private int _chosenPick;
+    private ComparisonChoice? _loadChoice;
 
-    /// <summary>Starts a load of the given UTC range. Call it before the load's first await.</summary>
-    internal Ticket BeginLoad(DateTime startUtc, DateTime endUtc) => new(this, _newestLoad = ++_newest, isPick: false, startUtc, endUtc);
+    /// <summary>Starts a load of the given UTC range. Call it before the load's first await. <paramref name="choice"/>: what a grid with a comparison loads for.</summary>
+    internal Ticket BeginLoad(DateTime startUtc, DateTime endUtc, ComparisonChoice? choice = null)
+    {
+        _loadChoice = choice;
+        return new(this, _newestLoad = ++_newest, isPick: false, startUtc, endUtc);
+    }
+
+    /// <summary>#13800: true when the newest load is for another choice than <paramref name="now"/>. A selection its strip raises then starts nothing:
+    /// it lies in the older range, and the load for the new choice is on its way.</summary>
+    internal bool LoadsAnotherChoice(ComparisonChoice now) => _loadChoice is { } choice && choice != now;
+
+    /// <summary>#13800: the read of the newest pick, for the load that waits for it (<see cref="Ticket.NewerPick"/>).</summary>
+    internal Task Picking { get; set; } = Task.CompletedTask;
 
     /// <summary>Starts a pick. Call it before the pick's first await. <paramref name="carried"/>: the strip raised it again by itself.</summary>
     internal Ticket BeginPick(bool carried = false)
@@ -80,6 +93,9 @@ internal sealed class StripGridReads
 
         /// <summary>True when this read began after the read <paramref name="other"/>.</summary>
         internal bool BeganAfter(int other) => number > other;
+
+        /// <summary>#13800: the read of the pick that took over from this load, done when none did.</summary>
+        internal Task NewerPick => owner._newestPick > number ? owner.Picking : Task.CompletedTask;
 
         /// <summary>True while no newer load has begun, so this load's strip is the one to show.</summary>
         internal bool OwnsStrip => number == owner._newestLoad;

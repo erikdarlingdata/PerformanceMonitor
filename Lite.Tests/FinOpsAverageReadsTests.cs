@@ -170,8 +170,10 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
 
         var top = await new LocalDataService(_fixture.DuckDb).GetExpensiveQueriesAsync(ServerId, cancellationToken: ct);
         /* $1 an hour, and the only query of the window. */
+        ExpensiveQueryRow.SetCostShares(top, 0m, 24, now);
+        Assert.Equal((decimal?)null, Assert.Single(top).MonthlyCostShare);
         ExpensiveQueryRow.SetCostShares(top, 730m, 24, now);
-        Assert.Equal(20m, Math.Round(Assert.Single(top).MonthlyCostShare, 2));
+        Assert.Equal(20m, Math.Round((decimal)Assert.Single(top).MonthlyCostShare!, 2));
     }
 
     /// <summary>#13509: the cost is a share of the CPU of the whole window, and a sample with no CPU keeps its executions and reads.</summary>
@@ -200,11 +202,11 @@ public sealed class FinOpsAverageReadsTests : IClassFixture<SharedDuckDbFixture>
         /* $1 an hour: the first stored sample is 2 hours before the first end, and before the whole window of the second. */
         var firstSample = new DateTime(at.Ticks - at.Ticks % TimeSpan.TicksPerSecond, at.Kind);
         ExpensiveQueryRow.SetCostShares(top, 730m, 24, firstSample.AddHours(2));
-        Assert.Equal(1.20m, Math.Round(row.MonthlyCostShare, 2));
+        Assert.Equal(1.20m, Math.Round((decimal)row.MonthlyCostShare!, 2));
         ExpensiveQueryRow.SetCostShares(top, 730m, 24, firstSample.AddHours(48));
 
         Assert.Equal((600L, 10L, 20L), (row.TotalCpuMs, row.Executions, row.TotalReads));
-        Assert.Equal(14.40m, Math.Round(row.MonthlyCostShare, 2));
+        Assert.Equal(14.40m, Math.Round((decimal)row.MonthlyCostShare!, 2));
         Assert.Equal(2, (await data.GetExpensiveQueriesAsync(ServerId, cancellationToken: ct)).Count);
     }
 }
