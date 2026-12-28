@@ -376,9 +376,12 @@ internal static class DarlingAgReader
     }
 
     /// <summary>The identity of the availability group a view belongs to: its group_id (V151) when known, else
-    /// its AG name, so the keep-one-view-per-AG rule has something to key on before the column is populated.</summary>
+    /// its AG name, so the keep-one-view-per-AG rule has something to key on before the column is populated. An id that only repeats the
+    /// name takes the primary along (<see cref="AgAlertPolicy.IdSaysOnlyTheName"/>).</summary>
     private static string GroupKey(AvailabilityGroupView group) =>
-        !string.IsNullOrWhiteSpace(group.GroupId) ? "id:" + group.GroupId : "name:" + Key(group.AgName);
+        string.IsNullOrWhiteSpace(group.GroupId) ? "name:" + Key(group.AgName)
+        : AgAlertPolicy.IdSaysOnlyTheName(group.AgName, group.GroupId) ? "id:" + group.GroupId + ":" + Key(group.PrimaryReplica)
+        : "id:" + group.GroupId;
 
     /// <summary>Assembles the <see cref="AgHealthResult"/> envelope around a (possibly paged) group list —
     /// factored out of <see cref="Build"/> so the byte-budget walk above can call it with an EMPTY page to
@@ -408,7 +411,7 @@ internal static class DarlingAgReader
                returns local information only off the primary), so exact-set identity would double-count it.
                Shares AgTopology's counting helper so the viewer and this read cannot drift back apart. */
             DistinctAgCount = AgTopology.CountDistinctGroups(
-                allGroups.Select(g => (g.AgName, (IEnumerable<string?>)g.Replicas.Select(r => r.ReplicaServerName), g.GroupId))),
+                allGroups.Select(g => (g.AgName, g.Replicas.Select(r => (string?)r.ReplicaServerName).Append(g.PrimaryReplica), g.GroupId))),
             WorstSeverity = allGroups.Count == 0 ? HealthSeverity.Unknown : allGroups.Max(g => g.Severity),
             AvailabilityGroups = pagedGroups,
             GroupsReturned = pagedGroups.Count,
