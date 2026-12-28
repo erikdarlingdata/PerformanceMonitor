@@ -228,12 +228,12 @@ CROSS JOIN LATERAL
         }
         finally
         {
-            timer?.BookPart(new ViewerLoadTimer.LoadPart(FleetOverviewLoad.FleetPhase, part, started, timer.ElapsedMs, connected - started));
+            timer?.BookPart(new ViewerLoadTimer.LoadPart(FleetOverviewLoad.FleetPhase, part, started, timer.ElapsedMs, (connected ?? timer.ElapsedMs) - started));
         }
     }
 
     /// <summary>Books <paramref name="read"/>, already started, as a part of the fleet read. Its wait for a connection is inside its time.</summary>
-    private static async Task<T> BookFleetPartAsync<T>(ViewerLoadTimer? timer, string part, Task<T> read, Func<string>? note = null)
+    internal static async Task<T> BookFleetPartAsync<T>(ViewerLoadTimer? timer, string part, Task<T> read, Func<string>? note = null)
     {
         var started = timer?.ElapsedMs ?? 0;
         try

@@ -163,17 +163,19 @@ INSERT INTO config_collector_schedules (server_id, collector_name, frequency_min
 VALUES (1, 'memory_clerks', 720, NULL, TRUE)");
 
             /* A viewer each time, because the answer is kept for 20 s. Server 1 has a schedule row, server 2 has none. */
-            async Task<string[]> ReadAsync()
+            async Task<string[]> ReadAsync(string source)
             {
                 await using var viewer = new ViewerDataService(scratch.ConnectionString);
-                var byServer = await viewer.GetFleetCollectionHealthByServerAsync(ct);
+                var (read, from) = viewer.StartFleetCollectionHealthRead(ct);
+                var byServer = await read;
+                Assert.Equal(source, from());
                 return byServer.OrderBy(s => s.Key).SelectMany(s => s.Value.Select(r => $"{s.Key} {r.CollectorName} {r.EffectiveFrequencyMinutes} {r.HealthStatus}")).ToArray();
             }
 
             string[] expected = [$"1 memory_clerks 720 {CollectorHealthClassifier.Healthy}", $"2 memory_clerks 5 {CollectorHealthClassifier.Stale}"];
-            Assert.Equal(expected, await ReadAsync());
+            Assert.Equal(expected, await ReadAsync("started here"));
             await DarlingMcpTestData.ExecAsync(connection, ct, "DROP TABLE config.config_collector_run_times CASCADE");
-            Assert.Equal(expected, await ReadAsync());
+            Assert.Equal(expected, await ReadAsync("started here one by one"));
             bodySucceeded = true;
         }
         finally

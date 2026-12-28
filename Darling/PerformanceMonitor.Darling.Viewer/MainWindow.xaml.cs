@@ -1780,8 +1780,8 @@ public partial class MainWindow : Window
 
         var timer = progressive ? _overviewFirstOpen.Take() : null;
         /* #12948: one read for the page. It never throws but for a cancel, and every path that builds a card stamps from it. */
-        var cardsWatched = service.ReadCardsWatchedAsync(
-            list.Select(s => s.ServerId).ToList(), list.Where(s => s.IsPostgres).Select(s => s.ServerId).ToHashSet(), nowUtc);
+        var cardsWatched = ViewerDataService.BookFleetPartAsync(timer, "cards watched", service.ReadCardsWatchedAsync(
+            list.Select(s => s.ServerId).ToList(), list.Where(s => s.IsPostgres).Select(s => s.ServerId).ToHashSet(), nowUtc));
         var reads = new FleetOverviewLoad.Reads(
             () => service.GetDeadlockRateThresholdsAsync(),
             () => service.GetBlockingBandThresholdsAsync(),
