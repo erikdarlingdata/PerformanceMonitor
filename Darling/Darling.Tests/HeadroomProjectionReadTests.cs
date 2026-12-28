@@ -789,6 +789,27 @@ FROM generate_series($3::timestamp, $4::timestamp - interval '1 minute', interva
         });
     }
 
+    /* #13898: a quiet answer lists no day, so its note gives the reason and does not describe a list. */
+    [Fact]
+    public async Task AQuietAnswer_SaysWhyItListsNoDay()
+    {
+        var from = AsOf.AddDays(-14);
+        await WithStoreAsync(async (c, ct) =>
+        {
+            await MinutesAsync(c, ct, BoxId, BoxServer, from, AsOf, 10);
+            await CountsAsync(c, ct, BoxId, BoxServer, from, AsOf, 8);
+        }, async (postgres, ct) =>
+        {
+            var root = Parse(await DarlingMcpHeadroomTools.GetHeadroomProjection(postgres, BoxServer, lookback_days: 14, lookahead_days: 7, as_of: AsOfText, cancellationToken: ct));
+            var cpu = root.GetProperty("cpu");
+            Assert.Equal("quiet", cpu.GetProperty("state").GetString());
+            Assert.Equal(0, cpu.GetProperty("days").GetArrayLength());
+            var note = root.GetProperty("note").GetString()!;
+            Assert.Contains("no day or hour is listed", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("days[] lists each", note, StringComparison.Ordinal);
+        });
+    }
+
     /* #10629: an offset-only server on +60 until 23:15 UTC on 11-29 and on -60 from then, with as_of at 23:45. The first projected
        hour, 23:00 UTC, is still on +60 and opens local 11-30, and the next, 00:00 UTC, is 23:00 on local 11-29, so the clock moves
        back over midnight. The days are listed in date order, 11-29 then 11-30, each peak at its UTC hour (flat CPU, so the earliest

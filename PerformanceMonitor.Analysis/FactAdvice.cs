@@ -1883,7 +1883,7 @@ public static class FactAdvice
         var timeouts = FactMeta(facts, "MEMORY_GRANT_PENDING", "total_timeout_errors") ?? 0;
         var forced = FactMeta(facts, "MEMORY_GRANT_PENDING", "total_forced_grants") ?? 0;
 
-        var inv = new StringBuilder($"Up to {Plural(maxWaiters.Value, "query")} were queued for a memory grant at once this window");
+        var inv = new StringBuilder($"Up to {Plural(maxWaiters.Value, "query")} {(Math.Abs(maxWaiters.Value - 1) < 0.5 ? "was" : "were")} queued for a memory grant at once this window");
         if (timeouts > 0 || forced > 0)
         {
             var bits = new List<string>();
@@ -2781,10 +2781,11 @@ public static class FactAdvice
             return fallback;
 
         var dbs = FactMeta(facts, "FILE_AUTOGROWTH_PERCENT", "database_count");
+        var one = Math.Abs(files.Value - 1) < 0.5;
         var inv = new StringBuilder($"{Plural(files.Value, "database file")} on this server");
         if (dbs is > 0)
             inv.Append($" (across {Plural(dbs.Value, "database")})");
-        inv.Append(" are set to grow by a PERCENTAGE rather than a fixed size. Percentage growth gets larger as the file grows, so each autogrowth event takes longer and stalls writes for longer, and on the log it fragments into ever-larger virtual log files.");
+        inv.Append(one ? " is" : " are").Append(" set to grow by a PERCENTAGE rather than a fixed size. Percentage growth gets larger as the file grows, so each autogrowth event takes longer and stalls writes for longer, and on the log it fragments into ever-larger virtual log files.");
 
         var rem =
             "Switch these files to a fixed-size growth increment appropriate to their size (a few hundred MB " +
@@ -2795,7 +2796,7 @@ public static class FactAdvice
 
         return fallback with
         {
-            Headline = $"{Plural(files.Value, "file")} grow by percentage, not fixed size: autogrowth stalls worsen as they grow",
+            Headline = $"{Plural(files.Value, "file")} {(one ? "grows" : "grow")} by percentage, not fixed size: autogrowth stalls worsen as {(one ? "it grows" : "they grow")}",
             Investigation = inv.ToString(),
             Remediation = rem
         };

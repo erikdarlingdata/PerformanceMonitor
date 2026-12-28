@@ -586,6 +586,21 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         Assert.Contains("to connections opened after it", FacetOf(managed, "log_connections").Remedy, StringComparison.Ordinal);
     }
 
+    /// <summary>#13898: a file or parameter group is a reason for log_checkpoints off only when the row's source is not default.</summary>
+    [Theory]
+    [InlineData("default", false)]
+    [InlineData("configuration file", true)]
+    public void CheckpointsOff_NamesAFileOnlyWhenTheSourceIsNotDefault(string source, bool namesFile)
+    {
+        var rows = AllOff();
+        Replace(rows, Row("log_checkpoints", "off", source: source));
+
+        var facet = FacetOf(DarlingPgLoggingAudit.Audit(rows), "log_checkpoints");
+
+        Assert.Equal(source, facet.Source);
+        Assert.Equal(namesFile, facet.CostNote.Contains("file or parameter group", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// A per-role or per-database override is the monitoring connection's value, not the server's — the
     /// limit the readiness collector states for <c>lc_messages</c>, applied to every GUC here. The row

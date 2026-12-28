@@ -556,8 +556,12 @@ public static class DarlingPgLoggingAudit
             CostNote: verdict == Unknown ? UnknownNote(row)
                 : "One or two lines per checkpoint, and a checkpoint happens at most every "
                       + "checkpoint_timeout (five minutes by default) unless something requests one. That is "
-                      + "negligible. A server reporting off has it set that way in a file or parameter group, "
-                      + "or is on a major before 15 where off was the default.",
+                      + "negligible."
+                      /* #13898: a source of default means that nobody set it. */
+                      + (string.Equals(row?.Source, "default", StringComparison.Ordinal)
+                          ? string.Empty
+                          : " A server reporting off has it set that way in a file or parameter group, "
+                            + "or is on a major before 15 where off was the default."),
             Remedy: Remedy(Setting, "on", row, hosting, verdict, alreadyRight: verdict == Instrumented),
             ScopeNote: ScopeNote(row),
             PendingRestart: row?.PendingRestart ?? false,
