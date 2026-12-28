@@ -35,7 +35,7 @@ internal static class LiteBlockingLaneDataStart
 
     /// <summary>
     /// The instant the chart's note names, or null when it names nothing. A probe that throws costs its series' start and
-    /// nothing else: it is logged and the other series answers alone.
+    /// nothing else: it is logged and the other series answers alone. A cancelled one ends the note.
     /// </summary>
     internal static async Task<DateTime?> ChooseAsync(
         Task<DateTime?> blockingProbe, Task<DateTime?> deadlockProbe,
@@ -139,7 +139,7 @@ internal static class LiteBlockingLaneDataStart
             {
                 fromXe = await blockingReadTookXe();
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 AppLogger.Warn("CorrelatedLanes", $"Overview blocking chart: the blocked-process-report source check failed, so the note probes both sources: {ex.Message}");
             }
@@ -166,7 +166,7 @@ internal static class LiteBlockingLaneDataStart
         {
             return (await thresholdOf()).AsTuple();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AppLogger.Warn("CorrelatedLanes", $"Overview blocking chart: the blocked process threshold read failed, so the note keeps the collector's start: {ex.Message}");
             return default;
@@ -191,7 +191,7 @@ internal static class LiteBlockingLaneDataStart
         {
             return (false, await probe);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AppLogger.Warn("CorrelatedLanes", $"Overview blocking chart ({series}): the data-start probe failed, so that series names no start: {ex.Message}");
             return (true, null);

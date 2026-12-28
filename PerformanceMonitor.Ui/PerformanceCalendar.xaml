@@ -105,7 +105,6 @@
                                     <DataTrigger Binding="{Binding IsInDisplayMonth}" Value="False">
                                         <Setter Property="Cursor" Value="Arrow"/>
                                         <Setter Property="BorderThickness" Value="0"/>
-                                        <Setter Property="ToolTip" Value="{x:Null}"/>
                                     </DataTrigger>
                                     <!-- Selected day: accent ring. -->
                                     <DataTrigger Binding="{Binding IsSelected}" Value="True">

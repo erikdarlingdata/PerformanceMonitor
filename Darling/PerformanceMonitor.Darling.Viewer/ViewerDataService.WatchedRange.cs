@@ -67,6 +67,26 @@ public sealed partial class ViewerDataService
             ?? await LossSentenceAsync(serverId, collectorName, ownText, startUtc, endUtc, formatTime);
 
     /// <summary>
+    /// <paramref name="text"/> with the sentence that blocked process reports are off, or null when they are not known to be off over the
+    /// range (<see cref="BlockedProcessReportsOffReader"/>). A failed read is logged and gives null.
+    /// </summary>
+    internal async Task<string?> ReportsOffTextAsync(int serverId, string text, DateTime startUtc, DateTime endUtc, bool isCloudSql)
+    {
+        var cancel = ViewerReadScope.Effective(default);
+        try
+        {
+            return await BlockedProcessReportsOffReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancel)
+                ? BlockedProcessThresholdOffNote.EmptyText(text, endUtc, isCloudSql)
+                : null;
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancel.IsCancellationRequested))
+        {
+            ViewerLogger.Warn("ViewerDataService", $"The blocked process threshold read failed | {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// <paramref name="ownText"/> with the loss clause when the collector's runs over the range logged lost events, else null (#13066).
     /// A failed read is logged and gives null.
     /// </summary>

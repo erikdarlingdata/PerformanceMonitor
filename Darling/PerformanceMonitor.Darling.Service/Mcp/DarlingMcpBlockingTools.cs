@@ -171,7 +171,7 @@ public sealed class DarlingMcpBlockingTools
                             null, windowStart, now, BlockingPageTables, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
                             watched: DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, now, logger, cancellationToken, "blocked_process_report", "dmv_blocking_snapshot")), now,
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll,
-                            await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, windowStart, now, cancellationToken),
+                            await BlockedProcessReportsOffReader.ReadAsync(postgres, resolved.ServerId, windowStart, now, McpCommandDeadlines.ReadSeconds, cancellationToken),
                             await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken)), cancellationToken, windowStart);
 
             var scanTruncated = filtering && rows.Count > DarlingBlockingReader.FingerprintScanCeiling;
@@ -877,7 +877,7 @@ public sealed class DarlingMcpBlockingTools
                             watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, logger, cancellationToken)), now,
                             await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll,
                             /* #13750: at a threshold of 0 no report exists, so the answer names the setting. */
-                            await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, windowStart, now, cancellationToken),
+                            await BlockedProcessReportsOffReader.ReadAsync(postgres, resolved.ServerId, windowStart, now, McpCommandDeadlines.ReadSeconds, cancellationToken),
                             await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken)), cancellationToken, windowStart), cancellationToken);
 
             /* #4966: the XE collector's coverage, earlier-of the oldest report shown (see get_deadlocks).
@@ -1037,7 +1037,7 @@ public sealed class DarlingMcpBlockingTools
                         databases, emptyNotice,
                         await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, start, now, cancellationToken),
                         /* #13750: the snapshots answered alone, so an empty trend says nothing about reports. */
-                        await DarlingBlockingReader.ReportsOffWithSnapshotCoverAsync(postgres, resolved.ServerId, start, now, cancellationToken)
+                        await BlockedProcessReportsOffReader.ReadAsync(postgres, resolved.ServerId, start, now, McpCommandDeadlines.ReadSeconds, cancellationToken)
                             ? BlockedProcessThresholdOffNote.HintFor(now, await DarlingRuntimePrecondition.IsCloudSqlAsync(postgres, resolved.ServerId, cancellationToken))
                             : null), cancellationToken, start));
             }

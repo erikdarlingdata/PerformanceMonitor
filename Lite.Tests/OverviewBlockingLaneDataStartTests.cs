@@ -72,6 +72,17 @@ public sealed class OverviewBlockingLaneDataStartTests
         Assert.Null(await LiteBlockingLaneDataStart.ChooseAsync(failed, Task.FromException<DateTime?>(new TimeoutException()), NoBars, NoBars));
     }
 
+    /// <summary>#13901: a read stopped because the user left the tab is no failure, so it is not logged as one and ends the note.</summary>
+    [Fact]
+    public async Task ACancelledRead_LeavesTheNote()
+    {
+        var cancelled = Task.FromCanceled<DateTime?>(new System.Threading.CancellationToken(canceled: true));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => LiteBlockingLaneDataStart.ChooseAsync(cancelled, Answer(Day), NoBars, NoBars));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => LiteBlockingLaneDataStart.ThresholdOrNoneAsync(() => throw new OperationCanceledException()));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => LiteBlockingLaneDataStart.StartAsync(
+            _ => Answer(Day), Day, Day.AddDays(1), NoBars, NoBars, () => throw new OperationCanceledException(), () => Answer(Day)));
+    }
+
     /// <summary>A failed blocking probe gives no start even with a late bar; the deadlock series answers alone, so its start (the window start) is named.</summary>
     [Fact]
     public async Task AFailedProbe_WithALateBar_DoesNotRaiseTheNote()

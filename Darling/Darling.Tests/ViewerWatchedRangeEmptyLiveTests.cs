@@ -85,6 +85,34 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
             }
         }, texts => Assert.All(texts, t => Assert.True(t.Value.Own == t.Value.Text, $"{t.Key}: {t.Value.Text}")), zeroLines: true, endsDaysAgo: 3);
 
+    /// <summary>#13901: with the threshold at 0 the empty Blocked Process Reports sub-tab says that reports are off. The past range names no step.</summary>
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(0, 0)]
+    [InlineData(1, 3)]
+    public async Task TheBlockedProcessReports_NameTheThreshold_OnlyAtZero(int offCount, int endsDaysAgo)
+    {
+        await RunAsync(24, async (connection, start, end) =>
+        {
+            foreach (var collector in AllCollectors)
+            {
+                await SeedRunsAsync(connection, collector, start, end, "SUCCESS", 0);
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, TestContext.Current.CancellationToken,
+                "UPDATE collect.collection_log SET error_message = $1 WHERE collector_name = 'blocked_process_report'",
+                BlockedProcessThresholdOffNote.Label + "=" + offCount);
+        }, texts =>
+        {
+            foreach (var surface in new[] { "BlockedProcessReportGrid", "BlockingSlicer" })
+            {
+                var (text, own) = texts[surface];
+                Assert.Equal(offCount == 0 ? own : BlockedProcessThresholdOffNote.EmptyText(own!, DateTime.UtcNow.AddDays(-endsDaysAgo), isCloudSql: false), text);
+                Assert.Equal(offCount > 0, EmptyState.ShownText(text!).Contains(endsDaysAgo > 0 ? "reports were off" : "reports are off", StringComparison.Ordinal));
+            }
+        }, zeroLines: true, endsDaysAgo: endsDaysAgo);
+    }
+
     /// <summary>The blocking surfaces list DMV snapshot rows too, so the snapshot collector alone watches their range.</summary>
     [Fact]
     public async Task TheBlockingSurfaces_KeepTheirWords_WhenTheSnapshotCollectorAloneWatchedTheRange()
