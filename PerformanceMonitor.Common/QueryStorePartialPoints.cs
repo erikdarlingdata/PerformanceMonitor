@@ -15,7 +15,7 @@ namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// #13950: the note of the Query Store duration trend chart, on the web, in the Viewer and in Lite, that counts the points that were read only in part.
-/// The newest interval is still running and nearly always partial, so it is not counted.
+/// An interval that is still running, or that ended a short while ago, is nearly always partial, so it is not counted.
 /// </summary>
 public static class QueryStorePartialPoints
 {
@@ -27,19 +27,21 @@ public static class QueryStorePartialPoints
     public const string ManyText = CountMark + " points were read only in part, because collection paused or failed. Their work can be too low or miss a database.";
 
     /// <summary>
-    /// The partial points, those with covered seconds, that ended by the start of the newest point. An interval that ends later runs beside the newest one:
-    /// databases can have different interval lengths. The web page counts the same way (queryStorePartialCaption), over the points it draws.
+    /// How long after its end an interval is given for the run that reads it whole. A collection every 30 minutes and a long run fit in it.
     /// </summary>
-    public static int Count(IReadOnlyCollection<(DateTime Start, DateTime? End, double? CoveredSeconds)> points)
+    private static readonly TimeSpan ReadAfterEnd = TimeSpan.FromMinutes(90);
+
+    /// <summary>The latest end of a point that is counted, for a chart drawn at <paramref name="nowUtc"/>.</summary>
+    public static DateTime EndedBy(DateTime nowUtc) => nowUtc - ReadAfterEnd;
+
+    /// <summary>
+    /// The partial points, those with covered seconds, that ended by <paramref name="endedByUtc"/>. The web page counts the same way
+    /// (queryStorePartialCaption), over the points it draws.
+    /// </summary>
+    public static int Count(IEnumerable<(DateTime Start, DateTime? End, double? CoveredSeconds)> points, DateTime endedByUtc)
     {
         ArgumentNullException.ThrowIfNull(points);
-        if (points.Count == 0)
-        {
-            return 0;
-        }
-
-        var newest = points.Max(p => p.Start);
-        return points.Count(p => p.CoveredSeconds is not null && !(p.End > newest));
+        return points.Count(p => p.CoveredSeconds is not null && (p.End ?? p.Start) <= endedByUtc);
     }
 
     /// <summary>The note for that many partial points, "" for none.</summary>

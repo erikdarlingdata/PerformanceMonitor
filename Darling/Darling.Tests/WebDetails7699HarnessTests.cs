@@ -110,13 +110,13 @@ public sealed class WebDetails7699HarnessTests
         Assert.Equal(JsonValueKind.Null, run.GetProperty("captionNoHourly").ValueKind);
     }
 
-    /// <summary>#13950: the newest hour is still open, so it alone says nothing, and neither does a day-long interval that runs beside it.</summary>
+    /// <summary>#13950: an hour that is open or just ended says nothing, and neither does a day-long interval that runs beside it.</summary>
     [Fact]
-    public void QueryStoreDurationTrend_CountsThePartialPoints_AndSaysNothingForTheNewestAlone()
+    public void QueryStoreDurationTrend_CountsThePartialPoints_AndSaysNothingForAnHourThatJustEnded()
     {
         var run = Result.Value;
-        Assert.Equal(JsonValueKind.Null, run.GetProperty("partialNewestOnly").ValueKind);
-        Assert.Equal(JsonValueKind.Null, run.GetProperty("partialBesideNewest").ValueKind);
+        Assert.Equal(JsonValueKind.Null, run.GetProperty("partialJustEnded").ValueKind);
+        Assert.Equal(JsonValueKind.Null, run.GetProperty("partialDayLong").ValueKind);
         Assert.Equal("one point", run.GetProperty("partialOne").GetString());
         Assert.Equal("2 points", run.GetProperty("partialTwo").GetString());
     }

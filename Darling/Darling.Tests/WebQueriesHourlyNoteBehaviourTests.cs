@@ -126,11 +126,11 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
         Assert.DoesNotContain(notes, n => n.Contains(Trail));
     }
 
-    /// <summary>#13950: the panel draws the answer's words for a partial point, and nothing when only the newest point is one.</summary>
+    /// <summary>#13950: the panel draws the answer's words for a partial point, and nothing when only the hour that just ended is one.</summary>
     [Theory]
     [InlineData("qs-partial", true)]
     [InlineData("qs-partial-newest", false)]
-    public void QueryStoreDurationTrend_SaysThatAPointWasReadInPart_ButNotForTheNewestAlone(string reply, bool said)
+    public void QueryStoreDurationTrend_SaysThatAPointWasReadInPart_ButNotForAnHourThatJustEnded(string reply, bool said)
     {
         Assert.Equal(said, Run("raw", reply, "Query Store Duration Trend").Text.Contains("1 point was read in part.", StringComparison.Ordinal));
     }

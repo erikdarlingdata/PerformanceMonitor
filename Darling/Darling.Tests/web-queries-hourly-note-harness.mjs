@@ -116,7 +116,7 @@ const queryStoreBody = {
 };
 /* #13950: hourly intervals of which the newest is partial, and with `qs-partial` the first one too. */
 if (String(process.argv[4]).startsWith("qs-partial")) {
-  queryStoreBody.partial_note = { one: "1 point was read in part.", many: "{count} points were read in part." };
+  queryStoreBody.partial_note = { one: "1 point was read in part.", many: "{count} points were read in part.", ended_by: ROWS[2].time };
   queryStoreBody.trend = ROWS.map((r, i) => ({
     ...r,
     interval_end: r.time.replace("T0" + i, "T0" + (i + 1)),

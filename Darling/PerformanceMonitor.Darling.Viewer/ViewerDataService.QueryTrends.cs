@@ -61,7 +61,7 @@ public sealed record QueryTrendSeries(List<QueryTrendPoint> Points, RetentionTie
 /// <param name="RawStartUtc">#13010: where the served rows start when raw or the interval table answered and holds only part of the window, else null.</param>
 /// <param name="FromTable">#13062: the interval table answered. Its points have raw's grain.</param>
 /// <param name="FromIntervalTotals">#13117: the hourly interval totals answered the whole range, each interval counted once. <c>Route</c> is raw-only then: no seam.</param>
-/// <param name="PartialPoints">#13950: how many points of the range were read only in part, the newest one not counted (<see cref="QueryStorePartialPoints.Count"/>). An unrated one counts, though it is not in <c>Points</c>.</param>
+/// <param name="PartialPoints">#13950: how many points of the range were read only in part (<see cref="QueryStorePartialPoints.Count"/>). An unrated one counts, though it is not in <c>Points</c>.</param>
 public sealed record QueryStoreTrendSeries(
     List<QueryTrendPoint> Points, QueryStoreTrendRouting.QueryStoreTrendRoute Route, DateTime EffectiveStartUtc, DateTime? UnservedBeforeUtc, DateTime? RawStartUtc = null, bool FromTable = false, bool FromIntervalTotals = false, int PartialPoints = 0)
 {
@@ -565,7 +565,7 @@ public sealed partial class ViewerDataService
             }).ToList();
             var (servedFrom, _) = DurationTrendRouting.DescribeCoverage(drawn.Count > 0 ? drawn[0].CollectionTime : null, startUtc);
             return new QueryStoreTrendSeries(drawn, QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly, servedFrom, UnservedBeforeUtc: null, FromIntervalTotals: true,
-                PartialPoints: QueryStorePartialPoints.Count(exact.Select(p => (p.IntervalStartUtc, p.IntervalEndUtc, p.CoveredSeconds)).ToList()));
+                PartialPoints: QueryStorePartialPoints.Count(exact.Select(p => (p.IntervalStartUtc, p.IntervalEndUtc, p.CoveredSeconds)), QueryStorePartialPoints.EndedBy(DateTime.UtcNow)));
         }
 
         var (_, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
@@ -604,7 +604,7 @@ public sealed partial class ViewerDataService
            chart and the payload name the same instant), the unserved head from the route's measured floor. */
         var (effectiveStart, _) = DurationTrendRouting.DescribeCoverage(points.Count > 0 ? points[0].CollectionTime : null, startUtc);
         return new QueryStoreTrendSeries(points, route, effectiveStart, QueryStoreTrendRouting.UnservedBefore(route, startUtc), rawStart, fromTable is not null,
-            PartialPoints: QueryStorePartialPoints.Count(rows.Spans));
+            PartialPoints: QueryStorePartialPoints.Count(rows.Spans, QueryStorePartialPoints.EndedBy(DateTime.UtcNow)));
     }
 
     /// <summary>

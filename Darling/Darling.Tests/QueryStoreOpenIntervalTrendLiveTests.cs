@@ -375,11 +375,11 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
     });
 
     /// <summary>
-    /// #13950: the web answer and the Viewer's chart count the hours that a pause left partial, one of them without a rate, and not the newest hour,
-    /// which is still open. With the newest hour alone neither says anything, and the MCP answer never carries the words.
+    /// #13950: the web answer and the Viewer's chart count an hour that no run read after its end, then none once a run did, then the hours that a pause
+    /// left partial, one of them without a rate. The MCP answer never carries the words.
     /// </summary>
     [Fact]
-    public Task TheChartNote_CountsTheHoursAPauseLeftPartial_AndNotTheNewestHourAlone() => WithStoreAsync(async (connection, postgres, ct) =>
+    public Task TheChartNote_CountsTheHoursThatWereReadOnlyInPart() => WithStoreAsync(async (connection, postgres, ct) =>
     {
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
         var asOf = Newest.AddHours(3);
@@ -397,17 +397,19 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
             var note = PerformanceMonitor.Common.QueryStorePartialPoints.Note(counted);
             foreach (var text in new[] { ViewerServerTab.DescribeQueryStoreTrendCoverage(series), ViewerServerTab.ShortTrendCoverage(series, null) })
             {
-                Assert.Equal(counted > 0, text.Contains("read only in part", StringComparison.Ordinal));
+                Assert.Equal(counted > 0, text.Contains(PerformanceMonitor.Common.QueryStorePartialPoints.Note(Math.Max(counted, 1)), StringComparison.Ordinal));
                 Assert.EndsWith(note, text, StringComparison.Ordinal);
             }
 
             var web = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, ServerName, 6, asOf.ToString("s") + "Z", DatabaseFilter.All, ct)).RootElement;
-            Assert.True(web.GetProperty("trend")[3].GetProperty("partial").GetBoolean());
+            Assert.Equal(counted, web.GetProperty("trend").EnumerateArray().Count(p => p.TryGetProperty("partial", out var partial) && partial.GetBoolean()));
             Assert.Equal(counted > 0, web.TryGetProperty("partial_note", out _));
             var mcp = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, ServerName, 6, asOf.ToString("s") + "Z", cancellationToken: ct)).RootElement;
             Assert.False(mcp.TryGetProperty("partial_note", out _));
         }
 
+        await AssertNoteAsync(1);
+        await LogRunAsync(connection, ct, Newest.AddMinutes(185), "SUCCESS");
         await AssertNoteAsync(0);
         await HoleAsync(connection, ct, Db, HoleOf(Newest.AddSeconds(30), Newest.AddMinutes(90)));
         await AssertNoteAsync(2);

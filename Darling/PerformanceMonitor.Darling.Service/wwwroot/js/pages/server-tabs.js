@@ -2601,13 +2601,12 @@ export function queryStoreSeamCaption(seam, data) {
 }
 
 /** #13950: the sentence that counts the points of the Query Store Duration Trend that were read only in part, or null. The words are the answer's
- *  `partial_note`. An interval that ends after the newest point's start is still running, so it is not counted (QueryStorePartialPoints.Count). */
+ *  `partial_note`. An interval that ended after its `ended_by` can still be read whole, so it is not counted (QueryStorePartialPoints.Count). */
 export function queryStorePartialCaption(data) {
   const words = data && data.partial_note;
-  const points = (data && Array.isArray(data.trend) ? data.trend : []).filter((p) => p);
-  if (!words || !points.length) return null;
-  const newest = Math.max(...points.map((p) => parseUtc(p.time).getTime()));
-  const count = points.filter((p) => p.partial === true && !(parseUtc(p.interval_end) > newest)).length;
+  if (!words) return null;
+  const endedBy = parseUtc(words.ended_by);
+  const count = (Array.isArray(data.trend) ? data.trend : []).filter((p) => p && p.partial === true && parseUtc(p.interval_end || p.time) <= endedBy).length;
   return count === 0 ? null : count === 1 ? words.one : words.many.replace("{count}", String(count));
 }
 

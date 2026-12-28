@@ -1445,11 +1445,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     }
 
     /// <summary>
-    /// #13950: the chart's note counts the hours that a pause left partial, one of them without a rate, and not the newest hour, which is still open.
-    /// With the newest hour alone it says nothing.
+    /// #13950: the chart's note counts an hour that no run read after its end, then none once a run did, then the hours that a pause left partial,
+    /// one of them without a rate.
     /// </summary>
     [Fact]
-    public async Task QueryStoreDurationTrend_TheChartNote_CountsTheHoursAPauseLeftPartial_AndNotTheNewestHourAlone()
+    public async Task QueryStoreDurationTrend_TheChartNote_CountsTheHoursThatWereReadOnlyInPart()
     {
         var newest = new DateTime(2026, 3, 10, 11, 0, 0);
         await SeedTrendAsync(newest.AddMinutes(5), 9101, newest.AddHours(-1), 3600, Db);
@@ -1461,10 +1461,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         async Task<string> NoteAsync()
         {
             var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, fromDate: newest.AddHours(-1), toDate: newest.AddHours(3));
-            Assert.Equal(1800, points[3].PartialCoveredSeconds);
             return LocalDataService.QueryStorePartialNote(points);
         }
 
+        Assert.Equal(PerformanceMonitor.Common.QueryStorePartialPoints.Note(1), await NoteAsync());
+        await LogQueryStoreRunAsync(newest.AddMinutes(185), "SUCCESS");
         Assert.Equal("", await NoteAsync());
         await StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + Db, QueryStoreBackfillState.EncodeHole(newest.AddSeconds(30), newest.AddMinutes(90)));
         Assert.Equal(PerformanceMonitor.Common.QueryStorePartialPoints.Note(2), await NoteAsync());
