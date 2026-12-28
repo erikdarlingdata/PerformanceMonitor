@@ -934,9 +934,9 @@ END $$;";
 
     /// <summary>
     /// <c>compress_after</c> for every aggregate whose refresh policy is DAILY: <see cref="DailyRefreshStartSpan"/> plus
-    /// <see cref="AggregateCompressMarginSpan"/> (6 days for the daily-parented child). That covers <see cref="DailyAggregates"/>. Their
-    /// refresh keeps finish-to-start scheduling (<see cref="AddDailyRefreshPolicySql"/>), so it drifts, and the separation from
-    /// compression is carried by the WINDOW arithmetic, not by where either job starts.
+    /// <see cref="AggregateCompressMarginSpan"/> (6 days for the daily-parented child). That covers <see cref="DailyAggregates"/>. Most of
+    /// their refreshes run finish-to-start and drift (<see cref="AddDailyRefreshPolicySql"/>), so the separation from compression is
+    /// carried by the WINDOW arithmetic, not by where either job starts.
     /// </summary>
     public static readonly TimeSpan DailyAggregateCompressAfterSpan = DailyRefreshStartSpan + AggregateCompressMarginSpan;
 
@@ -1874,6 +1874,42 @@ public sealed class RollupCoverage
     /// </summary>
     public DateTime? CeilingOf(string caggView) =>
         _ceilingsByView.TryGetValue(caggView, out var ceiling) ? ceiling : null;
+
+    /// <summary>
+    /// Where <paramref name="caggView"/> stops being whole, for a read that takes the rest from a finer relation:
+    /// <see cref="IoDailyNotWholeFrom"/> for an io daily, else <see cref="CeilingOf"/>, which decides the route.
+    /// </summary>
+    public DateTime? WholeThrough(string caggView) => IoDailyNotWholeFrom(caggView) ?? CeilingOf(caggView);
+
+    /// <summary>
+    /// #13613: the first of the newest days that the io daily <paramref name="ioDaily"/> built before its io hourly had all of
+    /// their hours, or that changed since. Null when its newest day is whole. Without <see cref="IoDailyUnsettled"/> only the end of
+    /// the io hourly decides. An older changed day behind a whole one is not reported: the repair that changes it rebuilds its daily.
+    /// </summary>
+    public DateTime? IoDailyNotWholeFrom(string ioDaily)
+    {
+        if (!TimescaleSupport.IoSupersededDailyRollups.Any(p => string.Equals(p.IoDaily, ioDaily, StringComparison.Ordinal))
+            || !_ceilingsByView.TryGetValue(ioDaily, out var ceiling))
+        {
+            return null;
+        }
+
+        var hourly = TimescaleSupport.RollupCoverageProbeTargets.Single(t => string.Equals(t.View, ioDaily, StringComparison.Ordinal)).Source;
+        if (FloorOf(hourly) is not DateTime hoursStart)
+        {
+            return null;
+        }
+
+        var unsettled = IoDailyUnsettled.TryGetValue(ioDaily, out var ranges) ? ranges : [];
+        var hoursEnd = _ceilingsByView.TryGetValue(hourly, out var held) ? held : DateTime.MaxValue;
+        var end = ceiling.Date;
+        while (end.AddDays(-1) >= hoursStart && (hoursEnd < end || unsettled.Any(u => u.From < end && u.To > end.AddDays(-1))))
+        {
+            end = end.AddDays(-1);
+        }
+
+        return end < ceiling.Date ? end : null;
+    }
 
     /// <summary>
     /// The newest bucket holding a row in each legacy daily of <see cref="TimescaleSupport.SupersededDailyRollups"/>

@@ -223,7 +223,7 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
 
     private static string NewestRelation(string fromClause) => s_collectRelation.Matches(fromClause)[^1].Groups[1].Value;
 
-    private static DateTime? CeilingOf(string fromClause, RollupCoverage coverage) => coverage.CeilingOf(NewestRelation(fromClause));
+    private static DateTime? CeilingOf(string fromClause, RollupCoverage coverage) => coverage.WholeThrough(NewestRelation(fromClause));
 
     private static DateTime Floor(DateTime instant, TimeSpan grain) => instant.AddTicks(-(instant.Ticks % grain.Ticks));
 

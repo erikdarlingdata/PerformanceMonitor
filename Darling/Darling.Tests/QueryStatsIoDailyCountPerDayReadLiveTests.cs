@@ -81,7 +81,7 @@ public sealed class QueryStatsIoDailyCountPerDayReadLiveTests
 
     internal static async Task<string> StatementAsync(NpgsqlDataSource source, RetentionTier tier, DateTime start, CancellationToken ct)
     {
-        var coverage = await TimescaleSupport.DetectRollupCoverageAsync(source, await TimescaleSupport.DetectRollupsAsync(source, ct), ct);
+        var coverage = await QueryStatsIoDailyCountLiveTests.SettledCoverageAsync(source, ct);
         return DailySummarySql.RangeSqlFor(tier, coverage, start);
     }
 
@@ -187,6 +187,10 @@ public sealed class QueryStatsIoDailyCountPerDayReadLiveTests
                 await QueryStatsIoDailyCountLiveTests.SeedIoDailyAsync(connection, server, today.AddDays(-back), hash, Sales, ct);
             }
         }
+
+        /* Today is not over, so the hourly tier counts it from the io hourly. */
+        await QueryStatsIoDailyCountLiveTests.SeedIoHourlyAsync(connection, ServerA, today.AddHours(1), "0xH2", ct);
+        await QueryStatsIoDailyCountLiveTests.SeedIoHourlyAsync(connection, ServerB, today.AddHours(1), "0xH4", ct);
 
         /* Every other day but the empty one holds one hash for both servers, so the io daily alone answers each day the read returns. */
         var listed = perDay.Select(p => p.Back).Append(17).ToHashSet();

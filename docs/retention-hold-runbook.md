@@ -153,7 +153,8 @@ operator checking whether a hold has released will meet all of them:
 - `policy_retention` — one per retained tier (raw tables, hourly history rollups, the interval-dedup layers, the
   baselines). `scheduled = false` on one of these is the hold this runbook is about.
 - `policy_refresh_continuous_aggregate` — one per rollup; hourly ones on a fixed minute of the hour, daily ones on
-  TimescaleDB's finish-to-start scheduling.
+  TimescaleDB's finish-to-start scheduling. Two daily ones have a fixed start: `collect.query_stats_io_daily` at 01:34 UTC
+  and `collect.procedure_stats_io_daily` at 01:44 UTC.
 - `policy_compression` on a **raw hypertable** (`collect.query_stats`, `collect.wait_stats`, ...) — hourly tick,
   chunks older than 1 day, on the hourly phase grid's compression band.
 - `policy_compression` on a **continuous aggregate** (`collect.query_stats_hourly`, `collect.procedure_stats_daily`,
