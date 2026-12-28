@@ -2104,7 +2104,7 @@ export const POSTGRES_TABS = [
          own emptiness in its own words, which is what makes a permanently-empty panel informative rather
          than a defect. */
       tablePanel(
-        "Sampled Waits (pg_wait_sampling)",
+        "Sampled Waits",
         "get_pg_wait_sampling",
         { server, hours: ctx.hours, limit: 20 },
         "waits",

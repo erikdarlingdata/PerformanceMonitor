@@ -2903,3 +2903,9 @@ export function dbScopeChip(read, override) {
 export function ticksCarryUnit(labels) {
   return labels.some((l) => /\d\s+[A-Za-z%][A-Za-z%/]*$/.test(String(l).trim()));
 }
+
+/* #13855: an elapsed time ("dd hh:mm:ss.fff") with a day count of one or more gets its unit; other text is drawn as it is. */
+export function elapsedText(text) {
+  const m = /^(\d+) +(\d\d:\d\d:\d\d)/.exec(text || "");
+  return m && Number(m[1]) > 0 ? Number(m[1]) + " d " + m[2] : (text ?? "");
+}
