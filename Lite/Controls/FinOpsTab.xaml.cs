@@ -144,6 +144,7 @@ public partial class FinOpsTab : UserControl
         {
             ServerTimeHelper.DisplayModeChanged -= OnDisplayModeChanged;
             ServerTimeHelper.DisplayModeChanged += OnDisplayModeChanged;
+            if (_timesShownIn != ServerTimeHelper.CurrentDisplayMode) RedrawTimes(); // it can change while the tab is not shown
             ThemeManager.ThemeChanged -= OnThemeChanged;
             ThemeManager.ThemeChanged += OnThemeChanged;
             OnThemeChanged(ThemeManager.CurrentTheme); // the theme can change while the tab is not shown
@@ -1155,23 +1156,32 @@ public partial class FinOpsTab : UserControl
         FinOpsServerInventory.ReapplyCollectedMetrics(rows, overlay, readFailed);
     }
 
+    private TimeDisplayMode _timesShownIn = ServerTimeHelper.CurrentDisplayMode;
+
     /// <summary>The time display changed: the Server Inventory's Last Updated cells are computed text, so each loaded row raises
-    /// a change for it and the cells and the column's filter read the new mode together. The grid keeps its rows and selection.</summary>
+    /// a change for it and the cells and the column's filter read the new mode together. The grid keeps its rows and selection.
+    /// Storage Growth's databases and the drilled database's objects are read again for the times and days they name.</summary>
     private void OnDisplayModeChanged(object? sender, EventArgs e)
     {
         if (Dispatcher.CheckAccess())
         {
-            RedrawInventoryTimes();
+            RedrawTimes();
         }
         else
         {
-            Dispatcher.BeginInvoke(new Action(RedrawInventoryTimes));
+            Dispatcher.BeginInvoke(new Action(RedrawTimes));
         }
     }
 
-    private void RedrawInventoryTimes()
+    private void RedrawTimes()
     {
-        if (_storageGrowthNamesATime && GetSelectedServerId() is var serverId and not 0) _ = LoadStorageGrowthAsync(serverId);
+        _timesShownIn = ServerTimeHelper.CurrentDisplayMode;
+        if (GetSelectedServerId() is var serverId and not 0)
+        {
+            if (_storageGrowthNamesATime) _ = LoadStorageGrowthAsync(serverId);
+            if (_storageLevel != StorageDrillLevel.Parent) _ = LoadObjectGrowthAsync(serverId, _objDrillDb);
+        }
+
         if (_serverInventoryCache is not { } rows) return;
         foreach (var row in rows)
         {

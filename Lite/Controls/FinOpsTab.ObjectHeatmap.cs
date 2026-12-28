@@ -158,7 +158,7 @@ public partial class FinOpsTab : UserControl
         ReadParts[ObjectGrowthDetailGrid].Reading((databaseName, ObjectHeatmapWindowPicker.Value), (serverId, databaseName));
         var (level, drilled) = (_storageLevel, (GetSelectedServerId(), _objDrillDb));
         /* The index level is a drill of these rows and Back returns to them, so they bind behind it. */
-        bool Left() => (GetSelectedServerId(), _objDrillDb) != drilled || (_storageLevel != level && _storageLevel != StorageDrillLevel.Indexes);
+        bool Left() => (GetSelectedServerId(), _objDrillDb) != drilled || (_storageLevel != level && _storageLevel == StorageDrillLevel.Parent);
 
         try
         {
