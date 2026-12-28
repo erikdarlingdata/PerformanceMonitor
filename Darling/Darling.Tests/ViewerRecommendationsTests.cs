@@ -915,7 +915,8 @@ public sealed class ViewerRecommendationGroupingTests
     }
 
     /// <summary>#13879: the stored cards of a server whose last pass could not read most facts carry that pass's note. A later quiet pass or a pass
-    /// that stored its findings leaves none. A run on demand stores findings and no state, so its newer cards end the note too.</summary>
+    /// that stored its findings leaves none. A run on demand stores findings and no state, so its newer cards end the note too. A note stored
+    /// over a quiet pass keeps that pass's mark, and shows above the repeated statements found since.</summary>
     [Fact]
     public void StoredCards_CarryTheNoteOfAPassThatWasNoAllClear()
     {
@@ -926,7 +927,7 @@ public sealed class ViewerRecommendationGroupingTests
         Assert.Equal("most facts unread a copy", RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(false, "most facts unread", at), "a copy"));
         Assert.Equal("a copy", RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(false, null, at), "a copy"));
         Assert.Equal("a copy", RecommendationsViewModel.NoteAboveCards([], new AnalysisStateMarker(false, "most facts unread", at), "a copy"));
-        Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(false, "partly unread" + QuietPass.NoteMark, at), null));
+        Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(false, "", at), null));
         Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, new AnalysisStateMarker(true, "still collecting", at), null));
         Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, null, null));
 
@@ -934,6 +935,10 @@ public sealed class ViewerRecommendationGroupingTests
         var repeated = ViewerDataService.MapFindings([new AnalysisFinding { RootFactKey = SameStatementPileupDetector.RootFactKey, AnalysisTime = at }]);
         Assert.Equal("most facts unread", RecommendationsViewModel.NoteAboveCards(repeated, earlierPass, null));
         Assert.Null(RecommendationsViewModel.NoteAboveCards(rows, earlierPass, null));
+
+        var overAQuietPass = new AnalysisStateMarker(false, "most facts unread" + QuietPass.NoteMark, at.AddMinutes(-5));
+        Assert.Equal("most facts unread", RecommendationsViewModel.NoteAboveCards(repeated, overAQuietPass, null));
+        Assert.Equal("most facts unread a copy", RecommendationsViewModel.NoteAboveCards(repeated, overAQuietPass, "a copy"));
     }
 
     [Fact]
