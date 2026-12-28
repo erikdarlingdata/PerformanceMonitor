@@ -39,6 +39,9 @@ public static class QueryStoreFinishedIntervals
         /// <summary>#13437: the databases whose newest good read ended before <see cref="End"/>'s run, each group with the window of its own last read.</summary>
         public IReadOnlyList<Group> Late { get; init; } = [];
 
+        /// <summary>#13931: the compared databases with a time range in either period that collection skipped and the backfill has not read yet.</summary>
+        public IReadOnlyList<string> Skipped { get; init; } = [];
+
         /// <summary>#13437: the databases that no run read late enough to finish an interval of the range, so they are not compared.</summary>
         public IReadOnlyList<string> NotRead { get; init; } = [];
 
@@ -82,6 +85,7 @@ public static class QueryStoreFinishedIntervals
             !HasInterval ? NoIntervalText : Moved ? $"Compared up to {format(End)}, the end of the last finished Query Store interval that was collected." : "",
             LeftOutNote,
             LateNote,
+            SkippedNote,
         }.Where(s => s.Length > 0));
 
         /// <summary>#13437: how many databases the newest run did not read and what they are compared over, "" for none.</summary>
@@ -100,6 +104,46 @@ public static class QueryStoreFinishedIntervals
                 var count => $"{count} databases were not read late enough for this range and are not compared.",
             },
         }.Where(s => s.Length > 0));
+
+        /// <summary>#13931: how many compared databases have a skipped time range, "" for none.</summary>
+        public string SkippedNote => Skipped.Count switch
+        {
+            0 => "",
+            1 => "1 database has a skipped time range in this comparison, so its figures can be too low.",
+            var count => $"{count} databases have a skipped time range in this comparison, so their figures can be too low.",
+        };
+
+        /// <summary>
+        /// #13931: this window with <see cref="Skipped"/> filled from the skipped <paramref name="ranges"/>. A database counts when a range overlaps its own window, or
+        /// that window <paramref name="shiftDays"/> days earlier when that is over 0. <paramref name="picked"/>: the picked databases, null or empty for all.
+        /// </summary>
+        public Window WithSkipped(IEnumerable<(string Database, DateTime From, DateTime To)> ranges, int shiftDays, IReadOnlyCollection<string>? picked)
+        {
+            if (!HasInterval)
+            {
+                return this;
+            }
+
+            var window = this;
+            var notCompared = NotCompared;
+
+            bool Overlaps((string Database, DateTime From, DateTime To) range)
+            {
+                var own = window.Late.FirstOrDefault(group => group.Databases.Contains(range.Database));
+                var (start, end) = own is null ? (window.Start, window.End) : (own.Start, own.End);
+                return (range.From < end && range.To > start)
+                    || (shiftDays > 0 && range.From < end.AddDays(-shiftDays) && range.To > start.AddDays(-shiftDays));
+            }
+
+            return this with
+            {
+                Skipped =
+                [
+                    .. ranges.Where(range => (picked is not { Count: > 0 } || picked.Contains(range.Database)) && !notCompared.Contains(range.Database) && Overlaps(range))
+                        .Select(range => range.Database).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal),
+                ],
+            };
+        }
 
         /// <summary>How many databases are left out and how to compare them, "" for none.</summary>
         public string LeftOutNote => LeftOut.Count switch

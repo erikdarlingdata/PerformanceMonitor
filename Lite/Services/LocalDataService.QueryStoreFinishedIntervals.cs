@@ -63,7 +63,14 @@ public sealed partial class LocalDataService
             periods.Add(await PeriodAsync(start.AddDays(-shiftDays), before < start ? before : start));
         }
 
-        return QueryStoreFinishedIntervals.Resolve(start, end, newest, periods, lastReads, databaseNames);
+        var window = QueryStoreFinishedIntervals.Resolve(start, end, newest, periods, lastReads, databaseNames);
+        if (!window.HasInterval)
+        {
+            return window;
+        }
+
+        var skipped = await ReadQueryStoreHolesAsync(connection, serverId, start.AddDays(-Math.Max(shiftDays, 0)), end, databaseNames);
+        return window.WithSkipped(skipped.Select(hole => (hole.Database, hole.MarkFrom, hole.To)), shiftDays, databaseNames);
     }
 
     /// <summary>
@@ -292,10 +299,11 @@ SELECT state_key, state_value
 FROM collector_state
 WHERE server_id = $1
 AND   collector_name = $2
-AND   starts_with(state_key, $3)";
+AND   (starts_with(state_key, $3) OR starts_with(state_key, $4))";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.StateCollectorName });
         command.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.HoleKeyPrefix });
+        command.Parameters.Add(new DuckDBParameter { Value = QueryStoreBackfillState.LostKeyPrefix });
 
         var holes = new List<(string, DateTime, DateTime)>();
         using var reader = await command.ExecuteReaderAsync();

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using PerformanceMonitor.Collectors;
 using Xunit;
 
@@ -155,6 +156,42 @@ public sealed class QueryStoreBackfillHoleSetTests
         var hole = QueryStoreBackfillState.EncodeHole(FloorLimit.AddDays(-3), FloorLimit.AddHours(1));
 
         Assert.Null(QueryStoreBackfillState.RemoveDugRange(hole, FloorLimit, FloorLimit.AddHours(1), FloorLimit));
+    }
+
+    /// <summary>#13932: ranges are in hours from the first horizon, as "from:to". The cases: a hole across the floor, wholly below it, wholly
+    /// above it, a second slice after the floor moved on, a hole the slice did not touch, and a lost range past its keep time.</summary>
+    [Theory]
+    [InlineData(null, "-5:3", 2, 3, 0, "-5:0")]
+    [InlineData(null, "-9:-4", -100, 100, 0, "-9:-4")]
+    [InlineData(null, "1:6", 5, 6, 0, null)]
+    [InlineData("-5:0", "0:2", 1, 2, 1, "-5:1")]
+    [InlineData(null, "-5:3,-9:-7", 2, 3, 0, "-5:0")]
+    [InlineData("-9700:-9650", "-5:3", 2, 3, 0, "-5:0")]
+    public void ThePartOfADugHoleBelowTheFloor_IsLost(string? lost, string hole, int dugFrom, int dugTo, int floor, string? expected)
+    {
+        static string? Encode(string? ranges)
+        {
+            if (ranges is null)
+            {
+                return null;
+            }
+
+            var holes = new List<(DateTime FromUtc, DateTime ToUtc)>();
+            foreach (var range in ranges.Split(','))
+            {
+                var ends = range.Split(':');
+                holes.Add((
+                    FloorLimit.AddHours(int.Parse(ends[0], CultureInfo.InvariantCulture)),
+                    FloorLimit.AddHours(int.Parse(ends[1], CultureInfo.InvariantCulture))));
+            }
+
+            return QueryStoreBackfillState.EncodeHoles(holes);
+        }
+
+        Assert.Equal(
+            Encode(expected),
+            QueryStoreBackfillState.AddLost(
+                Encode(lost), Encode(hole), FloorLimit.AddHours(dugFrom), FloorLimit.AddHours(dugTo), FloorLimit.AddHours(floor)));
     }
 
     [Fact]

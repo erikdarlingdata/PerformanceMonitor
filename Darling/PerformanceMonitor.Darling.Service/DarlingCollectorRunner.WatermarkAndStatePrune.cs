@@ -301,30 +301,6 @@ DO UPDATE SET state_value = EXCLUDED.state_value, updated_at = EXCLUDED.updated_
     }
 
     /// <summary>
-    /// Deletes ONE collector_state key, the backfill worker's retirement path for a serviced or expired hole record (#2022).
-    /// Best-effort: a failed delete leaves the row and the worker's scan re-derives the same verdict next tick.
-    /// </summary>
-    public async Task DeleteCollectorStateKeyAsync(
-        int serverId, string collectorName, string stateKey, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
-            using var command = new NpgsqlCommand(
-                "DELETE FROM collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3", connection);
-            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.AddWithValue(collectorName);
-            command.Parameters.AddWithValue(stateKey);
-            await command.ExecuteNonQueryAsync(cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogDebug(ex, "Deleting collector state {Key} for {Collector} failed; next tick re-derives", stateKey, collectorName);
-        }
-    }
-
-    /// <summary>
     /// Retires a collector's per-database <c>collector_state</c> rows for databases absent from the server (#2188).
     /// $1 server_id, $2 collector, $3 key prefix, $4 newest <c>database_states</c> collection_time.
     /// <para>The existence list is <c>database_states</c> (unfiltered <c>sys.databases</c>), not the collector's filtered

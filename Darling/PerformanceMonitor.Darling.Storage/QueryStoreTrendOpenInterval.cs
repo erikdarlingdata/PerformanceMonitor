@@ -116,6 +116,14 @@ open_reads AS MATERIALIZED
     AND   starts_with(c.state_key, '{QueryStoreOpenIntervalState.WatermarkKeyPrefix}')
     AND   CASE WHEN c.state_value ~ '^[0-9]+$' AND length(c.state_value) <= 10 THEN to_timestamp(c.state_value::bigint) <= now() + interval '5 minutes' ELSE false END
 ),
+
+""" + HolesCte;
+
+    /// <summary>
+    /// The CTE <c>holes</c>, without WITH and without a comma after it: per database, the ranges a run skipped and the backfill has not read yet. $1 server,
+    /// $2 and $3 the range of the answer. A property, because <see cref="Ctes"/> is built before a static field declared after it.
+    /// </summary>
+    public static string HolesCte => $"""
 holes AS MATERIALIZED
 (
     /* #13927: per database, the ranges a run skipped and the backfill has not read yet, from the last run before the pause that read on from the hole's
@@ -134,7 +142,7 @@ holes AS MATERIALIZED
         CROSS JOIN LATERAL unnest(string_to_array(c.state_value, '{QueryStoreBackfillState.HoleSeparator}')) AS p(hole)
         WHERE c.server_id = $1
         AND   c.collector_name = '{QueryStoreBackfillState.StateCollectorName}'
-        AND   starts_with(c.state_key, '{QueryStoreBackfillState.HoleKeyPrefix}')
+        AND   (starts_with(c.state_key, '{QueryStoreBackfillState.HoleKeyPrefix}') OR starts_with(c.state_key, '{QueryStoreBackfillState.LostKeyPrefix}'))
     ) AS v
     LEFT JOIN LATERAL
     (

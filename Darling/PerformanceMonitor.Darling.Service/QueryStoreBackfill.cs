@@ -182,7 +182,7 @@ public sealed class QueryStoreBackfill
                 {
                     /* The whole hole sank below the horizon before it was serviced — expired, and
                        deliberately NOT dug after: the staging rule above. */
-                    await _runner.DeleteCollectorStateKeyAsync(server.ServerId, StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + databaseName, cancellationToken);
+                    await RetireDugHoleRangeAsync(server.ServerId, databaseName, DateTime.MinValue, floorLimit, floorLimit, cancellationToken);
                     continue;
                 }
 
@@ -410,7 +410,7 @@ public sealed class QueryStoreBackfill
                    scan services holes first. */
                 if (isHole)
                 {
-                    await RetireDugHoleRangeAsync(PooledState(server.ServerId), databaseName, sliceFloor, ceilingUtc, floorUtc, cancellationToken);
+                    await RetireDugHoleRangeAsync(server.ServerId, databaseName, sliceFloor, ceilingUtc, floorUtc, cancellationToken);
                 }
                 else
                 {
@@ -433,7 +433,7 @@ public sealed class QueryStoreBackfill
                for this range, and cheaper to record than to re-ask every tick. */
             if (isHole)
             {
-                await RetireDugHoleRangeAsync(PooledState(server.ServerId), databaseName, floorUtc, ceilingUtc, floorUtc, cancellationToken);
+                await RetireDugHoleRangeAsync(server.ServerId, databaseName, floorUtc, ceilingUtc, floorUtc, cancellationToken);
             }
             else
             {
@@ -524,7 +524,7 @@ public sealed class QueryStoreBackfill
 
     /// <summary>Takes the range a hole slice just dug out of the database's recorded holes and saves what is left, or
     /// deletes the key when nothing is (#9352). Reads the value as it is now, so a hole the live collector recorded
-    /// while the slice ran stays. Lite's twin is <c>RetireDugHoleRangeAsync</c>.</summary>
+    /// while the slice ran stays. The part below the floor is saved as lost. Lite's twin is <c>RetireDugHoleRangeAsync</c>.</summary>
     private static async Task RetireDugHoleRangeAsync(
         SliceStateAccess state, string databaseName, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc, CancellationToken cancellationToken)
     {
@@ -532,9 +532,15 @@ public sealed class QueryStoreBackfill
         var encoded = await state.Read(key, cancellationToken);
         if (encoded is null)
         {
-            /* A state read that fails returns no rows, and the slice's own hole key was there when the scan found it. Writing
-               nothing leaves the hole as it was, where deleting it would lose the backfill opportunity. */
+            /* The orphan prune can delete the key of a dropped database after the scan read it. */
             return;
+        }
+
+        var lostKey = QueryStoreBackfillState.LostKeyPrefix + databaseName;
+        var lost = QueryStoreBackfillState.AddLost(await state.Read(lostKey, cancellationToken), encoded, dugFromUtc, dugToUtc, floorUtc);
+        if (lost is not null)
+        {
+            await state.Save(lostKey, lost, cancellationToken);
         }
 
         var remaining = QueryStoreBackfillState.RemoveDugRange(encoded, dugFromUtc, dugToUtc, floorUtc);
@@ -548,20 +554,32 @@ public sealed class QueryStoreBackfill
         }
     }
 
-    /// <summary>How a slice reads and writes its <c>collector_state</c> keys: through the runner's own best-effort statements
-    /// (<see cref="PooledState"/>), or on the slice write's transaction (<see cref="TransactionState"/>, #9359).</summary>
+    /// <summary>The same in a transaction of its own, for a range that stores no rows. Best-effort: a fault leaves the hole and the lost
+    /// value as they were, so the hole goes only when its lost part is stored (#13932), and the next tick tries again.</summary>
+    private async Task RetireDugHoleRangeAsync(
+        int serverId, string databaseName, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.QueryStoreBackfill, cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await RetireDugHoleRangeAsync(TransactionState(serverId, connection, transaction), databaseName, dugFromUtc, dugToUtc, floorUtc, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogDebug(ex, "Retiring a query_store backfill hole of [{Database}] failed; next tick tries again", databaseName);
+        }
+    }
+
+    /// <summary>How a slice reads and writes its <c>collector_state</c> keys on a transaction (<see cref="TransactionState"/>, #9359).</summary>
     private sealed record SliceStateAccess(
         Func<string, CancellationToken, Task<string?>> Read,
         Func<string, string, CancellationToken, Task> Save,
         Func<string, CancellationToken, Task> Delete);
 
-    private SliceStateAccess PooledState(int serverId) => new(
-        async (key, token) => (await _runner.GetCollectorStateAsync(serverId, StateCollectorName, token)).TryGetValue(key, out var value) ? value : null,
-        (key, value, token) => SaveStateAsync(serverId, key, value, token),
-        (key, token) => _runner.DeleteCollectorStateKeyAsync(serverId, StateCollectorName, key, token));
-
-    /// <summary>The same three operations on the slice write's own connection and transaction. Unlike the pooled statements these
-    /// are not best-effort: a fault throws, which rolls the slice's rows back with it. The read locks the key's row, and the live
+    /// <summary>The three operations on a caller's connection and transaction. A fault throws, which rolls back everything the
+    /// transaction holds, the slice's rows too. The read locks the key's row, and the live
     /// collector's hole recorder reads the same row FOR UPDATE (<c>RecordQueryStoreBackfillHoleAsync</c>), so a hole it records
     /// during the commit window merges after this transaction and not under it.</summary>
     private static SliceStateAccess TransactionState(int serverId, NpgsqlConnection connection, NpgsqlTransaction transaction) => new(

@@ -438,6 +438,45 @@ public sealed class WebTopCompareByQueryLiveTests
     }
 
     /// <summary>
+    /// #13931: both halves have a note while a database has a skipped range in either period. The database is not named as left out, which would remove its
+    /// rows from the page, and its executions are as before.
+    /// </summary>
+    [Fact]
+    public async Task ASkippedRange_IsNotedInBothHalves_AndItsDatabaseStaysCompared()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the #13931 live test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await SteadyQueryStoreSeed.CreateAsync(baseConnectionString!, 60, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        var end = SteadyQueryStoreSeed.PickedEnd;
+
+        async Task AssertHalvesAsync(bool noted)
+        {
+            foreach (var days in new[] { 0, 1 })
+            {
+                await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+                var query = Query(SteadyQueryStoreSeed.ServerName, 4, end.AddDays(-days))
+                    + "&with_window_end=true&compare_shift_days=1&finished_shift_days=" + days.ToString(CultureInfo.InvariantCulture);
+                var half = JsonDocument.Parse(await TopRankingLiveTests.WebReadAsync(source, "get_query_store_top", query)).RootElement;
+                var row = Assert.Single(half.GetProperty("queries").EnumerateArray());
+                Assert.Equal(("d", 4L * SteadyQueryStoreSeed.Executions), (row.GetProperty("database_name").GetString(), row.GetProperty("execution_count").GetInt64()));
+                Assert.Equal(noted, half.TryGetProperty("left_out_note", out _));
+                Assert.False(half.TryGetProperty("left_out_databases", out var names) && names.GetArrayLength() > 0);
+            }
+        }
+
+        await AssertHalvesAsync(noted: false);
+        var skipped = SteadyQueryStoreSeed.OpenStart(60).AddHours(-2);
+        foreach (var from in new[] { skipped, skipped.AddDays(-1) })
+        {
+            await SteadyQueryStoreSeed.SkipAsync(connection, "d", (from, from.AddMinutes(50)), ct);
+            await AssertHalvesAsync(noted: true);
+        }
+    }
+
+    /// <summary>
     /// #13437: the halves of a steady query stay equal when the interval length changed after the range or between the two periods, and when the newest
     /// run failed to read its database. When collection began inside the baseline, the reply names where the first counted interval starts.
     /// </summary>
@@ -620,6 +659,11 @@ public sealed class WebTopCompareByQueryLiveTests
             Assert.Equal([expected, expected], counts);
             Assert.All(withFull, half => Assert.Equal(["full"], half.GetProperty("left_out_databases").EnumerateArray().Select(name => name.GetString())));
             Assert.All(withFull, half => Assert.Contains("1 database has no Query Store data", half.GetProperty("no_data_note").GetString(), StringComparison.Ordinal));
+
+            /* #13931: it has no figures, so its skipped range is not noted. */
+            await SteadyQueryStoreSeed.SkipAsync(connection, "full", (end.AddDays(-3), end), ct);
+            var (withSkip, _) = await CompareAsync();
+            Assert.Equal(withFull.Select(half => half.GetProperty("left_out_note").GetString()), withSkip.Select(half => half.GetProperty("left_out_note").GetString()));
         }
     }
 
