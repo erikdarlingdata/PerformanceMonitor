@@ -612,8 +612,8 @@ public partial class ViewerServerTab
     private List<TimeSliceBucket>? _blockingSlicerData;
 
     /// <summary>The loads and drags of each grid: an older one that finishes late writes nothing (#12948, #13502).</summary>
-    private readonly StripGridReads _blockedProcessReads = new();
-    private readonly StripGridReads _deadlockReads = new();
+    private readonly StripGridReads _blockedProcessReads;
+    private readonly StripGridReads _deadlockReads;
 
     private async Task LoadBlockingSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
@@ -621,7 +621,7 @@ public partial class ViewerServerTab
         var emptyNote = data.Count == 0 ? await note.Value : null;
         var runs = await EventStripRunsAsync(EventSeries.BlockingCollectors(data.Exists(b => b.FromSnapshots)), startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
-        if (!mine.OwnsStrip)
+        if (!mine.TakeStrip())
         {
             return;
         }
@@ -640,7 +640,7 @@ public partial class ViewerServerTab
         var emptyNote = data.Count == 0 ? await note.Value : null;
         var runs = await EventStripRunsAsync(["deadlocks"], startUtc, endUtc, data.Count, timer);
         /* A newer load owns the strip. */
-        if (!mine.OwnsStrip)
+        if (!mine.TakeStrip())
         {
             return;
         }
@@ -654,8 +654,12 @@ public partial class ViewerServerTab
     /// <summary>The slicer sends UTC bounds; the viewer's reads take naive UTC directly (no clock shift).</summary>
     private async void OnBlockingSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
+        if (!_blockedProcessReads.TryBeginPick(e.Carried, out var mine))
+        {
+            return;
+        }
+
         var timer = new ViewerLoadTimer();
-        var mine = _blockedProcessReads.BeginPick();
         try
         {
             var dataStartTask = _dataService.GetBlockedProcessReportsDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
@@ -704,8 +708,12 @@ public partial class ViewerServerTab
 
     private async void OnDeadlockSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
+        if (!_deadlockReads.TryBeginPick(e.Carried, out var mine))
+        {
+            return;
+        }
+
         var timer = new ViewerLoadTimer();
-        var mine = _deadlockReads.BeginPick();
         try
         {
             var dataStartTask = _dataService.GetDeadlocksDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);

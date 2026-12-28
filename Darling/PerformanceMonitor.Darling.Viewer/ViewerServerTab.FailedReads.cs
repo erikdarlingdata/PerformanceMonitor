@@ -292,6 +292,12 @@ public partial class ViewerServerTab
             if (read.IsCompletedSuccessfully)
             {
                 _anyAnswered = true;
+                /* A reload outside the tab's own refresh releases no earlier mark, and an answer without rows would keep its text. */
+                foreach (var fed in surfaces)
+                {
+                    tab.ReleaseMark(fed);
+                }
+
                 return true;
             }
 

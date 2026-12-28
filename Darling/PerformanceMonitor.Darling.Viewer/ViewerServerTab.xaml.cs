@@ -167,6 +167,8 @@ public partial class ViewerServerTab : UserControl
         _procStatsReads = new(() => CurrentComparisonChoice);
         _queryStoreReads = new(() => CurrentComparisonChoice);
         _activeQueriesReads = new(() => (CurrentComparisonChoice with { Compare = 0, Tag = null }, ActiveQueriesIncludeMonitor));
+        _blockedProcessReads = new(() => CurrentComparisonChoice with { Compare = 0, Tag = null });
+        _deadlockReads = new(() => CurrentComparisonChoice with { Compare = 0, Tag = null });
         /* #1319: seed the per-server database filter from the viewer registry (viewer-servers.json). */
         if (_serverStore != null)
         {
