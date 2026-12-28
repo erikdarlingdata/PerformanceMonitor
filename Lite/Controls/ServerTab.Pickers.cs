@@ -177,7 +177,7 @@ public partial class ServerTab : UserControl
         note.Visibility = names.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async System.Threading.Tasks.Task UpdateWaitStatsChartFromPickerAsync()
+    private async System.Threading.Tasks.Task DrawWaitStatsFromPickerAsync()
     {
         /* Bump a generation on entry; after each (now genuinely async) query, bail if a newer
            invocation has started — rapid checkbox toggling otherwise interleaves two runs and
@@ -272,15 +272,9 @@ public partial class ServerTab : UserControl
             ShowChartLegend(WaitStatsChart);
             WaitStatsChart.Refresh();
         }
-        catch (Exception ex) when (!ReadScope.IsCancelled)
+        catch (Exception) when (!ReadScope.IsCancelled && gen != _waitStatsPickerGen)
         {
-            /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
-            var status = PickerChartReadFailure.StatusText("wait-stats", ex, gen, _waitStatsPickerGen);
-            if (status is not null)
-            {
-                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, null);
-                ConnectionStatusText.Text = status;
-            }
+            /* A superseded run says nothing. The newest run's failure goes to UpdateWaitStatsChartFromPickerAsync. */
         }
     }
 
@@ -392,7 +386,7 @@ public partial class ServerTab : UserControl
 
     private int _memoryClerksPickerGen;
 
-    private async System.Threading.Tasks.Task UpdateMemoryClerksChartFromPickerAsync()
+    private async System.Threading.Tasks.Task DrawMemoryClerksFromPickerAsync()
     {
         var gen = ++_memoryClerksPickerGen;
         try
@@ -486,12 +480,9 @@ public partial class ServerTab : UserControl
                 MemoryClerksTopText.Text = "--";
             }
         }
-        catch (Exception ex) when (!ReadScope.IsCancelled)
+        catch (Exception) when (!ReadScope.IsCancelled && gen != _memoryClerksPickerGen)
         {
-            /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
-            var status = PickerChartReadFailure.StatusText("memory-clerks", ex, gen, _memoryClerksPickerGen);
-            if (status is not null)
-                ConnectionStatusText.Text = status;
+            /* A superseded run says nothing. The newest run's failure goes to UpdateMemoryClerksChartFromPickerAsync. */
         }
     }
 
@@ -675,7 +666,7 @@ public partial class ServerTab : UserControl
     /// interval of 0 plots NaN on a delta series, so a restart draws as a gap. A level ignores the interval. The Y
     /// ceiling ignores NaNs.
     /// </summary>
-    private async System.Threading.Tasks.Task UpdatePerfmonChartFromPickerAsync()
+    private async System.Threading.Tasks.Task<string?> UpdatePerfmonChartFromPickerAsync()
     {
         var gen = ++_perfmonPickerGen;
         try
@@ -684,11 +675,12 @@ public partial class ServerTab : UserControl
             var selected = _perfmonCounterItems.Where(i => i.IsSelected).Take(PickerLimits.PerfmonCounters).ToList();
 
             ClearChart(PerfmonChart);
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(PerfmonChart, null);
             _perfmonHover?.Clear();
             ApplyTheme(PerfmonChart);
             ShowNoLineNote(PerfmonNoteText, PickerLimits.NoCounterValueLead, []);
 
-            if (selected.Count == 0) { _chartHelper.RefreshNothingToPlotChart(PerfmonChart, _perfmonCounterListLoaded, _perfmonCounterItems.Count, "Perfmon", "counters", ""); return; } // #8644, #8647
+            if (selected.Count == 0) { _perfmonReadFailure = null; SayPickOutcome(PerfmonTabIndex, null); _chartHelper.RefreshNothingToPlotChart(PerfmonChart, _perfmonCounterListLoaded, _perfmonCounterItems.Count, "Perfmon", "counters", ""); return null; } // #8644, #8647
 
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
             double globalMax = 0;
@@ -697,8 +689,10 @@ public partial class ServerTab : UserControl
             var storedNoValue = false;
 
             // Batched fetch: one query for all selected counters (was an N+1 query-per-counter loop).
-            var trendsByCounter = await Task.Run(() => _dataService.GetPerfmonTrendsByCountersAsync(_serverId, selected.Select(s => s.DisplayName).ToList(), hoursBack, fromDate, toDate));
-            if (gen != _perfmonPickerGen) return;
+            var trendsByCounter = await StripReadAsync("PerfmonChart", fromDate, () => Task.Run(() => _dataService.GetPerfmonTrendsByCountersAsync(_serverId, selected.Select(s => s.DisplayName).ToList(), hoursBack, fromDate, toDate)));
+            if (gen != _perfmonPickerGen) return _perfmonReadFailure;
+            _perfmonReadFailure = null;
+            SayPickOutcome(PerfmonTabIndex, null);
 
             for (int i = 0; i < selected.Count; i++)
             {
@@ -741,7 +735,7 @@ public partial class ServerTab : UserControl
                     MarkAllZero(PerfmonChart);
                 }
                 else RefreshEmptyChart(PerfmonChart, "Perfmon", "");
-                return;
+                return null;
             }
 
             PerfmonChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
@@ -778,13 +772,15 @@ public partial class ServerTab : UserControl
             }
 
             PerfmonChart.Refresh();
+            return null;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
-            var status = PickerChartReadFailure.StatusText("perfmon", ex, gen, _perfmonPickerGen);
-            if (status is not null)
-                ConnectionStatusText.Text = status;
+            /* A newer pick owns the chart and the status line. */
+            if (gen != _perfmonPickerGen) return _perfmonReadFailure;
+            var failure = FailPerfmonChart("the Perfmon counters", ex);
+            SayPickOutcome(PerfmonTabIndex, failure);
+            return failure;
         }
     }
 }

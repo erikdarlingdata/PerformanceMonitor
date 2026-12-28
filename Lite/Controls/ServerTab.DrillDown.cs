@@ -167,7 +167,7 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex)
         {
-            if (FailQueriesLoad(ActiveQueriesSubTabIndex, mine, ActiveQueriesSlicer, ex) is { } failure) ShowReadError(failure);
+            if (FailQueriesLoad(ActiveQueriesSubTabIndex, mine, ActiveQueriesSlicer, ex) is { } failure) SayPickOutcome(QueriesTabIndex, failure);
             return;
         }
 
@@ -198,18 +198,26 @@ public partial class ServerTab : UserControl
         MainTabControl.SelectedIndex = BlockingTabIndex;
         BlockingSubTabControl.SelectedIndex = BlockedProcessReportsSubTabIndex;
         var mine = _blockedProcessReads.BeginLoad(fromDate, toDate);
-        var databases = SelectedDatabaseFilter;
-        var bprRead = await StripReadAsync("BlockedProcess", fromDate, () => Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, 0, fromDate, toDate, databases)));
-        if (!mine.TakeGrid()) return;
-        _blockedProcessFilterMgr!.UpdateData(bprRead.Rows);
-        /* The drill window is the naive-UTC pair GetDrillWindow built (#4766), which the grid read above took as it is: the
-           banner follows it, so it stops describing the last range read (#4966). */
-        await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, fromDate, toDate, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: mine);
-        if (!mine.IsNewest) return;
-        await ShowBlockedProcessGridNoteAsync(bprRead.Rows.Count, (fromDate, toDate));
-        /* #12948: the strip carries the grid's empty text. #13019: it is read with rows too, for a drill that no
-           later load follows. */
-        await LoadBlockingSlicerAsync(mine);
+        try
+        {
+            var databases = SelectedDatabaseFilter;
+            var bprRead = await StripReadAsync("BlockedProcess", fromDate, () => Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, 0, fromDate, toDate, databases)));
+            if (!mine.TakeGrid()) return;
+            EndBlockingFailure(BlockedProcessReportsSubTabIndex, bprRead.Rows.Count, NoBlockedProcessReportsText);
+            _blockedProcessFilterMgr!.UpdateData(bprRead.Rows);
+            /* The drill window is the naive-UTC pair GetDrillWindow built (#4766), which the grid read above took as it is: the
+               banner follows it, so it stops describing the last range read (#4966). */
+            await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, fromDate, toDate, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: mine);
+            if (!mine.IsNewest) return;
+            await ShowBlockedProcessGridNoteAsync(bprRead.Rows.Count, (fromDate, toDate), mine);
+            /* #12948: the strip carries the grid's empty text. #13019: it is read with rows too, for a drill that no
+               later load follows. */
+            if (await LoadBlockingSlicerAsync(mine) is { } stripFailure) SayPickOutcome(BlockingTabIndex, stripFailure);
+        }
+        catch (Exception ex)
+        {
+            if (FailBlockingLoad(BlockedProcessReportsSubTabIndex, mine, ex) is { } failure) SayPickOutcome(BlockingTabIndex, failure);
+        }
     }
 
     private async void OnDeadlockDrillDown(DateTime time)
@@ -220,16 +228,23 @@ public partial class ServerTab : UserControl
         MainTabControl.SelectedIndex = BlockingTabIndex;
         BlockingSubTabControl.SelectedIndex = DeadlocksSubTabIndex;
         var mine = _deadlockReads.BeginLoad(fromDate, toDate);
-        var dlr = await StripReadAsync("Deadlock", fromDate, () => Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, 0, fromDate, toDate)));
-        var details = await ParseDeadlocksOffUiThreadAsync(dlr);
-        if (!mine.TakeGrid()) return;
-        var ownText = PerformanceMonitor.Ui.EmptyState.GetText(DeadlockGrid) ?? PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks;
-        _deadlockFilterMgr!.UpdateData(details);
-        /* Same as OnBlockingDrillDown (#4966): the banner follows the drill window's UTC pair. */
-        await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, fromDate, toDate, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: mine);
-        if (!mine.IsNewest) return;
-        await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, ownText, (fromDate, toDate));
-        await LoadDeadlockSlicerAsync(mine);
+        try
+        {
+            var dlr = await StripReadAsync("Deadlock", fromDate, () => Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, 0, fromDate, toDate)));
+            var (details, ownText) = await ParseDeadlocksOffUiThreadAsync(dlr);
+            if (!mine.TakeGrid()) return;
+            EndBlockingFailure(DeadlocksSubTabIndex, details.Count, ownText);
+            _deadlockFilterMgr!.UpdateData(details);
+            /* Same as OnBlockingDrillDown (#4966): the banner follows the drill window's UTC pair. */
+            await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, fromDate, toDate, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: mine);
+            if (!mine.IsNewest) return;
+            await ShowWatchedGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, ownText, (fromDate, toDate), () => mine.IsNewest);
+            if (await LoadDeadlockSlicerAsync(mine) is { } stripFailure) SayPickOutcome(BlockingTabIndex, stripFailure);
+        }
+        catch (Exception ex)
+        {
+            if (FailBlockingLoad(DeadlocksSubTabIndex, mine, ex) is { } failure) SayPickOutcome(BlockingTabIndex, failure);
+        }
     }
 
     private async void OnHeatmapDrillDown(DateTime bucketTimeUtc)
@@ -252,7 +267,7 @@ public partial class ServerTab : UserControl
         }
         catch (Exception ex)
         {
-            if (FailQueriesLoad(ActiveQueriesSubTabIndex, mine, ActiveQueriesSlicer, ex) is { } failure) ShowReadError(failure);
+            if (FailQueriesLoad(ActiveQueriesSubTabIndex, mine, ActiveQueriesSlicer, ex) is { } failure) SayPickOutcome(QueriesTabIndex, failure);
             return;
         }
 
