@@ -102,6 +102,14 @@ public sealed class PgTimelinePageTests
         Assert.DoesNotContain("failed", r.GetProperty("eventsFailedPart").GetString(), System.StringComparison.Ordinal);
     }
 
+    /// <summary>#13957: only a sampler's answer is called sampled. Measured, failed and unread are not.</summary>
+    [Fact]
+    public void TheWaitStrip_IsCalledSampled_OnlyWhenASamplerAnswered()
+    {
+        Assert.Equal(new[] { "Sampled wait load by class", "Wait load by class", "Wait load by class", "Wait load by class" },
+            Strings(Run().GetProperty("waitTitles")));
+    }
+
     /// <summary>#13553: the wait load starts where the sampler changed inside the window, and the strip names that time.</summary>
     [Fact]
     public void TheWaitStrip_NamesWhereTheSamplerChanged_AndSaysNothingWithoutAChange()

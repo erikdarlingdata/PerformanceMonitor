@@ -23,8 +23,10 @@ internal static class PgTimelineModel
 {
     /// <summary>One read's answer. <paramref name="Status"/> is the sentence that stands in for it (null when the read has rows, or has
     /// nothing to say beyond the row's own quiet line). <paramref name="Truncated"/> means rows were cut by the read's cap.
-    /// <paramref name="SamplerChangedAtUtc"/> is where the wait sampler changed inside the window, which is where the wait load starts.</summary>
-    internal sealed record Read<T>(IReadOnlyList<T> Rows, string? Status = null, bool Truncated = false, DateTime? SamplerChangedAtUtc = null);
+    /// <paramref name="SamplerChangedAtUtc"/> is where the wait sampler changed inside the window, which is where the wait load starts.
+    /// <paramref name="Sampled"/> means a wait sampler fed the read; false while it is not known.</summary>
+    internal sealed record Read<T>(IReadOnlyList<T> Rows, string? Status = null, bool Truncated = false, DateTime? SamplerChangedAtUtc = null,
+        bool Sampled = false);
 
     internal sealed record Reads(
         Read<DarlingPgTrendReader.PgWaitLoadBucket> Waits,
@@ -92,7 +94,7 @@ internal static class PgTimelineModel
         var checkpoints = reads.Checkpoints.Rows;
         var strips = new List<Strip>
         {
-            MakeStrip("waits", "Sampled wait load by class", "ms/sec", reads.Waits.Status, "wait load", waits)
+            MakeStrip("waits", reads.Waits.Sampled ? "Sampled wait load by class" : "Wait load by class", "ms/sec", reads.Waits.Status, "wait load", waits)
                 with { SamplerChangedAtUtc = reads.Waits.SamplerChangedAtUtc },
             MakeStrip("cpu", "CPU", "%", reads.Cpu.Status, "instance CPU",
                 [new("CPU", "#2eaef1", Timed(reads.Cpu.Rows, r => r.SampleTimeUtc, r => r.CpuPercent))], max: 100),
