@@ -144,8 +144,22 @@ public partial class FinOpsTab : UserControl
         {
             ServerTimeHelper.DisplayModeChanged -= OnDisplayModeChanged;
             ServerTimeHelper.DisplayModeChanged += OnDisplayModeChanged;
+            ThemeManager.ThemeChanged -= OnThemeChanged;
+            ThemeManager.ThemeChanged += OnThemeChanged;
+            OnThemeChanged(ThemeManager.CurrentTheme); // the theme can change while the tab is not shown
         };
-        Unloaded += (_, _) => ServerTimeHelper.DisplayModeChanged -= OnDisplayModeChanged;
+        Unloaded += (_, _) =>
+        {
+            ServerTimeHelper.DisplayModeChanged -= OnDisplayModeChanged;
+            ThemeManager.ThemeChanged -= OnThemeChanged;
+        };
+    }
+
+    /// <summary>#13798: the version store chart takes the colours of the theme in force. Its data, limits and ticks stay.</summary>
+    private void OnThemeChanged(string _)
+    {
+        ChartStyle.Restyle(PvsTrendChart);
+        PvsTrendChart.Refresh();
     }
 
     /// <summary>
@@ -1104,6 +1118,7 @@ public partial class FinOpsTab : UserControl
         }
 
         PvsTrendChart.Plot.Axes.DateTimeTicksBottomUtc(displayZone);
+        ChartStyle.ReapplyAxisColors(PvsTrendChart); // #13798: the time axis is a new one, in the library's colours
         PvsTrendChart.Plot.Axes.AutoScale();
         PvsTrendChart.Plot.YLabel("MB");
         _chartHelper.ShowChartLegend(PvsTrendChart); // #8086: beside or under the plot, never over it

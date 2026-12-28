@@ -831,7 +831,7 @@ internal static class ChartLayoutProbe
         return fallback;
     }
 
-    /// <summary>Calls the render methods of a tab that <paramref name="isRenderMethod"/> picks, with made-up arguments. <paramref name="argumentFor"/> gets each parameter's type and, for a date, how many dates came before it. Each is called, and the ones that threw are returned by name.</summary>
+    /// <summary>Calls the render methods of a tab that <paramref name="isRenderMethod"/> picks, with made-up arguments. <paramref name="argumentFor"/> gets each parameter's type and, for a date, how many dates came before it. Where it gives null, a parameter's own default value is passed. Each is called, and the ones that threw are returned by name.</summary>
     public static (List<string> Fed, List<string> Failed) FeedRenderMethods(
         object tab, Func<MethodInfo, bool> isRenderMethod, Func<Type, int, object?> argumentFor)
     {
@@ -848,6 +848,12 @@ internal static class ChartLayoutProbe
             {
                 var isDate = (Nullable.GetUnderlyingType(parameters[i].ParameterType) ?? parameters[i].ParameterType) == typeof(DateTime);
                 args[i] = argumentFor(parameters[i].ParameterType, isDate ? dates++ : -1);
+                if (args[i] is null && parameters[i].HasDefaultValue)
+                {
+                    args[i] = parameters[i].DefaultValue;
+                    continue;
+                }
+
                 ok = args[i] is not null || Nullable.GetUnderlyingType(parameters[i].ParameterType) is not null;
             }
 

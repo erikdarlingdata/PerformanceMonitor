@@ -448,20 +448,19 @@ public partial class TimeRangeSlicerControl : UserControl
         // Overlay dots (per-item highlight from grid selection)
         if (_overlayData != null && _overlayData.Count >= 1)
         {
-            var overlayMax = _overlayData.Max(d => d.Value);
+            /* #13798: the strip ends where the loaded range does, which can be inside the last bucket or at its far edge. */
+            var shown = _overlayData.Where(d => d.TimeUtc >= DataStartUtc && d.TimeUtc <= DataEndUtc).ToList();
+            var overlayMax = shown.Count > 0 ? shown.Max(d => d.Value) : 0;
             if (overlayMax <= 0) overlayMax = 1;
 
             var dotBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#FF6F00"));
-            var firstBucket = _data[0].BucketTime;
-            var lastBucket = _data[^1].BucketTime;
-            foreach (var pt in _overlayData)
+            foreach (var pt in shown)
             {
-                if (pt.TimeUtc < firstBucket || pt.TimeUtc > lastBucket) continue;
                 var norm = NormAtUtc(pt.TimeUtc);
                 var ox = norm * w;
                 var oy = Math.Clamp(chartBottom - (pt.Value / overlayMax) * chartHeight, chartTop, chartBottom);
                 var dot = new Ellipse { Width = 5, Height = 5, Fill = dotBrush };
-                Canvas.SetLeft(dot, ox - 2.5);
+                Canvas.SetLeft(dot, Math.Clamp(ox - 2.5, 0, Math.Max(0, w - dot.Width)));
                 Canvas.SetTop(dot, oy - 2.5);
                 SlicerCanvas.Children.Add(dot);
             }

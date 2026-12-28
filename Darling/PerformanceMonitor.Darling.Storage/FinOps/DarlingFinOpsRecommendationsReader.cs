@@ -434,6 +434,8 @@ AND   p.create_date > (SELECT capture_time FROM config)";
            memory right-sizing rows. They take the roles of the utilization read, as the Utilization verdict does (#13432), and this newest
            collected role, set by rule 1, only when that read has no row. */
         var isAgSecondary = false;
+        /* #13799: rule 7 gives no row on an edition with nothing to save. Null while unread. */
+        string? serverEdition = null;
 
         // 1. Enterprise feature / license audit (collected server_properties + database_config.is_encrypted).
         try
@@ -443,6 +445,7 @@ AND   p.create_date > (SELECT capture_time FROM config)";
             if (facts is { } f)
             {
                 isAgSecondary = ProvisioningVerdict.IsSecondaryReplicaRole(f.AgReplicaRole);
+                serverEdition = f.Edition;
                 var isEnterprise = FinOpsRecommendationFigures.EditionNeedsLicensingAdvice(f.Edition);
 
                 // TDE is only the deciding factor on pre-2019 Enterprise — read the config snapshot just then.
@@ -623,7 +626,7 @@ AND   p.create_date > (SELECT capture_time FROM config)";
                 (await GetDatabaseEncryptionFactsAsync(dataSource, serverId, commandTimeoutSeconds, cancellationToken))
                     .Select(r => r.DatabaseName).Where(name => !AgReplicaScope.IsSkipped(secondaryDatabases, name)
                         && !CurrentDatabaseScope.IsDropped(currentDatabases, name)));
-            var devTestRecommendation = FinOpsRecommendationFigures.DevTest(devDbs);
+            var devTestRecommendation = FinOpsRecommendationFigures.DevTest(devDbs, serverEdition);
             if (devTestRecommendation != null)
                 recommendations.Add(devTestRecommendation);
         }

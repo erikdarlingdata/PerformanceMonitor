@@ -280,6 +280,9 @@ AND   collection_time >= $2";
            last week still has rows; the live-query rules (1, 4, 5, 7) are current by construction. */
         var currentDatabases = await GetCurrentDatabasesAsync(serverId);
 
+        /* #13799: rule 7 gives no row on an edition with nothing to save. Null while unread. */
+        string? serverEdition = null;
+
         // 1. Enterprise feature usage audit (live SQL query)
         try
         {
@@ -298,6 +301,7 @@ AND   collection_time >= $2";
                 edition = editionReader.IsDBNull(0) ? "" : editionReader.GetString(0);
                 majorVersion = editionReader.IsDBNull(1) ? 0 : editionReader.GetInt32(1);
             }
+            serverEdition = edition;
 
             if (EditionNeedsLicensingAdvice(edition))
             {
@@ -788,17 +792,15 @@ AND   database_id > 4", sqlConn);
             }
             devDbs = AgReplicaScope.WithoutSecondaries(devDbs, secondary);
 
-            if (devDbs.Count > 0)
+            if (devDbs.Count > 0 && DevTestDatabaseAdvice.Applies(serverEdition))
             {
                 recommendations.Add(new RecommendationRow
                 {
                     Category = "Environment",
                     Severity = "Medium",
                     Confidence = "Low",
-                    Finding = $"{CountText.Plural(devDbs.Count, "possible dev/test database")} on production server",
-                    Detail = $"Databases matching dev/test patterns: {string.Join(", ", devDbs.Take(10))}" +
-                             (devDbs.Count > 10 ? $" and {devDbs.Count - 10} more" : "") +
-                             ". If these are non-production workloads, consider moving to a lower-cost tier or separate server."
+                    Finding = DevTestDatabaseAdvice.Finding(devDbs.Count),
+                    Detail = DevTestDatabaseAdvice.Detail(devDbs)
                 });
             }
         }

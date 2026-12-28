@@ -71,7 +71,7 @@ public sealed class FactThresholdsTests
     {
         var expected =
             "    COUNT(DISTINCT CASE WHEN v.max_dop > 8\n" +
-            "                         AND (m.value_in_use IS NULL OR m.value_in_use = 0 OR v.max_dop <= m.value_in_use)\n" +
+            "                         AND (m.value_in_use IS NULL OR (m.value_in_use = 0 AND (s.scheduler_limit IS NULL OR v.max_dop <= s.scheduler_limit)) OR v.max_dop <= m.value_in_use)\n" +
             "                        THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS high_dop_queries,";
 
         Assert.Equal(expected, QueryHighDopSignature.HighDopQueriesCountSql);

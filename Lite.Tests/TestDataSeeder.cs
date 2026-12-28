@@ -1668,7 +1668,7 @@ VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)";
             cmd.Parameters.Add(new DuckDBParameter { Value = TestServerId });
             cmd.Parameters.Add(new DuckDBParameter { Value = TestServerName });
             cmd.Parameters.Add(new DuckDBParameter { Value = $"0xHDOP{i:D4}" });
-            cmd.Parameters.Add(new DuckDBParameter { Value = 16 + (i % 16) }); // DOP > 8
+            cmd.Parameters.Add(new DuckDBParameter { Value = 9 + (i % 8) }); // DOP > 8, within the 16 CPUs the scenarios seed
             cmd.Parameters.Add(new DuckDBParameter { Value = execsPerQuery });
             cmd.Parameters.Add(new DuckDBParameter { Value = execsPerQuery * 200_000L });
             cmd.Parameters.Add(new DuckDBParameter { Value = execsPerQuery * 50_000L });

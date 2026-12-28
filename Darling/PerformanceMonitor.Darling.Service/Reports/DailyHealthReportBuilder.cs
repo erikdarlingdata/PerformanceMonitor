@@ -68,10 +68,10 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
         var lowDiskPercent = settings?.LowDiskThresholdPercent ?? 10;
         var lowDiskGb = settings?.LowDiskThresholdGb ?? 5;
 
-        /* #8570: the fleet cards, the alert counts, the failed jobs and the disk snapshot are independent reads, so they run together,
+        /* #8570: the fleet cards, the alert counts, the failed jobs, the disk snapshot and the fixed drives are independent reads, so they run together,
            each its own command on its own pooled connection, and the build waits on the slowest rather than their sum. The failed-jobs
            read takes the enabled servers' ids from the registry rather than from the cards, so it need not wait for the fleet read; the
-           cards are built for the same enabled servers, read a moment later, and each card looks up only its own server's jobs. All four
+           cards are built for the same enabled servers, read a moment later, and each card looks up only its own server's jobs. All
            are awaited before any is used, so a failed read never leaves another running past the build. */
         var serverIds = await _readEnabledServerIds(ct).ConfigureAwait(false);
         var fleetRead = DarlingFleetReader.GetFleetOverviewAsync(
@@ -79,11 +79,13 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
         var alertsRead = ReadAlertCountsAsync(start, end, ct);
         var jobsRead = ReadFailedJobsAsync(start, end, serverIds, ct);
         var disksRead = ReadVolumesAsync(start, end, ct);
-        await Task.WhenAll(fleetRead, alertsRead, jobsRead, disksRead).ConfigureAwait(false);
+        var drivesRead = ReadFixedDrivesAsync(start, end, ct);
+        await Task.WhenAll(fleetRead, alertsRead, jobsRead, disksRead, drivesRead).ConfigureAwait(false);
         var fleet = await fleetRead.ConfigureAwait(false);
         var alertsByServer = await alertsRead.ConfigureAwait(false);
         var jobsByServer = await jobsRead.ConfigureAwait(false);
         var disks = await disksRead.ConfigureAwait(false);
+        AddFixedDrives(disks, await drivesRead.ConfigureAwait(false));
 
         /* A server enabled between the id read and the fleet read has a card that the jobs read did not include. Its jobs are read
            here, so every card's job section comes from a read that asked for its server. */
@@ -197,7 +199,9 @@ internal sealed class DailyHealthReportBuilder : IDailyHealthReportSource
             if (volumes is not null)
             {
                 lowDisk = AlertContextBuilders.GetBreachedVolumes(volumes, lowDiskPercent, lowDiskGb)
-                    .Select(v => new DailyHealthLowDisk(v.MountPoint, v.FreeGb, v.TotalMb / 1024.0, v.FreePercent))
+                    .Select(v => v.SizeUnknown
+                        ? new DailyHealthLowDisk(v.MountPoint, v.FreeGb, TotalGb: null, FreePercent: null)
+                        : new DailyHealthLowDisk(v.MountPoint, v.FreeGb, v.TotalMb / 1024.0, v.FreePercent))
                     .ToList();
             }
         }
@@ -241,6 +245,25 @@ AND   d.collection_time <= $2
 AND   " + VolumeKey.Sql + @" IS NOT NULL
 AND   d.volume_total_mb > 0
 GROUP BY d.server_id, " + VolumeKey.Sql + @"";
+
+    /// <summary>Each server's fixed drives, with or without database files, at its newest run inside the period (#13309).</summary>
+    internal const string PeriodFixedDrivesSql = @"
+WITH newest AS (
+    SELECT server_id, MAX(collection_time) AS collection_time
+    FROM fixed_drive_stats
+    WHERE collection_time >= $1
+    AND   collection_time <= $2
+    GROUP BY server_id
+)
+SELECT
+    d.server_id,
+    d.drive_path,
+    d.free_mb,
+    d.collection_time
+FROM fixed_drive_stats AS d
+JOIN newest AS n ON n.server_id = d.server_id AND n.collection_time = d.collection_time
+WHERE d.free_mb IS NOT NULL
+ORDER BY d.server_id, d.free_mb, d.drive_path";
 
     /// <summary>
     /// The period's alert counts per (server, metric): $1 window start, $2 window end (naive UTC), $3 the report's own delivery row,
@@ -483,5 +506,44 @@ ORDER BY jh.server_id, lower(jh.job_name), jh.run_datetime DESC, jh.instance_id 
         }
 
         return result;
+    }
+
+    private async Task<List<(int ServerId, VolumeFreeSpaceInfo Drive)>> ReadFixedDrivesAsync(DateTime start, DateTime end, CancellationToken ct)
+    {
+        var result = new List<(int, VolumeFreeSpaceInfo)>();
+        await using var command = _postgres.CreateCommand(PeriodFixedDrivesSql);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddTimestamp(command, start);
+        DarlingMcpReadParameters.AddTimestamp(command, end);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            result.Add((reader.GetInt32(0), new VolumeFreeSpaceInfo
+            {
+                MountPoint = reader.GetString(1),
+                FreeMb = (double)reader.GetDecimal(2),
+                SizeUnknown = true,
+                NewestSampleUtc = DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc),
+            }));
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Adds each drive that holds no database files to its server's volumes, by the Volume Free Space alert's rules (#13309): a server
+    /// with no volume gets no drive, because nothing then says which drives hold files.
+    /// </summary>
+    private static void AddFixedDrives(
+        Dictionary<int, List<VolumeFreeSpaceInfo>> volumesByServer, List<(int ServerId, VolumeFreeSpaceInfo Drive)> drives)
+    {
+        foreach (var server in drives.GroupBy(d => d.ServerId, d => d.Drive))
+        {
+            if (volumesByServer.TryGetValue(server.Key, out var volumes))
+            {
+                var volumePaths = volumes.ConvertAll(v => v.MountPoint);
+                volumes.AddRange(server.Where(d => !VolumeExclusions.IsExcluded(d.MountPoint, volumePaths)));
+            }
+        }
     }
 }

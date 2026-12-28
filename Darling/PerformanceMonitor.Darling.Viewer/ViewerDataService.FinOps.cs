@@ -378,6 +378,12 @@ public sealed class ApplicationConnectionRow
         ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, rowClock ?? ViewerTimeHelper.ActiveServerClock);
 }
 
+/// <summary>A fixed drive with no database files (Database Sizes sub-tab). SQL Server reports its free space only.</summary>
+public sealed record FixedDriveRow(string DrivePath, decimal FreeMb, DateTime CollectionTimeUtc)
+{
+    public string TotalSize => "Not reported";
+}
+
 /// <summary>Per-file database size + growth config (Database Sizes sub-tab).</summary>
 public sealed class DatabaseSizeRow
 {

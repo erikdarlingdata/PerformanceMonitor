@@ -315,7 +315,7 @@ public static class ContextMenuHelper
                         if (plottable is ScottPlot.Plottables.Scatter scatter)
                         {
                             var seriesName = scatter.LegendText ?? $"Series{seriesIndex}";
-                            var points = scatter.Data.GetScatterPoints();
+                            var points = PerformanceMonitor.Ui.EventSeries.DataPoints(scatter);
 
                             foreach (var point in points)
                             {

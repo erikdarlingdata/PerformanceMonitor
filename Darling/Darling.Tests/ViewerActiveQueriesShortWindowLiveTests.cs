@@ -33,12 +33,12 @@ public sealed class ViewerActiveQueriesShortWindowLiveTests
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     private static async Task InsertAsync(NpgsqlConnection connection, DateTime at, int session, int blockedBy, string text, CancellationToken ct,
-        string database = "AppDb", string program = "Orders.Api") =>
+        string database = "AppDb", string program = "Orders.Api", string? wait = null) =>
         await DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO query_snapshots (collection_id, collection_time, server_id, server_name, session_id, database_name, elapsed_time_formatted, query_text, status, blocking_session_id, wait_type, wait_time_ms, cpu_time_ms, total_elapsed_time_ms, reads, writes, logical_reads, granted_query_memory_gb, transaction_isolation_level, dop, parallel_worker_count, login_name, host_name, program_name, open_transaction_count, request_id)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)",
             CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, session, database, "00 00:05:00.000",
-            text, "suspended", blockedBy, blockedBy > 0 ? "LCK_M_S" : null, 0L, 10L, 300000L, 100L, 0L, 2000L, 0.5m, "Read Committed", 1, 0, "sa", "APP01", program, 1, 0);
+            text, "suspended", blockedBy, wait ?? (blockedBy > 0 ? "LCK_M_S" : null), 0L, 10L, 300000L, 100L, 0L, 2000L, 0.5m, "Read Committed", 1, 0, "sa", "APP01", program, 1, 0);
 
     private static async Task<NpgsqlConnection> OpenAndResetAsync(string cs, CancellationToken ct)
     {
@@ -123,6 +123,55 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
         }
     }
+
+    /// <summary>#13804: the strip's sums are the grid's rows, whatever the picked databases and the monitor switch, and the wait drill-down takes those sessions too.</summary>
+    [Fact]
+    public Task TheStripAndTheWaitDrillDown_TakeTheGridsSessions() => WithViewerAsync(async (connection, viewer, at, ct) =>
+    {
+        await InsertAsync(connection, at, 60, 0, "waitfor delay '00:10:00'", ct, wait: "WAITFOR");
+        await InsertAsync(connection, at, 61, 60, "SELECT 1", ct, database: "OtherDb");
+        await InsertAsync(connection, at, 62, 0, "WAITFOR DELAY '00:10:00'", ct, wait: "WAITFOR");
+        await InsertAsync(connection, at, 63, 0, "SELECT 2", ct);
+        await InsertAsync(connection, at, 64, 0, "waitfor delay '00:10:00'", ct, database: "OtherDb", wait: "WAITFOR");
+        await InsertAsync(connection, at, 65, 0, "SELECT 3", ct, program: MonitorApplicationNames.Darling);
+        await InsertAsync(connection, at.AddMinutes(-1), 60, 0, "WAITFOR DELAY '00:10:00'", ct, wait: "WAITFOR");
+        var (start, end) = (at.AddMinutes(-30), at.AddMinutes(1));
+
+        foreach (var (databases, includeMonitor, expected) in new (string[]?, bool, int[])[]
+        {
+            (null, false, [60, 61, 63]),
+            (null, true, [60, 61, 63, 65]),
+            (["AppDb"], false, [60, 63]),
+        })
+        {
+            var (total, grid) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, start, end, databases, ct, includeMonitor);
+            var strip = await viewer.GetActiveQuerySlicerDataAsync(ServerId, start, end, databases, ct, includeMonitor);
+            Assert.Equal(expected, grid.Select(r => r.SessionId).Order());
+            Assert.Equal(total, strip.Sum(b => b.SessionCount));
+            Assert.Equal(grid.Sum(r => r.TotalElapsedTimeMs), strip.Sum(b => b.TotalElapsed));
+            Assert.Equal(grid.Sum(r => r.LogicalReads), strip.Sum(b => b.TotalLogicalReads));
+        }
+
+        Assert.Equal(60, Assert.Single(await viewer.GetQuerySnapshotsByWaitTypeAsync(ServerId, "WAITFOR", start, end, cancellationToken: ct)).SessionId);
+    });
+
+    /// <summary>#13797: the WAITFOR rule reads any letter case, in the grid read and the latest-snapshot read.</summary>
+    [Fact]
+    public Task WaitforInAnyCase_DropsTheIdleShells_AndKeepsTheHead() => WithViewerAsync(async (connection, viewer, at, ct) =>
+    {
+        await InsertAsync(connection, at, 60, 0, "waitfor delay '00:10:00'", ct);
+        await InsertAsync(connection, at, 61, 60, "SELECT 1", ct);
+        await InsertAsync(connection, at, 62, 0, "waitfor delay '00:10:00'", ct);
+        await InsertAsync(connection, at, 63, 0, "SELECT 2", ct);
+        await InsertAsync(connection, at, 64, 0, "WaitFor Delay '00:10:00'", ct);
+        await InsertAsync(connection, at, 65, 0, "WAITFOR DELAY '00:10:00'", ct);
+
+        var (_, rows) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, at.AddHours(-1), at.AddMinutes(1), cancellationToken: ct);
+        var (_, batch) = await viewer.GetLatestQuerySnapshotBatchAsync(ServerId, cancellationToken: ct);
+
+        Assert.Equal(new[] { 60, 61, 63 }, rows.Select(r => r.SessionId).Order());
+        Assert.Equal(new[] { 60, 61, 63 }, batch.Select(r => r.SessionId).Order());
+    });
 
     private static async Task WithViewerAsync(Func<NpgsqlConnection, ViewerDataService, DateTime, CancellationToken, Task> body)
     {

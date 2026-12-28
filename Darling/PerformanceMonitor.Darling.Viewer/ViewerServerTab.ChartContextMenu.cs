@@ -307,7 +307,7 @@ public partial class ViewerServerTab
                 if (plottable is ScottPlot.Plottables.Scatter scatter)
                 {
                     var seriesName = scatter.LegendText ?? $"Series{seriesIndex}";
-                    foreach (var point in scatter.Data.GetScatterPoints())
+                    foreach (var point in EventSeries.DataPoints(scatter))
                     {
                         /* #1944's gap markers are fabricated mid-gap timestamps with NaN values -
                            rendering artifacts, never collected data. Since #3653 A7 the perfmon chart also
