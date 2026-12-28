@@ -70,16 +70,21 @@ public static class AlertDetailText
     /// engine computed once at fire time and persisted, never from the render-time clock. Null when there is
     /// no sample to describe.
     /// </summary>
-    public static string? SampleAgeLine(AlertNewestSample? sample)
+    public static string? SampleAgeLine(AlertNewestSample? sample) =>
+        SampleAgeLine(sample, static utc => utc.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + " UTC");
+
+    /// <summary>The same line with the time as <paramref name="clock"/> words it, for a column whose heading names the time zone (#13802).</summary>
+    public static string? SampleAgeLine(AlertNewestSample? sample, Func<DateTime, string> clock)
     {
         if (sample is null || string.IsNullOrWhiteSpace(sample.Source))
         {
             return null;
         }
 
+        ArgumentNullException.ThrowIfNull(clock);
         return string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
-            $"{LineLead(sample.Source)}: {sample.InstantUtc:HH:mm:ss} UTC, {FormatAge(sample.Age)} old");
+            $"{LineLead(sample.Source)}: {clock(sample.InstantUtc)}, {FormatAge(sample.Age)} old");
     }
 
     /// <summary>

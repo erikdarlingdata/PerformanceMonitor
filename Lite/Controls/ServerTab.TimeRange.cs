@@ -357,11 +357,20 @@ public partial class ServerTab : UserControl
     /// </summary>
     private async void RangePicker_RangeChanged(object? sender, TimeRangeChangedEventArgs e)
     {
-        if (!IsLoaded || _suppressRangeRefresh) return;
+        if (_suppressRangeRefresh) return;
 
         _chartHelper.ForgetUserViews(); // #10090: a new range is not a refresh of the view the user zoomed
+        if (!IsLoaded)
+        {
+            /* #13796: "Apply to All" on a server tab that is not selected. The tab reads the range when it is shown. */
+            BeginPickedComparison();
+            _refreshPendingWhileHidden = true;
+            return;
+        }
+
         PersistSelectedTimeRange(e.Spec);
 
+        BeginPickedComparison();
         await RefreshAllDataAsync(LoadStarter.RangePick);
     }
 

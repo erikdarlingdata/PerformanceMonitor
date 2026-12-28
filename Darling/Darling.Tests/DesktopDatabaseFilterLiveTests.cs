@@ -228,16 +228,94 @@ public sealed class DesktopDatabaseFilterLiveTests
 
             /* #7174: DbA is 100 of the server's 600 MB. One database picked must cost a sixth of the budget, not all of it. */
             var picked = await viewer.GetDatabaseSizeLatestWithCostShareAsync(ServerId, new[] { DbA }, 600m, cancellationToken: ct);
-            Assert.Equal(100m, Math.Round(Assert.Single(picked).MonthlyCostShare, 6));
+            Assert.Equal(100m, Math.Round((decimal)Assert.Single(picked).MonthlyCostShare!, 6));
 
             var ab = await viewer.GetDatabaseSizeLatestWithCostShareAsync(ServerId, AB, 600m, cancellationToken: ct);
-            Assert.Equal(new[] { 100m, 200m }, ab.OrderBy(r => r.TotalSizeMb).Select(r => Math.Round(r.MonthlyCostShare, 6)).ToArray());
+            Assert.Equal(new[] { 100m, 200m }, ab.OrderBy(r => r.TotalSizeMb).Select(r => Math.Round((decimal)r.MonthlyCostShare!, 6)).ToArray());
 
             var all = await viewer.GetDatabaseSizeLatestWithCostShareAsync(ServerId, null, 600m, cancellationToken: ct);
-            Assert.Equal(600m, Math.Round(all.Sum(r => r.MonthlyCostShare), 6));
+            Assert.Equal(600m, Math.Round(all.Sum(r => (decimal)r.MonthlyCostShare!), 6));
 
             var noCost = await viewer.GetDatabaseSizeLatestWithCostShareAsync(ServerId, new[] { DbA }, 0m, cancellationToken: ct);
-            Assert.Equal(0m, Assert.Single(noCost).MonthlyCostShare);
+            Assert.Equal((decimal?)null, Assert.Single(noCost).MonthlyCostShare);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13802: a recommendation captured on every run is one row at its newest state. A name the engine used again for another
+    /// query stays its own row, a row without a query id or score is found too, and the filter still applies.</summary>
+    [Fact]
+    public async Task PlanCorrections_ARecommendationCapturedOnEveryRun_IsOneRowAtItsNewestState()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var viewer = new ViewerDataService(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            using var connection = await SeedAsync(cs!, ct);
+            var end = Naive(DateTime.UtcNow);
+            Task Capture(string db, int minutesAgo, long? queryId, int? score, string state) => DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, recommendation_name, query_id, score, recommendation_state, implementation_script)
+VALUES ($1,$2,$3,$4,$5,'PR_1',$6::bigint,$7::integer,$8,$9)",
+                CollectionIdGenerator.Next(), end.AddMinutes(-minutesAgo), ServerId, ServerName, db,
+                (object?)queryId ?? DBNull.Value, (object?)score ?? DBNull.Value, state, "script " + state);
+
+            await Capture(DbA, 20, 11, 50, "Verifying");
+            await Capture(DbA, 10, 11, 60, "Success");
+            await Capture(DbA, 15, 11, 90, "Verifying");
+            await Capture(DbA, 20, 22, 50, "Active");
+            await Capture(DbA, 15, 22, 50, "Expired");
+            await Capture(DbB, 18, null, null, "Active");
+
+            var all = await viewer.GetPlanCorrectionsAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct);
+            Assert.Equal(
+                new[] { (DbA, 11L, "Success", "script Success"), (DbA, 22L, "Expired", "script Expired"), (DbB, 0L, "Active", "script Active") },
+                all.Select(r => (r.DatabaseName, r.QueryId ?? 0, r.RecommendationState, r.ImplementationScript)).ToArray());
+            Assert.Equal(DbB, Assert.Single(await viewer.GetPlanCorrectionsAsync(ServerId, end.AddHours(-1), end, new[] { DbB }, ct)).DatabaseName);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#13802: when one capture holds more recommendations than the grid lists, the score decides which stay. Two rows of one
+    /// recommendation at one instant are one row, the higher score. A row without a score is cut first.</summary>
+    [Fact]
+    public async Task PlanCorrections_ACaptureLargerThanTheGrid_KeepsTheHighestScores()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var viewer = new ViewerDataService(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            using var connection = await SeedAsync(cs!, ct);
+            var end = Naive(DateTime.UtcNow);
+            const int cap = ViewerDataService.PlanCorrectionsRowCap;
+            /* One instant, inserted low to high: name n has score 2n, and a second row one below it. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, recommendation_name, query_id, score, recommendation_state)
+SELECT $1::bigint + 2 * n + copy, $2, $3, $4, $5, 'PR_' || n, n, 2 * n - copy, CASE copy WHEN 0 THEN 'High' ELSE 'Low' END
+FROM generate_series(1, $6::integer) AS n CROSS JOIN generate_series(0, 1) AS copy",
+                CollectionIdGenerator.Next(), end.AddMinutes(-10), ServerId, ServerName, DbA, cap + 5);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, recommendation_name, query_id, recommendation_state)
+VALUES ($1, $2, $3, $4, $5, 'PR_none', 1, 'None')",
+                CollectionIdGenerator.Next() + 1000, end.AddMinutes(-10), ServerId, ServerName, DbA);
+
+            var rows = await viewer.GetPlanCorrectionsAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct);
+            Assert.Equal(Enumerable.Range(6, cap).Reverse().Select(n => ((int?)(2 * n), "High")).ToArray(), rows.Select(r => (r.Score, r.RecommendationState)).ToArray());
 
             bodySucceeded = true;
         }
@@ -271,7 +349,7 @@ public sealed class DesktopDatabaseFilterLiveTests
 
             var a = Assert.Single(picked);
             Assert.Equal(100m, a.TotalSizeMb);
-            Assert.Equal(100m, Math.Round(a.MonthlyCostShare, 6));
+            Assert.Equal(100m, Math.Round((decimal)a.MonthlyCostShare!, 6));
 
             bodySucceeded = true;
         }
@@ -419,7 +497,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         using var cleanup = new NpgsqlCommand(
             $"DELETE FROM index_object_stats WHERE server_id = {ServerId}; DELETE FROM file_io_stats WHERE server_id = {ServerId}; "
             + $"DELETE FROM database_size_stats WHERE server_id = {ServerId}; DELETE FROM pvs_stats WHERE server_id = {ServerId}; DELETE FROM database_config WHERE server_id = {ServerId}; "
-            + $"DELETE FROM servers WHERE server_id = {ServerId};",
+            + $"DELETE FROM plan_correction WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};",
             connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }

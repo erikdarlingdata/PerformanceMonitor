@@ -15,19 +15,19 @@ namespace PerformanceMonitorLite.Services;
 
 public partial class LocalDataService
 {
-    /// <summary>The Plan Corrections grid's row cap — the default <paramref name="limit"/> of
-    /// <see cref="GetPlanCorrectionsAsync"/>, so every grid caller reads exactly what it always read.</summary>
+    /// <summary>The most recommendations the Plan Corrections grid lists, the default limit of <see cref="GetPlanCorrectionsAsync"/>.</summary>
     public const int PlanCorrectionGridCap = 200;
 
     /// <summary>
     /// The engine's automatic plan correction recommendations (#1952) from <c>v_plan_correction</c>, for the Plan Corrections
     /// grid. <c>recommendation_name IS NOT NULL</c> drops the enablement-only row of a database with nothing to recommend
     /// (<see cref="GetLatestAutomaticTuningAsync"/> reads that half). The view sorts by score, so SQL stays chronological.
-    /// <para>The cap is a parameter (#3541) because the collector re-captures open recommendations each cycle, so a fixed cap
-    /// fills in hours. The MCP tool passes <c>limit + 1</c> and publishes the page's reach.</para>
+    /// <para>The collector captures every open recommendation again each cycle. The grid reads each recommendation once, at its newest
+    /// capture (#13802), keyed as the web page keys it: database, name and query id, because the engine can reuse a name. The MCP tool
+    /// passes <paramref name="everyCapture"/> to read the history, with <c>limit + 1</c>, and publishes the page's reach (#3541).</para>
     /// <para><paramref name="queryId"/> (#10845) narrows to that Query Store query id before the cap. Null keeps all.</para>
     /// </summary>
-    public async Task<List<PlanCorrectionRow>> GetPlanCorrectionsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = PlanCorrectionGridCap, long? queryId = null)
+    public async Task<List<PlanCorrectionRow>> GetPlanCorrectionsAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null, int limit = PlanCorrectionGridCap, long? queryId = null, bool everyCapture = false)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
@@ -37,6 +37,23 @@ public partial class LocalDataService
         var queryIdClause = queryId.HasValue ? @"
 AND   query_id = $5" : "";
         var dbClause = BuildDbInClause(databaseNames, "database_name", queryId.HasValue ? 6 : 5, out var dbValues);
+
+        var window = @"
+FROM v_plan_correction
+WHERE server_id = $1
+AND   collection_time > $2
+AND   collection_time <= $3
+AND   recommendation_name IS NOT NULL" + queryIdClause + dbClause;
+        const string pageOrder = @"
+ORDER BY collection_time DESC, score DESC, recommendation_name
+LIMIT $4";
+        /* The rank reads narrow columns only, and the wide text is read for the page's rows. */
+        var newestOnly = everyCapture ? "" : @"
+AND   collection_id IN
+(
+    SELECT collection_id" + window + @"
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY database_name, recommendation_name, query_id ORDER BY collection_time DESC, score DESC NULLS LAST, regressed_plan_id DESC NULLS LAST, last_refresh DESC NULLS LAST, collection_id DESC) = 1" + pageOrder + @"
+)";
 
         command.CommandText = @"
 SELECT
@@ -66,14 +83,7 @@ SELECT
     execute_action_initiated_time,
     revert_action_initiated_by,
     revert_action_initiated_time,
-    implementation_script
-FROM v_plan_correction
-WHERE server_id = $1
-AND   collection_time > $2
-AND   collection_time <= $3
-AND   recommendation_name IS NOT NULL" + queryIdClause + dbClause + @"
-ORDER BY collection_time DESC, score DESC, recommendation_name
-LIMIT $4";
+    implementation_script" + window + newestOnly + pageOrder;
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });

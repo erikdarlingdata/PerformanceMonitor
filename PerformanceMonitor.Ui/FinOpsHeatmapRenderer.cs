@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using PerformanceMonitor.Common;
 using ScottPlot.WPF;
 
@@ -63,6 +64,7 @@ namespace PerformanceMonitor.Ui
             chart.Plot.Clear();
             ChartStyle.ApplyThemeToChart(chart);
             chart.MinHeight = MinimumChartHeight(matrix.IsEmpty ? 0 : matrix.Intensities.GetLength(0));
+            s_followers.GetValue(chart, c => new ThemeFollower(c));
 
             if (matrix.IsEmpty)
             {
@@ -89,7 +91,6 @@ namespace PerformanceMonitor.Ui
             var heatmap = chart.Plot.Add.Heatmap(scaled);
             heatmap.FlipVertically = true; // row 0 at the bottom
             heatmap.Colormap = new ScottPlot.Colormaps.Viridis();
-            heatmap.NaNCellColor = chart.Plot.DataBackground.Color;
 
             // X-axis: daily date labels at column positions ("M/d"), as many as the axis has room for at each render.
             chart.Plot.Axes.Bottom.TickGenerator = new HeatmapLabelTicks(
@@ -126,15 +127,43 @@ namespace PerformanceMonitor.Ui
                 roundValues.Add((Math.Log(1 + minRaw), format(minRaw)));
             roundValues.AddRange(NiceTicksUpTo(maxRaw).Where(n => n > minRaw).Select(n => (Math.Log(1 + n), format(n))));
             colorBar.Axis.TickGenerator = new ColorBarCountTicks(roundValues, (Math.Log(1 + maxRaw), format(maxRaw)));
-            colorBar.LabelStyle.ForeColor = chart.Plot.Axes.Bottom.TickLabelStyle.ForeColor;
-            colorBar.Axis.TickLabelStyle.ForeColor = chart.Plot.Axes.Bottom.TickLabelStyle.ForeColor;
             chart.Plot.Axes.AddPanel(colorBar);
 
             chart.Plot.Title(title);
-            chart.Plot.Axes.Title.Label.ForeColor = chart.Plot.Axes.Bottom.TickLabelStyle.ForeColor;
 
+            ChartStyle.ApplyHeatmapColors(chart);
             chart.Refresh();
             return new FinOpsHeatmapHandle { Plottable = heatmap, Matrix = matrix, ColorBar = colorBar };
+        }
+
+        private static readonly ConditionalWeakTable<WpfPlot, ThemeFollower> s_followers = new();
+
+        /// <summary>
+        /// #13804: keeps a drawn heatmap in the colours of the theme in force. It listens while its chart is loaded only, so the
+        /// static event holds no closed tab, and a chart that comes back takes the theme set in between.
+        /// </summary>
+        private sealed class ThemeFollower
+        {
+            private readonly WpfPlot _chart;
+
+            public ThemeFollower(WpfPlot chart)
+            {
+                _chart = chart;
+                chart.Loaded += (_, _) =>
+                {
+                    ThemeManager.ThemeChanged -= OnThemeChanged;
+                    ThemeManager.ThemeChanged += OnThemeChanged;
+                    OnThemeChanged(ThemeManager.CurrentTheme);
+                };
+                chart.Unloaded += (_, _) => ThemeManager.ThemeChanged -= OnThemeChanged;
+                if (chart.IsLoaded) ThemeManager.ThemeChanged += OnThemeChanged;
+            }
+
+            private void OnThemeChanged(string _)
+            {
+                ChartStyle.Restyle(_chart);
+                _chart.Refresh();
+            }
         }
 
         private static string DefaultMetricTickFormat(double v)

@@ -106,22 +106,44 @@ public partial class ServerTab : UserControl
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         if (buckets == 0 || StripReadsOverride is not null || SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) return null;
+        return (await RunsOrNullAsync([collectorName], startUtc, endUtc))?[collectorName];
+    }
+
+    /// <summary>
+    /// The spans the blocking and the deadlock charts draw no line over, because no collector looked (#13798). A chart without events needs
+    /// none. One read serves both, because the first draw waits for it.
+    /// </summary>
+    private async System.Threading.Tasks.Task<(IReadOnlyList<(double From, double To)> Blocking, IReadOnlyList<(double From, double To)> Deadlocks)> UnwatchedSpansAsync(
+        IReadOnlyCollection<string?> blockingSources, bool hasDeadlocks, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    {
+        var blocking = blockingSources.Count == 0 ? [] : PerformanceMonitor.Ui.EventSeries.BlockingCollectors(blockingSources);
+        string[] collectors = hasDeadlocks ? [.. blocking, "deadlocks"] : blocking;
+        if (collectors.Length == 0) return ([], []);
+        var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+        var runs = await RunsOrNullAsync(collectors, startUtc, endUtc);
+        return (blocking.Length == 0 ? [] : PerformanceMonitor.Ui.EventSeries.UnwatchedSpans(blocking.Select(c => runs?[c]), startUtc, endUtc),
+            hasDeadlocks ? PerformanceMonitor.Ui.EventSeries.UnwatchedSpans([runs?["deadlocks"]], startUtc, endUtc) : []);
+    }
+
+    /// <summary>The collectors' runs over the range by name, or null when the read fails.</summary>
+    private async System.Threading.Tasks.Task<IReadOnlyDictionary<string, StripRuns>?> RunsOrNullAsync(string[] collectorNames, DateTime startUtc, DateTime endUtc)
+    {
         try
         {
-            return await Task.Run(() => _dataService.GetStripRunsAsync(_serverId, collectorName, startUtc, endUtc));
+            return await Task.Run(() => _dataService.GetStripRunsAsync(_serverId, collectorNames, startUtc, endUtc));
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
-            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] The {collectorName} runs behind a time strip could not be read: {ex.Message}");
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] The {string.Join(", ", collectorNames)} runs behind a time strip or chart could not be read: {ex.Message}");
             return null;
         }
     }
 
     /// <summary>#13019: starts a load of the tab's window on <paramref name="reads"/>.</summary>
-    private static StripGridReads.Ticket BeginLoad(StripGridReads reads, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private static StripGridReads.Ticket BeginLoad(StripGridReads reads, int hoursBack, DateTime? fromDate, DateTime? toDate, ComparisonChoice? choice = null)
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-        return reads.BeginLoad(startUtc, endUtc);
+        return reads.BeginLoad(startUtc, endUtc, choice);
     }
 
     /// <summary>#13019: after a failed load or strip read, the strip raises its pick again or says it did not load (<see cref="StripGridReads.Ticket.StripAfterFailure"/>), with <paramref name="failure"/> when the caller has the reason.</summary>
@@ -225,9 +247,13 @@ public partial class ServerTab : UserControl
                 await ShowEmptyStripWatchedAsync(ActiveQueriesSlicer, load, ActiveQueriesWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.QuerySnapshots, windowStart, windowEnd, overRows: false),
                     async () => (await SnapshotRangeReachAsync(windowStart, windowEnd, SelectedDatabaseFilter ?? [])).EmptyText(null, ownText));
+                mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
             }
             else
+            {
+                mine?.TakeStrip();
                 ActiveQueriesSlicer.LoadData(data, "Sessions", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+            }
 
             if (mine?.GridNeedsWholeRange(ActiveQueriesSlicer.IsNarrowed) == true)
                 OnActiveQueriesSlicerChanged(ActiveQueriesSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -249,7 +275,7 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        var mine = _activeQueriesReads.BeginPick(e.Carried);
+        if (!_activeQueriesReads.TryBeginPick(e.Carried, out var mine)) return;
         var includeMonitor = ActiveQueriesIncludeMonitor;
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
@@ -318,9 +344,13 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(0, startUtc, endUtc);
                 await ShowEmptyStripWatchedAsync(QueryStatsSlicer, load, QueryStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeCollectorAsync("query_stats", windowStart, windowEnd));
+                mine?.TakeStrip();
             }
             else
+            {
+                mine?.TakeStrip();
                 QueryStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+            }
             UpdateQueryStatsEmptyMessage();
 
             if (mine?.GridNeedsWholeRange(QueryStatsSlicer.IsNarrowed) == true)
@@ -335,7 +365,14 @@ public partial class ServerTab : UserControl
 
     private async void OnQueryStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _queryStatsReads.BeginPick(e.Carried);
+        if (e.Carried && _queryStatsReads.LoadsAnotherChoice(CurrentComparisonChoice)) return;
+        if (!_queryStatsReads.TryBeginPick(e.Carried, out var mine)) return;
+        await (_queryStatsReads.Picking = PickQueryStatsAsync(e, mine));
+    }
+
+    private async System.Threading.Tasks.Task PickQueryStatsAsync(Controls.SlicerRangeEventArgs e, StripGridReads.Ticket mine)
+    {
+        var comparison = BeginComparison(TopQueriesByDurationSubTabIndex, e);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -348,11 +385,11 @@ public partial class ServerTab : UserControl
             UpdateQueryStatsEmptyMessage(queryStats.Count);
             /* #4284: the comparison reads UTC collection_time directly, with no offset conversion of its own
                (same as the banner below), so it takes e.StartUtc/e.EndUtc, the selection's own UTC bounds. */
-            await RefreshQueryStatsComparisonAsync(e.StartUtc, e.EndUtc);
+            await RefreshQueryStatsComparisonAsync(comparison, e.StartUtc, e.EndUtc);
             if (!mine.IsNewest) return;
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc, mine: mine);
         }),
-            ex => FailQueriesPick(TopQueriesByDurationSubTabIndex, mine, ex));
+            ex => FailQueriesPick(TopQueriesByDurationSubTabIndex, mine, ex, comparison));
     }
 
     // ── Query Store Slicer ──
@@ -397,6 +434,7 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 await ShowEmptyStripWatchedAsync(QueryStoreSlicer, load, QueryStoreWindowTruncatedBanner, QueryStoreEmptyWindowText, outranks: null,
                     () => JudgeCollectorAsync("query_store", windowStart, windowEnd));
+                mine?.TakeStrip();
                 if (ct.IsCancellationRequested || !IsNewestLoad(QueryStoreSlicer, load))
                 {
                     return;
@@ -411,7 +449,10 @@ public partial class ServerTab : UserControl
                         : PerformanceMonitor.Collectors.CollectorScheduleDefaults.All["query_store_health"].FrequencyMinutes);
             }
             else
+            {
+                mine?.TakeStrip();
                 QueryStoreSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+            }
 
             if (mine?.GridNeedsWholeRange(QueryStoreSlicer.IsNarrowed) == true)
                 OnQueryStoreSlicerChanged(QueryStoreSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -494,7 +535,14 @@ public partial class ServerTab : UserControl
 
     private async void OnQueryStoreSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _queryStoreGridReads.BeginPick(e.Carried);
+        if (e.Carried && _queryStoreGridReads.LoadsAnotherChoice(CurrentComparisonChoice)) return;
+        if (!_queryStoreGridReads.TryBeginPick(e.Carried, out var mine)) return;
+        await (_queryStoreGridReads.Picking = PickQueryStoreAsync(e, mine));
+    }
+
+    private async System.Threading.Tasks.Task PickQueryStoreAsync(Controls.SlicerRangeEventArgs e, StripGridReads.Ticket mine)
+    {
+        var comparison = BeginComparison(QueryStoreByDurationSubTabIndex, e);
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -505,11 +553,11 @@ public partial class ServerTab : UserControl
             KeepRowsRange(QueryStoreGrid, e.StartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
-            await RefreshQueryStoreComparisonAsync(e.StartUtc, e.EndUtc);
+            await RefreshQueryStoreComparisonAsync(comparison, e.StartUtc, e.EndUtc);
             if (!mine.IsNewest) return;
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, e.StartUtc, e.EndUtc, mine: mine);
         }),
-            ex => FailQueriesPick(QueryStoreByDurationSubTabIndex, mine, ex));
+            ex => FailQueriesPick(QueryStoreByDurationSubTabIndex, mine, ex, comparison));
     }
 
     // ── Procedure Stats Slicer ──
@@ -543,9 +591,13 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 await ShowEmptyStripWatchedAsync(ProcStatsSlicer, load, ProcStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, windowStart, windowEnd, overRows: false));
+                mine?.TakeStrip();
             }
             else
+            {
+                mine?.TakeStrip();
                 ProcStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+            }
 
             if (mine?.GridNeedsWholeRange(ProcStatsSlicer.IsNarrowed) == true)
                 OnProcStatsSlicerChanged(ProcStatsSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -559,7 +611,14 @@ public partial class ServerTab : UserControl
 
     private async void OnProcStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _procStatsReads.BeginPick(e.Carried);
+        if (e.Carried && _procStatsReads.LoadsAnotherChoice(CurrentComparisonChoice)) return;
+        if (!_procStatsReads.TryBeginPick(e.Carried, out var mine)) return;
+        await (_procStatsReads.Picking = PickProcStatsAsync(e, mine));
+    }
+
+    private async System.Threading.Tasks.Task PickProcStatsAsync(Controls.SlicerRangeEventArgs e, StripGridReads.Ticket mine)
+    {
+        var comparison = BeginComparison(TopProceduresSubTabIndex, e);
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -570,13 +629,13 @@ public partial class ServerTab : UserControl
             KeepRowsRange(ProcedureStatsGrid, e.ReadStartUtc, e.EndUtc);
             TabFirstLoad.RowsHanded();
             /* #4284: UTC comparison and banner bounds -- see the twin comment in OnQueryStatsSlicerChanged above. */
-            await RefreshProcStatsComparisonAsync(e.StartUtc, e.EndUtc);
+            await RefreshProcStatsComparisonAsync(comparison, e.StartUtc, e.EndUtc);
             if (!mine.IsNewest) return;
             await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, e.StartUtc, e.EndUtc, overRows: procStats.Count > 0, mine: mine);
             if (!mine.IsNewest) return;
             HideBannerSaidByStrip(ProcStatsSlicer, ProcStatsWindowTruncatedBanner, procStats.Count);
             await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, e.StartUtc, e.EndUtc, mine);
         }),
-            ex => FailQueriesPick(TopProceduresSubTabIndex, mine, ex));
+            ex => FailQueriesPick(TopProceduresSubTabIndex, mine, ex, comparison));
     }
 }

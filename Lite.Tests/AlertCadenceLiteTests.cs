@@ -153,7 +153,7 @@ public sealed class LiteSampleAgeHistoryTests : IClassFixture<SharedDuckDbFixtur
            years back, so a value worked out from the clock at read time could not equal it. */
         Assert.Equal(TimeSpan.FromSeconds(320), cpu.NewestSample!.Age);
         Assert.Equal(instant, cpu.NewestSample.InstantUtc);
-        Assert.Equal("Newest CPU sample: 15:43:29 UTC, 5m 20s old", cpu.NewestSampleDisplay);
+        Assert.Matches("^Newest CPU sample: .*, 5m 20s old$", cpu.NewestSampleDisplay);
         Assert.Contains("Newest CPU sample: 15:43:29 UTC, 5m 20s old", cpu.DetailText);
 
         var jobs = Assert.Single(rows, r => r.MetricName == "Failed Jobs");
@@ -179,7 +179,7 @@ public sealed class LiteSampleAgeHistoryTests : IClassFixture<SharedDuckDbFixtur
         {
             NewestSample = new AlertNewestSample("PVS", new DateTime(2026, 7, 1, 1, 2, 3, DateTimeKind.Utc), TimeSpan.FromSeconds(61))
         });
-        Assert.Equal("Newest PVS sample: 01:02:03 UTC, 1m 1s old", row.NewestSampleDisplay);
+        Assert.Matches("^Newest PVS sample: .*, 1m 1s old$", row.NewestSampleDisplay);
     }
 
     [Fact]

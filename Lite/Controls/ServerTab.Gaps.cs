@@ -89,7 +89,7 @@ public partial class ServerTab : UserControl
             BeginEmptyLoad(QueryStoreRegressionsGrid);
             EmptyState.SetText(QueryStoreRegressionsGrid, failure);
             _regressionFilterMgr!.UpdateData(new List<QueryStoreRegressionRow>());
-            return failure;
+            return SubTabNotRead(QueryStoreRegressionsSubTabIndex);
         }
     }
 
