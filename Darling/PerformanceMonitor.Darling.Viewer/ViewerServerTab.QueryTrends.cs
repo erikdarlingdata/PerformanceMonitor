@@ -76,17 +76,18 @@ public partial class ViewerServerTab
         _ = timer?.Track("procedure duration trend read", procDurationTask);
         _ = timer?.Track("Query Store duration trend read", queryStoreDurationTask);
 
-        /* #13010: the Query Store read alone reports a fault over an old range, and the other charts have their answers then. */
-        await Task.WhenAll(queryTrendsTask, procDurationTask, ViewerDataService.ObserveAsync(queryStoreDurationTask));
-        if (queryStoreDurationTask.IsCanceled)
-        {
-            await queryStoreDurationTask;
-        }
+        await LoadParts.SettleAsync(Task.WhenAll(queryTrendsTask, procDurationTask, queryStoreDurationTask));
 
         /* The three are joined; the marker read below runs alone and must not be priced against a contention
            count that is over — release the declared width here rather than at the closing brace, as the
            Memory and PostgreSQL tabs do (ViewerCommandTimeoutTests.NoFanOutScope_OutlivesItsJoin pins it). */
         readFanOut.Release();
+
+        var parts = new LoadParts(this, timer, "Queries > Performance Trends");
+        var queryTrends = parts.Answered(queryTrendsTask, "query duration and execution count trend read", QueryDurationTrendChart, ExecutionCountTrendChart)
+            ? queryTrendsTask.Result : ((QueryTrendSeries Duration, QueryTrendSeries Executions)?)null;
+        var procedures = parts.Answered(procDurationTask, "procedure duration trend read", ProcDurationTrendChart) ? procDurationTask.Result : null;
+        var queryStore = parts.Answered(queryStoreDurationTask, "Query Store duration trend read", QueryStoreDurationTrendChart) ? queryStoreDurationTask.Result : null;
 
         /* #3653 A5: one read for the four charts, after the fan-out (the fan-out is sized at three), and
            never fatal to the tab — a store that cannot answer this read still draws its series, unmarked,
@@ -102,61 +103,56 @@ public partial class ViewerServerTab
             discontinuities = Array.Empty<BaselineDiscontinuity>();
         }
 
-        var (duration, executions) = (queryTrendsTask.Result.Duration, queryTrendsTask.Result.Executions);
-        var (procedures, queryStore) = (procDurationTask.Result, queryStoreDurationTask.IsCompletedSuccessfully ? queryStoreDurationTask.Result : null);
-
         /* #13021: judged before the draw, so a refresh never flashes the plain empty sentence over a range nobody watched. */
         string? queriesUnwatched = null, proceduresUnwatched = null, queryStoreUnwatched = null;
-        var (askQueries, askProcedures, askQueryStore) = (duration.Points.Count == 0 || executions.Points.Count == 0, procedures.Points.Count == 0, queryStore is { Points.Count: 0 });
+        var (askQueries, askProcedures, askQueryStore) = (queryTrends is { } answered && (answered.Duration.Points.Count == 0 || answered.Executions.Points.Count == 0), procedures is { Points.Count: 0 }, queryStore is { Points.Count: 0 });
         var asked = (askQueries ? 1 : 0) + (askProcedures ? 1 : 0) + (askQueryStore ? 1 : 0);
         if (asked > 0)
         {
             /* #13050: the needed reads run side by side, at their own width. */
             using var unwatchedFanOut = ViewerReadFanOut.Of(asked);
             var nothingAsked = Task.FromResult<string?>(null);
-            var queriesTask = askQueries ? Timed(timer, "query trends watched range read", TrendUnwatchedAsync("query_stats", startUtc, endUtc, duration.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw)) : nothingAsked;
-            var proceduresTask = askProcedures ? Timed(timer, "procedure trend watched range read", TrendUnwatchedAsync("procedure_stats", startUtc, endUtc, procedures.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw)) : nothingAsked;
+            var queriesTask = askQueries ? Timed(timer, "query trends watched range read", TrendUnwatchedAsync("query_stats", startUtc, endUtc, queryTrends!.Value.Duration.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw)) : nothingAsked;
+            var proceduresTask = askProcedures ? Timed(timer, "procedure trend watched range read", TrendUnwatchedAsync("procedure_stats", startUtc, endUtc, procedures!.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw)) : nothingAsked;
             var queryStoreTask = askQueryStore ? Timed(timer, "Query Store trend watched range read", TrendUnwatchedAsync("query_store", startUtc, endUtc, !queryStore!.Route.UseRollup)) : nothingAsked;
             await Task.WhenAll(queriesTask, proceduresTask, queryStoreTask);
             unwatchedFanOut.Release();
             (queriesUnwatched, proceduresUnwatched, queryStoreUnwatched) = (queriesTask.Result, proceduresTask.Result, queryStoreTask.Result);
         }
 
-        if (queryStore is null)
+        if (queryTrends is var (duration, executions))
         {
-            queryStoreUnwatched = GridNotLoadedText;
+            ClientStep(timer, "query duration chart draw", () =>
+            {
+                UpdateQueryDurationTrendChart(duration, startUtc, endUtc, discontinuities);
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryDurationTrendChart, duration.Points.Count > 0 ? null : queriesUnwatched);
+            });
+            ClientStep(timer, "execution count chart draw", () =>
+            {
+                UpdateExecutionCountTrendChart(executions, startUtc, endUtc, discontinuities);
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ExecutionCountTrendChart, executions.Points.Count > 0 ? null : queriesUnwatched);
+            });
         }
 
-        ClientStep(timer, "query duration chart draw", () =>
+        if (procedures is not null)
         {
-            UpdateQueryDurationTrendChart(duration, startUtc, endUtc, discontinuities);
-            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryDurationTrendChart, duration.Points.Count > 0 ? null : queriesUnwatched);
-        });
-        ClientStep(timer, "procedure duration chart draw", () =>
-        {
-            UpdateProcDurationTrendChart(procedures, startUtc, endUtc, discontinuities);
-            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ProcDurationTrendChart, proceduresUnwatched);
-        });
-        ClientStep(timer, "Query Store duration chart draw", () =>
-        {
-            if (queryStore is null)
+            ClientStep(timer, "procedure duration chart draw", () =>
             {
-                _queryStoreDurationTrendHover?.Clear();
-            }
-            else
+                UpdateProcDurationTrendChart(procedures, startUtc, endUtc, discontinuities);
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ProcDurationTrendChart, proceduresUnwatched);
+            });
+        }
+
+        if (queryStore is not null)
+        {
+            ClientStep(timer, "Query Store duration chart draw", () =>
             {
                 UpdateQueryStoreDurationTrendChart(queryStore, startUtc, endUtc, discontinuities);
-            }
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryStoreDurationTrendChart, queryStoreUnwatched);
+            });
+        }
 
-            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryStoreDurationTrendChart, queryStoreUnwatched);
-        });
-        ClientStep(timer, "execution count chart draw", () =>
-        {
-            UpdateExecutionCountTrendChart(executions, startUtc, endUtc, discontinuities);
-            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ExecutionCountTrendChart, executions.Points.Count > 0 ? null : queriesUnwatched);
-        });
-        /* A failed Query Store read reaches the status bar once the other charts are drawn. */
-        await queryStoreDurationTask;
+        parts.Finish();
     }
 
     /// <summary>Why an empty trend chart is not an all-clear, or null (#13021): the engine gap or named skip first, then the watched range.</summary>
