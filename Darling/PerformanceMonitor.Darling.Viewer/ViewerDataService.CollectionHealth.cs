@@ -842,6 +842,70 @@ LIMIT 1";
     public Task<Dictionary<int, List<CollectorHealthRow>>> GetFleetCollectionHealthByServerAsync(CancellationToken cancellationToken = default)
         => _fleetHealthByServerCache.GetOrStartAsync(FetchFleetCollectionHealthByServerAsync, cancellationToken);
 
+    /// <summary><see cref="GetFleetCollectionHealthByServerAsync(CancellationToken)"/> for a load that books its reads (#13938). <c>Source</c>, asked once
+    /// the read has ended, says whether this call started the read, joined a running one or got the cached answer.</summary>
+    internal (Task<Dictionary<int, List<CollectorHealthRow>>> Read, Func<string> Source) StartFleetCollectionHealthRead(CancellationToken cancellationToken)
+    {
+        var startedHere = false;
+        var read = _fleetHealthByServerCache.GetOrStartAsync(
+            () =>
+            {
+                Volatile.Write(ref startedHere, true);
+                return FetchFleetCollectionHealthByServerAsync();
+            },
+            cancellationToken);
+        var answeredAtOnce = read.IsCompletedSuccessfully;
+        return (read, () => Volatile.Read(ref startedHere) ? "started here" : answeredAtOnce ? "cached" : "joined");
+    }
+
+    /// <summary>What the fleet health read needs before its main statement. A null <paramref name="RollupExists"/> is not read yet.</summary>
+    private sealed record FleetHealthInputs(
+        IReadOnlyList<CollectorScheduleRow> Schedules, HashSet<int> AlwaysOnOff, Dictionary<int, HashSet<string>> EngineGated, bool? RollupExists);
+
+    /// <summary>#13938: the six statements that need no other's answer, sent as one batch on one connection, so they cost one trip to the store. When one
+    /// fails, the batch gives no answer and each is read alone, because each has its own answer for a failure.</summary>
+    private async Task<FleetHealthInputs> ReadFleetHealthInputsAsync()
+    {
+        var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        try
+        {
+            await using var batch = _dataSource.CreateBatch();
+            batch.Timeout = seconds;
+            batch.BatchCommands.Add(new NpgsqlBatchCommand(CollectorSchedulesSelectSql));
+            batch.BatchCommands.Add(new NpgsqlBatchCommand(CollectorRunTimesSelectSql));
+            batch.BatchCommands.Add(new NpgsqlBatchCommand(FleetAlwaysOnOff.Sql));
+            var extensions = new NpgsqlBatchCommand(ExtensionsNotOffered.Sql);
+            ExtensionsNotOffered.AddParameters(extensions.Parameters, null);
+            batch.BatchCommands.Add(extensions);
+            batch.BatchCommands.Add(new NpgsqlBatchCommand(FleetEngineGatedCollectors.Sql));
+            batch.BatchCommands.Add(new NpgsqlBatchCommand(CollectionHealthRollupSupport.RollupProbeSql));
+
+            await using var reader = await batch.ExecuteReaderAsync(CancellationToken.None);
+            var schedules = await ReadScheduleRowsAsync(reader, CancellationToken.None);
+            await reader.NextResultAsync(CancellationToken.None);
+            var runTimes = await ReadRunTimeRowsAsync(reader, CancellationToken.None);
+            await reader.NextResultAsync(CancellationToken.None);
+            var alwaysOnOff = await FleetAlwaysOnOff.ReadRowsAsync(reader, CancellationToken.None);
+            await reader.NextResultAsync(CancellationToken.None);
+            var notOffered = await ExtensionsNotOffered.ReadRowsAsync(reader, CancellationToken.None);
+            await reader.NextResultAsync(CancellationToken.None);
+            var engineGated = await FleetEngineGatedCollectors.ReadRowsAsync(reader, notOffered, CancellationToken.None);
+            await reader.NextResultAsync(CancellationToken.None);
+            var rollupExists = await reader.ReadAsync(CancellationToken.None) && reader.GetBoolean(0);
+            return new FleetHealthInputs(CollectorScheduleOverlay.WithRunTimes(schedules, runTimes), alwaysOnOff, engineGated, rollupExists);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("CollectionHealth", $"#13938 the fleet health read's first statements failed as one batch and are read one by one: {ex.GetType().Name}: {ex.Message}");
+        }
+
+        return new FleetHealthInputs(
+            await ReadScheduleOverridesForHealthAsync(CancellationToken.None),
+            await FleetAlwaysOnOff.ReadAsync(_dataSource, seconds, CancellationToken.None),
+            await FleetEngineGatedCollectors.ReadAsync(_dataSource, seconds, CancellationToken.None),
+            null);
+    }
+
     /// <summary>The fleet-wide fetch behind <see cref="GetFleetCollectionHealthByServerAsync"/>'s single-flight gate.
     /// Runs with <see cref="CancellationToken.None"/> (via <see cref="SingleFlightTtlCache{T}"/>) because it is shared
     /// work, so one caller cancelling its wait must not cancel the read for the others.</summary>
@@ -849,22 +913,15 @@ LIMIT 1";
     {
         /* #9194: shared work, so it does not take the ambient token of whichever tab load started it. */
         ViewerReadScope.Clear();
-        /* #4999: the fleet's schedule rows, read once before the health statement's reader opens; each server's
-           rows are stamped with the interval its collectors are scheduled at on THAT server, so the Overview cards
-           and the status bar band them as the server's own Collection Health tab does. */
-        var scheduleOverrides = await ReadScheduleOverridesForHealthAsync(CancellationToken.None);
-        /* #6828: the servers that report Always On off, read before the health statement's reader opens (one connection at a time). The
-           rows of a server in it stamp the Always On collectors as not collected, as get_collection_health lists them, so the card and the
-           status bar do not count them as healthy. */
-        var alwaysOnOffServers = await FleetAlwaysOnOff.ReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, CancellationToken.None);
-        /* #6912: the collectors each server's engine does not run, read at the same point for the same reason. Their older logged runs
-           stay in the window, so the rows are stamped as not collected and the card and the status bar do not count them as failing. */
-        var engineGatedServers = await FleetEngineGatedCollectors.ReadAsync(_dataSource, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, CancellationToken.None);
+        /* Read before the health statement's reader opens, so this read holds one connection at a time.
+           #4999: the schedule rows give each server's collectors the interval they are scheduled at on THAT server.
+           #6828, #6912: Always On collectors on a server with it off, and collectors the engine does not run, count as not collected. */
+        var (scheduleOverrides, alwaysOnOffServers, engineGatedServers, rollupExists) = await ReadFleetHealthInputsAsync();
         var now = DateTime.UtcNow;
         /* #8533: the Collection Health window, so this covers the same days as the rows beside it. */
         var windowStart = DateTime.SpecifyKind(now.AddDays(-CollectionHealthWindow.Days), DateTimeKind.Unspecified);
         var headEnd = CollectionHealthRollupSupport.CeilingHour(windowStart);
-        var plan = await CollectionHealthRollupSupport.RollupPlanAsync(_dataSource, headEnd, CancellationToken.None);
+        var plan = await CollectionHealthRollupSupport.RollupPlanAsync(_dataSource, headEnd, rollupExists, CancellationToken.None);
 
         /* #4477: any hole hours below the watermark are read raw alongside the rollup instead of forcing this
            whole 7-day window to the raw scan — the shape that sent the Viewer's fleet health read to the raw

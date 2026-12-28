@@ -57,7 +57,6 @@ LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id";
     /// </summary>
     public static async Task<Dictionary<int, HashSet<string>>> ReadAsync(NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var byServer = new Dictionary<int, HashSet<string>>();
         /* #8913: read first, so this call never holds two connections. An Aurora server that does not offer an optional extension gates the
            collector that reads it, as the reads' not_collected answer does. */
         var notOffered = await ExtensionsNotOffered.ReadAsync(postgres, null, commandTimeoutSeconds, cancellationToken);
@@ -66,27 +65,36 @@ LEFT JOIN config_monitored_servers AS m ON m.server_id = s.server_id";
             await using var command = postgres.CreateCommand(Sql);
             command.CommandTimeout = commandTimeoutSeconds;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-            {
-                var edition = reader.IsDBNull(1) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(1);
-                var kind = reader.IsDBNull(2) ? null : reader.GetString(2);
-                var rds = CollectorEngineCapability.AwsRdsKindOf(!reader.IsDBNull(3) && reader.GetBoolean(3), !reader.IsDBNull(4) && reader.GetBoolean(4));
-                var major = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
-                /* #12021: the stored PostgreSQL major, so a collector the version is too old for (pg_io_stats on 15) is not counted as waiting. NULL is 0, no claim. */
-                var postgresMajor = reader.IsDBNull(6) ? 0 : reader.GetInt32(6);
-                /* V366: NULL is a role no connect has reported, and keeps the writer-only collectors due. */
-                bool? inRecovery = reader.IsDBNull(7) ? null : reader.GetBoolean(7);
-                var gated = For(edition, kind, rds, notOffered.GetValueOrDefault(reader.GetInt32(0)), major, postgresMajor, inRecovery,
-                    CollectorAddresses.Read(reader, 8));
-                if (gated.Count > 0)
-                {
-                    byServer[reader.GetInt32(0)] = gated;
-                }
-            }
+            return await ReadRowsAsync(reader, notOffered, cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            byServer.Clear();
+            return new Dictionary<int, HashSet<string>>();
+        }
+    }
+
+    /// <summary>The answer in <paramref name="reader"/>'s current result set, the rows of <see cref="Sql"/>, with the extensions
+    /// <see cref="ExtensionsNotOffered"/> read. A failure throws.</summary>
+    public static async Task<Dictionary<int, HashSet<string>>> ReadRowsAsync(
+        NpgsqlDataReader reader, IReadOnlyDictionary<int, HashSet<string>> notOffered, CancellationToken cancellationToken)
+    {
+        var byServer = new Dictionary<int, HashSet<string>>();
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var edition = reader.IsDBNull(1) ? CollectorEngineCapability.UnknownEngineEdition : reader.GetInt32(1);
+            var kind = reader.IsDBNull(2) ? null : reader.GetString(2);
+            var rds = CollectorEngineCapability.AwsRdsKindOf(!reader.IsDBNull(3) && reader.GetBoolean(3), !reader.IsDBNull(4) && reader.GetBoolean(4));
+            var major = reader.IsDBNull(5) ? 0 : reader.GetInt32(5);
+            /* #12021: the stored PostgreSQL major, so a collector the version is too old for (pg_io_stats on 15) is not counted as waiting. NULL is 0, no claim. */
+            var postgresMajor = reader.IsDBNull(6) ? 0 : reader.GetInt32(6);
+            /* V366: NULL is a role no connect has reported, and keeps the writer-only collectors due. */
+            bool? inRecovery = reader.IsDBNull(7) ? null : reader.GetBoolean(7);
+            var gated = For(edition, kind, rds, notOffered.GetValueOrDefault(reader.GetInt32(0)), major, postgresMajor, inRecovery,
+                CollectorAddresses.Read(reader, 8));
+            if (gated.Count > 0)
+            {
+                byServer[reader.GetInt32(0)] = gated;
+            }
         }
 
         return byServer;
