@@ -242,6 +242,8 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
     [Theory]
     [InlineData("secondary", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
     [InlineData("forwarder", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
+    [InlineData("forwarder, link run failed", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
+    [InlineData("forwarder, link removed", ReadableSecondaryIndexUsage.RecentNote, ReadableSecondaryIndexUsage.RecentNote)]
     [InlineData("two groups", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.Note)]
     [InlineData("failed over to", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.RecentNote)]
     [InlineData("left the group", ReadableSecondaryIndexUsage.Note, ReadableSecondaryIndexUsage.RecentNote)]
@@ -266,10 +268,18 @@ public sealed class IndexUsageTruncationTests : IClassFixture<SharedDuckDbFixtur
         if (server == "long primary") await Group(now.AddDays(-2), "ag", "PRIMARY", Asked);
         if (!server.EndsWith("standby", StringComparison.Ordinal)) await Group(now.AddMinutes(-2), "ag", server is "secondary" or "two groups" or "left the group" ? "SECONDARY" : "PRIMARY", server == "left the group" ? "Stayed" : Asked);
         if (server == "two groups") await Group(now.AddMinutes(-2), "other", "PRIMARY", Louder);
-        if (server is "forwarder" or "primary")
+        var forwarder = server.StartsWith("forwarder", StringComparison.Ordinal);
+        if (forwarder || server == "primary")
         {
             await SeedAsync("INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,'s','dag','AG',$4,true)",
-                now.AddMinutes(-2), server == "forwarder" ? "SECONDARY" : "PRIMARY");
+                now.AddMinutes(-2), forwarder ? "SECONDARY" : "PRIMARY");
+        }
+
+        /* #13879: a removed distributed group stores no link row. Only a newer successful run without rows ends the role. */
+        if (server.Contains("link", StringComparison.Ordinal))
+        {
+            await SeedAsync("INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected) VALUES ($1,$2,$3,'s','dag_link_states',$4,900,0)",
+                now.AddMinutes(-1), server.EndsWith("failed", StringComparison.Ordinal) ? "ERROR" : "SUCCESS");
         }
 
         foreach (var (at, standby) in server switch

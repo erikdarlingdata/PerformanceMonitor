@@ -61,6 +61,15 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         await SeedAsync(connection, 1373512, "ix-recovered-standby", now, [], ct, standbyAt: now.AddDays(-2));
         await SeedAsync(connection, 1373514, "ix-left-the-group", now, [Group(now.AddDays(-2), "ag1", "SECONDARY", InGroup), Group(now.AddDays(-2).AddMinutes(1), "ag1", "SECONDARY", "Stayed"), Group(latest, "ag1", "SECONDARY", "Stayed")], ct);
 
+        /* #13879: a removed distributed group stores no link row. Only a newer successful run without rows ends the role. */
+        foreach (var (id, name, status, rows) in new[] { (1373515, "ix-link-gone", "SUCCESS", 0), (1373516, "ix-link-run-failed", "ERROR", 0), (1373517, "ix-link-run-logged", "SUCCESS", 2) })
+        {
+            await SeedAsync(connection, id, name, now, [Group(latest, "ag1", "PRIMARY", InGroup)], ct, linkRole: "SECONDARY");
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected) VALUES ($1,$2,$3,$4,'dag_link_states',$5,900,$6)",
+                CollectionIdGenerator.Next(), now.AddMinutes(-1), id, name, status, rows);
+        }
+
         const string secondaryNow = ReadableSecondaryIndexUsage.Note;
         const string recently = ReadableSecondaryIndexUsage.RecentNote;
         foreach (var (server, note) in new (string, string?)[]
@@ -68,7 +77,7 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
             ("ix-secondary", secondaryNow), ("ix-forwarder", secondaryNow), ("ix-global-primary", null), ("ix-two-groups", secondaryNow),
             ("ix-failed-over-to", secondaryNow), ("ix-standby", secondaryNow), ("ix-recent", recently), ("ix-recent-group-removed", recently),
             ("ix-long-primary", null), ("ix-just-long-enough", null), ("ix-recovered-standby", recently),
-            ("ix-left-the-group", recently),
+            ("ix-left-the-group", recently), ("ix-link-gone", recently), ("ix-link-run-failed", secondaryNow), ("ix-link-run-logged", secondaryNow),
         })
         {
             var secondary = note is not null;
