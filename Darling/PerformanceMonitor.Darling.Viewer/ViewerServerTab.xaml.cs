@@ -308,7 +308,7 @@ public partial class ViewerServerTab : UserControl
     /// the first load has begun. The tab's construction time is carried in as the clock's starting stretch.</summary>
     internal void BeginFirstOpen()
     {
-        _stoppedLoad = false; // the selection that calls this loads the tab
+        _left = _stoppedLoad = false; // the selection that calls this loads the tab
         if (_firstOpenTaken)
         {
             return;

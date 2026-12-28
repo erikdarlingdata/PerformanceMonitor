@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Darling.Storage.FinOps;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -293,7 +294,70 @@ public sealed class ViewerFinOpsNewestAnswerTests
         });
     }
 
-    /// <summary>#13891: an object growth read stopped behind the open index level is read again with it, because Back starts no read.</summary>
+    /// <summary>#13891: Back from the index level shows the objects of the picked window after their read was stopped, also when it comes before the index
+    /// level was read again, and while the objects are read again behind it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BackAfterAStoppedObjectGrowthRead_ShowsItsAnswer(bool duringTheReRead)
+    {
+        StaTestThread.Run(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore();
+            var tab = NewTab(store, 2);
+            var window = new Window { Content = tab, Width = 1000, Height = 700, Left = 0, Top = 0 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                await Within(Drill(tab, "DrillFinOpsToObjectsAsync", "shown"));
+                var objects = (DataGrid)tab.FindName("FinOpsObjectGrowthDetailGrid");
+                var rows = Plant([objects]);
+                var held = store.Hold();
+                var objectRead = Drill(tab, "DrillFinOpsToObjectsAsync", "shown");
+                await Within(held.Reached);
+                var indexRead = Drill(tab, "DrillFinOpsToIndexesAsync", "shown", "dbo", "orders");
+                window.Content = null;
+                await Within(Task.WhenAll(objectRead, indexRead));
+                store.LetThrough();
+                window.Content = tab;
+
+                if (duringTheReRead)
+                {
+                    store.Holding = DarlingFinOpsStorageGrowthReader.ObjectGrowthBoundsSql;
+                    held = store.Hold();
+                    var again = tab.RefreshActiveSubTabAsync();
+                    await Within(held.Reached);
+                    Back();
+                    held.Open();
+                    await Within(again);
+                }
+                else
+                {
+                    Back();
+                    await Within(Bound());
+                }
+
+                Assert.NotSame(rows, objects.ItemsSource);
+
+                void Back() => typeof(FinOpsTab).GetMethod("FinOpsStorageGrowthBack_Click", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(tab, [tab, new RoutedEventArgs()]);
+
+                async Task Bound()
+                {
+                    while (ReferenceEquals(rows, objects.ItemsSource))
+                    {
+                        await Task.Delay(10);
+                    }
+                }
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+    }
+
+    /// <summary>#13891: an object growth read stopped behind the open index level is read again with it.</summary>
     [Fact]
     public void AnObjectGrowthReadStoppedBehindTheIndexes_IsReadAgainOnTheReturn()
     {

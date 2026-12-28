@@ -570,6 +570,55 @@ public sealed class FinOpsFailedReadTests
         }, db.DuckDb);
     }
 
+    /// <summary>#13891: a Locking refresh that was stopped runs again on the return, and the index detail opened since stays open.</summary>
+    [Fact]
+    public async Task ALockingRefreshStoppedByLeavingThePage_KeepsTheDetailOpenedSince()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            PickFirstOfTwo(tab);
+            Set(tab, "_firstShowPending", false);
+            Set(tab, "_inventoryFirstShowPending", false);
+            Set(tab, "_lastPerServerLoadUtc", DateTime.UtcNow);
+            var grid = (DataGrid)tab.FindName("IndexLockingDataGrid");
+            var detail = (UIElement)tab.FindName("LockingDetailView");
+            var service = (LocalDataService)typeof(FinOpsTab).GetField("_dataService", Private)!.GetValue(tab)!;
+            using var release = new ManualResetEventSlim();
+            var opened = 0;
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var window = new Window { Content = tab, Width = 1000, Height = 700, WindowStyle = WindowStyle.None };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                service.ConnectionOpened = _ =>
+                {
+                    if (Interlocked.Increment(ref opened) != 1) return;
+                    reached.SetResult();
+                    release.Wait(TimeSpan.FromSeconds(60));
+                };
+                Call(tab, "RefreshIndexLocking_Click", tab, new RoutedEventArgs());
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                Call(tab, "ShowLockingDetail", new IndexLockingRow());
+                await SetVisibilityAsync(tab, Visibility.Collapsed);
+
+                var binds = new TaskCompletionSource();
+                System.ComponentModel.DependencyPropertyDescriptor.FromProperty(ItemsControl.ItemsSourceProperty, typeof(DataGrid))
+                    .AddValueChanged(grid, (_, _) => binds.TrySetResult());
+                release.Set();
+                await SetVisibilityAsync(tab, Visibility.Visible);
+                await binds.Task.WaitAsync(TimeSpan.FromSeconds(60));
+                Assert.Equal(Visibility.Visible, detail.Visibility);
+            }
+            finally
+            {
+                release.Set();
+                window.Close();
+            }
+        }, db.DuckDb);
+    }
+
     private static async Task SetVisibilityAsync(FinOpsTab tab, Visibility visibility)
     {
         tab.Visibility = visibility;

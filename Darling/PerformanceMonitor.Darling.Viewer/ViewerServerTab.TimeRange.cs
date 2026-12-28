@@ -121,6 +121,9 @@ public partial class ViewerServerTab
     private bool _left;
     private bool _stoppedLoad;
 
+    /// <summary>The page went to the tray between its trigger and its load. The load is then due on the return, and none starts now.</summary>
+    internal bool OweWhileLeft() => _left && (_stoppedLoad = true);
+
     /// <summary>#13891: the tab is on screen again and hiding it stopped a load. A selection of the tab does not raise this, since the shell loads the
     /// tab then. A window that comes back from the tray does.</summary>
     internal event Action? StoppedLoadDue;

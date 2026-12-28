@@ -478,23 +478,7 @@ public sealed class ViewerServerTabFirstRefreshTests
                     release = () => started = null;
                 }
 
-                /* Until neither the shell nor the page has a load running or asked for. */
-                async Task Idle()
-                {
-                    var lanes = Field<object>(w, "_refreshLanes");
-                    bool Busy(string lane)
-                    {
-                        var guard = lanes.GetType().GetField(lane, Instance)!.GetValue(lanes)!;
-                        return (bool)guard.GetType().GetField("_inFlight")!.GetValue(guard)!;
-                    }
-
-                    var running = page.GetType().GetField("_refreshInFlight", Instance)!;
-                    do
-                    {
-                        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
-                    }
-                    while (Busy("_fleet") || Busy("_server") || (bool)running.GetValue(page)!);
-                }
+                Task Idle() => IdleAsync(w, page);
 
                 await Within(Idle());
                 var before = loads();
@@ -535,6 +519,120 @@ public sealed class ViewerServerTabFirstRefreshTests
                 host.Close();
             }
         });
+    }
+
+    /// <summary>#13891: the window goes to the tray while the page on screen still waits for its load: FinOps for the server list, a server tab for the
+    /// shell's refresh of the tab before it. The load starts on the window's return, and not before.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AWindowHiddenBeforeThePagesLoad_LoadsItOnTheReturn(bool finOpsPage)
+    {
+        RunThemed(async () =>
+        {
+            using var patience = LongReads();
+            /* The list read waits at the gate, then fails, which keeps the picker. */
+            using var store = new HeldStore { Failing = ViewerDataService.ServersSql, Holding = ViewerDataService.ServersSql };
+            var service = new ViewerDataService(store.ConnectionString);
+            var w = Shell();
+            var host = Host(w, 1000, 700);
+            try
+            {
+                var tabs = (TabControl)w.FindName("MainTabs");
+                ((UIElement)w.FindName("EmptyStatePanel")).Visibility = Visibility.Collapsed;
+                tabs.Visibility = Visibility.Visible;
+                var other = new TabItem { Header = "other", Content = new Grid() };
+                tabs.Items.Add(other);
+                tabs.SelectedItem = other;
+                typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, service);
+
+                object page;
+                Func<int> loads;
+                Action release;
+                if (finOpsPage)
+                {
+                    var finOps = (FinOpsTab)w.FindName("FinOpsContent");
+                    finOps.Initialize(service, null);
+                    finOps.SetServers([s_left, s_picked], s_left.ServerId, keepSelection: false);
+                    ((TabControl)finOps.FindName("FinOpsSubTabControl")).SelectedIndex = 8;
+                    page = finOps;
+                    loads = () => finOps.RefreshesBegun;
+                    var gate = store.Hold();
+                    tabs.SelectedItem = w.FindName("FinOpsTab");
+                    await Within(gate.Reached);
+                    release = () =>
+                    {
+                        store.LetThrough();
+                        gate.Open();
+                    };
+                }
+                else
+                {
+                    ViewerServerTab Open(DarlingServer server) => (ViewerServerTab)typeof(MainWindow).GetMethod("OpenServerTab", Instance)!.Invoke(w, [server])!;
+                    var first = Open(s_left);
+                    var firstItem = tabs.SelectedItem;
+                    var second = Open(s_picked);
+                    var secondItem = tabs.SelectedItem;
+                    await Within(IdleAsync(w, second));
+                    tabs.SelectedItem = other;
+                    await Within(IdleAsync(w, second));
+
+                    var begun = 0;
+                    second.LoadStartHook = (_, _) =>
+                    {
+                        begun++;
+                        return Task.CompletedTask;
+                    };
+                    var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var open = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    first.RefreshStartHook = () =>
+                    {
+                        reached.TrySetResult();
+                        return open.Task;
+                    };
+                    page = second;
+                    loads = () => begun;
+                    release = () => open.TrySetResult();
+                    tabs.SelectedItem = firstItem;
+                    await Within(reached.Task);
+                    tabs.SelectedItem = secondItem;
+                }
+
+                var before = loads();
+                host.Hide();
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
+                release();
+                await Within(IdleAsync(w, page));
+                Assert.Equal(before, loads());
+
+                StaTestThread.ShowOffScreen(host);
+                await Within(IdleAsync(w, page));
+                Assert.Equal(before + 1, loads());
+            }
+            finally
+            {
+                store.LetThrough();
+                host.Close();
+            }
+        });
+    }
+
+    /// <summary>Ends when neither the shell nor the page has a load running or asked for.</summary>
+    private static async Task IdleAsync(MainWindow w, object page)
+    {
+        var lanes = Field<object>(w, "_refreshLanes");
+        bool Busy(string lane)
+        {
+            var guard = lanes.GetType().GetField(lane, Instance)!.GetValue(lanes)!;
+            return (bool)guard.GetType().GetField("_inFlight")!.GetValue(guard)!;
+        }
+
+        var running = page.GetType().GetField("_refreshInFlight", Instance)!;
+        do
+        {
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
+        }
+        while (Busy("_fleet") || Busy("_server") || (bool)running.GetValue(page)!);
     }
 
     /// <summary>#13688: a pick during any read of the Recommendations tab ends that read and starts the picked server's load, whichever control

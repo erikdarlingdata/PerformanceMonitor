@@ -118,11 +118,17 @@ public partial class FinOpsTab : UserControl
     /// tab then. A window that comes back from the tray does.</summary>
     internal event Action? StoppedLoadDue;
 
+    /* The page was left and no selection has asked for a load since. */
+    private bool _left;
     private bool _stoppedLoad;
+
+    /// <summary>The page went to the tray between its trigger and its load. The load is then due on the return, and none starts now.</summary>
+    internal bool OweWhileLeft() => _left && (_stoppedLoad = true);
 
     private void OnShownOrHidden()
     {
-        if (!IsVisible)
+        _left = !IsVisible;
+        if (_left)
         {
             _stoppedLoad |= _refreshInFlight | _serverLoads.Leave() | _fleetLoads.Leave();
             LeaveTheRefreshToTheShell();
@@ -366,7 +372,7 @@ public partial class FinOpsTab : UserControl
     /// <summary>#8549: the shell calls this when it makes the tab visible, so a wait behind another tab's refresh counts in a slow first open's line.</summary>
     internal void BeginFirstOpen()
     {
-        _stoppedLoad = false; // the selection that calls this loads the tab
+        _left = _stoppedLoad = false; // the selection that calls this loads the tab
         _firstOpen.Begin();
     }
 

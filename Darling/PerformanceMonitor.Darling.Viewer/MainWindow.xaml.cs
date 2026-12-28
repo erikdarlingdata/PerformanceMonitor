@@ -1326,7 +1326,11 @@ public partial class MainWindow : Window
             {
                 case TabItem { Content: ViewerServerTab serverTab }:
                     /* The tab writes its own line, "<display name>: refreshed …" or its plain "did not load" line, through the writer wired in OpenServerTab. */
-                    await serverTab.RefreshActiveInnerTabAsync();
+                    if (!serverTab.OweWhileLeft())
+                    {
+                        await serverTab.RefreshActiveInnerTabAsync();
+                    }
+
                     break;
                 case TabItem tab when ReferenceEquals(tab, OverviewTab):
                     await LoadOverviewAsync();
@@ -1392,7 +1396,8 @@ public partial class MainWindow : Window
                     /* #13676: a pick made during the list read has its own load: a sidebar click asked for another pass of this lane, and the
                        tab's picker has begun one. A load here would read that server twice. */
                     /* #13891: a tab left during the list read loads on the return. */
-                    if (ReferenceEquals(MainTabs.SelectedItem, FinOpsTab) && !_refreshLanes.FleetPassRequested && (moved || FinOpsContent.RefreshesBegun == begunBefore))
+                    if (ReferenceEquals(MainTabs.SelectedItem, FinOpsTab) && !_refreshLanes.FleetPassRequested && (moved || FinOpsContent.RefreshesBegun == begunBefore)
+                        && !FinOpsContent.OweWhileLeft())
                     {
                         await FinOpsContent.RefreshActiveSubTabAsync();
                     }

@@ -501,7 +501,7 @@ public partial class FinOpsTab : UserControl
             LoadShownAsync(nameof(LoadDatabaseSizesAsync), LoadDatabaseSizesAsync),
             LoadShownAsync(nameof(LoadPvsStatsAsync), LoadPvsStatsAsync),
             LoadShownAsync(nameof(LoadStorageGrowthAsync), LoadStorageGrowthAsync),
-            LoadShownAsync(nameof(LoadIndexLockingAsync), LoadIndexLockingAsync),
+            LoadShownLockingAsync(),
             LoadShownAsync(nameof(LoadIdleDatabasesAsync), LoadIdleDatabasesAsync),
             LoadShownAsync(nameof(LoadTempdbSummaryAsync), LoadTempdbSummaryAsync),
             LoadShownAsync(nameof(LoadWaitCategorySummaryAsync), LoadWaitCategorySummaryAsync),
@@ -1230,11 +1230,8 @@ public partial class FinOpsTab : UserControl
     private void RedrawTimes()
     {
         _timesShownIn = ServerTimeHelper.CurrentDisplayMode;
-        if (GetSelectedServerId() is var serverId and not 0)
-        {
-            if (_storageGrowthNamesATime) _ = LoadStorageGrowthAsync(serverId);
-            if (_storageLevel != StorageDrillLevel.Parent) _ = LoadObjectGrowthAsync(serverId, _objDrillDb);
-        }
+        if (_storageGrowthNamesATime) _ = LoadShownAsync(nameof(LoadStorageGrowthAsync), LoadStorageGrowthAsync);
+        if (_storageLevel != StorageDrillLevel.Parent) _ = LoadShownObjectsAsync();
 
         if (_serverInventoryCache is not { } rows) return;
         foreach (var row in rows)
@@ -1386,7 +1383,7 @@ public partial class FinOpsTab : UserControl
 
     private async void RefreshIndexLocking_Click(object sender, RoutedEventArgs e)
     {
-        await LoadShownAsync(nameof(LoadIndexLockingAsync), LoadIndexLockingAsync);
+        await LoadShownLockingAsync();
     }
 
     private async System.Threading.Tasks.Task LoadIdleDatabasesAsync(int serverId)
