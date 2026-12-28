@@ -589,6 +589,10 @@ export function renderComposedResult(result, panelSpec, opts = {}) {
       break;
   }
 
+  if (typeof result.partial_bucket_note === "string" && result.partial_bucket_note) {
+    nodes.push(el("div", { class: "chart-note", text: result.partial_bucket_note }));
+  }
+
   const partial = partialFleetNote(groupDims);
   if (partial) nodes.push(partial);
   nodes.push(sqlDisclosure(result.sql));

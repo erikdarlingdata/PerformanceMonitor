@@ -214,6 +214,7 @@ public partial class ServerTab : UserControl
     private readonly bool _hasMsdbAccess;
     /* The connection check's AWS RDS flag (the rdsadmin database exists). It stays false when that check failed. */
     private readonly AwsRdsKind _awsRdsKind;
+    private readonly bool _isCloudSql;
     /* The connection check's SERVERPROPERTY('EngineEdition'), or 0 when that check failed. RefreshEngineEditionAsync then
        fills it from the newest collected server_properties row, the row Lite's MCP tools read, so a tab opened while the
        server was unreachable still knows what it is. */
@@ -236,7 +237,7 @@ public partial class ServerTab : UserControl
     public event Func<Task>? ManualRefreshRequested;
     public event Action<ServerConnection>? PersistServerRequested; /* #1319: persist ViewFilterDatabases via ServerManager */
 
-    public ServerTab(ServerConnection server, DuckDbInitializer duckDb, CredentialResolver credentialResolver, int utcOffsetMinutes = 0, bool hasMsdbAccess = true, int sqlEngineEdition = 0, Func<bool>? isLongQueryTraceEnabled = null, AwsRdsKind awsRdsKind = AwsRdsKind.None, Func<CollectorSchedule?>? queryStoreHealthSchedule = null, int sqlMajorVersion = 0, McpCollectorRunTimes? collectorRunTimes = null)
+    public ServerTab(ServerConnection server, DuckDbInitializer duckDb, CredentialResolver credentialResolver, int utcOffsetMinutes = 0, bool hasMsdbAccess = true, int sqlEngineEdition = 0, Func<bool>? isLongQueryTraceEnabled = null, AwsRdsKind awsRdsKind = AwsRdsKind.None, Func<CollectorSchedule?>? queryStoreHealthSchedule = null, int sqlMajorVersion = 0, McpCollectorRunTimes? collectorRunTimes = null, bool isCloudSql = false)
     {
         (_activeQueriesReads, _queryStatsReads, _procStatsReads, _queryStoreGridReads) = (new(QueriesChoice), new(QueriesChoice), new(QueriesChoice), new(QueriesChoice));
         (_blockedProcessReads, _deadlockReads) = (new(QueriesChoice), new(QueriesChoice));
@@ -283,6 +284,7 @@ public partial class ServerTab : UserControl
         _serverClock = ServerClock.FixedOffset(utcOffsetMinutes);
         _hasMsdbAccess = hasMsdbAccess;
         _awsRdsKind = awsRdsKind;
+        _isCloudSql = isCloudSql;
         _engineEdition = sqlEngineEdition;
         /* #9099: the major the connection check read. The stored server_properties row cannot be the only source: on a server below SQL Server 2016 that
            collector never runs, so the stored version would stay unknown (assumed newest) for good. */

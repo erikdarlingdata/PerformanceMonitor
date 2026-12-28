@@ -53,6 +53,16 @@ public static class BlockedProcessThresholdOffNote
         WatchedRange.EndsInThePast(endUtc, DateTime.UtcNow) ? PastHint : isCloudSql ? CloudSqlHint : Hint;
 
     /// <summary>
+    /// An empty surface's <paramref name="text"/> with <see cref="HintFor"/> after it. Its first sentence names the setting, because a
+    /// long panel message shows that one alone (<see cref="ShortText.FirstSentence"/>).
+    /// </summary>
+    public static string EmptyText(string text, DateTime endUtc, bool isCloudSql)
+    {
+        var hint = HintFor(endUtc, isCloudSql);
+        return text.TrimEnd('.') + ", and " + char.ToLowerInvariant(hint[0]) + hint[1..];
+    }
+
+    /// <summary>
     /// What the count means, for the collection health note of the two desktop apps (<c>CollectorHealthClassifier.CountMeaning</c>).
     /// The web page words it the same way in plain-text.js COUNT_MEANINGS.
     /// </summary>

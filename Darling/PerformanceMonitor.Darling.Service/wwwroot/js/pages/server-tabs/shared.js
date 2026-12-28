@@ -1374,10 +1374,9 @@ const SERIES_TRENDS = {
     emptyText: "No successful collector runs in this window.",
     emptyWins: true,
     noteShort: "The five collectors with the longest run in the window.",
-    note: "One line per collector, the five with the longest run in the window. Each point is the longest run in its bucket, and a collector needs runs in two buckets to draw a line, so a collector that ran in only one bucket of a short window has no line.",
-    minPoints: 2,
+    note: "One line per collector, the five with the longest run in the window. Each point is the longest run in its bucket. A collector that ran in only one bucket of the window is a dot, not a line.",
     charts: [
-      { title: "Longest run (ms)", unit: "ms", value: (r) => r.max_duration_ms, empty: "No collector ran in two or more buckets of this window, so there is no line to draw." },
+      { title: "Longest run (ms)", unit: "ms", value: (r) => r.max_duration_ms, empty: "No successful collector runs in this window." },
     ],
   },
 };
@@ -1404,7 +1403,7 @@ export function seriesTrendPanel(server, ctx, kind) {
          chart it has points in (the write chart skips a file that wrote nothing). */
       const drawn = series
         .map((s, i) => ({ index: i, label: s[spec.seriesKey], rows: (s.trend || []).map((r) => ({ time: r.time, v: chart.value(r) })).filter((r) => r.v != null) }))
-        .filter((d) => d.rows.length >= (spec.minPoints || 1))
+        .filter((d) => d.rows.length > 0)
         .map((d) => ({ ...d, key: "s" + d.index, color: SERIES_COLORS[d.index % SERIES_COLORS.length] }));
       /* #7578: a unit prints once. These axes print it on every tick ("0.3 MB/s"), so the heading drops its "(MB/s)": the same rule as the caption over an axis (`ticksCarryUnit`). A chart with nothing drawn has no ticks and keeps the unit in its heading. */
       /* #7670: a duration in ms reads in the unit its axis tops out in (80 s, not 80,000 ms), as every other ms axis on the web does (fmtMs). */
