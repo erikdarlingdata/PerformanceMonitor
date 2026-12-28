@@ -263,7 +263,7 @@ internal sealed class ScratchPostgres : IAsyncDisposable
                 admin.Connection);
             /* CREATE DATABASE ... TEMPLATE waits for the cluster to finish other databases' creates and drops, and with a
                parallel suite on one cluster it ran past Npgsql's default 30 seconds and failed a test whose question was not
-               the create (#8699). The scheduler start call in CreateAsync allows 120 seconds for the same reason. */
+               the create (#8699). The scheduler start call in StartSchedulerAsync allows 120 seconds for the same reason. */
             create.CommandTimeout = 120;
             try
             {
