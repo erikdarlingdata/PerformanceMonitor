@@ -351,6 +351,11 @@ public partial class ViewerServerTab
                 return;
             }
 
+            if (collectorName == "query_store")
+            {
+                start = StoredStartAsShown(start, _queryStoreShownStart, baseline.To);
+            }
+
             banner.Text += ComparisonBaselineNote.NoteEmpty(items, verdict, baseline, start, RawWindowFloor.IsTruncated, BannerTime);
             comparisonGrid.Items.Refresh();
             return;
@@ -374,6 +379,11 @@ public partial class ViewerServerTab
             comparisonGrid.Items.Refresh();
         }
     }
+
+    /// <summary>#13855: the oldest row's time and the start the grid's banner names are one start when they lie within
+    /// <see cref="DurationTrendRouting.TruncationSlack"/> of each other, so the page names the banner's.</summary>
+    internal static DateTime? StoredStartAsShown(DateTime? stored, DateTime? shown, DateTime baselineEnd) =>
+        shown >= baselineEnd && shown < stored && stored - shown <= DurationTrendRouting.TruncationSlack ? shown : stored;
 
     /// <summary>#13665: the Query Stores that stopped in either period, for the databases the grid shows. The baseline is asked from its first stored
     /// row on, whose read is already under way.</summary>

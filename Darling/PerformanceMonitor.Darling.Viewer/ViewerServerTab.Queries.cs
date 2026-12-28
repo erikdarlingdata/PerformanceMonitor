@@ -637,7 +637,7 @@ public partial class ViewerServerTab
             var floor = await DataStartOrNullAsync(floorTask, "Query Store");
             if (mine.IsNewest)
             {
-                UpdateTruncationBanner(QueryStoreTruncationBanner, floor, startUtc, widePlan: widePlan, slicerPlan: slicerPlan, rangeEndUtc: endUtc);
+                ShowQueryStoreStart(floor, startUtc, endUtc, widePlan, slicerPlan);
             }
 
             if (!mine.OwnsStrip)
@@ -823,6 +823,16 @@ public partial class ViewerServerTab
         }
 
         banner.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>#13855: the start the Query Store grid's banner names, which the comparison's note repeats (<see cref="StoredStartAsShown"/>). Null when it names none.</summary>
+    private DateTime? _queryStoreShownStart;
+
+    private void ShowQueryStoreStart(DateTime? floor, DateTime startUtc, DateTime endUtc, QueryStoreIntervalWide.WideReadPlan? widePlan, QueryStoreIntervalWide.WideReadPlan? slicerPlan)
+    {
+        UpdateTruncationBanner(QueryStoreTruncationBanner, floor, startUtc, widePlan: widePlan, slicerPlan: slicerPlan, rangeEndUtc: endUtc);
+        var start = widePlan?.EffectiveStart ?? floor;
+        _queryStoreShownStart = start >= endUtc || RawWindowFloor.IsTruncated(start, startUtc) ? start : null;
     }
 
     /// <summary>
@@ -1632,7 +1642,7 @@ public partial class ViewerServerTab
 
             /* #8549: the interval table can serve a dragged range too, so the banner takes the grid's plan as a range load's does. The
                drag does not re-read the slicer, so the slicer's start is still the one its last read reported. */
-            UpdateTruncationBanner(QueryStoreTruncationBanner, floor, e.StartUtc, widePlan: widePlan, slicerPlan: _queryStoreSlicerPlan, rangeEndUtc: e.EndUtc);
+            ShowQueryStoreStart(floor, e.StartUtc, e.EndUtc, widePlan, _queryStoreSlicerPlan);
             await ApplyQueryStoreComparisonAsync(comparison, mine);
         }
         catch (Exception ex)
