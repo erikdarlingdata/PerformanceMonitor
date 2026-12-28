@@ -1410,9 +1410,12 @@ public sealed class ViewerOlderAnswerTests
         var tab = new ViewerServerTab(service, server) { SlowLoadSink = _ => { } };
         ((HashSet<string>)typeof(ViewerServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("beta");
         ViewerQuerySnapshotRow picked = new();
+        var fails = false;
         tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
         {
-            ActiveQueriesLatest = () => Task.FromResult<(DateTime?, List<ViewerQuerySnapshotRow>)>((Day, [])),
+            ActiveQueriesLatest = () => fails
+                ? Task.FromException<(DateTime?, List<ViewerQuerySnapshotRow>)>(new InvalidOperationException("latest"))
+                : Task.FromResult<(DateTime?, List<ViewerQuerySnapshotRow>)>((Day, [])),
             ActiveQueriesLatestReach = _ => Task.FromResult<SnapshotRunReach?>(new SnapshotRunReach((3, 12), 0, 0, [])),
             ActiveQueriesPick = (_, _) => Task.FromResult((1, new List<ViewerQuerySnapshotRow> { picked })),
         };
@@ -1423,6 +1426,13 @@ public sealed class ViewerOlderAnswerTests
         await UntilAsync(() => ((Button)tab.FindName("LatestSnapshotButton")).IsEnabled);
         Assert.Contains("3 of 12 databases", label.Text, StringComparison.Ordinal);
         Assert.Contains("picked databases", EmptyState.GetText(grid), StringComparison.Ordinal);
+
+        /* #13806: a click that fails leaves the rows, so the words that date them stay too. */
+        var words = label.Text;
+        fails = true;
+        typeof(ViewerServerTab).GetMethod("LatestSnapshot_Click", Private)!.Invoke(tab, [null, new RoutedEventArgs()]);
+        await UntilAsync(() => ((Button)tab.FindName("LatestSnapshotButton")).IsEnabled);
+        Assert.Equal(words, label.Text);
 
         typeof(ViewerServerTab).GetMethod("OnActiveQueriesSlicerChanged", Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(Day, Day.AddHours(1))]);
         await UntilAsync(() => grid.ItemsSource is IEnumerable rows && rows.Cast<object>().Contains(picked));

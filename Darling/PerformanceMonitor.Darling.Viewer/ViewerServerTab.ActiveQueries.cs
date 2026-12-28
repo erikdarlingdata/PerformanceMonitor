@@ -40,6 +40,11 @@ public partial class ViewerServerTab
     /// <summary>The choice number of the Latest Snapshot click that still waits for its rows, 0 when none does.</summary>
     private int _latestSnapshotWaiting;
 
+    /// <summary>The words beside the button that belong to the rows on screen. A Latest Snapshot click that ends without rows puts them back.</summary>
+    private string _activeQueriesRowsLabel = "";
+
+    private void LabelActiveQueriesRows(string text) => LatestSnapshotIndicator.Text = _activeQueriesRowsLabel = text;
+
     /// <summary>A strip selection carried over a reload was held back for the waiting Latest Snapshot click.</summary>
     private bool _carriedPickHeld;
 
@@ -116,7 +121,7 @@ public partial class ViewerServerTab
                 await SetActiveQueriesEmptyTextAsync(snapshots.Count, note);
                 ClientStep(timer, "snapshot grid bind", () => _querySnapshotsFilterMgr!.UpdateData(snapshots));
                 var capped = snapshots.Count < totalCount ? $"Showing the newest 1,000 of {totalCount:N0}" : null;
-                LatestSnapshotIndicator.Text = indicator is not null && capped is not null ? $"{indicator}: {capped}" : indicator ?? capped ?? "";
+                LabelActiveQueriesRows(indicator is not null && capped is not null ? $"{indicator}: {capped}" : indicator ?? capped ?? "");
             }
 
             var dataStart = await DataStartOrNullAsync(dataStartTask, "Active Queries");
@@ -153,9 +158,10 @@ public partial class ViewerServerTab
         EmptyState.SetText(QuerySnapshotsGrid, GridNotLoadedText);
         _querySnapshotsFilterMgr!.UpdateData([]);
         QuerySnapshotsTruncationBanner.Visibility = Visibility.Collapsed;
+        _activeQueriesRowsLabel = indicator ?? "";
         if (_latestSnapshotWaiting == 0)
         {
-            LatestSnapshotIndicator.Text = indicator ?? "";
+            LatestSnapshotIndicator.Text = _activeQueriesRowsLabel;
         }
     }
 
@@ -320,7 +326,7 @@ public partial class ViewerServerTab
             ClearActiveQueriesNotLoadedText();
             await SetActiveQueriesEmptyTextAsync(snapshots.Count, note);
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
-            LatestSnapshotIndicator.Text = snapshots.Count < totalCount ? $"Showing the newest 1,000 of {totalCount:N0}" : "";
+            LabelActiveQueriesRows(snapshots.Count < totalCount ? $"Showing the newest 1,000 of {totalCount:N0}" : "");
             var dataStart = await DataStartOrNullAsync(dataStartTask, "Active Queries");
             if (mine.IsNewest)
             {
@@ -447,8 +453,8 @@ public partial class ViewerServerTab
                A failed read never reaches this line: the range rows stay in the grid, and so does the banner that describes them. */
             QuerySnapshotsTruncationBanner.Visibility = Visibility.Collapsed;
             QuerySnapshotsTruncationBanner.Text = string.Empty;
-            LatestSnapshotIndicator.Text = ViewerActiveQueriesText.LatestSnapshotLabel(
-                batch.BatchTime is { } captured ? ViewerTimeHelper.FormatForDisplay(captured, "yyyy-MM-dd HH:mm:ss") : null, batch.OnlyMonitorCaptures, databases, reach);
+            LabelActiveQueriesRows(ViewerActiveQueriesText.LatestSnapshotLabel(
+                batch.BatchTime is { } captured ? ViewerTimeHelper.FormatForDisplay(captured, "yyyy-MM-dd HH:mm:ss") : null, batch.OnlyMonitorCaptures, databases, reach));
             /* #13682: a range or a newer click that drew meanwhile owns the grid's words, also when it has no rows. */
             await ShowGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", batch.Rows.Count, emptyText,
                 () => choice == _activeQueriesChoice && _activeQueriesReads.ShowsRowsWithoutStrip);
@@ -459,7 +465,7 @@ public partial class ViewerServerTab
             var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Active Queries", timer, ex, hasRange: true);
             if (choice == _activeQueriesChoice)
             {
-                LatestSnapshotIndicator.Text = "";
+                LatestSnapshotIndicator.Text = _activeQueriesRowsLabel;
                 StatusChanged?.Invoke(failure);
                 _latestSnapshotWaiting = 0;
                 if (_carriedPickHeld && ActiveQueriesSlicer.IsNarrowed)
@@ -473,7 +479,7 @@ public partial class ViewerServerTab
             _latestSnapshotWaiting = 0;
             if (LatestSnapshotIndicator.Text is "Capturing..." or "Loading...")
             {
-                LatestSnapshotIndicator.Text = "";
+                LatestSnapshotIndicator.Text = _activeQueriesRowsLabel;
             }
 
             LatestSnapshotButton.IsEnabled = true;

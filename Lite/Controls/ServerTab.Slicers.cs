@@ -247,7 +247,7 @@ public partial class ServerTab : UserControl
                 await ShowEmptyStripWatchedAsync(ActiveQueriesSlicer, load, ActiveQueriesWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.QuerySnapshots, windowStart, windowEnd, overRows: false),
                     async () => (await SnapshotRangeReachAsync(windowStart, windowEnd, SelectedDatabaseFilter ?? [])).EmptyText(null, ownText));
-                mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
+                if (!ReadScope.IsCancelled) mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
             }
             else
             {
@@ -344,7 +344,7 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(0, startUtc, endUtc);
                 await ShowEmptyStripWatchedAsync(QueryStatsSlicer, load, QueryStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeCollectorAsync("query_stats", windowStart, windowEnd));
-                mine?.TakeStrip();
+                if (!ReadScope.IsCancelled) mine?.TakeStrip();
             }
             else
             {
@@ -434,7 +434,7 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 await ShowEmptyStripWatchedAsync(QueryStoreSlicer, load, QueryStoreWindowTruncatedBanner, QueryStoreEmptyWindowText, outranks: null,
                     () => JudgeCollectorAsync("query_store", windowStart, windowEnd));
-                mine?.TakeStrip();
+                if (!ReadScope.IsCancelled) mine?.TakeStrip();
                 if (ct.IsCancellationRequested || !IsNewestLoad(QueryStoreSlicer, load))
                 {
                     return;
@@ -591,7 +591,7 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 await ShowEmptyStripWatchedAsync(ProcStatsSlicer, load, ProcStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, windowStart, windowEnd, overRows: false));
-                mine?.TakeStrip();
+                if (!ReadScope.IsCancelled) mine?.TakeStrip();
             }
             else
             {

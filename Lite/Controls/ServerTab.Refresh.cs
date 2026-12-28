@@ -1782,7 +1782,7 @@ public partial class ServerTab : UserControl
                 await ShowEmptyStripWatchedAsync(BlockingSlicer, load, BlockedProcessReportsWindowTruncatedBanner, NoBlockedProcessReportsText, outranks,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, windowStart, windowEnd, overRows: false),
                     () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd));
-                mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
+                if (!ReadScope.IsCancelled) mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
             }
             else
             {
@@ -1822,7 +1822,7 @@ public partial class ServerTab : UserControl
                 await ShowEmptyStripWatchedAsync(DeadlockSlicer, load, DeadlocksWindowTruncatedBanner, NoDeadlocksText, NothingNote,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.Deadlocks, windowStart, windowEnd, overRows: false),
                     () => LossSentenceAsync("deadlocks", NoDeadlocksText, windowStart, windowEnd));
-                mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
+                if (!ReadScope.IsCancelled) mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
             }
             else
             {
