@@ -659,6 +659,11 @@ public sealed class WebTopCompareByQueryLiveTests
             Assert.Equal([expected, expected], counts);
             Assert.All(withFull, half => Assert.Equal(["full"], half.GetProperty("left_out_databases").EnumerateArray().Select(name => name.GetString())));
             Assert.All(withFull, half => Assert.Contains("1 database has no Query Store data", half.GetProperty("no_data_note").GetString(), StringComparison.Ordinal));
+
+            /* #13931: it has no figures, so its skipped range is not noted. */
+            await SteadyQueryStoreSeed.SkipAsync(connection, "full", (end.AddDays(-3), end), ct);
+            var (withSkip, _) = await CompareAsync();
+            Assert.Equal(withFull.Select(half => half.GetProperty("left_out_note").GetString()), withSkip.Select(half => half.GetProperty("left_out_note").GetString()));
         }
     }
 
