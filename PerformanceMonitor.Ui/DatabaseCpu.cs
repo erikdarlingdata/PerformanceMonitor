@@ -17,7 +17,7 @@ namespace PerformanceMonitor.Ui;
 /// <summary>The CPU of all queries of one database over a range, with the page's filters. An empty name is a statement without a database.</summary>
 public sealed record DatabaseCpu(string DatabaseName, double CpuMs)
 {
-    internal const string NoneText = "No CPU time in this range.";
+    internal const string NoneText = "No query CPU was collected for this range and these filters.";
 
     /// <summary>The bars, largest first. A database's color is its alphabetical index, so it keeps the color whatever the ranking.</summary>
     internal static List<MetricBarItem> Bars(IEnumerable<DatabaseCpu> databases)

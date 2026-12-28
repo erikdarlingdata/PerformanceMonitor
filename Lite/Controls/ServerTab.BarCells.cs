@@ -90,11 +90,11 @@ namespace PerformanceMonitorLite.Controls
 
         /// <summary>
         /// #13956: the grid took the rows of this range and these filters, so an open "Show CPU by database" reads its bars for the same. A closed
-        /// one reads when it is opened. Hiding the tab stops the read.
+        /// one reads when it is opened. <paramref name="choice"/> says which range and filters the bars are for.
         /// </summary>
-        private void RenewCpuByDatabase(DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databases, string? tag)
+        private void RenewCpuByDatabase(object choice, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databases, string? tag)
         {
-            _ = _cpuByDatabase?.Renew(async stop =>
+            _ = _cpuByDatabase?.Renew(choice, async stop =>
             {
                 IReadOnlyList<DatabaseCpu>? answer = null;
                 await ReadWhileShownAsync(async () => answer = await StripReadAsync("CpuByDatabase", startUtc, () => Task.Run(async () =>

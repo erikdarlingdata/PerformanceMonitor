@@ -51,6 +51,7 @@ namespace PerformanceMonitor.Ui
             }, onFailed);
             panel.Expanded += (_, _) => _ = read.SetOpen(true);
             panel.Collapsed += (_, _) => _ = read.SetOpen(false);
+            panel.IsVisibleChanged += (_, e) => _ = read.SetOnScreen((bool)e.NewValue);
             return read;
         }
 

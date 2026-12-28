@@ -1048,6 +1048,7 @@ public partial class ServerTab : UserControl
         PerformanceMonitor.Ui.StripGridReads.Ticket? mine = null;
         TimeRangeSlicerControl? unreadStrip = null; // null again once the strip's own load, which settles the strip, has started
         BegunComparison? comparison = null;
+        IDisposable? bars = null;
         var subTab = QueriesSubTabControl.SelectedIndex;
         try
         {
@@ -1119,7 +1120,7 @@ public partial class ServerTab : UserControl
                     /* One pair of instants for the grid read, the strip load, the comparison and the banner. */
                     var (topQueriesStart, topQueriesEnd) = QueriesWindowUtc(hoursBack, fromDate, toDate, DateTime.UtcNow);
                     var statsMine = _queryStatsReads.BeginLoad(topQueriesStart, topQueriesEnd, CurrentComparisonChoice);
-                    (mine, unreadStrip) = (statsMine, QueryStatsSlicer);
+                    (mine, unreadStrip, bars) = (statsMine, QueryStatsSlicer, _cpuByDatabase?.WaitForPage());
                     var statsComparison = BeginComparison(TopQueriesByDurationSubTabIndex, topQueriesStart, topQueriesEnd);
                     comparison = statsComparison;
                     var (statsDatabases, statsTag) = (SelectedDatabaseFilter, _queryTagChoice);
@@ -1131,7 +1132,7 @@ public partial class ServerTab : UserControl
                         PerformanceMonitor.Ui.EmptyState.SetText(QueryStatsGrid, statsText);
                         _queryStatsFilterMgr!.UpdateData(queryStats);
                         KeepRowsRange(QueryStatsGrid, topQueriesStart, topQueriesEnd);
-                        RenewCpuByDatabase(topQueriesStart, topQueriesEnd, statsDatabases, statsTag);
+                        RenewCpuByDatabase(statsMine.Choice!, topQueriesStart, topQueriesEnd, statsDatabases, statsTag);
                         UpdateQueryStatsEmptyMessage(queryStats.Count);
                     }
 
@@ -1225,6 +1226,10 @@ public partial class ServerTab : UserControl
             var failed = FailQueriesLoad(subTab, mine, unreadStrip, ex, comparison);
             await NewerPickAsync(comparison, mine);
             return mine is { NewerPickDrew: true } ? null : failed;
+        }
+        finally
+        {
+            bars?.Dispose();
         }
     }
 

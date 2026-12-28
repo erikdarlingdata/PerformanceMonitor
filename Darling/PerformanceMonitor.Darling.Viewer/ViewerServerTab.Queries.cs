@@ -341,6 +341,7 @@ public partial class ViewerServerTab
         timer?.Surface = "Queries > Top Queries by Duration";
         var choice = CurrentComparisonChoice;
         var mine = _queryStatsReads.BeginLoad(startUtc, endUtc, choice);
+        using var bars = _cpuByDatabase?.WaitForPage();
         var tagFilter = await TagFilterOrEmptyGridAsync(mine, QueryStatsSlicer, () => EmptyFailedQueryStatsGrid(choice));
         var floorTask = Timed(timer, "data start", _dataService.GetQueryStatsWindowFloorAsync(_server.ServerId, startUtc, endUtc));
         var databases = SelectedDatabaseFilter;
@@ -361,7 +362,7 @@ public partial class ViewerServerTab
                 ClearNotLoadedText(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsEmptyText);
                 _queryStatsFilterMgr!.UpdateData(rows);
                 KeepRowsRange(QueryStatsGrid, startUtc, endUtc);
-                RenewCpuByDatabase(startUtc, endUtc, databases, tagFilter);
+                RenewCpuByDatabase(choice, startUtc, endUtc, databases, tagFilter);
                 _queryStatsRowCount = rows.Count;
             }
 
@@ -1403,6 +1404,7 @@ public partial class ViewerServerTab
         }
 
         var choice = CurrentComparisonChoice;
+        using var bars = _cpuByDatabase?.WaitForPage();
         var begun = BeginComparison(QueryStatsGrid, QueryStatsComparisonGrid, e);
         var timer = new ViewerLoadTimer();
         ComparisonRead<QueryStatsComparisonItem>? comparison = null;
@@ -1431,7 +1433,7 @@ public partial class ViewerServerTab
             ClearNotLoadedText(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsEmptyText);
             _queryStatsFilterMgr!.UpdateData(rows);
             KeepRowsRange(QueryStatsGrid, e.ReadStartUtc, e.EndUtc);
-            RenewCpuByDatabase(e.ReadStartUtc, e.EndUtc, databases, tagFilter);
+            RenewCpuByDatabase((choice, e.ReadStartUtc, e.EndUtc), e.ReadStartUtc, e.EndUtc, databases, tagFilter);
             UpdateQueryStatsEmptyMessage(rows.Count);
             var floor = await DataStartOrNullAsync(floorTask, "Query Stats");
             if (!mine.IsNewest)

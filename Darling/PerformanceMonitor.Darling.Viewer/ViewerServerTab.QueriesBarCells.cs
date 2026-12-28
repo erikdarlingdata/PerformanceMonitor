@@ -10,7 +10,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Storage;
@@ -90,16 +89,9 @@ public partial class ViewerServerTab
 
     /// <summary>
     /// #13956: the grid took the rows of this range and these filters, so an open "Show CPU by database" reads its bars for the same. A closed one
-    /// reads when it is opened. The read ends with the load that asks for it.
+    /// reads when it is opened. <paramref name="choice"/> says which range and filters the bars are for.
     /// </summary>
-    private void RenewCpuByDatabase(DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databases, QueryTagFilter tags)
-    {
-        var load = ViewerReadScope.Current;
-        _ = _cpuByDatabase?.Renew(async stop =>
-        {
-            using var either = CancellationTokenSource.CreateLinkedTokenSource(stop, load);
-            return await (QueriesReadsOverride?.TopQueriesCpuByDatabase?.Invoke(startUtc, endUtc)
-                ?? _dataService.GetCpuByDatabaseAsync(_server.ServerId, startUtc, endUtc, databases, tags, either.Token));
-        });
-    }
+    private void RenewCpuByDatabase(object choice, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databases, QueryTagFilter tags) =>
+        _ = _cpuByDatabase?.Renew(choice, stop => QueriesReadsOverride?.TopQueriesCpuByDatabase?.Invoke(startUtc, endUtc)
+            ?? _dataService.GetCpuByDatabaseAsync(_server.ServerId, startUtc, endUtc, databases, tags, stop));
 }
