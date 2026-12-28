@@ -117,7 +117,7 @@ public sealed class FinOpsWindowPickerBehaviourTests
     {
         var c = Run().GetProperty("highImpactDatabases");
         var text = c.GetProperty("text").GetString()!;
-        Assert.Contains("Zeta + 1 more", text);
+        Assert.Contains("Zeta + 2 more", text);
         Assert.DoesNotContain("Solo + ", text);
         Assert.DoesNotContain("Old + ", text);
         /* #13906: only the row with no stored text says so, with its hash. */
@@ -127,8 +127,12 @@ public sealed class FinOpsWindowPickerBehaviourTests
         Assert.Equal(1, c.GetProperty("noted").GetInt32());
         Assert.Equal("", c.GetProperty("notedReads").GetString());
         var titles = c.GetProperty("titles").EnumerateArray().Select(t => t.GetString()!).ToList();
-        Assert.Contains(titles, t => t.Contains("summed across 2 databases", StringComparison.Ordinal));
+        Assert.Contains(titles, t => t.Contains("summed across 3 databases", StringComparison.Ordinal));
         Assert.Single(titles, t => t.Contains("summed across", StringComparison.Ordinal));
+        /* #13971: every name is cut to its column, and its tooltip holds the whole of it. */
+        var names = c.GetProperty("names").EnumerateArray().ToList();
+        Assert.Equal(3, names.Count);
+        Assert.All(names, n => Assert.Contains(n.GetProperty("text").GetString()!, n.GetProperty("title").GetString() ?? "", StringComparison.Ordinal));
     }
 
     [Fact]
