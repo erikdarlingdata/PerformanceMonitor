@@ -220,9 +220,10 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
     /// <summary>
     /// #13927: per database, the ranges a run skipped after a pause and the backfill has not read yet. A hole starts at the database's last execution, and the runs
     /// before the pause read on from there, so a range starts at the last of them. Ranges that no interval of the answer can reach are left out, and those of
-    /// databases that <paramref name="databaseNames"/> leaves out.
+    /// databases that <paramref name="databaseNames"/> leaves out. The part from <c>From</c> on rates an interval. The part from <c>MarkFrom</c> on makes a point
+    /// partial, and starts earlier when the log does not say whether a failed run tried the database.
     /// </summary>
-    private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadQueryStoreHolesAsync(
+    private static async Task<List<(string Database, DateTime MarkFrom, DateTime From, DateTime To)>> ReadQueryStoreHolesAsync(
         LockedConnection connection, int serverId, DateTime start, DateTime end, IReadOnlyList<string>? databaseNames)
     {
         var holes = (await ReadStoredHolesAsync(connection, serverId))
@@ -230,14 +231,14 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
             .ToList();
         if (holes.Count == 0)
         {
-            return holes;
+            return [];
         }
 
-        var runs = new List<(DateTime Start, DateTime End, bool Good, string? Note)>();
+        var runs = new List<(DateTime Start, DateTime End, bool Good, string? Note, bool Tells)>();
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $@"
-SELECT collection_time, collection_time + to_milliseconds(COALESCE(duration_ms, 0)), COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.NamesAllSql}, false), error_message
+SELECT collection_time, collection_time + to_milliseconds(COALESCE(duration_ms, 0)), COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.NamesAllSql}, false), error_message, status = 'SUCCESS' OR fanout_item_count IS NOT NULL
 FROM v_collection_log
 WHERE server_id = $1
 AND   collector_name = 'query_store'
@@ -250,35 +251,34 @@ ORDER BY collection_time";
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                runs.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetBoolean(2), reader.IsDBNull(3) ? null : reader.GetString(3)));
+                runs.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetBoolean(2), reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetBoolean(4)));
             }
         }
 
-        /* The newest run that read on from the hole's start. The more runs failed on the database directly before a run, the less far it reads back, and one that
-           began later than that made a hole itself. The log's time is just before the time a run reads back from, so its end is what counts. A run counts as
-           failed unless the log shows that it read the database. */
+        /* The more runs failed on the database directly before a run, the less far it reads back from its end, and one later than that made a hole itself. A run
+           that failed before it reached a database does not count for that, and its row does not say so: From leaves it out, MarkFrom counts it. */
         return holes.Select(hole =>
         {
-            var from = hole.From;
-            var failures = 0;
+            var (markFrom, from) = (hole.From, hole.From);
+            var (failures, knownFailures) = (0, 0);
             foreach (var run in runs.SkipWhile(run => run.Start <= hole.From).TakeWhile(run => run.Start <= hole.From + WatermarkPolicy.MaxCatchup))
             {
                 if (!run.Good || PartialDatabaseFailureNote.NamedDatabases(run.Note).Contains(hole.Database))
                 {
                     failures++;
+                    knownFailures += run.Tells ? 1 : 0;
                     continue;
                 }
 
-                if (run.End <= hole.From + QueryStoreBackfillState.AdaptiveSpan(WatermarkPolicy.MaxCatchup, failures))
-                {
-                    from = run.Start;
-                }
-
-                failures = 0;
+                from = ReadsOn(run.End, knownFailures) ? run.Start : from;
+                markFrom = ReadsOn(run.End, failures) ? run.Start : markFrom;
+                (failures, knownFailures) = (0, 0);
             }
 
-            return (hole.Database, From: from, hole.To);
-        }).Where(hole => hole.From < hole.To).ToList();
+            return (hole.Database, MarkFrom: markFrom, From: from, hole.To);
+
+            bool ReadsOn(DateTime runEnd, int failed) => runEnd <= hole.From + QueryStoreBackfillState.AdaptiveSpan(WatermarkPolicy.MaxCatchup, failed);
+        }).Where(hole => hole.MarkFrom < hole.To).ToList();
     }
 
     private static async Task<List<(string Database, DateTime From, DateTime To)>> ReadStoredHolesAsync(LockedConnection connection, int serverId)
@@ -309,20 +309,20 @@ AND   starts_with(state_key, $3)";
     }
 
     /// <summary>The SELECT that gives <paramref name="holes"/> as rows, with parameters from <paramref name="firstIndex"/>.</summary>
-    private static string HolesSql(List<(string Database, DateTime From, DateTime To)> holes, int firstIndex, out List<object> values)
+    private static string HolesSql(List<(string Database, DateTime MarkFrom, DateTime From, DateTime To)> holes, int firstIndex, out List<object> values)
     {
         values = [];
         var rows = new List<string>();
-        foreach (var (database, from, to) in holes)
+        foreach (var (database, markFrom, from, to) in holes)
         {
             var index = firstIndex + values.Count;
-            rows.Add(string.Create(CultureInfo.InvariantCulture, $"(${index}, CAST(${index + 1} AS TIMESTAMP), CAST(${index + 2} AS TIMESTAMP))"));
-            values.AddRange([database, from, to]);
+            rows.Add(string.Create(CultureInfo.InvariantCulture, $"(${index}, CAST(${index + 1} AS TIMESTAMP), CAST(${index + 2} AS TIMESTAMP), CAST(${index + 3} AS TIMESTAMP))"));
+            values.AddRange([database, markFrom, from, to]);
         }
 
         return rows.Count == 0
-            ? "SELECT CAST(NULL AS VARCHAR) AS name, CAST(NULL AS TIMESTAMP) AS from_time, CAST(NULL AS TIMESTAMP) AS to_time WHERE false"
-            : $"SELECT * FROM (VALUES {string.Join(", ", rows)}) AS v(name, from_time, to_time)";
+            ? "SELECT CAST(NULL AS VARCHAR) AS name, CAST(NULL AS TIMESTAMP) AS mark_from, CAST(NULL AS TIMESTAMP) AS from_time, CAST(NULL AS TIMESTAMP) AS to_time WHERE false"
+            : $"SELECT * FROM (VALUES {string.Join(", ", rows)}) AS v(name, mark_from, from_time, to_time)";
     }
 
     /// <summary>

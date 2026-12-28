@@ -118,11 +118,12 @@ open_reads AS MATERIALIZED
 ),
 holes AS MATERIALIZED
 (
-    /* #13927: per database, the ranges a run skipped and the backfill has not read yet. A malformed part voids the value, as in QueryStoreBackfillState.TryDecodeHoles.
-       A hole starts at the database's last execution, and the runs before the pause read on from there. */
+    /* #13927: per database, the ranges a run skipped and the backfill has not read yet, from the last run before the pause that read on from the hole's
+       start. ranges rate an interval, marked ones make a point partial. A malformed part voids the value, as in QueryStoreBackfillState.TryDecodeHoles. */
     SELECT
         v.database_name,
-        range_agg(CASE WHEN GREATEST(v.from_time, l.began) < v.to_time THEN tsrange(GREATEST(v.from_time, l.began), v.to_time, '(]') END) AS ranges
+        range_agg(CASE WHEN GREATEST(v.from_time, l.began) < v.to_time THEN tsrange(GREATEST(v.from_time, l.began), v.to_time, '(]') END) AS ranges,
+        range_agg(CASE WHEN GREATEST(v.from_time, l.surely_began) < v.to_time THEN tsrange(GREATEST(v.from_time, l.surely_began), v.to_time, '(]') END) AS marked
     FROM
     (
         SELECT
@@ -137,20 +138,24 @@ holes AS MATERIALIZED
     ) AS v
     LEFT JOIN LATERAL
     (
-        /* The newest run that read on from the hole's start. The more runs failed on the database directly before a run, the less far it reads back, and one
-           that began later than that made a hole itself. A run counts as failed unless the log shows that it read the database. */
-        SELECT MAX(s.began) AS began
+        /* The more runs failed on the database directly before a run, the less far it reads back, and one that began later than that made a hole itself. A
+           run that failed before it reached a database does not count for that, and its row does not say so: began leaves it out, surely_began counts it. */
+        SELECT
+            MAX(s.began) FILTER (WHERE s.collection_time <= v.from_time + {ReadBackSql("s.known_failures")}) AS began,
+            MAX(s.began) FILTER (WHERE s.collection_time <= v.from_time + {ReadBackSql("s.failures")}) AS surely_began
         FROM
         (
             SELECT
                 q.*,
-                count(*) FILTER (WHERE NOT q.has_read) OVER (PARTITION BY q.reads_before ORDER BY q.collection_time) AS failures
+                count(*) FILTER (WHERE NOT q.has_read) OVER (PARTITION BY q.reads_before ORDER BY q.collection_time) AS failures,
+                count(*) FILTER (WHERE NOT q.has_read AND q.tells) OVER (PARTITION BY q.reads_before ORDER BY q.collection_time) AS known_failures
             FROM
             (
                 SELECT
                     r.collection_time,
                     r.collection_time - COALESCE(r.duration_ms, 0) * interval '1 millisecond' - interval '1 minute' AS began,
                     x.has_read,
+                    r.status = 'SUCCESS' OR r.fanout_item_count IS NOT NULL AS tells,
                     count(*) FILTER (WHERE x.has_read) OVER (ORDER BY r.collection_time ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reads_before
                 FROM collect.collection_log AS r
                 CROSS JOIN LATERAL (SELECT COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.SurelyReadSql("v.database_name")}, false) AS has_read) AS x
@@ -164,7 +169,6 @@ holes AS MATERIALIZED
             ) AS q
         ) AS s
         WHERE s.has_read
-        AND   s.collection_time <= v.from_time + {ReadBackSql("s.failures")}
     ) AS l ON true
     GROUP BY v.database_name
     HAVING bool_and(COALESCE(v.from_time < v.to_time, false))
@@ -223,7 +227,7 @@ per_database AS
                     h.ranges,
                     COALESCE(multirange_contains_elem(h.ranges, g.interval_end_time_utc), false) AS in_hole,
                     /* Any database of the read, because one with a skipped range can have no row in the point. */
-                    COALESCE((SELECT range_agg(ranges) FROM holes WHERE ranges IS NOT NULL{databaseFilter}) && CASE WHEN g.point_time < g.interval_end_time_utc THEN tsrange(g.point_time, g.interval_end_time_utc, '()') END, false) AS reaches_hole
+                    COALESCE((SELECT range_agg(marked) FROM holes WHERE marked IS NOT NULL{databaseFilter}) && CASE WHEN g.point_time < g.interval_end_time_utc THEN tsrange(g.point_time, g.interval_end_time_utc, '()') END, false) AS reaches_hole
                 FROM
                 (
                     SELECT

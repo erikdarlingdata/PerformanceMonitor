@@ -308,6 +308,27 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
     });
 
     /// <summary>
+    /// #13927: a run that failed as a whole, as with the server down, does not make the next one read less far back. Its row does not say whether it tried the
+    /// database, so the hour that the next run read is rated whole and stays partial. A row that counts the databases it read does say it.
+    /// </summary>
+    [Fact]
+    public Task ARunThatFailedAsAWhole_LeavesTheHourAtItsWholeRate_AndPartial() => WithStoreAsync(async (connection, postgres, ct) =>
+    {
+        var stopped = Newest.AddMinutes(10);
+        var end = Newest.AddHours(1);
+        await SeedAsync(connection, ct, stopped, 100, Newest, 600, 1000);
+        await CopyToIntervalTableAsync(connection, ct);
+        await LogRunAsync(connection, ct, Newest.AddMinutes(185), "SUCCESS");
+        await HoleAsync(connection, ct, Db, HoleOf(stopped, end.AddHours(1)));
+        await LogRunAsync(connection, ct, Newest.AddMinutes(15), "ERROR");
+        await LogRunAsync(connection, ct, end.AddMinutes(6), "SUCCESS");
+        await AssertEveryStatementAsync(postgres, Newest, end, ct, (600 / 3600d, 3600, 600));
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET fanout_item_count = 1 WHERE status = 'ERROR'");
+        await AssertEveryStatementAsync(postgres, Newest, end, ct, (1, 600, 600));
+    });
+
+    /// <summary>
     /// #13927: a database with a skipped range over 11:00 to 12:00 has no row in that hour. The total of the hour is partial over its whole length while the range is
     /// there, at an unchanged rate, and another database read alone is whole. The small range of a database that went idle marks nothing, because a run read it later.
     /// </summary>

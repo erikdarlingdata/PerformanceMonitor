@@ -1391,6 +1391,26 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     }
 
     /// <summary>
+    /// #13927: a run that failed as a whole, as with the server down, does not make the next one read less far back. Its row does not say whether it tried the
+    /// database, so the hour that the next run read is rated whole and stays partial. A row that counts the databases it read does say it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, 600 / 3600d, 3600d)]
+    [InlineData(true, 1d, 600d)]
+    public async Task QueryStoreDurationTrend_ARunThatFailedAsAWhole_LeavesTheHourAtItsWholeRate_AndPartial(bool counted, double perSecond, double covered)
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        var stopped = newest.AddMinutes(10);
+        var end = newest.AddHours(1);
+        await SeedTrendAsync(stopped, 9001, newest, 600, Db);
+        await LogQueryStoreRunAsync(newest.AddHours(3), "SUCCESS");
+        await StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + Db, QueryStoreBackfillState.EncodeHole(stopped, end.AddHours(1)));
+        await LogQueryStoreRunAsync(newest.AddMinutes(15), "ERROR", databasesRead: counted ? 1 : null);
+        await LogQueryStoreRunAsync(end.AddMinutes(5), "SUCCESS");
+        await AssertTrendAsync(newest, end, (perSecond, covered, 600));
+    }
+
+    /// <summary>
     /// #13927: a database with a skipped range over 11:00 to 12:00 has no row in that hour. The total of the hour is partial over its whole length while the range is
     /// there, at an unchanged rate, and another database read alone is whole. The small range of a database that went idle marks nothing, because a run read it later.
     /// </summary>
@@ -1467,12 +1487,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             points.Select(p => (Rounded(p.ExecutionsPerSecond), p.PartialCoveredSeconds, (long?)p.ExecutionCount)));
     }
 
-    private async Task LogQueryStoreRunAsync(DateTime beganAt, string status, string? note = null)
+    private async Task LogQueryStoreRunAsync(DateTime beganAt, string status, string? note = null, int? databasesRead = null)
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var command = (await SeedConnectionAsync()).CreateCommand();
-        command.CommandText = "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) VALUES ($1, $2, 'S', 'query_store', $3, 1000, $4, $5)";
-        foreach (var value in new object?[] { _nextId++, ServerId, beganAt, status, note })
+        command.CommandText = "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, fanout_item_count) VALUES ($1, $2, 'S', 'query_store', $3, 1000, $4, $5, $6)";
+        foreach (var value in new object?[] { _nextId++, ServerId, beganAt, status, note, databasesRead })
         {
             command.Parameters.Add(new DuckDBParameter { Value = value });
         }

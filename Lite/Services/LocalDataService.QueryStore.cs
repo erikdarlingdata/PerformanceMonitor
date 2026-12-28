@@ -1747,7 +1747,7 @@ per_database AS
                         SELECT 1
                         FROM holes AS h
                         WHERE g.point_time < h.to_time
-                        AND   g.interval_end_time_utc > h.from_time
+                        AND   g.interval_end_time_utc > h.mark_from
                     ) AS reaches_hole
                 FROM
                 (
