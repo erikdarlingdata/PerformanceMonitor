@@ -18,7 +18,7 @@ public static class SmallNumber
     public static decimal Rounded(decimal value, int decimals)
     {
         var rounded = Math.Round(value, decimals, MidpointRounding.AwayFromZero);
-        return rounded == 0m ? value : rounded;
+        return rounded == 0m && value != 0m ? value : rounded;
     }
 
     /// <summary><paramref name="value"/> with <paramref name="decimals"/> places. A positive one that would read 0 is "&lt;0.01", the smallest number of that width.</summary>
