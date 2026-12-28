@@ -107,12 +107,9 @@ public partial class ServerTab : UserControl
     private static readonly ConditionalWeakTable<DataGrid, object?> s_ownTextUnderFailure = new();
 
     /// <summary>
-    /// Words a grid after its rows are bound: the failed read while <paramref name="rows"/> is null, its own text again after it.
+    /// Words a grid after its rows are bound: <paramref name="failure"/> while <paramref name="rows"/> is null, its own text again after it.
     /// <paramref name="rows"/> counts what the read returned, since a column filter can hide every row and has its own text.
     /// </summary>
-    private static void ShowGridReadState(DataGrid grid, int? rows, string what) => ShowGridReadFailure(grid, rows, ReadFailedText(what));
-
-    /// <summary><see cref="ShowGridReadState"/> with the whole sentence of the failure, shown while <paramref name="rows"/> is null.</summary>
     private static void ShowGridReadFailure(DataGrid grid, int? rows, string failure)
     {
         if (rows is null)
