@@ -1259,7 +1259,7 @@ public partial class ServerTab : UserControl
            against). */
         var rated = data.Where(d => d.HasRate).ToList();
         /* #13950: in the card and not as the plot's title, which would take its height from all four trend plots. */
-        var partial = rated.Count == 0 ? 0 : LocalDataService.QueryStorePartialCount(data);
+        var partial = LocalDataService.QueryStorePartialCount(data);
         SetCardNote(QueryStoreDurationTrendChart, QueryStorePartialPoints.ShortNote(partial), QueryStorePartialPoints.Note(partial));
         if (rated.Count == 0) { RefreshEmptyChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec"); return; }
 

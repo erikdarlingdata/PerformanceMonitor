@@ -2,7 +2,7 @@
    panels.js (the line chart) and util.js (chartNote), with a stand-in DOM and a stub fetch that answers get_query_duration_trend and
    get_procedure_duration_trend with the scenario's `source`. It prints, for every panel on the Queries tab, the metric-note lines drawn.
    WebQueriesHourlyNoteBehaviourTests starts it as
-       node web-queries-hourly-note-harness.mjs <path to wwwroot/js> <source> [qs-hourly | qs-partial | qs-partial-newest]
+       node web-queries-hourly-note-harness.mjs <path to wwwroot/js> <source> [qs-hourly | qs-partial | qs-partial-unrated | qs-partial-newest]
    The whole js tree is copied into a scratch folder first, then charts.js (the SVG renderer needs a real browser) is replaced. */
 import fs from "node:fs";
 import os from "node:os";
@@ -114,13 +114,14 @@ const queryStoreBody = {
   routing: { raw_from: "2026-01-01T01:30:00.0000000Z" },
   trend: ROWS,
 };
-/* #13950: hourly intervals of which the newest is partial, and with `qs-partial` the first one too. */
+/* #13950: hourly intervals of which the newest is partial, and with `qs-partial` the first one too. `qs-partial-unrated` is that without any rate. */
 if (String(process.argv[4]).startsWith("qs-partial")) {
   queryStoreBody.partial_note = { one: "1 point was read in part.", many: "{count} points were read in part.", ended_by: ROWS[2].time };
   queryStoreBody.trend = ROWS.map((r, i) => ({
     ...r,
     interval_end: r.time.replace("T0" + i, "T0" + (i + 1)),
-    ...(i === 2 || (i === 0 && process.argv[4] === "qs-partial") ? { partial: true, covered_seconds: 600 } : {}),
+    ...(i === 2 || (i === 0 && process.argv[4] !== "qs-partial-newest") ? { partial: true, covered_seconds: 600 } : {}),
+    ...(process.argv[4] === "qs-partial-unrated" ? { value: null, executions_per_second: null } : {}),
   }));
 }
 globalThis.fetch = async (url) => {

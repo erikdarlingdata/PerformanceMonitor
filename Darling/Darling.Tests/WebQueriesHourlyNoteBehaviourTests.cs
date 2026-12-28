@@ -126,9 +126,10 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
         Assert.DoesNotContain(notes, n => n.Contains(Trail));
     }
 
-    /// <summary>#13950: the panel draws the answer's words for a partial point, and nothing when only the hour that just ended is one.</summary>
+    /// <summary>#13950: the panel draws the answer's words for a partial point, also when no point has a rate, and nothing when only the hour that just ended is one.</summary>
     [Theory]
     [InlineData("qs-partial", true)]
+    [InlineData("qs-partial-unrated", true)]
     [InlineData("qs-partial-newest", false)]
     public void QueryStoreDurationTrend_SaysThatAPointWasReadInPart_ButNotForAnHourThatJustEnded(string reply, bool said)
     {

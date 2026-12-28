@@ -591,12 +591,12 @@ public sealed partial class ViewerDataService
         }
         else if (route.UseRollup)
         {
-            rows = await ReadQueryStoreTrendAsync(QueryStoreDurationTrendRollupSql, coveredOrdinal: 4, route.RawStartUtc, serverId, startUtc, endUtc, databaseNames, cancellationToken);
+            rows = await ReadQueryStoreTrendAsync(QueryStoreDurationTrendRollupSql, route.RawStartUtc, serverId, startUtc, endUtc, databaseNames, cancellationToken);
         }
         else
         {
             rawStart = await QueryStoreRawStartInsideAsync(serverId, startUtc, endUtc, cancellationToken);
-            rows = await ReadQueryStoreTrendAsync(QueryStoreDurationTrendSql, coveredOrdinal: 3, rawBoundaryUtc: null, serverId, startUtc, endUtc, databaseNames, cancellationToken);
+            rows = await ReadQueryStoreTrendAsync(QueryStoreDurationTrendSql, rawBoundaryUtc: null, serverId, startUtc, endUtc, databaseNames, cancellationToken);
         }
 
         var points = rows.Points;
@@ -655,7 +655,7 @@ public sealed partial class ViewerDataService
                     return null;
                 }
 
-                rows.Add(reader, coveredOrdinal: 4);
+                rows.Add(reader);
             }
 
             return rows.Points.Count == 0 ? null : (rows, plan.ReadStart);
@@ -671,13 +671,14 @@ public sealed partial class ViewerDataService
     /// <summary>What a Query Store trend statement returned: the rated points, and the span and covered seconds of every point.</summary>
     private sealed record QueryStoreTrendRows(List<QueryTrendPoint> Points, List<(DateTime Start, DateTime? End, double? CoveredSeconds)> Spans)
     {
-        /// <summary>Adds the reader's row. <paramref name="coveredOrdinal"/>: the covered seconds' column, with the interval's end after it.</summary>
-        public void Add(Npgsql.NpgsqlDataReader reader, int coveredOrdinal)
+        /// <summary>Adds the reader's row.</summary>
+        public void Add(Npgsql.NpgsqlDataReader reader)
         {
+            var (covered, end) = (reader.GetOrdinal("covered_seconds"), reader.GetOrdinal("interval_end"));
             var start = reader.GetDateTime(0);
             Spans.Add((start,
-                reader.IsDBNull(coveredOrdinal + 1) ? null : reader.GetDateTime(coveredOrdinal + 1),
-                reader.IsDBNull(coveredOrdinal) ? null : Convert.ToDouble(reader.GetValue(coveredOrdinal))));
+                reader.IsDBNull(end) ? null : reader.GetDateTime(end),
+                reader.IsDBNull(covered) ? null : Convert.ToDouble(reader.GetValue(covered))));
 
             /* #3541 A12: a chart has nowhere to draw an unknown rate, so an unrated point is left out and not drawn as 0. */
             if (!reader.IsDBNull(1))
@@ -694,7 +695,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>The raw read, or the rollup-routed one (#2736), which takes the route's raw boundary as $4 before the database filter.</summary>
     private async Task<QueryStoreTrendRows> ReadQueryStoreTrendAsync(
-        string sql, int coveredOrdinal, DateTime? rawBoundaryUtc, int serverId, DateTime startUtc, DateTime endUtc,
+        string sql, DateTime? rawBoundaryUtc, int serverId, DateTime startUtc, DateTime endUtc,
         IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
     {
         var rows = new QueryStoreTrendRows([], []);
@@ -711,7 +712,7 @@ public sealed partial class ViewerDataService
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(reader, coveredOrdinal);
+            rows.Add(reader);
         }
 
         return rows;

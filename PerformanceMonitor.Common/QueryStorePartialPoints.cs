@@ -22,9 +22,9 @@ public static class QueryStorePartialPoints
     /// <summary>What <see cref="ManyText"/> holds in place of the number.</summary>
     public const string CountMark = "{count}";
 
-    public const string OneText = "1 point was read only in part, because collection paused or failed. Its work can be too low or miss a database.";
+    public const string OneText = "1 point was read only in part, because collection paused, failed or runs less than once an hour. Its work can be too low or miss a database.";
 
-    public const string ManyText = CountMark + " points were read only in part, because collection paused or failed. Their work can be too low or miss a database.";
+    public const string ManyText = CountMark + " points were read only in part, because collection paused, failed or runs less than once an hour. Their work can be too low or miss a database.";
 
     /// <summary>
     /// How long after its end an interval is given for the run that reads it whole. A collection every 30 minutes and a long run fit in it.

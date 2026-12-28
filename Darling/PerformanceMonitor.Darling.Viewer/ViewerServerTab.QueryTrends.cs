@@ -402,7 +402,19 @@ public partial class ViewerServerTab
         ClearChart(QueryStoreDurationTrendChart);
         ApplyTheme(QueryStoreDurationTrendChart);
 
-        if (data.Count == 0) { RefreshEmptyTrendChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec"); return; }
+        if (data.Count == 0)
+        {
+            RefreshEmptyTrendChart(QueryStoreDurationTrendChart, "Query Store Duration", "ms/sec");
+            if (series.PartialPoints > 0)
+            {
+                /* #13950: rows were read, but too little of each interval for a rate, so the empty chart says so. */
+                ShowTrendCoverage(QueryStoreDurationTrendChart, series);
+                QueryStoreDurationTrendChart.Refresh();
+            }
+
+            return;
+        }
+
         ShowTrendCoverage(QueryStoreDurationTrendChart, series);
 
         var rangeStart = startUtc.ToOADate();

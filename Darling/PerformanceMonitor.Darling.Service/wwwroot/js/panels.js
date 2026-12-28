@@ -1892,7 +1892,9 @@ function vizLine(data, desc) {
   /* #7402: points came back and none holds a number for any series (an idle server just after a restart: its one point has no rate yet).
      Say what happened, in the read's own words when it has a message, instead of a chart with nothing on it. */
   const drawable = (v) => v != null && v !== "" && Number.isFinite(Number(v));
-  if (points.length && !points.some((p) => seriesCfg.some((s) => drawable(p && p[s.key])))) return emptyStrip(noValuesText(data));
+  /* #13950: `replyCaption` turns the reply into a sentence under the chart, or null for none. Without a chart it follows the sentence above. */
+  const replyCaption = typeof desc.replyCaption === "function" ? desc.replyCaption(data) : null;
+  if (points.length && !points.some((p) => seriesCfg.some((s) => drawable(p && p[s.key])))) return emptyStrip([noValuesText(data), replyCaption].filter(Boolean).join(" "));
   /* #7549: `allZeroText` is the one line drawn in place of a chart whose every measured value, in every series, is 0: a healthy server's counters are flat
      lines on a 0 to 1 axis, a full card each, that say less than a sentence. One value above 0, in any series, keeps the chart. */
   if (desc.allZeroText && !points.some((p) => seriesCfg.some((s) => drawable(p && p[s.key]) && Number(p[s.key]) > 0))) {
@@ -1971,8 +1973,6 @@ function vizLine(data, desc) {
   const under = [];
   if (typeof footNote === "string" && footNote) under.push(noticeStrip(footNote));
   if (typeof seamCaption === "string" && seamCaption) under.push(captionStrip(seamCaption));
-  /* #13950: `replyCaption` turns the reply into a sentence under the chart, or null for none. */
-  const replyCaption = typeof desc.replyCaption === "function" ? desc.replyCaption(data) : null;
   if (typeof replyCaption === "string" && replyCaption) under.push(captionStrip(replyCaption));
   /* #8881: `captionKey` names a text field of the reply drawn as a plain line under the chart when it has text, and nothing when it is null or empty. */
   const lineCaption = desc.captionKey ? getPath(data, desc.captionKey) : null;
