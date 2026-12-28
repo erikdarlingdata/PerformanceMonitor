@@ -1202,7 +1202,15 @@ public sealed class ViewerOlderAnswerTests
             return reads[^1].Task;
         };
         tab.PgWatchedReadOverride = _ => Task.FromResult(new WatchVerdict(WatchKind.NotWatched, "The newer answer."));
-        Task Reload() => (Task)typeof(ViewerServerTab).GetMethod("ReloadPgLogEventsAsync", Private)!.Invoke(tab, null)!;
+        Task Call(string method, params object?[] arguments) => (Task)typeof(ViewerServerTab).GetMethod(method, Private)!.Invoke(tab, arguments)!;
+        Task Reload() => Call("ReloadPgLogEventsAsync");
+
+        /* A filter is read on its own only after the tab's first load. */
+        tab.SetToolbarWindowUtc(Day, Day.AddHours(3));
+        var load = Call("LoadPgLogEventsAsync", Day, Day.AddHours(3), null);
+        reads[0].SetResult(new([], 0));
+        await load;
+        reads.Clear();
 
         var older = Reload();
         var newer = Reload();
