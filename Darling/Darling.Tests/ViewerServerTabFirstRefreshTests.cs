@@ -596,11 +596,11 @@ public sealed class ViewerServerTabFirstRefreshTests
                     tabs.SelectedItem = firstItem;
                     await Within(reached.Task);
                     tabs.SelectedItem = secondItem;
-                    /* The page is on screen after a layout pass, and only then can the reader hide it. */
-                    await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
-                    Assert.True(second.IsVisible);
                 }
 
+                /* The page is on screen after a layout pass, and only then can the reader hide it. */
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
+                Assert.True(((UIElement)page).IsVisible);
                 var before = loads();
                 host.Hide();
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
