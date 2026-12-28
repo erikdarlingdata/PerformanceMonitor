@@ -981,6 +981,10 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /* #13872: per replica, the incident identity its open disconnect was sent under. An incident opened before the identity held
        the group id is repeated and closed under the one it has. */
     private readonly ConcurrentDictionary<string, string> _agOpenDisconnectIdentity = new(StringComparer.Ordinal);
+
+    /* #13872: the group key each server last reported for a group name, and the key a group that was created again keeps. */
+    private readonly ConcurrentDictionary<(int ServerId, string AgName), string> _agGroupKeySeen = new();
+    private readonly ConcurrentDictionary<string, string> _agRecreatedGroupKey = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _activeAgSyncBehind = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _lastAgSyncBehindAlert = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _agDatabaseSuspended = new(StringComparer.Ordinal);

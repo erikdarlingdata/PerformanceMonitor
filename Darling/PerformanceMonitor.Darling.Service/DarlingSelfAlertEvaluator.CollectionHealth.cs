@@ -1276,7 +1276,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 continue;
             }
 
-            var key = AgReplicaKey(replica);
+            var key = AgReplicaKey(serverId, replica);
 
             /* --- 1. Failover: the role changed since we last looked. --- */
             if (!string.IsNullOrEmpty(replica.RoleDesc))
@@ -1541,7 +1541,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
                 continue;
             }
 
-            var key = AgDatabaseKey(database);
+            var key = AgDatabaseKey(serverId, database);
 
             /* --- 3. Data movement suspended (edge). --- */
             if (database.IsSuspended is bool suspended)
@@ -1959,31 +1959,47 @@ internal sealed partial class DarlingSelfAlertEvaluator
         => AgAlertContexts.ForDatabase(database.DatabaseName, database.AgName, database.ReplicaServerName, extras);
 
     /// <summary>What tells one Availability Group from another: its id, because two groups can share a name (#13872). A row stored
-    /// before the id column existed has only the name. The prefix keeps an id and a name apart.</summary>
-    private static string AgGroupKey(string agName, string? groupId) =>
-        string.IsNullOrEmpty(groupId) ? "name:" + agName : "id:" + groupId;
+    /// before the id column existed has only the name. The prefix keeps an id and a name apart. A group name is unique on one
+    /// server, so when the judge of a group reports its name with another id, the group was created again: the new id keeps the
+    /// old key, and an alert that is open for it still ends.</summary>
+    private string AgGroupKey(int serverId, string agName, string? groupId)
+    {
+        var own = string.IsNullOrEmpty(groupId) ? "name:" + agName : "id:" + groupId;
+        var key = _agRecreatedGroupKey.GetValueOrDefault(own, own);
+        if (_agGroupKeySeen.TryGetValue((serverId, agName), out var last)
+            && last != key
+            && _agAuthority.TryGetValue(last, out var judge)
+            && judge.ServerId == serverId)
+        {
+            _agRecreatedGroupKey[own] = last;
+            key = last;
+        }
+
+        _agGroupKeySeen[(serverId, agName)] = key;
+        return key;
+    }
 
     /* AG edge state is keyed by the AG GRAIN ALONE, deliberately without the serverId (#1696). An AG is one
        object no matter how many of its nodes we monitor, so whichever server is authoritative reads and
        writes the same state — which is what makes authority able to move (a secondary yielding to the
        primary) without re-baselining and losing an alert, or double-firing one. */
-    private static string AgReplicaKey(AgReplicaReading replica) =>
-        AgGroupKey(replica.AgName, replica.GroupId) + AgKeySeparator + replica.ReplicaServerName;
+    private string AgReplicaKey(int serverId, AgReplicaReading replica) =>
+        AgGroupKey(serverId, replica.AgName, replica.GroupId) + AgKeySeparator + replica.ReplicaServerName;
 
-    private static string AgDatabaseKey(AgDatabaseReading database) =>
-        AgGroupKey(database.AgName, database.GroupId) + AgKeySeparator + database.DatabaseName + AgKeySeparator + database.ReplicaServerName;
+    private string AgDatabaseKey(int serverId, AgDatabaseReading database) =>
+        AgGroupKey(serverId, database.AgName, database.GroupId) + AgKeySeparator + database.DatabaseName + AgKeySeparator + database.ReplicaServerName;
 
     /// <summary>
     /// Whether <paramref name="serverId"/> judges the group of <paramref name="replica"/>. The first server to report claims it and a
     /// STRICTLY better vantage takes over. Ties keep the incumbent, so authority does not oscillate.
     /// </summary>
     private bool IsAuthoritativeFor(int serverId, AgReplicaReading replica, IReadOnlyList<AgReplicaReading> snapshot, DateTime seenUtc) =>
-        Claim(_agAuthority, AgGroupKey(replica.AgName, replica.GroupId), serverId, AgAlertPolicy.ClassifyVantage(snapshot, replica.AgName), seenUtc);
+        Claim(_agAuthority, AgGroupKey(serverId, replica.AgName, replica.GroupId), serverId, AgAlertPolicy.ClassifyVantage(snapshot, replica.AgName), seenUtc);
 
     /// <summary>
     /// The database-grain check: defers to the incumbent the replica grain chose. When nothing has claimed the AG, the caller
     /// claims it at the weakest vantage, because judging once from a poor vantage beats silence.
     /// </summary>
     private bool IsAuthoritativeFor(int serverId, AgDatabaseReading database, DateTime seenUtc) =>
-        Claim(_agAuthority, AgGroupKey(database.AgName, database.GroupId), serverId, null, seenUtc);
+        Claim(_agAuthority, AgGroupKey(serverId, database.AgName, database.GroupId), serverId, null, seenUtc);
 }

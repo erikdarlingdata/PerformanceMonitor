@@ -60,9 +60,9 @@ public static class AgAlertContexts
         "connected, so when it reconnected is not known.";
 
     /// <summary>#12592: the identity this replica's open "AG Replica Disconnected" was sent under, or null when the newest one in the
-    /// history has an "AG Replica Reconnected" after it. A row that stores this group's identity is the replica's own (#13872).</summary>
-    /// <remarks>A row with no stored identity, or one without a group id, is matched on its message: both apps open the two messages
-    /// the same way, and a space follows the replica's name, so replica <c>R</c> does not own a row written for <c>R2</c>.</remarks>
+    /// history has an "AG Replica Reconnected" after it. A row that stores another group's id is not the replica's own (#13872).</summary>
+    /// <remarks>The message names the group and the replica: both apps open the two messages the same way, and a space follows the
+    /// replica's name, so replica <c>R</c> does not own a row written for <c>R2</c>.</remarks>
     public static string? OpenReplicaDisconnectIdentity(
         AlertHistoryStanding standing, string agName, string replica, string? groupId = null)
     {
@@ -72,11 +72,14 @@ public static class AgAlertContexts
 
         bool Owns(string? contextJson, string? detailText, params string[] states)
         {
+            if (detailText is null
+                || !Array.Exists(states, state => detailText.Contains(opening + state, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
             var stored = AlertContextSerializer.TryReadAgReplicaIdentity(contextJson);
-            return stored == current
-                || ((stored is null || stored == nameOnly)
-                    && detailText is not null
-                    && Array.Exists(states, state => detailText.Contains(opening + state, StringComparison.OrdinalIgnoreCase)));
+            return stored is null || stored == nameOnly || stored == current;
         }
 
         var open = standing.OpenFor(
