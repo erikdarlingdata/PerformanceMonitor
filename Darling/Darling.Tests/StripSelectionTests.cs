@@ -294,6 +294,14 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (0, 1) }, Drawn(360, 418, [6, 7], [6]));
         Assert.Equal(new[] { (0, 2) }, Drawn(360, 425, [6, 7], [6])); // collected and idle
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 9]));
+        Assert.Equal(new[] { (0, 3) }, Drawn(420, 430, [7, 8, 9], [7, 9])); // the last run in the range was before an idle hour that a later run read
+
+        /* A strip of minutes over intervals of 5 minutes, with a run each minute: a point at each interval's start and none between. */
+        var minutes = Enumerable.Range(0, 11).Select(i => DayStart.AddMinutes(i)).ToList();
+        System.Collections.Generic.List<(int, int)> Minutes(DateTime? window) =>
+            StripGaps.RunsOverFilledBuckets(minutes, [DayStart.AddMinutes(5), DayStart.AddMinutes(10)], 1, minutes, minutes, intervalStartWindowUtc: window);
+        Assert.Equal(new[] { (5, 1), (10, 1) }, Minutes(DayStart.AddSeconds(30)));
+        Assert.Equal(new[] { (0, 11) }, Minutes(null));
     }
 
     /// <summary>A zoom out and back in keeps the selection, many notches out end at the whole strip, and an empty selection stays as it is.</summary>
