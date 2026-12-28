@@ -341,7 +341,7 @@ public partial class ViewerServerTab
             }
 
             _queryStatsSlicerReadsRollup = slicerReadsRollup;
-            await LoadQueryStatsSlicerAsync(mine, startUtc, endUtc, StripSourceStart(floor, served), slicerTask,
+            await LoadQueryStatsSlicerAsync(mine, startUtc, endUtc, slicerReadsRollup && await read.RollupReachesBack ? null : StripSourceStart(floor, served), slicerTask,
                 () => Timed(timer, "slicer read (retry)", _dataService.GetQueryStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)), timer);
             if (mine.GridNeedsWholeRange(QueryStatsSlicer.IsNarrowed))
             {
@@ -498,7 +498,7 @@ public partial class ViewerServerTab
             }
 
             _procStatsSlicerReadsRollup = slicerReadsRollup;
-            await LoadProcStatsSlicerAsync(mine, startUtc, endUtc, StripSourceStart(floor, served), slicerTask,
+            await LoadProcStatsSlicerAsync(mine, startUtc, endUtc, slicerReadsRollup && await read.RollupReachesBack ? null : StripSourceStart(floor, served), slicerTask,
                 () => Timed(timer, "slicer read (retry)", _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)), timer);
             if (mine.GridNeedsWholeRange(ProcStatsSlicer.IsNarrowed))
             {

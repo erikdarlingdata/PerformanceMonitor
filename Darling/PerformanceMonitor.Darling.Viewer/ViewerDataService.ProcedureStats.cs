@@ -329,6 +329,7 @@ public sealed partial class ViewerDataService
         return new ViewerRoutedRead<ViewerProcedureStatsRow>(rows, "hourly", HourlyEdgesNote(startUtc, endUtc, firstBucket, ceiling), useIo, firstBucket)
         {
             ServedByDailyMid = dailyMid is not null,
+            RollupReachesBack = RollupReachesBackAsync(coverage, TimescaleSupport.ProcedureStatsHourlyView, serverId, startUtc, firstBucket, cancellationToken),
         };
     }
 

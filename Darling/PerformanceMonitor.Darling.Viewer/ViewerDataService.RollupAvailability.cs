@@ -145,6 +145,37 @@ public sealed partial class ViewerDataService
         return string.IsNullOrEmpty(note) ? null : note;
     }
 
+    /// <summary>
+    /// #13851: whether the rollup holds a bucket of this server in the week before <paramref name="startUtc"/>. <see cref="RollupCoverage.GetHourlyFirstBucketAsync"/>
+    /// looks inside the range only, and an idle server has no bucket there. Asked only when the first bucket is late enough to matter.
+    /// A failed read answers true, so the strip keeps its zeros.
+    /// </summary>
+    internal async Task<bool> RollupReachesBackAsync(
+        RollupCoverage coverage, string hourlyView, int serverId, DateTime startUtc, DateTime? firstBucket, CancellationToken cancellationToken)
+    {
+        if (!RawWindowFloor.IsTruncated(firstBucket, startUtc))
+        {
+            return false;
+        }
+
+        try
+        {
+            var from = startUtc.AddDays(-7);
+            return await coverage.GetHourlyFirstBucketAsync(
+                _dataSource, coverage.IoServedHourlyFor(hourlyView, from), serverId, from, startUtc, ceiling: null,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken)) is not null;
+        }
+        catch (Exception ex)
+        {
+            if (ex is not OperationCanceledException)
+            {
+                ViewerLogger.Warn("ViewerDataService", $"The {hourlyView} buckets before the range could not be read | {ex.GetType().Name}: {ex.Message}");
+            }
+
+            return true;
+        }
+    }
+
     /// <summary>#5329: awaits a probe task whose answer is no longer wanted (the grid read beside it threw) so its fault is
     /// observed here and never reaches <c>App.OnUnobservedTaskException</c> as a second error for one failure. The twin of
     /// <c>DarlingDataReader.ObserveAsync</c>; the grid read's own exception is the one that propagates.</summary>
@@ -176,4 +207,8 @@ public sealed record ViewerRoutedRead<TRow>(
     /// <summary>#11807: true when the hourly Top Procedures page took the whole days of its window from the io daily rollup. Internal: a test
     /// reads it, and no grid or banner carries it.</summary>
     internal bool ServedByDailyMid { get; init; }
+
+    /// <summary>#13851: whether the rollup holds this server's buckets from before the range too, so a late <see cref="HourlyFirstBucket"/> is a quiet
+    /// start and not a cut one. It never throws. The strip waits for it, the grid does not.</summary>
+    internal Task<bool> RollupReachesBack { get; init; } = Task.FromResult(false);
 }
