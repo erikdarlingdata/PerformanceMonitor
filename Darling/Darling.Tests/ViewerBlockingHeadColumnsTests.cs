@@ -27,7 +27,7 @@ public sealed class ViewerBlockingHeadColumnsTests
     internal static DataTable DmvTable()
     {
         var table = new DataTable();
-        for (var i = 0; i < 26; i++)
+        for (var i = 0; i < 27; i++)
         {
             table.Columns.Add("c" + i, i switch
             {

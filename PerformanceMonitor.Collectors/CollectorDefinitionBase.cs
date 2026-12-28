@@ -104,6 +104,10 @@ public abstract class CollectorDefinitionBase<TRow> : ICollectorDefinition<TRow>
     /* Declared here as well as on the interface, the IsDarlingOnly pair and for the same reason. See ICollectorSchemaInfo.StoresPassAsOneBatch. */
     public virtual bool StoresPassAsOneBatch => false;
 
+    public virtual List<TRow> MergePassRows(List<TRow> rows) => rows;
+
+    public virtual bool CompletesPartialPass => false;
+
     public virtual CollectorTargetEngine TargetEngine => CollectorTargetEngine.SqlServer;
 
     /// <summary>

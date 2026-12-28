@@ -146,9 +146,9 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_replication_slots` | `collect.pg_replication_slot_stats` (with the logical slot decoding counters on PostgreSQL 14 and later) |
 | `get_pg_replication_stats` | `collect.pg_replication_stats` |
 | `get_pg_subscriptions` | `collect.pg_subscription_stats`<br>`collect.collection_log` |
-| `get_pg_index_gaps` | `collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.collection_log` |
-| `get_pg_top_functions` | `collect.pg_function_stats`<br>`collect.pg_server_config`<br>`collect.collection_log` |
-| `get_pg_index_candidates` | `collect.pg_predicate_stats`<br>`collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.pg_table_bloat_stats`<br>`collect.collection_log` |
+| `get_pg_index_gaps` | `collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.collection_log`<br>`collect.pg_extension_availability`<br>`collect.pg_database_stats`<br>`config.config_collector_schedules` |
+| `get_pg_top_functions` | `collect.pg_function_stats`<br>`collect.pg_server_config`<br>`collect.collection_log`<br>`collect.pg_extension_availability`<br>`collect.pg_database_stats`<br>`config.config_collector_schedules` |
+| `get_pg_index_candidates` | `collect.pg_predicate_stats`<br>`collect.pg_index_gaps`<br>`collect.pg_index_usage_stats`<br>`collect.pg_table_bloat_stats`<br>`collect.collection_log`<br>`collect.pg_extension_availability`<br>`collect.pg_database_stats`<br>`config.config_collector_schedules` |
 | `get_pg_capacity_forecast` | `collect.pg_host_stats`<br>`collect.pg_instance_metrics`<br>`collect.pg_database_size_stats`<br>`collect.pg_database_stats`<br>`collect.pg_server_config`<br>`collect.pg_wraparound_stats`<br>`collect.pg_sequence_capacity`<br>`collect.servers`<br>`collect.collection_log` |
 | `get_pg_security_checks` | `collect.pg_security_checks`<br>`collect.pg_database_size_stats`<br>`collect.collection_log` |
 | `get_pg_sequence_capacity` | `collect.pg_sequence_capacity`<br>`collect.collection_log` |

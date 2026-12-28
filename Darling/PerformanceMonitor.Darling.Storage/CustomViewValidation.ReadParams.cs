@@ -39,7 +39,7 @@ public static partial class CustomViewValidation
             ["get_mute_rules"] = new ReadPanelParam[] { new("enabled_only", false) },
             ["get_notification_routes"] = Array.Empty<ReadPanelParam>(),
             ["get_blocked_process_xml"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("database_name", false), new("as_of", false) },
-            ["get_block_chain"] = new ReadPanelParam[] { new("server", false), new("event_time", true), new("blocked_spid", true), new("blocked_ecid", false) },
+            ["get_block_chain"] = new ReadPanelParam[] { new("server", false), new("event_time", true), new("blocked_spid", true), new("blocked_ecid", false), new("database", false) },
             ["get_blocking"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("database_name", false), new("as_of", false) },
             ["get_blocking_trend"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("database_name", false), new("as_of", false) },
             ["get_deadlock_detail"] = new ReadPanelParam[] { new("server", false), new("hours", false), new("limit", false), new("full_graph", false), new("as_of", false) },

@@ -13,6 +13,65 @@ using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
+/// <summary>One exported value: the series the legend names, the UTC instant it stands for (an OADate) and the value.</summary>
+public readonly record struct ChartRow(string Series, double X, double Value);
+
+/// <summary>#13821: the rows of a chart's CSV, for both apps' "Export data to CSV". Only collected values are rows.</summary>
+internal static class ChartExportRows
+{
+    /// <summary>The rows of the chart's lines, then of its bars.</summary>
+    /// <param name="timesOf">By a bar's position, the instant of a bar drawn beside its own time (#13512).</param>
+    internal static IReadOnlyList<ChartRow> Of(
+        ScottPlot.Plot plot, Func<ScottPlot.Plottables.BarPlot, IReadOnlyDictionary<double, double>?>? timesOf = null)
+    {
+        var rows = new List<ChartRow>();
+        var lines = 1;
+        foreach (var scatter in plot.GetPlottables().OfType<ScottPlot.Plottables.Scatter>())
+        {
+            /* The flat line of an empty chart holds no collected point. */
+            if (ChartAxisStart.IsBaseline(scatter)) continue;
+            var name = scatter.LegendText ?? $"Series{lines}";
+            lines++;
+
+            /* NaN is a gap marker (#1944) or a collection whose value is unknown (#3653), never a 0. */
+            rows.AddRange(EventSeries.DataPoints(scatter).Where(p => !double.IsNaN(p.Y)).Select(p => new ChartRow(name, p.X, p.Y)));
+        }
+
+        var bars = 1;
+        foreach (var barPlot in plot.GetPlottables().OfType<ScottPlot.Plottables.BarPlot>())
+        {
+            var name = string.IsNullOrEmpty(barPlot.LegendText) ? $"Bars{bars}" : barPlot.LegendText;
+            bars++;
+            var times = timesOf?.Invoke(barPlot);
+            foreach (var bar in barPlot.Bars)
+            {
+                /* A stacked bar's value is its part, and a bar of no height is not a row. */
+                var height = bar.Value - bar.ValueBase;
+                if (!double.IsFinite(height) || height == 0) continue;
+                rows.Add(new ChartRow(name, times is not null && times.TryGetValue(bar.Position, out var named) ? named : bar.Position, height));
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>One row for each drawn cell of a heatmap, oldest first: its time bucket, its bucket label and its count.
+    /// The plot holds only scaled counts by column, so the rows come from the result it was drawn from.</summary>
+    internal static IReadOnlyList<ChartRow> OfHeatmap(IReadOnlyList<DateTime> timeBuckets, IReadOnlyList<string> bucketLabels, double[,] counts)
+    {
+        var rows = new List<ChartRow>();
+        for (var column = 0; column < timeBuckets.Count; column++)
+        {
+            for (var row = 0; row < bucketLabels.Count; row++)
+            {
+                if (counts[row, column] > 0) rows.Add(new ChartRow(bucketLabels[row], timeBuckets[column].ToOADate(), counts[row, column]));
+            }
+        }
+
+        return rows;
+    }
+}
+
 /// <summary>
 /// #7571: the Current Waits tab's Waiting Tasks and Blocked Sessions charts read one row per collection time and key.
 /// A line per key joins moments hours apart into a ramp that never happened, so a bar at each collection time is drawn

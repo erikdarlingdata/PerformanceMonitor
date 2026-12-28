@@ -457,7 +457,7 @@ public static class AlertContextBuilders
 
     /// <summary>
     /// #5644: the blocking events an alert is made of, so its value and detail agree. One row per wait
-    /// (<see cref="BlockingWaits"/>), XE reports preferred over DMV snapshots. XE presence is judged before the
+    /// (<see cref="BlockingWaits"/>), XE reports preferred over DMV snapshots in each session scope. XE presence is judged before the
     /// excluded-database filter, so XE reports only in excluded databases give an empty set, not a DMV fallback.
     /// </summary>
     public static IReadOnlyList<BlockedProcessAlertRow> BlockingWaitRows(
@@ -469,12 +469,14 @@ public static class AlertContextBuilders
            report, so a window whose XE reports are all self-waits has no XE reports and falls back to the DMV
            waits, as the SQL read surfaces do (BlockingWaits.NotSelfWaitSql). Spid 0 is a report that named no
            session and still counts. */
-        var hasXeReports = events.Any(r => r.Source == BlockedProcessAlertRow.XeReportSource
-            && !(r.BlockedSpid == r.BlockingSpid && r.BlockedSpid != 0));
+        var scopesWithXeReports = events
+            .Where(r => r.Source == BlockedProcessAlertRow.XeReportSource && !(r.BlockedSpid == r.BlockingSpid && r.BlockedSpid != 0))
+            .Select(r => r.SessionScope)
+            .ToHashSet(StringComparer.Ordinal);
 
         var waits = BlockingWaits.Collapse(
             FilterBlocking(events, excludedDatabases),
-            r => r.Source ?? "",
+            r => (r.Source ?? "") + '\u001f' + r.SessionScope,
             r => r.BlockedSpid,
             r => r.BlockingSpid,
             r => r.EventTime,
@@ -484,9 +486,9 @@ public static class AlertContextBuilders
            reports exist at all, they are the source, and when every one sits in an excluded database the answer
            is empty. Deciding after the filter would fall back to the DMV snapshots there and fire an alert the
            excluded-database rule means to suppress. */
-        return hasXeReports
-            ? waits.Where(r => r.Source == BlockedProcessAlertRow.XeReportSource).ToList()
-            : waits;
+        return waits
+            .Where(r => r.Source == BlockedProcessAlertRow.XeReportSource || !scopesWithXeReports.Contains(r.SessionScope))
+            .ToList();
     }
 
     /* Excluded databases drop their rows; rows with no database always pass. Shared by the render path and

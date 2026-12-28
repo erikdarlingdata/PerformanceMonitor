@@ -304,6 +304,38 @@ GROUP BY s.server_id";
         }
     }
 
+    /// <summary>Each target's registered database name, or NULL for one added without a name (#13667).</summary>
+    internal const string RegisteredDatabasesSql =
+        "SELECT server_id, database FROM config_monitored_servers";
+
+    /// <summary>Fills <see cref="DarlingServer.ShowsMasterFigures"/> (#13667). Nothing is read when no server is an Azure SQL Database.</summary>
+    private async Task AttachMasterFiguresAsync(List<DarlingServer> servers, CancellationToken cancellationToken)
+    {
+        if (!servers.Any(x => AzureMasterFigures.AppliesTo(x.EngineEdition, databaseName: null)))
+        {
+            return;
+        }
+
+        try
+        {
+            var byId = servers.ToDictionary(x => x.ServerId);
+            await using var command = _dataSource.CreateCommand(RegisteredDatabasesSql);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (byId.TryGetValue(reader.GetInt32(0), out var server))
+                {
+                    server.ShowsMasterFigures = AzureMasterFigures.AppliesTo(server.EngineEdition, reader.IsDBNull(1) ? null : reader.GetString(1));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("App", $"Registered database read failed: {ex.Message}");
+        }
+    }
+
     /// <summary>The servers that have a Google resource name stored (#13213). The name itself is never read here.</summary>
     internal const string GoogleResourceNameServersSql =
         "SELECT server_id FROM config_monitored_servers WHERE google_resource_name IS NOT NULL";
@@ -495,6 +527,7 @@ GROUP BY s.server_id";
         await AttachAwsRdsAsync(servers, cancellationToken);
         await AttachCloudSqlAsync(servers, cancellationToken);
         await AttachAzureResourceIdAsync(servers, cancellationToken);
+        await AttachMasterFiguresAsync(servers, cancellationToken);
         await AttachGoogleResourceNameAsync(servers, cancellationToken);
         return servers;
     }

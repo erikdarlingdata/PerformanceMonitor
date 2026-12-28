@@ -107,8 +107,8 @@ SELECT
 FROM newest";
 
     /// <summary>
-    /// Blocking in the window with its worst wait, plus the newest blocking event ever. XE blocked-process reports are preferred, the DMV
-    /// snapshot is the caller's fallback (AWS RDS has no XE). Max wait is in ms. $1 server_id, $2 window start, $3 the
+    /// Blocking in the window with its worst wait, plus the newest blocking event ever. XE blocked-process reports, plus the DMV
+    /// snapshots of each session scope without a report (AWS RDS has no XE). Max wait is in ms. $1 server_id, $2 window start, $3 the
     /// <see cref="EventWindowFloor"/> for $2 (naive UTC). #3895: $3 bounds the partition column. The "ever" reads take no floor.
     /// </summary>
     /* #5644 W1: the two counts are WAITS (BlockingWaits.WaitsCteSql), not report rows, as the fleet tile's are.
@@ -122,22 +122,22 @@ FROM newest";
 WITH dmv_src AS (
     /* #7028: ONE scan of the snapshots, shared by the wait count and the snapshot gate (reading them once for each
        took the statement to 1.3 times the buffers of the statement before the gate). */
-    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM v_dmv_blocking_snapshots
+    SELECT server_id, blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_dmv_blocking_snapshots
     WHERE server_id = $1 AND collection_time >= $3
 ),"
     + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "xe_waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms FROM v_blocked_process_reports
-    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3") + "," + BlockingWaits.WaitsCteSql(
+        @"SELECT blocked_spid, blocking_spid, event_time, wait_time_ms, " + SnapshotSessionScope.OfRow("") + @" AS session_scope FROM v_blocked_process_reports
+    WHERE server_id = $1 AND event_time >= $2 AND collection_time >= $3", new[] { "session_scope" }) + "," + BlockingWaits.WaitsCteSql(
         BlockingWaits.SqlDialect.Postgres, "dmv_waits",
-        @"SELECT blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms FROM dmv_src
-    WHERE event_time >= $2") + ","
+        @"SELECT blocked_spid, blocking_spid, event_time, collection_time, wait_time_ms, session_scope FROM dmv_src
+    WHERE event_time >= $2", new[] { "session_scope" }) + ","
     + DailySummarySql.BlockingSnapshotGateSql("dmv_gated", "$2", null, false, "$1", "$3", "dmv_src") + @"
 SELECT
     (SELECT COUNT(*)          FROM xe_waits),
     (SELECT MAX(wait_time_ms) FROM xe_waits),
-    (SELECT COUNT(*)          FROM dmv_waits),
-    (SELECT MAX(wait_time_ms) FROM dmv_waits),
+    (SELECT COUNT(*)          FROM " + BlockingWaits.DmvWaitsWithoutXeSql("xe_waits", "dmv_waits", new[] { "session_scope" }) + @" AS u),
+    (SELECT MAX(wait_time_ms) FROM " + BlockingWaits.DmvWaitsWithoutXeSql("xe_waits", "dmv_waits", new[] { "session_scope" }) + @" AS u),
     (SELECT MAX(event_time)   FROM v_blocked_process_reports WHERE server_id = $1),
     (SELECT MAX(event_time)   FROM v_dmv_blocking_snapshots   WHERE server_id = $1),
     (SELECT CAST(ROUND(MAX(peak_snapshot_wait_ms)) AS bigint) FROM dmv_gated)";
@@ -416,7 +416,7 @@ LIMIT 1";
            machine's clock by skew still counts, the same as it does in the unscoped statement. */
         var scopeEnd = nowUtc.AddDays(1);
 
-        /* Blocking count + worst wait in the last hour (XE preferred, DMV fallback — same source for both). */
+        /* Blocking count + worst wait in the last hour (reports, plus the snapshots of each session scope without one). */
         await using (var command = _dataSource.CreateCommand(ServerSummaryBlockingSql))
         {
             command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -428,37 +428,27 @@ LIMIT 1";
             {
                 var xeCount = reader.IsDBNull(0) ? 0 : Convert.ToInt32(reader.GetValue(0));
                 var xeMaxWait = reader.IsDBNull(1) ? 0L : Convert.ToInt64(reader.GetValue(1));
+                var dmvCount = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2));
+                var dmvMaxWait = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3));
                 peakSnapshotWaitMs = reader.IsDBNull(6) ? 0L : Convert.ToInt64(reader.GetValue(6));
                 if (separate.Count > 0)
                 {
-                    /* The XE arm without the separately monitored databases' reports; the DMV arm and the
-                       XE-then-DMV fallback below are unchanged. */
+                    /* Both sources without the rows of the separately monitored databases. */
                     try
                     {
-                        (xeCount, xeMaxWait) = await ReadScopedBlockingAsync(serverId, windowStart, scopeEnd, separate, cancellationToken);
+                        (xeCount, xeMaxWait, dmvCount, dmvMaxWait, peakSnapshotWaitMs) = await ReadScopedBlockingAsync(serverId, windowStart, scopeEnd, separate, cancellationToken);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        /* A failed scoped read leaves the unscoped XE count and wait above: a double count
+                        /* A failed scoped read leaves the unscoped counts and waits above: a double count
                            is better than a card with no blocking figure. */
                         ViewerLogger.Warn("ViewerDataService", $"Scoped blocking read failed for server {serverId}; showing unscoped counts: {ex.Message}");
                     }
                 }
-                var dmvCount = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2));
-                var dmvMaxWait = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3));
 
-                /* Lite's fallback: use XE when it has any row this window, else the DMV snapshot. Both the
-                   count and the max wait come from whichever source wins, so they never disagree. */
-                if (xeCount > 0)
-                {
-                    blockingCount = xeCount;
-                    maxBlockingWaitMs = xeMaxWait;
-                }
-                else
-                {
-                    blockingCount = dmvCount;
-                    maxBlockingWaitMs = dmvMaxWait;
-                }
+                /* The DMV figures hold only the session scopes without a report, so the counts add up. */
+                blockingCount = xeCount + dmvCount;
+                maxBlockingWaitMs = Math.Max(xeMaxWait, dmvMaxWait);
 
                 /* Newest blocking event across both sources (unbounded) → "Last: N ago" when the window is
                    clear. Stored times are naive UTC; the tick subtraction against UtcNow is a true elapsed. */
