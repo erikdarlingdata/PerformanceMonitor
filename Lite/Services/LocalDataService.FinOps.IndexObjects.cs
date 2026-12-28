@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -18,7 +19,7 @@ public partial class LocalDataService
 {
     // ============================================
     // FinOps — Object/Index stats (sizes+growth, usage, locking).
-    // Reads v_index_object_stats (hot DuckDB UNION archived parquet).
+    // Reads index_object_stats (hot DuckDB), or v_index_object_stats (hot UNION archived parquet).
     // ============================================
 
     /// <summary>
@@ -245,6 +246,28 @@ AND   collection_time = (SELECT MAX(collection_time) FROM {indexRelation} WHERE 
         return Convert.ToInt64(await command.ExecuteScalarAsync());
     }
 
+    /// <summary>The server's newest capture in <paramref name="table"/> (one database's with <paramref name="databaseName"/>) and the
+    /// relation to read it from: the live table when it has one, else the archive view (#13973). Null when neither has one. Archival moves
+    /// only older rows out. The caller gives the time to its statement as a value, so DuckDB skips the archive files outside it.</summary>
+    private static async Task<(string Relation, DateTime? Newest)> NewestCaptureAsync(
+        LockedConnection connection, string table, string timeColumn, int serverId, string? databaseName = null)
+    {
+        async Task<DateTime?> MaxAsync(string relation)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = $"SELECT MAX({timeColumn}) FROM {relation} WHERE server_id = $1"
+                + (databaseName == null ? "" : " AND database_name = $2");
+            command.Parameters.Add(new DuckDBParameter { Value = serverId });
+            if (databaseName != null)
+                command.Parameters.Add(new DuckDBParameter { Value = databaseName });
+            return await command.ExecuteScalarAsync() is DateTime newest ? newest : null;
+        }
+
+        if (await MaxAsync(table) is DateTime live) return (table, live);
+        var view = "v_" + table;
+        return (view, await MaxAsync(view));
+    }
+
     /// <summary>
     /// Per-index lock and latch contention at the server's latest snapshot, top objects by wait. Cumulative, no delta (#1138).
     /// <para>#3876: "latest" is the server's, never per <c>database_name</c>, or a renamed database's old name lives on.
@@ -262,6 +285,10 @@ AND   collection_time = (SELECT MAX(collection_time) FROM {indexRelation} WHERE 
         var dbFilter = databaseName == null ? "" : " AND ios.database_name = $2";
         /* #5312: the saved filter's list follows the box's parameter, so it starts at $3 when the box is set, else $2. */
         dbFilter += BuildDbInClause(databaseNames, "ios.database_name", databaseName == null ? 2 : 3, out var filterValues);
+
+        var (relation, newest) = await NewestCaptureAsync(connection, "index_object_stats", "collection_time", serverId);
+        if (newest is not DateTime capture) return new List<IndexLockingRow>();
+        var captureParameter = 2 + (databaseName == null ? 0 : 1) + filterValues.Count;
 
         /* #5372 L1: the ORDER BY ends in a total order (promotions, then the four-part name, as get_index_usage does), so
            two runs over a set that ties at the cap return the same rows; the rows listed only for a lock promotion all
@@ -288,9 +315,9 @@ SELECT
     COALESCE(ios.page_io_latch_wait_in_ms, 0) AS page_io_latch_wait_in_ms,
     COALESCE(ios.page_latch_wait_count, 0) AS page_latch_wait_count,
     COALESCE(ios.page_io_latch_wait_count, 0) AS page_io_latch_wait_count
-FROM v_index_object_stats ios
+FROM {relation} ios
 WHERE ios.server_id = $1
-AND   ios.collection_time = (SELECT MAX(collection_time) FROM v_index_object_stats WHERE server_id = $1){dbFilter}
+AND   ios.collection_time = ${captureParameter}{dbFilter}
 AND (
     COALESCE(ios.row_lock_wait_in_ms, 0) > 0
     OR COALESCE(ios.page_lock_wait_in_ms, 0) > 0
@@ -310,6 +337,7 @@ LIMIT {topN}";
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
         foreach (var db in filterValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        command.Parameters.Add(new DuckDBParameter { Value = capture });
 
         var items = new List<IndexLockingRow>();
         using var reader = await command.ExecuteReaderAsync();
@@ -358,16 +386,21 @@ LIMIT {topN}";
         /* #5312: the saved database filter narrows the flags too, so the note never warns about a database the grid hides. */
         dbFilter += BuildDbInClause(databaseNames, "database_name", databaseName == null ? 2 : 3, out var filterValues);
 
+        var (relation, newest) = await NewestCaptureAsync(connection, "database_config", "capture_time", serverId);
+        if (newest is not DateTime capture) return null;
+        var captureParameter = 2 + (databaseName == null ? 0 : 1) + filterValues.Count;
+
         command.CommandText = $@"
 SELECT is_optimized_locking_on
-FROM v_database_config
+FROM {relation}
 WHERE server_id = $1
-AND   capture_time = (SELECT MAX(capture_time) FROM v_database_config WHERE server_id = $1){dbFilter}";
+AND   capture_time = ${captureParameter}{dbFilter}";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         if (databaseName != null)
             command.Parameters.Add(new DuckDBParameter { Value = databaseName });
         foreach (var db in filterValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        command.Parameters.Add(new DuckDBParameter { Value = capture });
 
         var flags = new List<bool?>();
         using var reader = await command.ExecuteReaderAsync();
@@ -386,12 +419,14 @@ AND   capture_time = (SELECT MAX(capture_time) FROM v_database_config WHERE serv
 
         /* #5312: only databases inside the saved filter are offered, so the box cannot pick a database the filter hides. */
         var dbClause = BuildDbInClause(databaseNames, "ios.database_name", 2, out var dbValues);
+        var (relation, newest) = await NewestCaptureAsync(connection, "index_object_stats", "collection_time", serverId);
+        if (newest is not DateTime capture) return new List<string>();
         command.CommandText = $@"
 SELECT * FROM (
 SELECT DISTINCT ios.database_name
-FROM v_index_object_stats ios
+FROM {relation} ios
 WHERE ios.server_id = $1
-AND   ios.collection_time = (SELECT MAX(collection_time) FROM v_index_object_stats WHERE server_id = $1){dbClause}
+AND   ios.collection_time = ${2 + dbValues.Count}{dbClause}
 AND (
     COALESCE(ios.row_lock_wait_in_ms, 0) > 0
     OR COALESCE(ios.page_lock_wait_in_ms, 0) > 0
@@ -405,6 +440,7 @@ ORDER BY lower(database_name), database_name";
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
+        command.Parameters.Add(new DuckDBParameter { Value = capture });
 
         var items = new List<string>();
         using var reader = await command.ExecuteReaderAsync();
@@ -644,7 +680,11 @@ ORDER BY schema_name, table_name, the_day";
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
-        command.CommandText = @"
+        /* The database's own newest capture: the live table can hold the server and not a renamed or dropped database. */
+        var (relation, newest) = await NewestCaptureAsync(connection, "index_object_stats", "collection_time", serverId, databaseName);
+        if (newest is not DateTime capture) return new List<IndexUsageRow>();
+
+        command.CommandText = $@"
 SELECT
     database_name,
     schema_name,
@@ -672,19 +712,19 @@ SELECT
         ELSE 'Active'
     END AS classification,
     collection_time
-FROM v_index_object_stats
+FROM {relation}
 WHERE server_id = $1
 AND   database_name = $2
 AND   schema_name = $3
 AND   table_name = $4
-AND   collection_time = (
-    SELECT MAX(collection_time) FROM v_index_object_stats WHERE server_id = $1 AND database_name = $2)
+AND   collection_time = $5
 ORDER BY index_id";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = databaseName });
         command.Parameters.Add(new DuckDBParameter { Value = schemaName });
         command.Parameters.Add(new DuckDBParameter { Value = tableName });
+        command.Parameters.Add(new DuckDBParameter { Value = capture });
 
         var items = new List<IndexUsageRow>();
         using var reader = await command.ExecuteReaderAsync();
