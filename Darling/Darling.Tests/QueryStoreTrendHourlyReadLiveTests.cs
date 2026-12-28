@@ -161,6 +161,38 @@ GROUP BY 1 ORDER BY 1", connection);
         Assert.Equal([(straddling, (long?)9), (twice, 12L)], first.Select(p => (p.IntervalStartUtc, p.Executions)));
     });
 
+    /// <summary>#13895: the interval that ended last is open until a good run began after its end, whether its hour is built or not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task AnEndedInterval_IsPartialUntilALaterRun(bool built) => WithStoreAsync(build: false, async (connection, source, hourNow, ct) =>
+    {
+        var interval = hourNow.AddHours(-2);
+        await InsertAsync(connection, interval.AddMinutes(51), "dbA", 1, interval, 10, 1000, ct);
+        await InsertAsync(connection, interval.AddMinutes(50), "dbB", 1, interval, 5, 1000, ct);
+        if (built)
+        {
+            await BuildAllAsync(source, ct, ClockWithin(hourNow));
+        }
+
+        async Task<QueryStoreTrendHourlyRead.Point> NewestAfterRunAsync(DateTime endedAt)
+        {
+            await ExecAsync(connection, $@"
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
+SELECT COALESCE(max(log_id), 0) + 1, {ServerId}, 's', 'query_store', TIMESTAMP '{At(endedAt)}', 1000, 'SUCCESS' FROM collect.collection_log", ct);
+            return (await ReadAsync(source, interval, interval.AddHours(1), ct, "dbA", "dbB"))![^1];
+        }
+
+        var open = await NewestAfterRunAsync(interval.AddMinutes(52));
+        Assert.Equal(15, open.Executions);
+        Assert.Equal(3060, open.CoveredSeconds);
+        Assert.Equal(15 / 3060d, open.ExecutionsPerSecond!.Value, 9);
+
+        var closed = await NewestAfterRunAsync(interval.AddMinutes(61));
+        Assert.Null(closed.CoveredSeconds);
+        Assert.Equal(15 / 3600d, closed.ExecutionsPerSecond!.Value, 9);
+    });
+
     [Fact]
     public Task AnIntervalCollectedAgainAfterItsHourWasBuilt_CountsOnceBeforeAnyRebuild() => WithStoreAsync(build: false, async (connection, source, hourNow, ct) =>
     {

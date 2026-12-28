@@ -104,6 +104,101 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
 
     }
 
+    /// <summary>
+    /// #13895: an interval that has ended stays open until a good Query Store run began after its end and read its database. Its rate is then over the
+    /// 3,064 seconds its last capture covers. A later run closes it, also when that run stored no row and lies outside the range.
+    /// </summary>
+    [Fact]
+    public async Task AnEndedInterval_IsRatedOverItsCoveredTime_UntilAGoodRunHasReadItsDatabaseAfterItsEnd()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live open-interval trend test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        await SeedAsync(connection, ct, newest.AddMinutes(5), 41, newest.AddHours(-1), 27_048, 1000);
+        await SeedAsync(connection, ct, newest.AddSeconds(3064), 42, newest, 22_549, 1000);
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.query_store_interval_wide
+    (collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time,
+     query_hash, execution_count, avg_duration_us, runtime_stats_interval_id, interval_start_time_utc, interval_end_time_utc)
+SELECT collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, interval_start_time_utc, collection_time,
+       'h', execution_count, avg_duration_us, runtime_stats_interval_id, interval_start_time_utc, interval_end_time_utc
+FROM query_store_stats
+WHERE server_id = $1
+ON CONFLICT DO NOTHING", ServerId);
+
+        async Task AssertNewestAsync(double seconds)
+        {
+            var (start, end) = (newest.AddHours(-1), newest.AddMinutes(61));
+            var rollup = new QueryStoreTrendRouting.QueryStoreTrendRoute(UseRollup: true, RawStartUtc: newest.AddHours(-2), RollupFloorUtc: null);
+            foreach (var route in new[] { QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly, rollup })
+            {
+                var points = await DarlingTrendReader.GetQueryStoreDurationTrendAsync(postgres, ServerId, start, end, route, DatabaseFilter.All, ct);
+                Assert.Equal(2, points.Count);
+                Assert.Equal(27_048 / 3600d, points[0].ExecutionsPerSecond!.Value, 6);
+                Assert.Null(points[0].PartialCoveredSeconds);
+                Assert.Equal(22_549 / seconds, points[1].ExecutionsPerSecond!.Value, 6);
+                Assert.Equal(seconds < 3600 ? seconds : null, points[1].PartialCoveredSeconds);
+            }
+
+            foreach (var table in new[] { false, true })
+            {
+                await using var command = postgres.CreateCommand(table ? ViewerDataService.QueryStoreDurationTrendTableSql : ViewerDataService.QueryStoreDurationTrendSql);
+                ViewerDataService.AddServerWindowParameters(command, ServerId, start, end);
+                if (table)
+                {
+                    command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = end });
+                }
+
+                command.Parameters.Add(ViewerDataService.DatabaseFilterParameter(null));
+                var rates = new List<double>();
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                {
+                    rates.Add(Convert.ToDouble(reader.GetValue(2)));
+                }
+
+                Assert.Equal(2, rates.Count);
+                Assert.Equal(27_048 / 3600d, rates[0], 6);
+                Assert.Equal(22_549 / seconds, rates[1], 6);
+            }
+        }
+
+        /* No run in the log: the newest stored collection is the last read that is known. */
+        await AssertNewestAsync(3064);
+
+        await LogRunAsync(connection, ct, newest.AddSeconds(3070), "SUCCESS");
+        await AssertNewestAsync(3064);
+
+        /* Ends after the interval does, but began before it. */
+        await LogRunAsync(connection, ct, newest.AddSeconds(3605), "SUCCESS", durationMs: 20_000);
+        await LogRunAsync(connection, ct, newest.AddMinutes(62), "ERROR");
+        await AssertNewestAsync(3064);
+
+        await LogRunAsync(connection, ct, newest.AddMinutes(65), "SUCCESS",
+            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, Db, "refused"));
+        await AssertNewestAsync(3064);
+
+        await LogRunAsync(connection, ct, newest.AddMinutes(70), "SUCCESS");
+        await AssertNewestAsync(3600);
+    }
+
+    private static Task LogRunAsync(NpgsqlConnection connection, CancellationToken ct, DateTime endedAt, string status, string? note = null, int durationMs = 1000) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+VALUES ($1, $2, $3, 'query_store', $4, $5, $6, 0, $7)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(endedAt), durationMs, status, (object?)note ?? DBNull.Value);
+
     private static async Task<JsonElement> ReadToolAsync(NpgsqlDataSource postgres, CancellationToken ct) =>
         JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, ServerName, hours_back: 6, cancellationToken: ct)).RootElement;
 

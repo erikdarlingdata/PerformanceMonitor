@@ -139,14 +139,16 @@ public sealed partial class ViewerDataService
     /// and overstate. The rate is over the interval's own stored end (#4765), as a quiet interval has no row. The first
     /// placed interval with no end has a NULL rate (#3653). Fallback for stores with no corrected hourly (#2736).
     /// </summary>
-    public const string QueryStoreDurationTrendSql = """
-        WITH placed AS
+    public static readonly string QueryStoreDurationTrendSql = $"""
+        WITH {QueryStoreTrendOpenInterval.Ctes},
+        placed AS
         (
             /* Arm 1 (#1841 tier 2) — rows carrying the interval identity. Dedup to the interval's FINAL
                cumulative snapshot, then place it at interval_start_time_utc: the hour the work ran, not
                the cycle that last fetched it. Both halves are needed; see the remarks for why dedup alone
                collapses this series and placement alone leaves it inflated. */
             SELECT
+                database_name,
                 interval_start_time_utc AS point_time,
                 interval_end_time_utc,
                 execution_count,
@@ -155,6 +157,7 @@ public sealed partial class ViewerDataService
             FROM
             (
                 SELECT
+                    database_name,
                     interval_start_time_utc,
                     interval_end_time_utc,
                     execution_count,
@@ -194,6 +197,7 @@ public sealed partial class ViewerDataService
                a row placed at its collection time is not measured from an interval start, so it keeps
                the gap to the previous point below (#4765). */
             SELECT
+                database_name,
                 collection_time AS point_time,
                 CAST(NULL AS timestamp) AS interval_end_time_utc,
                 execution_count,
@@ -220,13 +224,12 @@ public sealed partial class ViewerDataService
                     extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
                     extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
                 ) AS interval_seconds,
-                /* #8575: an interval whose end is still in the future is OPEN: it has run only until the newest snapshot that
-                   stored one of its rows, so that is the time its totals cover. NULL for a closed interval, whose own
-                   length stays the denominator. */
-                CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
+                /* #13895: the time an unread interval's totals cover. NULL for an interval that was read after its end. */
+                CASE WHEN {QueryStoreTrendOpenInterval.IsOpenSql}
                      THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
                 END AS open_covered_seconds
             FROM placed
+            {QueryStoreTrendOpenInterval.JoinSql}
             GROUP BY point_time
         ),
         rated AS
@@ -268,9 +271,11 @@ public sealed partial class ViewerDataService
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>).
     /// </summary>
     public static readonly string QueryStoreDurationTrendTableSql = $$"""
-        WITH placed AS
+        WITH {{QueryStoreTrendOpenInterval.Ctes}},
+        placed AS
         (
             SELECT
+                database_name,
                 interval_start_time_utc AS point_time,
                 interval_end_time_utc,
                 execution_count,
@@ -294,6 +299,7 @@ public sealed partial class ViewerDataService
                snapshot per identity, so any row here makes has_legacy true. One collected at or after $4 counts too:
                an earlier snapshot of it may have been collected inside the window. */
             SELECT
+                database_name,
                 collection_time AS point_time,
                 CAST(NULL AS timestamp) AS interval_end_time_utc,
                 execution_count,
@@ -321,15 +327,14 @@ public sealed partial class ViewerDataService
                     extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
                     extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
                 ) AS interval_seconds,
-                /* #8575: an interval whose end is still in the future is OPEN: it has run only until the newest snapshot that
-                   stored one of its rows, so that is the time its totals cover. NULL for a closed interval, whose own
-                   length stays the denominator. */
-                CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
+                /* #13895: the time an unread interval's totals cover. NULL for an interval that was read after its end. */
+                CASE WHEN {{QueryStoreTrendOpenInterval.IsOpenSql}}
                      THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
                 END AS open_covered_seconds,
                 /* On every point, so the range is read once. */
                 bool_or(bool_or(snapshot_time IS NULL)) OVER () AS has_legacy
             FROM placed
+            {{QueryStoreTrendOpenInterval.JoinSql}}
             GROUP BY point_time
         ),
         rated AS

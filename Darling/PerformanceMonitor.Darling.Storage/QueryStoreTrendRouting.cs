@@ -165,7 +165,8 @@ public static class QueryStoreTrendRouting
             : "";
 
         return $"""
-WITH identified AS
+WITH {QueryStoreTrendOpenInterval.Ctes},
+identified AS
 (
     SELECT
         database_name,
@@ -308,6 +309,7 @@ placed AS
        cumulative snapshot, placed at interval_start_time_utc. Whole intervals stay on one side of the $4
        seam — see the builder remarks. */
     SELECT
+        database_name,
         interval_start_time_utc AS point_time,
         interval_end_time_utc,
         execution_count,
@@ -324,6 +326,7 @@ placed AS
        tail's rows with no overlap and no gap. The end is stated NULL (#4765): a row placed at its collection
        time is not measured from an interval start, so it keeps the spacing to the previous point below. */
     SELECT
+        database_name,
         collection_time AS point_time,
         CAST(NULL AS timestamp) AS interval_end_time_utc,
         execution_count,
@@ -348,13 +351,13 @@ raw_points AS
            stored an end (collected before the column); the rated step below then falls back to the spacing
            to the previous point. Computed here, where the end can still be aggregated per point. */
         extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))) AS own_interval_seconds,
-        /* #8575: an interval whose end is still in the future is OPEN: it has run only until the newest snapshot that
-           stored one of its rows, so that is the time its totals cover. NULL for a closed interval. A rollup point is
-           never open: the corrected hourly's refresh policy keeps an hour behind the clock. */
-        CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
+        /* #13895: the time an unread interval's totals cover. NULL for an interval that was read after its end. A rollup point
+           is never open: the corrected hourly's refresh policy keeps an hour behind the clock. */
+        CASE WHEN {QueryStoreTrendOpenInterval.IsOpenSql}
              THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
         END AS open_covered_seconds
     FROM placed
+    {QueryStoreTrendOpenInterval.JoinSql}
     GROUP BY point_time
 ),
 united AS
@@ -437,7 +440,7 @@ SELECT
     /* #8073: the point's stored executions (an hour's sum on the rollup arm, the interval's on the raw arms), a count
        the store holds whether or not the point's length is knowable. */
     CAST(total_executions AS bigint) AS execution_count,
-    /* #8575: the seconds an OPEN interval's rates cover, null on a closed interval and on every rollup point. */
+    /* #8575: the seconds an open interval's rates cover, null on a closed interval and on every rollup point. */
     covered_seconds,
     /* #11187: the interval's stored end, null on a rollup point (an hour bucket, not a Query Store interval) and on a point that stored none. */
     interval_end

@@ -74,7 +74,7 @@ internal static class DarlingTrendReader
         /// (#3897): at most one on an unbucketed point (the point itself), any number in a bucket.</summary>
         public long UnratedCollections { get; init; }
 
-        /// <summary>#8575: set only on a Query Store point whose interval was still OPEN when it was last captured: the seconds
+        /// <summary>#8575: set only on a Query Store point whose interval no good run has read after its end (#13895): the seconds
         /// its totals cover (the newest snapshot that stored one of its rows, less the interval's start), shorter than the interval's
         /// length. The rates are over this, not over the whole interval, and are null when it is under
         /// <see cref="DarlingMcpTrendTools.PartialIntervalMinSeconds"/>. Null on a closed interval, a rollup point and every plan-cache point.</summary>
@@ -1047,12 +1047,14 @@ internal static class DarlingTrendReader
             : "";
 
         return $"""
-        WITH placed AS
+        WITH {QueryStoreTrendOpenInterval.Ctes},
+        placed AS
         (
             /* Arm 1 (#1841 tier 2) - rows carrying the interval identity. Dedup to the interval's FINAL
                cumulative snapshot, then place it at interval_start_time_utc: the hour the work ran, not
                the cycle that last fetched it. */
             SELECT
+                database_name,
                 interval_start_time_utc AS point_time,
                 interval_end_time_utc,
                 execution_count,
@@ -1061,6 +1063,7 @@ internal static class DarlingTrendReader
             FROM
             (
                 SELECT
+                    database_name,
                     interval_start_time_utc,
                     interval_end_time_utc,
                     execution_count,
@@ -1095,6 +1098,7 @@ internal static class DarlingTrendReader
                NULL: a row placed at its collection time is not measured from an interval start, so it
                keeps the gap to the previous point below (#4765). */
             SELECT
+                database_name,
                 collection_time AS point_time,
                 CAST(NULL AS timestamp) AS interval_end_time_utc,
                 execution_count,
@@ -1122,13 +1126,12 @@ internal static class DarlingTrendReader
                     extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))),
                     extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))
                 ) AS interval_seconds,
-                /* #8575: an interval whose end is still in the future is OPEN: it has run only until the newest snapshot that
-                   stored one of its rows, so that is the time its totals cover. NULL for a closed interval, whose own
-                   length stays the denominator. */
-                CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
+                /* #13895: the time an unread interval's totals cover. NULL for an interval that was read after its end. */
+                CASE WHEN {QueryStoreTrendOpenInterval.IsOpenSql}
                      THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
                 END AS open_covered_seconds
             FROM placed
+            {QueryStoreTrendOpenInterval.JoinSql}
             GROUP BY point_time
         ),
         rated AS
@@ -1154,7 +1157,7 @@ internal static class DarlingTrendReader
             CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
             /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
             CAST(total_executions AS bigint) AS execution_count,
-            /* #8575: the seconds an OPEN interval's rates cover, null on a closed one. */
+            /* #8575: the seconds an open interval's rates cover, null on a closed one. */
             covered_seconds,
             /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
             interval_end

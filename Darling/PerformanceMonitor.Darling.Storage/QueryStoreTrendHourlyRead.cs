@@ -81,9 +81,11 @@ FROM hours";
     /// and the reader then leaves the range to the older route. The interval table is read per run of hours with the bounds the hourly build uses.
     /// </summary>
     internal static readonly string PointsSql = $@"
-WITH parts AS
+WITH {QueryStoreTrendOpenInterval.Ctes},
+parts AS
 (
     SELECT
+        t.database_name,
         t.interval_start_time_utc,
         t.interval_end_time_utc,
         t.last_collection_time,
@@ -117,6 +119,7 @@ WITH parts AS
     CROSS JOIN LATERAL
     (
         SELECT
+            f.database_name,
             f.interval_start_time_utc,
             f.interval_end_time_utc,
             MAX(f.collection_time) AS last_collection_time,
@@ -131,7 +134,7 @@ WITH parts AS
         AND   ($4::text[] IS NULL OR f.database_name = ANY($4))
         AND   (({StraddlesStart})
                OR (f.interval_start_time_utc IS NULL AND f.collection_time >= $2))
-        GROUP BY f.interval_start_time_utc, f.interval_end_time_utc
+        GROUP BY f.database_name, f.interval_start_time_utc, f.interval_end_time_utc
     ) AS w
 ),
 points AS
@@ -146,11 +149,12 @@ points AS
             extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', interval_start_time_utc))),
             extract(epoch FROM (date_trunc('second', interval_start_time_utc) - date_trunc('second', LAG(interval_start_time_utc) OVER (ORDER BY interval_start_time_utc))))
         ) AS interval_seconds,
-        /* #8575: an interval whose end is in the future has run only until its newest snapshot. */
-        CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
+        /* #13895: the time an unread interval's totals cover. NULL for an interval that was read after its end. */
+        CASE WHEN {QueryStoreTrendOpenInterval.IsOpenSql}
              THEN extract(epoch FROM (date_trunc('second', MAX(last_collection_time)) - date_trunc('second', interval_start_time_utc)))
         END AS open_covered_seconds
     FROM parts
+    {QueryStoreTrendOpenInterval.JoinSql}
     GROUP BY interval_start_time_utc
 ),
 rated AS

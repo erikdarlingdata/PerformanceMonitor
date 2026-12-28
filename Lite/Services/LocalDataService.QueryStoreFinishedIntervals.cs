@@ -183,6 +183,40 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
     }
 
     /// <summary>
+    /// #13895: how far the server's Query Store was read, for the duration trend: the start of the newest good run since a day before <paramref name="start"/>, and for
+    /// each database that run failed to read, its own last read. A server with no such run left in the log is read through its newest stored collection.
+    /// </summary>
+    private static async Task<(DateTime Newest, Dictionary<string, DateTime?> LastReads)> ReadQueryStoreReadThroughAsync(
+        LockedConnection connection, int serverId, DateTime start, DateTime end)
+    {
+        var floor = QueryStoreFinishedIntervals.RunFloor(start);
+        var (newest, failed) = await ReadNewestGoodRunAsync(connection, serverId, floor);
+        newest ??= (await ReadIntervalsAsync(connection, serverId, databaseNames: null, floor, DateTime.UnixEpoch.AddYears(1000))).Newest;
+        return (newest ?? DateTime.UtcNow, await ReadLastReadsAsync(connection, serverId, failed, floor, end));
+    }
+
+    /// <summary>The SQL for how far a row's <c>database_name</c> was read, with parameters from <paramref name="firstIndex"/>. A database with no known read is open.</summary>
+    private static string ReadThroughSql((DateTime Newest, Dictionary<string, DateTime?> LastReads) reads, int firstIndex, out List<object> values)
+    {
+        values = [reads.Newest];
+        var newest = $"CAST(${firstIndex} AS TIMESTAMP)";
+        if (reads.LastReads.Count == 0)
+        {
+            return newest;
+        }
+
+        var cases = new System.Text.StringBuilder("CASE database_name");
+        foreach (var (name, read) in reads.LastReads)
+        {
+            values.Add(name);
+            values.Add(read ?? DateTime.UnixEpoch);
+            cases.Append(CultureInfo.InvariantCulture, $" WHEN ${firstIndex + values.Count - 2} THEN CAST(${firstIndex + values.Count - 1} AS TIMESTAMP)");
+        }
+
+        return cases.Append(CultureInfo.InvariantCulture, $" ELSE {newest} END").ToString();
+    }
+
+    /// <summary>
     /// When the newest good Query Store run after <paramref name="floor"/> began, which is the time Lite logs, and the databases its note says it failed to read.
     /// A run that found nothing new stores no row, and still shows that every interval that ended before it is whole.
     /// </summary>

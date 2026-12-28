@@ -1192,6 +1192,66 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     }
 
     /// <summary>
+    /// #13895: an interval that has ended is rated over the 3,064 seconds its last capture covers until a good run began after its end and read its
+    /// database. That run closes it, also when it stored no row and lies outside the range.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_KeepsAnEndedIntervalOpen_UntilAGoodRunHasReadItsDatabaseAfterItsEnd()
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        await SeedAsync(newest.AddMinutes(5), queryId: 1, planId: 11, FirstExecA,
+            executionCount: 27_048, avgCpuUs: 100, avgDurationUs: 1_000, avgReads: 0, queryHash: "0xE1",
+            intervalId: 8201, intervalStart: newest.AddHours(-1), intervalEnd: newest);
+        await SeedAsync(newest.AddSeconds(3064), queryId: 1, planId: 11, FirstExecA,
+            executionCount: 22_549, avgCpuUs: 100, avgDurationUs: 1_000, avgReads: 0, queryHash: "0xE1",
+            intervalId: 8202, intervalStart: newest, intervalEnd: newest.AddHours(1));
+        string database;
+        using (_duckDb.AcquireReadLock())
+        {
+            using var name = (await SeedConnectionAsync()).CreateCommand();
+            name.CommandText = "SELECT MAX(database_name) FROM query_store_stats";
+            database = (string)(await name.ExecuteScalarAsync())!;
+        }
+
+        async Task LogRunAsync(DateTime beganAt, string status, string? note = null)
+        {
+            using var readLock = _duckDb.AcquireReadLock();
+            using var command = (await SeedConnectionAsync()).CreateCommand();
+            command.CommandText = "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) VALUES ($1, $2, 'S', 'query_store', $3, 1000, $4, $5)";
+            foreach (var value in new object?[] { _nextId++, ServerId, beganAt, status, note })
+            {
+                command.Parameters.Add(new DuckDBParameter { Value = value });
+            }
+
+            await command.ExecuteNonQueryAsync();
+        }
+
+        async Task AssertNewestAsync(double seconds)
+        {
+            var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, fromDate: newest.AddHours(-1), toDate: newest.AddMinutes(61));
+            Assert.Equal(2, points.Count);
+            Assert.Equal(27_048 / 3600d, points[0].ExecutionsPerSecond!.Value, 6);
+            Assert.Null(points[0].PartialCoveredSeconds);
+            Assert.Equal(22_549 / seconds, points[1].ExecutionsPerSecond!.Value, 6);
+            Assert.Equal(seconds < 3600 ? seconds : null, points[1].PartialCoveredSeconds);
+        }
+
+        /* No run in the log: the newest stored collection is the last read that is known. */
+        await AssertNewestAsync(3064);
+
+        await LogRunAsync(newest.AddSeconds(3064), "SUCCESS");
+        await LogRunAsync(newest.AddMinutes(62), "ERROR");
+        await AssertNewestAsync(3064);
+
+        await LogRunAsync(newest.AddMinutes(65), "SUCCESS",
+            string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, database, "refused"));
+        await AssertNewestAsync(3064);
+
+        await LogRunAsync(newest.AddMinutes(70), "SUCCESS");
+        await AssertNewestAsync(3600);
+    }
+
+    /// <summary>
     /// #13342: a query that runs equally often in every interval shows no change, though the range ends inside an interval that has half its runs,
     /// and though the last collection of an interval came just before its end today and just after it a day and a week ago.
     /// A database with one-day intervals beside it (<paramref name="dayLong"/>) is left out.

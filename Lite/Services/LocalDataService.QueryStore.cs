@@ -1597,6 +1597,8 @@ OPTION(RECOMPILE);',
 
         var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
         var floorIndex = 4 + dbValues.Count;
+        var reads = await ReadQueryStoreReadThroughAsync(connection, serverId, startTime, endTime);
+        var readThroughSql = ReadThroughSql(reads, floorIndex + 1, out var readThroughValues);
 
         command.CommandText = @"
 WITH placed AS
@@ -1606,6 +1608,7 @@ WITH placed AS
     -- cycle that last fetched it. Both halves are needed; see the method remarks for why dedup alone
     -- collapses this series and placement alone leaves it inflated.
     SELECT
+        database_name,
         interval_start_time_utc AS point_time,
         interval_end_time_utc,
         execution_count,
@@ -1614,6 +1617,7 @@ WITH placed AS
     FROM
     (
         SELECT
+            database_name,
             interval_start_time_utc,
             interval_end_time_utc,
             execution_count,
@@ -1652,6 +1656,7 @@ WITH placed AS
     -- collection time is not measured from an interval start, so it keeps the gap to the previous point
     -- below (#4765).
     SELECT
+        database_name,
         collection_time AS point_time,
         CAST(NULL AS TIMESTAMP) AS interval_end_time_utc,
         execution_count,
@@ -1676,9 +1681,9 @@ raw AS
         -- every quiet interval before it. Only a point whose rows stored no end (collected before the column)
         -- keeps that gap, as sample_interval_seconds does (#3540).
         COALESCE(extract(epoch FROM (date_trunc('second', MAX(interval_end_time_utc)) - date_trunc('second', point_time))), extract(epoch FROM (date_trunc('second', point_time) - date_trunc('second', LAG(point_time) OVER (ORDER BY point_time))))) AS interval_seconds,
-        -- #8575: an interval whose end is still in the future is OPEN: it has run only until the newest snapshot that stored one of
-        -- its rows, so that is the time its totals cover. NULL for a closed interval, whose own length stays the denominator.
-        CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
+        -- #13895: the time an unread interval's totals cover, up to the newest snapshot that stored one of its rows. A run that left the open
+        -- interval out does not show that they reach it. NULL for an interval that was read after its end.
+        CASE WHEN bool_or(interval_end_time_utc > " + readThroughSql + @")
              THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
         END AS open_covered_seconds
     FROM placed
@@ -1709,7 +1714,7 @@ SELECT
     CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
     /* #8073: the interval's stored executions, a count the store holds whether or not the interval's length is knowable. */
     CAST(total_executions AS BIGINT) AS execution_count,
-    /* #8575: the seconds an OPEN interval's rates cover, null on a closed interval. */
+    /* #8575: the seconds an open interval's rates cover, null on a closed interval. */
     covered_seconds,
     /* #11187: the interval's stored end, so a consumer need not guess the span from the gap to the next point. */
     interval_end
@@ -1723,6 +1728,8 @@ ORDER BY point_time";
         foreach (var db in dbValues)
             command.Parameters.Add(new DuckDBParameter { Value = db });
         command.Parameters.Add(new DuckDBParameter { Value = collectionFloor });
+        foreach (var value in readThroughValues)
+            command.Parameters.Add(new DuckDBParameter { Value = value });
 
         var items = new List<QueryTrendPoint>();
         using var reader = await command.ExecuteReaderAsync();
