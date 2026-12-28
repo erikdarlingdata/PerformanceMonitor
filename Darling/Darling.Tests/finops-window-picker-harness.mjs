@@ -150,13 +150,15 @@ try {
   const { tab: highImpact } = await import(pathToFileURL(path.join(scratch, "pages", "finops", "high-impact.js")).href);
   const titles = (node) => [node.attrs.title, ...node.children.flatMap(titles)].filter(Boolean);
   const hiRow = (name, count) => ({ query_hash: "0xAA", database_name: name, database_count: count, total_executions: 5, sample_query_text: "select 1" });
-  body = JSON.stringify({ rows: [hiRow("Zeta", 2), { ...hiRow("Solo", 1), query_hash: "0xBB" }, { ...hiRow("Old", undefined), query_hash: "0xCC", sample_query_text: "" }], hours_back: 24 });
+  body = JSON.stringify({ rows: [hiRow("Zeta", 3), { ...hiRow("Solo", 1), query_hash: "0xBB" }, { ...hiRow("Old", undefined), query_hash: "0xCC", sample_query_text: "" }], hours_back: 24 });
   const rootHi = highImpact.build("srv-hi", {});
   await new Promise((r) => setTimeout(r, 20));
   const { cellText, cellFilterText } = await import(pathToFileURL(path.join(scratch, "util.js")).href);
   const cells = (node) => (node.tag === "td" ? [node] : node.children.flatMap(cells));
   const noted = cells(rootHi).filter((td) => td.textContent.includes("not stored"));
-  out.highImpactDatabases = { text: rootHi.textContent, titles: titles(rootHi), noted: noted.length, notedReads: noted.map((td) => cellText(td) + cellFilterText(td).text).join("") };
+  const clamped = (node) => (/\bclamp-text\b/.test(node.className || "") ? node : node.children.map(clamped).find(Boolean) || null);
+  const names = cells(rootHi).filter((td) => /\bname-cell\b/.test(td.className || "")).map((td) => ({ text: td.textContent, title: clamped(td)?.attrs.title ?? null }));
+  out.highImpactDatabases = { names, text: rootHi.textContent, titles: titles(rootHi), noted: noted.length, notedReads: noted.map((td) => cellText(td) + cellFilterText(td).text).join("") };
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

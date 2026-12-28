@@ -149,7 +149,7 @@ FROM range(0, 200) AS m");
 
         var bothEnds = Root(await McpHealthTools.GetDailySummary(service, _serverManager, ServerName, ends.ToString("yyyy-MM-dd")));
         Assert.Equal("NoData", bothEnds.GetProperty("health_band").GetString());
-        Assert.Contains("The longest gap in it is", bothEnds.GetProperty("data_note").GetString(), StringComparison.Ordinal);
+        Assert.Contains($"{ends.AddMinutes(10):yyyy-MM-dd HH:mm}", bothEnds.GetProperty("data_note").GetString(), StringComparison.Ordinal);
 
         /* A collector the engine does not run is nothing to fix, and says so. */
         var gatedDay = _today.AddDays(-12);

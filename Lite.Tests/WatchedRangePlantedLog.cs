@@ -131,7 +131,7 @@ internal static class WatchedRangePlantedLog
             {
                 Assert.Equal(end.AddHours(-h.From), range.HoleFromUtc);
                 Assert.Equal(end.AddHours(-h.To), range.HoleToUtc);
-                Assert.Contains("The longest gap in it is", verdict.Sentence!, StringComparison.Ordinal);
+                Assert.Contains($"{WatchedRange.DefaultTime(end.AddHours(-h.From))} to {WatchedRange.DefaultTime(end.AddHours(-h.To))}", verdict.Sentence!, StringComparison.Ordinal);
             }
         }
 
@@ -162,7 +162,7 @@ internal static class WatchedRangePlantedLog
         Expect("cpu_utilization", 24, WatchKind.PartlyWatched, 20, 0);
         Expect("query_store", 24, WatchKind.PartlyWatched, 20, 0);
         Expect("memory_pressure_events", 24, WatchKind.PartlyWatched, 24, 0);
-        Assert.EndsWith(" The longest gap in it is 12 to 6.",
+        Assert.Contains(" 12 to 6",
             read("memory_pressure_events", 24)!.Judge(t => $"{(end - t).TotalHours:0}").Sentence, StringComparison.Ordinal);
         Expect("pg_instance_events", 24, WatchKind.PartlyWatched, 20, 0);
         Expect("pg_wait_insights", 24, WatchKind.PartlyWatched, 24, 8);

@@ -677,9 +677,10 @@ internal static class ComposePanelRunner
                ask where this panel's own rows start. A panel the Query Store wide table served has its own sentences above
                and is not asked. */
             ComposeStoreAvailability.DataStartNotice? dataStartNotice = null;
+            DateTime? dataStartUtc = null;
             if (retentionNotice is null && !queryStoreWideEligible)
             {
-                dataStartNotice = await ComposeStoreAvailability.FindDataStartNoticeAsync(
+                (dataStartUtc, dataStartNotice) = await ComposeStoreAvailability.FindDataStartAsync(
                     postgres, plan.Measure.SourceTable, compiled.Route, serverScope, start, end, composedQuerySeconds, cancellationToken, logger);
                 retentionNotice = dataStartNotice?.Text;
             }
@@ -766,7 +767,7 @@ internal static class ComposePanelRunner
             }
 
             /* For the screens only: an MCP reply can lose its oldest rows to the byte budget below, and the first point with them. */
-            if (responseByteBudget is null && PartialBucketNote(plan, compiled.Bucket, rows, start, compiled.Route.CountedToUtc ?? end) is { } partialBucketNote)
+            if (responseByteBudget is null && PartialBucketNote(plan, compiled.Bucket, rows, dataStartUtc > start ? dataStartUtc.Value : start, compiled.Route.CountedToUtc ?? end) is { } partialBucketNote)
             {
                 payload["partial_bucket_note"] = partialBucketNote;
             }
@@ -1891,6 +1892,7 @@ internal static class ComposePanelRunner
 
     /// <summary>The sentence that says the first or last point of a series of sums or counts covers only part of its bucket, because
     /// the window starts or ends inside it. Null when every point is whole, and for an average, an extreme or a ratio with a denominator.</summary>
+    /// <param name="windowStart">Where the counted data starts: the window's start, or the data's own start when that is later.</param>
     internal static string? PartialBucketNote(PanelPlan plan, ComposeTimeBucket bucket, JsonArray rows, DateTime windowStart, DateTime countedTo)
     {
         static bool AddsUp(ComposeMeasure measure, ComposeAggregate aggregate) =>

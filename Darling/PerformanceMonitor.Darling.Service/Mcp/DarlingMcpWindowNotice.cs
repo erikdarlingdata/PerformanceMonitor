@@ -46,6 +46,9 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
     /// <summary>The watched-range sentence, or null when the note came from the row floor alone.</summary>
     internal string? WatchSentence { get; init; }
 
+    /// <summary><see cref="WatchVerdict.SentenceOverRows"/> of the same verdict.</summary>
+    internal string? WatchSentenceOverRows { get; init; }
+
     /// <summary><see cref="McpHelpers.QuietUnlessCut"/> over this notice.</summary>
     internal string QuietUnlessCut(string factual, string coveredClaim, string tail = "") =>
         McpHelpers.QuietUnlessCut(WindowTruncated, EffectiveStart, factual, coveredClaim, tail, WatchSentence);
@@ -115,6 +118,7 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
         {
             WindowState = verdict.State,
             WatchSentence = verdict.Sentence,
+            WatchSentenceOverRows = verdict.SentenceOverRows,
             EffectiveEnd = partly && verdict.ToUtc < windowEnd ? McpHelpers.FormatEffectiveStart(verdict.ToUtc!.Value) : null,
         };
     }
@@ -127,12 +131,9 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
     internal async Task<McpWindowNotice> OverClearedAsync(
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowStart, DateTime windowEnd, CancellationToken cancellationToken)
     {
-        const string NothingFound = ", and nothing was found in it";
-        var notice = this with
-        {
-            TruncationNote = TruncationNote?.Replace(NothingFound, "", StringComparison.Ordinal),
-            WatchSentence = WatchSentence?.Replace(NothingFound, "", StringComparison.Ordinal),
-        };
+        var notice = this is { WatchSentence: { } claims, WatchSentenceOverRows: { } plain }
+            ? this with { TruncationNote = TruncationNote?.Replace(claims, plain, StringComparison.Ordinal), WatchSentence = plain }
+            : this;
         var (sentence, newest) = await DarlingServerOfflineNote.NothingAfterAsync(postgres, serverId, displayName, windowEnd, cancellationToken);
         if (sentence is null)
         {

@@ -12,7 +12,7 @@
 
 import { VIZ } from "../../panels.js";
 import { planColumn } from "../plan-viewer.js";
-import { el, mount, loadingStrip, captionStrip, readErrorStrip, errorStrip, readTool, textNotStored } from "../../util.js";
+import { clampText, el, mount, loadingStrip, captionStrip, readErrorStrip, errorStrip, readTool, textNotStored } from "../../util.js";
 import { gatedEmptyStrip } from "./gate.js";
 import { finopsWindowControl } from "./window.js";
 
@@ -36,11 +36,11 @@ function databaseCell(row) {
   /* #7725: "(dropped)" after a database the server no longer lists, as the shared table cell does for every other grid. */
   const name = (row.database_name == null ? "" : String(row.database_name)) + (row.database_dropped === true ? " (dropped)" : "");
   const n = Number(row.database_count);
-  if (!(n > 1)) return el("span", { text: name });
-  return el("span", {
-    text: name + " + " + (n - 1) + " more",
-    title: "The figures are summed across " + n + " databases. The name is the database with the most CPU.",
-  });
+  if (!(n > 1)) return clampText(name, { expandable: false });
+  const text = name + " + " + (n - 1) + " more";
+  const node = clampText(text, { expandable: false });
+  node.setAttribute("title", text + "\nThe figures are summed across " + n + " databases. The name is the database with the most CPU.");
+  return node;
 }
 
 const COLUMNS = [
