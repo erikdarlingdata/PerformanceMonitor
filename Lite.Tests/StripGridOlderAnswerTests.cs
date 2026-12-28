@@ -276,6 +276,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await SettleAsync();
         Assert.True(held.Strip.HasData);
         var ownText = GridText(tab, "QuerySnapshotsGrid");
+        EmptyState.SetText((DataGrid)tab.FindName("QuerySnapshotsGrid"), "A note about the earlier range.");
 
         var failed = held.Load(Day.AddDays(2));
         await held.FailGridAsync(1, new InvalidOperationException(OutOfMemory));
@@ -283,9 +284,9 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await SettleAsync();
         Assert.Null(held.Row);
         Assert.False(held.Strip.HasData);
-        var failure = await FailureOfAsync(failed);
-        Assert.NotNull(failure);
-        Assert.Equal(failure, held.Strip.EmptyText);
+        Assert.NotNull(await FailureOfAsync(failed));
+        Assert.NotEqual(ownText, held.Strip.EmptyText);
+        Assert.Equal(GridText(tab, "QuerySnapshotsGrid"), held.Strip.EmptyText);
 
         /* A live snapshot of a quiet server reads no strip, so nothing else takes the sentence down. */
         var message = (TextBlock)tab.FindName("ActiveQueriesEmptyMessage");
@@ -294,6 +295,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await held.AnswerLiveSnapshotAsync(0);
         await UntilAsync(() => ((Button)tab.FindName("LiveSnapshotButton")).IsEnabled);
         Assert.Equal(Visibility.Collapsed, message.Visibility);
+        Assert.Equal(ownText, GridText(tab, "QuerySnapshotsGrid")); // not the note, which is about stored rows
 
         var good = held.Load(Day.AddDays(3));
         await held.AnswerGridAsync(2, row: 3);
@@ -338,6 +340,53 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await SettleAsync();
         Assert.Null(held.Row);
         Assert.False(held.Strip.HasData);
+    });
+
+    /// <summary>
+    /// #13796: the choice changes first, and then the strip that still shows the earlier one is clicked. The click reads nothing, so a failure of the
+    /// newer load leaves no rows of the earlier choice. When the newer load works over the same range, it reads the range the click marked.
+    /// </summary>
+    [Theory]
+    [InlineData("range", false, true)]
+    [InlineData("range", true, true)]
+    [InlineData("databases", false, true)]
+    [InlineData("monitor", true, true)]
+    [InlineData("databases", true, false)]
+    public Task APickOnTheStripOfAnEarlierChoice_ReadsNothing(string changed, bool loadBegan, bool loadFails) => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, "ActiveQueries");
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        await SettleAsync();
+
+        var start = changed == "range" ? Day.AddDays(2) : Day;
+        held.HoldRange(start);
+        if (changed == "databases") ((HashSet<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("db_a");
+        if (changed == "monitor") ((CheckBox)tab.FindName("ActiveQueriesIncludeMonitorCheckBox")).IsChecked = true;
+        var load = loadBegan ? held.Load(start) : null;
+        var before = held.GridReads;
+        held.PickSecondHalf(Day);
+        Assert.Equal(before, held.GridReads);
+
+        load ??= held.Load(start);
+        if (loadFails)
+        {
+            await held.FailGridAsync(1);
+            await load;
+            await SettleAsync();
+            Assert.Null(held.Row);
+            Assert.False(held.Strip.HasData);
+            return;
+        }
+
+        await held.AnswerGridAsync(1, row: 2);
+        await held.AnswerStripAsync(1, start);
+        await load;
+        await UntilAsync(() => held.GridReads == 3);
+        Assert.Equal(start.AddHours(12), held.GridReadStart(2));
+        Assert.True(held.Strip.IsNarrowed);
     });
 
     /// <summary>The Top Queries grid had no row under a strip with samples, so its "no query ran" sentence is up when the pick fails.</summary>
@@ -388,7 +437,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.NotEqual(ownText, GridText(tab, "QuerySnapshotsGrid"));
     });
 
-    /// <summary>#13796: the status line names the failed read, and a tab-only read or a pick that works gives back the line it covered.</summary>
+    /// <summary>#13796: the status line names the failed read and leaves the reason to the grid, and a tab-only read or a pick that works gives back the line it covered.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -404,7 +453,8 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         var failed = Pass();
         await held.FailGridAsync(before, new InvalidOperationException(OutOfMemory));
         await failed;
-        Assert.Contains(GridText(tab, "QuerySnapshotsGrid"), status.Text, StringComparison.Ordinal);
+        Assert.StartsWith("Error: ", status.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(GridText(tab, "QuerySnapshotsGrid"), status.Text, StringComparison.Ordinal);
 
         before = held.GridReads;
         var good = Task.CompletedTask;
@@ -434,12 +484,12 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         }
 
         ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = subTab;
+        var ownText = grid is null ? null : GridText(tab, grid);
         var load = subTab == 4
             ? (Task)Call(tab, "RefreshQueryStoreByDurationAsync", 24, Day, Day.AddDays(1), CancellationToken.None)!
             : (Task)Call(tab, "RefreshQueriesAsync", 24, Day, Day.AddDays(1))!;
-        var failure = await FailureOfAsync(load);
-        Assert.NotNull(failure);
-        if (grid is not null) Assert.Equal(failure, GridText(tab, grid));
+        Assert.NotNull(await FailureOfAsync(load));
+        if (grid is not null) Assert.NotEqual(ownText, GridText(tab, grid));
     });
 
     /// <summary>#13502: the live rows land after a refresh drew its grid and before its strip is in, so the range the strip carries over does not read over them.</summary>
@@ -730,11 +780,33 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.False(calendar.IsLoading);
     });
 
-    [Fact]
-    public Task AnOlderHeatmapRead_DoesNotDrawOverTheNewerMetric() => WithTabAsync(async tab =>
+    /// <summary>The older read is the one of a refresh pass when the newer one fails: the failure stays on the status line when the pass ends (#13796).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task AnOlderHeatmapRead_DoesNotDrawOverTheNewerMetric(bool newerFails) => WithTabAsync(async tab =>
     {
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = 2;
+        ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 6;
         var reads = HoldReads(tab, "QueryHeatmap");
         static HeatmapResult Answer(int hour) => new() { Intensities = new double[,] { { 1 } }, TimeBuckets = [Day.AddHours(hour)], BucketLabels = ["0-1ms"], CellDetails = new HeatmapCell[1, 1] };
+        if (newerFails)
+        {
+            var status = (TextBlock)tab.FindName("ConnectionStatusText");
+            status.Text = "Last refresh: 10:00:00";
+            var pass = (Task)Call(tab, "RunRefreshPassAsync", RefreshScope.VisibleTab, CancellationToken.None)!;
+            await UntilAsync(() => reads.Count == 1);
+            var failing = (Task)Call(tab, "LoadQueryHeatmapAsync", 24, Day, Day.AddDays(1))!;
+            reads[1].SetException(new InvalidOperationException("heatmap"));
+            Call(tab, "ShowReadError", await FailureOfAsync(failing));
+            var shown = status.Text;
+            reads[0].SetResult(Answer(1));
+            await pass;
+            Assert.NotEqual("Last refresh: 10:00:00", shown);
+            Assert.Equal(shown, status.Text);
+            return;
+        }
+
         var older = (Task)Call(tab, "LoadQueryHeatmapAsync", 24, Day, Day.AddDays(1))!;
         var newer = (Task)Call(tab, "LoadQueryHeatmapAsync", 24, Day, Day.AddDays(1))!;
         reads[1].SetResult(Answer(2));

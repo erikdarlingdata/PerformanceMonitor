@@ -223,9 +223,13 @@ public partial class ServerTab : UserControl
                 await ShowEmptyStripWatchedAsync(ActiveQueriesSlicer, load, ActiveQueriesWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.QuerySnapshots, windowStart, windowEnd, overRows: false),
                     async () => (await SnapshotRangeReachAsync(windowStart, windowEnd, SelectedDatabaseFilter ?? [])).EmptyText(null, ownText));
+                mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
             }
             else
+            {
+                mine?.TakeStrip();
                 ActiveQueriesSlicer.LoadData(data, "Sessions", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+            }
 
             if (mine?.GridNeedsWholeRange(ActiveQueriesSlicer.IsNarrowed) == true)
                 OnActiveQueriesSlicerChanged(ActiveQueriesSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -247,7 +251,7 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        var mine = _activeQueriesReads.BeginPick(e.Carried);
+        if (!_activeQueriesReads.TryBeginPick(e.Carried, out var mine)) return;
         var includeMonitor = ActiveQueriesIncludeMonitor;
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
@@ -316,9 +320,13 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(0, startUtc, endUtc);
                 await ShowEmptyStripWatchedAsync(QueryStatsSlicer, load, QueryStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeCollectorAsync("query_stats", windowStart, windowEnd));
+                mine?.TakeStrip();
             }
             else
+            {
+                mine?.TakeStrip();
                 QueryStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+            }
             UpdateQueryStatsEmptyMessage();
 
             if (mine?.GridNeedsWholeRange(QueryStatsSlicer.IsNarrowed) == true)
@@ -333,7 +341,7 @@ public partial class ServerTab : UserControl
 
     private async void OnQueryStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _queryStatsReads.BeginPick(e.Carried);
+        if (!_queryStatsReads.TryBeginPick(e.Carried, out var mine)) return;
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -395,6 +403,7 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 await ShowEmptyStripWatchedAsync(QueryStoreSlicer, load, QueryStoreWindowTruncatedBanner, QueryStoreEmptyWindowText, outranks: null,
                     () => JudgeCollectorAsync("query_store", windowStart, windowEnd));
+                mine?.TakeStrip();
                 if (ct.IsCancellationRequested || !IsNewestLoad(QueryStoreSlicer, load))
                 {
                     return;
@@ -409,7 +418,10 @@ public partial class ServerTab : UserControl
                         : PerformanceMonitor.Collectors.CollectorScheduleDefaults.All["query_store_health"].FrequencyMinutes);
             }
             else
+            {
+                mine?.TakeStrip();
                 QueryStoreSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+            }
 
             if (mine?.GridNeedsWholeRange(QueryStoreSlicer.IsNarrowed) == true)
                 OnQueryStoreSlicerChanged(QueryStoreSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -492,7 +504,7 @@ public partial class ServerTab : UserControl
 
     private async void OnQueryStoreSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _queryStoreGridReads.BeginPick(e.Carried);
+        if (!_queryStoreGridReads.TryBeginPick(e.Carried, out var mine)) return;
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
@@ -541,9 +553,13 @@ public partial class ServerTab : UserControl
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 await ShowEmptyStripWatchedAsync(ProcStatsSlicer, load, ProcStatsWindowTruncatedBanner, ownText, text == ownText ? null : text,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, windowStart, windowEnd, overRows: false));
+                mine?.TakeStrip();
             }
             else
+            {
+                mine?.TakeStrip();
                 ProcStatsSlicer.LoadData(data, "Total Duration (ms)", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs);
+            }
 
             if (mine?.GridNeedsWholeRange(ProcStatsSlicer.IsNarrowed) == true)
                 OnProcStatsSlicerChanged(ProcStatsSlicer, WholeRange(hoursBack, fromDate, toDate));
@@ -557,7 +573,7 @@ public partial class ServerTab : UserControl
 
     private async void OnProcStatsSlicerChanged(object? sender, Controls.SlicerRangeEventArgs e)
     {
-        var mine = _procStatsReads.BeginPick(e.Carried);
+        if (!_procStatsReads.TryBeginPick(e.Carried, out var mine)) return;
         /* #11847: runs in the pass's scope when a failed load raises the pick again, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {

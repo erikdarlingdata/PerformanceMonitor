@@ -1541,7 +1541,6 @@ public partial class ServerTab : UserControl
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
             if (await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate) is { } failure) ShowReadError(failure);
-            else ClearReadError();
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -1549,7 +1548,8 @@ public partial class ServerTab : UserControl
         }
     }
 
-    /// <summary>Reads and draws the heatmap of the picked metric. Only the newest load draws (#13502). Returns the failure of its read, else null.</summary>
+    /// <summary>Reads and draws the heatmap of the picked metric. Only the newest load draws (#13502) and clears the failure of an earlier one from the status line.
+    /// Returns its own failure for that line, null when it drew and when a newer load answers.</summary>
     private async System.Threading.Tasks.Task<string?> LoadQueryHeatmapAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var mine = BeginLoad(_heatmapReads, hoursBack, fromDate, toDate);
@@ -1569,7 +1569,7 @@ public partial class ServerTab : UserControl
             ClearChart(QueryHeatmapChart);
             ApplyTheme(QueryHeatmapChart);
             PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryHeatmapChart, failure);
-            return failure;
+            return SubTabNotRead(QueryHeatmapSubTabIndex);
         }
 
         AppLogger.Info("ServerTab", $"[{_server.DisplayName}] Heatmap: {result.TimeBuckets.Length} time buckets, {result.Intensities.GetLength(0)}x{result.Intensities.GetLength(1)} grid");
@@ -1578,6 +1578,7 @@ public partial class ServerTab : UserControl
         if (!mine.IsNewest) return null;
         PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryHeatmapChart, null);
         UpdateQueryHeatmapChart(result);
+        ClearReadError();
         /* #4966: where the stored query_stats rows start, over the SAME UTC window the heatmap read, worded from the
            first column of the chart just drawn. */
         await RefreshQueryHeatmapBannerAsync(result, hoursBack, fromDate, toDate, mine);

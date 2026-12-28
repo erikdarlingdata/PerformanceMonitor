@@ -39,9 +39,11 @@ public sealed class ServerTabToolbarWrapTests
     /* #8219: below about 1100 DIPs the sidebar shows its 40 px rail, so a tab beside it is wider than it was. */
     private static int SidebarFor(int windowWidth) => windowWidth < 1100 ? 40 : SidebarWidth;
 
+    /// <summary>The status line holds the longest text a failed read gives it (#13796). 620 is the tab in a 900 wide window with the sidebar open.</summary>
     [Theory]
     [InlineData(1280, 800)]
     [InlineData(900, 600)]
+    [InlineData(620, 600)]
     public void TheServerTabToolbar_KeepsRefreshAutoRefreshAndTimesInsideTheTab(int width, int height)
     {
         var dir = Path.Combine(Path.GetTempPath(), "ServerTabToolbarWrap_" + Guid.NewGuid().ToString("N")[..8]);
@@ -53,6 +55,7 @@ public sealed class ServerTabToolbarWrapTests
             {
                 var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "toolbar-wrap-test", DisplayName = "toolbar-wrap-test", IsEnabled = true };
                 var tab = new ServerTab(server, duckDb, new CredentialResolver(new CredentialService(), null));
+                ((TextBlock)tab.FindName("ConnectionStatusText")).Text = "Error: " + string.Join(' ', Enumerable.Repeat("the read failed because the memory limit was reached,", 6));
                 /* Switching to a tab would start that tab's load against a server that is not there. */
                 typeof(ServerTab).GetField("_suppressActiveQueriesAutoRefresh", Instance)!.SetValue(tab, true);
                 return Outside(tab, width, height, "ServerNameText", "RefreshDataButton", "AutoRefreshCheckBox", "AutoRefreshIntervalCombo", "TimeDisplayModeBox");

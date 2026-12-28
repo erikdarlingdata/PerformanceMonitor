@@ -328,17 +328,18 @@ public partial class ServerTab : UserControl
     /* #13796: what a grid with a strip on the Queries tab shows once a read of it has failed. */
 
     private const int TopProceduresSubTabIndex = 3;
+    private const int QueryHeatmapSubTabIndex = 6;
 
     /// <summary>
     /// A load of a Queries sub-tab failed. The rows and the strip of the earlier range go, unless a newer read owns the grid or a pick of the
     /// same choice drew meanwhile. A pick of the same choice that still reads keeps its strip and draws over the failure. <paramref name="unreadStrip"/> is null once the rows are drawn: a later step failed, so only its comparison goes.
-    /// Returns the failure for the status line, null when a newer load answers for the tab.
+    /// Returns the line for the status line, null when a newer load answers for the tab. The reason stands in the grid.
     /// </summary>
     private string? FailQueriesLoad(int subTab, StripGridReads.Ticket? mine, TimeRangeSlicerControl? unreadStrip, Exception ex)
     {
         var failure = LogQueriesFailure(subTab, ex);
         if (mine is { OwnsStrip: false }) return null;
-        if (mine is null) return failure;
+        if (mine is null) return SubTabNotRead(subTab);
 
         if (unreadStrip is null)
         {
@@ -351,9 +352,17 @@ public partial class ServerTab : UserControl
             EmptyFailedGrid(subTab, mine, failure);
             if (!pickToCome || !unreadStrip.HasData) EmptyStrip(unreadStrip, failure);
         }
+        else if (mine.StripIsOfAnotherChoice)
+        {
+            /* Live rows or a newer pick hold the grid. No load is left to replace the strip of the earlier choice. */
+            EmptyStrip(unreadStrip, ComparisonBaselineNote.StripNotLoaded);
+        }
 
-        return failure;
+        return SubTabNotRead(subTab);
     }
+
+    /// <summary>A failed read of a Queries sub-tab in the few words the status line has room for. The reason stands in the sub-tab.</summary>
+    private string SubTabNotRead(int subTab) => $"{((TabItem)QueriesSubTabControl.Items[subTab]).Header} could not be read.";
 
     /// <summary>A pick on the strip failed: the rows of the earlier pick go. The strip stays, so another part of it can be picked.</summary>
     private void FailQueriesPick(int subTab, StripGridReads.Ticket mine, Exception ex)
@@ -372,7 +381,8 @@ public partial class ServerTab : UserControl
         if (!strip.HasData) EmptyStrip(strip, failure);
     }
 
-    /// <summary>A read of the sub-tab's grid has answered with <paramref name="rows"/> rows. Call it right after they are bound.</summary>
+    /// <summary>A read of the sub-tab's grid has answered with <paramref name="rows"/> rows. It puts back the text the grid had
+    /// before the failure, so a caller that writes its own text does that afterwards.</summary>
     private void EndQueriesFailure(int subTab, int rows)
     {
         ClearReadError();

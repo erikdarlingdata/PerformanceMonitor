@@ -477,6 +477,7 @@ public partial class ServerTab : UserControl
            interrupts the read it is waiting on and the replay starts at once instead of queueing behind it. The change stays inside
            this async method: the coordinator and the dispatcher handler that called it run outside the scope. */
         ReadScope.Enter(ct);
+        var errorBefore = _readErrorShown;
 
         /* #5562: a live range slides and the collector's cadence can be edited, so the picker's text and notes are
            redrawn at the start of every pass. */
@@ -495,7 +496,7 @@ public partial class ServerTab : UserControl
                line. A superseded pass leaves the line to its replay. */
             if (failedReads is not null && !ct.IsCancellationRequested)
                 ShowReadError(failedReads);
-            else if (!ct.IsCancellationRequested)
+            else if (!ct.IsCancellationRequested && !ReadFailedSince(errorBefore))
                 ClearReadError();
             return;
         }
@@ -530,6 +531,12 @@ public partial class ServerTab : UserControl
         _readErrorShown = null;
     }
 
+    /// <summary>
+    /// #13796: true when a read put its failure on the status line after <paramref name="errorBefore"/> was taken. A pass whose own read was
+    /// superseded by that one, a heatmap pick or a drill-down, reports no failure and must leave the line alone.
+    /// </summary>
+    private bool ReadFailedSince(string? errorBefore) => _readErrorShown is not null && !ReferenceEquals(_readErrorShown, errorBefore);
+
     /// <summary>The reads the last tab-only read could not make, held for the chrome half of a split replay (#8647).</summary>
     private string? _tabHalfFailedReads;
 
@@ -540,6 +547,7 @@ public partial class ServerTab : UserControl
            doubles as the in-flight guard (the coordinator is that), and everything that can throw sits inside the try,
            so the flag cannot be left set by a failed clock read or picker render. */
         _isRefreshing = true;
+        var errorBefore = _readErrorShown;
         try
         {
             /* Read the clock again first: every conversion below (the pickers' rendering, the chart X values) goes
@@ -562,7 +570,7 @@ public partial class ServerTab : UserControl
                 LastRefreshText,
                 ct);
             /* A failed read is on the line since it failed, and a pick that drew during the badges has taken it off (#13796). */
-            if (status is not null && !status.StartsWith("Error: ", StringComparison.Ordinal))
+            if (status is not null && !status.StartsWith("Error: ", StringComparison.Ordinal) && !ReadFailedSince(errorBefore))
                 ConnectionStatusText.Text = _awaitingFirstCollection ? ConnectingStatusText : status;
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
@@ -995,7 +1003,7 @@ public partial class ServerTab : UserControl
                             UpdateExecutionCountTrendChart(trend.Points, hoursBack, fromDate, toDate, markers);
                             PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ExecutionCountTrendChart, trend.Unwatched);
                         }));
-                    if (Array.Find(trendErrors, e => e is not null) is { } trendError) return ReadFailedText("the performance trends", trendError);
+                    if (Array.Find(trendErrors, e => e is not null) is not null) return SubTabNotRead(subTab);
                     break;
                 case ActiveQueriesSubTabIndex: // Active Queries
                     var activeMine = BeginLoad(_activeQueriesReads, hoursBack, fromDate, toDate);
@@ -1093,7 +1101,7 @@ public partial class ServerTab : UserControl
                     if (planCorrections is null)
                     {
                         PlanCorrectionsWindowTruncatedBanner.Visibility = System.Windows.Visibility.Collapsed;
-                        return correctionsFailure;
+                        return SubTabNotRead(subTab);
                     }
 
                     SetDefaultSortIfNone(PlanCorrectionGrid, "Score", ListSortDirection.Descending);
@@ -1108,7 +1116,7 @@ public partial class ServerTab : UserControl
                     break;
                 case QueryStoreRegressionsSubTabIndex:
                     return await LoadQueryStoreRegressionsAsync(hoursBack, fromDate, toDate);
-                case 6: // Query Heatmap
+                case QueryHeatmapSubTabIndex:
                     return await LoadQueryHeatmapAsync(hoursBack, fromDate, toDate);
             }
 

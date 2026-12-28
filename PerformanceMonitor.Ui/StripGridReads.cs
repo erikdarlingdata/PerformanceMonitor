@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 
 namespace PerformanceMonitor.Ui;
 
@@ -16,7 +17,8 @@ namespace PerformanceMonitor.Ui;
 /// a load that fails takes nothing away from a pick that is still reading. Not thread-safe: every caller runs on the UI thread.
 /// </summary>
 /// <param name="choice">#13796: what the user has chosen now, the time range and the filters. Each read keeps it from its start, so a load
-/// that fails tells a pick made under the same choice from one of an earlier choice. Without it every pick counts as the same choice.</param>
+/// that fails tells a pick made under the same choice from one of an earlier choice, and the strip on screen keeps the choice of the load
+/// that drew it. Without it every pick counts as the same choice.</param>
 internal sealed class StripGridReads(Func<object?>? choice = null)
 {
     private readonly Func<object?>? _choice = choice;
@@ -28,6 +30,8 @@ internal sealed class StripGridReads(Func<object?>? choice = null)
     private int _endedPick;
     private object? _newestPickChoice;
     private object? _drawnPickChoice;
+    private object? _stripChoice;
+    private bool _stripDrawn;
     private int _loadWhenPickDrew;
     private int _emptiedPick;
     private int _drawnAlone;
@@ -50,6 +54,18 @@ internal sealed class StripGridReads(Func<object?>? choice = null)
         return pick;
     }
 
+    /// <summary>
+    /// #13796: <see cref="BeginPick"/> for a strip whose choice can change under it. False when the strip on screen was drawn under another choice
+    /// than the one of now: the load of that choice is on its way and draws its own strip, so this pick begins nothing.
+    /// </summary>
+    internal bool TryBeginPick(bool carried, [NotNullWhen(true)] out Ticket? pick)
+    {
+        pick = StripIsOf(_choice?.Invoke()) ? BeginPick(carried) : null;
+        return pick is not null;
+    }
+
+    private bool StripIsOf(object? choice) => !_stripDrawn || Equals(_stripChoice, choice);
+
     /// <summary>The number of the newest read, to ask later what began after it.</summary>
     internal int Newest => _newest;
 
@@ -71,7 +87,7 @@ internal sealed class StripGridReads(Func<object?>? choice = null)
         /// <summary>The strip raises its selection again: the load drew over that pick, and the pick lies in the load's range.</summary>
         RaisePick,
 
-        /// <summary>The strip says it did not load: it shows another range than the rows this load drew.</summary>
+        /// <summary>The strip says it did not load: it shows another range than the rows this load drew, or was drawn under another choice.</summary>
         EmptyStrip,
     }
 
@@ -97,6 +113,21 @@ internal sealed class StripGridReads(Func<object?>? choice = null)
 
         /// <summary>True while no newer load has begun, so this load's strip is the one to show.</summary>
         internal bool OwnsStrip => number == owner._newestLoad;
+
+        /// <summary>Asked right before a load draws its strip. False when a newer load owns it. From here on the strip's picks belong to this load's choice (#13796).</summary>
+        internal bool TakeStrip()
+        {
+            if (!OwnsStrip)
+            {
+                return false;
+            }
+
+            (owner._stripDrawn, owner._stripChoice) = (true, Choice);
+            return true;
+        }
+
+        /// <summary>#13796: true while the strip on screen was drawn under another choice than this read's. No pick on it begins, so a load that fails must not leave it there.</summary>
+        internal bool StripIsOfAnotherChoice => !owner.StripIsOf(Choice);
 
         /// <summary>Asked right before a read draws its rows. Once a load may, no older pick draws from here on.</summary>
         internal bool TakeGrid()
@@ -166,6 +197,11 @@ internal sealed class StripGridReads(Func<object?>? choice = null)
         /// </summary>
         internal AfterFailure StripAfterFailure(DateTime? pickedStartUtc, DateTime? pickedEndUtc)
         {
+            if (OwnsStrip && StripIsOfAnotherChoice)
+            {
+                return AfterFailure.EmptyStrip;
+            }
+
             if (!IsNewest || owner._drawnLoad < owner._newestPick)
             {
                 return AfterFailure.KeepStrip;
