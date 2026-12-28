@@ -495,3 +495,4 @@
 {"kind":"classes","run_id":52394219065,"attempt":1,"created_at":"2026-12-28T21:57:57Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":52394289912,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"dcb89e29a199b6c76520b3374a2439772189fd29","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-28T21:58:24Z","finished_at":"2026-12-28T22:14:17Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":52394289912,"attempt":1,"created_at":"2026-12-28T21:58:24Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":52398687340,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/13967-deadlock-scope-note","head_sha":"81abb353ac6f808d754e65b330b9b19effee193a","pr":13968,"fork":false,"conclusion":"cancelled","created_at":"2026-12-28T22:25:06Z","finished_at":"2026-12-28T22:25:58Z","failed_jobs":[],"failed":[],"logs":"none"}
