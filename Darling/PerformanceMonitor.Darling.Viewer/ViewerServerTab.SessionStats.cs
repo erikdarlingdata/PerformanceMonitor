@@ -62,7 +62,7 @@ public partial class ViewerServerTab
             UpdateSessionStatsSummary(null);
         }
 
-        var applications = parts.Answered(applicationsTask, "Sessions by Application read", SessionsByApplicationGrid) ? applicationsTask.Result : null;
+        var applications = parts.Answered(applicationsTask, "Sessions by Application read", readHasRange: false, SessionsByApplicationGrid) ? applicationsTask.Result : null;
         if (applications is null)
         {
             SessionsByApplicationCollectedText.Text = HistoryTime.SnapshotCollected(null, "--");

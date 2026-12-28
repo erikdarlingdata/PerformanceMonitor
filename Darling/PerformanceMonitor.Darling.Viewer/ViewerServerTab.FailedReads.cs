@@ -98,8 +98,9 @@ public partial class ViewerServerTab
         }
     }
 
-    /// <summary>Takes a surface's mark back. A text its loader wrote in the meantime stays.</summary>
-    private void ReleaseMark(FrameworkElement surface)
+    /// <summary>Takes a surface's mark back. A text its loader wrote in the meantime stays.
+    /// <paramref name="beforeFill"/>: the loader fills the grid next, so a grid without a filter manager hides its text now.</summary>
+    private void ReleaseMark(FrameworkElement surface, bool beforeFill = false)
     {
         if (!_notLoadedMarks.Remove(surface, out var mark))
         {
@@ -116,7 +117,9 @@ public partial class ViewerServerTab
                 EmptyState.SetText(grid, mark.OwnText);
                 if (EmptyState.HoldsText(grid, mark.Text))
                 {
-                    EmptyState.Show(grid, (_filterManagers.GetValueOrDefault(grid)?.AllRows?.Count ?? grid.Items.Count) == 0);
+                    EmptyState.Show(grid, _filterManagers.TryGetValue(grid, out var manager)
+                        ? manager.AllRows is null or { Count: 0 }
+                        : !beforeFill && grid.Items.Count == 0);
                 }
 
                 break;
@@ -267,7 +270,7 @@ public partial class ViewerServerTab
     /// </summary>
     private sealed class LoadParts(ViewerServerTab tab, ViewerLoadTimer? timer, string surface, bool hasRange = true)
     {
-        private readonly List<(string Read, Exception Failure, FrameworkElement[] Surfaces)> _failed = [];
+        private readonly List<(string Read, Exception Failure, bool HasRange, FrameworkElement[] Surfaces)> _failed = [];
         private bool _anyAnswered;
 
         /// <summary>Waits for the join. A failed read does not throw here, a cancelled load does.</summary>
@@ -287,7 +290,10 @@ public partial class ViewerServerTab
         }
 
         /// <summary>True when the settled read has a result to draw. A failed one is kept with the surfaces it feeds, for <see cref="Finish"/>.</summary>
-        internal bool Answered(Task read, string name, params FrameworkElement[] surfaces)
+        internal bool Answered(Task read, string name, params FrameworkElement[] surfaces) => Answered(read, name, hasRange, surfaces);
+
+        /// <summary>The same for a read that has a range of its own, or none, unlike the rest of its page.</summary>
+        internal bool Answered(Task read, string name, bool readHasRange, params FrameworkElement[] surfaces)
         {
             if (read.IsCompletedSuccessfully)
             {
@@ -295,14 +301,14 @@ public partial class ViewerServerTab
                 /* A reload outside the tab's own refresh releases no earlier mark, and an answer without rows would keep its text. */
                 foreach (var fed in surfaces)
                 {
-                    tab.ReleaseMark(fed);
+                    tab.ReleaseMark(fed, beforeFill: true);
                 }
 
                 return true;
             }
 
             /* A cancelled read of a load that is not cancelled is a timeout, so a failure. */
-            _failed.Add((name, read.Exception?.InnerException ?? new TaskCanceledException(read), surfaces));
+            _failed.Add((name, read.Exception?.InnerException ?? new TaskCanceledException(read), readHasRange, surfaces));
             return false;
         }
 
@@ -310,10 +316,10 @@ public partial class ViewerServerTab
         internal void Finish()
         {
             ViewerReadScope.Current.ThrowIfCancellationRequested();
-            foreach (var (name, failure, surfaces) in _failed)
+            foreach (var (name, failure, readHasRange, surfaces) in _failed)
             {
                 var read = timer?.FailedRead(failure);
-                var text = NotLoadedText(surface, read?.Phase ?? name, failure, hasRange);
+                var text = NotLoadedText(surface, read?.Phase ?? name, failure, readHasRange);
                 foreach (var fed in surfaces)
                 {
                     tab.MarkNotLoaded(fed, text);
@@ -321,7 +327,7 @@ public partial class ViewerServerTab
 
                 if (_anyAnswered)
                 {
-                    var report = ViewerRefreshFailure.Report($"{tab._server.DisplayName}: {surface}", read?.Phase ?? name, read?.Ms ?? 0, failure, hasRange: hasRange);
+                    var report = ViewerRefreshFailure.Report($"{tab._server.DisplayName}: {surface}", read?.Phase ?? name, read?.Ms ?? 0, failure, hasRange: readHasRange);
                     tab._partialFailureText ??= report;
                 }
             }
