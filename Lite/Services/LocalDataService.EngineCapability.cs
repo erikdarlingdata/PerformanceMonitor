@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Collectors;
@@ -65,7 +66,20 @@ LIMIT 1";
         System.Text.RegularExpressions.Regex.Replace(
             sql, @"/\*SCOPE:(\w*\.?)\*/", perDatabase ? "COALESCE($1database_name, '')" : "''");
 
-    /// <summary><see cref="ApplySessionScope"/> for one server, for the readers outside this class. Call it before taking the read lock.</summary>
+    /// <summary>
+    /// <see cref="ApplySessionScope(string, bool)"/> for a statement over many servers: only the rows of the Azure SQL Databases among
+    /// them carry their database. The marked relation also needs <c>server_id</c>.
+    /// </summary>
+    private static string ApplySessionScope(string sql, List<int> perDatabaseServerIds) =>
+        perDatabaseServerIds.Count == 0
+            ? ApplySessionScope(sql, perDatabase: false)
+            : System.Text.RegularExpressions.Regex.Replace(
+                sql, @"/\*SCOPE:(\w*\.?)\*/",
+                "CASE WHEN $1server_id IN ("
+                + string.Join(",", perDatabaseServerIds.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                + ") THEN COALESCE($1database_name, '') ELSE '' END");
+
+    /// <summary><see cref="ApplySessionScope(string, bool)"/> for one server, for the readers outside this class. Call it before taking the read lock.</summary>
     internal async Task<Func<string, string>> SessionScopeAsync(int serverId)
     {
         var perDatabase = await SessionIdsPerDatabaseAsync(serverId);

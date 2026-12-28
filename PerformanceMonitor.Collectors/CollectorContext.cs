@@ -81,8 +81,8 @@ public sealed class CollectorContext
     public long RingBufferMaxEvents { get; init; } = RingBufferTarget.DefaultMaxEvents;
 
     /// <summary>
-    /// True when this server's registration is an Azure SQL Database logical server, where the deadlock session is
-    /// per-database and loss accounting does not apply (#8146).
+    /// True when this server's registration is an Azure SQL Database logical server. The deadlock session is per-database there, so
+    /// loss accounting does not apply (#8146), and the session counts cover every database (#13667). Set for those two collectors only.
     /// </summary>
     public bool AzureRegistrationIsLogicalServer { get; init; }
 

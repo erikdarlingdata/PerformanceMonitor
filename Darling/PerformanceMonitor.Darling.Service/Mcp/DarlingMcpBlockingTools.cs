@@ -964,7 +964,7 @@ public sealed class DarlingMcpBlockingTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters. The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (a snapshot sees only its own moment, and lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, or its runs over an hour apart). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
+    [McpServerTool(Name = "get_blocking_trend"), Description("Gets a time-series of blocked-process report counts per minute over time (reports, not blocked sessions: one wait can write several reports; when the window holds no reports for the chosen databases the count is the always-on DMV blocking snapshot's rows instead). Useful for identifying patterns (e.g., blocking spikes during batch jobs) or confirming whether blocking is a new, worsening, or resolved issue. The source key names the collector that answered: blocked-process-report, or DMV snapshot when the reports have no rows for the chosen databases (judged per database on Azure SQL Database, where source can name both). The watched_ranges list gives the stretches of the window the collector looked at, as start and end times: a minute inside them with no row is a count of 0 (a snapshot sees only its own moment, and lost events are named apart), and one outside them has no row because nobody looked (the service was stopped, the server unreachable, the collector off, or its runs over an hour apart). Null when too few runs tell or they could not be read. The covered list is the same for older pages, empty in place of null. The bucket_minutes key is the width of each count's bucket, always 1." + McpHelpers.UtcStampsDescription)]
     public static Task<string> GetBlockingTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -1046,10 +1046,11 @@ public sealed class DarlingMcpBlockingTools
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, BlockingPageSources, resolved.ServerName, start, now, cancellationToken),
                 start, now, BlockingPageTables, logger: logger, cancellationToken: cancellationToken);
+            var source = BlockingWaits.Combine(points.Select(p => p.Source));
             /* #13820: the page draws a 0 only inside these. The snapshots watch the trend only when they answered it, as in get_blocking_stats. */
             var watched = await DarlingWatchedRunReader.TryReadAsync(
                 postgres, resolved.ServerId, start, now, logger, cancellationToken,
-                points[0].Source?.EndsWith("DMV snapshot", StringComparison.Ordinal) == true ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]);
+                points.Exists(p => p.Source?.EndsWith("DMV snapshot", StringComparison.Ordinal) == true) ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]);
             var reply = new Dictionary<string, object?>
             {
                 ["server"] = resolved.DisplayName,
@@ -1059,9 +1060,9 @@ public sealed class DarlingMcpBlockingTools
                 ["window_truncated"] = notice.WindowTruncated,
                 ["truncation_note"] = notice.TruncationNote,
                 /* #5244: which databases the trend is limited to (null for all), and which collector answered: the blocked-process
-                   reports, or the DMV snapshot when those have no rows for the chosen databases. One source per answer. */
+                   reports, or the DMV snapshot when those have no rows for the chosen databases, or both on Azure SQL Database (#13667). */
                 ["database_name"] = databases.Describe(),
-                ["source"] = points[0].Source,
+                ["source"] = source,
                 ["watched_ranges"] = watched is null ? null : CoveredJson(watched),
                 /* A page of an older version draws 0 over the whole window without this field, so an unknown is an empty list there. */
                 ["covered"] = CoveredJson(watched ?? []),
@@ -1207,6 +1208,7 @@ public sealed class DarlingMcpBlockingTools
 
         try
         {
+            var masterNote = await AzureMasterFiguresReply.ReadAsync(postgres, resolved.ServerId, cancellationToken);
             var end = windowEnd;
             var start = end.AddHours(-hours_back);
             var points = await DarlingBlockingTrendReader.GetLockWaitTrendAsync(
@@ -1231,14 +1233,14 @@ public sealed class DarlingMcpBlockingTools
                 var gated = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", cancellationToken);
                 if (gated != null)
                 {
-                    return gated;
+                    return AzureMasterFiguresReply.Attach(gated, masterNote);
                 }
 
                 /* #10212: the collector's newest run recorded a named precondition: say what to fix, before any window notice or empty message. */
                 var precondition = await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "wait_stats", (start, windowEnd), cancellationToken);
                 if (precondition != null)
                 {
-                    return precondition;
+                    return AzureMasterFiguresReply.Attach(precondition, masterNote);
                 }
 
                 /* #7010: the window keys ride on either empty answer under hints; the family reads wait_stats, so that is the probe. */
@@ -1248,7 +1250,7 @@ public sealed class DarlingMcpBlockingTools
                     watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "wait_stats", resolved.ServerName, start, end, logger, cancellationToken));
                 var emptyHints = emptyNotice.AsHints();
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end, await DarlingDataReader.HasAnyWaitStatAsync(postgres, resolved.ServerId, cancellationToken)
+                return AzureMasterFiguresReply.Attach(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end, await DarlingDataReader.HasAnyWaitStatAsync(postgres, resolved.ServerId, cancellationToken)
                     ? McpHelpers.Status(
                         "empty",
                         emptyNotice.QuietUnlessCut(
@@ -1257,7 +1259,7 @@ public sealed class DarlingMcpBlockingTools
                         emptyHints)
                     : McpHelpers.Status(
                         "unavailable",
-                        $"No wait stats have EVER been recorded for {resolved.DisplayName}, so this is NOT a report of a server without lock contention: nothing has been stored for it at all. Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled.", emptyHints), cancellationToken, start);
+                        $"No wait stats have EVER been recorded for {resolved.DisplayName}, so this is NOT a report of a server without lock contention: nothing has been stored for it at all. Delta wait stats need a SECOND collection cycle before the first row exists, so on a newly added server this clears itself; otherwise check that collection is running and that the server is enabled.", emptyHints), cancellationToken, start), masterNote);
             }
 
             /*
@@ -1277,13 +1279,13 @@ public sealed class DarlingMcpBlockingTools
                 start, end, "wait_stats", logger: logger, cancellationToken: cancellationToken);
             var json = TrendPayloads.LockWaitTrend(
                 resolved.DisplayName, hours_back, types, points, bucketMinutes, bucket_minutes is not null, budget.AutoPoints);
-            if (notice.IsUnavailable) return json;
+            if (notice.IsUnavailable) return AzureMasterFiguresReply.Attach(json, masterNote);
             var envelope = JsonNode.Parse(json)!.AsObject();
             var at = envelope.IndexOf("hours_back") + 1;
             envelope.Insert(at, "effective_start", notice.EffectiveStart);
             envelope.Insert(at + 1, "window_truncated", notice.WindowTruncated);
             envelope.Insert(at + 2, "truncation_note", notice.TruncationNote);
-            return envelope.ToJsonString(McpHelpers.JsonOptions);
+            return AzureMasterFiguresReply.Attach(envelope.ToJsonString(McpHelpers.JsonOptions), masterNote);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

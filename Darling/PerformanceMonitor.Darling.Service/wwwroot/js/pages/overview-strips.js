@@ -153,12 +153,13 @@ export function buildStrips(reads) {
   };
 
   /* #7219: get_blocking_trend counts blocked-process reports, or DMV snapshot rows when the window holds no reports (the AWS RDS case
-     and the database-filter case), and its `source` key says which; a snapshot row is not a report, so the series is named for the arm that answered. */
-  const blockingBySnapshot = !!(reads.blocking && reads.blocking.kind === "data" && reads.blocking.data && reads.blocking.data.source === "DMV snapshot");
+     and the database-filter case), or both on Azure SQL Database (#13667), and its `source` key says which; a snapshot row is not a report. */
+  const blockingSource = reads.blocking && reads.blocking.kind === "data" && reads.blocking.data ? reads.blocking.data.source : null;
+  const blockingLabel = { "DMV snapshot": "Blocking snapshot rows", "blocked-process-report and DMV snapshot": "Blocking rows" }[blockingSource] || "Blocked-process reports";
   const blocking = {
     key: "blocking", title: "Blocking", unit: "per min", event: true, min: 0,
     series: [
-      { label: blockingBySnapshot ? "Blocking snapshot rows" : "Blocked-process reports", color: "#2a78d6", points: toTimed(rowsOf(reads.blocking, "trend"), "time", (r) => r.count) },
+      { label: blockingLabel, color: "#2a78d6", points: toTimed(rowsOf(reads.blocking, "trend"), "time", (r) => r.count) },
       { label: "Deadlocks", color: "#ef5350", points: toTimed(rowsOf(reads.deadlocks, "trend"), "time", (r) => r.count) },
     ],
     note: null,

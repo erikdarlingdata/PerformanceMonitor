@@ -286,7 +286,6 @@ public sealed class DarlingMcpBlockingToolsSurfaceAndSqlTests
         var blocking = DarlingBlockingTrendReader.BlockingTrendSql;
         Assert.Contains("v_blocked_process_reports", blocking, StringComparison.Ordinal);
         Assert.Contains("v_dmv_blocking_snapshots", blocking, StringComparison.Ordinal);   /* XE-preferred, DMV fallback */
-        Assert.Contains("WHERE NOT EXISTS", blocking, StringComparison.Ordinal);
         Assert.Contains("DATE_TRUNC('minute', event_time)", blocking, StringComparison.Ordinal);
 
         var deadlock = DarlingBlockingTrendReader.DeadlockTrendSql;

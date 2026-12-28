@@ -44,6 +44,8 @@ public sealed class AttentionCollectorDefinitionTests
             State = state ?? CollectorContext.NoState,
             CurrentDatabaseName = currentDatabaseName,
             Watermark = watermark,
+            /* A busy host can run out the product's 250 ms text check, which then withholds the statement. */
+            ScrubSessionFactory = Darling.Tests.StatementScrubHeldJudge.NewSession,
         };
 
     private static object[] Event(DateTime time, string? text = "SELECT 1", string app = "app")

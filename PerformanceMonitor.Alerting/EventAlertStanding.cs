@@ -21,15 +21,18 @@ namespace PerformanceMonitor.Alerting;
 /// <param name="CadenceMinutes">Its effective interval on this server.</param>
 /// <param name="DatabaseReads">Each database its last pass listed and when it was last read (null: not yet), or null for a collector
 /// that reads the server in one statement.</param>
+/// <param name="EarlierDatabaseReads">The read before the one in <paramref name="DatabaseReads"/>, null for a database with none known (#13667).</param>
 public sealed record CollectorReads(
-    string Collector, DateTime? NewestRun, int CadenceMinutes, IReadOnlyDictionary<string, DateTime?>? DatabaseReads = null)
+    string Collector, DateTime? NewestRun, int CadenceMinutes, IReadOnlyDictionary<string, DateTime?>? DatabaseReads = null,
+    IReadOnlyDictionary<string, DateTime?>? EarlierDatabaseReads = null)
 {
     /// <summary>The adapters' answer for one server, from <see cref="SnapshotPassReach"/>.</summary>
     public static IReadOnlyList<CollectorReads> Of(int serverId, IReadOnlyList<string> collectors, Func<int, string, int> cadenceMinutes) =>
         collectors.Select(name =>
         {
             var reach = SnapshotPassReach.For(name);
-            return new CollectorReads(name, reach?.NewestRead(serverId), cadenceMinutes(serverId, name), reach?.DatabaseReads(serverId));
+            var reads = reach?.LastTwoReads(serverId);
+            return new CollectorReads(name, reach?.NewestRead(serverId), cadenceMinutes(serverId, name), reads?.Newest, reads?.Before);
         }).ToList();
 }
 
@@ -134,6 +137,21 @@ public static class EventAlertStanding
         var listing = reads.Where(r => r.DatabaseReads?.ContainsKey(database) == true).ToList();
         return listing.Any(r => r.DatabaseReads![database] > time)
             || (listing.Count == 0 && reads.Any(r => r.NewestRun > time));
+    }
+
+    /// <summary>
+    /// True when no run read <paramref name="database"/> after <paramref name="time"/>, the run of <paramref name="snapshot"/> not counted.
+    /// False when that is not known: the last run did not list the database, or the reads before it are gone (#13667).
+    /// </summary>
+    public static bool NotReadSince(CollectorReads reads, string database, DateTime time, DateTime? snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(reads);
+        if (reads.DatabaseReads?.GetValueOrDefault(database) is not { } newest)
+        {
+            return false;
+        }
+
+        return newest <= time || (newest == snapshot && reads.EarlierDatabaseReads?.GetValueOrDefault(database) <= time);
     }
 
     /// <summary>

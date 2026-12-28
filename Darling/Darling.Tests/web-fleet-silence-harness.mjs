@@ -102,6 +102,21 @@ try {
       await draw();
       return { chips: all(main, (n) => n.className.startsWith("metric-chip") && n.textContent.startsWith("Database state")).map((n) => n.textContent) };
     },
+    /* #13667: the hover text of each card's CPU figure */
+    masterFigures: async () => {
+      const cpu = { total_cpu_percent: 12, cpu_percent: 10, cpu_severity: "Healthy" };
+      extraCards = [
+        { ...card(10, "srv-a", false), ...cpu, master_figures: true, master_figures_line: "LINE", master_figures_note: "WHOLE" },
+        { ...card(11, "srv-b", false), ...cpu },
+      ];
+      await draw();
+      const title = (name) => {
+        const own = all(main, (n) => n.className.startsWith("server-card") && n.textContent.includes(name))[0];
+        const chip = all(own, (n) => n.className.startsWith("metric-chip") && n.textContent.startsWith("Total CPU"))[0];
+        return all(chip, (n) => n.className === "value")[0].attrs.title ?? null;
+      };
+      return { marked: title("srv-a"), plain: title("srv-b") };
+    },
     gate: async () => {
       canEdit = false;
       await draw();

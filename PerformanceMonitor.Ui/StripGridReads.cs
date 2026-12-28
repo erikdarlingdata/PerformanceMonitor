@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks;
 
 namespace PerformanceMonitor.Ui;
@@ -16,13 +17,22 @@ namespace PerformanceMonitor.Ui;
 /// range, a pick reads the grid for the range chosen on the strip. A pick draws until a newer pick begins or a newer load draws, so
 /// a load that fails takes nothing away from a pick that is still reading. Not thread-safe: every caller runs on the UI thread.
 /// </summary>
-internal sealed class StripGridReads
+/// <param name="choice">#13796: what the user has chosen now, the time range and the filters. Each read keeps it from its start, so a load
+/// that fails tells a pick made under the same choice from one of an earlier choice, and the strip on screen keeps the choice of the load
+/// that drew it. Without it every pick counts as the same choice.</param>
+internal sealed class StripGridReads(Func<object?>? choice = null)
 {
+    private readonly Func<object?>? _choice = choice;
     private int _newest;
     private int _newestLoad;
     private int _newestPick;
     private int _drawnLoad;
     private int _drawnPick;
+    private int _endedPick;
+    private object? _newestPickChoice;
+    private object? _drawnPickChoice;
+    private object? _stripChoice;
+    private bool _stripDrawn;
     private int _loadWhenPickDrew;
     private int _emptiedPick;
     private int _drawnAlone;
@@ -52,8 +62,22 @@ internal sealed class StripGridReads
             _chosenPick = _newest;
         }
 
-        return new(this, _newestPick, isPick: true, default, default);
+        var pick = new Ticket(this, _newestPick, isPick: true, default, default);
+        _newestPickChoice = pick.Choice;
+        return pick;
     }
+
+    /// <summary>
+    /// #13796: <see cref="BeginPick"/> for a strip whose choice can change under it. False when the strip on screen was drawn under another choice
+    /// than the one of now: the load of that choice is on its way and draws its own strip, so this pick begins nothing.
+    /// </summary>
+    internal bool TryBeginPick(bool carried, [NotNullWhen(true)] out Ticket? pick)
+    {
+        pick = StripIsOf(_choice?.Invoke()) ? BeginPick(carried) : null;
+        return pick is not null;
+    }
+
+    private bool StripIsOf(object? choice) => !_stripDrawn || Equals(_stripChoice, choice);
 
     /// <summary>The number of the newest read, to ask later what began after it.</summary>
     internal int Newest => _newest;
@@ -76,13 +100,16 @@ internal sealed class StripGridReads
         /// <summary>The strip raises its selection again: the load drew over that pick, and the pick lies in the load's range.</summary>
         RaisePick,
 
-        /// <summary>The strip says it did not load: it shows another range than the rows this load drew.</summary>
+        /// <summary>The strip says it did not load: it shows another range than the rows this load drew, or was drawn under another choice.</summary>
         EmptyStrip,
     }
 
     /// <summary>One read's place in the order.</summary>
     internal sealed class Ticket(StripGridReads owner, int number, bool isPick, DateTime startUtc, DateTime endUtc)
     {
+        /// <summary>What the user had chosen when this read began.</summary>
+        internal object? Choice { get; } = owner._choice?.Invoke();
+
         /// <summary>
         /// True while this read may draw the grid, its banners and its comparison: a load until a newer load or pick begins, a pick
         /// until a newer pick begins, a newer load draws or a failed load empties the pick's rows. Check it after each await, before drawing.
@@ -91,14 +118,35 @@ internal sealed class StripGridReads
             ? number == owner._newestPick && number > owner._drawnLoad && number > owner._emptiedPick
             : number == owner._newest;
 
+        /// <summary>True once this read has drawn its rows, so what fails after that is not the grid's read.</summary>
+        internal bool Drew => number == (isPick ? owner._drawnPick : owner._drawnLoad);
+
         /// <summary>True when this read began after the read <paramref name="other"/>.</summary>
         internal bool BeganAfter(int other) => number > other;
 
         /// <summary>#13800: the read of the pick that took over from this load, done when none did.</summary>
         internal Task NewerPick => owner._newestPick > number ? owner.Picking : Task.CompletedTask;
 
+        /// <summary>True once a pick that began after this load has drawn its rows: the grid shows a good answer, so this load's failure is not the tab's.</summary>
+        internal bool NewerPickDrew => owner._drawnPick > number;
+
         /// <summary>True while no newer load has begun, so this load's strip is the one to show.</summary>
         internal bool OwnsStrip => number == owner._newestLoad;
+
+        /// <summary>Asked right before a load draws its strip. False when a newer load owns it. From here on the strip's picks belong to this load's choice (#13796).</summary>
+        internal bool TakeStrip()
+        {
+            if (!OwnsStrip)
+            {
+                return false;
+            }
+
+            (owner._stripDrawn, owner._stripChoice) = (true, Choice);
+            return true;
+        }
+
+        /// <summary>#13796: true while the strip on screen was drawn under another choice than this read's. No pick on it begins, so a load that fails must not leave it there.</summary>
+        internal bool StripIsOfAnotherChoice => !owner.StripIsOf(Choice);
 
         /// <summary>Asked right before a read draws its rows. Once a load may, no older pick draws from here on.</summary>
         internal bool TakeGrid()
@@ -111,6 +159,7 @@ internal sealed class StripGridReads
             if (isPick)
             {
                 (owner._drawnPick, owner._loadWhenPickDrew) = (number, owner._newestLoad);
+                owner._drawnPickChoice = Choice;
             }
             else
             {
@@ -120,8 +169,23 @@ internal sealed class StripGridReads
             return true;
         }
 
-        /// <summary>True when a pick has drawn its rows while this load ran: they are newer than the load, so its failure leaves them.</summary>
-        internal bool PickDrewMeanwhile => !isPick && owner._drawnPick > owner._drawnLoad && owner._loadWhenPickDrew == number;
+        /// <summary>True when a pick has drawn its rows while this load ran: they are newer than the load, so its failure leaves them.
+        /// Rows of a pick made under another choice do not count: the tab names another range or filter by then (#13796).</summary>
+        internal bool PickDrewMeanwhile => !isPick && owner._drawnPick > owner._drawnLoad && owner._loadWhenPickDrew == number
+            && Equals(Choice, owner._drawnPickChoice);
+
+        /// <summary>
+        /// #13796: true while a pick made under this load's choice has not answered. Asked once the load has failed: the pick's rows are still to come,
+        /// so its strip stays and the load must not take the grid.
+        /// </summary>
+        internal bool PickStillReads => !isPick && owner._newestPick > Math.Max(Math.Max(owner._drawnPick, owner._endedPick), owner._drawnLoad)
+            && Equals(Choice, owner._newestPickChoice);
+
+        /// <summary>A pick is over, drawn, failed or cancelled: nothing more comes from it.</summary>
+        internal void EndPick()
+        {
+            if (isPick) owner._endedPick = Math.Max(owner._endedPick, number);
+        }
 
         /// <summary>
         /// #13010: asked once this read's grid read has failed. True when the grid is to be emptied. A pick whose rows go that way is
@@ -152,6 +216,11 @@ internal sealed class StripGridReads
         /// </summary>
         internal AfterFailure StripAfterFailure(DateTime? pickedStartUtc, DateTime? pickedEndUtc)
         {
+            if (OwnsStrip && StripIsOfAnotherChoice)
+            {
+                return AfterFailure.EmptyStrip;
+            }
+
             if (!IsNewest || owner._drawnLoad < owner._newestPick)
             {
                 return AfterFailure.KeepStrip;

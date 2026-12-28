@@ -28,6 +28,10 @@ public class BlockedProcessAlertRow
 
     public DateTime? EventTime { get; set; }
     public string DatabaseName { get; set; } = "";
+
+    /// <summary>What the two session ids are unique in (#13667): the database on Azure SQL Database, where each database numbers its own
+    /// sessions, and empty elsewhere. Two rows with different scopes never describe the same session.</summary>
+    public string SessionScope { get; set; } = "";
     public int BlockedSpid { get; set; }
     public int BlockingSpid { get; set; }
     public long WaitTimeMs { get; set; }
@@ -73,11 +77,12 @@ public static class BlockedProcessReportMerge
     /// <summary>
     /// #12630: the alert read over one blocking source, one row per wait with no row cap, because the alert's count is the
     /// number of waits in the hour. <paramref name="source"/> selects the alert row's columns, with
-    /// <c>blocked_process_report_xml</c> (NULL for a source that has none). Only the newest <see cref="DefaultCap"/> waits
+    /// <c>blocked_process_report_xml</c> (NULL for a source that has none), and <c>session_scope</c>, what a session id is unique
+    /// in: waits of two scopes stay apart. Only the newest <see cref="DefaultCap"/> waits
     /// carry that XML, which is what the card attaches.
     /// </summary>
     public static string AlertWaitsSql(PerformanceMonitor.Common.BlockingWaits.SqlDialect dialect, string source) => @"
-WITH " + PerformanceMonitor.Common.BlockingWaits.WaitsCteSql(dialect, "w", source) + @"
+WITH " + PerformanceMonitor.Common.BlockingWaits.WaitsCteSql(dialect, "w", source, ["session_scope"]) + @"
 SELECT
     event_time,
     database_name,
@@ -89,7 +94,8 @@ SELECT
     blocking_sql_text,
     CASE WHEN ROW_NUMBER() OVER (ORDER BY event_time DESC) <= " + DefaultCap.ToString(System.Globalization.CultureInfo.InvariantCulture) + @"
          THEN blocked_process_report_xml END AS blocked_process_report_xml,
-    contentious_object
+    contentious_object,
+    session_scope
 FROM w
 ORDER BY event_time DESC";
 
@@ -102,12 +108,12 @@ ORDER BY event_time DESC";
         // Dedup: keep all BPR rows; add a DMV row only if no BPR row covers the same (blocked, blocker)
         // SPID within the same minute. BPR is preferred (richer report XML), but the report XML has no head-blocker
         // session facts, so a dropped DMV row hands its facts to the report rows it lost to.
-        var seen = new HashSet<(int, int, long)>();
-        var reportRows = new Dictionary<(int, int, long), List<TRow>>();
+        var seen = new HashSet<(string, int, int, long)>();
+        var reportRows = new Dictionary<(string, int, int, long), List<TRow>>();
         foreach (var b in items)
             if (b.EventTime.HasValue)
             {
-                var reportKey = (b.BlockedSpid, b.BlockingSpid, b.EventTime.Value.Ticks / TimeSpan.TicksPerMinute);
+                var reportKey = (b.SessionScope, b.BlockedSpid, b.BlockingSpid, b.EventTime.Value.Ticks / TimeSpan.TicksPerMinute);
                 seen.Add(reportKey);
                 if (!reportRows.TryGetValue(reportKey, out var sameKey))
                     reportRows[reportKey] = sameKey = new List<TRow>();
@@ -116,7 +122,7 @@ ORDER BY event_time DESC";
 
         foreach (var d in dmvItems)
         {
-            var key = (d.BlockedSpid, d.BlockingSpid, (d.EventTime?.Ticks ?? 0) / TimeSpan.TicksPerMinute);
+            var key = (d.SessionScope, d.BlockedSpid, d.BlockingSpid, (d.EventTime?.Ticks ?? 0) / TimeSpan.TicksPerMinute);
             if (seen.Add(key))
                 items.Add(d);
             else if (reportRows.TryGetValue(key, out var covering))

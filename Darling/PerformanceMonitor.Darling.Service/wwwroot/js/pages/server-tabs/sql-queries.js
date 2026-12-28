@@ -286,16 +286,18 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
   const monitorParam = activeQueriesMonitor.include ? { include_monitor: true } : {};
   const base = windowParams(wait ? { server, hours: ctx.hours, limit: 1000, wait_type: wait, related: true, ...monitorParam } : { server, hours: ctx.hours, limit: 50, ...monitorParam }, ctx, !snapshotTime);
   /* #12805: a wait drill-down's strip says what the server chose to show for this wait; the server classifies, never the page. */
-  const waitText = wait ? el("span", { text: "Only requests waiting on " + wait + ". " }) : null;
+  /* #13833: until the server says what it chose, the page claims no filter: a drill-down can list every query of the window. */
+  const waitText = wait ? el("span", { text: "Wait drill-down on " + wait + ". " }) : null;
   const describeWait = (data) => {
     const view = data && data.wait_view;
     /* #13459: a cut page says so in the description, whatever the kind: its rows are the highest ones, not the newest. */
     if (view && (view.kind !== "filtered" || data.truncated === true)) waitText.textContent = wait + ". " + view.description + " ";
+    else if (view) waitText.textContent = "Only requests waiting on " + wait + ". ";
     return null;
   };
   const emptyText = snapshotTime
-    ? "No active queries" + (wait ? " waiting on " + wait : "") + " in this snapshot."
-    : wait ? "No active queries waiting on " + wait + " were captured in this window." : "No active-query snapshots in this window.";
+    ? "No active queries" + (wait ? " for the " + wait + " drill-down" : "") + " in this snapshot."
+    : wait ? "No active queries were captured for the " + wait + " drill-down in this window." : "No active-query snapshots in this window.";
   /* #13720: an empty answer whose runs left a database out names it, beside what the range does show. */
   const emptyFrom = (data) => {
     const hints = (data && data.hints) || {};
@@ -311,7 +313,7 @@ function activeQueriesGrid(server, ctx, wait, snapshotTime, control) {
       : withTagPick(base, "active"),
     "queries",
     [...(wait ? DRILL_COLUMNS : ACTIVE_COLUMNS), ...activePlanColumns(server)],
-    snapshotTime ? "snapshot at " + localTime(snapshotTime) : [narrowedLabel(ctx), wait ? "waiting on " + wait : ""].filter(Boolean).join(", "),
+    snapshotTime ? "snapshot at " + localTime(snapshotTime) : [narrowedLabel(ctx), wait ? "drill-down on " + wait : ""].filter(Boolean).join(", "),
     emptyText,
     2,
     "snapshot_incomplete",
