@@ -18,7 +18,7 @@ using PerformanceMonitor.Ui;
 namespace PerformanceMonitor.Darling.Viewer;
 
 /// <summary>
-/// #13846: a failed read empties the charts, grids and calendars it feeds and says so on them, so an earlier range's figures never
+/// #13846: a failed read empties the charts and grids it feeds and says so on them, so an earlier range's figures never
 /// stand under the new range. <see cref="LoadParts"/> marks per read, <see cref="MarkPageNotLoaded"/> marks what a failed load left.
 /// </summary>
 public partial class ViewerServerTab
@@ -35,7 +35,7 @@ public partial class ViewerServerTab
     private static string NotLoadedText(string surface, string? read, Exception failure, bool hasRange = true) =>
         (hasRange ? "This range did not load. " : "This did not load. ") + ViewerRefreshFailure.PlainText(surface, read, failure: failure, hasRange: hasRange);
 
-    /// <summary>Empties a chart, grid or calendar and shows <paramref name="text"/> in it until its next good read. A truncation banner is collapsed, a count goes blank.</summary>
+    /// <summary>Empties a chart or grid and shows <paramref name="text"/> in it until its next good read. A truncation banner is collapsed, a count goes blank.</summary>
     private void MarkNotLoaded(FrameworkElement surface, string text)
     {
         string? ownText = null;
@@ -67,10 +67,6 @@ public partial class ViewerServerTab
                 }
 
                 EmptyState.Show(grid, true);
-                break;
-
-            case PerformanceCalendar calendar:
-                calendar.ShowNotLoaded(text);
                 break;
 
             case TextBlock count when IsCount(count):
@@ -124,10 +120,6 @@ public partial class ViewerServerTab
                 }
 
                 break;
-
-            case PerformanceCalendar calendar:
-                calendar.ShowNotLoaded(null);
-                break;
         }
     }
 
@@ -138,33 +130,28 @@ public partial class ViewerServerTab
         ReleaseMark(chart);
     }
 
-    /// <summary>Counts the load and keeps what each grid and calendar of its page holds, to tell the ones it fills.</summary>
+    /// <summary>Counts the load and keeps what each grid of its page holds, to tell the ones it fills.</summary>
     private void BeginLoadMarks(int tabIndex)
     {
         _loadNumber++;
         _contentAtLoadStart.Clear();
         foreach (var surface in LoadedSurfaces(tabIndex))
         {
-            if (surface is DataGrid or PerformanceCalendar)
+            if (surface is DataGrid grid)
             {
-                _contentAtLoadStart[surface] = ContentOf(surface);
+                _contentAtLoadStart[surface] = ContentOf(grid);
             }
         }
     }
 
-    private object? ContentOf(FrameworkElement surface) => surface switch
-    {
-        DataGrid grid => _filterManagers.TryGetValue(grid, out var manager) ? manager.AllRows : grid.ItemsSource,
-        PerformanceCalendar calendar => calendar.Days,
-        _ => null,
-    };
+    private object? ContentOf(DataGrid grid) => _filterManagers.TryGetValue(grid, out var manager) ? manager.AllRows : grid.ItemsSource;
 
     /// <summary>Whether the load that runs now drew, filled or marked the surface.</summary>
     private bool TouchedInThisLoad(FrameworkElement surface) =>
         (_notLoadedMarks.TryGetValue(surface, out var mark) && mark.Load == _loadNumber)
         || (surface is ScottPlot.WPF.WpfPlot chart
             ? _drawnInLoad.TryGetValue(chart, out var load) && load == _loadNumber
-            : _contentAtLoadStart.TryGetValue(surface, out var before) && !ReferenceEquals(before, ContentOf(surface)));
+            : surface is DataGrid grid && _contentAtLoadStart.TryGetValue(grid, out var before) && !ReferenceEquals(before, ContentOf(grid)));
 
     /// <summary>After a load that read its page: the marks of earlier loads on that page go.</summary>
     private void ReleaseEarlierMarks(int tabIndex)
@@ -202,7 +189,7 @@ public partial class ViewerServerTab
             ShowSystemHealthChartsNote(null); // a note about the earlier range hides the charts
         }
 
-        var text = NotLoadedText(surfaceName, read, failure, hasRange: tabIndex is not (ConfigurationInnerTabIndex or DailySummaryInnerTabIndex));
+        var text = NotLoadedText(surfaceName, read, failure, hasRange: tabIndex != ConfigurationInnerTabIndex);
         foreach (var surface in LoadedSurfaces(tabIndex))
         {
             /* A comparison grid that is off shares its cell with the main grid, so it gets no text (#8728). */
@@ -217,6 +204,7 @@ public partial class ViewerServerTab
     private bool MarksWholePage(int tabIndex) => !_server.IsPostgres && tabIndex switch
     {
         OverviewInnerTabIndex => false,
+        DailySummaryInnerTabIndex => false, // its loader empties the calendar (#13806)
         LongQueriesInnerTabIndex => false, // keeps the earlier rows under a line that names them (#13606)
         QueriesInnerTabIndex => QueriesSubTabControl.SelectedIndex
             is PerformanceTrendsSubTabIndex or QueryHeatmapSubTabIndex or QueryStoreClutterSubTabIndex or PlanCorrectionsSubTabIndex,
@@ -225,7 +213,7 @@ public partial class ViewerServerTab
         _ => true,
     };
 
-    /// <summary>The charts, grids, calendars, truncation banners and row counts a load of the tab reads: of a strip read per pick, only the picked page.</summary>
+    /// <summary>The charts, grids, truncation banners and row counts a load of the tab reads: of a strip read per pick, only the picked page.</summary>
     private List<FrameworkElement> LoadedSurfaces(int tabIndex)
     {
         var found = new List<FrameworkElement>();
@@ -246,7 +234,7 @@ public partial class ViewerServerTab
             case null:
                 return;
 
-            case ScottPlot.WPF.WpfPlot or DataGrid or PerformanceCalendar:
+            case ScottPlot.WPF.WpfPlot or DataGrid:
                 found.Add((FrameworkElement)node);
                 return;
 

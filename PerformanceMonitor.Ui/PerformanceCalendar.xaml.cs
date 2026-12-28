@@ -75,38 +75,8 @@ namespace PerformanceMonitor.Ui
             var loading = (bool)e.NewValue;
             calendar.DayCells.Opacity = loading ? 0.3 : 1.0;
             calendar.DayTable.Opacity = calendar.DayCells.Opacity;
-            calendar.ShowOverlayText();
+            calendar.CalendarLoadingText.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
             calendar.RebuildTable();
-        }
-
-        private const string LoadingText = "Loading...";
-        private string? _notLoadedText;
-
-        /// <summary>#13846: takes every day out and says <paramref name="text"/> in their place. Null, or the next <see cref="Days"/>, takes the text away.</summary>
-        public void ShowNotLoaded(string? text)
-        {
-            if (text is null && _notLoadedText is null)
-            {
-                return;
-            }
-
-            if (text is not null)
-            {
-                IsLoading = false;
-                Days = null;
-            }
-
-            _notLoadedText = text;
-            ShowOverlayText();
-            RebuildCells();
-        }
-
-        /// <summary>The text over the cells: the loading text, or why the month has no days.</summary>
-        private void ShowOverlayText()
-        {
-            EmptyState.SetMessage(CalendarLoadingText, IsLoading ? LoadingText : _notLoadedText ?? LoadingText);
-            CalendarLoadingText.IsHitTestVisible = CalendarLoadingText.ToolTip is not null; // a tooltip needs the mouse
-            CalendarLoadingText.Visibility = IsLoading || (_notLoadedText is not null && !_asTable) ? Visibility.Visible : Visibility.Collapsed;
         }
 
         /// <summary>The month to display (any day within it; normalized to the first). Defaults to the current
@@ -164,8 +134,6 @@ namespace PerformanceMonitor.Ui
             if (e.Property == DaysProperty)
             {
                 calendar._awaitingDays = false;
-                calendar._notLoadedText = null;
-                calendar.ShowOverlayText();
             }
 
             var wasOpen = calendar.DayDetailPanel?.Visibility == Visibility.Visible;
@@ -295,7 +263,7 @@ namespace PerformanceMonitor.Ui
                 }
                 else if (inMonth)
                 {
-                    tooltip = _notLoadedText is null ? "No data collected." : EmptyState.ShownText(_notLoadedText);
+                    tooltip = "No data collected.";
                 }
 
                 Cells.Add(new PerformanceCalendarCell(
@@ -334,7 +302,7 @@ namespace PerformanceMonitor.Ui
             }
 
             var saysEmpty = rows.Count == 0 && !IsLoading && !_awaitingDays;
-            EmptyState.Show(DayTable, saysEmpty, _notLoadedText ?? NoCollectedDaysText);
+            EmptyState.Show(DayTable, saysEmpty, NoCollectedDaysText);
         }
 
         private void TableButton_Click(object sender, RoutedEventArgs e)
@@ -347,7 +315,6 @@ namespace PerformanceMonitor.Ui
 
             // The table scrolls itself, so it needs the view's height; the calendar scrolls as a whole (#8532).
             CalendarScroll.VerticalScrollBarVisibility = _asTable ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
-            ShowOverlayText();
             RebuildTable();
             UpdateDayDetailPanel();
         }
@@ -442,7 +409,7 @@ namespace PerformanceMonitor.Ui
             var selected = SelectedDate?.Date;
             var month = FirstOfMonth(DisplayMonth);
             var inMonth = selected.HasValue && selected.Value.Year == month.Year && selected.Value.Month == month.Month;
-            if (!inMonth || _asTable || _notLoadedText is not null)
+            if (!inMonth || _asTable)
             {
                 DayDetailPanel.Visibility = Visibility.Collapsed;
                 _detailDate = null;
