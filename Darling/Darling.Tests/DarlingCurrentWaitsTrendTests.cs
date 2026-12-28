@@ -131,14 +131,13 @@ public sealed class DarlingCurrentWaitsTrendTests
             Assert.Equal(4, filteredRoot.GetProperty("waiting_tasks").GetArrayLength());
 
             /* #13819: a blocked session without a database name is a series of its own, counted as one, and a filter leaves it out. */
-            await SeedWaitAsync(connection, ct, MinutesAgo(8), "LCK_M_U", 100, blockingSessionId: 88, database: null);
+            var before = BlockedPoints(await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 4, null));
+            await SeedWaitAsync(connection, ct, t10, "LCK_M_U", 100, blockingSessionId: 88, database: null);
 
-            var unnamedRoot = JsonDocument.Parse(await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 4, null)).RootElement;
-            Assert.Equal(
-                new[] { ("(unknown database)", 1d), ("AppDb", 1d), ("OtherDb", 1d) },
-                unnamedRoot.GetProperty("blocked_sessions").EnumerateArray()
-                    .Select(b => (b.GetProperty("database_name").GetString()!, b.GetProperty("blocked_count").GetDouble()))
-                    .OrderBy(b => b.Item1, StringComparer.Ordinal));
+            var after = BlockedPoints(await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 4, null));
+            Assert.Equal(1, Assert.Single(after, b => b.Database == "(unknown database)").Peak);
+            /* The new series leaves the other series' figures as they were. */
+            Assert.Equal(before, after.Where(b => b.Database != "(unknown database)").ToArray());
             Assert.Equal(3, await DarlingDataReader.CountBlockedSessionSeriesAsync(
                 dataSource, ServerId, DarlingMcpTestData.Naive(HoursAgo(4)), DarlingMcpTestData.Naive(DateTime.UtcNow), DatabaseFilter.All, ct));
 
@@ -502,6 +501,12 @@ INSERT INTO collection_log
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             CollectionIdGenerator.Next(), ServerId, ServerName, "waiting_tasks",
             DarlingMcpTestData.Naive(collectionTimeUtc), 100, status, errorMessage, 0);
+
+    private static (string Time, string Database, double Count, long Peak)[] BlockedPoints(string answer) =>
+        JsonDocument.Parse(answer).RootElement.GetProperty("blocked_sessions").EnumerateArray()
+            .Select(b => (b.GetProperty("collection_time").GetString()!, b.GetProperty("database_name").GetString()!,
+                b.GetProperty("blocked_count").GetDouble(), b.GetProperty("peak_blocked_count").GetInt64()))
+            .ToArray();
 
     private static DateTime MinutesAgo(int minutes) =>
         DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow.AddMinutes(-minutes));
