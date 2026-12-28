@@ -244,6 +244,23 @@ public sealed class ViewerDrillDownTests
         Assert.Equal(expectedSort, classification.SortProperty);
     }
 
+    /// <summary>#13833: a wait whose read lists every query names the figure it sorts by, the one the cut text names.</summary>
+    [Theory]
+    [InlineData("SOS_SCHEDULER_YIELD")]
+    [InlineData("WRITELOG")]
+    [InlineData("CXPACKET")]
+    [InlineData("CXCONSUMER")]
+    [InlineData("RESOURCE_SEMAPHORE")]
+    [InlineData("LATCH_EX")]
+    [InlineData("PAGEIOLATCH_SH")]
+    [InlineData("THREADPOOL")]
+    public void Classify_ADescriptionOfAnUnfilteredRead_NamesItsSort(string waitType)
+    {
+        var classification = Classify(waitType);
+        var figure = RankedCutText(classification.SortProperty, 1, 2).Split("highest ")[1].Split(" of ")[0];
+        Assert.Contains(figure, classification.Description, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SortByProperty_OrdersDescendingByTheClassifiedMetric()
     {

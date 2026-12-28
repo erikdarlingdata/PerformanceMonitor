@@ -224,6 +224,31 @@ public static class WaitDrillDownHelper
         return string.Create(CultureInfo.InvariantCulture, $"{lead} the {kept:N0} rows with the highest {figure} of {total:N0}");
     }
 
+    /// <summary>#13833: a lock wait's description where no chain was found, so the rows are the waiters.</summary>
+    public const string NoChainDescription = "Lock contention";
+
+    /// <summary>The line over the drill-down's grid. Only a wait that is picked by its type says the queries experience it (#13833).</summary>
+    public static string HeaderText(string waitType, WaitCategory category) => category switch
+    {
+        WaitCategory.Correlated => $"Queries active during {waitType} spike",
+        WaitCategory.Uncapturable => $"Queries active during {waitType} waits",
+        _ => $"Queries experiencing {waitType}",
+    };
+
+    /// <summary>The window's banner: what the description under the grid does not say (#13833). Empty for a filtered wait.</summary>
+    public static string BannerText(string waitType, WaitCategory category) => category switch
+    {
+        WaitCategory.Correlated => $"The rows are not picked by wait type, so a row here may not have waited on {waitType}.",
+        WaitCategory.Uncapturable => $"{waitType} waiters may not appear in snapshots.",
+        WaitCategory.Chain => $"The cause of a {waitType} wait is the session at the head of its blocking chain.",
+        _ => "",
+    };
+
+    /// <summary>The description as a sentence for get_active_queries, which has no banner and so carries the snapshot caveat.</summary>
+    public static string AnswerText(string description, WaitCategory category) =>
+        description.Replace(" \u2014 showing ", ": ").Replace(" \u2014 ", ": ") + "."
+        + (category == WaitCategory.Uncapturable ? " Sessions that wait for a worker thread may not appear in snapshots." : "");
+
     public static WaitClassification Classify(string waitType)
     {
         if (string.IsNullOrEmpty(waitType))
@@ -232,19 +257,19 @@ public static class WaitDrillDownHelper
         return waitType switch
         {
             "SOS_SCHEDULER_YIELD" =>
-                new(WaitCategory.Correlated, "CpuTimeMs", "CPU pressure — showing high-CPU queries active during this period"),
+                new(WaitCategory.Correlated, "CpuTimeMs", "CPU pressure — all queries active during this period, highest CPU first"),
             "WRITELOG" =>
-                new(WaitCategory.Correlated, "Writes", "Transaction log writes — showing high-write queries active during this period"),
+                new(WaitCategory.Correlated, "Writes", "Transaction log writes — all queries active during this period, highest writes first"),
             "CXPACKET" or "CXCONSUMER" =>
-                new(WaitCategory.Correlated, "Dop", "Parallelism — showing parallel queries active during this period"),
+                new(WaitCategory.Correlated, "Dop", "Parallelism — all queries active during this period, highest DOP first"),
             "RESOURCE_SEMAPHORE" or "RESOURCE_SEMAPHORE_QUERY_COMPILE" =>
-                new(WaitCategory.Correlated, "GrantedQueryMemoryGb", "Memory grant pressure — showing high-memory queries active during this period"),
+                new(WaitCategory.Correlated, "GrantedQueryMemoryGb", "Memory grant pressure — all queries active during this period, highest granted memory first"),
             "THREADPOOL" =>
-                new(WaitCategory.Uncapturable, "CpuTimeMs", "Thread pool starvation — sessions may not appear in snapshots"),
+                new(WaitCategory.Uncapturable, "CpuTimeMs", "Thread pool starvation — all queries active during this period, highest CPU first"),
             "LATCH_EX" or "LATCH_UP" =>
-                new(WaitCategory.Correlated, "CpuTimeMs", "Latch contention — showing high-CPU queries active during this period"),
+                new(WaitCategory.Correlated, "CpuTimeMs", "Latch contention — all queries active during this period, highest CPU first"),
             _ when waitType.StartsWith("PAGEIOLATCH_", StringComparison.OrdinalIgnoreCase) =>
-                new(WaitCategory.Correlated, "Reads", "Disk I/O — showing high-read queries active during this period"),
+                new(WaitCategory.Correlated, "Reads", "Disk I/O — all queries active during this period, highest reads first"),
             _ when waitType.StartsWith("LCK_M_", StringComparison.OrdinalIgnoreCase) =>
                 new(WaitCategory.Chain, "", "Lock contention — showing head blockers"),
             _ =>
