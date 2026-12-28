@@ -26,6 +26,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#13846: a failed read empties the charts and grids it feeds, so an earlier range's figures never stand under the new range.</summary>
+/* #1776 own-store: ScratchPostgres mints its own database, so nothing is shared. The collection is for the theme it merges (#8395). */
 [Collection("viewer-time-statics")]
 public sealed class ViewerFailedReadClearsFiguresTests
 {
@@ -45,6 +46,8 @@ public sealed class ViewerFailedReadClearsFiguresTests
     [InlineData(ViewerServerTab.LatchSpinlockInnerTabIndex, null, 0, "LatchStatsChart,SpinlockStatsChart", "LatchStatsGrid,SpinlockStatsGrid")]
     [InlineData(ViewerServerTab.BlockingInnerTabIndex, "BlockingSubTabs", 0, "LockWaitTrendChart,BlockingTrendChart,DeadlockTrendChart", "")]
     [InlineData(ViewerServerTab.BlockingInnerTabIndex, "BlockingSubTabs", 2, "CurrentWaitsDurationChart,CurrentWaitsBlockedChart", "")]
+    [InlineData(ViewerServerTab.SystemEventsInnerTabIndex, "SystemEventsSubTabControl", 0, "BadPagesChart,DumpRequestsChart", "")]
+    [InlineData(ViewerServerTab.SystemEventsInnerTabIndex, "SystemEventsSubTabControl", 5, "", "MemoryBrokerGrid")]
     public void AFailedLoad_EmptiesAndMarksThePage_AndACancelledLoadLeavesIt(int tabIndex, string? strip, int subTab, string charts, string grids)
     {
         RunThemed(async () =>

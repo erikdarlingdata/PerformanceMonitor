@@ -192,6 +192,12 @@ public partial class ViewerServerTab
             UpdateBlockingStatsSummary(null, null, null, default);
         }
 
+        if (tabIndex == SystemEventsInnerTabIndex && !TouchedInThisLoad(BadPagesChart)
+            && SystemEventsSubTabControl.SelectedIndex is (SystemEventsCorruptionSubTabIndex or SystemEventsContentionSubTabIndex))
+        {
+            ShowSystemHealthChartsNote(null); // a note about the earlier range hides the charts
+        }
+
         var text = NotLoadedText(surfaceName, read, failure, hasRange: tabIndex is not (ConfigurationInnerTabIndex or DailySummaryInnerTabIndex));
         foreach (var surface in LoadedSurfaces(tabIndex))
         {
