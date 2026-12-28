@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitor.Alerting;
 
@@ -53,14 +54,32 @@ public class BlockedProcessAlertRow
     /// <c>BlockingWaits.SelfWaitSql</c> column, the text the counting reads negate, so the raw lists mark exactly the rows the counts leave out.</summary>
     public bool SelfWait { get; set; }
 
+    /// <summary>The blocking session's status at the capture, such as <c>sleeping</c> or <c>running</c>.</summary>
+    public string? BlockingStatus { get; set; }
+
+    /// <summary>The blocking session's open transaction count: a report's own <c>trancount</c> (#7497) or the snapshot's
+    /// <c>open_transaction_count</c> (#5632). Null when the row did not measure it.</summary>
+    public int? BlockingOpenTransactionCount { get; set; }
+
+    /// <summary>When the blocking session's last batch (report) or last request (snapshot) ended, in UTC. Only the alert reads fill it,
+    /// and only for a blocker that is <see cref="BlockerIsIdleInTransaction"/>. Null also when the store has no clock for the server.</summary>
+    public DateTime? BlockingLastBatchEndUtc { get; set; }
+
+    /// <summary>#13880: the blocker was asleep with an open transaction, so it waits for nothing and its last statement is not what blocks.</summary>
+    public bool BlockerIsIdleInTransaction =>
+        BlockingIncidentGrouper.IsIdleInTransaction(BlockingStatus, BlockingOpenTransactionCount);
+
     /// <summary>
-    /// The head blocker's session facts (login time, last request end, open transaction count, last transaction start,
-    /// transaction log bytes used) come from a DMV-snapshot row. The report XML carries only the blocking process's
-    /// trancount (#7497). When the merge drops a DMV row because a report row covers the same pair in the same minute,
-    /// it calls this on the report row so the facts are not lost. A field the report row already has is kept. The base
-    /// type does nothing, and each row type that stores them overrides.
+    /// When the merge drops a DMV-snapshot row because a report row covers the same pair in the same minute, it calls this
+    /// on the report row, so the blocking session's facts that only the snapshot has are not lost. A field the report row
+    /// already has is kept. A row type that stores more of them overrides and calls the base.
     /// </summary>
-    public virtual void FillHeadEvidenceFrom(BlockedProcessAlertRow dmvRow) { }
+    public virtual void FillHeadEvidenceFrom(BlockedProcessAlertRow dmvRow)
+    {
+        if (string.IsNullOrEmpty(BlockingStatus)) BlockingStatus = dmvRow.BlockingStatus;
+        BlockingOpenTransactionCount ??= dmvRow.BlockingOpenTransactionCount;
+        BlockingLastBatchEndUtc ??= dmvRow.BlockingLastBatchEndUtc;
+    }
 }
 
 /// <summary>
@@ -78,7 +97,7 @@ public static class BlockedProcessReportMerge
     /// #12630: the alert read over one blocking source, one row per wait with no row cap, because the alert's count is the
     /// number of waits in the hour. <paramref name="source"/> selects the alert row's columns, with
     /// <c>blocked_process_report_xml</c> (NULL for a source that has none), and <c>session_scope</c>, what a session id is unique
-    /// in: waits of two scopes stay apart. Only the newest <see cref="DefaultCap"/> waits
+    /// in: waits of two scopes stay apart. <c>blocking_last_batch_end</c> is on the monitored server's own clock. Only the newest <see cref="DefaultCap"/> waits
     /// carry that XML, which is what the card attaches.
     /// </summary>
     public static string AlertWaitsSql(PerformanceMonitor.Common.BlockingWaits.SqlDialect dialect, string source) => @"
@@ -95,7 +114,10 @@ SELECT
     CASE WHEN ROW_NUMBER() OVER (ORDER BY event_time DESC) <= " + DefaultCap.ToString(System.Globalization.CultureInfo.InvariantCulture) + @"
          THEN blocked_process_report_xml END AS blocked_process_report_xml,
     contentious_object,
-    session_scope
+    session_scope,
+    blocking_status,
+    blocking_open_transaction_count,
+    blocking_last_batch_end
 FROM w
 ORDER BY event_time DESC";
 

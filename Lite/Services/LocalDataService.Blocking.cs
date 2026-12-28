@@ -783,17 +783,19 @@ SELECT
     public async Task<List<BlockedProcessAlertRow>> GetBlockingAlertWaitsAsync(int serverId, int hoursBack)
     {
         var perDatabase = await SessionIdsPerDatabaseAsync(serverId);
-        using var connection = await OpenConnectionAsync();
         var (startTime, endTime) = GetTimeRange(hoursBack, null, null, null);
         var pairClause = " AND " + PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorOnlyBlockingPairPredicate;
         const string columns = "event_time, database_name, blocked_spid, blocking_spid, wait_time_ms, lock_mode, blocked_sql_text, blocking_sql_text, ";
+        const string blocker = "blocking_status, blocking_open_transaction_count, ";
+        /* The stored ends are on the monitored server's clock. The clock is read only when a card needs one. */
+        var lastBatchEnds = new List<(BlockedProcessAlertRow Row, DateTime ServerLocal)>();
 
-        var xe = "SELECT " + columns + "blocked_process_report_xml, contentious_object, /*SCOPE:*/ AS session_scope FROM "
+        var xe = "SELECT " + columns + "blocked_process_report_xml, contentious_object, /*SCOPE:*/ AS session_scope, " + blocker + "blocking_last_batch_completed AS blocking_last_batch_end FROM "
             + StoredEventCopies.BlockedProcessReports("server_id = $1 AND collection_time <= $3" + pairClause, collectedFrom: "$2") + " AS ev";
-        var dmv = "SELECT " + columns + "CAST(NULL AS VARCHAR) AS blocked_process_report_xml, contentious_object, /*SCOPE:*/ AS session_scope FROM v_dmv_blocking_snapshots "
+        var dmv = "SELECT " + columns + "CAST(NULL AS VARCHAR) AS blocked_process_report_xml, contentious_object, /*SCOPE:*/ AS session_scope, " + blocker + "blocking_last_request_end_time AS blocking_last_batch_end FROM v_dmv_blocking_snapshots "
             + "WHERE server_id = $1 AND collection_time > $2 AND collection_time <= $3" + pairClause;
 
-        async Task<List<BlockedProcessAlertRow>> ReadAsync(string source, string sourceName)
+        async Task<List<BlockedProcessAlertRow>> ReadAsync(DuckDBConnection connection, string source, string sourceName)
         {
             using var command = connection.CreateCommand();
             command.CommandText = ApplySessionScope(
@@ -806,7 +808,7 @@ SELECT
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                rows.Add(new BlockedProcessAlertRow
+                var row = new BlockedProcessAlertRow
                 {
                     EventTime = reader.IsDBNull(0) ? null : reader.GetDateTime(0),
                     DatabaseName = reader.IsDBNull(1) ? "" : reader.GetString(1),
@@ -819,15 +821,33 @@ SELECT
                     BlockedProcessReportXml = reader.IsDBNull(8) ? "" : reader.GetString(8),
                     ContentiousObject = reader.IsDBNull(9) ? "" : reader.GetString(9),
                     SessionScope = reader.GetString(10),
+                    BlockingStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
+                    BlockingOpenTransactionCount = reader.IsDBNull(12) ? null : reader.GetInt32(12),
                     Source = sourceName
-                });
+                };
+                rows.Add(row);
+                if (row.BlockerIsIdleInTransaction && !reader.IsDBNull(13)) lastBatchEnds.Add((row, reader.GetDateTime(13)));
             }
 
             return rows;
         }
 
-        var items = await ReadAsync(xe, BlockedProcessAlertRow.XeReportSource);
-        BlockedProcessReportMerge.AppendDmvFallbackRows(items, await ReadAsync(dmv, BlockedProcessAlertRow.DmvSnapshotSource), cap: int.MaxValue);
+        List<BlockedProcessAlertRow> items, dmvItems;
+        /* Closed before the clock read, which opens its own connection and takes the store's read lock again. */
+        using (var connection = await OpenConnectionAsync())
+        {
+            items = await ReadAsync(connection, xe, BlockedProcessAlertRow.XeReportSource);
+            dmvItems = await ReadAsync(connection, dmv, BlockedProcessAlertRow.DmvSnapshotSource);
+        }
+
+        lastBatchEnds.RemoveAll(e => BlockedProcessReportSentinel.IsUnset(e.ServerLocal));
+        if (lastBatchEnds.Count > 0 && await GetServerClockAsync(serverId) is { } clock)
+        {
+            foreach (var (row, serverLocal) in lastBatchEnds)
+                row.BlockingLastBatchEndUtc = clock.ToUtc(serverLocal);
+        }
+
+        BlockedProcessReportMerge.AppendDmvFallbackRows(items, dmvItems, cap: int.MaxValue);
         return items;
     }
 
@@ -1791,7 +1811,6 @@ public class BlockedProcessReportRow : BlockedProcessAlertRow
     public string BlockedClientApp { get; set; } = "";
     public string BlockedHostName { get; set; } = "";
     public string BlockedLoginName { get; set; } = "";
-    public string BlockingStatus { get; set; } = "";
     public string BlockingIsolationLevel { get; set; } = "";
     public string BlockingClientApp { get; set; } = "";
     public string BlockingHostName { get; set; } = "";
@@ -1813,17 +1832,16 @@ public class BlockedProcessReportRow : BlockedProcessAlertRow
        the report's trancount for the blocking process, and a folded DMV value fills it only when it is null. The two stamps are the monitored server's local clock, stored raw. */
     public DateTime? BlockingLoginTime { get; set; }
     public DateTime? BlockingLastRequestEndTime { get; set; }
-    public int? BlockingOpenTransactionCount { get; set; }
     public long? BlockingTranLogBytesUsed { get; set; }
 
     /// <inheritdoc/>
     public override void FillHeadEvidenceFrom(BlockedProcessAlertRow dmvRow)
     {
+        base.FillHeadEvidenceFrom(dmvRow);
         if (dmvRow is not BlockedProcessReportRow dmv) return;
         BlockingLastTranStarted ??= dmv.BlockingLastTranStarted;
         BlockingLoginTime ??= dmv.BlockingLoginTime;
         BlockingLastRequestEndTime ??= dmv.BlockingLastRequestEndTime;
-        BlockingOpenTransactionCount ??= dmv.BlockingOpenTransactionCount;
         BlockingTranLogBytesUsed ??= dmv.BlockingTranLogBytesUsed;
     }
 

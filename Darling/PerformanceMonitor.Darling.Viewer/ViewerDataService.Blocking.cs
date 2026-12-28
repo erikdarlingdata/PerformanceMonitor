@@ -53,7 +53,6 @@ public sealed class ViewerBlockedProcessRow : BlockedProcessAlertRow
     public string BlockedClientApp { get; set; } = "";
     public string BlockedHostName { get; set; } = "";
     public string BlockedLoginName { get; set; } = "";
-    public string BlockingStatus { get; set; } = "";
     public string BlockingIsolationLevel { get; set; } = "";
     public string BlockingClientApp { get; set; } = "";
     public string BlockingHostName { get; set; } = "";
@@ -75,17 +74,16 @@ public sealed class ViewerBlockedProcessRow : BlockedProcessAlertRow
        blocking process, and a folded DMV value fills it only when it is null. The two times are the monitored server's own clock, stored raw. */
     public DateTime? BlockingLoginTime { get; set; }
     public DateTime? BlockingLastRequestEndTime { get; set; }
-    public int? BlockingOpenTransactionCount { get; set; }
     public long? BlockingTranLogBytesUsed { get; set; }
 
     /// <inheritdoc/>
     public override void FillHeadEvidenceFrom(BlockedProcessAlertRow dmvRow)
     {
+        base.FillHeadEvidenceFrom(dmvRow);
         if (dmvRow is not ViewerBlockedProcessRow dmv) return;
         BlockingLastTranStarted ??= dmv.BlockingLastTranStarted;
         BlockingLoginTime ??= dmv.BlockingLoginTime;
         BlockingLastRequestEndTime ??= dmv.BlockingLastRequestEndTime;
-        BlockingOpenTransactionCount ??= dmv.BlockingOpenTransactionCount;
         BlockingTranLogBytesUsed ??= dmv.BlockingTranLogBytesUsed;
     }
 
