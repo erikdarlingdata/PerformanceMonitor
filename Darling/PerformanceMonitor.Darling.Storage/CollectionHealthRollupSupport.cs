@@ -52,7 +52,7 @@ public static class CollectionHealthRollupSupport
         "error_message LIKE '%" + PartialDatabaseFailureNote.Marker + "%'";
 
     /// <summary>The work memory the fleet collection-health reads run with (#8570), raised to 64 MB with a transaction-local <c>set_config</c> inside
-    /// the transaction of <see cref="OpenWorkMemReadAsync"/> or of the batch of <see cref="AddWorkMemRead"/>. At the 4 MB default the planner over-counts the two-level raw read's groups and picks a sort
+    /// the transaction of <see cref="OpenWorkMemReadAsync"/> or of the batch of <c>CreateWorkMemReadBatch</c>. At the 4 MB default the planner over-counts the two-level raw read's groups and picks a sort
     /// over a hash aggregate, two to three times slower. Same value as <c>PgFactCollector.PlanRegressionWorkMemSql</c> (#5812), which lives in an
     /// assembly the service and viewer reach only through this one. Raise-only: a session at 64 MB or more keeps its value, because lowering it could
     /// change the plan (at 128 MB the lab plan lost its parallel arm).</summary>
@@ -118,20 +118,27 @@ public static class CollectionHealthRollupSupport
 
     /// <summary>Opens a connection, begins a transaction and runs <see cref="FleetReadWorkMemSql"/> in it, so the
     /// reads the caller runs next get their own work memory (#8570, as #5812 does for the plan regression
-    /// read). A single read takes <see cref="AddWorkMemRead"/>, which needs one trip. The caller disposes the scope after the reader has closed.</summary>
+    /// read). A single read takes <c>CreateWorkMemReadBatch</c>, which needs one trip. The caller disposes the scope after the reader has closed.</summary>
     public static Task<WorkMemReadScope> OpenWorkMemReadAsync(
         NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
         OpenScopeAsync(postgres, FleetReadWorkMemSql, commandTimeoutSeconds, cancellationToken);
 
-    /// <summary>#13938: adds <see cref="FleetReadWorkMemSql"/> and <paramref name="sql"/> to <paramref name="batch"/>, and returns the command of the
-    /// read for its parameters. One batch is one trip and one implicit transaction, which ends with it, so the larger work memory is the read's
-    /// alone. The rows are the reader's second result.</summary>
-    public static NpgsqlBatchCommand AddWorkMemRead(NpgsqlBatch batch, string sql)
+    /// <summary>#13938: a batch of <see cref="FleetReadWorkMemSql"/> and <paramref name="sql"/>, whose command is the last one. One batch is one
+    /// trip and one implicit transaction, which ends with it, so the larger work memory is the read's alone. The rows are the reader's second
+    /// result.</summary>
+    public static NpgsqlBatch CreateWorkMemReadBatch(NpgsqlDataSource postgres, string sql, int commandTimeoutSeconds) =>
+        WithWorkMemRead(postgres.CreateBatch(), sql, commandTimeoutSeconds);
+
+    /// <summary>The same batch on the caller's own connection, which must have no transaction open.</summary>
+    public static NpgsqlBatch CreateWorkMemReadBatch(NpgsqlConnection connection, string sql, int commandTimeoutSeconds) =>
+        WithWorkMemRead(connection.CreateBatch(), sql, commandTimeoutSeconds);
+
+    private static NpgsqlBatch WithWorkMemRead(NpgsqlBatch batch, string sql, int commandTimeoutSeconds)
     {
+        batch.Timeout = commandTimeoutSeconds;
         batch.BatchCommands.Add(new NpgsqlBatchCommand(FleetReadWorkMemSql));
-        var read = new NpgsqlBatchCommand(sql);
-        batch.BatchCommands.Add(read);
-        return read;
+        batch.BatchCommands.Add(new NpgsqlBatchCommand(sql));
+        return batch;
     }
 
     /// <summary>#10111: the same short transaction on a connection of its own, with <see cref="TopQueriesParallelTupleCostSql"/> run

@@ -378,9 +378,8 @@ public sealed partial class ViewerDataService
         var sql = $"SELECT * FROM ({composedSql ?? FleetCollectionHealthByServerSql}) AS fleet WHERE fleet.server_id = ${serverParameter}";
 
         var rows = new List<CollectorHealthRow>();
-        await using var batch = _dataSource.CreateBatch();
-        batch.Timeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-        var command = CollectionHealthRollupSupport.AddWorkMemRead(batch, sql);
+        await using var batch = CollectionHealthRollupSupport.CreateWorkMemReadBatch(_dataSource, sql, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
+        var command = batch.BatchCommands[^1];
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
         if (plan.Usable)
         {
@@ -979,9 +978,9 @@ LIMIT 1";
         {
             /* #8570: the read runs with a larger work_mem in the transaction of its own batch (as #5812 does), so a store left at the
                4 MB default does not pick a sort-based aggregate for the grouping. */
-            await using var batch = connection.CreateBatch();
-            batch.Timeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            var command = CollectionHealthRollupSupport.AddWorkMemRead(batch, composedSql ?? FleetCollectionHealthByServerSql);
+            await using var batch = CollectionHealthRollupSupport.CreateWorkMemReadBatch(
+                connection, composedSql ?? FleetCollectionHealthByServerSql, ViewerCommandDeadlines.CurrentInteractiveReadSeconds);
+            var command = batch.BatchCommands[^1];
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
             if (plan.Usable)
             {
@@ -1019,12 +1018,7 @@ LIMIT 1";
         }
 
         /* #5666: after the cadence is stamped (the ladder reads it) and after the aggregate's reader has closed. */
-        await using (var newestRuns = connection.CreateBatch())
-        {
-            newestRuns.Timeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            await ApplyNewestRunsAsync(newestRuns, byServer, windowStart, now, CancellationToken.None);
-        }
-
+        await ApplyNewestRunsAsync(connection, byServer, windowStart, now, CancellationToken.None);
         log.EndStep("newest runs");
         return byServer;
     }
@@ -1085,7 +1079,7 @@ LIMIT 1";
     /// <see cref="CollectorNewestRuns"/> (#3735, #13938), none when no row needs it. A row left unset keeps 0.
     /// </summary>
     internal static async Task ApplyNewestRunsAsync(
-        NpgsqlBatch batch,
+        NpgsqlConnection connection,
         Dictionary<int, List<CollectorHealthRow>> byServer,
         DateTime windowStart,
         DateTime nowUtc,
@@ -1104,7 +1098,7 @@ LIMIT 1";
         }
 
         var (streaks, quietGaps) = await CollectorNewestRuns.ReadAsync(
-            batch, pairs, ObservedQuietRequests(byServer, nowUtc), windowStart, cancellationToken);
+            connection, pairs, ObservedQuietRequests(byServer, nowUtc), windowStart, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         foreach (var (serverId, serverRows) in byServer)
         {
             foreach (var r in serverRows)

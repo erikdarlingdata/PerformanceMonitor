@@ -2367,9 +2367,8 @@ FROM (
         {
             /* #8570: the read runs with a larger work_mem in the transaction of its own batch (as #5812 does), so a store left at the
                4 MB default does not pick a sort-based aggregate for the grouping. */
-            await using var batch = postgres.CreateBatch();
-            batch.Timeout = McpCommandDeadlines.ReadSeconds;
-            var command = CollectionHealthRollupSupport.AddWorkMemRead(batch, composedSql ?? FleetCollectionHealthSql);
+            await using var batch = CollectionHealthRollupSupport.CreateWorkMemReadBatch(postgres, composedSql ?? FleetCollectionHealthSql, McpCommandDeadlines.ReadSeconds);
+            var command = batch.BatchCommands[^1];
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = windowStart });
             if (plan.Usable)
             {
@@ -2401,11 +2400,7 @@ FROM (
            band it could change, in ONE follow-up trip with the quiet runs (#13938) after the aggregate's reader has closed (one
            connection at a time), and not at all when no row needs it. The aggregate itself stays plain: no
            fleet-wide sort of a week of collection_log in front of its GROUP BY (#3735). */
-        await using (var newestRuns = postgres.CreateBatch())
-        {
-            newestRuns.Timeout = McpCommandDeadlines.ReadSeconds;
-            await ApplyNewestRunsAsync(newestRuns, rows, windowStart, now, cancellationToken);
-        }
+        await ApplyNewestRunsAsync(postgres, rows, windowStart, now, cancellationToken);
 
         foreach (var (serverId, health) in rows)
         {
@@ -2475,7 +2470,7 @@ FROM (
     /// using the per-server read's streak definition, and what <see cref="ApplyObservedQuietRunsAsync"/> sets, in one trip
     /// (<see cref="CollectorNewestRuns"/>). Other rows keep 0.</summary>
     internal static async Task ApplyNewestRunsAsync(
-        NpgsqlBatch batch,
+        NpgsqlDataSource postgres,
         IReadOnlyList<(int ServerId, CollectorHealth Health)> rows,
         DateTime windowStart,
         DateTime nowUtc,
@@ -2491,7 +2486,7 @@ FROM (
         }
 
         var (streaks, quietGaps) = await CollectorNewestRuns.ReadAsync(
-            batch, pairs, ObservedQuietRequests(rows, nowUtc), windowStart, cancellationToken);
+            postgres, pairs, ObservedQuietRequests(rows, nowUtc), windowStart, McpCommandDeadlines.ReadSeconds, cancellationToken);
         foreach (var (serverId, h) in rows)
         {
             if (streaks.TryGetValue((serverId, h.CollectorName), out var streak))

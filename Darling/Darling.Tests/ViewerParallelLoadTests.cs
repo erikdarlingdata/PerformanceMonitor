@@ -202,8 +202,8 @@ VALUES (1, 'memory_clerks', 720, NULL, TRUE)");
 INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 SELECT row_number() OVER (), 1, 's1', c.name, (now() AT TIME ZONE 'UTC') - INTERVAL '2 minutes' - g * INTERVAL '1 hour', 1,
        CASE WHEN c.name = 'memory_clerks' AND g > 2 AND g % 2 = 0 THEN 'ERROR' ELSE 'SUCCESS' END,
-       CASE WHEN c.name = 'deadlocks' AND g < 96 THEN 0 ELSE 5 END
-FROM (VALUES ('memory_clerks'), ('deadlocks')) AS c(name)
+       CASE WHEN c.name = 'query_snapshots' AND g < 96 THEN 0 ELSE 5 END
+FROM (VALUES ('memory_clerks'), ('query_snapshots')) AS c(name)
 CROSS JOIN generate_series(0, 140) AS g");
         await CollectionHealthAggregateTests.RunPolicyAsync(connection, jobId, ct);
         var threeDaysAgo = DateTime.UtcNow.AddMinutes(-2).AddDays(-3);
@@ -239,8 +239,8 @@ CROSS JOIN generate_series(0, 140) AS g");
         }
 
         var withHole = await ReadAsync("started here");
-        Assert.StartsWith("deadlocks 141 0 0 96 ", withHole.Rows[0], StringComparison.Ordinal);
-        Assert.StartsWith("memory_clerks 141 69 3  ", withHole.Rows[1], StringComparison.Ordinal);
+        Assert.StartsWith("query_snapshots 141 0 0 96 ", withHole.Rows[1], StringComparison.Ordinal);
+        Assert.StartsWith("memory_clerks 141 69 3  ", withHole.Rows[0], StringComparison.Ordinal);
 
         await DarlingMcpTestData.ExecAsync(connection, ct, "ALTER TABLE config.config_collector_run_times RENAME TO run_times_away");
         Assert.Equal(withHole.Rows, (await ReadAsync("started here one by one")).Rows);

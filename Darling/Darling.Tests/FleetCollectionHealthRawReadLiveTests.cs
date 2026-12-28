@@ -341,9 +341,8 @@ FROM n CROSS JOIN LATERAL generate_series(n.u - INTERVAL '{days - 1} days', n.u,
             Assert.Equal(serverValue, await ShowWorkMemAsync());
 
             /* #13938: the one-trip form of the same. */
-            await using (var batch = pooled.CreateBatch())
+            await using (var batch = CollectionHealthRollupSupport.CreateWorkMemReadBatch(pooled, "SELECT current_setting('work_mem')", 120))
             {
-                CollectionHealthRollupSupport.AddWorkMemRead(batch, "SELECT current_setting('work_mem')");
                 await using var reader = await batch.ExecuteReaderAsync(ct);
                 Assert.True(await reader.NextResultAsync(ct));
                 Assert.True(await reader.ReadAsync(ct));

@@ -105,16 +105,39 @@ CROSS JOIN LATERAL
 /// (<see cref="CollectorObservedQuietRuns"/>), in one trip. Neither needs the other's answer.</summary>
 public static class CollectorNewestRuns
 {
-    /// <summary>Runs what is asked for as <paramref name="batch"/>, which the caller has made empty with its own timeout. Without a pair and a
-    /// request the store is not touched.</summary>
-    public static async Task<(Dictionary<(int ServerId, string CollectorName), long> Streaks,
+    /// <summary>Reads what is asked for. Without a pair and a request the store is not touched.</summary>
+    public static Task<(Dictionary<(int ServerId, string CollectorName), long> Streaks,
         Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps> QuietGaps)> ReadAsync(
-        NpgsqlBatch batch,
+        NpgsqlDataSource dataSource,
         IReadOnlyList<(int ServerId, string CollectorName)> streakPairs,
         IReadOnlyList<(int ServerId, string CollectorName, DateTime? BreakTime)> quietRequests,
         DateTime windowStart,
+        int commandTimeoutSeconds,
+        CancellationToken cancellationToken) =>
+        ReadAsync(dataSource.CreateBatch(), streakPairs, quietRequests, windowStart, commandTimeoutSeconds, cancellationToken);
+
+    /// <summary>The same read on the caller's own connection.</summary>
+    public static Task<(Dictionary<(int ServerId, string CollectorName), long> Streaks,
+        Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps> QuietGaps)> ReadAsync(
+        NpgsqlConnection connection,
+        IReadOnlyList<(int ServerId, string CollectorName)> streakPairs,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime? BreakTime)> quietRequests,
+        DateTime windowStart,
+        int commandTimeoutSeconds,
+        CancellationToken cancellationToken) =>
+        ReadAsync(connection.CreateBatch(), streakPairs, quietRequests, windowStart, commandTimeoutSeconds, cancellationToken);
+
+    private static async Task<(Dictionary<(int ServerId, string CollectorName), long> Streaks,
+        Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps> QuietGaps)> ReadAsync(
+        NpgsqlBatch emptyBatch,
+        IReadOnlyList<(int ServerId, string CollectorName)> streakPairs,
+        IReadOnlyList<(int ServerId, string CollectorName, DateTime? BreakTime)> quietRequests,
+        DateTime windowStart,
+        int commandTimeoutSeconds,
         CancellationToken cancellationToken)
     {
+        await using var batch = emptyBatch;
+        batch.Timeout = commandTimeoutSeconds;
         var streaks = new Dictionary<(int ServerId, string CollectorName), long>();
         var quietGaps = new Dictionary<(int ServerId, string CollectorName), ObservedQuietGaps>();
         if (streakPairs.Count > 0)
