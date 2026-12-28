@@ -609,7 +609,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The gate and table read on one REPEATABLE READ transaction so both see one snapshot (#4310). Null means "read raw": the gate
-    /// refused, the table gave no point, or a fault. A fault over a window raw holds none of is thrown (#13010).
+    /// refused, the table gave no row, or a fault. A row without a rate is an answer: raw may hold none of it. A fault over a window raw holds none of is thrown (#13010).
     /// </summary>
     private async Task<(QueryStoreTrendRows Rows, DateTime ReadStart)?> TryReadQueryStoreDurationTrendFromTableAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
@@ -658,7 +658,7 @@ public sealed partial class ViewerDataService
                 rows.Add(reader);
             }
 
-            return rows.Points.Count == 0 ? null : (rows, plan.ReadStart);
+            return rows.Spans.Count == 0 ? null : (rows, plan.ReadStart);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

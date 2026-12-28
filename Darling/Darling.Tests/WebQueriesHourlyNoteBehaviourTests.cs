@@ -67,8 +67,9 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
             var notes = panels[0].GetProperty("notes").EnumerateArray().Select(n => n.GetString()!).ToArray();
             var charts = doc.RootElement.GetProperty("charts").EnumerateArray()
                 .Where(c => c.GetProperty("title").GetString() == title).ToArray();
-            Assert.Single(charts);
-            return (notes, charts[0].Clone(), panels[0].GetProperty("text").GetString()!);
+            /* A reply without a rate draws its words in place of the chart. */
+            Assert.Equal(queryStoreReply == "qs-partial-unrated" ? 0 : 1, charts.Length);
+            return (notes, charts.Length == 0 ? default : charts[0].Clone(), panels[0].GetProperty("text").GetString()!);
         }
     }
 
