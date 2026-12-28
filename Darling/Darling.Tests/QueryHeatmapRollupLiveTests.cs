@@ -381,7 +381,7 @@ public sealed class QueryHeatmapRollupLiveTests
         var bodySucceeded = false;
         try
         {
-            /* The window starts a day before the seeded chunk, so the raw rows at its edges come from other chunks. */
+            /* The raw reads at the edges of the window remove no row of the seeded chunk: every batch holds only 12:10, outside both edges. */
             var hour = t.End.Date.AddDays(-3).AddHours(12);
             var start = hour.AddDays(-1).AddMinutes(5);
             await DarlingMcpTestData.ExecAsync(connection, ct,
