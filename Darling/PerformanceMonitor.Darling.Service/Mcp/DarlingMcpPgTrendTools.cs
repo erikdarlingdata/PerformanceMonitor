@@ -170,8 +170,9 @@ public sealed class DarlingMcpPgTrendTools
                 note = engineCounters
                     ? "estimated_wait_ms_per_second keeps the sampled arm's key but is MEASURED here: the wait time the engine's "
                       + "cumulative wait counters (the pg_wait_stats collector) accrued for the event "
-                      + "in the point's collections, over the seconds their measured intervals covered, so the value is a duration rather than an estimate "
-                      + "from samples. sample_count is the number of waits that completed in those intervals, not profiler samples. "
+                      + "in the point's collections, over the seconds those collections measured, so the value is a duration rather than an estimate "
+                      + "from samples. A collection in which the event completed no wait counts its seconds and adds nothing, so a point "
+                      + "can be 0, and only a time with no collection has no point. sample_count is the number of waits that completed in those intervals, not profiler samples. "
                       + "backend_count is null on every point, because the native counters do not carry it. counter_reset is false "
                       + "on every point: the collector re-baselines at a counter reset or a restart and writes no interval for that "
                       + "collection, so that collection is not a point and no point spans a reset. A collection with no measured "
