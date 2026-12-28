@@ -28,12 +28,20 @@ public partial class DuckDbInitializer
     /// <para>Rebuilds run one after the other (#12954): the loser of a conflict between two would replace a good view with a
     /// table-only one.</para>
     /// </summary>
-    public async Task CreateArchiveViewsAsync()
+    public Task CreateArchiveViewsAsync() => RebuildViewsGatedAsync(CreateArchiveViewsCoreAsync);
+
+    /// <summary>
+    /// <see cref="CreateArchiveViewsAsync"/> for the end of a pass whose own steps moved <see cref="ArchiveRowsGeneration"/> for the tables
+    /// they changed (#13953): a table's number moves here only when its view did not read every file, or reads other name shapes now.
+    /// </summary>
+    internal Task RefreshArchiveViewsAfterPassAsync() => RebuildViewsGatedAsync(() => RebuildViewsKeepingRowsCoreAsync(null));
+
+    private async Task RebuildViewsGatedAsync(Func<Task> rebuild)
     {
         /* A write-lock holder already excludes every other rebuild. Waiting here would deadlock with a rebuild that waits for the read lock. */
         if (s_dbLock.IsWriteLockHeld)
         {
-            await CreateArchiveViewsCoreAsync();
+            await rebuild();
             return;
         }
 
@@ -42,7 +50,7 @@ public partial class DuckDbInitializer
         {
             /* Taken after the wait, which can resume on another thread: the lock belongs to the thread that enters it. */
             using var readLock = AcquireReadLock();
-            await CreateArchiveViewsCoreAsync();
+            await rebuild();
         }
         finally
         {
@@ -65,15 +73,90 @@ public partial class DuckDbInitializer
     /// </summary>
     internal async Task CreateArchiveViewsCoreAsync()
     {
-        await CreateArchiveViewsBodyAsync();
+        try
+        {
+            await CreateArchiveViewsBodyAsync();
+        }
+        catch
+        {
+            /* The caller changed files before this rebuild, and a later merge does not move the rows numbers for it (#13953). */
+            Interlocked.Increment(ref _archiveRowsGeneration);
+            throw;
+        }
 
-        /* Bumped only after every view is (re)built without an exception escaping, so a watermark cached
+        /* Bumped only after every view is (re)built without an exception escaping, so an answer cached
            from the previous view definitions is never reused against the new ones. */
         BumpArchiveViewGeneration();
     }
 
-    /// <summary>Invalidates every cached archive watermark: callers that remove rows from a live table bump this inside the write lock.</summary>
-    internal void BumpArchiveViewGeneration() => Interlocked.Increment(ref _archiveViewGeneration);
+    /// <summary>
+    /// Rebuilds every view after files were merged, for a caller that holds the write lock (#13953). A merge changes no rows, so
+    /// <see cref="ArchiveViewGeneration"/> moves and <see cref="ArchiveRowsGeneration"/> stays. It moves for <paramref name="mergedTable"/> unless
+    /// <paramref name="rowsKept"/> and the rebuilt view reads all its files.
+    /// </summary>
+    internal Task RebuildViewsAfterMergeCoreAsync(string mergedTable, bool rowsKept)
+    {
+        if (!rowsKept)
+        {
+            BumpArchiveRows(mergedTable);
+        }
+
+        return RebuildViewsKeepingRowsCoreAsync(mergedTable);
+    }
+
+    private async Task RebuildViewsKeepingRowsCoreAsync(string? mergedTable)
+    {
+        var before = ArchivableTables.ToDictionary(t => t, t => _viewSources.GetValueOrDefault(t));
+        var rebuilt = false;
+        try
+        {
+            await CreateArchiveViewsBodyAsync();
+            rebuilt = true;
+            Interlocked.Increment(ref _archiveViewGeneration);
+        }
+        finally
+        {
+            /* A view that left files out, before or after, shows other rows now. The merged table's name shapes change with its files. */
+            foreach (var table in ArchivableTables)
+            {
+                var after = _viewSources.GetValueOrDefault(table);
+                var sameRows = after is not null && (table == mergedTable ? rebuilt : after == before[table]);
+                if (!sameRows)
+                {
+                    BumpArchiveRows(table);
+                }
+            }
+        }
+    }
+
+    /// <summary>Invalidates every cached archive answer of every table: callers that remove rows from a live table, or cannot tell which tables
+    /// changed, bump this inside the write lock.</summary>
+    internal void BumpArchiveViewGeneration()
+    {
+        Interlocked.Increment(ref _archiveRowsGeneration);
+        Interlocked.Increment(ref _archiveViewGeneration);
+    }
+
+    /// <summary><see cref="BumpArchiveViewGeneration"/> for a change of one table's rows (#13953): the kept row answers of the others stay.</summary>
+    internal void BumpArchiveViewGeneration(string table)
+    {
+        BumpArchiveRows(table);
+        Interlocked.Increment(ref _archiveViewGeneration);
+    }
+
+    /// <summary>Moves <see cref="ArchiveRowsGeneration"/> of <paramref name="table"/> alone, for a merge that may not have kept its rows (#13953).</summary>
+    internal void BumpArchiveRows(string table) => _tableRowsGenerations.AddOrUpdate(table, 1, (_, moved) => moved + 1);
+
+    private long _archiveRowsGeneration;
+    private readonly ConcurrentDictionary<string, long> _tableRowsGenerations = new();
+
+    /// <summary>
+    /// Goes up when rows of <paramref name="table"/> came to or went from what its <c>v_</c> view reads (#13953), and not when its files were
+    /// merged. It tags a kept fact about rows (a newest time, a span). What keeps file names or footers uses <see cref="ArchiveViewGeneration"/>.
+    /// <para>Sampled before the read, and moved after the change or under its write lock, so an answer read across a change is stale.</para>
+    /// </summary>
+    internal long ArchiveRowsGeneration(string table)
+        => Interlocked.Read(ref _archiveRowsGeneration) + _tableRowsGenerations.GetValueOrDefault(table);
 
     /// <summary>True when the archive view of <paramref name="table"/> removes copies on a natural key. Such a view can
     /// hide a hot row, so a read of it never swaps the view for the hot table or reasons from the archive's span.</summary>
@@ -81,8 +164,8 @@ public partial class DuckDbInitializer
         table == "config_alert_log" || ArchiveViewDedupKeys.ContainsKey(table);
 
     /// <summary>
-    /// Goes up each time <see cref="CreateArchiveViewsCoreAsync"/> finishes. The watermark reads in <c>RemoteCollectorService</c>
-    /// cache what the <c>v_{table}</c> views return, and a cached value is valid only for the generation it was read in.
+    /// Goes up each time the views are rebuilt, a merge's rebuild among them, and each time rows moved. An answer that depends on which files
+    /// the archive holds, or on their footers, is valid only for the generation it was read in.
     /// </summary>
     internal long ArchiveViewGeneration => Interlocked.Read(ref _archiveViewGeneration);
 
@@ -151,7 +234,7 @@ public partial class DuckDbInitializer
         using var connection = CreateConnection();
         await connection.OpenAsync();
         await BuildTableViewAsync(connection, table);
-        BumpArchiveViewGeneration();
+        BumpArchiveViewGeneration(table);
     }
 
     private async Task BuildTableViewAsync(DuckDBConnection connection, string table)

@@ -15,11 +15,11 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// Thread-safe cache of the <c>v_{table}</c> archive views' watermark values. The caller reads the live table every cycle and combines it
-/// with the cached value, so rows moved into Parquet still count. Parquet changes only when <see cref="Database.DuckDbInitializer"/>
-/// rebuilds the views. A key names the read, never a moving bound, which is the entry's <c>variant</c> instead. One exception to the
+/// with the cached value, so rows moved into Parquet still count. A key names the read, never a moving bound, which is the entry's <c>variant</c> instead. One exception to the
 /// combining: the newest time <c>get_object_usage</c> keeps in <c>DuckDbInitializer.ArchiveSpans</c> is read over hot and archive rows.
-/// <para>An entry is reused only while its <see cref="Database.DuckDbInitializer.ArchiveViewGeneration"/> is current. The generation is
-/// sampled BEFORE the view is queried, so a mid-read rebuild leaves a stale tag. Null is a valid cached value. An older read never
+/// <para>An entry is reused only while the caller's generation is the one it was read in. A watermark or a span passes its table's
+/// <see cref="Database.DuckDbInitializer.ArchiveRowsGeneration"/>, which a merge of files leaves alone (#13953). It is
+/// sampled BEFORE the view is queried, so rows moved mid-read leave a stale tag. Null is a valid cached value. An older read never
 /// overwrites a newer generation's entry.</para>
 /// <para>Single flight (#5377): concurrent first callers for one key, generation and variant share one read. A joiner leaves on its own
 /// token without disturbing it. If the read's own caller cancels, joiners retry. Any other failure fails every joiner and stores nothing.

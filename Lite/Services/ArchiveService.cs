@@ -390,9 +390,7 @@ public class ArchiveService
 
         /* #5377: what the archive holds before this pass touches it (the recoveries above rebuild the views
            themselves when they change anything). The views are rebuilt at the end only when this differs, or when
-           a table's file was promoted: every rebuild bumps the archive generation and throws away every cached
-           watermark, so rebuilding after a pass that moved nothing made the next read of each table pay for the
-           watermark again. */
+           a table's file was promoted: every rebuild moves the view generation, and what is kept per file list is read again. */
         var archiveBefore = SnapshotArchiveFiles();
         var promotedAnyFile = false;
 
@@ -527,6 +525,7 @@ public class ArchiveService
                             TryDeletePendingArchive(table);
                         }
                         catch { /* best effort */ }
+                        _duckDb.BumpArchiveRows(table);
                         throw;
                     }
 
@@ -599,7 +598,8 @@ public class ArchiveService
                failed counts as a change, so the partial-failure paths still rebuild. */
             if (promotedAnyFile || !SnapshotArchiveFiles().SequenceEqual(archiveBefore, StringComparer.Ordinal))
             {
-                await _duckDb.CreateArchiveViewsAsync();
+                /* Each export and merge above moved the rows number of its own table (#13953). */
+                await _duckDb.RefreshArchiveViewsAfterPassAsync();
             }
         }
 
@@ -719,7 +719,7 @@ public class ArchiveService
         /* A live table just lost rows, so cached archive answers are invalid until re-read. Only when rows went:
            a no-op DELETE changes nothing a cached answer depends on. Still inside the caller's write lock. */
         if (deleted > 0)
-            _duckDb.BumpArchiveViewGeneration();
+            _duckDb.BumpArchiveViewGeneration(table);
 
         /* #9241: rows of a table whose query text lives in the dimension just left the hot store, so a text no hot row references
            any more can go. Only here, under the write lock the caller holds: a collector's batch that reuses a digest is
@@ -730,6 +730,33 @@ public class ArchiveService
         }
 
         return deleted;
+    }
+
+    /* Whether the merged temps hold as many rows as the files they replace (#13953). False when a file cannot be read. */
+    private bool MergeKeptEveryRow(IEnumerable<string> inputs, IEnumerable<string> outputs)
+    {
+        try
+        {
+            return ParquetCompaction.RowCount(inputs) == ParquetCompaction.RowCount(outputs);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "Could not count the rows of a merge; the table's kept archive answers are read again");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Held while an import puts one file in place, and while a swap checks its inputs and replaces them (#13953). An import does not wait
+    /// for the store's write lock for every file (#12743), so that lock does not keep it out of a swap. Taken inside the write lock, never around it.
+    /// </summary>
+    internal static readonly object PlacementGate = new();
+
+    /* What tells a file from another one put in its place under the same name. */
+    private static (string Path, long Length, DateTime WrittenUtc) FileMark(string path)
+    {
+        var file = new FileInfo(path);
+        return file.Exists ? (path, file.Length, file.LastWriteTimeUtc) : (path, -1, default);
     }
 
     private string PendingArchivePath(string table) => Path.Combine(_archivePath, table + PendingArchiveSuffix);
@@ -1481,6 +1508,7 @@ COPY (
 
         var (alreadyFolded, unresolvedGroups, journalReplayDeferred) = ReplayCompactionSwapJournals();
         var lockTimeouts = journalReplayDeferred ? 1 : 0;
+        var changedGroups = 0;
 
         /* A file a live .archive-pending journal names is not compacted. The journal means the run that wrote the
            file died before it deleted the archived rows, and recovery finishes that DELETE only while the file
@@ -1807,6 +1835,8 @@ COPY (
                 }
 
                 var sourcePaths = batches.SelectMany(b => b).ToList();
+                /* Before the merge reads them: what is put in their place afterwards is not in the temps (#13953). */
+                var asRead = sourcePaths.Select(FileMark).ToList();
 
                 /* Plan the output names. With one batch and nothing left beside it we keep the existing
                    YYYYMM_table.parquet name (backward compatible). Otherwise we emit YYYYMM_table_ptNNN.parquet
@@ -1899,9 +1929,30 @@ COPY (
                    at once. Core, not CreateArchiveViewsAsync: this thread already holds the write lock and
                    the lock does not nest. Blocking on it is safe because DuckDB.NET's async calls complete
                    synchronously, so the thread that took the lock is the one that releases it. */
+                var rowsKept = MergeKeptEveryRow(sourcePaths, batchOutputs.Select(o => o.TempPath));
                 using (_duckDb.AcquireWriteLock(WriteLockBudget))
                 {
-                    var removed = SwapCompactionOutputs(month, table, sourcePaths, batchOutputs);
+                    int removed;
+                    lock (PlacementGate)
+                    {
+                        /* Retention deletes an input, and an import or a repair replaces one: the swap would bring back the rows the
+                           merge read before that (#13953). The files stay for a later pass. */
+                        if (!sourcePaths.Select(FileMark).SequenceEqual(asRead))
+                        {
+                            changedGroups++;
+                            foreach (var (tempPath, _) in batchOutputs)
+                            {
+                                File.Delete(tempPath);
+                            }
+
+                            _logger?.LogInformation("Compaction of {Month}/{Table} ({Count} files) deferred: a file changed while it was merged. The group is merged on a later pass", month, table, files.Count);
+                            continue;
+                        }
+
+                        /* A view that has left a file out shows other rows after the swap (#13953). */
+                        rowsKept = rowsKept && _duckDb.ArchiveViewReads(table, _duckDb.ArchiveParquetGlobs(table));
+                        removed = SwapCompactionOutputs(month, table, sourcePaths, batchOutputs);
+                    }
 
                     foreach (var (reason, skippedPath) in pendingRecutSkips)
                     {
@@ -1914,6 +1965,7 @@ COPY (
                     if (File.Exists(SwapJournalPathFor(month, table)))
                     {
                         unresolvedGroups.Add((month, table));
+                        rowsKept = false;
                     }
 
                     /* The group is compacted from here on: the merged files are in place and the inputs are gone.
@@ -1934,7 +1986,7 @@ COPY (
                     var rebuildClock = Stopwatch.StartNew();
                     try
                     {
-                        _duckDb.CreateArchiveViewsCoreAsync().GetAwaiter().GetResult();
+                        _duckDb.RebuildViewsAfterMergeCoreAsync(table, rowsKept).GetAwaiter().GetResult();
                         stats.ViewRebuildMs += rebuildClock.ElapsedMilliseconds;
                     }
                     catch (Exception rebuildEx)
@@ -1983,6 +2035,8 @@ COPY (
                 failedGroups++;
                 stats.FailedGroups++;
                 stats.FirstError ??= $"{table} ({month}): {ex.Message}";
+                /* The swap may have stopped half way (#13953). */
+                _duckDb.BumpArchiveRows(table);
                 _logger?.LogError(ex, "Failed to compact {Month}/{Table} ({Count} files)", month, table, files.Count);
 
                 /* A swap that threw after a failed undo leaves a "swapping" journal: the group stays out of the re-cut (#9407). */
@@ -2015,7 +2069,7 @@ COPY (
         }
 
         LastCompactionLargestNeedBytes = largestNeedBytes;
-        stats.Incomplete = cancelled || lockTimeouts > 0 || dailyGroupsDeferred > 0 || lowSpaceGroups.Count > 0 || viewRebuildFailures > 0;
+        stats.Incomplete = cancelled || lockTimeouts > 0 || changedGroups > 0 || dailyGroupsDeferred > 0 || lowSpaceGroups.Count > 0 || viewRebuildFailures > 0;
         if (lowSpaceGroups.Count > 0)
         {
             var details = string.Join("; ", lowSpaceGroups.Select(g => FormattableString.Invariant(
@@ -2060,7 +2114,7 @@ COPY (
             _logger?.LogInformation("Parquet compaction complete: nothing to merge, {Remaining} files in the archive folder, in {Seconds:F1} s", remaining, seconds);
         }
 
-        return lockTimeouts == 0 && !cancelled;
+        return lockTimeouts == 0 && changedGroups == 0 && !cancelled;
     }
 
     /* Why a file was left out of the re-cut (#9407): one value per reason, in this one place, so a count by reason reads
@@ -2360,6 +2414,7 @@ COPY (
                     File.Delete(tempPath);
                 }
 
+                var asRead = FileMark(path);
                 if (!ParquetCompaction.TryRecutToFile(table, path, tempPath, spillDirSql, RecutMemoryLimit, SortedRowGroupSizeOverride, stats.NoteDuckDbMemory))
                 {
                     NoteRecutSkip(RecutSkipReason.SortRanOutOfResources, path, stats);
@@ -2384,16 +2439,23 @@ COPY (
 
                 using (_duckDb.AcquireWriteLock(WriteLockBudget))
                 {
-                    /* Retention deletes expired files under this lock. A source it removed after the row-count check has
-                       nothing at its name for the swap to replace, so the swap would treat the temp as a fresh output and
-                       bring the expired file back. */
-                    if (!File.Exists(path))
+                    lock (PlacementGate)
                     {
-                        File.Delete(tempPath);
-                        continue;
+                        /* Retention deletes an expired file, and an import or a repair replaces one: the swap would bring back the
+                           rows the cut read before that. */
+                        if (FileMark(path) != asRead)
+                        {
+                            File.Delete(tempPath);
+                            continue;
+                        }
+
+                        SwapCompactionOutputs(period, table, [path], [(tempPath, path)]);
                     }
 
-                    SwapCompactionOutputs(period, table, [path], [(tempPath, path)]);
+                    if (File.Exists(SwapJournalPathFor(period, table)))
+                    {
+                        _duckDb.BumpArchiveRows(table);
+                    }
                 }
 
                 recut++;
@@ -2421,6 +2483,7 @@ COPY (
             catch (Exception ex)
             {
                 NoteRecutSkip(RecutSkipReason.RecutFailed, path, stats);
+                _duckDb.BumpArchiveRows(table);
                 stats.FirstError ??= $"Re-cut of {Path.GetFileName(path)}: {ex.Message}";
                 _logger?.LogError(ex, "Re-cut of {File} failed; the file stays as it is and is not tried again until the next build", Path.GetFileName(path));
                 try { File.Delete(tempPath); } catch { /* best effort */ }
@@ -3369,6 +3432,8 @@ COPY (
                     resetStarted = true;
                     BeforeDatabaseFileResetForTests?.Invoke();
                     _logger?.LogInformation("Deleting and reinitializing database");
+                    /* Here too: the hot rows are in the archive now, also when the reset throws half way (#13953). */
+                    _duckDb.BumpArchiveViewGeneration();
                     try
                     {
                         await _duckDb.ResetDatabaseCoreAsync();
@@ -3488,8 +3553,9 @@ COPY (
                 }
                 finally
                 {
-                    /* Also when compaction throws (#4720): months it already swapped must be readable. */
-                    await _duckDb.CreateArchiveViewsAsync();
+                    /* Also when compaction throws (#4720): months it already swapped must be readable. The reset moved the rows
+                       number of every table, and each merge that kept its rows left it (#13953). */
+                    await _duckDb.RefreshArchiveViewsAfterPassAsync();
                 }
             }
             catch (Exception compactEx)
