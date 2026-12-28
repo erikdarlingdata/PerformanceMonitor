@@ -96,7 +96,7 @@ public sealed class ViewerMasterFiguresNoteLiveTests
             }
         });
 
-        Assert.Equal(["CPU", "Daily Summary", "Latches & Spinlocks", "Memory", "Overview", "Perfmon", "Wait Stats", "tempdb"], shown[1366701].Order(StringComparer.Ordinal));
+        Assert.Equal(["Blocking", "CPU", "Daily Summary", "Latches & Spinlocks", "Memory", "Overview", "Perfmon", "Wait Stats", "tempdb"], shown[1366701].Order(StringComparer.Ordinal));
         Assert.Empty(shown[1366702]);
         Assert.Empty(shown[1366703]);
     }

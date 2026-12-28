@@ -160,7 +160,7 @@ public sealed class AzureMasterFiguresLiteTests : IClassFixture<SharedDuckDbFixt
             }
         });
 
-        string[] figures = expected ? ["CPU", "Daily Summary", "Latches & Spinlocks", "Memory", "Overview", "Perfmon", "Wait Stats", "tempdb"] : [];
+        string[] figures = expected ? ["Blocking", "CPU", "Daily Summary", "Latches & Spinlocks", "Memory", "Overview", "Perfmon", "Wait Stats", "tempdb"] : [];
         Assert.Equal(figures, shown.Order(StringComparer.Ordinal));
     }
 

@@ -33,6 +33,8 @@ public sealed class SessionStatsAzureLoopLiteTests : IDisposable
         _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
     }
 
+    private string? _databaseName;
+
     public void Dispose()
     {
         _duckDb.Dispose();
@@ -151,6 +153,28 @@ public sealed class SessionStatsAzureLoopLiteTests : IDisposable
         }, "closed");
     }
 
+    /// <summary>The baseline leaves out rows from before this time, so it is the first run's own time and no later run moves it.</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("alpha", false)]
+    public async Task TheFirstRunOverAllDatabases_IsRemembered_OnlyForAServerWithoutADatabaseName(string? registration, bool remembered)
+    {
+        _databaseName = registration;
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal) { ["alpha"] = 100, ["beta"] = 5 };
+        await RunAsync(counts, TimeSpan.Zero, summary: false, async (run, stored) =>
+        {
+            await run();
+            await run();
+            Assert.Equal(2, (await stored()).Count);
+            var since = await ReadAsync("""
+                SELECT CASE WHEN state_value = (SELECT strftime(MIN(collection_time), '%Y-%m-%dT%H:%M:%S.%f') FROM session_stats) THEN 'first' ELSE state_value END
+                FROM collector_state WHERE collector_name = 'session_stats' AND state_key = 'all_databases_since'
+                """);
+            Assert.Equal(remembered ? 1 : 0, since.Count);
+            Assert.All(since, line => Assert.Equal("first", line));
+        });
+    }
+
     /* Runs session_stats, or session_summary_stats, over alpha, beta and the extra databases. A database without a count does not open, and each open takes
        perDatabase of the pass budget. */
     private async Task RunAsync(
@@ -164,7 +188,7 @@ public sealed class SessionStatsAzureLoopLiteTests : IDisposable
 
         var configDir = Path.Combine(_tempDir, "config");
         var serverManager = new ServerManager(configDir);
-        var server = new ServerConnection { ServerName = "azure-sessions-test", DisplayName = "azure-sessions-test" };
+        var server = new ServerConnection { ServerName = "azure-sessions-test", DisplayName = "azure-sessions-test", DatabaseName = _databaseName };
         serverManager.AddServer(server);
         serverManager.GetConnectionStatus(server.Id).SqlEngineEdition = 5;
         var serverId = RemoteCollectorService.GetServerId(server);
