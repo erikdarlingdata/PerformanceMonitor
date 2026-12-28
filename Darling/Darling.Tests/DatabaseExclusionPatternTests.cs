@@ -391,6 +391,39 @@ public sealed class DatabaseExclusionPatternLiveTests
         }
     }
 
+    /* #13825: the two session reads LEFT JOIN sys.databases, so a session can have no database name. The exclusion line is
+       taken from each collector's built text and run over such a row. */
+    [Fact]
+    public async Task SessionReadsKeepARowWithoutADatabaseNameAndDropTheExcludedOnes()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live pattern test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+
+        var context = new CollectorContext
+        {
+            ServerId = 1,
+            ServerName = "unnamed-sessions",
+            CollectionTime = DateTime.UtcNow,
+            Deltas = null!,
+            ExcludedDatabases = new[] { "sales", "archive_*" },
+        };
+        foreach (var query in new[] { WaitingTasksCollector.Instance.BuildQuery(context), QuerySnapshotsCollector.Instance.BuildQuery(context) })
+        {
+            var clause = query.Text.Split('\n').Single(l => l.Contains("@excl_db_0", StringComparison.Ordinal)).Trim();
+            await using var command = new NpgsqlCommand(
+                $"SELECT coalesce(d.name, '<null>') FROM (VALUES (NULL::text), ('sales'), ('archive_1'), ('keep')) AS d(name) WHERE true {clause}", connection);
+            foreach (var p in query.Parameters.Where(p => p.Name.StartsWith("@excl_", StringComparison.Ordinal)))
+            {
+                command.Parameters.Add(new NpgsqlParameter(p.Name, NpgsqlDbType.Text) { Value = p.Value });
+            }
+
+            Assert.Equal(new[] { "<null>", "keep" }, await ReadAsync(command, ct));
+        }
+    }
+
     private static async Task<string[]> ReadAsync(NpgsqlCommand command, System.Threading.CancellationToken ct)
     {
         var rows = new List<string>();

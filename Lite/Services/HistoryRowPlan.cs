@@ -43,10 +43,10 @@ internal sealed record HistoryRowPlan(string? PlanXml, bool IsOther)
     }
 
     /// <summary>
-    /// The collected plan, else the live one. When the store read fails the live server is still asked. If it has no such plan either, a failed
-    /// read of the row's own plan (<paramref name="rowPlanId"/>) is thrown, because nobody knows that the plan is not stored.
+    /// The collected plan, else the live one. When the store read fails the live server is still asked. If it gives no plan either, the
+    /// failed read is thrown, because nobody knows that the plan is not stored (#13825).
     /// </summary>
-    internal static async Task<string?> StoredThenLiveAsync(string? rowPlanId, Func<Task<string?>> stored, Func<Task<string?>> live)
+    internal static async Task<string?> StoredThenLiveAsync(Func<Task<string?>> stored, Func<Task<string?>> live)
     {
         ExceptionDispatchInfo? failed = null;
         try
@@ -62,7 +62,7 @@ internal sealed record HistoryRowPlan(string? PlanXml, bool IsOther)
         }
 
         var livePlan = await live();
-        if (string.IsNullOrEmpty(livePlan) && rowPlanId is not null)
+        if (string.IsNullOrEmpty(livePlan))
         {
             failed?.Throw();
         }
