@@ -187,7 +187,8 @@ public sealed class FinOpsFailedReadTests
             var grid = (DataGrid)tab.FindName(gridName);
             var message = (TextBlock)tab.FindName(messageName);
             var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
-            var title = ((ScottPlot.WPF.WpfPlot)tab.FindName("ObjectGrowthHeatmapChart")).Plot.Axes.Title.Label;
+            var axes = ((ScottPlot.WPF.WpfPlot)tab.FindName("ObjectGrowthHeatmapChart")).Plot.Axes;
+            var title = axes.Title.Label;
             var own = message.Text;
             var objects = drill == "DrillToObjectsAsync";
             Task Drill(string name) => objects ? CallAsync(tab, drill, name) : CallAsync(tab, drill, "db", "dbo", name);
@@ -202,6 +203,7 @@ public sealed class FinOpsFailedReadTests
                     Call(tab, "RenderObjectHeatmap", name, new List<string> { "dbo.orders" },
                         new List<FinOpsObjectDaySample> { new("dbo.orders", new DateTime(2026, 5, 1), 10d) });
                     Assert.Contains(name, title.Text, StringComparison.Ordinal);
+                    Assert.IsType<HeatmapLabelTicks>(axes.Left.TickGenerator);
                 }
 
                 return rows;
@@ -212,6 +214,8 @@ public sealed class FinOpsFailedReadTests
                 Assert.Empty(grid.Items);
                 Assert.Equal("", count.Text);
                 Assert.Equal("", title.Text);
+                Assert.IsNotType<HeatmapLabelTicks>(axes.Bottom.TickGenerator);
+                Assert.IsNotType<HeatmapLabelTicks>(axes.Left.TickGenerator);
                 Assert.Null(typeof(FinOpsTab).GetField("_objHeatmapPlottable", Private)!.GetValue(tab));
                 Assert.Equal(Visibility.Visible, message.Visibility);
                 Assert.Equal(says, message.Text);
