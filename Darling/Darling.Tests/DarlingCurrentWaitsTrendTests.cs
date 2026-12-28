@@ -493,6 +493,7 @@ public sealed class DarlingCurrentWaitsTrendTests
         }
     }
 
+    /// <summary>A run that starts at <paramref name="collectionTimeUtc"/>, logged when it ends, as the service does.</summary>
     private static async Task SeedCollectionLogAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime collectionTimeUtc, string status, string? errorMessage) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
@@ -500,7 +501,7 @@ INSERT INTO collection_log
     (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             CollectionIdGenerator.Next(), ServerId, ServerName, "waiting_tasks",
-            DarlingMcpTestData.Naive(collectionTimeUtc), 100, status, errorMessage, 0);
+            DarlingMcpTestData.Naive(collectionTimeUtc.AddMilliseconds(100)), 100, status, errorMessage, 0);
 
     private static (string Time, string Database, double Count, long Peak)[] BlockedPoints(string answer) =>
         JsonDocument.Parse(answer).RootElement.GetProperty("blocked_sessions").EnumerateArray()

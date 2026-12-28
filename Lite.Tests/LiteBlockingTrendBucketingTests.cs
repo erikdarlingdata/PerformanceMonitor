@@ -293,6 +293,28 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
         Assert.Equal(new[] { (minute, "AppDb"), (minute, "ReportDb") }, blocked.Select(r => (r.CollectionTime, r.DatabaseName)).ToArray());
     }
 
+    /// <summary>#13858: Lite logs a run at its start, before it takes the sample. A run that starts just before a minute mark and samples just
+    /// after it counts in the minute of its rows, so that minute is the average of two runs and the one before it of one.</summary>
+    [Fact]
+    public async Task BothTrends_ARunLoggedBeforeTheMinuteMark_CountsInTheMinuteOfItsRows()
+    {
+        var minute = new DateTime(2026, 3, 12, 9, 0, 0);
+        foreach (var (loggedMs, sampleMs, waits) in new[] { (20_000, 20_200, true), (59_900, 60_100, true), (90_000, 90_200, false) })
+        {
+            await SeedWaitingTaskRunAsync(minute.AddMilliseconds(loggedMs), durationMs: 500);
+            foreach (var session in waits ? new[] { 71, 72 } : Array.Empty<int>())
+            {
+                await SeedWaitingTaskAsync(minute.AddMilliseconds(sampleMs), "LCK_M_X", waitDurationMs: 450, blockingSessionId: 60, databaseName: "AppDb", sessionId: session);
+            }
+        }
+
+        var waitRows = await _dataService.GetWaitingTaskTrendAsync(ServerId, fromDate: minute.AddMinutes(-30), toDate: minute.AddMinutes(30));
+        var blockedRows = await _dataService.GetBlockedSessionTrendAsync(ServerId, fromDate: minute.AddMinutes(-30), toDate: minute.AddMinutes(30));
+
+        Assert.Equal(new[] { (minute, 900L), (minute.AddMinutes(1), 450L) }, waitRows.Select(r => (r.CollectionTime, r.TotalWaitMs)).ToArray());
+        Assert.Equal(new[] { (minute, 2.0), (minute.AddMinutes(1), 1.0) }, blockedRows.Select(r => (r.CollectionTime, r.BlockedCount)).ToArray());
+    }
+
     /* ---- seeding ---------------------------------------------------------------------------------------- */
 
     private async Task<DuckDBConnection> SeedConnectionAsync()
@@ -340,15 +362,15 @@ public sealed class LiteBlockingTrendBucketingLiveTests : IClassFixture<SharedDu
     }
 
     /// <summary>One logged run of the waiting-task collector, which writes no row of its own when nothing waits.</summary>
-    private async Task SeedWaitingTaskRunAsync(DateTime at)
+    private async Task SeedWaitingTaskRunAsync(DateTime at, int durationMs = 100)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var conn = await SeedConnectionAsync();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = @"INSERT INTO collection_log
             (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status)
-            VALUES ($1, $2, $3, 'waiting_tasks', $4, 100, 'SUCCESS')";
-        foreach (var v in new object[] { _nextId--, ServerId, ServerName, at })
+            VALUES ($1, $2, $3, 'waiting_tasks', $4, $5, 'SUCCESS')";
+        foreach (var v in new object[] { _nextId--, ServerId, ServerName, at, durationMs })
         {
             cmd.Parameters.Add(new DuckDBParameter { Value = v });
         }

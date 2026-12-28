@@ -164,6 +164,56 @@ FROM
     }
 
     /// <summary>
+    /// The CTEs up to <c>run_samples</c> (<c>sample_time</c>), one row per SUCCESS run of the waiting-task collector (#13858). The log is
+    /// stamped when a run STARTS, its rows a moment later, so a log row takes the sample stored before its run ended, and a run that
+    /// stored none takes its own start. The hour before the window holds a run that crosses its start. $1 server_id, $2/$3 window.
+    /// </summary>
+    private const string WaitingTaskRunSampleCtes = @"run_events AS
+(
+    SELECT
+        collection_time AS event_time,
+        1 AS is_sample,
+        FALSE AS succeeded,
+        CAST(NULL AS TIMESTAMP) AS run_end
+    FROM v_waiting_tasks
+    WHERE server_id = $1
+    AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL 1 HOUR
+    AND   collection_time <= CAST($3 AS TIMESTAMP) + INTERVAL 1 HOUR
+    GROUP BY
+        collection_time
+    UNION ALL
+    SELECT
+        collection_time,
+        0,
+        status = 'SUCCESS',
+        collection_time + to_milliseconds(COALESCE(duration_ms, 0))
+    FROM v_collection_log
+    WHERE server_id = $1
+    AND   collector_name = 'waiting_tasks'
+    AND   collection_time > CAST($2 AS TIMESTAMP) - INTERVAL 1 HOUR
+    AND   collection_time <= CAST($3 AS TIMESTAMP) + INTERVAL 1 HOUR
+),
+ordered_events AS
+(
+    SELECT
+        event_time,
+        is_sample,
+        succeeded,
+        run_end,
+        LEAD(event_time) OVER (ORDER BY event_time, is_sample) AS next_time,
+        LEAD(is_sample) OVER (ORDER BY event_time, is_sample) AS next_is_sample
+    FROM run_events
+),
+run_samples AS
+(
+    SELECT
+        CASE WHEN next_is_sample = 1 AND next_time <= run_end THEN next_time ELSE event_time END AS sample_time
+    FROM ordered_events
+    WHERE is_sample = 0
+    AND   succeeded
+)";
+
+    /// <summary>
     /// <c>get_current_waits_trend</c>'s waiting-task series (#7877), per wait type and bucket: per-collection totals averaged over every
     /// collection that ran (#7974, absent counts 0), and the largest as the peak. The run count is the bucket's SUCCESS
     /// <c>waiting_tasks</c> runs in <c>v_collection_log</c> (a run that found nothing writes no row), floored at the series' row count.
@@ -217,17 +267,15 @@ bucketed AS
     GROUP BY
         1, wait_type
 ),
+{WaitingTaskRunSampleCtes},
 runs AS
 (
     SELECT
-        GREATEST(time_bucket(to_minutes(CAST($4 AS INTEGER)), collection_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
+        GREATEST(time_bucket(to_minutes(CAST($4 AS INTEGER)), sample_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
         COUNT(*) AS run_count
-    FROM v_collection_log
-    WHERE server_id = $1
-    AND   collector_name = 'waiting_tasks'
-    AND   status = 'SUCCESS'
-    AND   collection_time > $2
-    AND   collection_time <= $3
+    FROM run_samples
+    WHERE sample_time > $2
+    AND   sample_time <= $3
     GROUP BY
         1
 )
@@ -320,17 +368,15 @@ bucketed AS
     GROUP BY
         1, database_name
 ),
+{WaitingTaskRunSampleCtes},
 runs AS
 (
     SELECT
-        GREATEST(time_bucket(to_minutes(CAST(${widthParam} AS INTEGER)), collection_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
+        GREATEST(time_bucket(to_minutes(CAST(${widthParam} AS INTEGER)), sample_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
         COUNT(*) AS run_count
-    FROM v_collection_log
-    WHERE server_id = $1
-    AND   collector_name = 'waiting_tasks'
-    AND   status = 'SUCCESS'
-    AND   collection_time > $2
-    AND   collection_time <= $3
+    FROM run_samples
+    WHERE sample_time > $2
+    AND   sample_time <= $3
     GROUP BY
         1
 )

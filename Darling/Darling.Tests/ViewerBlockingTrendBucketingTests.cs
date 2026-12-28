@@ -489,10 +489,11 @@ VALUES ($1,$2,$3,'waiting_tasks',$4,100,'SUCCESS',0)",
         }
     }
 
-    /// <summary>#13858: the run log is stamped at a run's end. A run that starts just before a minute mark and ends just after it counts in
-    /// the minute of its rows, so the next minute's bars are not divided by one run too many. The run at the end of the range is logged after it.</summary>
+    /// <summary>#13858: the run log is stamped at a run's end and its duration leaves out the wait for a connection. A run that samples just
+    /// before a minute mark and ends just after it counts in the minute of its rows. The first minute has a run that found nothing and one
+    /// with 900 ms, so it is 450, and the next minute is not divided by one run too many.</summary>
     [Fact]
-    public async Task BothTrends_ARunThatEndsAfterTheMinuteMark_CountsInTheMinuteItStarted_AgainstDevPostgres()
+    public async Task BothTrends_ARunLoggedAfterTheMinuteMark_CountsInTheMinuteOfItsRows_AgainstDevPostgres()
     {
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
@@ -511,26 +512,25 @@ VALUES ($1,$2,$3,'waiting_tasks',$4,100,'SUCCESS',0)",
         try
         {
             var minute = new DateTime(2026, 3, 12, 9, 0, 0);
-            var starts = new[] { minute.AddMilliseconds(59_900), minute.AddSeconds(119), minute.AddMilliseconds(179_900) };
-            foreach (var at in starts)
+            foreach (var (sampleMs, loggedMs, waits) in new[] { (20_000, 20_300, false), (59_900, 60_300, true), (90_000, 90_300, true), (179_900, 180_300, true) })
             {
                 await DarlingMcpTestData.ExecAsync(connection, ct,
                     @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-VALUES ($1,$2,$3,'waiting_tasks',$4,200,'SUCCESS',2)",
-                    CollectionIdGenerator.Next(), RunAcrossTheMinuteServerId, ServerName, DarlingMcpTestData.Naive(at.AddMilliseconds(200)));
-                foreach (var session in new[] { 71, 72 })
+VALUES ($1,$2,$3,'waiting_tasks',$4,150,'SUCCESS',$5)",
+                    CollectionIdGenerator.Next(), RunAcrossTheMinuteServerId, ServerName, DarlingMcpTestData.Naive(minute.AddMilliseconds(loggedMs)), waits ? 2 : 0);
+                foreach (var session in waits ? new[] { 71, 72 } : Array.Empty<int>())
                 {
-                    await InsertWaitingTaskAsync(connection, RunAcrossTheMinuteServerId, at,
-                        sessionId: session, waitType: "LCK_M_X", waitDurationMs: 100, blockingSessionId: 60, databaseName: "AppDb");
+                    await InsertWaitingTaskAsync(connection, RunAcrossTheMinuteServerId, minute.AddMilliseconds(sampleMs),
+                        sessionId: session, waitType: "LCK_M_X", waitDurationMs: 450, blockingSessionId: 60, databaseName: "AppDb");
                 }
             }
 
             var end = minute.AddMinutes(3);
-            var waits = await viewer.GetWaitingTaskTrendAsync(RunAcrossTheMinuteServerId, minute.AddMinutes(-5), end, ct);
-            var blocked = await viewer.GetBlockedSessionTrendAsync(RunAcrossTheMinuteServerId, minute.AddMinutes(-5), end, cancellationToken: ct);
+            var waitRows = await viewer.GetWaitingTaskTrendAsync(RunAcrossTheMinuteServerId, minute.AddMinutes(-5), end, ct);
+            var blockedRows = await viewer.GetBlockedSessionTrendAsync(RunAcrossTheMinuteServerId, minute.AddMinutes(-5), end, cancellationToken: ct);
 
-            Assert.Equal(starts.Select(s => (s, 200L)).ToArray(), waits.Select(r => (r.CollectionTime, r.TotalWaitMs)).ToArray());
-            Assert.Equal(starts.Select(s => (s, 2.0)).ToArray(), blocked.Select(r => (r.CollectionTime, r.BlockedCount)).ToArray());
+            Assert.Equal(new[] { (minute, 450L), (minute.AddMinutes(1), 900L), (minute.AddMinutes(2), 900L) }, waitRows.Select(r => (r.CollectionTime, r.TotalWaitMs)).ToArray());
+            Assert.Equal(new[] { (minute, 1.0), (minute.AddMinutes(1), 2.0), (minute.AddMinutes(2), 2.0) }, blockedRows.Select(r => (r.CollectionTime, r.BlockedCount)).ToArray());
 
             bodySucceeded = true;
         }

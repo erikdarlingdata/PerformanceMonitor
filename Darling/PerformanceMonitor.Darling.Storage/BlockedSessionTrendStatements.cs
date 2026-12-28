@@ -19,7 +19,7 @@ public static class BlockedSessionTrendStatements
     /// own session (parallel exchange waits, #7577). DISTINCT sessions. Bucketed, divided by EVERY collection that ran (#7974).
     /// Sessions without a database name are a series of their own, and a database filter leaves them out (#13802, #13819).
     /// $1 server_id, $2/$3 window (naive UTC), $4 databases (<c>text[]</c>, NULL = all, #5244), $5 bucket minutes.
-    /// The log is stamped at a run's END and the rows at its start, so a run counts in the bucket of its log time minus <c>duration_ms</c> (#13858).
+    /// A run counts in the bucket of its sample time (<see cref="WaitingTaskRunSql.SampleTimeCtes"/>).
     /// <c>first_collection_time</c> is the first collection with a blocked session, for a chart that stamps a bucket of one collection at its own time.
     /// </summary>
     public const string TrendSql = $$"""
@@ -53,23 +53,15 @@ public static class BlockedSessionTrendStatements
             GROUP BY
                 1, database_name
         ),
+        {{WaitingTaskRunSql.SampleTimeCtes}},
         runs AS
         (
             SELECT
-                GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', run_start, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
+                GREATEST(date_bin(CAST($5 AS integer) * INTERVAL '1 minute', sample_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
                 COUNT(*) AS run_count
-            FROM
-            (
-                SELECT collection_time - COALESCE(duration_ms, 0) * INTERVAL '1 millisecond' AS run_start
-                FROM v_collection_log
-                WHERE server_id = $1
-                AND   collector_name = 'waiting_tasks'
-                AND   status = 'SUCCESS'
-                AND   collection_time > $2
-                AND   collection_time <= $3 + INTERVAL '1 hour'
-            ) AS logged
-            WHERE run_start > $2
-            AND   run_start <= $3
+            FROM run_samples
+            WHERE sample_time > $2
+            AND   sample_time <= $3
             GROUP BY
                 1
         )
