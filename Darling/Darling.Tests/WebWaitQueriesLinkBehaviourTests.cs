@@ -147,8 +147,8 @@ public sealed class WebWaitQueriesLinkBehaviourTests
         Assert.Equal("Active Queries", r.GetProperty("unfilteredHeadText").GetString());
 
         Assert.Equal("?server=A&hours=24&limit=1000&wait_type=LCK_M_X&related=true", r.GetProperty("filteredQuery").GetString());
-        // The heading stays "Active Queries"; the subtitle names the wait; the strip sits between the heading and the grid.
-        Assert.Equal("Active Queries waiting on LCK_M_X", r.GetProperty("filteredHeadText").GetString());
+        // The heading stays "Active Queries"; the subtitle names the drill-down's wait; the strip sits between the heading and the grid.
+        Assert.Equal("Active Queries drill-down on LCK_M_X", r.GetProperty("filteredHeadText").GetString());
         Assert.Equal(new[] { "h3:", "div:picker-row", "div:strip", "div:panel-body" }, Strings(r.GetProperty("filteredHeadChildOrder")));
         Assert.Equal(1, r.GetProperty("stripCount").GetInt32());
         Assert.Equal("LCK_M_X. Lock contention: head blockers. Show all active queries", r.GetProperty("stripText").GetString());
@@ -164,7 +164,7 @@ public sealed class WebWaitQueriesLinkBehaviourTests
 
         // A filtered miss names the wait: the server's envelope does, and so does the panel's own text.
         Assert.Equal(new[] { "No active-query snapshots with wait type 'WRITELOG' were collected in this window." }, Strings(r.GetProperty("emptyEnvelopeText")));
-        Assert.Equal(new[] { "No active queries waiting on WRITELOG were captured in this window." }, Strings(r.GetProperty("emptyRowsText")));
+        Assert.Equal(new[] { "No active queries were captured for the WRITELOG drill-down in this window." }, Strings(r.GetProperty("emptyRowsText")));
     }
 
     /// <summary>#13459: a cut wait page is the highest rows of the window, so the page says that and never "Newest".</summary>
@@ -193,9 +193,9 @@ public sealed class WebWaitQueriesLinkBehaviourTests
         Assert.True(r.GetProperty("markupFound").GetBoolean());
         Assert.Equal(0, r.GetProperty("markupChildren").GetInt32());
         Assert.Equal(Markup, r.GetProperty("markupFilter").GetString());
-        Assert.Equal("Only requests waiting on " + Markup + ". Show all active queries", r.GetProperty("markupStripText").GetString());
+        Assert.Equal("Wait drill-down on " + Markup + ". Show all active queries", r.GetProperty("markupStripText").GetString());
         Assert.Equal(0, r.GetProperty("markupStripSpanChildren").GetInt32());
-        Assert.Equal("Active Queries waiting on " + Markup, r.GetProperty("markupSubtitle").GetString());
+        Assert.Equal("Active Queries drill-down on " + Markup, r.GetProperty("markupSubtitle").GetString());
     }
 
 }
