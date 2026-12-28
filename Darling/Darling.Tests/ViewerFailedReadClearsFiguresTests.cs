@@ -22,6 +22,7 @@ using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
 using ScottPlot.WPF;
 using Xunit;
+using static Darling.Tests.FailedReadProbe;
 
 namespace Darling.Tests;
 
@@ -35,9 +36,6 @@ public sealed class ViewerFailedReadClearsFiguresTests
         "BlockingStatsEventCountText", "BlockingStatsTotalDurationText", "BlockingStatsMaxDurationText", "BlockingStatsAvgDurationText",
         "BlockingStatsDeadlockCountText", "BlockingStatsDeadlockVictimsText", "BlockingStatsDeadlockWaitText",
     ];
-
-    private static ViewerDataService FailingStore() =>
-        new(FastFailingStore.Endpoint + ";Username=nobody;Database=nothing;Timeout=3;Pooling=false");
 
     [Theory]
     [InlineData(ViewerServerTab.CpuInnerTabIndex, null, 0, "CpuChart,CpuSchedulerChart", "CpuSchedulerGrid")]
@@ -101,6 +99,13 @@ public sealed class ViewerFailedReadClearsFiguresTests
     }
 
     [Fact]
+    public Task AFailedLockWaitRead_CostsOnlyItsChart() =>
+        OneFailedReadAsync(
+            1384602, "v_wait_stats", ViewerServerTab.BlockingInnerTabIndex, "BlockingSubTabs", 0,
+            failed: "LockWaitTrendChart", drawn: "BlockingTrendChart,DeadlockTrendChart",
+            "wait_stats", "blocked_process_report", "dmv_blocking_snapshot", "deadlocks");
+
+    [Fact]
     public async Task OneFailedRead_CostsOnlyItsOwnParts_AndTheNextGoodReadTakesTheMarksAway()
     {
         const int id = 1384601;
@@ -112,14 +117,7 @@ public sealed class ViewerFailedReadClearsFiguresTests
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
 
-        /* Every collector ran each minute and found nothing, so a read that answers draws a watched, empty chart. */
-        await ExecAsync(connection, $"""
-            INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
-            VALUES ({id}, 'failed-read', 'failed-read', TRUE, 16, (now() AT TIME ZONE 'UTC') - INTERVAL '30 days', (now() AT TIME ZONE 'UTC') - INTERVAL '30 days');
-            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-            SELECT 900000 + row_number() OVER (), {id}, 'failed-read', c, (now() AT TIME ZONE 'UTC') - make_interval(mins => m), 10, 'SUCCESS', 0
-            FROM unnest(ARRAY['wait_stats', 'blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks', 'latch_stats', 'spinlock_stats']) AS c, generate_series(0, 1500) AS m;
-            """, ct);
+        await SeedAsync(connection, id, ct, "wait_stats", "blocked_process_report", "dmv_blocking_snapshot", "deadlocks", "latch_stats", "spinlock_stats");
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
         var server = (await viewer.GetServersAsync(ct)).Single(s => s.ServerId == id);
 
@@ -178,82 +176,4 @@ public sealed class ViewerFailedReadClearsFiguresTests
             tab.Dispose();
         });
     }
-
-    private static ViewerServerTab OpenTab(ViewerDataService store, DarlingServer server, int tabIndex, string? strip, int subTab)
-    {
-        var tab = new ViewerServerTab(store, server);
-        ((TabControl)tab.FindName("InnerTabs")).SelectedIndex = tabIndex;
-        if (strip is not null)
-        {
-            ((TabControl)tab.FindName(strip)).SelectedIndex = subTab;
-        }
-
-        return tab;
-    }
-
-    private static string[] Names(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries);
-
-    private static WpfPlot Chart(ViewerServerTab tab, string name) => (WpfPlot)tab.FindName(name);
-
-    private static ChartPanel Card(WpfPlot chart) => (ChartPanel)chart.Parent;
-
-    /// <summary>Puts a line of an earlier range on the chart.</summary>
-    private static (WpfPlot Chart, ScottPlot.IPlottable Figure) Draw(ViewerServerTab tab, string name)
-    {
-        var chart = Chart(tab, name);
-        return (chart, chart.Plot.Add.Scatter(new double[] { 1, 2 }, new double[] { 5, 6 }));
-    }
-
-    /// <summary>Puts a row of an earlier range in the grid, through its filter manager where it has one.</summary>
-    private static (DataGrid Grid, string? OwnText) Fill(ViewerServerTab tab, string name)
-    {
-        var grid = (DataGrid)tab.FindName(name);
-        var managers = (IDictionary)typeof(ViewerServerTab).GetField("_filterManagers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tab)!;
-        if (managers[grid] is { } manager)
-        {
-            var rowType = manager.GetType().GetGenericArguments()[0];
-            var rows = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(rowType))!;
-            rows.Add(RuntimeHelpers.GetUninitializedObject(rowType));
-            manager.GetType().GetMethod("UpdateData")!.Invoke(manager, [rows]);
-        }
-        else
-        {
-            grid.ItemsSource = new[] { new object() };
-        }
-
-        Assert.Single(grid.Items);
-        return (grid, EmptyState.GetText(grid));
-    }
-
-    private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)
-    {
-        await using var command = new NpgsqlCommand(sql, connection);
-        await command.ExecuteNonQueryAsync(ct);
-    }
-
-    private static void RunThemed(Func<Task> body) => StaTestThread.Run(async () =>
-    {
-        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        ResourceDictionary[] theme =
-        [
-            new() { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") },
-            new() { Source = ThemeManager.SharedStylesUri },
-        ];
-        foreach (var dictionary in theme)
-        {
-            app.Resources.MergedDictionaries.Add(dictionary);
-        }
-
-        try
-        {
-            await body();
-        }
-        finally
-        {
-            foreach (var dictionary in theme)
-            {
-                app.Resources.MergedDictionaries.Remove(dictionary);
-            }
-        }
-    });
 }
