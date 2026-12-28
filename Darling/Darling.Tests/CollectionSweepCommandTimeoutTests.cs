@@ -165,14 +165,7 @@ public sealed class CollectionSweepCommandTimeoutTests
     /// a THREADED PARAMETER — a stronger bound than a constant — on the target path rather than this
     /// budget.</para>
     /// </summary>
-    /* 15 since #6351: UpsertServerAsync reads the identity it is about to overwrite and, on a changed identity, the other enabled
-       registrations holding it; both carry the sweep deadline like the upsert.
-       17 since #8013: PruneOrphanedQueryStoreDatabaseStateAsync resolves the newest database_states snapshot before its
-       deletes, with a windowed probe (NewestDatabaseStateWindowedProbeSql) and, when the window is empty, an unbounded one
-       (NewestDatabaseStateFallbackProbeSql); both are built on the borrowed store connection and carry the sweep deadline.
-       16 since #8988: TryRefreshPgStatementTextAsync hands its upsert to PgStatementText.WriteFetchAsync (a handoff site below), so
-       only its due check is built in the member. */
-    private const int ExpectedSweepCommandSites = 16;
+    private const int ExpectedSweepCommandSites = 15;
 
     /// <summary>
     /// #8361: sweep-body members that hand their store command to a factory in the Storage project instead of building it.

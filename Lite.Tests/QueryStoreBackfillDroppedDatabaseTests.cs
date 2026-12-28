@@ -364,7 +364,7 @@ CREATE TABLE collector_state (
 
         public async Task ExecuteAsync(string sql)
         {
-            using var writeLock = _duckDb.AcquireWriteLock();
+            using var writeLock = _duckDb.AcquireWriteLock(TimeSpan.FromSeconds(30));
             using var connection = _duckDb.CreateConnection();
             await connection.OpenAsync();
             using var command = connection.CreateCommand();
