@@ -83,7 +83,7 @@ public static class DarlingTableSizeGrowthReader
 
     /// <summary>
     /// Per-table size and growth over the daily snapshots, indexes rolled up at the latest. $1 server_id, $2/$3 the 7 and 30-day
-    /// marks, $4 cap, $6 tolerance seconds (<see cref="GrowthBaselineReach.Tolerance"/>, later on a tie), $7 the latest snapshot
+    /// marks, $4 cap, $6 tolerance seconds (<see cref="GrowthBaselineReach.SearchTolerance"/>, later on a tie), $7 the latest snapshot
     /// (<see cref="LatestSnapshotSql"/>). Ranked by reserved size.
     /// <para>#13890: the marks count back from $7, so the figures stand however old it is. They are bound as values because the
     /// planner leaves out chunks only for a bound it knows, not for one worked out inside the statement.</para>
@@ -234,7 +234,7 @@ public static class DarlingTableSizeGrowthReader
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = latest.AddDays(-GrowthBaselineReach.LongWindowDays) });
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = top });
         command.Parameters.Add(databases.Parameter());
-        command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = GrowthBaselineReach.Tolerance.TotalSeconds });
+        command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = GrowthBaselineReach.SearchTolerance.TotalSeconds });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = latest });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))

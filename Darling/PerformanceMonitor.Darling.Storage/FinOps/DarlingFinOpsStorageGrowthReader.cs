@@ -90,13 +90,13 @@ public static class DarlingFinOpsStorageGrowthReader
         return joined.Length == 0 ? null : joined;
     }
 
-    /// <summary>How far from its mark (7 or 30 days before the newest snapshot) a baseline snapshot may be: one day either side. Beyond that the baseline
-    /// is not "N days ago" and the grid says there is no sample from that long ago. The table-size read judges its baselines by
-    /// the same day (<see cref="GrowthBaselineReach"/>), so a database's "7 days ago" and a table's are one span.</summary>
+    /// <summary>How far from its mark (7 or 30 days before the newest snapshot) a baseline snapshot may be: one day either side. Beyond that (and
+    /// an hour of run drift) the grid says there is no sample from that many days before the newest. The table-size read judges its baselines by
+    /// the same day (<see cref="GrowthBaselineReach"/>), so a database's 7 days and a table's are one span.</summary>
     public static readonly TimeSpan BaselineTolerance = GrowthBaselineReach.Tolerance;
 
     /// <summary>
-    /// The snapshot NEAREST <paramref name="mark"/> (7 or 30 days before the latest snapshot), only when it is within <see cref="BaselineTolerance"/>
+    /// The snapshot NEAREST <paramref name="mark"/> (7 or 30 days before the latest snapshot), only when it is within <see cref="GrowthBaselineReach.SearchTolerance"/>
     /// of the mark and strictly older than <paramref name="latestSnapshot"/>, otherwise null, so Growth % is never measured against a sample far from the mark.
     /// With no snapshot near the mark the grid shows n/a with "No sample from N days before the newest".
     /// </summary>
@@ -108,7 +108,7 @@ public static class DarlingFinOpsStorageGrowthReader
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(mark, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(latestSnapshot, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = BaselineTolerance.TotalSeconds });
+        command.Parameters.Add(new NpgsqlParameter<double> { TypedValue = GrowthBaselineReach.SearchTolerance.TotalSeconds });
         return await command.ExecuteScalarAsync(cancellationToken) is DateTime nearest ? nearest : null;
     }
 
@@ -200,8 +200,8 @@ WHERE server_id = $1";
 
 
     /// <summary>Per-database storage growth vs 7d/30d ago (Storage Growth parent grid). #4245: the three snapshot times are resolved
-    /// first (<see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <see cref="GetDatabaseSizeSnapshotAtOrBeforeAsync"/>) and bound as
-    /// literal <c>collection_time</c> values, so no chunk scan is bound-free. A cutoff with no snapshot binds NULL: "no prior snapshot".
+    /// first (<see cref="GetLatestDatabaseSizeSnapshotAsync"/>, <see cref="GetDatabaseSizeSnapshotNearestAsync"/>) and bound as
+    /// literal <c>collection_time</c> values, so no chunk scan is bound-free. A mark with no snapshot binds NULL: "no prior snapshot".
     /// $1 server_id, $2 latest collection_time, $3 the 7-day baseline, $4 the 30-day baseline (either may be null).
     /// <para>A file with no size in the latest snapshot is left out of all three sums (<c>NOT EXISTS</c> against
     /// <c>log_service_files</c>, which binds the same <c>$2</c>). That is the log of an Azure SQL Database Hyperscale database

@@ -70,8 +70,8 @@ function sizeColumn(key, label, noteKey) {
 const DATABASE_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
   sizeColumn("current_size_mb", "Current"),
-  sizeColumn("size_7d_ago_mb", "7 days ago", "size_7d_ago_note"),
-  sizeColumn("size_30d_ago_mb", "30 days ago", "size_30d_ago_note"),
+  sizeColumn("size_7d_ago_mb", "7 days before", "size_7d_ago_note"),
+  sizeColumn("size_30d_ago_mb", "30 days before", "size_30d_ago_note"),
   sizeColumn("growth_7d_mb", "Growth 7 days"),
   sizeColumn("growth_30d_mb", "Growth 30 days"),
   sizeColumn("daily_growth_rate_mb", "Daily rate"),

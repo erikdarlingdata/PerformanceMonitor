@@ -18,7 +18,7 @@ public partial class LocalDataService
 {
     /// <summary>
     /// The CTEs <c>snaps</c> (every snapshot time <c>t</c> of server $1 in <paramref name="view"/>), <c>base_7d</c> and <c>base_30d</c>
-    /// (the snapshot nearest 7 and 30 days before the newest one, within <see cref="GrowthBaselineReach.Tolerance"/>, the later on a
+    /// (the snapshot nearest 7 and 30 days before the newest one, within <see cref="GrowthBaselineReach.SearchTolerance"/>, the later on a
     /// tie, no row when none is that near). The marks count back from the newest snapshot, so growth spans 7 or 30 days however old
     /// that snapshot is (#13890). The view is read once.
     /// </summary>
@@ -34,7 +34,7 @@ public partial class LocalDataService
     SELECT s.t
     FROM snaps AS s
     CROSS JOIN (SELECT MAX(t) - INTERVAL {windowDays} DAY AS mark FROM snaps) AS m
-    WHERE abs(epoch_us(s.t) - epoch_us(m.mark)) <= {GrowthBaselineReach.Tolerance.Ticks / TimeSpan.TicksPerMicrosecond}
+    WHERE abs(epoch_us(s.t) - epoch_us(m.mark)) <= {GrowthBaselineReach.SearchTolerance.Ticks / TimeSpan.TicksPerMicrosecond}
     ORDER BY abs(epoch_us(s.t) - epoch_us(m.mark)), s.t DESC
     LIMIT 1
 )";

@@ -14,7 +14,7 @@ namespace PerformanceMonitor.Common;
 /// <summary>
 /// How far a growth window's baseline snapshot may sit from the span its name promises. get_table_index_sizes takes each
 /// baseline as the index snapshot nearest 7 or 30 days before the latest one,
-/// within <see cref="Tolerance"/> either side, the Storage Growth rule, so a daily collector that missed a run resolves a day inside. A wider gap on both sides means no baseline.
+/// within <see cref="SearchTolerance"/> either side, the Storage Growth rule, so a daily collector that missed a run resolves a day inside. A wider gap on both sides means no baseline.
 /// A figure stands only when baseline-to-latest, rounded to whole days (so run drift cannot flip it), is within the
 /// tolerance of the window. Both products judge baselines here.
 /// </summary>
@@ -22,6 +22,10 @@ public static class GrowthBaselineReach
 {
     /// <summary>How far from its mark a baseline snapshot may sit: one day either side, the storage-growth reader's rule.</summary>
     public static readonly TimeSpan Tolerance = TimeSpan.FromDays(1);
+
+    /// <summary>How far from its mark the search looks. After a missed daily run the snapshots on both sides are a day from the mark, give or take the
+    /// drift of the runs, so the search reaches an hour further.</summary>
+    public static readonly TimeSpan SearchTolerance = Tolerance + TimeSpan.FromHours(1);
 
     /// <summary>The shorter nominal window, in days.</summary>
     public const int ShortWindowDays = 7;

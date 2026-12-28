@@ -131,18 +131,18 @@ public sealed class ObjectSizeGrowthBaselineSnapshotTests : IClassFixture<Shared
     [Fact]
     public async Task AMissedRunAtEachMark_TakesTheSnapshotADayInsideIt_AndTheFigureStands()
     {
-        /* Daily snapshots, none 7 or 30 days before the latest: those six and eight days before it are each a day from the 7-day mark,
-           and the later one is the baseline; the same at 30. */
+        /* Daily snapshots that drift by 5 s, none 7 or 30 days before the latest: those six and eight days before it are each 5 s more than a day
+           from the 7-day mark, and the later one is the baseline; the same at 30. */
         var latest = Truncate(DateTime.UtcNow.AddHours(-2));
         foreach (var age in Enumerable.Range(0, 41).Where(age => age != 7 && age != 30))
-            await SeedTableAsync("Hist", "TableA", latest.AddDays(-age), 100m + 3m * (40 - age));
+            await SeedTableAsync("Hist", "TableA", latest.AddDays(-age).AddSeconds(age is 6 or 29 ? 5 : age is 8 or 31 ? -5 : 0), 100m + 3m * (40 - age));
 
         using var doc = JsonDocument.Parse(await McpObjectStatsTools.GetTableIndexSizes(_dataService, _serverManager, ServerName));
         var history = doc.RootElement.GetProperty("history");
         Assert.True(history.GetProperty("covers_7d").GetBoolean());
         Assert.True(history.GetProperty("covers_30d").GetBoolean());
-        Assert.Equal(Utc(latest.AddDays(-6)), BaselineSnapshot(history, "baseline_7d_snapshot"));
-        Assert.Equal(Utc(latest.AddDays(-29)), BaselineSnapshot(history, "baseline_30d_snapshot"));
+        Assert.Equal(Utc(latest.AddDays(-6).AddSeconds(5)), BaselineSnapshot(history, "baseline_7d_snapshot"));
+        Assert.Equal(Utc(latest.AddDays(-29).AddSeconds(5)), BaselineSnapshot(history, "baseline_30d_snapshot"));
         Assert.Equal(JsonValueKind.Null, history.GetProperty("note").ValueKind);
 
         var a = Assert.Single(doc.RootElement.GetProperty("tables").EnumerateArray());

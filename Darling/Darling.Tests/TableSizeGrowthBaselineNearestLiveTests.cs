@@ -58,12 +58,13 @@ public sealed class TableSizeGrowthBaselineNearestLiveTests
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
-            /* One missed run at each mark: the snapshots six and eight days before the latest are each a day from the 7-day mark,
-               and the later one is the baseline; the same at the 30-day mark. */
-            await SeedAsync(connection, ct, Enumerable.Range(0, 41).Where(age => age != 7 && age != 30).Select(age => (age, Latest.AddDays(-age))));
+            /* One missed run at each mark, and runs that drift by 5 s: the snapshots six and eight days before the latest are each 5 s more than a
+               day from the 7-day mark, and the later one is the baseline; the same at the 30-day mark. */
+            await SeedAsync(connection, ct, Enumerable.Range(0, 41).Where(age => age != 7 && age != 30)
+                .Select(age => (age, Latest.AddDays(-age).AddSeconds(age is 6 or 29 ? 5 : age is 8 or 31 ? -5 : 0))));
             var row = await ReadAsync(postgres, ct);
-            Assert.Equal(Latest.AddDays(-6), row.Snapshot7dTime);
-            Assert.Equal(Latest.AddDays(-29), row.Snapshot30dTime);
+            Assert.Equal(Latest.AddDays(-6).AddSeconds(5), row.Snapshot7dTime);
+            Assert.Equal(Latest.AddDays(-29).AddSeconds(5), row.Snapshot30dTime);
             Assert.True(row.Covers7d);
             Assert.True(row.Covers30d);
             Assert.Equal(18, row.Growth7dMb);
