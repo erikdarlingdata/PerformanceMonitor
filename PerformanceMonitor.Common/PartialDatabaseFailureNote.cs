@@ -104,7 +104,7 @@ public static class PartialDatabaseFailureNote
     /// <summary>SQL, for PostgreSQL and DuckDB, that is true when the run surely read the database <paramref name="name"/> (#13932): the note
     /// does not name it, and has no "and N more" that can hide it.</summary>
     public static string SurelyReadSql(string name) =>
-        $"{DoesNotNameSql(name)} AND {NamesSql("error_message")} NOT LIKE '%, and % more'";
+        $"{DoesNotNameSql(name)} AND {NamesAllSql}";
 
     /// <summary>SQL, for PostgreSQL and DuckDB, for the list of names in the note <paramref name="note"/>, separated by a comma and a space. Empty when it has none.</summary>
     public static string NamesSql(string note) => $"split_part(split_part(COALESCE({note}, ''), '{Marker} (', 2), '{NamesEnd}', 1)";

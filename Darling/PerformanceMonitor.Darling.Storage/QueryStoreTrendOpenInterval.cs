@@ -141,7 +141,7 @@ holes AS MATERIALIZED
         (
             SELECT
                 r.collection_time - COALESCE(r.duration_ms, 0) * interval '1 millisecond' - interval '1 minute' AS began,
-                bool_and(COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.DoesNotNameSql("v.name")} AND {PartialDatabaseFailureNote.NamesAllSql}, false))
+                bool_and(COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.SurelyReadSql("v.name")}, false))
                     OVER (ORDER BY r.collection_time) AS all_read
             FROM collect.collection_log AS r
             WHERE r.server_id = $1
