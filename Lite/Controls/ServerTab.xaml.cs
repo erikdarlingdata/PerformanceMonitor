@@ -200,6 +200,8 @@ public partial class ServerTab : UserControl
         _awaitingFirstCollection = false;
         if (ConnectionStatusText.Text == ConnectingStatusText)
             ConnectionStatusText.Text = LastRefreshText();
+        if (_statusUnderReadError == ConnectingStatusText)
+            _statusUnderReadError = LastRefreshText();
     }
 
     /// <summary>

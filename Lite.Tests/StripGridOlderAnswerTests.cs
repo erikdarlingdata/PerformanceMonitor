@@ -254,6 +254,47 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.True(held.Strip.HasData);
     });
 
+    /// <summary>#13796: "Apply to All" gives a server tab that is not selected a new range. Its strip still shows the earlier one, so the tab
+    /// reads the new range when it is shown, and a pick on the strip works after it.</summary>
+    [Fact]
+    public Task ARangeAppliedToATabThatIsNotShown_IsReadWhenTheTabIsShown() => WithTabAsync(async tab =>
+    {
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = ServerTab.QueriesTabIndex;
+        var held = new HeldGrid(tab, "ActiveQueries");
+        await SettleAsync();
+        var (grids, strips) = (held.GridReads, held.StripReads);
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(grids, row: 1);
+        await held.AnswerStripAsync(strips, Day);
+        await first;
+        await SettleAsync();
+        Assert.True(held.Strip.HasData);
+        (grids, strips) = (held.GridReads, held.StripReads);
+
+        var applied = Day.AddDays(2);
+        tab.SetTimeRange(TimeRangeSpec.FixedRange(applied, applied.AddDays(1)));
+        await SettleAsync();
+        Assert.Equal(grids, held.GridReads);
+
+        var window = new Window { Content = tab, Width = 1200, Height = 800 };
+        try
+        {
+            StaTestThread.ShowOffScreen(window);
+            await held.AnswerGridAsync(grids, row: 2);
+            Assert.Equal(applied, held.GridReadStart(grids));
+            await held.AnswerStripAsync(strips, applied);
+            await UntilAsync(() => held.Row == 2);
+            await SettleAsync();
+
+            held.PickSecondHalf(applied);
+            Assert.Equal(grids + 2, held.GridReads);
+        }
+        finally
+        {
+            window.Close();
+        }
+    });
+
     private const string OutOfMemory = "Out of Memory Error: could not allocate block of size 128.0 MiB (1.8 GiB/1.8 GiB used)";
 
     private static async Task<string?> FailureOfAsync(Task load)
