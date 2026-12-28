@@ -74,6 +74,7 @@ public sealed class PgAlertClearNeedsARunLiveTests
         await life.PassAsync();
         Assert.Equal(1, await life.ResolutionsAsync());
         Assert.False(life.IsActive);
+        Assert.DoesNotContain(life.Shape.ClearedTitle, life.Posts[^1], StringComparison.Ordinal);
 
         await life.PassAsync();
         Assert.Equal(1, await life.ResolutionsAsync());
@@ -104,6 +105,7 @@ public sealed class PgAlertClearNeedsARunLiveTests
         await life.PassAsync();
         Assert.Equal(1, await life.ResolutionsAsync());
         Assert.False(life.IsActive);
+        Assert.Contains(life.Shape.ClearedTitle, life.Posts[^1], StringComparison.Ordinal);
     });
 
     private static async Task RunAsync(Check check, Func<Life, Task> body)
@@ -126,7 +128,7 @@ public sealed class PgAlertClearNeedsARunLiveTests
             }.ConnectionString);
 
             using var endpoint = new CapturingWebhookEndpoint();
-            var life = new Life(ShapeOf(check), check, connection, dataSource, endpoint.Url, ct);
+            var life = new Life(ShapeOf(check), check, connection, dataSource, endpoint, ct);
             await life.AgeReadingAsync(2);
             await life.PassAsync();
             Assert.True(life.IsActive, "the reading did not open the alert");
@@ -149,18 +151,21 @@ public sealed class PgAlertClearNeedsARunLiveTests
         private readonly Check _check;
         private readonly NpgsqlConnection _connection;
         private readonly CancellationToken _ct;
+        private readonly CapturingWebhookEndpoint _endpoint;
         private readonly DarlingWorker _worker;
         private readonly Func<Task> _pass;
 
-        public Life(Shape shape, Check check, NpgsqlConnection connection, NpgsqlDataSource dataSource, string webhookUrl, CancellationToken ct)
+        public Life(Shape shape, Check check, NpgsqlConnection connection, NpgsqlDataSource dataSource, CapturingWebhookEndpoint endpoint, CancellationToken ct)
         {
             Shape = shape;
             _check = check;
             _connection = connection;
             _ct = ct;
+            _endpoint = endpoint;
 
             var config = new DarlingConfig();
-            config.Webhooks.GenericUrl = webhookUrl;
+            config.Webhooks.GenericUrl = endpoint.Url;
+            config.Webhooks.GenericSendResolutions = true;
             var settings = new DarlingAlertSettings(config);
             var history = new PgAlertHistoryStore(dataSource, DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, NullLogger.Instance);
             var webhooks = new WebhookAlertService(settings, DarlingAlertDeliverer.Branding, NullLogger<WebhookAlertService>.Instance, history);
@@ -195,6 +200,9 @@ public sealed class PgAlertClearNeedsARunLiveTests
         }
 
         public Shape Shape { get; }
+
+        /// <summary>What the webhook received, in order: the alert, then its resolution.</summary>
+        public IReadOnlyList<string> Posts => _endpoint.Bodies;
 
         public bool IsActive => Field<bool>(Shape.ActiveField).TryGetValue(Key, out var active) && active;
 

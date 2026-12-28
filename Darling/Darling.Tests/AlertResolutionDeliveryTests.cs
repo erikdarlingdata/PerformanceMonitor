@@ -120,6 +120,46 @@ public sealed class AlertResolutionDeliveryTests
         Assert.Equal("sent", row.ResolutionOutcome);
     }
 
+    /// <summary>#13826: every channel shows the headline of an alert that ended without a re-check, PagerDuty still closes its incident,
+    /// and the history row keeps the title that it is matched by.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAlertThatEndedWithoutARecheck_SaysSoOnEveryChannel_AndTheRowKeepsItsTitle(bool notRechecked)
+    {
+        using var slack = new CapturingWebhookEndpoint();
+        using var teams = new CapturingWebhookEndpoint();
+        using var generic = new CapturingWebhookEndpoint();
+        using var smtp = new CapturingSmtpEndpoint();
+        var pagerDuty = new List<string>();
+        var config = new DarlingConfig();
+        config.Webhooks.SlackUrl = slack.Url;
+        config.Webhooks.SlackSendResolutions = true;
+        config.Webhooks.TeamsUrl = teams.Url;
+        config.Webhooks.TeamsSendResolutions = true;
+        config.Webhooks.GenericUrl = generic.Url;
+        config.Webhooks.GenericSendResolutions = true;
+        config.Webhooks.PagerDutyRoutingKey = "rk-test";
+        config.Webhooks.PagerDutyAutoResolve = true;
+        config.Smtp.SendResolutions = true;
+        ConfigureSmtp(config, smtp);
+        var rig = Rig.Build(config, pagerDuty);
+        var resolution = CpuResolution() with { NotRechecked = notRechecked };
+
+        await rig.FireAsync();
+        await rig.Deliverer.DeliverResolutionAsync(resolution, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(notRechecked, resolution.Headline != resolution.Title);
+        foreach (var sent in new[] { slack.Bodies[1], teams.Bodies[1], generic.Bodies[1], smtp.Messages[1], pagerDuty[1] })
+        {
+            Assert.Contains(resolution.Headline, sent, StringComparison.Ordinal);
+            Assert.Equal(!notRechecked, sent.Contains(resolution.Title, StringComparison.Ordinal));
+        }
+
+        Assert.Equal("resolve", JsonDocument.Parse(pagerDuty[1]).RootElement.GetProperty("event_action").GetString());
+        Assert.Equal(resolution.Title, rig.History.Records[^1].MetricName);
+    }
+
     /// <summary>A clear whose alert had no delivered fire sends nothing: here the fire was muted, so nothing went out,
     /// and the clear stays a <c>none</c> row. A clear with no fire at all is the same.</summary>
     [Fact]
