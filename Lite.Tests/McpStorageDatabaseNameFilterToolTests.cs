@@ -643,6 +643,27 @@ VALUES ($1, $2, $3, $4, $5, $6, 'ROWS', '', 100, 10, 10, 81920, 81920, 20, 30, 6
         Assert.Equal(plain + " " + note, SecondaryNoteOf(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName)));
     }
 
+    /// <summary>#13879: the first empty link run after the newest link row ends the note. A failed run and a run that wrote rows do not.</summary>
+    [Fact]
+    public async Task PvsStats_ARemovedDistributedGroup_LosesTheNote_WithTheNextEmptyLinkRun()
+    {
+        await SeedPvsAsync("master", 5, 10);
+        await ExecAsync("INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'AG1','NODE1','PRIMARY',true)",
+            _nextId++, Minute(12), _serverId, ServerName);
+        await ExecAsync("INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) VALUES ($1,$2,$3,$4,'AG1','AgDb','NODE1',true)",
+            _nextId++, Minute(12), _serverId, ServerName);
+        await ExecAsync("INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) VALUES ($1,$2,$3,$4,'DAG1','AG1','SECONDARY',true)",
+            _nextId++, Minute(12), _serverId, ServerName);
+        const string Log = "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected) VALUES ($1,$2,$3,$4,'dag_link_states',$5,900,$6)";
+        await ExecAsync(Log, _nextId++, Minute(13), _serverId, ServerName, "SUCCESS", 0);
+        await ExecAsync(Log, _nextId++, Minute(11), _serverId, ServerName, "SUCCESS", 2);
+        await ExecAsync(Log, _nextId++, Minute(10), _serverId, ServerName, "ERROR", 0);
+        Assert.NotNull(SecondaryNoteOf(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName)));
+
+        await ExecAsync(Log, _nextId++, Minute(9), _serverId, ServerName, "SUCCESS", 0);
+        Assert.Null(SecondaryNoteOf(await McpPvsTools.GetPvsStats(_dataService, _serverManager, ServerName)));
+    }
+
     [Fact]
     public async Task PvsStats_AChosenDatabaseOnTheNewestList_IsNotQuestioned_AndOneThatLeftItIs()
     {

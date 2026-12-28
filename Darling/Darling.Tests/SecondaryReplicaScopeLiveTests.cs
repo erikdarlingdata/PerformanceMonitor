@@ -381,6 +381,31 @@ VALUES ($1,$2,$3,$4,$5,$11,$6,'Regular',$7,$8,'SELECT 1','0xQH',100,$9,$9,$10,FA
         });
     }
 
+    private static Task LogLinkRunAsync(NpgsqlConnection c, CancellationToken ct, DateTime at, string status, int rows) =>
+        ExecAsync(c, ct, "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected) VALUES ($1,$2,$3,$4,'dag_link_states',$5,900,$6)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, status, rows);
+
+    /// <summary>#13879: a link run without a distributed group stores no row, so its log row ends the role. A failed run, the run that wrote
+    /// the rows (logged at its end) and an earlier empty run do not.</summary>
+    [Fact]
+    public async Task ARemovedDistributedGroup_EndsWithTheNextEmptyLinkRun()
+    {
+        await WithStoreAsync(async (c, postgres, ct) =>
+        {
+            var end = Now();
+            await SeedAgAsync(c, ct, end.AddMinutes(-10), localRole: "PRIMARY");
+            await LogLinkRunAsync(c, ct, end.AddMinutes(-11), "SUCCESS", 0);
+            await SeedLinkAsync(c, ct, end.AddMinutes(-10), "SECONDARY");
+            await LogLinkRunAsync(c, ct, end.AddMinutes(-10).AddSeconds(1), "SUCCESS", 2);
+            await LogLinkRunAsync(c, ct, end.AddMinutes(-9), "ERROR", 0);
+            Assert.Equal(ForwarderNote, await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct));
+
+            await LogLinkRunAsync(c, ct, end.AddMinutes(-5), "SUCCESS", 0);
+            Assert.Null(await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct));
+            Assert.Equal(ForwarderNote, await PgSecondaryReplicaScope.NoteAsync(postgres, ServerId, logger: null, ct, asOfUtc: end.AddMinutes(-7)));
+        });
+    }
+
     /// <summary>#13766: each window of a comparison uses the link snapshot of its own end, not the newest one.</summary>
     [Fact]
     public async Task AForwarderThatBecameTheGlobalPrimary_IsJudgedPerWindow()

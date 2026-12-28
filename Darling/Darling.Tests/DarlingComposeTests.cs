@@ -2046,8 +2046,7 @@ public sealed class DarlingComposeTests
     public void Compile_NeverEmitsThresholds_TheyAreRenderOnly()
     {
         var sql = Compile(ValidPlan("{\"source\":\"cpu_utilization_stats\",\"measure\":\"sqlserver_cpu_utilization\",\"aggregate\":\"avg\",\"timeBucket\":\"hour\",\"viz\":\"line\",\"thresholds\":[80,90]}"));
-        Assert.DoesNotContain("80", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("90", sql, StringComparison.Ordinal);
+        Assert.Equal(Compile(ValidPlan("{\"source\":\"cpu_utilization_stats\",\"measure\":\"sqlserver_cpu_utilization\",\"aggregate\":\"avg\",\"timeBucket\":\"hour\",\"viz\":\"line\"}")), sql);
     }
 
     [Fact]

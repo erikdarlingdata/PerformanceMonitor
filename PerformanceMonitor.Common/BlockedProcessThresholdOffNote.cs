@@ -43,9 +43,10 @@ public static class BlockedProcessThresholdOffNote
         "Blocked process reports are off on this server because '" + SettingName + "' is 0, and Google Cloud SQL does not let it be changed. "
         + "Blocking is still answered from DMV snapshots.";
 
-    /// <summary><see cref="Hint"/> for a range that has ended (#13750): the setting can be another one by now, so it names no step.</summary>
+    /// <summary><see cref="Hint"/> for a range that has ended (#13750): the setting can be another one by now, so it names no step.
+    /// Only the newest run of the range is known, so it speaks of the end of the range (#13879).</summary>
     public const string PastHint =
-        "Blocked process reports were off in this range because '" + SettingName + "' was 0. "
+        "Blocked process reports were off at the end of this range because '" + SettingName + "' was 0 then. "
         + "Blocking is still answered from DMV snapshots.";
 
     /// <summary>The sentence for a range that ends at <paramref name="endUtc"/>.</summary>

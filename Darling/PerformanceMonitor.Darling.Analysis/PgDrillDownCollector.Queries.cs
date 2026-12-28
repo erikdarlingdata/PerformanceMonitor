@@ -325,7 +325,7 @@ ORDER BY t.total_cpu_us DESC";
                 /* #3648: newest plan's reading, null when unknown — never 0. History fields follow. */
                 max_dop = maxDop,
                 spills = reader.IsDBNull(5) ? 0L : Convert.ToInt64(reader.GetValue(5)),
-                query_text = reader.IsDBNull(6) ? "" : StatementPreview(reader.GetString(6)),
+                query_text = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(6) ? "" : StatementPreview(reader.GetString(6))),
                 plan_count = planCount,
                 max_dop_any_plan = maxDopAnyPlan,
                 max_dop_any_plan_last_seen = McpHelpers.FormatUtcInstant(maxDopAnyPlanLastSeen),
@@ -369,7 +369,7 @@ LIMIT 5";
                 query_hash = reader.IsDBNull(1) ? "" : reader.GetString(1),
                 total_spills = reader.IsDBNull(2) ? 0L : Convert.ToInt64(reader.GetValue(2)),
                 execution_count = reader.IsDBNull(3) ? 0L : Convert.ToInt64(reader.GetValue(3)),
-                query_text = reader.IsDBNull(4) ? "" : StatementPreview(reader.GetString(4))
+                query_text = QueryHashIdentity.TextFor(reader.IsDBNull(1) ? null : reader.GetString(1), reader.IsDBNull(4) ? "" : StatementPreview(reader.GetString(4)))
             });
         }
 
@@ -446,6 +446,7 @@ latest AS
     AND   collection_time >= $2
     AND   collection_time <= $3
     AND   delta_execution_count > 0
+    AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
     GROUP BY database_name, query_hash, query_plan_hash
 ),
 newest_rows AS
@@ -934,6 +935,7 @@ psp_signature AS
         AND   collection_time >= $3
         AND   collection_time <= $4
         AND   delta_execution_count > 0
+        AND   " + QueryHashIdentity.KnownSql("query_hash") + @"
     ) AS latest_cache, svr
     WHERE rn = 1
 " + ParameterSensitivitySignature.PredicateSql("creation_time - make_interval(mins => svr.offset_minutes) <= $3 + interval '1 hour'", "    ") + @"

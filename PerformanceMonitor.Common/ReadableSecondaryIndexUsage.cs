@@ -28,7 +28,12 @@ public static class ReadableSecondaryIndexUsage
         "Index usage for a database that was a secondary copy here in the last 14 days does not yet hold enough of the primary's reads, "
         + "so wait before you disable or drop an index.";
 
-    /// <summary>The reply member that carries <see cref="Note"/>, <see cref="RecentNote"/> or both. A reply without such a database has no such member.</summary>
+    /// <summary>The sentence when the role could not be read (#13879).</summary>
+    public const string NotKnownNote =
+        "Whether a database here is a readable secondary could not be read, so its index usage may leave out another replica's reads. "
+        + "Check the other replicas before you disable or drop an index.";
+
+    /// <summary>The reply member that carries <see cref="Note"/>, <see cref="RecentNote"/>, both, or <see cref="NotKnownNote"/>. A reply without such a database has no such member.</summary>
     public const string NoteKey = "readable_secondary_note";
 
     /// <summary>The sentence of each kind that is present, joined with a space, or null.</summary>
@@ -63,6 +68,13 @@ public sealed record SecondaryCopies(IReadOnlySet<string> Now, IReadOnlySet<stri
 {
     public static SecondaryCopies None { get; } = new(new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal));
 
+    /// <summary>The role could not be read: every database asked about gets <see cref="ReadableSecondaryIndexUsage.NotKnownNote"/>. Only for reads
+    /// that show the sentence beside the rows. A read that decides on a script from the two sets must fail instead.</summary>
+    public static SecondaryCopies NotKnown { get; } = None with { RoleKnown = false };
+
+    /// <summary>False when the role could not be read. Both sets are empty then, which does not mean that no database is a secondary copy.</summary>
+    public bool RoleKnown { get; private init; } = true;
+
     /// <summary>Sorts the databases asked about. A last secondary moment without a database is every database's.</summary>
     /// <param name="asked">Each database, the time its counters were read, and whether <see cref="ReadableSecondaryIndexUsage.IsSecondaryCopy"/> holds.</param>
     /// <param name="lastSecondary">The last secondary moments, more than one per database allowed.</param>
@@ -94,6 +106,11 @@ public sealed record SecondaryCopies(IReadOnlySet<string> Now, IReadOnlySet<stri
     public string? NoteFor(IEnumerable<string?> names)
     {
         var asked = names.OfType<string>().ToList();
+        if (!RoleKnown)
+        {
+            return asked.Count == 0 ? null : ReadableSecondaryIndexUsage.NotKnownNote;
+        }
+
         return ReadableSecondaryIndexUsage.NoteOf(asked.Any(Now.Contains), asked.Any(Recent.Contains));
     }
 }

@@ -26,14 +26,19 @@ public static class DarlingReadableSecondaryDatabases
     /// <summary>
     /// One row per role fact. $1 server_id, $2 the index snapshot times. <c>at_index</c> 0 is now, 1 the first of $2. A server without group
     /// members also gets <see cref="DarlingQueryStoreReadableSecondary.FactsSql"/>, repeated on each row. With members that part does not run.
-    /// The newest group snapshot at or before each time counts, from one hour before the properties row of that time on.
+    /// The newest group snapshot at or before each time counts, from one hour before the properties row of that time on. A link snapshot
+    /// counts only until a later link run finds no distributed group.
     /// $3 is the current time. Kind <c>recent</c> is a database's last secondary moment in the 15 days before it, by the databases its group held
     /// at the group's last secondary moment of each day: a database can leave a group that stays secondary. Members and standby are read at one
     /// snapshot a day, because both tables hold a row per database and minute.
     /// </summary>
     public const string FactsSql = @"
 WITH asof AS (
-    SELECT t.at_index, props.role, r.taken AS replicas_at, m.taken AS members_at, l.taken AS links_at
+    SELECT t.at_index, props.role, r.taken AS replicas_at, m.taken AS members_at,
+        CASE WHEN NOT EXISTS (
+            SELECT 1 FROM collection_log AS g
+            WHERE g.server_id = $1 AND g.collection_time > l.taken AND g.collection_time <= t.at
+            AND   g.collector_name = 'dag_link_states' AND " + DistributedGroupRole.EmptyRunSql + @") THEN l.taken END AS links_at
     FROM (
         SELECT 0 AS at_index, 'infinity'::timestamp AS at
         UNION ALL

@@ -218,6 +218,24 @@ public static class DarlingPgCpuUtilizationReader
     /// <c>sample_time</c>. The windowed reads bound <c>collection_time</c> by it to skip chunks (#13389).</summary>
     public static readonly TimeSpan LongestCatchup = TimeSpan.FromHours(24);
 
+    /// <summary>The rows of a composed panel (#13879): every server's samples in <c>[start, end]</c>, a sample stored twice read once, with
+    /// the time each was measured at as <c>collection_time</c>. <c>sample_time</c> is the platform's own UTC, so it needs no correction.</summary>
+    /// <param name="start">The window start's placeholder.</param>
+    /// <param name="end">The window end's placeholder.</param>
+    /// <param name="serverScope">A predicate on the stored row under the alias <c>f</c>, or null for every server.</param>
+    public static string PanelRows(string start, string end, string? serverScope) => $"""
+        (
+            SELECT DISTINCT ON (f.server_id, f.sample_time) f.server_id, f.server_name, f.sample_time AS collection_time,
+                f.cpu_percent, f.acu_utilization_percent, f.serverless_capacity_acu, f.max_configured_acu
+            FROM collect.pg_cpu_utilization AS f
+            WHERE f.sample_time >= {start}
+            AND   f.sample_time <= {end}
+            AND   f.collection_time >= {start}
+            AND   f.collection_time <= {end}::timestamp + {LongestCatchupSql}{(serverScope is null ? "" : $"\n            AND   {serverScope}")}
+            ORDER BY f.server_id, f.sample_time, f.collection_time
+        )
+        """;
+
     private static readonly string LongestCatchupSql =
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"INTERVAL '{LongestCatchup.TotalHours} hours'");
 

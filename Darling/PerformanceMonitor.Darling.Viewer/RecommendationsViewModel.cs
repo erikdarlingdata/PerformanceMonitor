@@ -704,9 +704,20 @@ public sealed class RecommendationsViewModel
         var quiet = state?.QuietPassUtc;
         var current = rows.Where(r => QuietPass.Stands(r.Finding, quiet)).ToList();
         var batchStands = current.Count > 0
-            && (quiet is null || current.Any(r => !string.Equals(r.Finding.RootFactKey, SameStatementPileupDetector.RootFactKey, StringComparison.Ordinal)));
+            && (quiet is null || current.Any(IsOfAPass));
         return (current, batchStands ? current[0].Finding.AnalysisTime : quiet);
     }
+
+    /// <summary>Whether a whole analysis pass stored the finding. The detector of repeated statements also stores its own between passes.</summary>
+    private static bool IsOfAPass(ViewerFindingRow row) =>
+        !string.Equals(row.Finding.RootFactKey, SameStatementPileupDetector.RootFactKey, StringComparison.Ordinal);
+
+    /// <summary>The note above the list. Findings that a later pass left standing because it could not judge the server carry that pass's
+    /// message (#13879). With no finding, the list itself shows it. A newer pass on demand stores its findings and leaves the state row.</summary>
+    internal static string? NoteAboveCards(IReadOnlyList<ViewerFindingRow> rows, AnalysisStateMarker? state, string? replicaNote) =>
+        rows.Count > 0 && state is { WindowEmpty: true, Message: { } message } && !rows.Any(r => IsOfAPass(r) && r.Finding.AnalysisTime > state.AnalysisTimeUtc)
+            ? replicaNote is null ? message.TrimEnd() : message.TrimEnd() + " " + replicaNote
+            : replicaNote;
 
     /// <summary>
     /// The tab's status line: when the newest analysis ran, in the display mode with its zone, converted on

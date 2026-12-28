@@ -224,7 +224,7 @@ public sealed class ChangeWatchLifecycleLiveTests
             var forced = h.Now.AddMinutes(-150);
             await ExecAsync(h.Connection, @"
 INSERT INTO config.investigation_journal (event_time, request_id, route_id, server_id, event, actor, reason, detail)
-SELECT $1, request_id, route_id, server_id, 'action_called', 'agent:tester', 'force the plan', '{""kind"":""plan_force"",""target"":{""id"":""10"",""database"":""Sales""}}'::jsonb
+SELECT $1, request_id, route_id, server_id, 'action_called', 'agent:tester', 'force the plan', '{""kind"":""plan_force"",""target"":{""id"":""10"",""database"":""SALES""}}'::jsonb
 FROM config.investigation_requests", ct, forced.AddMinutes(-3));
             await SeedWaitsAsync(h.Connection, forced.AddMinutes(-60), 200, ct);
             await SeedWaitsAsync(h.Connection, forced, 2000, ct);
