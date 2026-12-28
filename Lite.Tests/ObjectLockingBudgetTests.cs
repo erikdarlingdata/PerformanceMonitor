@@ -183,7 +183,7 @@ public sealed class ObjectLockingBudgetTests : IClassFixture<SharedDuckDbFixture
             one.RootElement.GetProperty("message").GetString());
     }
 
-    /// <summary>#5372 M2: the TRUNCATED and Complete sentences name the chosen database, as Darling's twin does.</summary>
+    /// <summary>#5372 M2: the cut and Complete sentences name the chosen database, as Darling's twin does.</summary>
     [Fact]
     public async Task DatabaseName_IsNamedInTheTruncatedAndCompleteSentences()
     {
@@ -192,7 +192,7 @@ public sealed class ObjectLockingBudgetTests : IClassFixture<SharedDuckDbFixture
         using var capped = JsonDocument.Parse(await McpObjectStatsTools.GetObjectLocking(_dataService, _serverManager, ServerName,
             limit: 5, database_name: "TenantDb03"));
         Assert.True(capped.RootElement.GetProperty("truncated").GetBoolean());
-        Assert.Contains("lock/latch contention in database 'TenantDb03' at the latest", capped.RootElement.GetProperty("note").GetString());
+        Assert.Contains("by total lock and latch wait in database 'TenantDb03'.", capped.RootElement.GetProperty("note").GetString());
 
         using var whole = JsonDocument.Parse(await McpObjectStatsTools.GetObjectLocking(_dataService, _serverManager, ServerName,
             limit: SeededRowCount, database_name: "TenantDb03"));
