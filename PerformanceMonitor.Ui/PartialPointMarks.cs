@@ -27,6 +27,8 @@ public static class PartialPointMarks
         rings.MarkerShape = ScottPlot.MarkerShape.OpenCircle;
         rings.MarkerSize = 11;
         rings.MarkerLineWidth = 2;
+        // The line holds the same points, so the CSV export and the axis start must not read them again.
+        ChartAxisStart.Baseline(rings);
     }
 
     /// <summary>The hover's extra line for the ringed points, keyed by X as <see cref="ChartHoverHelper"/> takes it. Null when there is none.</summary>
