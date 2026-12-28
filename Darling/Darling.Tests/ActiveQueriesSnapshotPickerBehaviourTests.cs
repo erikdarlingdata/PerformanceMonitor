@@ -79,6 +79,14 @@ public sealed class ActiveQueriesSnapshotPickerBehaviourTests
         Assert.True(HasPlanColumn(first), "a row opens its stored plan");
     }
 
+    /// <summary>#13855: a day count has its unit, and a request at the counter's largest value reads as longer than it, not as a dash.</summary>
+    [Fact]
+    public void TheElapsedCells_GiveDaysTheirUnit_AndSayOverAtTheLargestCount()
+    {
+        var cells = Run("default").GetProperty("first").GetProperty("elapsed").EnumerateArray().Select(c => c.GetString()).ToArray();
+        Assert.Equal(new[] { "1 d 02:03:04", "over 24 d 20:31:23", "00:05:12.345" }, cells);
+    }
+
     /// <summary>#13703: what the newest snapshot did not read stands beside the picker, and what the drawn one did not read over its rows.</summary>
     [Fact]
     public void ASnapshotThatMissedADatabase_SaysSoAtThePickerAndOverTheRows()

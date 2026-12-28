@@ -29,7 +29,7 @@ namespace PerformanceMonitor.Ui
         private readonly bool _horizontal;
         private readonly Func<int, DateTime>? _timeOf;
 
-        private static readonly int[] StepMinutes = [5, 10, 15, 30, 60, 120, 180, 360, 720, 1440];
+        private static readonly int[] StepMinutes = [5, 10, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 4320, 7200, 10080, 20160];
 
         /// <param name="count">How many cells the axis holds.</param>
         /// <param name="labelOf">The label of a cell.</param>

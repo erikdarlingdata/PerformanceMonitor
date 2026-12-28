@@ -632,7 +632,7 @@ const ACTIVE_COLUMNS = [
   { key: "host_name", label: "Host" },
   { key: "program_name", label: "Program" },
   { key: "status", label: "Status" },
-  { key: "elapsed_time_formatted", label: "Elapsed", format: "elapsed", copyValue: (r) => r.elapsed_time_formatted },
+  { key: "elapsed_time_formatted", label: "Elapsed", format: "elapsed", nullKey: "elapsed_time_note", nullText: "over 24 d 20:31:23" },
   { key: "cpu_time_ms", label: "CPU (ms)", format: "int" },
   { key: "logical_reads", label: "Logical Reads", format: "int" },
   { key: "reads", label: "Reads", format: "int" },
