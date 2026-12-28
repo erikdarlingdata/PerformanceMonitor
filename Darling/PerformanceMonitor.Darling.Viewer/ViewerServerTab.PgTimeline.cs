@@ -54,7 +54,7 @@ public partial class ViewerServerTab
                 }
 
                 var instrument = await data.GetPgWaitInstrumentAsync(serverId, startUtc, endUtc);
-                return await Answer(rows, "pg_wait_sampling", PgTimelineModel.Quiet("wait load")) with { SamplerChangedAtUtc = instrument?.ChangedAtUtc, Sampled = true };
+                return await Answer(rows, "pg_wait_sampling", PgTimelineModel.Quiet("wait load")) with { SamplerChangedAtUtc = instrument?.ChangedAtUtc, Sampled = rows.Count > 0 };
             },
             async () => await Answer(await data.GetPgCpuUtilizationAsync(serverId, startUtc, endUtc), "pg_cpu_utilization", PgTimelineModel.Quiet("instance CPU")),
             async () => await Answer(await data.GetPgTimelineServerTrendAsync(serverId, startUtc, endUtc), "pg_database_stats", PgTimelineModel.Quiet("server transactions")),
