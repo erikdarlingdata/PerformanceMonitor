@@ -666,8 +666,8 @@ VALUES (1, $1, $2, $3, 'Db', 'nullreads_log', NULL, 7, NULL, 7, NULL, 7)", conne
         {
             var collectionTime = TruncateToSeconds(DateTime.UtcNow.AddMinutes(-10));
 
-            /* Two blocked sessions in AppDb, one in ReportDb; an unblocked row (blocking_session_id 0)
-               and a NULL-database row must both be excluded. */
+            /* Two blocked sessions in AppDb, one in ReportDb, one without a database name (#13802). The unblocked row
+               (blocking_session_id 0) is left out. */
             await InsertWaitingTaskAsync(connection, BlockedSessionServerId, collectionTime,
                 sessionId: 71, waitType: "LCK_M_X", waitDurationMs: 100, blockingSessionId: 90, databaseName: "AppDb");
             await InsertWaitingTaskAsync(connection, BlockedSessionServerId, collectionTime,
@@ -681,12 +681,13 @@ VALUES (1, $1, $2, $3, 'Db', 'nullreads_log', NULL, 7, NULL, 7, NULL, 7)", conne
 
             var rows = await viewer.GetBlockedSessionTrendAsync(BlockedSessionServerId, collectionTime.AddMinutes(-1), collectionTime.AddMinutes(1));
 
-            /* Ordered by database_name: AppDb = 2, ReportDb = 1. */
-            Assert.Equal(2, rows.Count);
-            Assert.Equal("AppDb", rows[0].DatabaseName);
-            Assert.Equal(2, rows[0].BlockedCount);
-            Assert.Equal("ReportDb", rows[1].DatabaseName);
-            Assert.Equal(1, rows[1].BlockedCount);
+            /* Ordered by database_name, the session without one last, under a name the legend can show. */
+            Assert.Equal(new[] { 2, 1, 1 }, rows.Select(r => r.BlockedCount).ToArray());
+            Assert.Equal(new[] { "AppDb", "ReportDb" }, rows.Take(2).Select(r => r.DatabaseName).ToArray());
+            Assert.False(string.IsNullOrWhiteSpace(rows[2].DatabaseName));
+
+            var picked = await viewer.GetBlockedSessionTrendAsync(BlockedSessionServerId, collectionTime.AddMinutes(-1), collectionTime.AddMinutes(1), new[] { "ReportDb" });
+            Assert.Equal("ReportDb", Assert.Single(picked).DatabaseName);
 
             bodySucceeded = true;
         }
