@@ -147,36 +147,43 @@ holes AS MATERIALIZED
     LEFT JOIN LATERAL
     (
         /* The more runs failed on the database directly before a run, the less far it reads back, and one that began later than that made a hole itself. A
-           run that failed before it reached a database does not count for that, and its row does not say so: began leaves it out, surely_began counts it. */
+           run that failed before it reached a database does not count for that, and its row does not say so: began leaves it out. surely_began counts it, and
+           ends at the first read that fell short, because the reads after that one start from its rows when it had any. */
         SELECT
-            MAX(s.began) FILTER (WHERE s.collection_time <= v.from_time + {ReadBackSql("s.known_failures")}) AS began,
-            MAX(s.began) FILTER (WHERE s.collection_time <= v.from_time + {ReadBackSql("s.failures")}) AS surely_began
+            MAX(w.began) FILTER (WHERE w.collection_time <= v.from_time + {ReadBackSql("w.known_failures")}) AS began,
+            MAX(w.began) FILTER (WHERE w.surely_read) AS surely_began
         FROM
         (
             SELECT
-                q.*,
-                count(*) FILTER (WHERE NOT q.has_read) OVER (PARTITION BY q.reads_before ORDER BY q.collection_time) AS failures,
-                count(*) FILTER (WHERE NOT q.has_read AND q.tells) OVER (PARTITION BY q.reads_before ORDER BY q.collection_time) AS known_failures
+                s.*,
+                bool_and(s.collection_time <= v.from_time + {ReadBackSql("s.failures")}) OVER (ORDER BY s.collection_time) AS surely_read
             FROM
             (
                 SELECT
-                    r.collection_time,
-                    r.collection_time - COALESCE(r.duration_ms, 0) * interval '1 millisecond' - interval '1 minute' AS began,
-                    x.has_read,
-                    r.status = 'SUCCESS' OR r.fanout_item_count IS NOT NULL AS tells,
-                    count(*) FILTER (WHERE x.has_read) OVER (ORDER BY r.collection_time ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reads_before
-                FROM collect.collection_log AS r
-                CROSS JOIN LATERAL (SELECT COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.SurelyReadSql("v.database_name")}, false) AS has_read) AS x
-                WHERE r.server_id = $1
-                AND   r.collector_name = 'query_store'
-                AND   r.collection_time > v.from_time
-                AND   r.collection_time <= v.from_time + interval '{CatchupMinutes} minutes'
-                /* The same hours without the hole's own time, so the plan opens only the chunks of the days an interval of the answer can lie in. */
-                AND   r.collection_time > $2 - interval '1 day' - interval '{CatchupMinutes} minutes'
-                AND   r.collection_time <= $3 + interval '1 day' + interval '{CatchupMinutes} minutes'
-            ) AS q
-        ) AS s
-        WHERE s.has_read
+                    q.*,
+                    count(*) FILTER (WHERE NOT q.has_read) OVER (PARTITION BY q.reads_before ORDER BY q.collection_time) AS failures,
+                    count(*) FILTER (WHERE NOT q.has_read AND q.tells) OVER (PARTITION BY q.reads_before ORDER BY q.collection_time) AS known_failures
+                FROM
+                (
+                    SELECT
+                        r.collection_time,
+                        r.collection_time - COALESCE(r.duration_ms, 0) * interval '1 millisecond' - interval '1 minute' AS began,
+                        x.has_read,
+                        r.status = 'SUCCESS' OR r.fanout_item_count IS NOT NULL AS tells,
+                        count(*) FILTER (WHERE x.has_read) OVER (ORDER BY r.collection_time ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reads_before
+                    FROM collect.collection_log AS r
+                    CROSS JOIN LATERAL (SELECT COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.SurelyReadSql("v.database_name")}, false) AS has_read) AS x
+                    WHERE r.server_id = $1
+                    AND   r.collector_name = 'query_store'
+                    AND   r.collection_time > v.from_time
+                    AND   r.collection_time <= v.from_time + interval '{CatchupMinutes} minutes'
+                    /* The same hours without the hole's own time, so the plan opens only the chunks of the days an interval of the answer can lie in. */
+                    AND   r.collection_time > $2 - interval '1 day' - interval '{CatchupMinutes} minutes'
+                    AND   r.collection_time <= $3 + interval '1 day' + interval '{CatchupMinutes} minutes'
+                ) AS q
+            ) AS s
+            WHERE s.has_read
+        ) AS w
     ) AS l ON true
     GROUP BY v.database_name
     HAVING bool_and(COALESCE(v.from_time < v.to_time, false))
