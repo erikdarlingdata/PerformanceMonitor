@@ -331,6 +331,74 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
         });
     }
 
+    /// <summary>#13813: a ticked wait type or counter seen once is named under its picker, and a finished Select All or a new
+    /// counter list drops the last "not ticked" number.</summary>
+    [Fact]
+    public async Task Pickers_NameTheTickedItemsWithoutALine_AndDropAStaleLeftOutCount()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var at = _end.AddMinutes(-30);
+        /* Interval 0 is a first sighting: WRITELOG and Seen Once/sec have no rate yet. */
+        Task WaitAsync(string type, DateTime time, int seconds) => _seed.ExecuteAsync(
+            "INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, waiting_tasks_count, wait_time_ms, signal_wait_time_ms, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms, sample_interval_seconds) VALUES ($1, $2, $3, $4, $5, 10, 100, 10, 5, 50, 5, $6)",
+            _nextId++, Naive(time), _serverId, ServerName, type, seconds);
+        Task CounterAsync(string counter, DateTime time, int seconds) => _seed.ExecuteAsync(
+            "INSERT INTO perfmon_stats (collection_id, collection_time, server_id, server_name, object_name, counter_name, instance_name, cntr_value, delta_cntr_value, sample_interval_seconds) VALUES ($1, $2, $3, $4, 'SQLServer:Test', $5, '', 100, 60, $6)",
+            _nextId++, Naive(time), _serverId, ServerName, counter, seconds);
+        await WaitAsync("CXPACKET", at, 60);
+        await WaitAsync("CXPACKET", at.AddMinutes(1), 60);
+        await WaitAsync("WRITELOG", at.AddMinutes(1), 0);
+        await CounterAsync("Steady/sec", at, 60);
+        await CounterAsync("Steady/sec", at.AddMinutes(1), 60);
+        await CounterAsync("Seen Once/sec", at.AddMinutes(1), 0);
+
+        WithTab(async tab =>
+        {
+            void Invoke(string method, params object?[] args) => typeof(ServerTab).GetMethod(method, Private)!.Invoke(tab, args);
+            T Find<T>(string name) where T : class => tab.FindName(name) as T ?? throw new Xunit.Sdk.XunitException(name + " is not on the tab");
+            System.Collections.Generic.List<PerformanceMonitor.Ui.SelectableItem> Items(string list) =>
+                System.Linq.Enumerable.ToList((System.Collections.Generic.IEnumerable<PerformanceMonitor.Ui.SelectableItem>)Find<System.Windows.Controls.ListBox>(list).ItemsSource);
+            var service = Service();
+
+            /* The count line first: a pack of 14 ticks 12, then a Select All under a search leaves nothing out. */
+            var pack = System.Linq.Enumerable.ToList(PerformanceMonitor.Ui.PerfmonPacks.Packs["Memory Pressure"]);
+            var combo = Find<System.Windows.Controls.ComboBox>("PerfmonPackCombo");
+            var count = Find<System.Windows.Controls.TextBlock>("PerfmonCountText");
+            Invoke("PopulatePerfmonPicker", pack);
+            combo.SelectedItem = "Memory Pressure";
+            Invoke("RefreshPerfmonListOrder");
+            Invoke("PopulatePerfmonPicker", System.Linq.Enumerable.ToList(pack));
+            Assert.Contains("2 more", count.Text, StringComparison.Ordinal);
+            Find<System.Windows.Controls.TextBox>("PerfmonSearchBox").Text = Items("PerfmonCountersList")[0].DisplayName;
+            Invoke("PerfmonSelectAll_Click", tab, new System.Windows.RoutedEventArgs());
+            Assert.DoesNotContain("more", count.Text, StringComparison.Ordinal);
+
+            /* The same ticks on a list that holds only them. */
+            combo.SelectedItem = "General Throughput";
+            combo.SelectedItem = "Memory Pressure";
+            Assert.Contains("2 more", count.Text, StringComparison.Ordinal);
+            var ticked = System.Linq.Enumerable.Where(Items("PerfmonCountersList"), i => i.IsSelected);
+            Invoke("PopulatePerfmonPicker", System.Linq.Enumerable.ToList(System.Linq.Enumerable.Select(ticked, i => i.DisplayName)));
+            Assert.DoesNotContain("more", count.Text, StringComparison.Ordinal);
+
+            Invoke("PopulateWaitTypePicker", await service.GetDistinctWaitTypesAsync(_serverId, 24));
+            foreach (var item in Items("WaitTypesList")) item.IsSelected = true;
+            await Call(tab, "UpdateWaitStatsChartFromPickerAsync");
+            var waitNote = Find<System.Windows.Controls.TextBlock>("WaitTypeNoteText");
+            Assert.Equal(System.Windows.Visibility.Visible, waitNote.Visibility);
+            Assert.Contains("WRITELOG", waitNote.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("CXPACKET", waitNote.Text, StringComparison.Ordinal);
+
+            Find<System.Windows.Controls.TextBox>("PerfmonSearchBox").Text = "";
+            Invoke("PopulatePerfmonPicker", await service.GetDistinctPerfmonCountersAsync(_serverId, 24));
+            foreach (var item in Items("PerfmonCountersList")) item.IsSelected = true;
+            await Call(tab, "UpdatePerfmonChartFromPickerAsync");
+            var counterNote = Find<System.Windows.Controls.TextBlock>("PerfmonNoteText");
+            Assert.Contains("Seen Once/sec", counterNote.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Steady/sec", counterNote.Text, StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>#13021: the Overview lanes and the Wait Stats chart, both with no type to pick and with a picked type that has no row.</summary>
     [Theory]
     [InlineData(Held)]
