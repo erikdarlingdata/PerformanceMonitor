@@ -373,15 +373,19 @@ public partial class ViewerServerTab
         EmptyState.SetText(grid, rowCount == 0 ? await note.Value ?? ownText : ownText);
     }
 
-    /// <summary>Awaits a read the Blocked Process Reports grid needs before it draws. A failed one empties the grid, unless a newer read owns it (#13846).</summary>
-    private Task AwaitBlockedProcessReadAsync(Task read, Task<DateTime?> dataStart, StripGridReads.Ticket mine) =>
-        AwaitGridReadAsync(read, dataStart, "Blocked Process Reports", BlockedProcessReportGrid, BlockedProcessReportsTruncationBanner,
-            () => _blockedProcessFilterMgr!.UpdateData([]), mine.EmptiesGridAfterFailure);
+    private void EmptyFailedBlockedProcessGrid()
+    {
+        EmptyState.SetText(BlockedProcessReportGrid, GridNotLoadedText);
+        _blockedProcessFilterMgr!.UpdateData([]);
+        BlockedProcessReportsTruncationBanner.Visibility = Visibility.Collapsed;
+    }
 
-    /// <summary><see cref="AwaitBlockedProcessReadAsync"/> for the Deadlocks grid.</summary>
-    private Task AwaitDeadlockReadAsync(Task read, Task<DateTime?> dataStart, StripGridReads.Ticket mine) =>
-        AwaitGridReadAsync(read, dataStart, "Deadlocks", DeadlockGrid, DeadlocksTruncationBanner,
-            () => _deadlockFilterMgr!.UpdateData([]), mine.EmptiesGridAfterFailure);
+    private void EmptyFailedDeadlockGrid()
+    {
+        EmptyState.SetText(DeadlockGrid, GridNotLoadedText);
+        _deadlockFilterMgr!.UpdateData([]);
+        DeadlocksTruncationBanner.Visibility = Visibility.Collapsed;
+    }
 
     /// <summary>
     /// Loads the Blocked Process Reports sub-tab: the XE-preferred, DMV-fallback grid bound through the filter manager (so
@@ -397,13 +401,13 @@ public partial class ViewerServerTab
                coverage and the earliest report shown (an event time can reach before the server was added). */
             var dataStartTask = Timed(timer, "Blocked Process Reports data start read", _dataService.GetBlockedProcessReportsDataStartAsync(_server.ServerId, startUtc, endUtc));
             var dataReadTask = Timed(timer, "Blocked Process Reports read", QueriesReadsOverride?.BlockedProcessLoad?.Invoke(startUtc, endUtc) ?? _dataService.ReadRecentBlockedProcessReportsAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
-            await AwaitBlockedProcessReadAsync(dataReadTask, dataStartTask, mine);
+            await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Blocked Process Reports");
             var read = dataReadTask.Result;
             var rows = read.Rows;
             var note = BlockedProcessReportsNote(startUtc, endUtc, timer);
             if (rows.Count == 0)
             {
-                await AwaitBlockedProcessReadAsync(note.Value, dataStartTask, mine);
+                await AwaitReadWatchingProbeAsync(note.Value, dataStartTask, "Blocked Process Reports");
             }
 
             /* #13502: a drag or a load that began later keeps its rows. */
@@ -431,9 +435,13 @@ public partial class ViewerServerTab
                 OnBlockingSlicerChanged(null, new SlicerRangeEventArgs(startUtc, endUtc));
             }
         }
-        catch
+        catch (Exception ex)
         {
-            SettleFailedStrip(mine, BlockingSlicer);
+            if (!EmptyAfterFailedRead(mine, ex, isLoad: true, BlockingSlicer, EmptyFailedBlockedProcessGrid))
+            {
+                SettleFailedStrip(mine, BlockingSlicer);
+            }
+
             throw;
         }
     }
@@ -465,13 +473,13 @@ public partial class ViewerServerTab
             /* #4966: the same banner as Blocked Process Reports, over the deadlocks' own time. */
             var dataStartTask = Timed(timer, "Deadlocks data start read", _dataService.GetDeadlocksDataStartAsync(_server.ServerId, startUtc, endUtc));
             var dataReadTask = Timed(timer, "Deadlocks read", QueriesReadsOverride?.DeadlockLoad?.Invoke(startUtc, endUtc) ?? _dataService.GetRecentDeadlocksAsync(_server.ServerId, startUtc, endUtc));
-            await AwaitDeadlockReadAsync(dataReadTask, dataStartTask, mine);
+            await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Deadlocks");
             var rows = dataReadTask.Result;
             var (details, ownText) = await ParseDeadlocksOffUiThreadAsync(rows);
             var note = DeadlocksNote(startUtc, endUtc, timer);
             if (rows.Count == 0)
             {
-                await AwaitDeadlockReadAsync(note.Value, dataStartTask, mine);
+                await AwaitReadWatchingProbeAsync(note.Value, dataStartTask, "Deadlocks");
             }
 
             /* #13502: a drag or a load that began later keeps its rows. */
@@ -500,9 +508,13 @@ public partial class ViewerServerTab
                 OnDeadlockSlicerChanged(null, new SlicerRangeEventArgs(startUtc, endUtc));
             }
         }
-        catch
+        catch (Exception ex)
         {
-            SettleFailedStrip(mine, DeadlockSlicer);
+            if (!EmptyAfterFailedRead(mine, ex, isLoad: true, DeadlockSlicer, EmptyFailedDeadlockGrid))
+            {
+                SettleFailedStrip(mine, DeadlockSlicer);
+            }
+
             throw;
         }
     }
@@ -648,13 +660,13 @@ public partial class ViewerServerTab
         {
             var dataStartTask = _dataService.GetBlockedProcessReportsDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
             var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.BlockedProcessPick?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.ReadRecentBlockedProcessReportsAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter));
-            await AwaitBlockedProcessReadAsync(dataReadTask, dataStartTask, mine);
+            await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Blocked Process Reports");
             var read = dataReadTask.Result;
             var rows = read.Rows;
             var note = BlockedProcessReportsNote(e.StartUtc, e.EndUtc, timer);
             if (rows.Count == 0)
             {
-                await AwaitBlockedProcessReadAsync(note.Value, dataStartTask, mine);
+                await AwaitReadWatchingProbeAsync(note.Value, dataStartTask, "Blocked Process Reports");
             }
 
             /* #12948: a newer drag, or a newer load that has drawn, owns the grid, so this one's rows and words are dropped. */
@@ -675,6 +687,7 @@ public partial class ViewerServerTab
         }
         catch (Exception ex)
         {
+            EmptyAfterFailedRead(mine, ex, isLoad: false, BlockingSlicer, EmptyFailedBlockedProcessGrid);
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Blocking > Blocked Process Reports", timer, ex, hasRange: true);
             /* #13019: an older drag's failure is logged only, a newer read owns the grid. */
@@ -682,6 +695,10 @@ public partial class ViewerServerTab
             {
                 StatusChanged?.Invoke(failure);
             }
+        }
+        finally
+        {
+            mine.EndPick();
         }
     }
 
@@ -693,13 +710,13 @@ public partial class ViewerServerTab
         {
             var dataStartTask = _dataService.GetDeadlocksDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
             var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.DeadlockPick?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.GetRecentDeadlocksAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc));
-            await AwaitDeadlockReadAsync(dataReadTask, dataStartTask, mine);
+            await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Deadlocks");
             var rows = dataReadTask.Result;
             var (details, ownText) = await ParseDeadlocksOffUiThreadAsync(rows);
             var note = DeadlocksNote(e.StartUtc, e.EndUtc, timer);
             if (details.Count == 0)
             {
-                await AwaitDeadlockReadAsync(note.Value, dataStartTask, mine);
+                await AwaitReadWatchingProbeAsync(note.Value, dataStartTask, "Deadlocks");
             }
 
             /* #12948: a newer drag, or a newer load that has drawn, owns the grid, so this one's rows and words are dropped. */
@@ -721,6 +738,7 @@ public partial class ViewerServerTab
         }
         catch (Exception ex)
         {
+            EmptyAfterFailedRead(mine, ex, isLoad: false, DeadlockSlicer, EmptyFailedDeadlockGrid);
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
             var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Blocking > Deadlocks", timer, ex, hasRange: true);
             /* #13019: an older drag's failure is logged only, a newer read owns the grid. */
@@ -728,6 +746,10 @@ public partial class ViewerServerTab
             {
                 StatusChanged?.Invoke(failure);
             }
+        }
+        finally
+        {
+            mine.EndPick();
         }
     }
 

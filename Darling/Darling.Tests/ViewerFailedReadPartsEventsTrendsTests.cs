@@ -52,11 +52,16 @@ public sealed class ViewerFailedReadPartsEventsTrendsTests
             };
             GridName = deadlocks ? "DeadlockGrid" : "BlockedProcessReportGrid";
             Grid = (DataGrid)Tab.FindName(GridName);
+            Strip = (TimeRangeSlicerControl)Tab.FindName(deadlocks ? "DeadlockSlicer" : "BlockingSlicer");
         }
 
         internal ViewerServerTab Tab { get; }
         internal string GridName { get; }
         internal DataGrid Grid { get; }
+        internal TimeRangeSlicerControl Strip { get; }
+
+        internal void DrawStrip() =>
+            Strip.LoadData([.. Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 })], "Events", Day, Day.AddDays(1));
 
         internal void NextReadIs(Task answer) => _answer = answer;
 
@@ -108,10 +113,19 @@ public sealed class ViewerFailedReadPartsEventsTrendsTests
     {
         var page = new EventPage(deadlocks);
         var (grid, ownText) = Fill(page.Tab, page.GridName);
+        page.DrawStrip();
 
         page.NextReadIs(Task.FromException(new InvalidOperationException("no store")));
-        await (pick ? page.FailedPickAsync() : page.LoadAsync());
+        if (pick)
+        {
+            /* The strip stays for another pick. The failed one is over, so it does not hold the strip against the load that fails next. */
+            await page.FailedPickAsync();
+            Assert.Empty(grid.Items);
+            Assert.True(page.Strip.HasData);
+        }
 
+        await page.LoadAsync();
+        Assert.False(page.Strip.HasData);
         Assert.Empty(grid.Items);
         var failedText = EmptyState.GetText(grid);
         Assert.NotNull(failedText);
