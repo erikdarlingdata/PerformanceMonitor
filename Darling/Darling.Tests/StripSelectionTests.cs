@@ -294,6 +294,9 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (0, 1) }, Drawn(360, 418, [6, 7], [6]));
         Assert.Equal(new[] { (0, 1) }, Drawn(360, 425, [6, 7], [6])); // the last run is inside the hour, whose rows can still come
         Assert.Equal(new[] { (0, 2) }, Drawn(360, 480, [6, 7], [6])); // a run after the hour: it was idle
+        /* A range of the past reads the runs past its end, on a full hour or inside one. */
+        Assert.Equal(DayStart.AddHours(10), StripGaps.RunsEnd(DayStart.AddHours(8)));
+        Assert.Equal(DayStart.AddHours(9), StripGaps.RunsEnd(DayStart.AddMinutes(450)));
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 9]));
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 430, [7, 8, 9], [7, 9])); // the last run in the range was before an idle hour that a later run read
 

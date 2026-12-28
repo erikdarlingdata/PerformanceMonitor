@@ -118,7 +118,7 @@ public partial class ServerTab : UserControl
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         if (buckets == 0 || StripReadsOverride is not null || (SlicerBuckets.MinutesFor(startUtc, endUtc) >= 60) != byIntervalStart) return null;
-        return (await RunsOrNullAsync([collectorName], startUtc, endUtc))?[collectorName];
+        return (await RunsOrNullAsync([collectorName], startUtc, byIntervalStart ? StripGaps.RunsEnd(endUtc) : endUtc))?[collectorName];
     }
 
     /// <summary>

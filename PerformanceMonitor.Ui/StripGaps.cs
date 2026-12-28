@@ -150,6 +150,12 @@ public static class StripGaps
         width > 2 * (handleWidth + 1) ? Math.Clamp(x, handleWidth + 1, width - handleWidth - 1) : x;
 
     /// <summary>
+    /// The end of the runs to read for a strip of hours whose rows sit at their interval's start (#13937): a run after the last hour's end tells
+    /// whether that hour was idle, and an hour more holds one unless collection stopped.
+    /// </summary>
+    public static DateTime RunsEnd(DateTime endUtc) => SlicerBuckets.Floor(endUtc, 60).AddHours(2);
+
+    /// <summary>
     /// #6651: the pieces the strip's line and area are drawn in, as (first index, count) into the filled buckets. The gap is
     /// decided on the real buckets (<paramref name="realTimes"/>), because <c>FillEmptyBuckets</c> leaves no bucket
     /// out and hides it. Times are compared as buckets of <paramref name="bucketMinutes"/>, the width of the strip (#13506).
