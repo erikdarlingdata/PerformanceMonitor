@@ -652,6 +652,33 @@ public sealed class ViewerOlderAnswerTests
         Assert.DoesNotContain("older", banner.Text, StringComparison.Ordinal);
     });
 
+    /// <summary>#13855: the comparison's note names the start in the grid's banner when the oldest row lies just after it, and the row's own
+    /// time when it lies far from it.</summary>
+    [Theory]
+    [InlineData(12, 0)]
+    [InlineData(1440, 1440)]
+    public void TheStoredStartOfAComparison_IsTheOneInTheGridsBanner(int oldestRowMinutes, int namedMinutes) => RunThemed(async () =>
+    {
+        var shown = Day.AddDays(3);
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            QueryStoreGrid = (_, _) => Task.FromResult((new List<ViewerQueryStoreRow>(), (QueryStoreIntervalWide.WideReadPlan?)new QueryStoreIntervalWide.WideReadPlan(
+                true, shown, shown, shown, QueryStoreIntervalWide.WideStartBound.TablePurgeEdge))),
+            QueryStoreSlicer = (start, _) => Task.FromResult((new List<TimeSliceBucket> { new() { BucketTime = start, Value = 1 } }, (QueryStoreIntervalWide.WideReadPlan?)null)),
+            QueryStoreComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }),
+            EmptyBaseline = (_, _) => Task.FromResult((new WatchVerdict(WatchKind.NotHeld, "Gone."), (DateTime?)shown.AddMinutes(oldestRowMinutes))),
+            ComparedRange = (_, _) => Task.FromResult(new WatchVerdict(WatchKind.AllClear, null)),
+            QueryStoreStops = (_, _) => Task.FromResult<IReadOnlyList<QueryStoreStop>?>([]),
+        };
+        tab.SetCompareSelectionWithoutReload(1);
+        await (Task)typeof(ViewerServerTab).GetMethod("LoadQueryStoreAsync", Private)!.Invoke(tab, [Day, Day.AddDays(1), null])!;
+        await tab.BaselineNoteLanded;
+
+        Assert.Contains($"it starts {ViewerServerTab.BannerTime(shown)}", ((TextBlock)tab.FindName("QueryStoreTruncationBanner")).Text, StringComparison.Ordinal);
+        Assert.Contains($"Stored rows start at {ViewerServerTab.BannerTime(shown.AddMinutes(namedMinutes))}.", ((TextBlock)tab.FindName("QueryStoreComparisonBanner")).Text, StringComparison.Ordinal);
+    });
+
     /// <summary>#13665: the captures of an older comparison do not mark the rows of a newer one, and those of the newer one do.</summary>
     [Fact]
     public void TheCapturesOfAnOlderComparison_MarkNoRowOfANewerOne() => RunThemed(async () =>
