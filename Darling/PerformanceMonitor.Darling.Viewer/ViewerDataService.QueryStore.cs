@@ -1892,8 +1892,8 @@ public sealed partial class ViewerDataService
         /* #13136: the table read below needs the version while this method holds its connection, and the lookup leases one of its own. */
         _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
         await using var connection = await _dataSource.OpenConnectionAsync(ViewerReadScope.Effective(cancellationToken));
-        /* #7730: the key table's test ahead of each window's top-100 cut once its backfill has run; the tail's text test stays for the
-           marker texts of a store the backfill has not reached. */
+        /* #7730: the key table's test ahead of each window's top-100 cut once its backfill has run; ReadTopComparisonRowsAsync
+           leaves out the marker texts of a store the backfill has not reached. */
         var keyTestReady = await QueryStoreSelfKeys.ReadyAsync(connection, null, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
 
         /* #11493: the interval table first, for each window the gate lets it serve. Null is "read raw": the gate said no for both windows, or
