@@ -301,7 +301,7 @@ public sealed class StripSelectionTests
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 570, [7, 8, 9], [7, 9]));
         Assert.Equal(new[] { (0, 3) }, Drawn(420, 430, [7, 8, 9], [7, 9])); // the last run in the range was before an idle hour that a later run read
 
-        /* A run reads back one hour, so a longer pause leaves time that no run read, at the strip's end or inside it. */
+        /* A pause longer than a run reads back leaves time that no run read, at the start of the strip, inside it or at its end. */
         System.Collections.Generic.List<(int, int)> Paused(int[] bucketHours, int[] rowHours, params int[] runMinutes)
         {
             var ran = runMinutes.Select(m => day.AddMinutes(m)).ToArray();
