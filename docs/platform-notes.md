@@ -58,7 +58,7 @@ The apps show a line on each page whose figures are those of `master`. The MCP t
 - Session counts need `VIEW DATABASE STATE` in each database, `master` included, or a login in the `##MS_ServerStateReader##` server role. `VIEW DATABASE PERFORMANCE STATE` is also enough for them. The counts leave out a database without such a grant, and the run's note names it. If you remove a grant, the last figures of that database still count for up to 30 minutes.
 - One run reads the databases in turn, and starts no further database after 40 seconds. The next run starts with the database that comes after the last one read.
 - Session counts are totals of the whole server. A database that a run did not read counts with its last figures, for up to 30 minutes. After a start of the monitor, the first counts are stored when each database was read once or could not be read.
-- You can also add one of these databases as its own server. The server without a database name then skips it for blocking, waiting tasks and sessions, so nothing is counted twice.
+- You can also add one of these databases as its own server. The server without a database name then skips it for blocking snapshots, waiting tasks and sessions. Its blocked process reports and deadlocks stay in the lists and charts of the first server, with a note. On cards, in summaries and in alerts, they count only under that second server.
 
 ### AWS RDS and Aurora for PostgreSQL (Darling)
 

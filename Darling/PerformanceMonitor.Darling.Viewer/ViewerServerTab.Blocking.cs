@@ -187,6 +187,7 @@ public partial class ViewerServerTab
                 UpdateTruncationBanner(LockWaitTrendTruncationBanner, await DataStartOrNullAsync(lockWaitStartTask, "Lock Wait Trend"), startUtc);
                 await ShowEventDataStartAsync(BlockingTrendTruncationBanner, blockingStartTask, "Blocking Trend", startUtc, ViewerBlockingChartsDataStart.BlockingTrendTimesDrawn(blocking));
                 await ShowEventDataStartAsync(DeadlockTrendTruncationBanner, deadlockStartTask, "Deadlock Trend", startUtc, ViewerBlockingChartsDataStart.BlockingTrendTimesDrawn(deadlocks));
+                await ShowSeparatelyMonitoredNotesAsync(timer);
                 break;
             }
             case BlockingStatsSubTabIndex:
@@ -246,6 +247,7 @@ public partial class ViewerServerTab
                 await ShowEventDataStartAsync(
                     BlockingStatsDeadlockTruncationBanner, deadlockStartTask, "Blocking Stats (deadlocks)", startUtc,
                     deadlockSeverity.Select(p => (DateTime?)p.Time));
+                await ShowSeparatelyMonitoredNotesAsync(timer);
                 break;
             }
             case BlockingCurrentWaitsSubTabIndex:
@@ -369,17 +371,18 @@ public partial class ViewerServerTab
     }
 
     /// <summary>
-    /// A master target's Blocking and Deadlocks lists keep its server-wide rows while its counts skip the databases
-    /// monitored as their own servers; one line above each grid says so. Shown only when the same resolver the card
+    /// A master target's blocking and deadlock lists and charts keep its server-wide rows while its counts skip the databases
+    /// monitored as their own servers; one line on each of the four sub-tabs says so. Shown only when the same resolver the card
     /// uses returns a non-empty list (<see cref="ViewerDataService.SeparatelyMonitoredListNoteFor"/>).
     /// </summary>
     private async Task ShowSeparatelyMonitoredNotesAsync(ViewerLoadTimer? timer = null)
     {
         var note = ViewerDataService.SeparatelyMonitoredListNoteFor(await Timed(timer, "separately monitored read", _dataService.GetSeparatelyMonitoredAsync(_server.ServerId)));
-        BlockingSeparatelyMonitoredNote.Text = note ?? "";
-        BlockingSeparatelyMonitoredNote.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
-        DeadlockSeparatelyMonitoredNote.Text = note ?? "";
-        DeadlockSeparatelyMonitoredNote.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var line in new[] { BlockingTrendsSeparatelyMonitoredNote, BlockingStatsSeparatelyMonitoredNote, BlockingSeparatelyMonitoredNote, DeadlockSeparatelyMonitoredNote })
+        {
+            line.Text = note ?? "";
+            line.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 
     /// <summary>
@@ -905,6 +908,7 @@ public partial class ViewerServerTab
         var rangeEnd = winEndUtc;
 
         _blockingDurationHover?.Clear();
+        EmptyState.Show(BlockingDurationChart, data.Count == 0, "No blocking durations in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(BlockingDurationChart.Plot.Add.Scatter(
@@ -958,6 +962,7 @@ public partial class ViewerServerTab
         var rangeEnd = winEndUtc;
 
         _blockingTotalDurationHover?.Clear();
+        EmptyState.Show(BlockingTotalDurationChart, data.Count == 0, "No blocking durations in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(BlockingTotalDurationChart.Plot.Add.Scatter(
@@ -1007,6 +1012,7 @@ public partial class ViewerServerTab
         var rangeEnd = winEndUtc;
 
         _deadlockWaitHover?.Clear();
+        EmptyState.Show(DeadlockWaitChart, data.Count == 0, "No deadlock wait times in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(DeadlockWaitChart.Plot.Add.Scatter(
@@ -1059,6 +1065,7 @@ public partial class ViewerServerTab
         var rangeEnd = winEndUtc;
 
         _deadlockTotalWaitHover?.Clear();
+        EmptyState.Show(DeadlockTotalWaitChart, data.Count == 0, "No deadlock wait times in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(DeadlockTotalWaitChart.Plot.Add.Scatter(
@@ -1133,9 +1140,13 @@ public partial class ViewerServerTab
     internal static double AddWaitingTaskBars(ScottPlot.Plot plot, ChartHoverHelper? hover, List<WaitingTaskTrendPoint> data, double windowStartOa, double windowEndOa)
         => StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.WaitType, d => d.TotalWaitMs, windowStartOa, windowEndOa);
 
-    /// <summary>#7571: the Blocked Sessions chart's bars, one stack per collection time with the databases stacked on it (see <see cref="AddWaitingTaskBars"/>).</summary>
+    /// <summary>#7571: the Blocked Sessions chart's bars, one stack per collection time with the databases stacked on it (see <see cref="AddWaitingTaskBars"/>).
+    /// A bar is an average per collection, so the axis shows decimals when one is a fraction (#13858).</summary>
     internal static double AddBlockedSessionBars(ScottPlot.Plot plot, ChartHoverHelper? hover, List<BlockedSessionTrendPoint> data, double windowStartOa, double windowEndOa)
-        => StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.DatabaseName, d => d.BlockedCount, windowStartOa, windowEndOa);
+    {
+        PerformanceMonitor.Ui.ChartStyle.UseAverageCountAxis(plot, data.Select(d => d.BlockedCount));
+        return StackedBarTrend.Add(plot, hover, data, d => d.CollectionTime, d => d.DatabaseName, d => d.BlockedCount, windowStartOa, windowEndOa);
+    }
 
     private void RenderCurrentWaitsDurationChart(List<WaitingTaskTrendPoint> data)
     {
@@ -1213,7 +1224,6 @@ public partial class ViewerServerTab
         CurrentWaitsBlockedChart.Plot.Axes.SetLimitsX(ChartXStart(CurrentWaitsBlockedChart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
         ReapplyAxisColors(CurrentWaitsBlockedChart);
         CurrentWaitsBlockedChart.Plot.YLabel("count");
-        PerformanceMonitor.Ui.ChartStyle.UseCountAxis(CurrentWaitsBlockedChart); // #7606: a count, whole-number ticks
         SetChartYLimitsWithLegendPadding(CurrentWaitsBlockedChart, 0, globalMax > 0 ? globalMax : 1);
         ShowChartLegend(CurrentWaitsBlockedChart);
         CurrentWaitsBlockedChart.Refresh();

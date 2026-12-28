@@ -60,6 +60,7 @@ public partial class ServerTab : UserControl
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
 
         _blockingDurationHover?.Clear();
+        EmptyState.Show(BlockingDurationChart, data.Count == 0, "No blocking durations in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(BlockingDurationChart.Plot.Add.Scatter(
@@ -112,6 +113,7 @@ public partial class ServerTab : UserControl
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
 
         _blockingTotalDurationHover?.Clear();
+        EmptyState.Show(BlockingTotalDurationChart, data.Count == 0, "No blocking durations in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(BlockingTotalDurationChart.Plot.Add.Scatter(
@@ -160,6 +162,7 @@ public partial class ServerTab : UserControl
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
 
         _deadlockWaitHover?.Clear();
+        EmptyState.Show(DeadlockWaitChart, data.Count == 0, "No deadlock wait times in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(DeadlockWaitChart.Plot.Add.Scatter(
@@ -210,6 +213,7 @@ public partial class ServerTab : UserControl
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
 
         _deadlockTotalWaitHover?.Clear();
+        EmptyState.Show(DeadlockTotalWaitChart, data.Count == 0, "No deadlock wait times in this window.", clearOfBaseline: true);
         if (data.Count == 0)
         {
             var zeroLine = PerformanceMonitor.Ui.ChartAxisStart.Baseline(DeadlockTotalWaitChart.Plot.Add.Scatter(

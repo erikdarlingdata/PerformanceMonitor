@@ -185,6 +185,42 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)";
         }
     }
 
+    /// <summary>
+    /// #13836: WAITFOR hashes that lead duration and executions, more of them than the first read ranks, change nothing: the list, the
+    /// shares and the scores are those of the window without them. A hash with no stored text keeps its place.
+    /// </summary>
+    [Fact]
+    public async Task AWaitFor_TakesNoPlaceAndNoShare_AndAHashWithoutTextStays()
+    {
+        await SeedAsync();
+        var expected = HighImpactScorer.Score(ExpectedAggregate());
+        using (var readLock = _duckDb.AcquireReadLock())
+        using (var connection = _duckDb.CreateConnection())
+        {
+            await connection.OpenAsync();
+            var at = DateTime.UtcNow.AddHours(-2);
+            for (var i = 0; i < 18; i++)
+            {
+                await Plant(connection, -13_836_000L - i, at, "0xWAIT" + i.ToString("D2"), "Db1", i == 3 ? "waitfor delay '00:00:05'" : "WAITFOR (RECEIVE 1)",
+                    5_000 + i, 10L, 900_000_000L + i, 1L, 1L, 1_024L);
+            }
+
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE query_stats SET query_text = NULL WHERE server_id = $1 AND query_hash = $2";
+            command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            command.Parameters.Add(new DuckDBParameter { Value = expected[0].QueryHash });
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var actual = await new LocalDataService(_duckDb).GetHighImpactQueriesAsync(ServerId, 24);
+
+        Assert.Equal(expected.Select(Judged), actual.Select(Judged));
+        Assert.Equal("", actual[0].FullQueryText);
+
+        static (string, int, decimal?, decimal?, decimal?, decimal?, decimal?, decimal?) Judged(HighImpactQueryRow r) =>
+            (r.QueryHash, r.ImpactScore, r.CpuShare, r.DurationShare, r.ReadsShare, r.WritesShare, r.MemoryShare, r.ExecutionsShare);
+    }
+
     /// <summary>#13749: 20 equal hashes are 5% each, though the read keeps 10 of them, and a measure that totals zero has no share.</summary>
     [Fact]
     public async Task Shares_AreOfEveryHashInTheWindow_NotOfTheListedOnes()

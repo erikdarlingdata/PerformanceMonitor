@@ -230,6 +230,11 @@ public partial class ViewerServerTab
         : ReferenceEquals(comparisonGrid, ProcStatsComparisonGrid) ? ProcStatsEmptyMessage
         : QueryStoreEmptyMessage;
 
+    private TextBlock ComparisonEmptyTextOf(DataGrid comparisonGrid) =>
+        ReferenceEquals(comparisonGrid, QueryStatsComparisonGrid) ? QueryStatsComparisonEmptyText
+        : ReferenceEquals(comparisonGrid, ProcStatsComparisonGrid) ? ProcStatsComparisonEmptyText
+        : QueryStoreComparisonEmptyText;
+
     private void ShowComparisonEmptyText(DataGrid comparisonGrid, string? text, bool hasRows = false, bool rangeHasRows = false)
     {
         var (message, stripMessage, stripNote) =

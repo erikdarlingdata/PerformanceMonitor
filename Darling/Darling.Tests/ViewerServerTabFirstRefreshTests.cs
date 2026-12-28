@@ -17,6 +17,7 @@ using System.Windows.Controls;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -233,6 +234,32 @@ public sealed class ViewerServerTabFirstRefreshTests
         Assert.DoesNotContain("Exception", status);
         Assert.DoesNotContain("client fault", status);
     }
+
+    /// <summary>#13806: a range is applied to all tabs while a tab with a comparison is hidden. The tab shows its comparison as loading the moment
+    /// it is selected. The window has no store, so no load of its own can do that.</summary>
+    [Fact]
+    public void ATabShownAfterARangeWasAppliedToAll_DoesNotShowTheOldComparison() => RunThemed(async () =>
+    {
+        var w = Shell();
+        var tab = NewTab(false, "applied-alias");
+        ((TabControl)tab.FindName("InnerTabs")).SelectedIndex = ViewerServerTab.QueriesInnerTabIndex;
+        ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 3;
+        tab.SetCompareSelectionWithoutReload(1);
+        tab.BeginPickedComparison();
+        var panel = (ComparisonPanel)typeof(ViewerServerTab).GetMethod("PanelOf", Instance)!.Invoke(tab, [tab.FindName("QueryStatsComparisonGrid")])!;
+        panel.UpdateData(new List<QueryStatsComparisonItem> { new() { ExecutionCount = 1 } }, "banner");
+        Assert.False(panel.IsWaiting);
+
+        var tabs = (TabControl)w.FindName("MainTabs");
+        var item = new TabItem { Header = new StackPanel(), Content = tab };
+        tabs.Items.Add(item);
+        tab.ApplyExternalTimeRange(TimeRangePresets.Find("1w")!);
+        Assert.False(panel.IsWaiting);
+
+        tabs.SelectedItem = item;
+        await Task.Yield();
+        Assert.True(panel.IsWaiting);
+    });
 
     /// <summary>A server list reload with no sidebar row (the search matches none) loads the FinOps or Recommendations tab on screen when its server is gone
     /// (#13688), and starts nothing when that server is still listed. The test holds the fleet lane, so a load asked for is one more pass of it.</summary>

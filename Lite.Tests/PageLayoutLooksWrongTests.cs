@@ -119,7 +119,8 @@ public sealed class PageLayoutLooksWrongTests
             Reveal(grid);
             Settle(window);
             /* The refresh sets the banner and the grid's empty text before its first await; the read itself runs against the empty store. */
-            var refresh = (Task)Invoke(tab, "RefreshLongQueriesAsync", 24, null, null)!;
+            Task refresh = Task.CompletedTask;
+            StaTestThread.WithDispatcherContext(() => refresh = (Task)Invoke(tab, "RefreshLongQueriesAsync", 24, null, null)!);
             var banner = Find<TextBlock>(tab, "LongQueriesDisabledWarning");
             var said = new[] { banner.Visibility == Visibility.Visible ? banner.Text : "", EmptyState.GetText(grid) ?? "" }
                 .Count(t => t.Contains("trace", StringComparison.OrdinalIgnoreCase) && t.Contains("off", StringComparison.OrdinalIgnoreCase));

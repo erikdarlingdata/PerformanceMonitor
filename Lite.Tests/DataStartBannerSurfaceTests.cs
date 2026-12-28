@@ -894,9 +894,9 @@ VALUES ({_nextId++}, {Literal(collectedAtUtc)}, {ServerId}, '{ServerName}', {Lit
     /// nothing about the rows its cap dropped, on a range the store covers.
     /// </summary>
     [Theory]
-    [InlineData("private async System.Threading.Tasks.Task RefreshCollectionHealthAsync(", "ServerTab.Refresh.cs", "CollectionLog", "CollectionLogWindowTruncatedBanner",
+    [InlineData("private async System.Threading.Tasks.Task<string?> RefreshCollectionHealthAsync(", "ServerTab.Refresh.cs", "CollectionLog", "CollectionLogWindowTruncatedBanner",
         "logRows, LocalDataService.CollectionLogGridCap, row => row.CollectionTime, ct: ct")]
-    [InlineData("private async Task RefreshLongQueriesAsync(", "ServerTab.LongQueries.cs", "LongQueryCompletions", "LongQueriesWindowTruncatedBanner",
+    [InlineData("private async Task<string?> RefreshLongQueriesAsync(", "ServerTab.LongQueries.cs", "LongQueryCompletions", "LongQueriesWindowTruncatedBanner",
         "task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc")]
     public void CappedSurfaces_RefreshTheirBanner_ThroughTheCapAwareStep_AfterTheRowsAreBound(
         string signature, string file, string relation, string banner, string rowsCapAndTime)

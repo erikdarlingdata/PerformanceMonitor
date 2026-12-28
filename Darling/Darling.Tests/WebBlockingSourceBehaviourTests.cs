@@ -103,6 +103,17 @@ public sealed class WebBlockingSourceBehaviourTests
         Assert.All(r.GetProperty("panels").EnumerateArray(), p => Assert.DoesNotContain(p.GetProperty("subtitles").EnumerateArray(), s => s.GetString()!.Contains("Source:", System.StringComparison.Ordinal)));
     }
 
+    /// <summary>#13839: each trend says itself that it counts separately monitored databases, also when the lists are empty.</summary>
+    [Fact]
+    public void ATrendThatCountsSeparateDatabases_SaysSo()
+    {
+        var noted = Run("separate").GetProperty("panels").EnumerateArray()
+            .Where(p => p.GetProperty("notices").EnumerateArray().Any(n => n.GetString()!.Contains("included here", System.StringComparison.Ordinal)))
+            .Select(p => p.GetProperty("title").GetString());
+
+        Assert.Equal(["Blocked Process Report Trend", "Deadlock Trend", "Blocking Severity", "Deadlock Severity"], noted);
+    }
+
     /// <summary>#13750: with the blocked process threshold at 0 the Blocking tab says once why there are no reports and how to turn them on, and the
     /// trend claims nothing about reports. A quiet server with the threshold on keeps the trend's own text.</summary>
     [Fact]
