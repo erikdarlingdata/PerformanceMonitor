@@ -198,6 +198,7 @@ public sealed class ChartUtcFrameBehaviourTests : IClassFixture<SharedDuckDbFixt
             var modeBefore = ServerTimeHelper.CurrentDisplayMode;
             ServerTimeHelper.CurrentDisplayMode = TimeDisplayMode.ServerTime;
             var tab = new ServerTab(server, _duckDb, new CredentialResolver(new CredentialService(), null), utcOffsetMinutes: OffsetMinutes);
+            tab.IsShown = () => true; // the tab is in no window
             try
             {
                 await body(tab, serverId);

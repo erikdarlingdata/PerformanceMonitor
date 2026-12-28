@@ -714,9 +714,22 @@ public sealed class RefreshCoordinatorTests
         var back = tab.Show();
         tab.Reads[2].Gate.SetResult();
         await Completes(back);
+
+        /* A drill-down starts its strip after the tab was hidden. */
+        tab.Hide();
+        var started = false;
+        await Completes(tab.Coordinator.ReadBesideAsync(_ =>
+        {
+            started = true;
+            return Task.CompletedTask;
+        }));
+        Assert.False(started);
+        back = tab.Show();
+        tab.Reads[3].Gate.SetResult();
+        await Completes(back);
         tab.Hide();
         await Completes(tab.Show());
-        Assert.Equal(3, tab.Reads.Count);
+        Assert.Equal(4, tab.Reads.Count);
     }
 
     [Fact]

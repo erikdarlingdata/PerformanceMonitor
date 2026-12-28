@@ -118,12 +118,19 @@ internal sealed class RefreshCoordinator
     /// <summary>
     /// #13886: runs a read of the tab that can outlive the pass that starts it, such as a strip's. Only hiding or closing the tab
     /// stops it, a newer request does not (#11847), and so does <paramref name="within"/> when given. A stopped read ends quietly.
+    /// A hidden tab starts none and owes a read.
     /// </summary>
     internal async Task ReadBesideAsync(Func<CancellationToken, Task> read, CancellationToken within = default)
     {
         /* The tab read that starts this one was stopped, so a read is owed already. */
         if (_stopped || (_tabRead is not null && TabReadStopped))
         {
+            return;
+        }
+
+        if (!_isShown())
+        {
+            _tabReadOwed = true;
             return;
         }
 

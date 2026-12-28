@@ -1198,6 +1198,43 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(2, reads.Count);
     });
 
+    /// <summary>#13886: the refresh has ended and only the strip above the grid still loads when the server tab is left.</summary>
+    [Theory]
+    [InlineData(1, "ActiveQueriesSlicer")]
+    [InlineData(2, "QueryStatsSlicer")]
+    [InlineData(3, "ProcStatsSlicer")]
+    [InlineData(4, "QueryStoreSlicer")]
+    public Task AStripStillLoadingAfterItsPass_IsStoppedByHiding_AndLoadsAgainWhenShown(int subTab, string strip) => WithTabAsync(async tab =>
+    {
+        var (began, reads) = (CancellationToken.None, new List<TaskCompletionSource<object>>());
+        tab.StripReadsOverride = (what, _) =>
+        {
+            if (what != strip) return Task.FromResult<object>(new List<QuerySnapshotRow>());
+            began = ReadScope.Current;
+            reads.Add(new TaskCompletionSource<object>());
+            return reads[^1].Task;
+        };
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = ServerTab.QueriesTabIndex;
+        ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = subTab;
+        typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [Day, Day.AddDays(1)]);
+        await (Task)Call(tab, "RefreshVisibleTabOnlyAsync")!;
+        Assert.Single(reads);
+        Assert.False(began.IsCancellationRequested);
+
+        tab.IsShown = () => false;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => began.IsCancellationRequested);
+        reads[0].SetException(new InvalidOperationException("INTERRUPT Error: Interrupted!"));
+        await SettleAsync();
+        Assert.True(((TimeRangeSlicerControl)tab.FindName(strip)).EmptyText is null or PerformanceMonitor.Ui.EmptyState.LoadingText, "a stopped strip says nothing");
+
+        tab.IsShown = () => true;
+        Call(tab, "OnShownOrHidden");
+        await UntilAsync(() => reads.Count == 2);
+        reads[1].SetResult(Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = Day.AddHours(hour), Value = 1 }).ToList());
+        await UntilAsync(() => ((TimeRangeSlicerControl)tab.FindName(strip)).HasData);
+    });
+
     /// <summary>#13886: on screen, the Blocking tab's own read raises the count. A hidden tab does not make that read.</summary>
     [Fact]
     public Task AHiddenServerTabOnBlocking_StillRaisesItsAlertCount() => WithTabAsync(async tab =>

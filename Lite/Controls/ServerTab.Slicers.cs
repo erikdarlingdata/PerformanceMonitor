@@ -45,7 +45,7 @@ public partial class ServerTab : UserControl
         if (e.Carried)
         {
             /* The strip raises it as its load ends, so hiding the tab stops it too (#13886). */
-            await ReadToEndAsync(() => ReadWhileShownAsync(read, ReadScope.Current));
+            await ReadToEndAsync(() => ReadWhileShownAsync(read, ReadScope.Pass));
             return;
         }
 
@@ -72,13 +72,13 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
-    /// #11847: a strip load outlives the refresh pass that starts it, so a newer request does not interrupt it. #13886: hiding or
-    /// closing the server tab does, and the read owed then loads the strip again.
+    /// #13886: a read that nothing waits for, such as a strip's load. It can outlive the refresh pass that starts it, and hiding or closing the
+    /// server tab stops it. A newer request does so only when <paramref name="within"/> is the pass (<see cref="ReadScope.Pass"/>, #11847).
     /// </summary>
     private System.Threading.Tasks.Task ReadWhileShownAsync(Func<System.Threading.Tasks.Task> read, CancellationToken within = default) =>
         Refresher.ReadBesideAsync(async token =>
         {
-            ReadScope.Enter(token);
+            ReadScope.Enter(token, pass: within);
             await read();
         }, within);
 
@@ -123,15 +123,15 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// Where the rows of a grid and of the strip above it start (#13851), read once for both the strip and the banner
-    /// (<see cref="ProbeWindowFloorOrNullAsync"/>). A load that a newer one replaces can leave it unread, so its fault is observed here.
+    /// (<see cref="ProbeWindowFloorOrNullAsync"/>). A load that a newer one replaces can leave it unread, so it runs as a read nothing waits for.
     /// </summary>
-    private System.Threading.Tasks.Task<DateTime?> ReadStoredStartAsync(QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, CancellationToken ct = default)
+    private System.Threading.Tasks.Task<DateTime?> ReadStoredStartAsync(QueryWindowRelation relation, DateTime startUtc, DateTime endUtc)
     {
-        if (StripReadsOverride is not null) return Task.FromResult<DateTime?>(null);
-        var read = ProbeWindowFloorOrNullAsync(
-            () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc, cancellationToken: ct)),
-            $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ct);
-        _ = read.ContinueWith(t => _ = t.Exception, CancellationToken.None, System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted, System.Threading.Tasks.TaskScheduler.Default);
+        var read = Task.FromResult<DateTime?>(null);
+        if (StripReadsOverride is not null) return read;
+        _ = ReadWhileShownAsync(() => read = ProbeWindowFloorOrNullAsync(
+            () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc)),
+            $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ReadScope.Current), ReadScope.Pass);
         return read;
     }
 
@@ -458,18 +458,22 @@ public partial class ServerTab : UserControl
     private readonly QueryStoreKeptAnswer _queryStoreKept = new();
 
     /// <summary>
-    /// The Query Store strip's load. #11757: the refresh pass that starts it hands its token, which takes the strip's read out of the gate's
-    /// queue and interrupts its statement when a newer request supersedes the pass, and a strip whose pass was superseded draws nothing.
+    /// The Query Store strip's load. #11757: a newer request that supersedes the refresh pass takes the strip's read out of the gate's
+    /// queue or interrupts its statement, so the next read does not wait behind it. A stopped strip draws nothing.
     /// </summary>
-    private async System.Threading.Tasks.Task LoadQueryStoreSlicerAsync(StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null, CancellationToken ct = default)
+    private System.Threading.Tasks.Task LoadQueryStoreSlicerAsync(StripGridReads.Ticket? mine = null, System.Threading.Tasks.Task<DateTime?>? storedStartRead = null) =>
+        ReadWhileShownAsync(() => ReadQueryStoreSlicerAsync(mine, storedStartRead), ReadScope.Pass);
+
+    private async System.Threading.Tasks.Task ReadQueryStoreSlicerAsync(StripGridReads.Ticket? mine, System.Threading.Tasks.Task<DateTime?>? storedStartRead)
     {
         if (mine is { OwnsStrip: false }) return;
+        var ct = ReadScope.Current;
         var load = BeginStripLoad(QueryStoreSlicer);
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
 
-            var data = await Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, ct), ct));
+            var data = await StripReadAsync("QueryStoreSlicer", fromDate, () => Task.Run(() => QueryStoreReads.RunAsync(() => _dataService.GetQueryStoreSlicerDataAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, ct), ct)));
             if (mine is { OwnsStrip: false }) return;
             var runs = await StripRunsAsync("query_store", hoursBack, fromDate, toDate, data.Count);
             var storedStart = await StripStoredStartAsync(storedStartRead, LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate).Item1);
@@ -509,10 +513,6 @@ public partial class ServerTab : UserControl
 
             if (mine?.GridNeedsWholeRange(QueryStoreSlicer.IsNarrowed) == true)
                 OnQueryStoreSlicerChanged(QueryStoreSlicer, WholeRange(hoursBack, fromDate, toDate));
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            /* #11757: the pass that started this strip was superseded; the replay loads the strip. */
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
@@ -599,7 +599,7 @@ public partial class ServerTab : UserControl
         /* #11847: runs in the pass's scope when the strip carries a selection, see OnBlockingSlicerChanged. */
         await ReadScope.RunHandlerAsync(() => RunSlicerPickAsync(e, mine, async () =>
         {
-            var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc, SelectedDatabaseFilter, tags: tags))));
+            var qsData = await Task.Run(() => QueryStoreReads.RunAsync(() => QueryTagGrid.ReadAsync(_dataService, _serverId, _queryTagChoice, tags => _dataService.GetQueryStoreTopQueriesAsync(_serverId, 0, 50, e.StartUtc, e.EndUtc, SelectedDatabaseFilter, tags: tags)), ReadScope.Current));
             if (!mine.TakeGrid()) return;
             _queryStoreFilterMgr!.UpdateData(qsData);
             EndQueriesFailure(QueryStoreByDurationSubTabIndex, qsData.Count);

@@ -266,6 +266,7 @@ public sealed class ComparisonWindowUtcTests : IClassFixture<SharedDuckDbFixture
 
             var clockBefore = ServerTimeHelper.ActiveServerClock;   // the tab sets it
             var tab = new ServerTab(server, _duckDb, new CredentialResolver(new CredentialService(), null), utcOffsetMinutes: -420);
+            tab.IsShown = () => true; // the tab is in no window
             try
             {
                 typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!.SetValue(tab, true);

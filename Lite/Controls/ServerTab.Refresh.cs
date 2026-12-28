@@ -493,7 +493,7 @@ public partial class ServerTab : UserControl
         /* #11847: every store read this pass starts takes the pass's token (ReadScope), so a newer request that supersedes the pass
            interrupts the read it is waiting on and the replay starts at once instead of queueing behind it. The change stays inside
            this async method: the coordinator and the dispatcher handler that called it run outside the scope. */
-        ReadScope.Enter(ct);
+        ReadScope.Enter(ct, pass: ct);
         var errorBefore = _readErrorShown;
 
         /* #5562: a live range slides and the collector's cadence can be edited, so the picker's text and notes are
@@ -975,8 +975,8 @@ public partial class ServerTab : UserControl
                 () =>
                 {
                     unreadStrip = null;
-                    storedStart = ReadStoredStartAsync(QueryWindowRelation.QueryStoreStats, windowStart, windowEnd, ct);
-                    strip = LoadQueryStoreSlicerAsync(mine, storedStart, ct);
+                    storedStart = ReadStoredStartAsync(QueryWindowRelation.QueryStoreStats, windowStart, windowEnd);
+                    strip = LoadQueryStoreSlicerAsync(mine, storedStart);
                 },
                 async () =>
                 {

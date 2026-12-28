@@ -150,17 +150,21 @@ public partial class ServerTab : UserControl
         }
 
         var gen = _loads.Claim(nameof(QueryStatsGrid_SelectionChanged));
-        try
+        /* A refresh selects the row again as it fills the grid, and nothing waits for this read (#13886). */
+        await ReadWhileShownAsync(async () =>
         {
-            var hoursBack = GetHoursBack();
-            var (fromDate, toDate) = GetCurrentViewDates();
-            var history = await StripReadAsync("QueryStatsOverlay", fromDate, () => Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, row.DatabaseName, row.QueryHash, hoursBack, fromDate, toDate)));
+            try
+            {
+                var hoursBack = GetHoursBack();
+                var (fromDate, toDate) = GetCurrentViewDates();
+                var history = await StripReadAsync("QueryStatsOverlay", fromDate, () => Task.Run(() => _dataService.GetQueryStatsHistoryAsync(_serverId, row.DatabaseName, row.QueryHash, hoursBack, fromDate, toDate)));
 
-            if (_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) return;
-            var points = ComputeQueryOverlayPoints(history, _queryStatsSlicerMetric);
-            QueryStatsSlicer.SetOverlay(points, row.QueryHash);
-        }
-        catch { if (!_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) QueryStatsSlicer.ClearOverlay(); }
+                if (_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) return;
+                var points = ComputeQueryOverlayPoints(history, _queryStatsSlicerMetric);
+                QueryStatsSlicer.SetOverlay(points, row.QueryHash);
+            }
+            catch { if (!_loads.Superseded(nameof(QueryStatsGrid_SelectionChanged), gen)) QueryStatsSlicer.ClearOverlay(); }
+        }, ReadScope.Pass);
     }
 
     private async void ProcedureStatsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -177,18 +181,22 @@ public partial class ServerTab : UserControl
         }
 
         var gen = _loads.Claim(nameof(ProcedureStatsGrid_SelectionChanged));
-        try
+        /* A refresh selects the row again as it fills the grid, and nothing waits for this read (#13886). */
+        await ReadWhileShownAsync(async () =>
         {
-            var hoursBack = GetHoursBack();
-            var (fromDate, toDate) = GetCurrentViewDates();
-            var history = await Task.Run(() => _dataService.GetProcedureStatsHistoryAsync(_serverId, row.DatabaseName, row.SchemaName, row.ObjectName, hoursBack, fromDate, toDate));
+            try
+            {
+                var hoursBack = GetHoursBack();
+                var (fromDate, toDate) = GetCurrentViewDates();
+                var history = await Task.Run(() => _dataService.GetProcedureStatsHistoryAsync(_serverId, row.DatabaseName, row.SchemaName, row.ObjectName, hoursBack, fromDate, toDate));
 
-            if (_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) return;
-            var points = ComputeProcOverlayPoints(history, _procStatsSlicerMetric);
-            var label = row.ObjectName.Length > 30 ? row.ObjectName[..30] + "..." : row.ObjectName;
-            ProcStatsSlicer.SetOverlay(points, label);
-        }
-        catch { if (!_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) ProcStatsSlicer.ClearOverlay(); }
+                if (_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) return;
+                var points = ComputeProcOverlayPoints(history, _procStatsSlicerMetric);
+                var label = row.ObjectName.Length > 30 ? row.ObjectName[..30] + "..." : row.ObjectName;
+                ProcStatsSlicer.SetOverlay(points, label);
+            }
+            catch { if (!_loads.Superseded(nameof(ProcedureStatsGrid_SelectionChanged), gen)) ProcStatsSlicer.ClearOverlay(); }
+        }, ReadScope.Pass);
     }
 
     private async void QueryStoreGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -205,41 +213,45 @@ public partial class ServerTab : UserControl
         }
 
         var gen = _loads.Claim(nameof(QueryStoreGrid_SelectionChanged));
-        try
+        /* A refresh selects the row again as it fills the grid, and nothing waits for this read (#13886). */
+        await ReadWhileShownAsync(async () =>
         {
-            var hoursBack = GetHoursBack();
-            var (fromDate, toDate) = GetCurrentViewDates();
-            /* #1921: a dedicated overlay read rather than the history grid's. The grid's read is a raw
-               per-collection projection windowed on collection_time, which is right for a list of collection
-               events and wrong for a series drawn over the slicer bars — those are keyed on the interval
-               start since #1841, so plotting at collection_time put each point up to one Query Store interval
-               to the RIGHT of the bar describing the same work. The overlay read places AND windows on the
-               interval start, and dedups per interval, so both halves of "the overlay agrees with the bars"
-               hold. Plan-scoped in SQL now, so no client-side filtering. */
-            var timeline = await Task.Run(() => _dataService.GetQueryStoreItemTimelineAsync(
-                _serverId, row.DatabaseName, row.QueryId, row.PlanId, hoursBack, fromDate, toDate));
-
-            // Query Store values are already per-interval averages, not cumulative
-            Func<LocalDataService.QueryStoreItemTimelinePoint, double> selector = _queryStoreSlicerMetric switch
+            try
             {
-                "TotalCpu" or "AvgCpu" => p => p.CpuMs,
-                "TotalReads" or "AvgReads" => p => p.Reads,
-                "TotalPhysReads" => p => p.PhysicalReads,
-                _ => p => p.ElapsedMs,
-            };
+                var hoursBack = GetHoursBack();
+                var (fromDate, toDate) = GetCurrentViewDates();
+                /* #1921: a dedicated overlay read rather than the history grid's. The grid's read is a raw
+                   per-collection projection windowed on collection_time, which is right for a list of collection
+                   events and wrong for a series drawn over the slicer bars — those are keyed on the interval
+                   start since #1841, so plotting at collection_time put each point up to one Query Store interval
+                   to the RIGHT of the bar describing the same work. The overlay read places AND windows on the
+                   interval start, and dedups per interval, so both halves of "the overlay agrees with the bars"
+                   hold. Plan-scoped in SQL now, so no client-side filtering. */
+                var timeline = await Task.Run(() => _dataService.GetQueryStoreItemTimelineAsync(
+                    _serverId, row.DatabaseName, row.QueryId, row.PlanId, hoursBack, fromDate, toDate));
 
-            var points = timeline
-                .Where(p => selector(p) > 0)
-                .Select(p => (p.PointTime, selector(p)))
-                .ToList();
+                // Query Store values are already per-interval averages, not cumulative
+                Func<LocalDataService.QueryStoreItemTimelinePoint, double> selector = _queryStoreSlicerMetric switch
+                {
+                    "TotalCpu" or "AvgCpu" => p => p.CpuMs,
+                    "TotalReads" or "AvgReads" => p => p.Reads,
+                    "TotalPhysReads" => p => p.PhysicalReads,
+                    _ => p => p.ElapsedMs,
+                };
 
-            var qsLabel = !string.IsNullOrWhiteSpace(row.ModuleName)
-                ? row.ModuleName
-                : $"Query {row.QueryId} / Plan {row.PlanId}";
-            if (_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) return;
-            QueryStoreSlicer.SetOverlay(points, qsLabel);
-        }
-        catch { if (!_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) QueryStoreSlicer.ClearOverlay(); }
+                var points = timeline
+                    .Where(p => selector(p) > 0)
+                    .Select(p => (p.PointTime, selector(p)))
+                    .ToList();
+
+                var qsLabel = !string.IsNullOrWhiteSpace(row.ModuleName)
+                    ? row.ModuleName
+                    : $"Query {row.QueryId} / Plan {row.PlanId}";
+                if (_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) return;
+                QueryStoreSlicer.SetOverlay(points, qsLabel);
+            }
+            catch { if (!_loads.Superseded(nameof(QueryStoreGrid_SelectionChanged), gen)) QueryStoreSlicer.ClearOverlay(); }
+        }, ReadScope.Pass);
     }
 
     private readonly Dictionary<DataGrid, (DateTime StartUtc, DateTime EndUtc)> _rowsRanges = [];

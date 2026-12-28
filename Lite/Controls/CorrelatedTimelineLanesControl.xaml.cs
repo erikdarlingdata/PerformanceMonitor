@@ -224,11 +224,16 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             var blockingBaselineTask = BandsFor(MetricNames.BlockingPerMinute);
 
             /* #11847: each lane is drawn when its own reads return (and its band's read, which it is drawn with), so the CPU lane no
-               longer waits for the total-waits lane. Lite's refresh takes no cancellation token yet (a second refresh is refused while
-               one runs), so nothing here can be superseded. */
-            var cancel = System.Threading.CancellationToken.None;
-            void LogFetchFailed(Exception ex) => AppLogger.Info("CorrelatedLanes", $"Data fetch failed: {ex.Message}");
-            void LogComparisonFailed(Exception ex) => AppLogger.Info("CorrelatedLanes", $"Comparison fetch failed: {ex.Message}");
+               longer waits for the total-waits lane. #13886: a read stopped by a newer request or a hidden tab is no failed lane, so it
+               draws nothing and logs nothing. */
+            var cancel = ReadScope.Current;
+            void LogFailed(string what, Exception ex)
+            {
+                if (!cancel.IsCancellationRequested) AppLogger.Info("CorrelatedLanes", $"{what} fetch failed: {ex.Message}");
+            }
+
+            void LogFetchFailed(Exception ex) => LogFailed("Data", ex);
+            void LogComparisonFailed(Exception ex) => LogFailed("Comparison", ex);
 
             /* #11847: a lane drawn before the final sync is held to its own axis window, with the data start (#7386) applied, so the lane
                does not sit on an autoscaled axis until the slowest lane returns. SyncXAxes below sets the one shared start. */
@@ -411,6 +416,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             }
 
             await Task.WhenAll(cpuPaint, waitPaint, blockingPaint, memoryPaint, fileIoPaint, ghostPaints);
+            if (cancel.IsCancellationRequested) return null;
             afterComparison?.Invoke();
 
             /* VLines must be re-attached before SyncXAxes so they're part of

@@ -244,6 +244,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, $7)", _nextId++, _serverId, ServerName, coll
 
             var clockBefore = ServerTimeHelper.ActiveServerClock;   // the tab sets it
             var tab = new ServerTab(server, _duckDb, new CredentialResolver(new CredentialService(), null));
+            tab.IsShown = () => true; // the tab is in no window
             try
             {
                 typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!.SetValue(tab, true);
@@ -575,7 +576,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
             await Strip("ActiveQueriesSlicer", "No active query samples in this window.", "ActiveQueriesWindowTruncatedBanner", _ => Call(tab, "LoadActiveQueriesSlicerAsync", null, null));
             await Strip("QueryStatsSlicer", "No query statistics in this window.", "QueryStatsWindowTruncatedBanner", to => Call(tab, "LoadQueryStatsSlicerAsync", from, to, null, null));
             await Strip("ProcStatsSlicer", "No procedure statistics in this window.", "ProcStatsWindowTruncatedBanner", _ => Call(tab, "LoadProcStatsSlicerAsync", null, null));
-            await Strip("QueryStoreSlicer", ServerTab.QueryStoreEmptyWindowText, "QueryStoreWindowTruncatedBanner", _ => Call(tab, "LoadQueryStoreSlicerAsync", null, null, System.Threading.CancellationToken.None));
+            await Strip("QueryStoreSlicer", ServerTab.QueryStoreEmptyWindowText, "QueryStoreWindowTruncatedBanner", _ => Call(tab, "LoadQueryStoreSlicerAsync", null, null));
 
             await Grid("LongQueryCompletionsGrid", PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true), "LongQueriesWindowTruncatedBanner", to => Call(tab, "RefreshLongQueriesAsync", 24, from, to));
             /* #13021: a comparison with no row in either period. One text is drawn, and Compare off gives the cell back to the strip's. */
