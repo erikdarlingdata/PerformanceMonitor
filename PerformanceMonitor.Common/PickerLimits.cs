@@ -27,7 +27,7 @@ namespace PerformanceMonitor.Common
         {
             if (ticked > limit) return $"{limit} of {ticked} ticked drawn (limit {limit})";
             var full = ticked == limit ? ", untick one first" : "";
-            if (notTicked > 0) return $"{ticked} of {limit} selected,{notTicked} more not ticked{full}";
+            if (notTicked > 0) return $"{ticked} of {limit} selected, {notTicked} more not ticked{full}";
             return ticked == limit ? $"{limit} of {limit}{full}" : $"{ticked} / {limit} selected";
         }
 

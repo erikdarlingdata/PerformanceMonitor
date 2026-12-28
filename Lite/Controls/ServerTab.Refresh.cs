@@ -831,7 +831,7 @@ public partial class ServerTab : UserControl
     {
         /* The old note names another read's range, also when this list read fails (#13813). A chart read still running is of that range too. */
         _waitStatsPickerGen++;
-        ShowNoLineNote(WaitTypeNoteText,PickerLimits.NoWaitIntervalLead, []);
+        ShowNoLineNote(WaitTypeNoteText, PickerLimits.NoWaitIntervalLead, []);
         try
         {
             var waitTypesTask = Task.Run(() => _dataService.GetDistinctWaitTypesForPickerAsync(_serverId, hoursBack, fromDate, toDate));
@@ -1690,7 +1690,7 @@ public partial class ServerTab : UserControl
     {
         /* The old note names another read's range, also when this list read fails (#13813). A chart read still running is of that range too. */
         _perfmonPickerGen++;
-        ShowNoLineNote(PerfmonNoteText,PickerLimits.NoCounterValueLead, []);
+        ShowNoLineNote(PerfmonNoteText, PickerLimits.NoCounterValueLead, []);
         try
         {
             var perfmonCountersTask = Task.Run(() => _dataService.GetDistinctPerfmonCountersForPickerAsync(_serverId, hoursBack, fromDate, toDate));
