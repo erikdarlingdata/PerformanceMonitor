@@ -103,7 +103,7 @@ public sealed class ServerTabToolbarWrapTests
                     ?? ClippedTextProbe.Descendants(tab).OfType<Button>().FirstOrDefault(b => Equals(b.Content, name))
                     ?? throw new Xunit.Sdk.XunitException($"{name} is not on the tab");
                 /* #8219: a toolbar control that did not fit is in the toolbar's overflow menu, which the "..." button opens. That is reachable. */
-                if (ToolBar.GetIsOverflowItem(element))
+                if (InOverflowMenu(element))
                 {
                     continue;
                 }
@@ -122,6 +122,20 @@ public sealed class ServerTabToolbarWrapTests
         {
             window.Close();
         }
+    }
+
+    /// <summary>Whether the control, or the panel it sits in, is in the overflow menu. Only the toolbar's own item carries the mark.</summary>
+    private static bool InOverflowMenu(DependencyObject element)
+    {
+        for (DependencyObject? at = element; at is not null and not ToolBar; at = LogicalTreeHelper.GetParent(at))
+        {
+            if (ToolBar.GetIsOverflowItem(at))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static T WithTheme<T>(Func<T> body)
