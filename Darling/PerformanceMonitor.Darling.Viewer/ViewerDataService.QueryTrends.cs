@@ -565,7 +565,7 @@ public sealed partial class ViewerDataService
             }).ToList();
             var (servedFrom, _) = DurationTrendRouting.DescribeCoverage(drawn.Count > 0 ? drawn[0].CollectionTime : null, startUtc);
             return new QueryStoreTrendSeries(drawn, QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly, servedFrom, UnservedBeforeUtc: null, FromIntervalTotals: true,
-                PartialPoints: QueryStorePartialPoints.Count(exact.Select(p => (p.IntervalStartUtc, p.IntervalEndUtc, p.CoveredSeconds)), QueryStorePartialPoints.EndedBy(DateTime.UtcNow)));
+                PartialPoints: QueryStorePartialPoints.Count(exact.Select(p => (p.IntervalStartUtc, p.IntervalEndUtc, p.CoveredSeconds)), QueryStorePartialPoints.EndedBy()));
         }
 
         var (_, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
@@ -604,7 +604,7 @@ public sealed partial class ViewerDataService
            chart and the payload name the same instant), the unserved head from the route's measured floor. */
         var (effectiveStart, _) = DurationTrendRouting.DescribeCoverage(points.Count > 0 ? points[0].CollectionTime : null, startUtc);
         return new QueryStoreTrendSeries(points, route, effectiveStart, QueryStoreTrendRouting.UnservedBefore(route, startUtc), rawStart, fromTable is not null,
-            PartialPoints: QueryStorePartialPoints.Count(rows.Spans, QueryStorePartialPoints.EndedBy(DateTime.UtcNow)));
+            PartialPoints: QueryStorePartialPoints.Count(rows.Spans, QueryStorePartialPoints.EndedBy()));
     }
 
     /// <summary>

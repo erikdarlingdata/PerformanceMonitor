@@ -31,8 +31,9 @@ public static class QueryStorePartialPoints
     /// </summary>
     private static readonly TimeSpan ReadAfterEnd = TimeSpan.FromMinutes(90);
 
-    /// <summary>The latest end of a point that is counted, for a chart drawn at <paramref name="nowUtc"/>.</summary>
-    public static DateTime EndedBy(DateTime nowUtc) => nowUtc - ReadAfterEnd;
+    /// <summary>The latest end of a point that is counted. <paramref name="nowUtc"/> defaults to this process's clock, also for a range in the past:
+    /// a point is partial by every run until now, not only by the runs until the range's end.</summary>
+    public static DateTime EndedBy(DateTime? nowUtc = null) => (nowUtc ?? DateTime.UtcNow) - ReadAfterEnd;
 
     /// <summary>
     /// The partial points, those with covered seconds, that ended by <paramref name="endedByUtc"/>. The web page counts the same way

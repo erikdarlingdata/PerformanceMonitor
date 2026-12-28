@@ -1410,7 +1410,7 @@ public sealed class DarlingMcpTrendTools
         envelope[BaselineDiscontinuities.PayloadKey] = BaselineDiscontinuities.ToPayload(discontinuities);
         /* #13950: the words of the web chart's note. The page puts the number in, because it cuts the points to the picked range. The MCP answer has
            partial on each point and does not get them. */
-        var endedBy = QueryStorePartialPoints.EndedBy(DateTime.UtcNow);
+        var endedBy = QueryStorePartialPoints.EndedBy();
         if (withPartialNote && QueryStorePartialPoints.Count(points.Select(p => (p.CollectionTime, p.IntervalEnd, p.PartialCoveredSeconds)), endedBy) > 0)
         {
             envelope["partial_note"] = new { one = QueryStorePartialPoints.OneText, many = QueryStorePartialPoints.ManyText, ended_by = McpHelpers.FormatUtcInstant(endedBy) };
