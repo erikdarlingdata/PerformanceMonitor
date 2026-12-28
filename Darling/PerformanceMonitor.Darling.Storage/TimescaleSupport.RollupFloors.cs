@@ -863,8 +863,30 @@ LEFT JOIN LATERAL (
 
         var lastBuckets = await ReadLegacyDailyLastBucketsAsync(dataSource, cache, availability, floors, ceilings, chunksNow, databaseOid, inlineViews, now, cancellationToken);
 
+        /* #13613: read on every probe, after the ceilings. A failed read leaves the dailies unmeasured, and their readers keep the hours. */
+        IReadOnlyDictionary<string, IReadOnlyList<(DateTime From, DateTime To)>> unsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal);
+        var ioDailies = IoSupersededDailyRollups.Select(p => p.IoDaily).Where(ceilings.ContainsKey).ToArray();
+        if (ioDailies.Length > 0)
+        {
+            try
+            {
+                unsettled = await RollupMaterializationWatermark.UnsettledAsync(dataSource, ioDailies, JobCatalogReadTimeoutSeconds, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ILogger? logger;
+                lock (cache.Lock)
+                {
+                    logger = cache.Logger;
+                }
+
+                logger?.LogDebug(ex, "The daily rollups' invalidation log was not read, so panels read their days from the hourly rollups (#13613)");
+            }
+        }
+
         return new RollupCoverage(floors, rawOldest, availability, ceilings)
         {
+            IoDailyUnsettled = unsettled,
             FloorsPending = floorsPending,
             PendingViews = cold.Select(job => job.View).ToArray(),
             LastBuckets = lastBuckets,

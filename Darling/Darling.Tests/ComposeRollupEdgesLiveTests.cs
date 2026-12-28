@@ -132,6 +132,64 @@ public sealed class ComposeRollupEdgesLiveTests
                 answer["rows"]!.AsArray().Select(r => ((string)r!["query_hash"]!, r["value"]!.GetValue<double>())));
         });
 
+    /// <summary>#13613: a day the daily's refresh skipped, and a day whose hours changed after it, come from the hours. The other days still come from the
+    /// daily, and once it is refreshed so does that day.</summary>
+    [Theory]
+    [InlineData("skipped")]
+    [InlineData("changed")]
+    public async Task ADayTheDailyDoesNotHoldAsTheHoursDo_IsReadFromTheHours(string state) =>
+        await RunAsync(async (source, ct) =>
+        {
+            await ExecAsync(source, InsertHourSql("2026-01-01 10:05:00"), ct);
+            if (state == "changed")
+            {
+                await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoHourlyView, "2026-01-01", "2026-01-02"), ct);
+            }
+
+            await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoDailyView, "2025-12-29", state == "changed" ? "2026-01-02" : "2025-12-31"), ct);
+            await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoDailyView, "2026-01-02", "2026-01-04"), ct);
+            if (state == "changed")
+            {
+                await ExecAsync(source, InsertHourSql("2026-01-01 11:05:00"), ct);
+            }
+
+            await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoHourlyView, "2026-01-01", "2026-01-02"), ct);
+            var start = new DateTime(2025, 12, 31, 12, 0, 0, DateTimeKind.Utc);
+            const string Panel = "\"measure\":\"query_executions\",\"aggregate\":\"sum\",\"topN\":50,\"groupBy\":[\"query_hash\"],\"viz\":\"table\"";
+
+            for (var refreshed = false; ; refreshed = true)
+            {
+                var answer = await RunPanelAsync(source, Panel, start, Anchor, ct);
+                AssertClose(
+                    await RawGroupsAsync(source, "query_hash", "sum(delta_execution_count)", start, Anchor, ct),
+                    answer["rows"]!.AsArray().Select(r => ((string)r!["query_hash"]!, r["value"]!.GetValue<double>())));
+                Assert.True(ReadsTheIoDaily(answer), (string)answer["sql"]!);
+                var coverage = await TimescaleSupport.DetectRollupCoverageAsync(source, await TimescaleSupport.DetectRollupsAsync(source, ct), ct);
+                Assert.Equal(
+                    (new DateTime(2026, 1, refreshed ? 1 : 2), new DateTime(2026, 1, 4)),
+                    coverage.IoWholeDays(TimescaleSupport.QueryStatsIntervalDailyView, start, HourlyEnd));
+                if (refreshed)
+                {
+                    return;
+                }
+
+                await ExecAsync(source, RefreshSql(TimescaleSupport.QueryStatsIoDailyView, "2026-01-01", "2026-01-02"), ct);
+            }
+        }, refreshIoDaily: false);
+
+    private static string InsertHourSql(string at) => $@"INSERT INTO collect.query_stats (collection_id, collection_time, server_id, server_name, database_name, query_hash, sql_handle,
+    execution_count, total_worker_time, total_elapsed_time, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+VALUES (1, TIMESTAMP '{at}', 2, 'EdgeServer2', 'AppDb1', '0xHASH1', '0xHANDLE1', 1, 1, 1, 100000, 7, 9, 1200)";
+
+    private static string RefreshSql(string view, string from, string to) =>
+        $"CALL refresh_continuous_aggregate('collect.{view}'::regclass, TIMESTAMP '{from}', TIMESTAMP '{to}')";
+
+    private static async Task ExecAsync(NpgsqlDataSource source, string sql, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand(sql);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     /// <summary>#13613: a series by day has one row per day either way. A series by hour needs the hours.</summary>
     [Theory]
     [InlineData("day", true)]
@@ -187,7 +245,10 @@ public sealed class ComposeRollupEdgesLiveTests
             [source + "_io_daily"] = now.AddDays(-1).Date,
         };
         var coverage = new RollupCoverage(
-            floors, new Dictionary<string, DateTime>(StringComparer.Ordinal) { [source] = now.AddDays(-4) }, RollupAvailability.All, ceilings);
+            floors, new Dictionary<string, DateTime>(StringComparer.Ordinal) { [source] = now.AddDays(-4) }, RollupAvailability.All, ceilings)
+        {
+            IoDailyUnsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal) { [source + "_io_daily"] = [] },
+        };
         var (plan, error) = ComposeSpec.TryParsePanel(JsonNode.Parse(
             "{\"source\":\"" + source + "\",\"measure\":\"" + measure + "\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"table\"}")!.AsObject(), []);
         Assert.True(plan is not null, error);
@@ -262,7 +323,7 @@ public sealed class ComposeRollupEdgesLiveTests
 
     /// <summary>Three rows an hour for six days, three on an old day, and the largest value in an hour no rollup holds. Two more servers add a row
     /// every 20 minutes for each of two databases and three hashes.</summary>
-    private static async Task RunAsync(Func<NpgsqlDataSource, CancellationToken, Task> check)
+    private static async Task RunAsync(Func<NpgsqlDataSource, CancellationToken, Task> check, bool refreshIoDaily = true)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), "Set DARLING_TEST_PG to run the #13400 live tests.");
         var ct = TestContext.Current.CancellationToken;
@@ -291,7 +352,7 @@ FROM generate_series(TIMESTAMP '2025-12-30 12:05:00', TIMESTAMP '2026-01-05 12:2
                 await seed.ExecuteNonQueryAsync(ct);
             }
 
-            foreach (var (view, end) in Hourlies.Select(v => (v, HourlyEnd)).Concat(Dailies.Select(v => (v, DailyEnd))))
+            foreach (var (view, end) in Hourlies.Select(v => (v, HourlyEnd)).Concat(Dailies.Where(v => refreshIoDaily || v != TimescaleSupport.QueryStatsIoDailyView).Select(v => (v, DailyEnd))))
             {
                 await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{view}'::regclass, $1::timestamp, $2::timestamp)", rig.Connection);
                 refresh.Parameters.AddWithValue(new DateTime(2025, 9, 1));

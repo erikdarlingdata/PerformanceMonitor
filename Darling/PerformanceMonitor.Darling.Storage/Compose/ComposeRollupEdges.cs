@@ -103,8 +103,8 @@ internal sealed record ComposeRollupEdges(IReadOnlyList<ComposeRollupLeg>? Legs,
             NoticeFor(legs, tier, unit, startUtc, endUtc));
     }
 
-    /// <summary>#13613: cuts the hourly leg into hours, the whole days the io daily holds, and hours. Only days on which the route's relation reads the
-    /// io hourly, the io daily's own source, so both give the same numbers.</summary>
+    /// <summary>#13613: cuts the hourly leg into hours, the whole days <see cref="RollupCoverage.IoWholeDays"/> gives, and hours. Only days on which the
+    /// route's relation reads the io hourly, the io daily's own source, so both give the same numbers.</summary>
     private static void ReadWholeDaysFromDaily(
         ComposeCaggInfo cagg, ComposeRoute route, RollupCoverage coverage, DateTime startUtc, List<ComposeRollupLeg> legs)
     {

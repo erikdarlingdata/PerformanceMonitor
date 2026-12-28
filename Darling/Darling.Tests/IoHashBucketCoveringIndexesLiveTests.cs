@@ -237,7 +237,10 @@ CROSS JOIN (VALUES
             [TimescaleSupport.QueryStatsIoHourlyView] = HourlyCeiling,
             [TimescaleSupport.QueryStatsIoDailyView] = DailyCeiling,
         };
-        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings);
+        return new RollupCoverage(floors, new Dictionary<string, DateTime>(StringComparer.Ordinal), RollupAvailability.All, ceilings)
+        {
+            IoDailyUnsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal) { [TimescaleSupport.QueryStatsIoDailyView] = [] },
+        };
     }
 
     private static async Task<List<string>> RankAsync(NpgsqlDataSource postgres, RollupCoverage coverage, CancellationToken ct) =>
