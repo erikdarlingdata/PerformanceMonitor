@@ -557,6 +557,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             executionCount: 36, avgCpuUs: 100, avgDurationUs: 2_000, avgReads: 0, queryHash: "0xR2",
             intervalId: 7402, intervalStart: h2, intervalEnd: h2.AddHours(1));
 
+        /* A later run that found nothing new: both intervals are whole. */
+        await LogQueryStoreRunAsync(h2.AddMinutes(65), "SUCCESS");
+
         var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, hoursBack: 24);
 
         Assert.Equal(2, points.Count);
@@ -1213,19 +1216,6 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
             database = (string)(await name.ExecuteScalarAsync())!;
         }
 
-        async Task LogRunAsync(DateTime beganAt, string status, string? note = null)
-        {
-            using var readLock = _duckDb.AcquireReadLock();
-            using var command = (await SeedConnectionAsync()).CreateCommand();
-            command.CommandText = "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) VALUES ($1, $2, 'S', 'query_store', $3, 1000, $4, $5)";
-            foreach (var value in new object?[] { _nextId++, ServerId, beganAt, status, note })
-            {
-                command.Parameters.Add(new DuckDBParameter { Value = value });
-            }
-
-            await command.ExecuteNonQueryAsync();
-        }
-
         async Task AssertNewestAsync(double seconds)
         {
             var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, fromDate: newest.AddHours(-1), toDate: newest.AddMinutes(61));
@@ -1239,16 +1229,29 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         /* No run in the log: the newest stored collection is the last read that is known. */
         await AssertNewestAsync(3064);
 
-        await LogRunAsync(newest.AddSeconds(3064), "SUCCESS");
-        await LogRunAsync(newest.AddMinutes(62), "ERROR");
+        await LogQueryStoreRunAsync(newest.AddSeconds(3064), "SUCCESS");
+        await LogQueryStoreRunAsync(newest.AddMinutes(62), "ERROR");
         await AssertNewestAsync(3064);
 
-        await LogRunAsync(newest.AddMinutes(65), "SUCCESS",
+        await LogQueryStoreRunAsync(newest.AddMinutes(65), "SUCCESS",
             string.Format(System.Globalization.CultureInfo.InvariantCulture, PerformanceMonitor.Common.PartialDatabaseFailureNote.Format, 1, 2, database, "refused"));
         await AssertNewestAsync(3064);
 
-        await LogRunAsync(newest.AddMinutes(70), "SUCCESS");
+        await LogQueryStoreRunAsync(newest.AddMinutes(70), "SUCCESS");
         await AssertNewestAsync(3600);
+    }
+
+    private async Task LogQueryStoreRunAsync(DateTime beganAt, string status, string? note = null)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var command = (await SeedConnectionAsync()).CreateCommand();
+        command.CommandText = "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message) VALUES ($1, $2, 'S', 'query_store', $3, 1000, $4, $5)";
+        foreach (var value in new object?[] { _nextId++, ServerId, beganAt, status, note })
+        {
+            command.Parameters.Add(new DuckDBParameter { Value = value });
+        }
+
+        await command.ExecuteNonQueryAsync();
     }
 
     /// <summary>
