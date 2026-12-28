@@ -19,6 +19,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Notifications;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Database;
@@ -296,6 +297,84 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         {
             window.Close();
         }
+    });
+
+    /// <summary>#13885: another range is picked. The grid and its strip say "Loading..." until the read of the newest pick ends, whatever an older read
+    /// answers. A read of the same range keeps the rows, and a failed one leaves neither old rows nor "Loading...".</summary>
+    [Theory]
+    [InlineData("ActiveQueries")]
+    [InlineData("BlockedProcess")]
+    [InlineData("Deadlock")]
+    public Task AnotherRange_ShowsLoading_UntilTheReadOfTheNewestPickEnds(string grid) => WithTabAsync(async tab =>
+    {
+        void Pick(DateTime start)
+        {
+            /* The tab is not loaded, so the picker's handler starts no read. */
+            var suppress = typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!;
+            suppress.SetValue(tab, false);
+            tab.SetTimeRange(TimeRangeSpec.FixedRange(start, start.AddDays(1)));
+            suppress.SetValue(tab, true);
+        }
+
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = grid == "ActiveQueries" ? ServerTab.QueriesTabIndex : ServerTab.BlockingTabIndex;
+        var held = new HeldGrid(tab, grid);
+        var rows = (DataGrid)tab.FindName(grid switch { "BlockedProcess" => "BlockedProcessReportGrid", "Deadlock" => "DeadlockGrid", _ => "QuerySnapshotsGrid" });
+        (int Rows, bool Grid, bool Strip) Shown() => (rows.Items.Count, EmptyState.IsShowingLoading(rows), held.Strip.IsShowingLoading);
+
+        Pick(Day);
+        var load = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await load;
+        await SettleAsync();
+        Assert.Equal((1, false, false), Shown());
+
+        load = held.Load(Day);
+        Assert.Equal((1, false, false), Shown());
+        Pick(Day.AddDays(2));
+        Assert.Equal((0, true, true), Shown());
+        await held.AnswerGridAsync(1, row: 1);
+        await held.AnswerStripAsync(1, Day);
+        await load;
+        Pick(Day.AddDays(4));
+        await SettleAsync();
+        Assert.Equal((0, true, true), Shown());
+
+        load = held.Load(Day.AddDays(4));
+        await held.AnswerGridAsync(2, row: 3);
+        await held.AnswerStripAsync(2, Day.AddDays(4));
+        await load;
+        await SettleAsync();
+        Assert.Equal((1, false, false), Shown());
+        Assert.Equal(3, held.Row);
+
+        Pick(Day);
+        load = held.Load(Day);
+        await held.FailGridAsync(3);
+        await load;
+        await SettleAsync();
+        Assert.Equal((0, false, false), Shown());
+    });
+
+    /// <summary>#13885: an alert's link opens the grid that is on screen already, so no tab switch says "Loading..." for it.</summary>
+    [Theory]
+    [InlineData(AlertChainView.Blocking, "BlockedProcess", "BlockedProcessReportGrid")]
+    [InlineData(AlertChainView.Deadlocks, "Deadlock", "DeadlockGrid")]
+    public Task AnIncidentLink_ToTheGridOnScreen_HidesItsOlderRows(AlertChainView view, string reads, string name) => WithTabAsync(async tab =>
+    {
+        await tab.ShowIncidentAsync(view, Day, Day.AddDays(1), reload: false);
+        var held = new HeldGrid(tab, reads);
+        var rows = (DataGrid)tab.FindName(name);
+        var load = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await load;
+        await SettleAsync();
+        Assert.Single(rows.Items);
+
+        await tab.ShowIncidentAsync(view, Day.AddDays(2), Day.AddDays(3), reload: false);
+        Assert.True(EmptyState.IsShowingLoading(rows));
+        Assert.Empty(rows.Items);
     });
 
     private const string OutOfMemory = "Out of Memory Error: could not allocate block of size 128.0 MiB (1.8 GiB/1.8 GiB used)";

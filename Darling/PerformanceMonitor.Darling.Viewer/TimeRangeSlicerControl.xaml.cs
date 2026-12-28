@@ -26,7 +26,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <see cref="ViewerTimeHelper.ForDisplay"/>, and the range caption uses <see cref="DisplayZone.Format"/> so the two
 /// instants of a repeated autumn hour differ by UTC offset (#4766).
 /// </summary>
-public partial class TimeRangeSlicerControl : UserControl
+public partial class TimeRangeSlicerControl : UserControl, PerformanceMonitor.Ui.ITimeStrip
 {
     private List<TimeSliceBucket> _data = new();
     private List<(int Start, int Count)> _runs = new();
@@ -125,6 +125,8 @@ public partial class TimeRangeSlicerControl : UserControl
     public void LoadData(List<TimeSliceBucket> data, string metricLabel,
         DateTime? requestedStartUtc = null, DateTime? requestedEndUtc = null, int bucketMinutes = 60, StripRuns? collectedUtc = null, DateTime? storedStartUtc = null, bool byIntervalStart = false)
     {
+        if (IsOlderAnswer()) return;
+
         // A narrowed selection is kept across a reload (auto-refresh) as its two instants, re-placed on the new span below.
         DateTime? prevStart = null, prevEnd = null;
         if (IsNarrowed)
@@ -168,6 +170,8 @@ public partial class TimeRangeSlicerControl : UserControl
     /// </summary>
     public void ShowEmpty(string text, string? detail = null)
     {
+        if (IsOlderAnswer()) return;
+
         _data = new List<TimeSliceBucket>();
         _runs = new List<(int Start, int Count)>();
         _overlayData = null;
@@ -180,6 +184,52 @@ public partial class TimeRangeSlicerControl : UserControl
         HandOverEmptyText();
         UpdateRangeLabel();
         Redraw();
+    }
+
+    private bool _asked;
+    private object? _askedChoice;
+    private bool _isLoading;
+
+    /// <summary>#13885: true while the strip says "Loading..." in place of the bars of another choice.</summary>
+    public bool IsShowingLoading => _isLoading;
+
+    /// <inheritdoc/>
+    public void ShowLoadingUntilRead(object? choice)
+    {
+        var another = _asked && !Equals(_askedChoice, choice);
+        (_asked, _askedChoice) = (true, choice);
+        if (!another || (_data.Count == 0 && _emptyText is null)) return;
+
+        _isLoading = true;
+        if (_emptyText is { } text && EmptyMessage is { } host)
+        {
+            Visibility = Visibility.Visible; // it stood collapsed while the host showed its sentence
+            /* Only this strip's own sentence goes: a comparison writes to the same element. */
+            if (host.Text == PerformanceMonitor.Ui.EmptyState.ShownText(text))
+            {
+                host.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        UpdateRangeLabel();
+        Redraw();
+    }
+
+    /// <inheritdoc/>
+    public void EndUnread()
+    {
+        if (!_isLoading) return;
+        _isLoading = false;
+        ShowEmpty(PerformanceMonitor.Ui.ComparisonBaselineNote.StripNotLoaded);
+    }
+
+    /// <summary>True for an answer to a choice that another pick replaced, and for a sort, which redraws the data the strip has: "Loading..."
+    /// stays. The read of the picked choice ends it.</summary>
+    private bool IsOlderAnswer()
+    {
+        if (_isLoading && !PerformanceMonitor.Ui.ReadChoice.IsCurrent) return true;
+        _isLoading = false;
+        return false;
     }
 
     /// <summary>#8197: with a message host the sentence shows once in the grid area and the slicer band goes. Without one the slicer draws it itself.</summary>
@@ -222,16 +272,16 @@ public partial class TimeRangeSlicerControl : UserControl
     /// <summary>Whether the strip holds buckets for the loaded window: the grid beside it words its own empty state from this.</summary>
     public bool HasData => _data.Count > 0;
 
-    private void DrawEmptyText()
+    private void DrawText(string? text)
     {
-        if (_emptyText is null) return;
+        if (text is null) return;
         var w = SlicerBorder.ActualWidth;
         var h = SlicerBorder.ActualHeight;
         if (w <= 0 || h <= 0) return;
 
         var tb = new TextBlock
         {
-            Text = CollectorWords.InWords(_emptyText),
+            Text = CollectorWords.InWords(text),
             FontSize = 12,
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
@@ -353,8 +403,10 @@ public partial class TimeRangeSlicerControl : UserControl
     public void Redraw()
     {
         SlicerCanvas.Children.Clear();
-        MetricLabel.Text = _data.Count < 1 ? "" : _metricLabel;
-        if (_data.Count < 1) { DrawEmptyText(); return; }
+        SlicerBorder.IsHitTestVisible = !_isLoading;
+        MetricLabel.Text = _data.Count < 1 || _isLoading ? "" : _metricLabel;
+        if (_isLoading) { DrawText(PerformanceMonitor.Ui.EmptyState.LoadingText); return; }
+        if (_data.Count < 1) { DrawText(_emptyText); return; }
 
         var w = SlicerBorder.ActualWidth;
         var h = SlicerBorder.ActualHeight;
@@ -527,7 +579,7 @@ public partial class TimeRangeSlicerControl : UserControl
 
     private void UpdateRangeLabel()
     {
-        if (_data.Count == 0) { RangeLabel.Text = ""; return; }
+        if (_data.Count == 0 || _isLoading) { RangeLabel.Text = ""; return; }
         /* #4766: worded as Lite's slicer words it (DisplayZone.Format, invariant culture), so the two instants of the
            repeated autumn hour read "01:30 -04:00" and "01:30 -05:00" instead of both "01:30". The tick labels stay
            the plain wall time. */
@@ -549,7 +601,7 @@ public partial class TimeRangeSlicerControl : UserControl
     /// </summary>
     private void QuickRange_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button b || _data.Count < 2) return;
+        if (sender is not Button b || _data.Count < 2 || _isLoading) return;
         if (b.Tag is not string tag || !int.TryParse(tag, out int minutes)) return;
 
         if (minutes <= 0)

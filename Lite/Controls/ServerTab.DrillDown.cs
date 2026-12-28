@@ -157,6 +157,7 @@ public partial class ServerTab : UserControl
         SetDrillDownTimeRange(fromDate, toDate);
 
         SelectActiveQueriesForDrillDown();
+        ShowPickedChoice();
         /* #13019: an older read draws nothing over this, and this draws nothing over a newer one. */
         var mine = _activeQueriesReads.BeginLoad(fromDate, toDate);
         var (includeMonitor, databases) = (ActiveQueriesIncludeMonitor, SelectedDatabaseFilter);
@@ -197,6 +198,7 @@ public partial class ServerTab : UserControl
 
         MainTabControl.SelectedIndex = BlockingTabIndex;
         BlockingSubTabControl.SelectedIndex = BlockedProcessReportsSubTabIndex;
+        ShowPickedChoice();
         var mine = _blockedProcessReads.BeginLoad(fromDate, toDate);
         try
         {
@@ -227,6 +229,7 @@ public partial class ServerTab : UserControl
 
         MainTabControl.SelectedIndex = BlockingTabIndex;
         BlockingSubTabControl.SelectedIndex = DeadlocksSubTabIndex;
+        ShowPickedChoice();
         var mine = _deadlockReads.BeginLoad(fromDate, toDate);
         try
         {
@@ -256,6 +259,7 @@ public partial class ServerTab : UserControl
         SetDrillDownTimeRange(fromDate, toDate);
 
         SelectActiveQueriesForDrillDown();
+        ShowPickedChoice();
 
         AppLogger.Info("DrillDown", $"Calling GetLatestQuerySnapshotsAsync with fromDate={fromDate:O}, toDate={toDate:O}");
         var mine = _activeQueriesReads.BeginLoad(fromDate, toDate);
@@ -313,6 +317,7 @@ public partial class ServerTab : UserControl
             _suppressActiveQueriesAutoRefresh = false;
         }
 
+        ShowPickedChoice();
         if (reload)
         {
             await RefreshVisibleTabOnlyAsync();
@@ -321,7 +326,8 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// Holds the drilled window as the toolbar's range (a fixed range on the picker)
-    /// so the user can navigate other tabs at the same time window.
+    /// so the user can navigate other tabs at the same time window. It says nothing on the grids: the caller selects its tab
+    /// and then calls <see cref="ShowPickedChoice"/>, because the tab can be on screen already (#13885).
     /// </summary>
     private void SetDrillDownTimeRange(DateTime fromUtc, DateTime toUtc)
     {
