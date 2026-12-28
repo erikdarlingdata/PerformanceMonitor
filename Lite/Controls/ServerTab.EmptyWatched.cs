@@ -212,14 +212,15 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// Words an empty strip. <paramref name="outranks"/> (an engine gap or nothing collected) says more than the verdict.
-    /// <paramref name="load"/> is the strip's <see cref="BeginStripLoad"/>.
+    /// <paramref name="load"/> is the strip's <see cref="BeginStripLoad"/>. <paramref name="addTo"/> gives the words with an addition, or null.
     /// </summary>
     private async Task ShowEmptyStripWatchedAsync(
         TimeRangeSlicerControl strip, object load, TextBlock banner, string ownText, string? outranks, Func<Task<WatchVerdict?>> judge,
-        Func<Task<string?>>? loss = null)
+        Func<Task<string?>>? loss = null, Func<string, Task<string?>>? addTo = null)
     {
         WatchVerdict? watched = null;
         string? lost = null;
+        string? added = null;
         if (outranks is null)
         {
             try
@@ -236,6 +237,11 @@ public partial class ServerTab : UserControl
             {
                 lost = await loss();
             }
+
+            if (addTo is not null && !ReadScope.IsCancelled && IsNewestLoad(strip, load))
+            {
+                added = await addTo(watched?.Sentence ?? lost ?? ownText);
+            }
         }
 
         if (ReadScope.IsCancelled || !IsNewestLoad(strip, load))
@@ -243,7 +249,7 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        strip.ShowEmpty(outranks ?? watched?.Sentence ?? lost ?? ownText);
+        strip.ShowEmpty(outranks ?? added ?? watched?.Sentence ?? lost ?? ownText);
         if (watched?.Sentence is not null || NothingNote is not null)
         {
             _unwatchedStrips.Add(strip);

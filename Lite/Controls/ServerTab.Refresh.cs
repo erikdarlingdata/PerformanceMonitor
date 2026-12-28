@@ -44,7 +44,7 @@ public partial class ServerTab : UserControl
     private System.Threading.Tasks.Task ShowBlockedProcessGridNoteAsync(int rowCount, (DateTime StartUtc, DateTime EndUtc) range, PerformanceMonitor.Ui.StripGridReads.Ticket mine) =>
         ShowGridNoteAsync(BlockedProcessReportGrid, rowCount, NoBlockedProcessReportsText, () =>
             BlockedProcessGridNoteAsync(_dataService, _serverId, _server.DisplayName, () => GridNoteAsync("blocked_process_report", range),
-                range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion), () => mine.IsNewest);
+                range.StartUtc, range.EndUtc, GetPickerZone(), _awsRdsKind, _sqlMajorVersion, _isCloudSql), () => mine.IsNewest);
 
     /// <summary>
     /// The note of the empty Blocked Process Reports grid, or null. The grid also lists DMV snapshot rows, so either collector watches
@@ -53,7 +53,7 @@ public partial class ServerTab : UserControl
     /// </summary>
     internal static async System.Threading.Tasks.Task<string?> BlockedProcessGridNoteAsync(
         LocalDataService dataService, int serverId, string serverName, Func<System.Threading.Tasks.Task<string?>> reportNote, DateTime startUtc, DateTime endUtc,
-        TimeZoneInfo zone, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind, int sqlMajorVersion)
+        TimeZoneInfo zone, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind, int sqlMajorVersion, bool isCloudSql = false)
     {
         if (await BlockedProcessRefusalAsync(dataService, serverId, serverName, startUtc, endUtc) is { } refusal)
         {
@@ -68,8 +68,27 @@ public partial class ServerTab : UserControl
             return note;
         }
 
-        return (await JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone,
+        var unwatched = (await JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone,
             awsRdsKind: awsRdsKind, sqlMajorVersion: sqlMajorVersion, overRows: false))?.Sentence;
+        return await ReportsOffTextAsync(dataService, serverId, serverName, unwatched ?? NoBlockedProcessReportsText, startUtc, endUtc, isCloudSql) ?? unwatched;
+    }
+
+    /// <summary><paramref name="text"/> with the sentence that blocked process reports are off, or null when they are not known to be off
+    /// over the range. A failed read makes no claim.</summary>
+    private static async System.Threading.Tasks.Task<string?> ReportsOffTextAsync(
+        LocalDataService dataService, int serverId, string serverName, string text, DateTime startUtc, DateTime endUtc, bool isCloudSql)
+    {
+        try
+        {
+            return await System.Threading.Tasks.Task.Run(() => dataService.ReportsOffWithSnapshotCoverAsync(serverId, startUtc, endUtc))
+                ? BlockedProcessThresholdOffNote.EmptyText(text, endUtc, isCloudSql)
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{serverName}] the blocked process threshold read failed: {ex.Message}");
+            return null;
+        }
     }
 
     /// <summary>Why the server refused the blocked process report collector over the range, for the grid and its strip, or null. A failed read
@@ -1800,7 +1819,8 @@ public partial class ServerTab : UserControl
                 var outranks = NothingNote ?? await BlockedProcessRefusalAsync(_dataService, _serverId, _server.DisplayName, windowStart, windowEnd);
                 await ShowEmptyStripWatchedAsync(BlockingSlicer, load, BlockedProcessReportsWindowTruncatedBanner, NoBlockedProcessReportsText, outranks,
                     () => JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, windowStart, windowEnd, overRows: false),
-                    () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd));
+                    () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd),
+                    said => ReportsOffTextAsync(_dataService, _serverId, _server.DisplayName, said, windowStart, windowEnd, _isCloudSql));
                 if (!ReadScope.IsCancelled) mine?.TakeStrip(); // after the wait, in which the earlier strip is still up
             }
             else

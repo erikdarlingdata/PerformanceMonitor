@@ -231,6 +231,7 @@ public partial class ServerTab : UserControl
             /* A slicer drag re-reads the grid over a narrower window, which can itself start after the stored coverage does
                (#4966): the banner follows the SAME UTC pair the read took, as the Queries grids' slicer handlers do. */
             await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, e.StartUtc, e.EndUtc, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: mine);
+            if (mine.IsNewest) await ShowBlockedProcessGridNoteAsync(bprRead.Rows.Count, (e.StartUtc, e.EndUtc), mine);
         }),
             ex => FailBlockingPick(BlockedProcessReportsSubTabIndex, mine, ex));
     }
