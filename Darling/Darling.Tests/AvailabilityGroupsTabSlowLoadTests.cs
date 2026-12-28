@@ -128,7 +128,8 @@ public sealed class AvailabilityGroupsTabSlowLoadTests
             await using var viewer = RefusingViewer();
             var tab = new AvailabilityGroupsTab { FirstOpenSlowThresholdMs = 0, SlowLoadSink = lines.Add };
             tab.Initialize(viewer);
-            var startup = tab.RefreshAgAsync();
+            /* The shell asks the hidden tab again on every timer tick. */
+            var startup = Task.WhenAll(tab.RefreshAgAsync(), tab.RefreshAgAsync(), tab.RefreshAgAsync());
             tab.BeginFirstOpen();
             await Task.WhenAll(startup, tab.RefreshAgAsync(), tab.RefreshAgAsync(), tab.RefreshAgAsync());
         });
