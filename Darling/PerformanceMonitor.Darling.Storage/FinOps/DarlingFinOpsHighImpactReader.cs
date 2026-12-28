@@ -806,7 +806,9 @@ ORDER BY d.position";
             }
 
             LeaveOutOfTotals(rows, kept, IsWaitFor);
-            return HighImpactScorer.Score(kept, topN);
+            /* The cut has picked the hashes. It ranks a grant from before the grant span as none, and a second pick by that grant could drop the
+               hash that leads the memory measure. */
+            return HighImpactScorer.Score(kept, kept.Count);
         }
 
         bool IsWaitFor(HighImpactQuery row) => samples.TryGetValue(row.QueryHash, out var sample) && WaitForText.StartsWithWaitFor(sample.FullQueryText);

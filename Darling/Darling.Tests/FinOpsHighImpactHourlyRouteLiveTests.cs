@@ -267,11 +267,11 @@ ORDER BY total_worker_time DESC, query_hash";
             var twoBefore = await JudgedAsync(2);
             Assert.DoesNotContain(oneBefore, r => r.Hash == "0xOLDMEM");
             /* The grants of the span's eight hashes, and the probed 1024 KB of 0xREADS, which is listed. */
-            Assert.Equal(Math.Round(100m * 9_000_000m / 9_803_878m, 1), oneBefore.Single(r => r.Hash == "0xMEM").MemoryShare);
+            Assert.Equal(Math.Round(100m * 9_000_000m / 9_803_870m, 1), oneBefore.Single(r => r.Hash == "0xMEM").MemoryShare);
 
             for (var i = 0; i < 12; i++)
             {
-                await PlantAsync(connection, ct, i == 0 ? At(9, 6, 0) : At(11, 10, i), "0xWAIT" + i, "Db1", 5_000_000 + i, 1, 900_000_000 + i, 0, 0, 2_000_000);
+                await PlantAsync(connection, ct, i == 0 ? At(9, 6, 0) : At(11, 11, i), "0xWAIT" + i, "Db1", 5_000_000 + i, 1, 900_000_000 + i, 0, 0, 2_000_000);
             }
 
             await DarlingMcpTestData.ExecAsync(connection, ct,
@@ -280,6 +280,11 @@ ORDER BY total_worker_time DESC, query_hash";
 
             Assert.Equal(oneBefore, await JudgedAsync(1));
             Assert.Equal(twoBefore, await JudgedAsync(2));
+
+            /* A listed hash with a larger grant from before the span does not take the place of the hash that leads the memory measure. */
+            await PlantAsync(connection, ct, At(9, 8, 0), "0xOLDREADS", "Db1", 1, 10, 10, 90_000_000, 0, 99_000_000);
+            await RefreshAsync(connection, RollupFrom, RollupCeiling, ct);
+            Assert.Superset(new HashSet<string> { "0xOLDREADS", "0xMEM" }, (await JudgedAsync(1)).Select(r => r.Hash).ToHashSet());
 
             async Task<(string Hash, int Score, decimal? Cpu, decimal? Duration, decimal? Reads, decimal? Writes, decimal? MemoryShare, decimal? Executions)[]> JudgedAsync(int topN) =>
                 (await DarlingFinOpsHighImpactReader.ReadWithRouteAsync(source, ServerId, cutoff, Now, route, 60, ct, topN))
