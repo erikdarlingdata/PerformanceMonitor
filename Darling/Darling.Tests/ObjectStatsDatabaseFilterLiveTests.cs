@@ -290,7 +290,7 @@ public sealed class ObjectStatsDatabaseFilterLiveTests
         {
             await SeedThreeAsync(connection, ct, serverId, serverName, now);
 
-            var both = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, serverName, Of(A, B), 50, ct)).RootElement;
+            var both = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, serverName, Of(A, B), 50, cancellationToken: ct)).RootElement;
             Assert.Equal([A, B], JsonDatabases(both, "indexes"));
             Assert.Equal(3, both.GetProperty("matching_index_count").GetInt64());
             Assert.Equal("the chosen databases", both.GetProperty("database_name").GetString());
@@ -298,7 +298,7 @@ public sealed class ObjectStatsDatabaseFilterLiveTests
 
             /* Truncated: the count is the chosen databases' (3, not the server's 5) and the note does not tell a filtered
                caller to "pass database_name". */
-            var capped = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, serverName, Of(A, B), 2, ct)).RootElement;
+            var capped = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, serverName, Of(A, B), 2, cancellationToken: ct)).RootElement;
             Assert.True(capped.GetProperty("truncated").GetBoolean());
             Assert.Equal(3, capped.GetProperty("matching_index_count").GetInt64());
             var note = capped.GetProperty("note").GetString()!;
@@ -320,14 +320,14 @@ public sealed class ObjectStatsDatabaseFilterLiveTests
         WithStoreAsync("obj-filter-usage-empty", async (connection, postgres, serverId, serverName, now, ct) =>
         {
             var bareUnfiltered = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, serverName, cancellationToken: ct)).RootElement;
-            var bareFiltered = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, serverName, Of(A, B), 50, ct)).RootElement;
+            var bareFiltered = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, serverName, Of(A, B), 50, cancellationToken: ct)).RootElement;
             Assert.Equal(bareUnfiltered.GetProperty("status").GetString(), bareFiltered.GetProperty("status").GetString());
             Assert.Equal("unavailable", bareFiltered.GetProperty("status").GetString());
 
             await PlantIndexAsync(connection, ct, serverId, serverName, now, C, "IX_c1", waitMs: 0, reads: 5);
             await PlantIndexAsync(connection, ct, serverId, serverName, now, C, "IX_c2", waitMs: 0, reads: 5);
 
-            var many = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, serverName, Of(A, B), 50, ct)).RootElement;
+            var many = JsonDocument.Parse(await DarlingMcpObjectStatsTools.GetIndexUsage(postgres, serverName, Of(A, B), 50, cancellationToken: ct)).RootElement;
             Assert.Equal("empty", many.GetProperty("status").GetString());
             var manyMessage = many.GetProperty("message").GetString()!;
             Assert.Contains("No index usage rows for the chosen databases on", manyMessage, StringComparison.Ordinal);
