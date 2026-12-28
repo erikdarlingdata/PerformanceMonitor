@@ -90,7 +90,9 @@ public partial class LocalDataService
             using var command = connection.CreateCommand();
             var where = new StringBuilder();
             command.Parameters.Add(new DuckDBParameter { Value = serverId });
-            var next = 2;
+            command.Parameters.Add(new DuckDBParameter { Value = windowStart });
+            command.Parameters.Add(new DuckDBParameter { Value = keys.Max(k => k.CollectionTime) });
+            var next = 4;
             foreach (var key in keys)
             {
                 if (where.Length > 0) where.Append(" OR ");
@@ -102,10 +104,13 @@ public partial class LocalDataService
                 next += 3;
             }
 
+            /* #13796: DuckDB skips no row group for times inside an OR, so without the plain bounds it loads the plans of the whole archive. */
             command.CommandText = $@"
 SELECT collection_time, session_id, COALESCE(request_id, 0), query_plan, COALESCE(database_name, '')
 FROM {relation}
 WHERE server_id = $1
+AND   collection_time >= $2
+AND   collection_time <= $3
 AND   query_plan IS NOT NULL
 AND   ({where})";
 
