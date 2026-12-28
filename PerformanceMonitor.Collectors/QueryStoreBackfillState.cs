@@ -34,6 +34,9 @@ public static class QueryStoreBackfillState
     /// It is as long as <see cref="HoleKeyPrefix"/>, because the trend reads both and cuts the database name at one position.</summary>
     public const string LostKeyPrefix = "lost:";
 
+    /// <summary>How long a lost range is kept: longer than the hourly Query Store rollup keeps its rows.</summary>
+    private static readonly TimeSpan LostKeptFor = TimeSpan.FromDays(400);
+
     /// <summary>State key prefix for the last clamped read a database landed (#9359, value: <see cref="EncodeLanded"/>). It
     /// carries the in-memory clamp memory across a restart, so an idle database's first clamp after one opens no hole.</summary>
     public const string LandedKeyPrefix = "landed:";
@@ -298,8 +301,27 @@ public static class QueryStoreBackfillState
     /// </summary>
     public static string? AddLost(string? existingLost, string? holeEncoded, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc)
     {
-        _ = (existingLost, holeEncoded, dugFromUtc, dugToUtc, floorUtc);
-        return null;
+        if (!TryDecodeHoles(holeEncoded, out var holes))
+        {
+            return null;
+        }
+
+        string? lost = null;
+        foreach (var (from, to) in holes)
+        {
+            if (to > dugFromUtc && from < dugToUtc && from < floorUtc)
+            {
+                lost = AddHole(lost ?? existingLost, from, to < floorUtc ? to : floorUtc);
+            }
+        }
+
+        if (!TryDecodeHoles(lost, out var ranges))
+        {
+            return null;
+        }
+
+        ranges.RemoveAll(range => range.ToUtc < floorUtc - LostKeptFor);
+        return EncodeHoles(ranges);
     }
 
     /// <summary>

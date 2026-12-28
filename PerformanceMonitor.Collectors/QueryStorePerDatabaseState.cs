@@ -25,6 +25,7 @@ public static class QueryStorePerDatabaseState
     {
         (QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.DoneKeyPrefix),
         (QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix),
+        (QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.LostKeyPrefix),
         /* #9359: the last clamped read a database landed, so a restart does not forget it. */
         (QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.LandedKeyPrefix),
         /* #2312: the open-interval refresh stamp, per database like the pair above, under its own owner

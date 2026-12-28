@@ -181,7 +181,16 @@ public sealed class QueryStoreBackfill
                 if (holeTo <= floorLimit)
                 {
                     /* The whole hole sank below the horizon before it was serviced — expired, and
-                       deliberately NOT dug after: the staging rule above. */
+                       deliberately NOT dug after: the staging rule above. The lost range is saved before
+                       the hole goes, so a stop in between marks too much and never too little (#13932). */
+                    var lostKey = QueryStoreBackfillState.LostKeyPrefix + databaseName;
+                    var lost = QueryStoreBackfillState.AddLost(
+                        state.TryGetValue(lostKey, out var existingLost) ? existingLost : null, encoded, DateTime.MinValue, DateTime.MaxValue, floorLimit);
+                    if (lost is not null)
+                    {
+                        await SaveStateAsync(server.ServerId, lostKey, lost, cancellationToken);
+                    }
+
                     await _runner.DeleteCollectorStateKeyAsync(server.ServerId, StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + databaseName, cancellationToken);
                     continue;
                 }
@@ -524,7 +533,7 @@ public sealed class QueryStoreBackfill
 
     /// <summary>Takes the range a hole slice just dug out of the database's recorded holes and saves what is left, or
     /// deletes the key when nothing is (#9352). Reads the value as it is now, so a hole the live collector recorded
-    /// while the slice ran stays. Lite's twin is <c>RetireDugHoleRangeAsync</c>.</summary>
+    /// while the slice ran stays. The part below the floor is saved as lost. Lite's twin is <c>RetireDugHoleRangeAsync</c>.</summary>
     private static async Task RetireDugHoleRangeAsync(
         SliceStateAccess state, string databaseName, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc, CancellationToken cancellationToken)
     {
@@ -535,6 +544,14 @@ public sealed class QueryStoreBackfill
             /* A state read that fails returns no rows, and the slice's own hole key was there when the scan found it. Writing
                nothing leaves the hole as it was, where deleting it would lose the backfill opportunity. */
             return;
+        }
+
+        /* Before the hole is cut, so a stop in between marks too much and never too little (#13932). */
+        var lostKey = QueryStoreBackfillState.LostKeyPrefix + databaseName;
+        var lost = QueryStoreBackfillState.AddLost(await state.Read(lostKey, cancellationToken), encoded, dugFromUtc, dugToUtc, floorUtc);
+        if (lost is not null)
+        {
+            await state.Save(lostKey, lost, cancellationToken);
         }
 
         var remaining = QueryStoreBackfillState.RemoveDugRange(encoded, dugFromUtc, dugToUtc, floorUtc);

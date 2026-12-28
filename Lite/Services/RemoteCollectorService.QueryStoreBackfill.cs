@@ -309,6 +309,7 @@ public partial class RemoteCollectorService
             {
                 if (holeTo <= floorLimit)
                 {
+                    await SaveLostRangeAsync(serverId, databaseName, encoded, DateTime.MinValue, DateTime.MaxValue, floorLimit, cancellationToken);
                     await DeleteCollectorStateKeyAsync(serverId, QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + databaseName, cancellationToken);
                     continue;
                 }
@@ -1160,10 +1161,16 @@ RETURNING state_key";
 
     /// <summary>Takes the range a hole slice just dug out of the database's recorded holes and saves what is left, or
     /// deletes the key when nothing is (#9352). Reads the value as it is now, so a hole the live collector recorded
-    /// while the slice ran stays.</summary>
+    /// while the slice ran stays. The part below the floor is saved as lost.</summary>
     private async Task RetireDugHoleRangeAsync(
         int serverId, string databaseName, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc, CancellationToken cancellationToken)
     {
+        /* Two lock holds: a hole the live collector adds between them is cut below the floor without a lost range. */
+        var state = await GetCollectorStateAsync(serverId, QueryStoreBackfillState.StateCollectorName, cancellationToken);
+        await SaveLostRangeAsync(
+            serverId, databaseName, state.TryGetValue(QueryStoreBackfillState.HoleKeyPrefix + databaseName, out var hole) ? hole : null,
+            dugFromUtc, dugToUtc, floorUtc, cancellationToken);
+
         await UpdateHoleStateAsync(
             serverId, QueryStoreBackfillState.HoleKeyPrefix + databaseName,
             encoded =>
@@ -1181,7 +1188,16 @@ RETURNING state_key";
             cancellationToken);
     }
 
-    /// <summary>Reads a database's hole key, lets <paramref name="next"/> decide what it becomes, and writes that, all under one
+    /// <summary>Adds the part of a hole value that the backfill gives up to the database's lost ranges (#13932). Called before the
+    /// hole is cut or deleted, so a stop in between marks too much and never too little.</summary>
+    private Task SaveLostRangeAsync(
+        int serverId, string databaseName, string? holeEncoded, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc, CancellationToken cancellationToken)
+        => UpdateHoleStateAsync(
+            serverId, QueryStoreBackfillState.LostKeyPrefix + databaseName,
+            lost => (QueryStoreBackfillState.AddLost(lost, holeEncoded, dugFromUtc, dugToUtc, floorUtc), false),
+            cancellationToken);
+
+    /// <summary>Reads a database's hole or lost key, lets <paramref name="next"/> decide what it becomes, and writes that, all under one
     /// write lock hold (#9359). The slice's retirement and the live collector's hole recorder both change this key, and a read and
     /// write under separate holds let one overwrite what the other had just stored. <paramref name="next"/> returns the value to
     /// write, or a delete, or neither (null and false). Best-effort like the other collector_state writes.</summary>

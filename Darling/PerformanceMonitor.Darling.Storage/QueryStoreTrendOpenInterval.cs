@@ -131,7 +131,7 @@ holes AS MATERIALIZED
         CROSS JOIN LATERAL unnest(string_to_array(c.state_value, '{QueryStoreBackfillState.HoleSeparator}')) AS p(hole)
         WHERE c.server_id = $1
         AND   c.collector_name = '{QueryStoreBackfillState.StateCollectorName}'
-        AND   starts_with(c.state_key, '{QueryStoreBackfillState.HoleKeyPrefix}')
+        AND   (starts_with(c.state_key, '{QueryStoreBackfillState.HoleKeyPrefix}') OR starts_with(c.state_key, '{QueryStoreBackfillState.LostKeyPrefix}'))
     ) AS v
     LEFT JOIN LATERAL
     (
