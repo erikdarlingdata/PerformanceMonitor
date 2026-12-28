@@ -162,11 +162,13 @@ public sealed class StorageGrowthNewTableCutLiveTests
         Assert.Equal((6m, 1m), await ReadAsync(newest.AddDays(-7).AddHours(12), 7));
         Assert.Equal((6m, 1m), await ReadAsync(newest.AddDays(-30), 30));
 
-        /* Under half a day apart: a growth, but no rate. Half a day has one. */
-        await SeedAsync(c, "Orders", newest.AddHours(12).AddMinutes(-1), 103m, ct);
-        Assert.Equal((3m, null), await ReadAsync(newest, 7));
-        await SeedAsync(c, "Orders", newest.AddHours(12), 104m, ct);
-        Assert.Equal((4m, 8m), await ReadAsync(newest, 7));
+        /* Under half a day apart: a growth, but no rate. Half a day has one. No older snapshot is near the mark. */
+        var later = newest.AddDays(60);
+        await SeedAsync(c, "Orders", later, 100m, ct);
+        await SeedAsync(c, "Orders", later.AddHours(12).AddMinutes(-1), 103m, ct);
+        Assert.Equal((3m, null), await ReadAsync(later, 7));
+        await SeedAsync(c, "Orders", later.AddHours(12), 104m, ct);
+        Assert.Equal((4m, 8m), await ReadAsync(later, 7));
     }
 
     [Fact]
