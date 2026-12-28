@@ -33,7 +33,7 @@ internal static class FailedReadProbe
         new(FastFailingStore.Endpoint + ";Username=nobody;Database=nothing;Timeout=3;Pooling=false");
 
     /// <summary>
-    /// Loads a tab once with <paramref name="view"/> missing and once with it back. The <paramref name="failed"/> surfaces lose the earlier range's
+    /// Loads a tab once with <paramref name="view"/> (a view or a table) missing and once with it back. The <paramref name="failed"/> surfaces lose the earlier range's
     /// figures and say something of their own until the good load, and the <paramref name="drawn"/> ones show what the good load shows.
     /// The names are the XAML names of charts and grids. Use an own server id per caller, and a class in the collection "viewer-time-statics".
     /// </summary>
@@ -61,7 +61,7 @@ internal static class FailedReadProbe
                 Fill(tab, name);
             }
 
-            await ExecAsync(connection, $"ALTER VIEW {view} RENAME TO {view}_away", ct);
+            await ExecAsync(connection, $"ALTER TABLE {view} RENAME TO {view}_away", ct);
             await tab.LoadInnerTabAsync(tabIndex, new ViewerLoadTimer(0));
 
             Assert.NotNull(tab.PartialFailureText);
@@ -69,7 +69,7 @@ internal static class FailedReadProbe
             Assert.All(surfaces.Select(tab.FindName).OfType<DataGrid>(), grid => Assert.Empty(grid.Items));
             var afterFailure = surfaces.ToDictionary(name => name, name => Said(tab, name));
 
-            await ExecAsync(connection, $"ALTER VIEW {view}_away RENAME TO {view}", ct);
+            await ExecAsync(connection, $"ALTER TABLE {view}_away RENAME TO {view}", ct);
             await tab.LoadInnerTabAsync(tabIndex, new ViewerLoadTimer(0));
 
             Assert.Null(tab.PartialFailureText);
