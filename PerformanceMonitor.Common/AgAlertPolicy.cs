@@ -158,10 +158,18 @@ public static class AgAlertPolicy
             return false;
         }
 
-        /* MD5 is what the engine uses here. Nothing is protected by it. */
+        try
+        {
+            /* MD5 is what the engine uses here. Nothing is protected by it. */
 #pragma warning disable CA5351
-        return id == new Guid(MD5.HashData(Encoding.Unicode.GetBytes(agName.ToLowerInvariant())));
+            return id == new Guid(MD5.HashData(Encoding.Unicode.GetBytes(agName.ToLowerInvariant())));
 #pragma warning restore CA5351
+        }
+        catch (CryptographicException)
+        {
+            /* A Linux host in FIPS mode refuses MD5. The group's alerts must still work there. */
+            return false;
+        }
     }
 
     /// <summary>
