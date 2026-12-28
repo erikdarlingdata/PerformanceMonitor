@@ -396,9 +396,12 @@ public static class BlockingIncidentGrouper
         /* The card shows the representative's statement, which can be another session's. */
         return !string.IsNullOrWhiteSpace(representative.BlockingQuery)
             && string.Equals(newest.BlockingQuery, representative.BlockingQuery, StringComparison.Ordinal)
-                ? text + " The query shown is its last statement."
+                ? text + QueryIsFromItsLastBatch
                 : text;
     }
+
+    /// <summary>Added to the state only when the statement on the card is the asleep session's own.</summary>
+    public const string QueryIsFromItsLastBatch = " The query shown is from its last batch.";
 
     private static bool IsIdle(BlockerFacts facts) => IsIdleInTransaction(facts.Status, facts.OpenTransactionCount);
 

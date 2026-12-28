@@ -125,6 +125,27 @@ public sealed class BlockingAlertIdleBlockerLiveTests
         Assert.All(states, f => Assert.Contains("87", f.Value, StringComparison.Ordinal));
     }
 
+    /// <summary>87 runs in a report and sleeps in a snapshot of the same pair. The card shows the report's statement, so it is called the
+    /// session's own only when the snapshot saw the same text. At one time, the asleep sample decides.</summary>
+    [Theory]
+    [InlineData("SELECT DB_NAME()", 45, true)]
+    [InlineData("UPDATE dbo.Orders SET b = 2", 45, false)]
+    [InlineData("SELECT DB_NAME()", 5, true)]
+    public async Task TheQueryIsCalledTheAsleepSessionsOwn_OnlyWhenItIs(string snapshotSql, int snapshotSecond, bool own)
+    {
+        await using var scratch = await CreateStoreAsync();
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await SeedClockAsync(postgres);
+        var at = Now.AddMinutes(-5);
+        await SeedAsync(postgres, Report, at.AddSeconds(5), 101, 87, "running", 1);
+        await SeedAsync(postgres, Snapshot, at.AddSeconds(snapshotSecond), 101, 87, "sleeping", 1, blockingSql: snapshotSql);
+
+        var card = await CardAsync(postgres);
+
+        var state = Assert.Single(card.Details[0].Fields, f => f.Label == StateLabel).Value;
+        Assert.Equal(own, state.Contains(BlockingIncidentGrouper.QueryIsFromItsLastBatch, StringComparison.Ordinal));
+    }
+
     /// <summary>The waits and the state do not depend on the server's clock, only the time does.</summary>
     [Fact]
     public async Task AFailedClockRead_LeavesOutTheTimeOnly()
@@ -161,12 +182,12 @@ public sealed class BlockingAlertIdleBlockerLiveTests
         CollectionIdGenerator.Next(), Now.AddMinutes(-30), ServerId);
 
     private static Task SeedAsync(
-        NpgsqlDataSource postgres, string table, DateTime at, int blocked, int blocking, string? status, int? openTransactions, int serverId = ServerId, bool hasEnd = true) =>
+        NpgsqlDataSource postgres, string table, DateTime at, int blocked, int blocking, string? status, int? openTransactions, int serverId = ServerId, bool hasEnd = true, string blockingSql = "SELECT DB_NAME()") =>
         ExecAsync(postgres, $"INSERT INTO {table} ({(table == Report ? "blocked_report_id" : "collection_id")}, collection_time, server_id, server_name, event_time, database_name, "
             + "blocked_spid, blocking_spid, wait_time_ms, lock_mode, contentious_object, blocked_sql_text, blocking_sql_text, blocking_status, blocking_open_transaction_count, "
             + (table == Report ? "blocking_last_batch_completed" : "blocking_last_request_end_time")
-            + ") VALUES ($1, $2, $3, 'TestSrv', $2, 'Shop', $4, $5, 20000, 'X', 'Shop.dbo.Orders', 'UPDATE dbo.Orders SET a = 1', 'SELECT DB_NAME()', $6, $7, $8)",
-            CollectionIdGenerator.Next(), at, serverId, blocked, blocking, status, openTransactions, status is null || !hasEnd ? (DateTime?)null : at.AddMinutes(-301));
+            + ") VALUES ($1, $2, $3, 'TestSrv', $2, 'Shop', $4, $5, 20000, 'X', 'Shop.dbo.Orders', 'UPDATE dbo.Orders SET a = 1', $9, $6, $7, $8)",
+            CollectionIdGenerator.Next(), at, serverId, blocked, blocking, status, openTransactions, status is null || !hasEnd ? (DateTime?)null : at.AddMinutes(-301), blockingSql);
 
     private static async Task ExecAsync(NpgsqlDataSource postgres, string sql, params object?[] values)
     {
