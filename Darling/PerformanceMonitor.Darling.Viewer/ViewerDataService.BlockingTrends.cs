@@ -422,7 +422,7 @@ public sealed partial class ViewerDataService
             }
 
             rows.Add((
-                reader.IsDBNull(0) ? PerformanceMonitor.Ui.BlockedSessionsEmptyText.UnknownDatabase : reader.GetString(0),
+                reader.IsDBNull(0) ? PerformanceMonitor.Common.BlockedSessionDatabase.Unknown : reader.GetString(0),
                 reader.GetDateTime(1),
                 reader.GetDateTime(3),
                 reader.IsDBNull(2) ? 0 : (int)reader.GetInt64(2)));

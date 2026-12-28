@@ -38,7 +38,7 @@ public sealed partial class DarlingMcpDataTools
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history. Default 4. No upper bound (this read exists to look further back than the 168-hour reads allow); a negative or zero value is refused rather than read as its absolute value.")] int hours_back = 4,
-        [Description("Limit the blocked-session series to one database. Omit for all databases.")] string? database_name = null,
+        [Description("Limit the blocked-session series to one database. Omit for all databases. Sessions listed as (unknown database) have no name to filter on.")] string? database_name = null,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description(TrendBuckets.BucketMinutesDescription)] int? bucket_minutes = null,
         CancellationToken cancellationToken = default) =>
@@ -288,7 +288,7 @@ public sealed partial class DarlingMcpDataTools
                 /* #13805: the snapshots watch the blocking series only when they answered it, because the reports leave them out. */
                 blocking.Count == 0 ? null : await DarlingWatchedRunReader.TryReadAsync(
                     postgres, resolved.ServerId, start, end, logger, cancellationToken,
-                    blocking.Exists(b => b.Source == "DMV snapshot") ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]),
+                    blocking.Exists(b => b.Source?.EndsWith("DMV snapshot", StringComparison.Ordinal) == true) ? ["blocked_process_report", "dmv_blocking_snapshot"] : ["blocked_process_report"]),
                 deadlocks.Count == 0 ? null : await DarlingWatchedRunReader.TryReadAsync(postgres, resolved.ServerId, start, end, logger, cancellationToken, "deadlocks"));
 
             var json = JsonSerializer.Serialize(new
