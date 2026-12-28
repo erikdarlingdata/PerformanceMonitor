@@ -517,7 +517,7 @@ export function renderLineChart(spec) {
     const before = (firstInside < 0 ? rows.length : firstInside) - 1;
     const reachesIn = spec.windowExact === true && !(stackedBar && before >= 0 && barShown(rowTimes[before])) ? -1 : before;
     const xs = rowTimes.map((t) => scaleX(reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin
-      : stackedBar && spec.windowExact === true && t > tMax && barShown(t) ? tMax : t));
+      : stackedBar && t > tMax && barShown(t) ? tMax : t));
 
     if (stackedBar) {
       /* Time-series stacked BAR: one vertical bar per bucket, segmented bottom-up by series using the same cumulative
@@ -558,9 +558,10 @@ export function renderLineChart(spec) {
       const edgeW = reachesIn >= 0 && reachesIn + 1 < rows.length ? Math.min(barW, Math.max(xs[reachesIn + 1] - barW / 2 - M.l, barW / 2)) : barW;
       const left = (i) => (reachesIn >= 0 && i === reachesIn + 1 ? Math.max(barX(i), M.l + edgeW) : barX(i));
       const right = (i) => (i === reachesIn ? M.l + edgeW : barX(i) + barW);
-      /* #13897: the same at the axis end: a last bar moved back into the plot starts after the bar before it and keeps at least half a bar. */
+      /* #13897: the same at the axis end: a last bar moved back into the plot starts after the bar before it and keeps at least half a bar.
+         A last row of zero draws nothing, so it takes no room. */
       let last = rows.length - 1;
-      while (last > 0 && !barShown(rowTimes[last])) last--;
+      while (last > 0 && !(barShown(rowTimes[last]) && stackTops[last][series.length - 1] > 0)) last--;
       const apart = last > 0 && barShown(rowTimes[last - 1]) && ((rowTimes[last] - rowTimes[last - 1]) / spanMs) * plotW >= barW;
       const lastX = apart ? Math.max(left(last), Math.min(right(last - 1), right(last) - barW / 2)) : left(last);
       for (let i = 0; i <= last; i++) {

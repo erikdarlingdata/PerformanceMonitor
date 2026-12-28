@@ -195,6 +195,11 @@ public sealed class WaitingTasksBarsBehaviourTests
         Assert.Equal(4, bars.Length);
         Assert.All(bars, b => Assert.InRange(b.Width, 30, 64));
         Assert.All(bars.Zip(bars.Skip(1)), pair => Assert.True(pair.First.X + pair.First.Width <= pair.Second.X + 0.01, "a bar covers the one before it"));
+
+        // A last hour of zero has no bar, so the one before it keeps its width.
+        var quiet = Run("zoomEndZero").GetProperty("bars").EnumerateArray().Select(b => b.GetProperty("width").GetDouble()).ToArray();
+        Assert.Equal(3, quiet.Length);
+        Assert.Equal(bars[0].Width, quiet[2], 2);
     }
 
     [Fact]
