@@ -23,6 +23,7 @@ public static class WaitingTaskTrendStatements
     /// run in the bucket, an absent type counting 0. M is the SUCCESS runs in <c>v_collection_log</c> (an empty run writes no
     /// row), or the rows' own count if larger. Grouped on <c>rtrim(wait_type)</c> (#4884). $1 server_id, $2/$3 window (naive
     /// UTC), $4 bucket minutes, $5 ignored types (<c>text[]</c>). The first bucket is clamped to $2.
+    /// The log is stamped at a run's END and the rows at its start, so a run counts in the bucket of its log time minus <c>duration_ms</c> (#13858).
     /// <c>first_collection_time</c> is the first collection with the wait, for a chart that stamps a bucket of one collection at its own time.</summary>
     public const string TrendSql = $$"""
         WITH per_collection AS
@@ -58,14 +59,20 @@ public static class WaitingTaskTrendStatements
         runs AS
         (
             SELECT
-                GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', collection_time, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
+                GREATEST(date_bin(CAST($4 AS integer) * INTERVAL '1 minute', run_start, {{TrendBucketSql.OriginSql}}), $2) AS bucket_start,
                 COUNT(*) AS run_count
-            FROM v_collection_log
-            WHERE server_id = $1
-            AND   collector_name = 'waiting_tasks'
-            AND   status = 'SUCCESS'
-            AND   collection_time > $2
-            AND   collection_time <= $3
+            FROM
+            (
+                SELECT collection_time - COALESCE(duration_ms, 0) * INTERVAL '1 millisecond' AS run_start
+                FROM v_collection_log
+                WHERE server_id = $1
+                AND   collector_name = 'waiting_tasks'
+                AND   status = 'SUCCESS'
+                AND   collection_time > $2
+                AND   collection_time <= $3 + INTERVAL '1 hour'
+            ) AS logged
+            WHERE run_start > $2
+            AND   run_start <= $3
             GROUP BY
                 1
         )

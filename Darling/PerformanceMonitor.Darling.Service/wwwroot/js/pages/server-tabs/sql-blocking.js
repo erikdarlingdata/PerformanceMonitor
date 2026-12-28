@@ -87,7 +87,7 @@ export const LOCK_WAIT_SERIES = [{ key: "wait_time_ms_per_second", label: "Lock 
 
 /* #2484: the two Current Waits series. Each charts ONE numeric key. The read returns one row per (time, wait type) and per
    (time, database), so the panels name the group field (#7571) and the chart stacks one segment per group in a bar per time. */
-export const WAITING_TASK_SERIES = [{ key: "total_wait_ms", label: "Total Wait (ms)" }];
+export const WAITING_TASK_SERIES = [{ key: "total_wait_ms", label: "Average Total Wait per Collection (ms)" }];
 export const BLOCKED_SESSION_SERIES = [{ key: "blocked_count", label: "Blocked Sessions" }];
 
 /* #2484 severity series. Total and max share one millisecond axis honestly; the event/victim COUNTS are

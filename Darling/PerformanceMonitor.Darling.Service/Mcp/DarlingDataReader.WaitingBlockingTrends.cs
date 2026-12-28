@@ -105,7 +105,7 @@ internal static partial class DarlingDataReader
     }
 
     /// <summary>
-    /// <see cref="BlockedSessionTrendSql"/> over a SET of databases (#5244): empty <paramref name="databases"/>
+    /// <see cref="BlockedSessionTrendStatements.TrendSql"/> over a SET of databases (#5244): empty <paramref name="databases"/>
     /// (<see cref="DatabaseFilter.All"/>) is every database, bucketed to <paramref name="bucketMinutes"/> (#7877, #7904).
     /// </summary>
     public static async Task<List<CurrentWaitsBlockedPoint>> GetBlockedSessionTrendAsync(
@@ -113,7 +113,7 @@ internal static partial class DarlingDataReader
         DatabaseFilter databases, int bucketMinutes, CancellationToken cancellationToken = default)
     {
         var rows = new List<CurrentWaitsBlockedPoint>();
-        await using var command = postgres.CreateCommand(BlockedSessionTrendSql);
+        await using var command = postgres.CreateCommand(BlockedSessionTrendStatements.TrendSql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         AddInt(command, serverId);
         AddTimestamp(command, startUtc);

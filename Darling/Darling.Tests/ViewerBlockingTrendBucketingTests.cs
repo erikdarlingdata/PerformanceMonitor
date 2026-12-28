@@ -38,6 +38,9 @@ public sealed class ViewerBlockingTrendBucketingLivePostgresTests
     private const int BlockedSessionSingletonServerId = -974906;
     private const int BlockedSessionMergeServerId = -974907;
     private const int WaitingTaskIdleServerId = -974908;
+    private const int BlockedSessionShareServerId = -974909;
+    private const int RunAcrossTheMinuteServerId = -974910;
+    private const int TwoSeriesOneMinuteServerId = -974911;
 
     private const string ServerName = "viewer-4349-blocking-bucketing-e2e";
 
@@ -367,7 +370,7 @@ VALUES ($1,$2,$3,'waiting_tasks',$4,100,'SUCCESS',0)",
             var rows = await viewer.GetBlockedSessionTrendAsync(BlockedSessionSingletonServerId, t1.AddMinutes(-1), t4.AddMinutes(1));
 
             Assert.Equal(new[] { t1.Ticks, t2.Ticks, t3.Ticks }, rows.Select(r => r.CollectionTime.Ticks));
-            Assert.Equal(new[] { 2, 1, 1 }, rows.Select(r => r.BlockedCount));
+            Assert.Equal(new[] { 2.0, 1.0, 1.0 }, rows.Select(r => r.BlockedCount));
 
             bodySucceeded = true;
         }
@@ -423,6 +426,166 @@ VALUES ($1,$2,$3,'waiting_tasks',$4,100,'SUCCESS',0)",
         {
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, "waiting_tasks", BlockedSessionMergeServerId, cleanupCt));
+        }
+    }
+
+    /// <summary>#13858: a bar is the average over every collection that ran, those that found nobody blocked included. Ten sessions in one
+    /// of a minute's five runs are 2, and one session in one of five is 0.2, the figures the service's read gives for the same rows.</summary>
+    [Fact]
+    public async Task BlockedSessionTrend_CountsTheRunsThatFoundNobodyBlocked_LikeTheService_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live blocked-session average test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, "waiting_tasks", BlockedSessionShareServerId, ct);
+        await DeleteRowsAsync(connection, "collection_log", BlockedSessionShareServerId, ct);
+
+        await using var viewer = new ViewerDataService(connectionString!);
+        await using var postgres = NpgsqlDataSource.Create(connectionString!);
+
+        var bodySucceeded = false;
+        try
+        {
+            var minute = new DateTime(2026, 3, 12, 9, 0, 0);
+            foreach (var (at, blocked) in new[] { (minute, 10), (minute.AddMinutes(1), 1) })
+            {
+                for (var run = 0; run < 5; run++)
+                {
+                    await DarlingMcpTestData.ExecAsync(connection, ct,
+                        @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'waiting_tasks',$4,100,'SUCCESS',0)",
+                        CollectionIdGenerator.Next(), BlockedSessionShareServerId, ServerName, DarlingMcpTestData.Naive(at.AddSeconds(5 + (run * 10))));
+                }
+
+                for (var session = 0; session < blocked; session++)
+                {
+                    await InsertWaitingTaskAsync(connection, BlockedSessionShareServerId, at.AddSeconds(25),
+                        sessionId: 71 + session, waitType: "LCK_M_X", waitDurationMs: 100, blockingSessionId: 60, databaseName: "AppDb");
+                }
+            }
+
+            var start = minute.AddMinutes(-5);
+            var end = minute.AddMinutes(5);
+            var rows = await viewer.GetBlockedSessionTrendAsync(BlockedSessionShareServerId, start, end, cancellationToken: ct);
+            var service = await DarlingDataReader.GetBlockedSessionTrendAsync(postgres, BlockedSessionShareServerId, start, end, DatabaseFilter.All, 1, ct);
+
+            Assert.Equal(new[] { (minute, "AppDb", 2.0), (minute.AddMinutes(1), "AppDb", 0.2) }, rows.Select(r => (r.CollectionTime, r.DatabaseName, r.BlockedCount)).ToArray());
+            Assert.Equal(service.Select(p => (p.BucketStart, p.DatabaseName, p.AvgBlockedCount)).ToArray(), rows.Select(r => (r.CollectionTime, r.DatabaseName, r.BlockedCount)).ToArray());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteRowsAsync(cleanup, "waiting_tasks", BlockedSessionShareServerId, cleanupCt);
+                await DeleteRowsAsync(cleanup, "collection_log", BlockedSessionShareServerId, cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>#13858: the run log is stamped at a run's end. A run that starts just before a minute mark and ends just after it counts in
+    /// the minute of its rows, so the next minute's bars are not divided by one run too many. The run at the end of the range is logged after it.</summary>
+    [Fact]
+    public async Task BothTrends_ARunThatEndsAfterTheMinuteMark_CountsInTheMinuteItStarted_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live Current Waits bucket test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, "waiting_tasks", RunAcrossTheMinuteServerId, ct);
+        await DeleteRowsAsync(connection, "collection_log", RunAcrossTheMinuteServerId, ct);
+
+        await using var viewer = new ViewerDataService(connectionString!);
+
+        var bodySucceeded = false;
+        try
+        {
+            var minute = new DateTime(2026, 3, 12, 9, 0, 0);
+            var starts = new[] { minute.AddMilliseconds(59_900), minute.AddSeconds(119), minute.AddMilliseconds(179_900) };
+            foreach (var at in starts)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1,$2,$3,'waiting_tasks',$4,200,'SUCCESS',2)",
+                    CollectionIdGenerator.Next(), RunAcrossTheMinuteServerId, ServerName, DarlingMcpTestData.Naive(at.AddMilliseconds(200)));
+                foreach (var session in new[] { 71, 72 })
+                {
+                    await InsertWaitingTaskAsync(connection, RunAcrossTheMinuteServerId, at,
+                        sessionId: session, waitType: "LCK_M_X", waitDurationMs: 100, blockingSessionId: 60, databaseName: "AppDb");
+                }
+            }
+
+            var end = minute.AddMinutes(3);
+            var waits = await viewer.GetWaitingTaskTrendAsync(RunAcrossTheMinuteServerId, minute.AddMinutes(-5), end, ct);
+            var blocked = await viewer.GetBlockedSessionTrendAsync(RunAcrossTheMinuteServerId, minute.AddMinutes(-5), end, cancellationToken: ct);
+
+            Assert.Equal(starts.Select(s => (s, 200L)).ToArray(), waits.Select(r => (r.CollectionTime, r.TotalWaitMs)).ToArray());
+            Assert.Equal(starts.Select(s => (s, 2.0)).ToArray(), blocked.Select(r => (r.CollectionTime, r.BlockedCount)).ToArray());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteRowsAsync(cleanup, "waiting_tasks", RunAcrossTheMinuteServerId, cleanupCt);
+                await DeleteRowsAsync(cleanup, "collection_log", RunAcrossTheMinuteServerId, cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>#13858: two collections of one minute that hold different series, with no run log to count them, draw one bar in each chart,
+    /// not two beside each other.</summary>
+    [Fact]
+    public async Task BothTrends_TwoCollectionsOfOneBucketWithDifferentSeries_ShareTheBucketsTime_AgainstDevPostgres()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live Current Waits bucket test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, "waiting_tasks", TwoSeriesOneMinuteServerId, ct);
+        await DeleteRowsAsync(connection, "collection_log", TwoSeriesOneMinuteServerId, ct);
+
+        await using var viewer = new ViewerDataService(connectionString!);
+
+        var bodySucceeded = false;
+        try
+        {
+            var minute = new DateTime(2026, 3, 12, 9, 0, 0);
+            await InsertWaitingTaskAsync(connection, TwoSeriesOneMinuteServerId, minute.AddSeconds(10),
+                sessionId: 71, waitType: "LCK_M_X", waitDurationMs: 100, blockingSessionId: 60, databaseName: "AppDb");
+            await InsertWaitingTaskAsync(connection, TwoSeriesOneMinuteServerId, minute.AddSeconds(40),
+                sessionId: 72, waitType: "LCK_M_S", waitDurationMs: 100, blockingSessionId: 60, databaseName: "ReportDb");
+
+            var waits = await viewer.GetWaitingTaskTrendAsync(TwoSeriesOneMinuteServerId, minute.AddMinutes(-5), minute.AddMinutes(5), ct);
+            var blocked = await viewer.GetBlockedSessionTrendAsync(TwoSeriesOneMinuteServerId, minute.AddMinutes(-5), minute.AddMinutes(5), cancellationToken: ct);
+
+            Assert.Equal(new[] { (minute, "LCK_M_S"), (minute, "LCK_M_X") }, waits.Select(r => (r.CollectionTime, r.WaitType)).ToArray());
+            Assert.Equal(new[] { (minute, "AppDb"), (minute, "ReportDb") }, blocked.Select(r => (r.CollectionTime, r.DatabaseName)).ToArray());
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteRowsAsync(cleanup, "waiting_tasks", TwoSeriesOneMinuteServerId, cleanupCt);
+                await DeleteRowsAsync(cleanup, "collection_log", TwoSeriesOneMinuteServerId, cleanupCt);
+            });
         }
     }
 

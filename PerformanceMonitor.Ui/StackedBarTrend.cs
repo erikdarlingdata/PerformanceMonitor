@@ -46,7 +46,7 @@ internal static class ChartExportRows
             foreach (var bar in barPlot.Bars)
             {
                 /* A stacked bar's value is its part, and a bar of no height is not a row. */
-                var height = bar.Value - bar.ValueBase;
+                var height = StackedBarTrend.PartOf(bar);
                 if (!double.IsFinite(height) || height == 0) continue;
                 rows.Add(new ChartRow(name, times is not null && times.TryGetValue(bar.Position, out var named) ? named : bar.Position, height));
             }
@@ -140,6 +140,10 @@ internal static class StackedBarTrend
 
         return tallest;
     }
+
+    /// <summary>A bar's own value, without the parts below it. Rounded in a stack, where 2.2 - 2 is 0.2000000000000002 (#13858).</summary>
+    internal static double PartOf(ScottPlot.Bar bar) =>
+        bar.ValueBase == 0 ? bar.Value : Math.Round(bar.Value - bar.ValueBase, 9);
 
     /// <summary>
     /// A bar's width in days: 80 percent of the usual gap between collection times, clamped to 1/120th and 1/1000th of the window.

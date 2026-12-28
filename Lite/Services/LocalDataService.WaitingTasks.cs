@@ -273,10 +273,20 @@ ORDER BY
     internal async Task<List<CurrentWaitsBlockedPoint>> GetCurrentWaitsBlockedPointsAsync(
         int serverId, int hoursBack, DateTime? asOfUtc, IReadOnlyList<string>? databaseNames, int bucketMinutes)
     {
+        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
+        return (await ReadBlockedSessionAveragesAsync(serverId, startTime, endTime, databaseNames, bucketMinutes)).Select(p => p.Point).ToList();
+    }
+
+    /// <summary>
+    /// The one blocked-session statement, for the tool and the desktop chart (#13858). Each point comes with the first collection
+    /// that found a blocked session, for a chart that stamps a bucket of one collection at its own time.
+    /// </summary>
+    private async Task<List<(CurrentWaitsBlockedPoint Point, DateTime FirstCollectionTime)>> ReadBlockedSessionAveragesAsync(
+        int serverId, DateTime startTime, DateTime endTime, IReadOnlyList<string>? databaseNames, int bucketMinutes)
+    {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
-        var (startTime, endTime) = GetTimeRange(hoursBack, null, null, asOfUtc);
         var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
         var widthParam = 4 + dbValues.Count;
 
@@ -304,7 +314,8 @@ bucketed AS
         database_name,
         SUM(blocked_count) AS sum_blocked_count,
         MAX(blocked_count) AS peak_blocked_count,
-        COUNT(*) AS present_count
+        COUNT(*) AS present_count,
+        MIN(collection_time) AS first_collection_time
     FROM per_collection
     GROUP BY
         1, database_name
@@ -328,7 +339,8 @@ SELECT
     b.database_name,
     CAST(b.sum_blocked_count AS DOUBLE) / GREATEST(COALESCE(r.run_count, 0), b.present_count) AS avg_blocked_count,
     b.peak_blocked_count,
-    GREATEST(COALESCE(r.run_count, 0), b.present_count) AS collection_count
+    GREATEST(COALESCE(r.run_count, 0), b.present_count) AS collection_count,
+    b.first_collection_time
 FROM bucketed AS b
 LEFT JOIN runs AS r
     ON r.bucket_start = b.bucket_start
@@ -342,16 +354,16 @@ ORDER BY
             command.Parameters.Add(new DuckDBParameter { Value = db });
         command.Parameters.Add(new DuckDBParameter { Value = bucketMinutes });
 
-        var items = new List<CurrentWaitsBlockedPoint>();
+        var items = new List<(CurrentWaitsBlockedPoint, DateTime)>();
         using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync())
         {
-            items.Add(new CurrentWaitsBlockedPoint(
+            items.Add((new CurrentWaitsBlockedPoint(
                 reader.GetDateTime(0),
                 reader.IsDBNull(1) ? BlockedSessionDatabase.Unknown : reader.GetString(1),
                 reader.IsDBNull(2) ? 0 : Convert.ToDouble(reader.GetValue(2)),
                 reader.IsDBNull(3) ? 0 : ToInt64(reader.GetValue(3)),
-                Convert.ToInt64(reader.GetValue(4))));
+                Convert.ToInt64(reader.GetValue(4))), reader.GetDateTime(5)));
         }
 
         return items;
@@ -391,7 +403,7 @@ LIMIT 1";
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
         var rows = await ReadWaitingTaskAveragesAsync(serverId, startTime, endTime, bucketMinutes);
-        var everyBucketSingleton = rows.All(r => r.Point.CollectionCount == 1);
+        var everyBucketSingleton = TrendBuckets.OneCollectionPerBucket(rows.Select(r => (r.Point.BucketStart, r.FirstCollectionTime, r.Point.CollectionCount)));
 
         return rows
             .OrderBy(r => r.Point.WaitType, StringComparer.Ordinal)
@@ -406,88 +418,32 @@ LIMIT 1";
     }
 
     /// <summary>
-    /// Blocked session count trend by database. Counts DISTINCT sessions blocked by ANOTHER session, since a parallel query's exchange
-    /// threads wait on their own session (#7577). The count is a per-snapshot gauge, so a bucket takes the rounded AVERAGE of the
-    /// per-collection counts, never their SUM (#4349). Sessions without a database name are a series of their own, and a database
-    /// filter leaves them out (#13802).
+    /// Blocked sessions by database for charting (#4349): <see cref="GetCurrentWaitsBlockedPointsAsync"/>'s average per collection
+    /// (#13858), bucketed to <see cref="TrendBudget.Chart"/>'s point budget per database. When every bucket holds exactly one collection,
+    /// points are stamped at the raw collection time. Sessions without a database name are a series of their own, listed last, and a
+    /// database filter leaves them out (#13802).
     /// </summary>
     public async Task<List<BlockedSessionTrendPoint>> GetBlockedSessionTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
-        using var connection = await OpenConnectionAsync();
-        using var command = connection.CreateCommand();
-
         var (startTime, endTime) = GetTimeRange(hoursBack, fromDate, toDate, asOfUtc);
-        var dbClause = BuildDbInClause(databaseNames, "database_name", 4, out var dbValues);
-        var widthParam = 4 + dbValues.Count;
 
         var windowMinutes = Math.Max(1, (int)Math.Ceiling((endTime - startTime).TotalMinutes));
         var bucketMinutes = TrendBuckets.AutoMinutes(windowMinutes, 1, TrendBudget.Chart.AutoPoints);
 
-        command.CommandText = $@"
-WITH per_collection AS
-(
-    SELECT
-        collection_time,
-        database_name,
-        COUNT(DISTINCT session_id) AS blocked_count
-    FROM v_waiting_tasks
-    WHERE server_id = $1
-    AND   blocking_session_id > 0
-    AND   blocking_session_id <> session_id
-    AND   collection_time > $2
-    AND   collection_time <= $3" + dbClause + $@"
-    GROUP BY
-        collection_time,
-        database_name
-)
-SELECT
-    database_name,
-    GREATEST(time_bucket(to_minutes(CAST(${widthParam} AS INTEGER)), collection_time, {TrendBuckets.OriginSql}), $2) AS bucket_start,
-    ROUND(AVG(blocked_count)) AS blocked_count,
-    MIN(collection_time) AS first_collection_time,
-    COUNT(*) AS collection_count
-FROM per_collection
-GROUP BY
-    database_name, 2
-ORDER BY
-    database_name, 2";
+        var rows = await ReadBlockedSessionAveragesAsync(serverId, startTime, endTime, databaseNames, bucketMinutes);
+        var everyBucketSingleton = TrendBuckets.OneCollectionPerBucket(rows.Select(r => (r.Point.BucketStart, r.FirstCollectionTime, r.Point.CollectionCount)));
 
-        command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = startTime });
-        command.Parameters.Add(new DuckDBParameter { Value = endTime });
-        foreach (var db in dbValues)
-            command.Parameters.Add(new DuckDBParameter { Value = db });
-        command.Parameters.Add(new DuckDBParameter { Value = bucketMinutes });
-
-        var rows = new List<(string DatabaseName, DateTime BucketStart, DateTime FirstCollectionTime, int BlockedCount)>();
-        var everyBucketSingleton = true;
-
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            if (Convert.ToInt64(reader.GetValue(4)) != 1)
+        return rows
+            .OrderBy(r => r.Point.DatabaseName == BlockedSessionDatabase.Unknown)
+            .ThenBy(r => r.Point.DatabaseName, StringComparer.Ordinal)
+            .ThenBy(r => r.Point.BucketStart)
+            .Select(r => new BlockedSessionTrendPoint
             {
-                everyBucketSingleton = false;
-            }
-
-            rows.Add((
-                reader.IsDBNull(0) ? BlockedSessionDatabase.Unknown : reader.GetString(0),
-                reader.GetDateTime(1),
-                reader.GetDateTime(3),
-                reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2))));
-        }
-
-        var items = new List<BlockedSessionTrendPoint>();
-        foreach (var row in rows)
-        {
-            items.Add(new BlockedSessionTrendPoint
-            {
-                CollectionTime = everyBucketSingleton ? row.FirstCollectionTime : row.BucketStart,
-                DatabaseName = row.DatabaseName,
-                BlockedCount = row.BlockedCount
-            });
-        }
-        return items;
+                CollectionTime = everyBucketSingleton ? r.FirstCollectionTime : r.Point.BucketStart,
+                DatabaseName = r.Point.DatabaseName,
+                BlockedCount = r.Point.AvgBlockedCount
+            })
+            .ToList();
     }
 }
 
@@ -526,5 +482,6 @@ public class BlockedSessionTrendPoint
 {
     public DateTime CollectionTime { get; set; }
     public string DatabaseName { get; set; } = "";
-    public int BlockedCount { get; set; }
+    /// <summary>The average per collection of the bucket, so it can be a fraction.</summary>
+    public double BlockedCount { get; set; }
 }
