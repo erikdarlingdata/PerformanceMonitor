@@ -247,22 +247,24 @@ VALUES ($1, $2, $3, 'trend-seven-days', '{group}', '{replica}', '{replicaRole}',
     [InlineData("SECONDARY", null, "SECONDARY", "SECONDARY", "Secondary", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY")]
     public Task AForwarderOfADistributedGroup_IsJudgedAsASecondary(
         string? local, string? other, string linkBefore, string? linkNow, string role, string inventoryVerdict, string verdict) =>
-        AssertGroupRolesAsync(local, other, [240, 10], linkBefore, linkNow, local == "SECONDARY" ? "Secondary" : "Primary", role, inventoryVerdict, verdict);
+        AssertGroupRolesAsync(local, other, [240, 10], linkBefore, linkNow, null, local == "SECONDARY" ? "Secondary" : "Primary", role, inventoryVerdict, verdict);
 
     /// <summary>#13879: the group snapshots stop and the link snapshots go on, the newest nine minutes ago. A group that was primary more than an hour
-    /// before that link says nothing about now, one of the last hour does.</summary>
+    /// before that link says nothing about now, one of the last hour does,
+    /// and so does a group that is the primary in that link snapshot.</summary>
     [Theory]
-    [InlineData("PRIMARY", null, 240, "PRIMARY", "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_ROLE_CHANGED")]
-    [InlineData("SECONDARY", "PRIMARY", 240, null, "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_ROLE_CHANGED")]
-    [InlineData("SECONDARY", "PRIMARY", 30, null, "Primary", "RIGHT_SIZED", "RIGHT_SIZED")]
-    [InlineData("SECONDARY", null, 240, null, "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY")]
+    [InlineData("PRIMARY", null, 240, "PRIMARY", null, "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_ROLE_CHANGED")]
+    [InlineData("SECONDARY", "PRIMARY", 240, null, null, "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_ROLE_CHANGED")]
+    [InlineData("SECONDARY", "PRIMARY", 30, null, null, "Primary", "RIGHT_SIZED", "RIGHT_SIZED")]
+    [InlineData("SECONDARY", null, 240, null, null, "Secondary (distributed group)", "NOT_JUDGED_SECONDARY", "NOT_JUDGED_SECONDARY")]
+    [InlineData("PRIMARY", "PRIMARY", 240, null, "PRIMARY", "Primary", "RIGHT_SIZED", "RIGHT_SIZED")]
     public Task AForwarderWhoseGroupSnapshotsStopped_IsNotJudgedByTheOldOnes(
-        string local, string? other, int groupMinutesBack, string? linkBefore, string role, string inventoryVerdict, string verdict) =>
-        AssertGroupRolesAsync(local, other, [groupMinutesBack], linkBefore, "SECONDARY", "Primary", role, inventoryVerdict, verdict);
+        string local, string? other, int groupMinutesBack, string? linkBefore, string? otherLink, string role, string inventoryVerdict, string verdict) =>
+        AssertGroupRolesAsync(local, other, [groupMinutesBack], linkBefore, "SECONDARY", otherLink, "Primary", role, inventoryVerdict, verdict);
 
     /// <summary><paramref name="liveRole"/> is what the inventory's own read of the server says now: the role in the local group.</summary>
     private async Task AssertGroupRolesAsync(
-        string? local, string? other, int[] groupMinutesBack, string? linkBefore, string? linkNow, string liveRole, string role, string inventoryVerdict, string verdict)
+        string? local, string? other, int[] groupMinutesBack, string? linkBefore, string? linkNow, string? otherLink, string liveRole, string role, string inventoryVerdict, string verdict)
     {
         using var duckDb = new DuckDbInitializer(Path.Combine(_dir, "forwarder.duckdb"));
         await duckDb.InitializeFromTemplateAsync();
@@ -287,12 +289,12 @@ INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server
 VALUES ($1, $2, $3, 'trend-seven-days', '{group}', 'one', '{groupRole}', true)", nowUtc.AddMinutes(-minutesBack));
             }
         }
-        foreach (var (minutesBack, link) in new[] { (239, linkBefore), (9, linkNow) })
+        foreach (var (minutesBack, group, link) in new[] { (239, "AG", linkBefore), (9, "AG", linkNow), (9, "other", otherLink) })
         {
             if (link is null) continue;
             await ExecAsync(duckDb, $@"
 INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local)
-VALUES ($1, $2, $3, 'trend-seven-days', 'dag', 'AG', '{link}', true)", nowUtc.AddMinutes(-minutesBack));
+VALUES ($1, $2, $3, 'trend-seven-days', 'dag', '{group}', '{link}', true)", nowUtc.AddMinutes(-minutesBack));
         }
 
         var data = new LocalDataService(duckDb);

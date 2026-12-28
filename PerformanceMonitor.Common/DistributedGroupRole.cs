@@ -28,7 +28,8 @@ public static class DistributedGroupRole
     /// or SECONDARY, the group's name in lower case, the link rows from an hour before the window on.
     /// </summary>
     /// <remarks>A snapshot takes the newest link row before it, else the first one after it, each within an hour. With none its role stands.
-    /// A group can be in two distributed groups: it is read-only when it is the secondary in one, and MAX is SECONDARY then.</remarks>
+    /// A group can be in two distributed groups: it is read-only when it is the secondary in one, and MAX is SECONDARY then.
+    /// Link snapshots more than an hour after the last group snapshot give the role themselves (#13879).</remarks>
     public const string RoleRowsCtes = @"
 dag_roles AS (
     SELECT collection_time, ag, MAX(role_desc) AS role_desc
@@ -74,6 +75,11 @@ forwarder_rows AS (
               WHEN time_after <= collection_time + INTERVAL '1 hour' THEN role_after
           END = 'SECONDARY'
 ),
+dag_role_rows AS (
+    SELECT collection_time, MIN(role_desc) AS role
+    FROM dag_roles
+    GROUP BY collection_time
+),
 ag_role_rows AS (
     SELECT a.collection_time, MIN(CASE WHEN f.ag IS NULL THEN a.role_desc ELSE 'SECONDARY' END) AS role
     FROM ag_local AS a
@@ -81,10 +87,9 @@ ag_role_rows AS (
       ON  f.collection_time = a.collection_time
       AND f.ag = a.ag
     GROUP BY a.collection_time
-),
-dag_role_rows AS (
-    SELECT collection_time, MAX(role_desc) AS role
-    FROM dag_roles
-    GROUP BY collection_time
+    UNION ALL
+    SELECT l.collection_time, l.role
+    FROM dag_role_rows AS l
+    WHERE l.collection_time > (SELECT MAX(collection_time) FROM ag_local) + INTERVAL '1 hour'
 )";
 }

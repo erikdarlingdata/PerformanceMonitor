@@ -267,7 +267,8 @@ WHERE s.server_id <> 0";
 
     /// <summary>#13748: the role of a primary that is a secondary through a distributed group (<see cref="DistributedGroupRole"/>), after
     /// <see cref="NewestAgRoleJoin"/>. The newest link snapshot decides, when it is no more than an hour older than the row the role comes from.
-    /// A local primary group that is not the secondary of a distributed group leaves the server a primary.</summary>
+    /// A local primary group that is not the secondary of a distributed group leaves the server a primary, unless that group snapshot is more
+    /// than an hour older than the link snapshot (#13879). So does a local group that is only the primary in the link snapshot itself.</summary>
     internal const string DagForwarderJoin = @"LEFT JOIN LATERAL (
     SELECT '" + DistributedGroupRole.SecondaryRole + @"' AS ag_replica_role
     FROM (
@@ -279,13 +280,17 @@ WHERE s.server_id <> 0";
         AND   n.role_desc IN ('PRIMARY', 'SECONDARY')
     ) AS link
     WHERE COALESCE(ag_role.ag_replica_role, props.ag_replica_role) = 'Primary'
-    AND   EXISTS (
-        SELECT 1
-        FROM dag_link_states AS f
-        WHERE f.server_id = props.server_id
-        AND   f.collection_time = link.taken
-        AND   f.is_local
-        AND   f.role_desc = 'SECONDARY')
+    AND   (
+        SELECT MIN(r.role_desc)
+        FROM (
+            SELECT MAX(f.role_desc) AS role_desc
+            FROM dag_link_states AS f
+            WHERE f.server_id = props.server_id
+            AND   f.collection_time = link.taken
+            AND   f.is_local
+            AND   f.role_desc IN ('PRIMARY', 'SECONDARY')
+            GROUP BY lower(f.member_ag_name)
+        ) AS r) = 'SECONDARY'
     AND   NOT EXISTS (
         SELECT 1
         FROM ag_replica_states AS g
@@ -296,6 +301,7 @@ WHERE s.server_id <> 0";
             WHERE x.server_id = props.server_id
             AND   x.collection_time >= props.collection_time - INTERVAL '1 hour'
             AND   x.is_local))
+        AND   g.collection_time >= link.taken - INTERVAL '1 hour'
         AND   g.is_local
         AND   g.role_desc = 'PRIMARY'
         AND   NOT EXISTS (
