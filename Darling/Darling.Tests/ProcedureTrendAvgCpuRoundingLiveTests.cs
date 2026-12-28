@@ -56,9 +56,9 @@ public sealed class ProcedureTrendAvgCpuRoundingLiveTests
         });
     }
 
-    /// <summary>#13646: a query of 3 microseconds per execution is 0 at two places. The web draws its average, MCP rounds it.</summary>
+    /// <summary>#13646: a query of 3 microseconds per execution is 0 at two places. The web draws its average, MCP keeps two digits of it (#13856).</summary>
     [Fact]
-    public async Task AFastQuery_IsNotZeroOnTheWeb()
+    public async Task AFastQuery_IsNotZero()
     {
         await WithSeededStoreAsync(async (source, ct) =>
         {
@@ -73,7 +73,7 @@ public sealed class ProcedureTrendAvgCpuRoundingLiveTests
                     return ((double)point["avg_cpu_ms"]!, (double)point["avg_elapsed_ms"]!);
                 }
 
-                Assert.Equal((0, 0), await AveragesAsync(McpResponseBudget.DefaultBytes));
+                Assert.Equal((0.003, 0.004), await AveragesAsync(McpResponseBudget.DefaultBytes));
                 var web = await AveragesAsync(null);
                 Assert.Equal(0.003004, web.Cpu, 9);
                 Assert.Equal(0.004004, web.Elapsed, 9);
