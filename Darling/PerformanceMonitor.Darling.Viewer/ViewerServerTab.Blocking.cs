@@ -668,7 +668,7 @@ public partial class ViewerServerTab
         if (data.Count == 0)
             DeadlockSlicer.ShowEmpty(emptyNote ?? NoDeadlocksText);
         else
-            DeadlockSlicer.LoadData(data, "Deadlocks", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs, StripStoredStart(coverageStart, startUtc));
+            DeadlockSlicer.LoadData(data, DeadlockScopeNote.StripLabel(SelectedDatabaseFilter is not null), startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc), runs, StripStoredStart(coverageStart, startUtc));
     }
 
     /// <summary>The slicer sends UTC bounds; the viewer's reads take naive UTC directly (no clock shift).</summary>

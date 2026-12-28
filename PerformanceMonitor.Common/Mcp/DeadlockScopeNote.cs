@@ -20,6 +20,9 @@ public static class DeadlockScopeNote
     /// <summary>The line on a desktop sub-tab that charts deadlocks.</summary>
     public const string Screen = "Deadlocks here cover every database on this server: the database filter does not limit them.";
 
+    /// <summary>The label of the time strip above the Deadlocks list. The database filter limits the list and not the strip.</summary>
+    public static string StripLabel(bool databaseChosen) => databaseChosen ? "Deadlocks (all databases)" : "Deadlocks";
+
     /// <summary>The answer's note, or null when no database is chosen or the deadlock series has no rows.</summary>
     public static string? ForAnswer(bool databaseChosen, int deadlockRows) => databaseChosen && deadlockRows > 0 ? Answer : null;
 

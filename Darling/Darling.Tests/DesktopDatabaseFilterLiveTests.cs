@@ -552,6 +552,10 @@ public sealed class DesktopDatabaseFilterTabLiveTests
                 "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb, target_server_memory_mb, total_server_memory_mb, buffer_pool_mb) VALUES ($1, $2, $3, $4, 16000, 8000, 12000, 12000, 8000)",
                 CollectionIdGenerator.Next(), Naive(now.AddMinutes(-5)), ServerId, ServerName);
 
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml) VALUES ($1, $2, $3, $4, $2, '<deadlock/>')",
+                CollectionIdGenerator.Next(), Naive(now.AddMinutes(-5)), ServerId, ServerName);
+
             var server = new DarlingServer(ServerId, ServerName, ServerName, isEnabled: true, sqlMajorVersion: 16);
             var unfilteredStore = new ViewerServerStore(Path.Combine(storeDir, "unfiltered.json"));
             var filteredStore = new ViewerServerStore(Path.Combine(storeDir, "filtered.json"));
@@ -617,6 +621,10 @@ public sealed class DesktopDatabaseFilterTabLiveTests
                                 Assert.Equal(expected, shown.Text);
                                 Assert.Equal(expected.Length == 0 ? Visibility.Collapsed : Visibility.Visible, shown.Visibility);
                             }
+
+                            /* The strip above the Deadlocks list counts every database, so its own label says so. */
+                            Assert.Equal(DeadlockScopeNote.StripLabel(ReferenceEquals(store, filteredStore)),
+                                ((TextBlock)Named<FrameworkElement>(blockingTab, "DeadlockSlicer").FindName("MetricLabel")).Text);
                         }
                         finally
                         {

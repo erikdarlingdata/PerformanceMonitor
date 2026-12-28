@@ -1913,7 +1913,7 @@ public partial class ServerTab : UserControl
             else
             {
                 mine?.TakeStrip();
-                DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
+                DeadlockSlicer.LoadData(data, PerformanceMonitor.Common.DeadlockScopeNote.StripLabel(SelectedDatabaseFilter is not null), slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
             }
 
             if (mine?.GridNeedsWholeRange(DeadlockSlicer.IsNarrowed) == true)

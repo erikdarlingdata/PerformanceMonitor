@@ -555,7 +555,9 @@ WITH file_totals AS (
     [InlineData(false)]
     public async Task TheBlockingSubTabsThatChartDeadlocks_SayThatTheSavedFilterDoesNotLimitThem(bool filtered)
     {
-        await SeedForTheTabsAsync();
+        var serverId = await SeedForTheTabsAsync();
+        await ExecAsync(@"INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml)
+            VALUES ($1, $2, $3, 'Srv', $2, '<deadlock/>')", _nextId++, Minute(5), serverId);
 
         OnTheUiThread(async () =>
         {
@@ -578,6 +580,10 @@ WITH file_totals AS (
                     Assert.Equal(expected, shown.Text);
                     Assert.Equal(expected.Length == 0 ? Visibility.Collapsed : Visibility.Visible, shown.Visibility);
                 }
+
+                /* The strip above the Deadlocks list counts every database, so its own label says so. */
+                Assert.Equal(PerformanceMonitor.Common.DeadlockScopeNote.StripLabel(filtered),
+                    ((TextBlock)Named<FrameworkElement>(tab, "DeadlockSlicer").FindName("MetricLabel")).Text);
             }
             finally
             {
