@@ -492,11 +492,8 @@ public partial class ServerTab : UserControl
             /* #8647: when this read is the first half of a split Full replay, the chrome half that follows words the status line,
                so it needs to know which Overview lanes this read could not read. */
             _tabHalfFailedReads = ct.IsCancellationRequested ? null : failedReads;
-            /* A tab switch writes no "Last refresh" stamp, but an Overview lane that did not read is still named on the status
-               line. A superseded pass leaves the line to its replay. */
-            if (failedReads is not null && !ct.IsCancellationRequested)
-                ShowReadError(failedReads);
-            else if (!ct.IsCancellationRequested && !ReadFailedSince(errorBefore))
+            /* A tab switch writes no "Last refresh" stamp. A superseded pass leaves the line to its replay. */
+            if (failedReads is null && !ct.IsCancellationRequested && !ReadFailedSince(errorBefore))
                 ClearReadError();
             return;
         }
@@ -603,15 +600,13 @@ public partial class ServerTab : UserControl
 
     /// <summary>
     /// A hidden server tab skips the heavy sub-tab refresh and marks it dirty, so the sub-tab refreshes when the tab is
-    /// selected again (IsVisibleChanged). Puts the reads that failed on the status line and returns them, otherwise null.
+    /// selected again (IsVisibleChanged). Returns the reads that failed, otherwise null.
     /// </summary>
     private async Task<string?> RefreshVisibleTabIfShownAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
         if (IsVisible)
         {
-            var failedReads = await RefreshVisibleTabAsync(hoursBack, fromDate, toDate, ct);
-            if (failedReads is not null && !ct.IsCancellationRequested) ShowReadError(failedReads);
-            return failedReads;
+            return await RefreshVisibleTabAsync(hoursBack, fromDate, toDate, ct);
         }
 
         _refreshPendingWhileHidden = true;
@@ -726,7 +721,7 @@ public partial class ServerTab : UserControl
     /// #11757: a Refresh and a range pick stamp it too, so the load they start is written with <paramref name="starter"/> named.</summary>
     private void StampFirstLoadPick(LoadStarter starter = LoadStarter.TabPick) => FirstLoad.Pick(CurrentFirstLoadKey().Key, starter);
 
-    /// <summary>Reads the tab now showing. Returns the Overview lane reads that failed, named for the status line, and otherwise null.</summary>
+    /// <summary>Reads the tab now showing. Puts the reads that failed on the status line and returns them, otherwise null.</summary>
     private async System.Threading.Tasks.Task<string?> RefreshVisibleTabAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct = default)
     {
         var passStartedAt = FirstLoad.Timestamp();
@@ -793,6 +788,8 @@ public partial class ServerTab : UserControl
             return 0;
         }, () => ct.IsCancellationRequested, passStartedAt, timerPass: _passFromTimer), async () =>
         {
+            /* #13796: before the next await, in which a pick can draw good rows and clear the line. */
+            if (failedReads is not null) ShowReadError(failedReads);
             /* #8647: a read that ended without being superseded has had its say; whatever still says "Loading..." never got an answer. */
             ResolveFirstPaintLoading();
             ApplyNothingCollectedNote();

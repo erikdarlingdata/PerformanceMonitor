@@ -652,17 +652,32 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         await UntilAsync(() => Says() == gridFailed);
         Assert.Null(comparison.ItemsSource);
 
+        /* A pick that fails under a newer load leaves the "Loading..." to that load. */
+        Pick(Day.AddHours(1), hours: 6);
+        var older = gridReads[^1];
+        load = Load();
+        older.SetException(new InvalidOperationException("grid"));
+        await UntilAsync(() => strips.Count == 3);
+        await SettleAsync();
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
+        reads = gridReads.Count;
+        AnswerStrip();
+        await UntilAsync(() => gridReads.Count > reads);
+        gridReads[^1].SetResult(Rows());
+        await AnswerComparisonAsync(7);
+        await load;
+
         /* So is the same range of another database. */
         Pick(Day);
         gridReads[^1].SetResult(Rows());
-        await AnswerComparisonAsync(7);
+        await AnswerComparisonAsync(8);
         Pick(Day.AddHours(2));
         ((HashSet<string>)typeof(ServerTab).GetField("_selectedDatabases", Private)!.GetValue(tab)!).Add("other");
 
         /* The pick was made for the databases before, so its answer starts no comparison. */
         gridReads[^1].SetResult(Rows());
         await SettleAsync();
-        Assert.Equal((7, loading, null), (comparisons.Count, Says(), comparison.ItemsSource));
+        Assert.Equal((8, loading, null), (comparisons.Count, Says(), comparison.ItemsSource));
 
         /* The strip on screen is of the databases before, so the next pick waits for the load of the new ones (#13796). */
         reads = gridReads.Count;
@@ -670,17 +685,27 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(reads, gridReads.Count);
         load = Load();
         Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
-        await UntilAsync(() => strips.Count == 3);
+        await UntilAsync(() => strips.Count == 4);
         AnswerStrip();
         await UntilAsync(() => gridReads.Count > reads);
         gridReads[^1].SetResult(Rows());
-        await AnswerComparisonAsync(8);
+        await AnswerComparisonAsync(9);
         await load;
 
         /* Compare is switched off with rows on screen. */
         compareTo.SelectedIndex = 0;
         Pick(Day);
         Assert.Equal((null, true), (Says(), ShowsPlainGrid()));
+
+        /* "Apply to All" while this server tab is not shown: the rows of the older range do not wait for the tab to be shown. */
+        compareTo.SelectedIndex = 1;
+        Pick(Day);
+        gridReads[^1].SetResult(Rows());
+        await AnswerComparisonAsync(10);
+        ((TabControl)tab.FindName("MainTabControl")).SelectedIndex = ServerTab.QueriesTabIndex;
+        Assert.True(comparison.HasItems);
+        tab.SetTimeRange(TimeRangeSpec.FixedRange(Day.AddDays(2), Day.AddDays(3)));
+        Assert.Equal((loading, null), (Says(), comparison.ItemsSource));
 
         async Task AnswerComparisonAsync(int count)
         {

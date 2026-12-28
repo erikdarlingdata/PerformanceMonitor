@@ -404,8 +404,8 @@ public partial class ServerTab : UserControl
         _failedStripText = failure;
         /* The grid's text gives way to this one, which can still say that nothing ran. */
         EmptyMessageOf(subTab).Visibility = Visibility.Collapsed;
-        /* A comparison in the grid's place says it there. One of a newer choice is loading already (#13800). */
-        if (comparison is { Panel.IsShown: true } begun && begun.Choice == CurrentComparisonChoice)
+        /* A comparison in the grid's place says it there. One that waits has its answer from FailComparison, or belongs to a newer load (#13800). */
+        if (comparison is { Panel: { IsShown: true, IsWaiting: false } } begun && begun.Choice == CurrentComparisonChoice)
         {
             _loads.Claim(begun.Surface);
             begun.Panel.Fail(failure);
