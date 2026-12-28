@@ -328,6 +328,16 @@ internal static class TrendPayloads
                 new { collected_wait_types = collectedWaitTypes });
         }
 
+        /* A first sample, and the one after a restart, has nothing before it to measure from (#13821). */
+        if (unwatched is null && collectedWaitTypes.Contains(waitType.Trim()))
+        {
+            return McpHelpers.Status(
+                "empty",
+                $"No trend data for wait type '{waitType}' in the last {hoursBack}h. It was collected in this window, but no collection has a measured interval: " +
+                "a rate needs an earlier collection to compare with, and a restart starts over.",
+                new { collected_wait_types = collectedWaitTypes });
+        }
+
         return McpHelpers.Status(
             "empty",
             unwatched is null

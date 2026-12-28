@@ -252,6 +252,7 @@ public partial class ServerTab : UserControl
         grantPlot.LegendText = "Memory Grants";
         grantPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("MemoryGrants"));
         ChartStyle.StyleScatter(grantPlot);
+        if (grantData.Count == 0) PerformanceMonitor.Ui.ChartAxisStart.Baseline(grantPlot);
         _memoryHover?.Add(grantPlot, "Memory Grants");
 
         MemoryChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
@@ -405,7 +406,6 @@ public partial class ServerTab : UserControl
 
         /* Settled before the bars are placed, because an hour's slot is its part of the axis (#13512). */
         var axisStart = ChartAxisStart.XStartWith(xMin, xMax, ServerDataStartUtc, pressureRows.Count > 0 ? pressureRows[0].SampleTime : null);
-        var hoverTimes = new Dictionary<double, double>();
 
         bool hasData = false;
         int maxBarCount = 0;
@@ -418,6 +418,7 @@ public partial class ServerTab : UserControl
                 GetPickerZone(),
                 DateTime.FromOADate(axisStart),
                 rangeEnd);
+            var hoverTimes = MemoryPressureBars.HourByPosition(hours);
 
             var sqlMediumColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureMedium"));
             var sqlSevereColor = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("SqlPressureSevere"));
@@ -438,8 +439,6 @@ public partial class ServerTab : UserControl
                 double sqlX = h.SqlStackPosition;
                 double osX = h.OsStackPosition;
                 double barSize = h.BarSize;
-                hoverTimes[sqlX] = h.HoverTime(sqlX);
-                hoverTimes[osX] = h.HoverTime(osX);
 
                 if (sqlMedium > 0)
                     sqlMediumBars.Add(new ScottPlot.Bar { Position = sqlX, ValueBase = 0, Value = sqlMedium, Size = barSize, FillColor = sqlMediumColor, LineWidth = 0 });
