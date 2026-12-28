@@ -632,7 +632,8 @@ internal static class DarlingQueryHeatmapReader
             """;
 
     /// <summary>
-    /// #13812: names cells by the first of their ranked hashes whose text is no WAITFOR shell. A hash without a stored text counts as none.
+    /// #13812: names cells by the first of their ranked hashes whose text is no WAITFOR shell. A hash without a stored text counts as none,
+    /// and so does one $5 marks as unknown: its newest text can be another statement's.
     /// $1 server_id, $4 the hashes of all cells one after the other in rank order, $2 and $3 each cell's first and last place in $4 (from 1).
     /// A text is read only when every hash before it in the cell is a shell.
     /// </summary>
@@ -645,7 +646,7 @@ internal static class DarlingQueryHeatmapReader
                 FROM (SELECT g.place FROM generate_series(c.first_place, c.last_place) AS g(place) ORDER BY g.place OFFSET 0) AS p
                 CROSS JOIN LATERAL (SELECT ($4::text[])[p.place] AS query_hash OFFSET 0) AS h
                 LEFT JOIN LATERAL
-            {NewestTextLateral("h.query_hash", "")} AS l ON TRUE
+            {NewestTextLateral("h.query_hash", "AND   ($5::boolean[])[p.place]")} AS l ON TRUE
                 CROSS JOIN LATERAL
                 (
                     SELECT COALESCE(l.query_text, (SELECT d.query_text FROM query_text_dim AS d WHERE d.digest = l.query_text_digest)) AS query_text
@@ -819,7 +820,7 @@ internal static class DarlingQueryHeatmapReader
         HeatmapRollupPlan plan, List<RawCell> cells, CancellationToken cancellationToken)
     {
         var open = Enumerable.Range(0, cells.Count)
-            .Where(i => cells[i] is { Preview: { } text, Hashes.Length: > 1 } && WaitForText.StartsWithWaitFor(text))
+            .Where(i => cells[i] is { Preview: { } text, Hashes.Length: > 1 } && !QueryHashIdentity.IsUnknown(cells[i].Hash) && WaitForText.StartsWithWaitFor(text))
             .ToDictionary(i => i, i => cells[i].Hashes![1..]);
         await NameAsync();
 
@@ -866,6 +867,7 @@ internal static class DarlingQueryHeatmapReader
             command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = lastPlaces.Select((end, i) => end - asked[i].Value.Length + 1).ToArray() });
             command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = lastPlaces });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = asked.SelectMany(o => o.Value).ToArray() });
+            command.Parameters.Add(new NpgsqlParameter<bool[]> { TypedValue = asked.SelectMany(o => o.Value).Select(h => !QueryHashIdentity.IsUnknown(h)).ToArray() });
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {

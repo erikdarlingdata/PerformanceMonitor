@@ -144,6 +144,8 @@ public sealed class QueryTrendBucketingToolTests : IClassFixture<SharedDuckDbFix
         var point = Assert.Single(root.GetProperty("trend").EnumerateArray());
         Assert.Equal(0.002, point.GetProperty("cpu_ms").GetDouble(), 9);
         Assert.Equal(0.004, point.GetProperty("elapsed_ms").GetDouble(), 9);
+        Assert.Equal(0.002, point.GetProperty("avg_cpu_ms").GetDouble(), 9);
+        Assert.Equal(0.004, point.GetProperty("avg_elapsed_ms").GetDouble(), 9);
     }
 
     /// <summary>

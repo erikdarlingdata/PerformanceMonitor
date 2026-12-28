@@ -1621,7 +1621,7 @@ public sealed partial class ViewerDataService
             GROUP BY database_name, query_hash
             /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut are kept in one order
                on every read, and the table read and the raw read keep the same ones. */
-            ORDER BY SUM(exec_count) DESC, query_hash, database_name
+            ORDER BY SUM(exec_count) DESC, query_hash COLLATE "C" NULLS FIRST, database_name COLLATE "C" NULLS FIRST
             LIMIT 100
         ),
         top_baseline AS (
@@ -1630,7 +1630,7 @@ public sealed partial class ViewerDataService
             GROUP BY database_name, query_hash
             /* #11493: query_hash and database_name break a tie on the count, so two statements equal at the cut are kept in one order
                on every read, and the table read and the raw read keep the same ones. */
-            ORDER BY SUM(exec_count) DESC, query_hash, database_name
+            ORDER BY SUM(exec_count) DESC, query_hash COLLATE "C" NULLS FIRST, database_name COLLATE "C" NULLS FIRST
             LIMIT 100
         ),
         top_hashes AS (

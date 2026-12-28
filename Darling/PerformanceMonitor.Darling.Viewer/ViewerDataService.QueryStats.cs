@@ -1154,7 +1154,7 @@ public sealed partial class ViewerDataService
             /*TAG:hash:query_hash*/
             AND   delta_execution_count > 0
             GROUP BY query_hash, database_name
-            ORDER BY SUM(delta_execution_count) DESC, query_hash, database_name
+            ORDER BY SUM(delta_execution_count) DESC, query_hash COLLATE "C" NULLS FIRST, database_name COLLATE "C" NULLS FIRST
             LIMIT 100
         ),
         top_baseline AS (
@@ -1166,7 +1166,7 @@ public sealed partial class ViewerDataService
             /*TAG:hash:query_hash*/
             AND   delta_execution_count > 0
             GROUP BY query_hash, database_name
-            ORDER BY SUM(delta_execution_count) DESC, query_hash, database_name
+            ORDER BY SUM(delta_execution_count) DESC, query_hash COLLATE "C" NULLS FIRST, database_name COLLATE "C" NULLS FIRST
             LIMIT 100
         ),
         top_hashes AS (
@@ -1391,8 +1391,8 @@ public sealed partial class ViewerDataService
         var currentSql = ComparisonWindowAggregateSql(table, keys, current, 2, 3, ref next);
         var baselineSql = ComparisonWindowAggregateSql(table, keys, baseline, 4, 5, ref next);
         var keyList = string.Join(", ", keys);
-        /* A tie at the cut has the order of the raw statement: the hash before the database. */
-        var tieOrder = ReferenceEquals(keys, QueryComparisonKeys) ? "query_hash, database_name" : keyList;
+        /* A tie at the cut has the order of the raw statement and of ComparisonTop: the hash before the database, by their bytes. */
+        var tieOrder = ReferenceEquals(keys, QueryComparisonKeys) ? "query_hash COLLATE \"C\" NULLS FIRST, database_name COLLATE \"C\" NULLS FIRST" : keyList;
         string Match(string l, string r) => string.Join("\n                  AND ", keys.Select(k =>
             $"COALESCE({l}.{k}, '') = COALESCE({r}.{k}, '')\n                  AND ({l}.{k} IS NULL) = ({r}.{k} IS NULL)"));
         var selectKeys = string.Join(",\n                   ", keys.Select(k => $"COALESCE(c.{k}, b.{k}) AS {k}"));
