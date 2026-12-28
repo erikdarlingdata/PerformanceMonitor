@@ -1002,6 +1002,9 @@ EXECUTE sys.sp_executesql @sql, N'" + declarations + "', " + arguments + ";",
         /* Every fetched key, captured before anything below or WritePayload advances it, so a store write that fails
            before the rows are stored can hand the baselines back (DeltaBaselineRollbackRows). */
         var rows = new DeltaBaselineRollbackRows<Row>(context, BaselineGroups);
+
+        /* A plan young enough to be credited in full gives up the baseline of an abandoned run, so the next run credits all its work (#13832). */
+        rows.CaptureKeys(fetched.Where(r => r.CacheAgeSeconds < CollectorDeltaCalculator.DefaultMaxGapSeconds).Select(DeltaKey), keepIfNew: false);
         rows.CaptureKeys(fetched.Select(DeltaKey));
 
         /* #12625: before the peek, so a plan cached again is compared with zero. */
