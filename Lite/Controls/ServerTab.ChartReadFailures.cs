@@ -38,7 +38,7 @@ public partial class ServerTab : UserControl
 
     private string LogReadFailure(string what, Exception ex)
     {
-        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of {what} failed: {ex.Message}");
+        AppLogger.Warn("ServerTab", $"[{_server.DisplayName}] The read of {what} failed: {(ex is DuckDB.NET.Data.DuckDBException ? ex.Message : ex.ToString())}");
         return ReadFailedText(what, ex);
     }
 

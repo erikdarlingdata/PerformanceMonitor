@@ -366,6 +366,7 @@ namespace PerformanceMonitor.Ui
         private void NavigateToMonth(DateTime month)
         {
             _awaitingDays = month != FirstOfMonth(DisplayMonth);
+            if (_awaitingDays) ReadFailure = null; // it is the failure of the month before
             DisplayMonth = month; // triggers RebuildCells via the DP callback
             MonthChanged?.Invoke(this, new PerformanceCalendarMonthEventArgs(month));
         }

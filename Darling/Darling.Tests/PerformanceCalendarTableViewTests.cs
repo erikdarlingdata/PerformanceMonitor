@@ -75,6 +75,7 @@ public sealed class PerformanceCalendarTableViewTests
             };
             calendar.MonthChanged += (_, _) =>
             {
+                Assert.Null(calendar.ReadFailure); // the month before does not speak for this one
                 calendar.IsLoading = true;
                 calendar.Days = [];
                 calendar.ReadFailure = "no answer";
