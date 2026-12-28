@@ -1535,6 +1535,62 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     }
 
     /// <summary>
+    /// #13931: the compared window names a database with a skipped range in either period, also one without a row, and stays the same window. A range between
+    /// the periods, or one the backfill has read, names none.
+    /// </summary>
+    [Fact]
+    public async Task ComparedWindow_NamesTheDatabasesWithASkippedRange_InEitherPeriod()
+    {
+        var hour = new DateTime(2026, 9, 20, 16, 0, 0);
+        var pickedEnd = hour.AddMinutes(54);
+        foreach (var daysBack in new[] { 1, 0 })
+        {
+            for (var start = hour.AddDays(-daysBack).AddHours(-6); start < hour.AddDays(-daysBack); start = start.AddHours(1))
+            {
+                await SeedAsync(start.AddMinutes(63), 501, 5001, start.AddMinutes(1), 88, 100, 300, 5, "0xSTEADY", start.Ticks, start, start.AddHours(1));
+            }
+        }
+
+        var service = new LocalDataService(_duckDb);
+        Task<PerformanceMonitor.Common.QueryStoreFinishedIntervals.Window> WindowAsync(string[]? databases = null) =>
+            service.ResolveFinishedQueryStoreWindowAsync(ServerId, pickedEnd.AddHours(-4), pickedEnd, databases, shiftDays: 1);
+
+        var whole = await WindowAsync();
+        Assert.True(whole.HasInterval);
+        Assert.Empty(whole.Skipped);
+        Assert.Equal("", whole.SkippedNote);
+
+        async Task AssertSkippedAsync(string[] expected, string database, DateTime from, DateTime to, string[]? databases = null)
+        {
+            await StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + database, QueryStoreBackfillState.EncodeHole(from, to));
+            var window = await WindowAsync(databases);
+            Assert.Equal(expected, window.Skipped);
+            Assert.Equal(expected.Length > 0, window.SkippedNote.Length > 0);
+            if (databases is null)
+            {
+                Assert.Equal((whole.Start, whole.End), (window.Start, window.End));
+            }
+
+            using (_duckDb.AcquireReadLock())
+            {
+                using var command = (await SeedConnectionAsync()).CreateCommand();
+                command.CommandText = "DELETE FROM collector_state WHERE server_id = $1";
+                command.Parameters.Add(new DuckDBParameter { Value = ServerId });
+                await command.ExecuteNonQueryAsync();
+            }
+
+            Assert.Empty((await WindowAsync(databases)).Skipped);
+        }
+
+        var (inPicked, inBaseline) = (whole.Start.AddMinutes(70), whole.Start.AddDays(-1).AddMinutes(70));
+        await AssertSkippedAsync([Db], Db, inPicked, inPicked.AddMinutes(50));
+        await AssertSkippedAsync([], Db, inPicked, inPicked.AddMinutes(50), ["Other"]);
+        await AssertSkippedAsync([Db], Db, inBaseline, inBaseline.AddMinutes(50));
+        await AssertSkippedAsync([], Db, whole.End.AddDays(-1), whole.Start);
+        await AssertSkippedAsync(["NoRow"], "NoRow", inPicked, inPicked.AddMinutes(50));
+    }
+
+    /// <summary>
     /// #13437: the compared window of a steady query when the interval length changed after the range or between the periods, when the newest run failed to
     /// read its database, and when collection began inside the baseline.
     /// </summary>

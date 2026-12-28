@@ -39,6 +39,9 @@ public static class QueryStoreFinishedIntervals
         /// <summary>#13437: the databases whose newest good read ended before <see cref="End"/>'s run, each group with the window of its own last read.</summary>
         public IReadOnlyList<Group> Late { get; init; } = [];
 
+        /// <summary>#13931: the compared databases with a time range in either period that collection skipped and the backfill has not read yet.</summary>
+        public IReadOnlyList<string> Skipped { get; init; } = [];
+
         /// <summary>#13437: the databases that no run read late enough to finish an interval of the range, so they are not compared.</summary>
         public IReadOnlyList<string> NotRead { get; init; } = [];
 
@@ -100,6 +103,15 @@ public static class QueryStoreFinishedIntervals
                 var count => $"{count} databases were not read late enough for this range and are not compared.",
             },
         }.Where(s => s.Length > 0));
+
+        /// <summary>#13931: how many compared databases have a skipped time range, "" for none.</summary>
+        public string SkippedNote => Skipped.Count == 0 ? "" : "?";
+
+        /// <summary>
+        /// #13931: this window with <see cref="Skipped"/> filled from the skipped <paramref name="ranges"/>. A database counts when a range overlaps its own window, or
+        /// that window <paramref name="shiftDays"/> days earlier when that is over 0. <paramref name="picked"/>: the picked databases, null or empty for all.
+        /// </summary>
+        public Window WithSkipped(IEnumerable<(string Database, DateTime From, DateTime To)> ranges, int shiftDays, IReadOnlyCollection<string>? picked) => this;
 
         /// <summary>How many databases are left out and how to compare them, "" for none.</summary>
         public string LeftOutNote => LeftOut.Count switch

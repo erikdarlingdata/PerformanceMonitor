@@ -116,6 +116,20 @@ internal static class SteadyQueryStoreSeed
                 }).ToList(), server, collectedAt, context, ct);
     }
 
+    /// <summary>#13931: stores the one range that collection skipped for a database, or removes it for null, as the backfill does once it has read it.</summary>
+    internal static async Task SkipAsync(NpgsqlConnection connection, string database, (DateTime From, DateTime To)? range, CancellationToken ct)
+    {
+        var key = QueryStoreBackfillState.HoleKeyPrefix + database;
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collector_state WHERE server_id = $1 AND collector_name = $2 AND state_key = $3",
+            ServerId, QueryStoreBackfillState.StateCollectorName, key);
+        if (range is { } skipped)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.collector_state (server_id, collector_name, state_key, state_value, updated_at) VALUES ($1, $2, $3, $4, $5)",
+                ServerId, QueryStoreBackfillState.StateCollectorName, key, QueryStoreBackfillState.EncodeHole(skipped.From, skipped.To), PickedEnd);
+        }
+    }
+
     /// <summary>#13437: the last interval before the picked end was read halfway only, and the run at <paramref name="newestRun"/> that would have read its rest
     /// failed for the database. The run halfway through it read every database.</summary>
     internal static async Task FailTheLastReadAsync(NpgsqlConnection connection, int intervalMinutes, DateTime newestRun, CancellationToken ct)
