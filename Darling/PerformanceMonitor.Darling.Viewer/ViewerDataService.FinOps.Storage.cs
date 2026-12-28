@@ -262,16 +262,16 @@ LIMIT $3";
     /// Object-growth heatmap data for one database (#1138): the ranked top-N summary rows and the long-form daily reserved-MB samples.
     /// Each sample's Day is one calendar day of <paramref name="dayZone"/> (<see cref="DisplayDayZoneAsync"/>), the clock the rest of the page uses.
     /// </summary>
-    public async Task<(List<ObjectSizeGrowthRow> Objects, List<FinOpsObjectDaySample> Samples)> GetObjectGrowthHeatmapDataAsync(
-        int serverId, string databaseName, TimeZoneInfo dayZone, int daysBack = 30, int topN = 20, CancellationToken cancellationToken = default)
+    public async Task<ObjectGrowthHeatmap<ObjectSizeGrowthRow>> GetObjectGrowthHeatmapDataAsync(
+        int serverId, string databaseName, TimeZoneInfo dayZone, int daysBack = 30, int topN = ObjectGrowthText.TopObjects, CancellationToken cancellationToken = default)
     {
         var nowUtc = DateTime.UtcNow;
         var windowStart = DateTime.SpecifyKind(nowUtc.AddDays(-daysBack), DateTimeKind.Unspecified);
 
-        var (objects, samples) = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(
-            _dataSource, serverId, databaseName, windowStart, DisplayDays(windowStart, nowUtc, dayZone), topN,
+        var read = await DarlingFinOpsStorageGrowthReader.GetObjectGrowthHeatmapDataAsync(
+            _dataSource, serverId, databaseName, windowStart, daysBack, DisplayDays(windowStart, nowUtc, dayZone), topN,
             ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-        return (objects.Select(o => ObjectSizeGrowthRow.From(o, databaseName)).ToList(), samples);
+        return new(read.Objects.Select(o => ObjectSizeGrowthRow.From(o, databaseName)).ToList(), read.Samples, read.GrowthFrom, read.GrowthTo);
     }
 
     /// <summary>The index-detail SQL; lives in <see cref="DarlingFinOpsStorageGrowthReader"/>.</summary>

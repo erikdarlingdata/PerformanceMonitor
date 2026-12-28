@@ -120,6 +120,8 @@ function databaseNotice(s) {
 function objectNotice(s) {
   let text = "Top " + (s.rows || []).length + " objects by growth over the last " + (s.window_days ?? "?") + " days";
   text += s.truncated ? "; more exist." : ".";
+  // Null with one snapshot only: there is no growth to explain.
+  if (s.growth_from && s.growth_to) text += " Growth is measured from " + localTime(s.growth_from) + " to " + localTime(s.growth_to) + ".";
   return text;
 }
 

@@ -62,6 +62,7 @@ public partial class FinOpsTab
         [ObjectGrowthDetailGrid] = new(ObjectGrowthNoDataMessage, StorageCount(StorageDrillLevel.Objects), () =>
         {
             ObjectGrowthDetailGrid.ItemsSource = null;
+            HideNote(ObjectGrowthSpan);
             EmptyObjectHeatmap();
         }),
         [ObjectIndexDetailGrid] = new(ObjectIndexNoDataMessage, StorageCount(StorageDrillLevel.Indexes), () => ObjectIndexDetailGrid.ItemsSource = null),
