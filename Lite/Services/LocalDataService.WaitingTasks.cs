@@ -441,7 +441,8 @@ ORDER BY
     /// <summary>
     /// Blocked session count trend by database. Counts DISTINCT sessions blocked by ANOTHER session, since a parallel query's exchange
     /// threads wait on their own session (#7577). The count is a per-snapshot gauge, so a bucket takes the rounded AVERAGE of the
-    /// per-collection counts, never their SUM (#4349).
+    /// per-collection counts, never their SUM (#4349). Sessions without a database name are a series of their own, and a database
+    /// filter leaves them out (#13802).
     /// </summary>
     public async Task<List<BlockedSessionTrendPoint>> GetBlockedSessionTrendAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, IReadOnlyList<string>? databaseNames = null, DateTime? asOfUtc = null)
     {
@@ -468,7 +469,6 @@ WITH per_collection AS
     AND   blocking_session_id <> session_id
     AND   collection_time > $2
     AND   collection_time <= $3" + dbClause + $@"
-    AND   database_name IS NOT NULL
     GROUP BY
         collection_time,
         database_name
@@ -504,7 +504,7 @@ ORDER BY
             }
 
             rows.Add((
-                reader.IsDBNull(0) ? "" : reader.GetString(0),
+                reader.IsDBNull(0) ? PerformanceMonitor.Ui.BlockedSessionsEmptyText.UnknownDatabase : reader.GetString(0),
                 reader.GetDateTime(1),
                 reader.GetDateTime(3),
                 reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2))));

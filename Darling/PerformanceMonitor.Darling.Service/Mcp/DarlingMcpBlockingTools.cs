@@ -1087,7 +1087,7 @@ public sealed class DarlingMcpBlockingTools
     /// <c>DATE_TRUNC('minute', ...)</c>; the replies state it so the page's zero fill needs no guess.</summary>
     internal const int TrendBucketMinutes = 1;
 
-    private static IEnumerable<object> CoveredJson(List<DarlingBlockingTrendReader.CoveredRange> covered) =>
+    internal static IEnumerable<object> CoveredJson(List<DarlingBlockingTrendReader.CoveredRange> covered) =>
         covered.Select(c => new { start = McpHelpers.FormatUtcInstant(c.Start), end = McpHelpers.FormatUtcInstant(c.End) });
 
     [DarlingToolAccess(ToolAccess.Read)]

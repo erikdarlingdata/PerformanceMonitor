@@ -135,9 +135,10 @@ public sealed partial class ViewerDataService
         (hasBlocking ? null : (await JudgeWatchedRangeAsync(serverId, "blocked_process_report", "dmv_blocking_snapshot", startUtc, endUtc, formatTime)).Sentence,
          hasDeadlocks ? null : (await JudgeWatchedRangeAsync(serverId, "deadlocks", null, startUtc, endUtc, formatTime)).Sentence);
 
-    /// <summary><see cref="BlockingStatsUnwatchedAsync"/> for the two Current Waits charts, which both read <c>waiting_tasks</c>.</summary>
+    /// <summary><see cref="BlockingStatsUnwatchedAsync"/> for the two Current Waits charts, which both read <c>waiting_tasks</c>. An empty
+    /// Blocked Sessions chart of a watched range says that nothing was blocked (#13802).</summary>
     internal async Task<(string? Duration, string? Blocked)> CurrentWaitsUnwatchedAsync(
-        int serverId, bool hasDuration, bool hasBlocked, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime)
+        int serverId, bool hasDuration, bool hasBlocked, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime, bool databasesPicked = false)
     {
         if (hasDuration && hasBlocked)
         {
@@ -145,6 +146,6 @@ public sealed partial class ViewerDataService
         }
 
         var sentence = (await JudgeWatchedRangeAsync(serverId, "waiting_tasks", null, startUtc, endUtc, formatTime)).Sentence;
-        return (hasDuration ? null : sentence, hasBlocked ? null : sentence);
+        return (hasDuration ? null : sentence, hasBlocked ? null : sentence ?? PerformanceMonitor.Ui.BlockedSessionsEmptyText.For(databasesPicked));
     }
 }

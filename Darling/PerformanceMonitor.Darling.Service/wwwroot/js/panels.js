@@ -1850,6 +1850,13 @@ export function groupedPoints(rows, xKey, groupKey, valueField) {
   };
 }
 
+/* #13805: the reads whose rows are single events, and for each list of rows the reply's list of stretches a collector looked at. They are looked
+   up here and not carried by the descriptor, so a saved cell with its own series draws events too. A cell's own `watchedKey` wins. */
+const EVENT_ROWS_WATCHED = {
+  get_blocking_stats: { blocking_duration: "windows.blocking.watched_ranges", deadlock_severity: "windows.deadlocks.watched_ranges" },
+};
+const watchedKeyOf = (desc) => desc.watchedKey || EVENT_ROWS_WATCHED[desc.read]?.[desc.rowsKey] || null;
+
 function vizLine(data, desc) {
   const baseSeriesCfg = Array.isArray(desc.series) ? desc.series : [];
   if (!baseSeriesCfg.length) return emptyStrip(NO_FIELDS_MSG);
@@ -1948,6 +1955,8 @@ function vizLine(data, desc) {
     annotations,
     gapSeamMs: seam ? seam.getTime() : null,
     bucketMs: fillBucketMs != null ? fillBucketMs : bucketMs,
+    /* #13805: a reply without the list (an older service, too few runs, a failed read) draws the events alone. */
+    watched: watchedKeyOf(desc) ? coveredRanges(getPath(data, watchedKeyOf(desc))) || [] : null,
     formatValue,
     clampMax,
     /* A count chart's ticks are whole numbers: on a small domain a fractional step (0.2, 0.5) prints through the

@@ -209,11 +209,12 @@
                         <DataGridTextColumn.Header>
                             <StackPanel Orientation="Horizontal">
                                 <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="NewestSampleDisplay" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                <TextBlock Text="Newest Sample" FontWeight="Bold" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="NewestSampleHeaderText" Text="Newest Sample" FontWeight="Bold" VerticalAlignment="Center"/>
                             </StackPanel>
                         </DataGridTextColumn.Header>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Binding="{Binding StatusDisplay}" Width="100">
+                    <!-- The last column fills the row, so its text has room and the colour of a selected row reaches the edge. -->
+                    <DataGridTextColumn Binding="{Binding StatusDisplay}" Width="*" MinWidth="190">
                         <!-- #7124: the routing reason as a hover on the status text, on the text element's own style so the cell and theme styles stay; a row with none shows no tooltip. -->
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock" BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}">
