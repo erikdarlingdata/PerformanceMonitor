@@ -1300,6 +1300,30 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.True(read.IsCanceled);
     });
 
+    /// <summary>#13886: a read that has no token of its own, such as a selected row's line, leaves the archive queue when its scope ends.</summary>
+    [Fact]
+    public async Task AReadOfAStoppedScope_LeavesTheArchiveQueue()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var archive = Directory.CreateDirectory(Path.Combine(_tempDir, "archive")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(archive, "20260101_000000_query_store_stats.parquet"), "never read");
+        var limiter = new ArchiveReadLimiter(1);
+        using var held = await limiter.EnterAsync(CancellationToken.None);
+        var service = new LocalDataService(_duckDb, limiter);
+        using var scope = new CancellationTokenSource();
+
+        var read = Task.Run(() =>
+        {
+            ReadScope.Enter(scope.Token);
+            return service.GetQueryStoreItemTimelineAsync(1, "db", 1, 1, 24, Day, Day.AddDays(7));
+        });
+        await Task.Delay(300);
+        Assert.False(read.IsCompleted);
+
+        await scope.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TimeSpan.FromSeconds(30)));
+    }
+
     /// <summary>#13886: on screen, the Blocking tab's own read raises the count. A hidden tab does not make that read.</summary>
     [Fact]
     public Task AHiddenServerTabOnBlocking_StillRaisesItsAlertCount() => WithTabAsync(async tab =>
