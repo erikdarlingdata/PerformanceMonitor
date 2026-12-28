@@ -521,6 +521,7 @@ public class WaitingTaskTrendPoint
 {
     public DateTime CollectionTime { get; set; }
     public string WaitType { get; set; } = "";
+    /// <summary>The average per collection of the bucket.</summary>
     public long TotalWaitMs { get; set; }
 }
 
