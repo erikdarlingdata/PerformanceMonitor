@@ -102,7 +102,7 @@ public partial class LocalDataService
         /* #7256: a read that passes no timer still reports its lock wait and open to the TimeQuery line it runs under. */
         timer ??= Helpers.QueryExecutionContext.CurrentPhases;
         /* #11847: a read given no token of its own takes the refresh pass's, so a superseded pass stops waiting behind a parked writer
-           and its running statement is interrupted (LockedConnection.CreateCommand). A cancelled wait leaves the lock as it was: the
+           and its running statement is interrupted (LockedConnection). A cancelled wait leaves the lock as it was: the
            poll in AcquireReadLock throws before it holds anything. */
         cancellationToken = ReadScope.Effective(cancellationToken);
         IDisposable readLock;

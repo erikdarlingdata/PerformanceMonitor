@@ -203,6 +203,60 @@ public sealed class QueryStoreAzureLoopWatermarkLiveTests
     }
 
     /// <summary>
+    /// #13932: collection was down for four hours, longer than the watermark read looks back. The range it skipped is a hole for the
+    /// database that has a row from before the pause, and not for the one that was never read.
+    /// </summary>
+    [Fact]
+    public async Task AfterAPauseLongerThanTheWatermarkRead_TheSkippedRangeIsAHole()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13932 Azure loop pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+
+        var pausedAt = DateTime.UtcNow.AddHours(-4);
+        pausedAt = new DateTime(pausedAt.Ticks - (pausedAt.Ticks % TimeSpan.TicksPerSecond), DateTimeKind.Utc);
+        await using (var connection = new NpgsqlConnection(rig.Scratch.ConnectionString))
+        {
+            await connection.OpenAsync(token);
+            await using var seed = new NpgsqlCommand(
+                "INSERT INTO collect.query_store_stats (collection_id, server_id, server_name, collection_time, database_name, query_id, plan_id, last_execution_time)"
+                + " VALUES (1, @s, 'h', @t, 'alpha', 1, 2, @t);"
+                + " INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)"
+                + " VALUES (1, @s, 'h', 'query_store', @t, 0, 'SUCCESS', 1);",
+                connection);
+            seed.Parameters.AddWithValue("s", LiveServerId);
+            seed.Parameters.AddWithValue("t", DateTime.SpecifyKind(pausedAt, DateTimeKind.Unspecified));
+            await seed.ExecuteNonQueryAsync(token);
+        }
+
+        await RunAsync(rig, writeFaultsOn: null, readFaultsOn: null, token);
+
+        var state = await rig.Runner.GetCollectorStateAsync(LiveServerId, QueryStoreBackfillState.StateCollectorName, token);
+        Assert.True(state.TryGetValue(QueryStoreBackfillState.HoleKeyPrefix + Alpha, out var encoded), "no hole was recorded");
+        Assert.True(QueryStoreBackfillState.TryDecodeHoles(encoded, out var holes));
+        Assert.Equal(pausedAt, Assert.Single(holes).FromUtc);
+        Assert.DoesNotContain(QueryStoreBackfillState.HoleKeyPrefix + Zeta, state.Keys);
+    }
+
+    /// <summary>
+    /// #13932: a database that fails every cycle and was never read has no older watermark. The search over all its history runs once,
+    /// and later cycles pay only the bounded read.
+    /// </summary>
+    [Fact]
+    public async Task ADatabaseThatFailsEveryCycle_SearchesItsWholeHistoryOnce()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13932 Azure loop pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+
+        await RunAsync(rig, writeFaultsOn: null, readFaultsOn: Zeta, token);
+        var afterTheFirst = rig.Runner.QueryStoreWatermarkSeedReader.EmptySideReads;
+        await RunAsync(rig, writeFaultsOn: null, readFaultsOn: Zeta, token);
+
+        Assert.InRange(rig.Runner.QueryStoreWatermarkSeedReader.EmptySideReads - afterTheFirst, 0, 1);
+    }
+
+    /// <summary>
     /// #13142: the loop holds the pool's only connection, so each database's watermark read and hole record must use that one. When the
     /// store drops it during alpha's read, zeta's watermark read must run again, or zeta's old watermark records no hole.
     /// </summary>
