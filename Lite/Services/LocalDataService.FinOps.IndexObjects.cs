@@ -436,25 +436,29 @@ ORDER BY lower(database_name), database_name";
         var objects = new List<ObjectSizeGrowthRow>();
         var samples = new List<FinOpsObjectDaySample>();
 
-        /* One row per snapshot and table, read once: each use of the view opens every archive file again (#13831). It starts at the
-           oldest baseline a snapshot inside the window can have. The reads below use this table, which goes with the connection. */
-        using (var snapshotsCommand = connection.CreateCommand())
+        /* One row per snapshot and table. Each use of the view opens every archive file again (#13831), so one read covers the window and
+           the baseline of a database collected in the last day. Only a database whose newest snapshot is older needs a second one. */
+        async Task LoadSnapshotsAsync(string into, DateTime from, DateTime? before)
         {
-            snapshotsCommand.CommandText = @"
-CREATE OR REPLACE TEMP TABLE object_growth_snapshots AS
+            using var snapshotsCommand = connection.CreateCommand();
+            snapshotsCommand.CommandText = into + @"
 SELECT collection_time, schema_name, table_name,
     SUM(reserved_mb) AS reserved_mb,
     SUM(used_mb) AS used_mb,
     MAX(total_rows) AS total_rows,
     COUNT(*) AS index_count
 FROM v_index_object_stats
-WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3
+WHERE server_id = $1 AND database_name = $2 AND collection_time >= $3" + (before is null ? "" : " AND collection_time < $4") + @"
 GROUP BY collection_time, schema_name, table_name";
             snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = serverId });
             snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = databaseName });
-            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = windowStart.AddDays(-daysBack) - GrowthBaselineReach.SearchTolerance });
+            snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = from });
+            if (before is DateTime end) snapshotsCommand.Parameters.Add(new DuckDBParameter { Value = end });
             await snapshotsCommand.ExecuteNonQueryAsync();
         }
+
+        var loadedFrom = windowStart - GrowthBaselineReach.SearchTolerance - GrowthBaselineReach.SearchTolerance;
+        await LoadSnapshotsAsync("CREATE OR REPLACE TEMP TABLE object_growth_snapshots AS", loadedFrom, null);
 
         /* The days table runs through the newest snapshot, because the collector can stamp one after this read took its clock.
            A trailing day with no sample adds no column. */
@@ -480,6 +484,9 @@ GROUP BY collection_time, schema_name, table_name";
 
         /* The rule of the table sizes read: the snapshot nearest the mark, the later one on a tie. */
         var mark = newest.AddDays(-daysBack);
+        var oldestBaseline = mark - GrowthBaselineReach.SearchTolerance;
+        if (oldestBaseline < loadedFrom) await LoadSnapshotsAsync("INSERT INTO object_growth_snapshots", oldestBaseline, loadedFrom);
+
         using (var baselineCommand = connection.CreateCommand())
         {
             baselineCommand.CommandText = @"
@@ -489,7 +496,7 @@ WHERE collection_time >= $2 AND collection_time <= $3 AND collection_time < $4
 ORDER BY abs(epoch_us(collection_time) - epoch_us($1::TIMESTAMP)), collection_time DESC
 LIMIT 1";
             baselineCommand.Parameters.Add(new DuckDBParameter { Value = mark });
-            baselineCommand.Parameters.Add(new DuckDBParameter { Value = mark - GrowthBaselineReach.SearchTolerance });
+            baselineCommand.Parameters.Add(new DuckDBParameter { Value = oldestBaseline });
             baselineCommand.Parameters.Add(new DuckDBParameter { Value = mark + GrowthBaselineReach.SearchTolerance });
             baselineCommand.Parameters.Add(new DuckDBParameter { Value = newest });
             if (await baselineCommand.ExecuteScalarAsync() is DateTime nearest) baseline = nearest;
