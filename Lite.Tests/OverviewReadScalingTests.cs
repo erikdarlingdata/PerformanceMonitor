@@ -27,8 +27,8 @@ public sealed class OverviewReadScalingTests : IDisposable
     private const int ServerId = 1;
     private const int Databases = 300;
     private const int SnapshotsPerDay = 48;
-    /* Days of history that stay in DuckDB (past the widest window any read here uses, collection health's 7 days). */
-    private const int HotDays = 8;
+    /* Days of history that stay in DuckDB (past the widest window any read here uses: idle coverage starts 8 days before today). */
+    private const int HotDays = 9;
     /* A read that follows its window scans the same Parquet rows in both stores; the slack is a small constant, not a ratio. */
     private const long AllowedExtraParquetRows = 100;
     /* A WINDOW operator (the ranking #6096 ran over the archive) may rank only a fraction of the window's rows of the busiest
@@ -43,7 +43,7 @@ public sealed class OverviewReadScalingTests : IDisposable
        two growth checks. It still fails above a third of the procedure_stats rows both stores hold: #6362's handle filter ranks
        the handles of the page's groups (23,815 and 42,295 rows measured), a revert ranks every row (129,600 and 230,400). */
     private const string TopQueriesRead = "top queries by CPU";
-    private const long MaxTopQueriesWindowRows = Databases * SnapshotsPerDay * (HotDays + 8) / 3;
+    private const long MaxTopQueriesWindowRows = Databases * SnapshotsPerDay * 16 / 3;
 
     private const string InventoryRead = "FinOps server inventory";
 
@@ -351,8 +351,8 @@ FROM slots, range(10) b(c) ORDER BY t;
     public async Task IdleCoverageDecidedByTheArchive_ReadsABoundedPartOfItNotTheArchive()
     {
         const int hotDays = 3;
-        var small = await BuildStoreAsync("c5", archivedDays: 5, hotDays: hotDays);
-        var large = await BuildStoreAsync("c12", archivedDays: 12, hotDays: hotDays);
+        var small = await BuildStoreAsync("c6", archivedDays: 6, hotDays: hotDays);
+        var large = await BuildStoreAsync("c13", archivedDays: 13, hotDays: hotDays);
 
         var lines = new List<string>();
         long smallRows = 0, largeRows = 0;
@@ -367,12 +367,12 @@ FROM slots, range(10) b(c) ORDER BY t;
             var largeScans = await ParquetScansAsync(large, tag + "_l", read);
             smallRows += smallScans.Scans.Sum(x => x.RowsOut);
             largeRows += largeScans.Scans.Sum(x => x.RowsOut);
-            lines.Add($"{name}: READ_PARQUET rows out {smallScans.Scans.Sum(x => x.RowsOut):N0} ({smallScans.Scans.Count} nodes) with 5 archived days, "
-                + $"{largeScans.Scans.Sum(x => x.RowsOut):N0} ({largeScans.Scans.Count} nodes) with 12");
+            lines.Add($"{name}: READ_PARQUET rows out {smallScans.Scans.Sum(x => x.RowsOut):N0} ({smallScans.Scans.Count} nodes) with 6 archived days, "
+                + $"{largeScans.Scans.Sum(x => x.RowsOut):N0} ({largeScans.Scans.Count} nodes) with 13");
         }
 
-        Assert.True(await small.HasQueryStatsCoverageAsync(ServerId), "5 archived days: covered");
-        Assert.True(await large.HasQueryStatsCoverageAsync(ServerId), "12 archived days: covered");
+        Assert.True(await small.HasQueryStatsCoverageAsync(ServerId), "6 archived days: covered");
+        Assert.True(await large.HasQueryStatsCoverageAsync(ServerId), "13 archived days: covered");
         Assert.Equal(new[] { ServerId }, (await large.IdleCoveredServerIdsAsync(DateTime.UtcNow, serverId: null)).ToArray());
         /* The slack is a few 2,048-row vectors at the edges of the window. */
         Assert.True(largeRows <= smallRows + 5 * 2048,
