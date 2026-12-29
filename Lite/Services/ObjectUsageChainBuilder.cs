@@ -25,7 +25,8 @@ namespace PerformanceMonitorLite.Services;
 /// <para>A database with no chain row, or one built under an older <see cref="ObjectUsageChainVersion.Current"/>, has its
 /// chain rows deleted and is rebuilt from its oldest stored snapshot, or from <see cref="_trimFloor"/> when the cap has
 /// trimmed since the app started. Otherwise it resumes after the watermark.</para>
-/// <para>One snapshot is one read and one write transaction under the store's READ lock. This class is the only writer of
+/// <para>Snapshots are read in small groups (#14041), one read per group, and each snapshot is one write transaction, all under
+/// the store's READ lock. This class is the only writer of
 /// the three chain tables, its gate allows one pass at a time, and the read lock keeps out archival and a size reset. A
 /// write lock would shut out every collector. The post-collection CHECKPOINT takes the write lock (#12041), and the pass
 /// yields to a polling writer between its holds (#12738), so that writer waits for one hold at most. A stopped or failed
@@ -41,6 +42,17 @@ internal sealed class ObjectUsageChainBuilder
 
     /// <summary>The most snapshots one pass builds.</summary>
     internal const int MaxStepsPerPass = 5000;
+
+    /// <summary>
+    /// The most snapshots one raw read takes (#14041). Opening the archive files is paid once per read, but a waiting writer waits for the
+    /// whole read, and a longer read also lengthens the time in which that writer keeps new readers out (#9196).
+    /// </summary>
+    internal const int MaxGroupSnapshots = 4;
+
+    /// <summary>
+    /// The most raw rows one group holds in memory, about 10 MB. A snapshot with more rows than this is read alone.
+    /// </summary>
+    internal const int MaxGroupRows = 25_000;
 
     /// <summary>
     /// The longest a chain row is kept: the largest window <c>get_object_usage</c> takes, the baseline's reach before it and a week of
@@ -142,37 +154,46 @@ internal sealed class ObjectUsageChainBuilder
         AND   last_time IS NULL
         """;
 
-    /// <summary>The distinct snapshot times of one database after a watermark. $1 server_id, $2 database_name, $3 the watermark.</summary>
+    /// <summary>The snapshot times of one database and their row counts after a watermark. $1 server_id, $2 database_name, $3 the watermark.</summary>
     private const string TimesAfterSql = """
-        SELECT DISTINCT
-            s.collection_time
+        SELECT
+            s.collection_time,
+            count(*)
         FROM v_index_object_stats AS s
         WHERE s.server_id = $1
         AND   s.database_name = $2
         AND   s.collection_time > $3
+        GROUP BY
+            s.collection_time
         ORDER BY
             s.collection_time
         """;
 
-    /// <summary>The distinct snapshot times of one database from a floor on, the floor included. $1 server_id, $2 database_name, $3 the floor.</summary>
+    /// <summary>The snapshot times of one database and their row counts from a floor on, the floor included. $1 server_id, $2 database_name, $3 the floor.</summary>
     private const string TimesFromSql = """
-        SELECT DISTINCT
-            s.collection_time
+        SELECT
+            s.collection_time,
+            count(*)
         FROM v_index_object_stats AS s
         WHERE s.server_id = $1
         AND   s.database_name = $2
         AND   s.collection_time >= $3
+        GROUP BY
+            s.collection_time
         ORDER BY
             s.collection_time
         """;
 
-    /// <summary>Every snapshot time of one database. $1 server_id, $2 database_name.</summary>
+    /// <summary>Every snapshot time of one database and its row count. $1 server_id, $2 database_name.</summary>
     private const string TimesAllSql = """
-        SELECT DISTINCT
-            s.collection_time
+        SELECT
+            s.collection_time,
+            count(*)
         FROM v_index_object_stats AS s
         WHERE s.server_id = $1
         AND   s.database_name = $2
+        GROUP BY
+            s.collection_time
         ORDER BY
             s.collection_time
         """;
@@ -248,6 +269,12 @@ internal sealed class ObjectUsageChainBuilder
     /// <summary>Test seam (#9596): awaited with the snapshot's time after each step, outside every lock, so a test can run a size reset or a
     /// collector write between two steps of one pass. Null in the shipped app.</summary>
     internal Func<DateTime, Task>? StepCompletedForTests { get; set; }
+
+    /// <summary>Test seam (#14041): called with the number of snapshots of each raw read of the step loop. Null in the shipped app.</summary>
+    internal Action<int>? RawGroupReadForTests { get; set; }
+
+    /// <summary><see cref="MaxGroupRows"/>, except in a test that needs a small one.</summary>
+    internal int GroupRowLimit { get; init; } = MaxGroupRows;
 
     /// <summary>The most chain rows (all three tables) the cap allows.</summary>
     internal long CapRows => (long)(_resetPointMb() * 1048576.0 * CapShareOfResetPoint / EstimatedBytesPerRow);
@@ -407,9 +434,11 @@ internal sealed class ObjectUsageChainBuilder
            for the collector has no whole snapshot yet. */
         var horizon = await ReadRunHorizonAsync(serverId, cancellationToken);
         await YieldBetweenHoldsAsync(cancellationToken);
-        times = horizon is { } whole ? times.FindAll(t => t <= whole) : [];
+        times = horizon is { } whole ? times.FindAll(t => t.Time <= whole) : [];
         var steps = 0;
-        foreach (var time in times)
+        var read = 0;
+        Dictionary<DateTime, List<ObjectUsageSample>> group = [];
+        for (var i = 0; i < times.Count; i++)
         {
             if (steps >= maxSteps || DateTime.UtcNow - passStarted >= MaxPassDuration)
             {
@@ -417,9 +446,18 @@ internal sealed class ObjectUsageChainBuilder
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var rows = await ReadRawAsync(serverId, databaseName, [time], cancellationToken);
-            await YieldBetweenHoldsAsync(cancellationToken);
-            if (rows.Count == 0)
+            if (i == read)
+            {
+                var next = NextGroup(times, i, maxSteps - steps);
+                RawGroupReadForTests?.Invoke(next.Count);
+                group = BySnapshot(await ReadRawAsync(serverId, databaseName, next, cancellationToken));
+                read += next.Count;
+                await YieldBetweenHoldsAsync(cancellationToken);
+            }
+
+            /* A snapshot whose rows left the store since its time was read is not in the group. */
+            var time = times[i].Time;
+            if (!group.Remove(time, out var rows))
             {
                 continue;
             }
@@ -450,6 +488,28 @@ internal sealed class ObjectUsageChainBuilder
 
         return steps;
     }
+
+    /// <summary>
+    /// The times of the next raw read, from <paramref name="first"/> on: at most <see cref="MaxGroupSnapshots"/> and
+    /// <paramref name="stepsLeft"/> snapshots and <see cref="GroupRowLimit"/> rows, and always at least one snapshot.
+    /// </summary>
+    private List<DateTime> NextGroup(List<(DateTime Time, long Rows)> times, int first, int stepsLeft)
+    {
+        var most = Math.Min(times.Count - first, Math.Min(MaxGroupSnapshots, stepsLeft));
+        var next = new List<DateTime> { times[first].Time };
+        var rows = times[first].Rows;
+        while (next.Count < most && rows + times[first + next.Count].Rows <= GroupRowLimit)
+        {
+            rows += times[first + next.Count].Rows;
+            next.Add(times[first + next.Count].Time);
+        }
+
+        return next;
+    }
+
+    /// <summary>Splits the rows of one raw read by snapshot, each snapshot's rows in the order they were read.</summary>
+    private static Dictionary<DateTime, List<ObjectUsageSample>> BySnapshot(List<ObjectUsageSample> raw) =>
+        raw.GroupBy(r => r.CollectionTime).ToDictionary(g => g.Key, g => g.ToList());
 
     /// <summary>
     /// Steps one snapshot and writes it in one transaction, first checking that the stored chain still ends at
@@ -658,12 +718,12 @@ internal sealed class ObjectUsageChainBuilder
     }
 
     /// <summary>
-    /// The snapshot times a pair has left to build, oldest first: those after <paramref name="watermark"/> when it has a chain, else those from
+    /// The snapshot times a pair has left to build with their row counts, oldest first: those after <paramref name="watermark"/> when it has a chain, else those from
     /// <paramref name="floor"/> on when a trim has set one, else all of them.
     /// </summary>
-    private async Task<List<DateTime>> ReadTimesAsync(int serverId, string databaseName, DateTime? watermark, DateTime? floor, CancellationToken cancellationToken)
+    private async Task<List<(DateTime Time, long Rows)>> ReadTimesAsync(int serverId, string databaseName, DateTime? watermark, DateTime? floor, CancellationToken cancellationToken)
     {
-        var times = new List<DateTime>();
+        var times = new List<(DateTime Time, long Rows)>();
         using var readLock = _duckDb.AcquireReadLock(cancellationToken);
         using var connection = _duckDb.CreateConnection();
         await connection.OpenAsync(cancellationToken);
@@ -679,7 +739,7 @@ internal sealed class ObjectUsageChainBuilder
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            times.Add(reader.GetDateTime(0));
+            times.Add((reader.GetDateTime(0), Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture)));
         }
 
         return times;

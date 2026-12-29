@@ -185,6 +185,24 @@ public sealed class ObjectUsageChainTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.Contains("\"object_name\":\"Audit\"", folded90, StringComparison.Ordinal);
     }
 
+    private const string RunsSql = "SELECT object_id, index_id, first_time, last_time, schema_name, object_name, is_indexed_view, is_memory_optimized FROM object_usage_runs "
+        + "WHERE database_name = $1 ORDER BY object_id, index_id, first_time";
+
+    /// <summary>The three chain tables hold the same rows for both databases.</summary>
+    private async Task AssertSameChainAsync(string expectedDatabase, string actualDatabase)
+    {
+        const string SnapshotsSql = "SELECT collection_time, step_version, answering_server_name, sqlserver_start_time, node_key, compared_with, kept_start, reasons, "
+            + "counted, index_resets, blind_from FROM object_usage_snapshots WHERE database_name = $1 ORDER BY collection_time";
+        const string DeltasSql = "SELECT collection_time, object_id, index_id, reads, updates, last_read, last_update FROM object_usage_deltas WHERE database_name = $1 "
+            + "ORDER BY collection_time, object_id, index_id";
+        foreach (var sql in new[] { SnapshotsSql, DeltasSql, RunsSql })
+        {
+            var expected = await QueryAsync(sql, expectedDatabase);
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected, await QueryAsync(sql, actualDatabase));
+        }
+    }
+
     [Fact]
     public async Task ABuildOneSnapshotAtATime_StoresTheChainOfOneBackfill_SoTheRestoreIsExact()
     {
@@ -206,23 +224,99 @@ public sealed class ObjectUsageChainTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.Equal(backfill, stepped);
         Assert.Equal(backfill, calls);
 
-        const string SnapshotsSql = "SELECT collection_time, step_version, answering_server_name, sqlserver_start_time, node_key, compared_with, kept_start, reasons, "
-            + "counted, index_resets, blind_from FROM object_usage_snapshots WHERE database_name = $1 ORDER BY collection_time";
-        const string DeltasSql = "SELECT collection_time, object_id, index_id, reads, updates, last_read, last_update FROM object_usage_deltas WHERE database_name = $1 "
-            + "ORDER BY collection_time, object_id, index_id";
-        const string RunsSql = "SELECT object_id, index_id, first_time, last_time, schema_name, object_name, is_indexed_view, is_memory_optimized FROM object_usage_runs "
-            + "WHERE database_name = $1 ORDER BY object_id, index_id, first_time";
-        foreach (var sql in new[] { SnapshotsSql, DeltasSql, RunsSql })
-        {
-            var expected = await QueryAsync(sql, "Sales");
-            Assert.NotEmpty(expected);
-            Assert.Equal(expected, await QueryAsync(sql, "SalesStepped"));
-        }
+        await AssertSameChainAsync("Sales", "SalesStepped");
 
         /* A dropped object closes its run, a created one opens one, and the lone clear and the restarts each left their mark. */
         Assert.Contains((await QueryAsync(RunsSql, "Sales")), l => l.StartsWith("4|1|", StringComparison.Ordinal) && !l.Contains("|~|", StringComparison.Ordinal));
         Assert.Contains((await QueryAsync("SELECT count(*) FROM object_usage_snapshots WHERE database_name = $1 AND index_resets > 0", "Sales")), l => l != "0");
         Assert.Equal(await ToolAsync(90, "Sales"), (await ToolAsync(90, "SalesStepped")).Replace("SalesStepped", "Sales", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ABackfill_ReadsItsSnapshotsInGroups_AndStoresTheChainOfOneSnapshotPerRead()
+    {
+        var rows = ObjectUsageChainHistory.Generate();
+        await SeedAsync("Sales", rows, firstId: -1);
+        await SeedAsync("SalesSingle", rows, firstId: -100000);
+        var snapshots = ObjectUsageChainHistory.SnapshotDays().Count();
+        var reads = new List<int>();
+        var grouped = new ObjectUsageChainBuilder(_duckDb, () => Now) { RawGroupReadForTests = reads.Add };
+
+        Assert.Equal(snapshots, await grouped.BuildPairAsync(_serverId, "Sales", int.MaxValue, CancellationToken.None));
+
+        Assert.Equal(snapshots, reads.Sum());
+        Assert.Equal((snapshots + ObjectUsageChainBuilder.MaxGroupSnapshots - 1) / ObjectUsageChainBuilder.MaxGroupSnapshots, reads.Count);
+
+        /* A row limit under one snapshot's rows reads each snapshot alone. */
+        reads.Clear();
+        var single = new ObjectUsageChainBuilder(_duckDb, () => Now) { RawGroupReadForTests = reads.Add, GroupRowLimit = 1 };
+        Assert.Equal(snapshots, await single.BuildPairAsync(_serverId, "SalesSingle", int.MaxValue, CancellationToken.None));
+        Assert.Equal(Enumerable.Repeat(1, snapshots), reads);
+        await AssertSameChainAsync("SalesSingle", "Sales");
+    }
+
+    [Fact]
+    public async Task AGroup_HoldsNoMoreRowsThanItsLimit()
+    {
+        /* Snapshots of 3, 3, 3, 7, 2, 2 and 2 indexes under a limit of 6 rows: the one of 7 is over the limit and is read alone. */
+        var sizes = new[] { 3, 3, 3, 7, 2, 2, 2 };
+        var rows = sizes.SelectMany((size, at) => Enumerable.Range(1, size).Select(indexId => new ObjectUsageChainHistory.Row(
+            ObjectUsageChainHistory.Day(sizes.Length - at), ObjectUsageChainHistory.Day(60), ObjectUsageChainHistory.Node1, 1, "Orders", indexId, at + 1, 0, 0, 0,
+            ObjectUsageChainHistory.Day(sizes.Length - at).AddHours(-1), null, null, null)));
+        await SeedAsync(Database, rows);
+        var reads = new List<int>();
+        var builder = new ObjectUsageChainBuilder(_duckDb, () => Now) { RawGroupReadForTests = reads.Add, GroupRowLimit = 6 };
+
+        Assert.Equal(sizes.Length, await builder.BuildPairAsync(_serverId, Database, int.MaxValue, CancellationToken.None));
+
+        Assert.Equal(new[] { 2, 1, 1, 3 }, reads);
+    }
+
+    [Fact]
+    public async Task AStepLimitInsideAGroup_ReadsNoSnapshotPastIt_AndTheNextCallCarriesOn()
+    {
+        var rows = ObjectUsageChainHistory.Generate();
+        await SeedAsync("Sales", rows, firstId: -1);
+        await SeedAsync("SalesLimited", rows, firstId: -100000);
+        var snapshots = ObjectUsageChainHistory.SnapshotDays().Count();
+        const int Limit = ObjectUsageChainBuilder.MaxGroupSnapshots + 2;
+        var reads = new List<int>();
+        var builder = new ObjectUsageChainBuilder(_duckDb, () => Now) { RawGroupReadForTests = reads.Add };
+
+        Assert.Equal(Limit, await builder.BuildPairAsync(_serverId, "SalesLimited", Limit, CancellationToken.None));
+
+        Assert.Equal(new[] { ObjectUsageChainBuilder.MaxGroupSnapshots, 2 }, reads);
+        Assert.Equal((long)Limit, await CountAsync("object_usage_snapshots WHERE database_name = 'SalesLimited'"));
+        Assert.Equal(snapshots - Limit, await builder.BuildPairAsync(_serverId, "SalesLimited", int.MaxValue, CancellationToken.None));
+        Assert.Equal(snapshots, await builder.BuildPairAsync(_serverId, "Sales", int.MaxValue, CancellationToken.None));
+        await AssertSameChainAsync("Sales", "SalesLimited");
+    }
+
+    [Fact]
+    public async Task ACancelInsideAGroup_EndsTheBuildAtTheStepItFollows()
+    {
+        await SeedAsync();
+        using var cancel = new CancellationTokenSource();
+        var reads = new List<int>();
+        var completed = 0;
+        var builder = new ObjectUsageChainBuilder(_duckDb, () => Now)
+        {
+            RawGroupReadForTests = reads.Add,
+            StepCompletedForTests = _ =>
+            {
+                if (++completed == 2)
+                {
+                    cancel.Cancel();
+                }
+
+                return Task.CompletedTask;
+            },
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => builder.BuildPairAsync(_serverId, Database, int.MaxValue, cancel.Token));
+
+        Assert.Equal(ObjectUsageChainBuilder.MaxGroupSnapshots, Assert.Single(reads));
+        Assert.Equal(2L, await CountAsync("object_usage_snapshots"));
     }
 
     [Fact]
@@ -252,8 +346,6 @@ public sealed class ObjectUsageChainTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.Equal(backfill, stepped);
         const string SnapshotsSql = "SELECT collection_time, step_version, answering_server_name, sqlserver_start_time, node_key, compared_with, kept_start, reasons, "
             + "counted, index_resets, blind_from FROM object_usage_snapshots WHERE database_name = $1 ORDER BY collection_time";
-        const string RunsSql = "SELECT object_id, index_id, first_time, last_time, schema_name, object_name, is_indexed_view, is_memory_optimized FROM object_usage_runs "
-            + "WHERE database_name = $1 ORDER BY object_id, index_id, first_time";
         foreach (var sql in new[] { SnapshotsSql, RunsSql })
         {
             var expected = await QueryAsync(sql, "Sales");
