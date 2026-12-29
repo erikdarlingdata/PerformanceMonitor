@@ -20,7 +20,8 @@ namespace PerformanceMonitor.Common;
 /// </summary>
 public static class GrowthBaselineReach
 {
-    /// <summary>How far from its mark a baseline snapshot may sit: one day either side, the storage-growth reader's rule.</summary>
+    /// <summary>How far a measured span, in whole days, may be from its window: one day either side. The search for a baseline looks
+    /// <see cref="SearchTolerance"/> from the mark.</summary>
     public static readonly TimeSpan Tolerance = TimeSpan.FromDays(1);
 
     /// <summary>How far from its mark the search looks. After a missed daily run the snapshots on both sides are a day from the mark, give or take the

@@ -195,7 +195,7 @@ public sealed class DarlingMcpPgTrendTools
                       + "the highest such figure among those with samples."
                       + (resets > 0
                           ? $"  {CountText.Plural(resets, "interval")} {(resets == 1 ? "spans" : "span")} a profile RESET - pg_wait_sampling_reset_profile() "
-                            + "or a server restart - and report everything since the reset rather than a "
+                            + $"or a server restart - and {(resets == 1 ? "reports" : "report")} everything since the reset rather than a "
                             + "quiet interval, which is what clamping the difference at zero would have shown."
                           : string.Empty)
                       + DarlingMcpPgWaitSamplingTools.DescribeSwitch(samplerState),
@@ -733,7 +733,7 @@ public sealed class DarlingMcpPgTrendTools
                            + "are null rather than zero, because absent here means unmeasured.")
                      + (resets > 0
                          ? $"  {CountText.Plural(resets, "interval")} {(resets == 1 ? "spans" : "span")} a statistics RESET - pg_stat_reset_shared('io') or "
-                           + "a restart - and report everything since the reset rather than the quiet "
+                           + $"a restart - and {(resets == 1 ? "reports" : "report")} everything since the reset rather than the quiet "
                            + "interval that clamping the difference at zero would have shown. A counter that fell while "
                            + "stats_reset stood still came back from a saved copy and adds nothing there."
                          : string.Empty),
@@ -1014,7 +1014,7 @@ public sealed class DarlingMcpPgTrendTools
                      + "them per point."
                      + (resets > 0
                          ? $"  {CountText.Plural(resets, "interval")} {(resets == 1 ? "spans" : "span")} a statistics RESET - pg_stat_reset(), or a crash "
-                           + "restart discarding the statistics - and report everything since the reset "
+                           + $"restart discarding the statistics - and {(resets == 1 ? "reports" : "report")} everything since the reset "
                            + "rather than the quiet interval that clamping at zero would have shown. A counter that fell "
                            + "while stats_reset stood still came back from a saved copy and adds nothing there."
                          : string.Empty),
