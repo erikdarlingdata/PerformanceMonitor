@@ -228,4 +228,14 @@ if (scenario === "zoomEnd" || scenario === "zoomEndZero") {
   const spec = { points, xKey: "t", series: [{ key: "v", label: "v", color: "#fff" }], mode: "stacked-bar", bucketMs: HOUR, tooltipOffsetMs: HOUR / 2 };
   out.bars = drawn(modules.charts.renderLineChart(modules.charts.applyChartZoom(spec, { from: NOW_MIN - 11 * HOUR, to: NOW_MIN - HOUR + HOUR / 12 }).spec)).sort((a, b) => a.x - b.x);
 }
+/* #13998: hour buckets with one row of zero. The zoom starts late in the first bucket, or ends early in the last. */
+if (scenario === "zeroStart" || scenario === "zeroAfterStart" || scenario === "zeroBeforeLast") {
+  const HOUR = 3600000;
+  const zero = { zeroStart: 6, zeroAfterStart: 5, zeroBeforeLast: 2 }[scenario];
+  const atEnd = scenario === "zeroBeforeLast";
+  const points = [6, 5, 4, 3, 2, 1].map((h) => ({ t: new Date(NOW_MIN - h * HOUR + (atEnd ? HOUR / 2 : 0)).toISOString().slice(0, 19), v: h === zero ? 0 : h }));
+  const spec = { points, xKey: "t", series: [{ key: "v", label: "v", color: "#fff" }], mode: "stacked-bar", bucketMs: HOUR, tooltipOffsetMs: atEnd ? HOUR / 2 : 0 };
+  const zoom = atEnd ? { from: NOW_MIN - 7 * HOUR, to: NOW_MIN - HOUR + HOUR / 12 } : { from: NOW_MIN - 5.1 * HOUR, to: NOW_MIN };
+  out.bars = drawn(modules.charts.renderLineChart(modules.charts.applyChartZoom(spec, zoom).spec)).sort((a, b) => a.x - b.x);
+}
 console.log(JSON.stringify(out));
