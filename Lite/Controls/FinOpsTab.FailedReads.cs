@@ -25,7 +25,7 @@ public partial class FinOpsTab
 
     /// <summary>
     /// The load <paramref name="generation"/> of <paramref name="surface"/> failed. Panels of another server are emptied, the same
-    /// server's stay with a note. A superseded load touches nothing: the newer one paints.
+    /// server's stay with a note. A superseded load touches nothing: the newer one paints. The page reads again when it is next opened.
     /// </summary>
     private void ShowFailedRead(string surface, int generation, int serverId, params FrameworkElement[] panels)
     {
@@ -34,6 +34,9 @@ public partial class FinOpsTab
         {
             ReadParts[panel].Failed(serverId, generation - 1);
         }
+
+        /* The Locking page's list and grid run under the page's one load. */
+        _pageReads.Owe(surface is nameof(PopulateLockingDbSelectorAsync) or nameof(LoadIndexLockingGridAsync) ? nameof(LoadIndexLockingAsync) : surface);
     }
 
     /// <summary>
@@ -64,7 +67,8 @@ public partial class FinOpsTab
 
     private string? _loadedFilter;
 
-    /// <summary>True when the picked server's database filter is another one than the last whole load read with.</summary>
+    /// <summary>True when the picked server's database filter is another one than at the last whole load. A page opened after that load
+    /// reads with the filter of its own time.</summary>
     private bool FilterChangedSinceLoad => _loadedFilter is not null && _loadedFilter != DatabaseFilterSelection.Key(SelectedDatabaseFilter());
 
     private static void EmptyRows<T>(DataGridFilterManager<T>? manager) where T : class => manager!.UpdateData(new List<T>());

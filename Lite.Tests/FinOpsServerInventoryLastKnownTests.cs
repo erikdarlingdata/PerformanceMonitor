@@ -229,7 +229,7 @@ public sealed class FinOpsServerInventoryLastKnownTests : IDisposable
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
-    /// <summary>#13906: a changed server list clears the cache and leaves the rows, so neither the next load nor its failure may write over them.</summary>
+    /// <summary>#13906: a changed server list leaves the rows, so neither the next load nor its failure may write over them.</summary>
     [Fact]
     public async Task AfterTheServerListChanged_NoMessageIsDrawnOverTheListedServers()
     {

@@ -131,7 +131,8 @@
             </ComboBox>
         </StackPanel>
 
-        <TabControl Grid.Row="1" Background="Transparent" BorderThickness="0">
+        <TabControl x:Name="FinOpsSubTabControl" Grid.Row="1" Background="Transparent" BorderThickness="0"
+                    SelectionChanged="FinOpsSubTabs_SelectionChanged">
 
         <!-- Recommendations Sub-Tab -->
 
