@@ -79,9 +79,11 @@ public static class InvestigationFamily
         /* #6875: an identity column that runs out of values stops every insert into its table, a resource running out like a full volume. */
         ["Identity Capacity"] = Resources,
 
-        ["Agent Permission Escalation"] = Availability,
-        ["Agent Administrative Grant"] = Availability,
-        ["Agent Identity Changed"] = Availability,
+        /* #14039: a change to what an agent login may do is a security question with no family of its own. It sits with
+           custom and external alerts so it never shares a 30-minute request with an availability alert on the same server. */
+        ["Agent Permission Escalation"] = Other,
+        ["Agent Administrative Grant"] = Other,
+        ["Agent Identity Changed"] = Other,
         ["Database State"] = Availability,
         /* #8884: an instance that restarted, or wrote a dump, is an availability question first. */
         ["Instance Restarted"] = Availability,
