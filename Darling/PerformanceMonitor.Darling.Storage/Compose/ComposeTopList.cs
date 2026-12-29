@@ -28,9 +28,6 @@ internal sealed record ComposeTopListRead
     /// <summary>A list holds <see cref="QueryStatsTopLists.PairsPerMeasure"/> pairs per measure. A limit near that leaves no pairs to prove the rank with.</summary>
     internal const int MaxLimit = 200;
 
-    /// <summary>The newest days whose io daily rows the refresh policy can still change.</summary>
-    private const int RefreshedDays = 5;
-
     private static readonly TimeSpan s_day = TimeSpan.FromDays(1);
 
     public required DateTime EndUtc { get; init; }
@@ -109,8 +106,9 @@ internal sealed record ComposeTopListRead
             return null;
         }
 
-        /* One list bounds the head, so the head is part of one day. Past the days the lists and raw count every row, so the arms there have no gap. */
-        if ((at > 0 && legs[0].FromUtc <= days.FromUtc - s_day)
+        /* One list bounds the head, so the head is part of one day, which the io daily holds as the io hourly does. Past the days the lists and raw count every row, so the arms there have no gap. */
+        if ((at > 0 && (legs[0].FromUtc <= days.FromUtc - s_day
+                || context.Coverage.IoWholeDays(TimescaleSupport.QueryStatsIntervalDailyView, days.FromUtc - s_day, days.FromUtc) is null))
             || legs[^1].ToUtc != context.EndUtc
             || Enumerable.Range(at + 1, legs.Count - at - 1).Any(i => legs[i].FromUtc != legs[i - 1].ToUtc))
         {
@@ -259,8 +257,7 @@ internal sealed record ComposeTopListRead
 
         for (var day = FirstList; day < soFar.Bucket; day += s_day)
         {
-            if (!days.TryGetValue(day, out var builtAt)
-                || (day >= NowUtc.Date.AddDays(-RefreshedDays) && builtAt < NowUtc - QueryStatsTopLists.RefreshedDayMaxAge))
+            if (!days.TryGetValue(day, out var builtAt) || QueryStatsTopLists.IsOutdated(day, builtAt, NowUtc))
             {
                 return null;
             }

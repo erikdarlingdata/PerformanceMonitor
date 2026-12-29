@@ -22,7 +22,7 @@ public static partial class QueryStatsTopLists
     /// <summary>The most missing older days one tick builds.</summary>
     internal const int OlderDaysPerTick = 2;
 
-    /// <summary>The days before today whose lists are built again after each refresh of the io daily.</summary>
+    /// <summary>The days after a day on which the io daily's refresh policy can still change it.</summary>
     private const int RefreshedDays = 5;
 
     /// <summary>The minute from which the io hourly is expected to hold the hour before.</summary>
@@ -109,7 +109,7 @@ public static partial class QueryStatsTopLists
         }
 
         var newest = NewestFinishedDay(nowUtc);
-        return !stored.Any(l => !l.SoFar && l.Bucket == newest) || stored.Any(l => IsOutdated(l, nowUtc));
+        return !stored.Any(l => !l.SoFar && l.Bucket == newest) || stored.Any(l => IsOutdated(l, nowUtc - DailyRefreshMargin));
     }
 
     /// <summary>
@@ -146,11 +146,15 @@ SELECT count(*)::integer FROM lists", connection)
 
     private static DateTime NewestFinishedDay(DateTime nowUtc) => (nowUtc - DailyRefreshStart).Date.AddDays(-1);
 
-    /// <summary>A day the io daily's refresh policy can still change, with a list from before the policy's last run.</summary>
-    private static bool IsOutdated(StoredList list, DateTime nowUtc)
+    private static bool IsOutdated(StoredList list, DateTime startedBy) => !list.SoFar && IsOutdated(list.Bucket, list.BuiltAt, startedBy);
+
+    /// <summary>Whether the list of <paramref name="day"/> was built before the end of the newest refresh of the io daily that can change that day,
+    /// out of the refreshes that started by <paramref name="startedBy"/>.</summary>
+    internal static bool IsOutdated(DateTime day, DateTime builtAt, DateTime startedBy)
     {
-        var margin = DailyRefreshStart + DailyRefreshMargin;
-        return !list.SoFar && list.Bucket >= nowUtc.Date.AddDays(-RefreshedDays) && list.BuiltAt < (nowUtc - margin).Date + margin;
+        var newest = (startedBy - DailyRefreshStart).Date;
+        var last = day.AddDays(RefreshedDays);
+        return builtAt < (newest < last ? newest : last) + DailyRefreshStart + DailyRefreshMargin;
     }
 
     /// <summary>The lists to build, in order, and how many missing older days are left for the next tick.</summary>
@@ -163,7 +167,7 @@ SELECT count(*)::integer FROM lists", connection)
             lists.Add(new ListToBuild(TimescaleSupport.QueryStatsIoHourlyView, true, dailyEnd, hourlyEnd));
         }
 
-        var days = stored.Where(l => IsOutdated(l, nowUtc) && l.Bucket < dailyEnd).Select(l => l.Bucket).ToList();
+        var days = stored.Where(l => IsOutdated(l, nowUtc - DailyRefreshMargin) && l.Bucket < dailyEnd).Select(l => l.Bucket).ToList();
         var deferred = 0;
         if (dailyFloor is DateTime floor)
         {

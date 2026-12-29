@@ -34,9 +34,6 @@ public static partial class QueryStatsTopLists
     /// <summary>The days whose lists are kept. A panel's longest window is shorter.</summary>
     public const int KeepDays = 92;
 
-    /// <summary>A day the io daily's refresh policy can still change needs a list at most this old: the policy's one day and time for the rebuild.</summary>
-    public static readonly TimeSpan RefreshedDayMaxAge = TimeSpan.FromHours(26);
-
     /// <summary>The list of today so far is rebuilt each hour, so one older than this has a writer that does not run.</summary>
     public static readonly TimeSpan SoFarMaxAge = TimeSpan.FromHours(2);
 
