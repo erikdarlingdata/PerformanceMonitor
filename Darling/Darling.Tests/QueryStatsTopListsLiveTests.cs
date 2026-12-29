@@ -134,6 +134,67 @@ UPDATE {materialization} SET worker_time_sum = 5000 WHERE query_hash IS NULL;", 
             Assert.Contains(afterHourly, l => l.Bucket == day);
         });
 
+    /// <summary>An hour that arrives after the refresh opens its day again: the day's list goes, none is built while the io daily has the day to rebuild, and
+    /// the next tick after an operator's plain refresh stores the new sums.</summary>
+    [Fact]
+    public Task ADayTheDailyHasToRebuild_HasNoList_UntilAnyRefreshHasBuiltIt() =>
+        IoStore.WithStoreAsync(async (scratch, connection, today, ct) =>
+        {
+            var day = today.AddDays(-12);
+            var now = today.AddHours(5);
+            foreach (var hour in new[] { day.AddDays(-1), day, today })
+            {
+                await IoStore.SeedIoHourlyAsync(connection, IoStore.ServerOne, hour, "0xH", ct);
+            }
+
+            await IoStore.RepairAsync(connection, day, ct);
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await SettleAsync(source, connection, today, today.AddHours(4), ct);
+            await QueryStatsTopLists.RunTickAsync(source, now, full: true, null, ct);
+            Assert.Equal(1m, Assert.Single(await ReadPairsAsync(connection, false, day, ct)).Executions);
+
+            await IoStore.SeedIoHourlyAsync(connection, IoStore.ServerOne, day.AddHours(5), "0xH", ct);
+            await QueryStatsTopLists.RunTickAsync(source, now, full: true, null, ct);
+            Assert.DoesNotContain(await ReadListsAsync(connection, ct), l => l.Bucket == day);
+            Assert.Empty(await ReadPairsAsync(connection, false, day, ct));
+
+            await IoStore.RefreshWithoutTheHookAsync(connection, day, day.AddDays(1), ct);
+            await QueryStatsTopLists.RunTickAsync(source, now, full: true, null, ct);
+            Assert.Equal(2m, Assert.Single(await ReadPairsAsync(connection, false, day, ct)).Executions);
+        });
+
+    /// <summary>A day that changed with nothing left in the log to show it: the hourly build of today so far builds the list with the oldest build again.</summary>
+    [Fact]
+    public Task TheHourlyTick_AlsoBuildsTheOldestListAgain() =>
+        IoStore.WithStoreAsync(async (scratch, connection, today, ct) =>
+        {
+            var day = today.AddDays(-12);
+            var now = today.AddHours(5);
+            foreach (var hour in new[] { day.AddDays(-1), day, today })
+            {
+                await IoStore.SeedIoHourlyAsync(connection, IoStore.ServerOne, hour, "0xH", ct);
+            }
+
+            await IoStore.RepairAsync(connection, day, ct);
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await SettleAsync(source, connection, today, today.AddHours(4), ct);
+            for (var tick = 0; tick < 10; tick++)
+            {
+                await QueryStatsTopLists.RunTickAsync(source, now, full: true, null, ct);
+            }
+
+            await IoStore.SeedIoHourlyAsync(connection, IoStore.ServerOne, day.AddHours(5), "0xH", ct);
+            await IoStore.RefreshWithoutTheHookAsync(connection, day, day.AddDays(1), ct);
+            await ExecuteAsync(connection, $"UPDATE collect.{QueryStatsTopLists.ListTable} SET built_at = DATE '{today:yyyy-MM-dd}' - 3 WHERE bucket = DATE '{day:yyyy-MM-dd}'", ct);
+            await SettleAsync(source, connection, today, today.AddHours(5), ct);
+
+            Assert.Equal(new QueryStatsTopLists.TickResult(2, 2, 0, 0, false), await QueryStatsTopLists.RunTickAsync(source, now.AddMinutes(30), full: false, null, ct));
+            Assert.Equal(2m, Assert.Single(await ReadPairsAsync(connection, false, day, ct)).Executions);
+
+            await SettleAsync(source, connection, today, today.AddHours(6), ct);
+            Assert.Equal(new QueryStatsTopLists.TickResult(1, 1, 0, 0, false), await QueryStatsTopLists.RunTickAsync(source, now.AddMinutes(90), full: false, null, ct));
+        });
+
     /// <summary>Five days without a list: the first tick builds the newest and two older ones and deletes a list past its keep time, and the next builds the
     /// rest.</summary>
     [Fact]
