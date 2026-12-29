@@ -683,15 +683,22 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
         var logFile = ArmProfiler(thresholdMs: 0);
         var release = new ManualResetEventSlim();
         var held = CollectionHealthReadBehaviourTests.HoldWriteLock(duckDb, release, out var acquired);
-        await acquired.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-
-        var read = Task.Run(() => new LocalDataService(duckDb).GetServerMetricsAsync());
-        var queued = SpinWait.SpinUntil(() => duckDb.WaitingReaderCountForTests > 0, TimeSpan.FromSeconds(30));
-        /* The entry prints whole milliseconds, so the lock stays held a moment while the read is known to wait. */
-        await Task.Delay(50, TestContext.Current.CancellationToken);
-        release.Set();
-        await held;
-        await read;
+        Task? read = null;
+        var queued = false;
+        try
+        {
+            await acquired.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+            read = Task.Run(() => new LocalDataService(duckDb).GetServerMetricsAsync());
+            queued = SpinWait.SpinUntil(() => duckDb.WaitingReaderCountForTests > 0, TimeSpan.FromSeconds(30));
+            /* The entry prints whole milliseconds, so the lock stays held a moment while the read is known to wait. */
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            release.Set();
+            await held;
+            await (read ?? Task.CompletedTask);
+        }
 
         Assert.True(queued, "the read never reached the lock wait");
         var waits = System.Text.RegularExpressions.Regex.Matches(await System.IO.File.ReadAllTextAsync(logFile, TestContext.Current.CancellationToken),
