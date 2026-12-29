@@ -243,7 +243,14 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
         var passes = PerformanceMonitorLite.Analysis.QuietPasses.For(_duckDb);
         var (ended, loading, failed) = StaTestThread.Run(() => WithTheme(() =>
         {
-            var tab = new RecommendationsTab { IsShown = () => true, ReadOverride = _ => Task.FromResult(new List<LiteRecommendationItem>()) };
+            var tab = new RecommendationsTab
+            {
+                IsShown = () => true,
+                ReadOverride = _ => Task.FromResult(new List<LiteRecommendationItem>
+                {
+                    new() { IncidentId = "i1", Severity = LiteRecommendationSeverity.Warning, RawSeverity = 2, Title = "Plan cache bloat", AdviceText = "Advice.", ServerName = "TestServer" },
+                }),
+            };
             Task load = Task.CompletedTask;
             StaTestThread.WithDispatcherContext(() =>
             {

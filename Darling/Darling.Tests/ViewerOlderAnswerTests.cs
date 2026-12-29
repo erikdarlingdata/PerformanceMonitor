@@ -1701,7 +1701,9 @@ public sealed class ViewerOlderAnswerTests
     [InlineData("LoadPgIoAsync", "PgIoStatsDataStartBanner")]
     public void AFailedRead_HidesWhereTheDataStarted(string loader, params string[] names) => RunThemed(async () =>
     {
-        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        /* Aurora has every collector of these tabs, so no section is left out. */
+        var server = new DarlingServer(31, "older-answer.invalid", "older-answer", true, null, engineKind: MonitoredEngineKind.AuroraPostgres);
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), server) { SlowLoadSink = _ => { } };
         var banners = names.Select(name => (TextBlock)tab.FindName(name)).ToList();
         foreach (var banner in banners)
         {

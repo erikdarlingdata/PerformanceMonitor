@@ -793,7 +793,8 @@ public sealed class ViewerServerTabFirstRefreshTests
         RunThemed(async () =>
         {
             using var patience = LongReads();
-            using var store = new HeldStore();
+            /* Only the page's own read waits at the gate, not the status bar's reads after a tab switch. */
+            using var store = new HeldStore { Holding = "analysis_findings" };
             var w = RecommendationsShell(store);
             var host = Host(w, 1000, 700);
             try
