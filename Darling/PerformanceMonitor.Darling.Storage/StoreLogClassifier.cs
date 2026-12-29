@@ -342,6 +342,12 @@ public static class StoreLogClassifier
         new("startup_in_progress", Fatal, MatchKind.StartsWith, "the database system is starting up", false,
             "a client reached the store while it was starting - every managed store restart writes it, expected"),
 
+        /* EXCLUDING (#13992) - the cache reload after a restart (pg_prewarm, #13984) starts one worker for each database in its
+           page list, and the one for template0 is refused because template0 accepts no connections. The other databases' pages
+           still come back. Only template0: the same refusal for another database is a fault. */
+        new("template0_not_reloaded", Fatal, MatchKind.StartsWith, "database \"template0\" is not currently accepting connections", false,
+            "a session was refused by template0, which accepts no connections - the cache reload after a restart writes it, expected"),
+
         /* EXCLUDING (#9515) - TimescaleDB's WARNING when a hypertable is created on a `timestamp without time zone`
            column. The store keeps UTC in plain `timestamp` columns on purpose, so the HINT that follows (use TIMESTAMPTZ)
            does not apply, and every migration that creates a hypertable writes the pair once per time column. The HINT

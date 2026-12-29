@@ -114,6 +114,9 @@ public class StoreLogClassifierTests
         /* startup_in_progress (#9577) - a client that reached the store while it was starting. */
         "2026-09-05 14:05:32.410 UTC [5301] FATAL:  the database system is starting up",
 
+        /* template0_not_reloaded (#13992) - the cache reload's worker for template0, refused after a restart. */
+        "2026-09-05 14:05:33.020 UTC [5301] FATAL:  database \"template0\" is not currently accepting connections",
+
         /* timescale_timestamp_column (#9515) - the hypertable-creation warning for a plain timestamp column, with its HINT. */
         "2026-09-05 14:05:35.100 UTC [5301] WARNING:  column type \"timestamp without time zone\" used for \"collection_time\" does not follow best practices",
         "2026-09-05 14:05:35.100 UTC [5301] HINT:  Use datatype TIMESTAMPTZ instead.",
@@ -1180,7 +1183,7 @@ public class StoreLogClassifierTests
         Assert.True(census.EntriesRead > 0, "the fixture produced no entries at all");
         Assert.True(census.Groups.Count > 0, "the fixture produced no groups at all");
 
-        Assert.Equal(21, StoreLogClassifier.ClassNames.Count);
+        Assert.Equal(22, StoreLogClassifier.ClassNames.Count);
 
         var covered = census.Groups.Select(g => g.EventClass).ToHashSet(StringComparer.Ordinal);
         Assert.Equal(
@@ -1359,6 +1362,24 @@ public class StoreLogClassifierTests
 
         var error = StoreLogClassifier.Classify(DefaultPrefix + "ERROR:  the database system is starting up\n");
         Assert.Equal(StoreLogClassifier.UnclassifiedClass, Assert.Single(error.Groups).EventClass);
+    }
+
+    /// <summary>
+    /// #13992: the cache reload after a restart is refused by template0 and goes on with the other databases. That line is
+    /// counted and keeps no text. The same refusal for any other database stays a line nobody anticipated.
+    /// </summary>
+    [Fact]
+    public void TheTemplate0Refusal_IsCountedNotRetained_AndOnlyForTemplate0()
+    {
+        var census = StoreLogClassifier.Classify(DefaultPrefix + "FATAL:  database \"template0\" is not currently accepting connections\n");
+
+        var group = Assert.Single(census.Groups);
+        Assert.Equal("template0_not_reloaded", group.EventClass);
+        Assert.False(StoreLogClassifier.IsRetainedClass(group.EventClass));
+        Assert.Null(group.MessageText);
+
+        var other = StoreLogClassifier.Classify(DefaultPrefix + "FATAL:  database \"darling\" is not currently accepting connections\n");
+        Assert.Equal(StoreLogClassifier.UnclassifiedClass, Assert.Single(other.Groups).EventClass);
     }
 
     /// <summary>
