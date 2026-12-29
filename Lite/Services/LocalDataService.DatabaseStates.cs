@@ -56,7 +56,7 @@ public partial class LocalDataService
         internal string? SkipHolder { get; set; }
     }
 
-    /* Null outside the alert rounds: a read then waits for itself, as the override editor's does. */
+    /* Null on an instance that runs no alert rounds, such as the override editor's: its read waits for itself. */
     private MaintenanceRound? _maintenanceRound;
 
     /// <summary>Starts the next round: its database-state maintenance waits for the write lock once in all, not once per server (#14023).</summary>

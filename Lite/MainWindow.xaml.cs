@@ -975,10 +975,12 @@ public partial class MainWindow : Window
             }
         }
 
-        /* #14023: no next pass follows, so state still in memory is written now, without a time limit on the lock. */
-        if (_collectorService is { } collectorService)
+        /* #14023: no next pass follows, so state still in memory is written now. The wait has a limit, because a long read or export
+           can hold the lock and the window stays open until this returns. */
+        if (_collectorService is { } collectorService
+            && !await Task.Run(() => collectorService.SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, CancellationToken.None)))
         {
-            await Task.Run(() => collectorService.SaveUnsavedCollectorStateAsync(lockBudget: null, CancellationToken.None));
+            AppLogger.Warn("MainWindow", "The last collector state could not be stored at the close. The next start goes on from the state before it.");
         }
 
         /* #5820: the sweep loop ends on _backgroundCts, cancelled above; a pass in flight gets the same five seconds. */

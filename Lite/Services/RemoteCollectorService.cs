@@ -2573,16 +2573,16 @@ LIMIT 1";
 
     /// <summary>
     /// Writes every state value the store does not hold yet, whichever collector left it (#14023). A budgeted wait asks first and parks last,
-    /// so page reads get in while it waits. No budget is for the close of the app, where no next pass follows.
-    /// Never throws: what is not written stays for the next call.
+    /// so page reads get in while it waits.
+    /// Never throws: false means the values are not written and stay for the next call.
     /// </summary>
-    internal async Task SaveUnsavedCollectorStateAsync(TimeSpan? lockBudget, CancellationToken cancellationToken)
+    internal async Task<bool> SaveUnsavedCollectorStateAsync(TimeSpan lockBudget, CancellationToken cancellationToken)
     {
         lock (_unsavedStateGate)
         {
             if (_unsavedState.Count == 0)
             {
-                return;
+                return true;
             }
         }
 
@@ -2596,10 +2596,12 @@ LIMIT 1";
             var written = await WriteUnsavedStateAsync(conn, transaction, cancellationToken);
             transaction.Commit();
             ForgetSavedState(written);
+            return true;
         }
         catch (Exception ex)
         {
             _logger?.LogDebug(ex, "Storing collector state failed; the values stay in memory and the next pass stores them");
+            return false;
         }
     }
 

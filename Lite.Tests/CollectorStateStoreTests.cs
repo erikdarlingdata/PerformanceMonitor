@@ -232,7 +232,7 @@ public sealed class CollectorStateStoreTests : IClassFixture<SharedDuckDbFixture
             Assert.EndsWith(":1,2", (await _store.LoadAsync(serverId, Collector))[DefaultTraceEventsCollector.WatermarkTickSequencesStateKey], StringComparison.Ordinal);
 
             await PassWithABusyLockAsync(first);
-            await first.SaveUnsavedCollectorStateAsync(lockBudget: null, ct);
+            Assert.True(await first.SaveUnsavedCollectorStateAsync(TimeSpan.FromMinutes(2), ct));
 
             await Start().RunCollectorDefinitionAsync(DefaultTraceEventsCollector.Instance, server, ct);
 
@@ -260,7 +260,7 @@ public sealed class CollectorStateStoreTests : IClassFixture<SharedDuckDbFixture
         Assert.True((await _store.LoadAsync(1, QueryStoreBackfillState.StateCollectorName)).ContainsKey(holeKey));
 
         await _store.RetireAsync(1, "Sales", from, to);
-        await _store.SaveUnsavedCollectorStateAsync(lockBudget: null, TestContext.Current.CancellationToken);
+        Assert.True(await _store.SaveUnsavedCollectorStateAsync(TimeSpan.FromMinutes(2), TestContext.Current.CancellationToken));
 
         Assert.False((await _store.LoadAsync(1, QueryStoreBackfillState.StateCollectorName)).ContainsKey(holeKey));
     }
