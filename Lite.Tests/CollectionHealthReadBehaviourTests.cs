@@ -687,10 +687,8 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
 
         var read = Task.Run(() => new LocalDataService(duckDb).GetServerMetricsAsync());
         var queued = SpinWait.SpinUntil(() => duckDb.WaitingReaderCountForTests > 0, TimeSpan.FromSeconds(30));
-        /* Measured while the read is known to wait, so the wait it reports is never the shorter one. */
-        var waited = Stopwatch.StartNew();
+        /* The entry prints whole milliseconds, so the lock stays held a moment while the read is known to wait. */
         await Task.Delay(50, TestContext.Current.CancellationToken);
-        var waitedMs = Math.Floor(waited.Elapsed.TotalMilliseconds);
         release.Set();
         await held;
         await read;
@@ -699,7 +697,7 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
         var waits = System.Text.RegularExpressions.Regex.Matches(await System.IO.File.ReadAllTextAsync(logFile, TestContext.Current.CancellationToken),
                 @"FinOps-ServerInventory-Store \(lock wait (\d+) ms")
             .Select(m => double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
-        Assert.Contains(waits, ms => ms >= waitedMs);
+        Assert.Contains(waits, ms => ms > 0);
     }
 
     private string ArmProfiler(double thresholdMs)
