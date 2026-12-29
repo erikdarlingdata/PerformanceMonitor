@@ -106,7 +106,8 @@ internal sealed record ComposeTopListRead
             return null;
         }
 
-        /* One list bounds the head, so the head is part of one day, which the io daily holds as the io hourly does. Past the days the lists and raw count every row, so the arms there have no gap. */
+        /* One list bounds the head, so the head is part of one day, which the io daily holds as the io hourly does.
+           Past the days the lists and raw count every row, so the arms there have no gap. */
         if ((at > 0 && (legs[0].FromUtc <= days.FromUtc - s_day
                 || context.Coverage.IoWholeDays(TimescaleSupport.QueryStatsIntervalDailyView, days.FromUtc - s_day, days.FromUtc) is null))
             || legs[^1].ToUtc != context.EndUtc
@@ -301,7 +302,7 @@ internal sealed record ComposeTopListRead
 
         string MissArm(string view, DateTime day, DateTime to) =>
             $"SELECT database_name AS db, query_hash AS q, {args.At(day)} AS d, {Sums("")} FROM {Collect}.{view}"
-            + $" WHERE bucket >= {args.At(day)} AND bucket < {args.At(to)} AND sample_count IS NOT NULL"
+            + $" WHERE bucket >= {args.At(day)} AND bucket < {args.At(to)}"
             + $" AND query_hash = ANY (ARRAY(SELECT DISTINCT q FROM miss WHERE d = {args.At(day)}))";
         var misses = new List<string>();
         for (var day = FirstDay; day < soFarBucket; day += s_day)
