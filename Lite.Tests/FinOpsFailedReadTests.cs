@@ -875,11 +875,11 @@ public sealed class FinOpsFailedReadTests
     });
 
     /// <summary>#13973: the first show asks for the Server Inventory's collected figures, which read the whole fleet. They wait until
-    /// that page is opened, and are read once.</summary>
+    /// that page is opened, also when the server list is filled again meanwhile, and are read once.</summary>
     [Fact]
     public void TheServerInventoryOverlay_ReadsWhenItsPageIsOpened() => WithTab(async tab =>
     {
-        PickFirstOfTwo(tab);
+        var servers = PickFirstOfTwo(tab);
         tab.IsShown = () => true;
         Set(tab, "_serverInventoryCache", new List<ServerPropertyRow>());
         Set(tab, "_firstShowPending", false);
@@ -888,6 +888,19 @@ public sealed class FinOpsFailedReadTests
 
         Call(tab, "OnShownOrHidden");
         Assert.Null(OverlayReadAt());
+
+        var directory = Directory.CreateTempSubdirectory("finops-list-").FullName;
+        try
+        {
+            var serverManager = new ServerManager(directory);
+            serverManager.AddServer((ServerConnection)servers.SelectedItem);
+            Set(tab, "_serverManager", serverManager);
+            tab.RefreshServerList();
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
 
         OpenPageOf(tab, "ServerInventoryDataGrid");
         var read = OverlayReadAt();

@@ -187,12 +187,11 @@ public partial class FinOpsTab : UserControl
 
     /// <summary>
     /// Refreshes the server dropdown from the current server list.
-    /// Called when servers are added or removed.
+    /// Called when servers are added, removed or edited, a favorite included. The Server Inventory keeps its rows until its Refresh.
     /// </summary>
     public void RefreshServerList()
     {
         if (_serverManager == null) return;
-        _serverInventoryCache = null; // Invalidate cache when server list changes
 
         var previousSelection = ServerSelector.SelectedItem as ServerConnection;
         var servers = _serverManager.GetAllServers();
@@ -1352,7 +1351,7 @@ public partial class FinOpsTab : UserControl
     /* The database level's count line names a time, so a change of the time display reads it again. */
     private bool _storageGrowthNamesATime;
 
-    /// <summary>True while the grid holds rows. A changed server list clears the cache and leaves the rows, so the cache cannot answer this.</summary>
+    /// <summary>True while the grid holds rows.</summary>
     private bool InventoryShowsRows => _serverInventoryFilterMgr?.UnfilteredRows is { Count: > 0 };
 
     private void ShowServerInventoryMessage(string text)
