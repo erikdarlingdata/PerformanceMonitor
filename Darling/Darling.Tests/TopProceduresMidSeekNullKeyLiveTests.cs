@@ -245,18 +245,18 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
             searchPath: "spy," + PgSchemaGenerator.SearchPath);
 
     /// <summary>
-    /// #14024: nearly 72 hours (the raw tier's reach, counted from now) give the same page with every row uncompressed and with the first day compressed in time order and the second in name order. One
+    /// #14024: 70 hours (inside the raw tier's reach of 72, counted from now) give the same page with every row uncompressed and with the first day compressed in time order and the second in name order. One
     /// winner has no name and rows in both days, one has rows in the older hours only, and a loser shares the keyed winner's name in another database.
     /// </summary>
     [Fact]
     public Task TheOlderHours_GiveTheSamePage_FromAChunkInTimeOrder_AndFromOneInNameOrder() =>
         WithMidStoreAsync(
             [
-                new(70, 5, "Sales", "dbo", "usp_OlderOnly", "P", 2, 3000, 4000),
-                new(70, 6, "Sales", "dbo", null, "P", 3, 1000, 1500),
-                new(70, 7, "Other", "dbo", "usp_Keyed", "P", 1, 5, 6),
-                new(46, 6, "Sales", "dbo", "usp_OlderOnly", "P", 4, 2000, 2500),
-                new(46, 7, "Sales", "dbo", null, "P", 5, 1100, 1600),
+                new(69, 5, "Sales", "dbo", "usp_OlderOnly", "P", 2, 3000, 4000),
+                new(69, 6, "Sales", "dbo", null, "P", 3, 1000, 1500),
+                new(69, 7, "Other", "dbo", "usp_Keyed", "P", 1, 5, 6),
+                new(45, 6, "Sales", "dbo", "usp_OlderOnly", "P", 4, 2000, 2500),
+                new(45, 7, "Sales", "dbo", null, "P", 5, 1100, 1600),
                 new(6, 0, "Sales", "dbo", null, "P", 1, 400, 500),
             ],
             async (source, start, end, ct) =>
@@ -273,17 +273,17 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
 
                 await using (var connection = await source.OpenConnectionAsync(ct))
                 {
-                    /* A chunk is a day, so the rows 70 hours back are in the first and those 46 hours back in the second. */
+                    /* A chunk is a day, so the rows 69 hours back are in the first and those 45 hours back in the second. */
                     await RunAsync(connection, "ALTER TABLE collect.procedure_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id', timescaledb.compress_orderby = 'collection_time DESC')", ct);
-                    await CompressChunkAsync(connection, end.AddHours(-70), ct);
+                    await CompressChunkAsync(connection, end.AddHours(-69), ct);
                     await RunAsync(connection, TimescaleSupport.EnableCompressionSql("collect.procedure_stats"), ct);
                     await TimescaleSupport.ConvergeRestartRowSparseIndexAsync(connection, null, ct);
-                    await CompressChunkAsync(connection, end.AddHours(-46), ct);
+                    await CompressChunkAsync(connection, end.AddHours(-45), ct);
                 }
 
                 Assert.Equal(expected, await ReadPageAsync(source, start, end, servedByMid: true, ct));
             },
-            hours: 71);
+            hours: 70);
 
     /// <summary>#14024: over a compressed chunk of 300 procedures the wide pass hands on the winners' rows alone, and opens only the batches that can hold them.</summary>
     [Fact]
