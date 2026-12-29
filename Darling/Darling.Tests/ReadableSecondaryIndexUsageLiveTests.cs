@@ -194,6 +194,9 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         string Hints(int daysAgo) =>
             "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, error_message) "
             + $"SELECT {CollectionIdGenerator.Next()}, $1::timestamp - INTERVAL '{daysAgo} days', $2::integer, 's', 'query_store_hints', 'SUCCESS', 40, 0, '{CollectorRuntimePrecondition.QueryStoreAllSecondaryRunNote.Replace("'", "''", StringComparison.Ordinal)}'";
+        string Run(int daysAgo, int databases) =>
+            "INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, fanout_item_count) "
+            + $"SELECT {CollectionIdGenerator.Next()}, $1::timestamp - INTERVAL '{daysAgo} days', $2::integer, 's', 'query_store', 'SUCCESS', 40, 0, {databases}";
         string Capture(int daysAgo) =>
             "INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name) "
             + $"SELECT {CollectionIdGenerator.Next()}, $1::timestamp - INTERVAL '{daysAgo} days', $2::integer, 's', 'InGroup'";
@@ -210,6 +213,11 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         Assert.Equal("now", await JudgeAsync("Standalone", 0.1, usual, [], Hints(10)));
         Assert.Equal("now", await JudgeAsync("Standalone", 0.1, usual, [], Capture(11), Hints(10)));
         Assert.Equal("no", await JudgeAsync("Standalone", 0.1, usual, [], Hints(10), Capture(9)));
+
+        /* Only one of the two newest runs is recent. A Query Store run that found databases overrules the other, one that found none does not. */
+        Assert.Equal("now", await JudgeAsync("Standalone", 0.1, usual, [], Run(1, 0), Hints(10)));
+        Assert.Equal("no", await JudgeAsync("Standalone", 0.1, usual, [], Run(1, 1), Hints(10)));
+        Assert.Equal("no", await JudgeAsync("Standalone", 0.1, usual, [], Run(10, 1), Hints(1)));
 
         /* A secondary for one hour in the middle of a day, and just as long ago as no longer counts. */
         Assert.Equal("recent", await JudgeAsync("Primary", 0.1, usual, [(6.55, "PRIMARY"), (6.54, "SECONDARY"), (6.5, "SECONDARY"), (6.49, "PRIMARY"), (0.01, "PRIMARY")]));

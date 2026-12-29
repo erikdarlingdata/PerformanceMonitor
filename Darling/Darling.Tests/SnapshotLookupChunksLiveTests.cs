@@ -40,13 +40,14 @@ public sealed class SnapshotLookupChunksLiveTests
         await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
 
         var now = LiveClock.AnchoredEnd();
-        var days = Enumerable.Range(0, 12).Select(day => (now.AddDays(-2 * day).AddMinutes(-2), "ag1", "PRIMARY", "InGroup")).ToArray();
+        var days = Enumerable.Range(0, 12).Select(day => (now.AddDays(-2 * day).AddMinutes(-2), "ag1", day == 0 ? "SECONDARY" : "PRIMARY", "InGroup")).ToArray();
         await ReadableSecondaryIndexUsageLiveTests.SeedAsync(connection, 1400401, "ix-long-history", now, days, ct);
         await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.ag_replica_states, collect.ag_database_replica_states");
 
         await using var transaction = await connection.BeginTransactionAsync(ct);
         var copies = await DarlingReadableSecondaryDatabases.ReadAsync(connection, 1400401, [("InGroup", now.AddHours(-1))], now, 30, ct);
-        Assert.Empty(copies.Now);
+        /* Only the newest member row can give this answer, so the lookup did read the table. */
+        Assert.Equal(["InGroup"], copies.Now);
 
         Assert.Equal(0, await OlderRowsReadAsync(connection, transaction, "ag_database_replica_states", now.AddDays(-1), ct));
     }
