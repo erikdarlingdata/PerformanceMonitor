@@ -17,11 +17,11 @@ The monitoring position is the lever. The fingerprints of an agent on a server a
 | Source | Engine | What it answers | Already read by |
 |---|---|---|---|
 | `sys.server_principals`, `sys.server_permissions`, `sys.server_role_members`, and the database equivalents | SQL Server | Who the principals are and what they hold | Managed roles and store login code, for the store only |
-| `pg_roles`, `pg_auth_members`, `information_schema.role_table_grants`, default ACLs | PostgreSQL | The same, for roles | Nothing on monitored servers |
+| `pg_roles`, `pg_auth_members`, the catalog ACL columns, `pg_default_acl` | PostgreSQL | The same, for roles | Nothing on monitored servers |
 | `sys.dm_exec_sessions` | SQL Server | Program name, host name and login of each session now | The session stats collector, as aggregates only |
 | `pg_stat_activity` | PostgreSQL | Application name, client address and role of each session now | The connection and blocking collectors |
 | Extended Events | SQL Server | Each completed batch and RPC, with text, login and app name | Darling manages the blocked process and deadlock sessions |
-| `pg_stat_statements` | PostgreSQL | Statement text and counts, with `userid` | The top queries collector |
+| `pg_stat_statements` | PostgreSQL | Statement text and call counts per interval, with `userid` | The statement stats collector |
 | The PostgreSQL log | PostgreSQL | Full statement text when `log_statement` is set on a role | The log reader |
 | The default trace | SQL Server | DDL, login changes and permission changes, with the login that ran them | The default trace reader |
 | Query Store | SQL Server | Statement text and runtime | Several collectors. It has no login column, so it cannot tie a statement to an agent |
@@ -46,7 +46,9 @@ SELECT
     server_role = ISNULL(r.name, N''),
     permission_name = ISNULL(pe.permission_name, N''),
     permission_state = ISNULL(pe.state_desc, N''),
-    class_desc = ISNULL(pe.class_desc, N'')
+    class_desc = ISNULL(pe.class_desc, N''),
+    major_id = ISNULL(pe.major_id, 0),
+    minor_id = ISNULL(pe.minor_id, 0)
 FROM sys.server_principals AS sp
 LEFT JOIN sys.server_role_members AS rm
   ON rm.member_principal_id = sp.principal_id
@@ -58,17 +60,17 @@ WHERE sp.name IN (SELECT ai.principal_name FROM #agent_identities AS ai)
 OPTION(RECOMPILE);
 ```
 
-The database side repeats the query per database with `sys.database_principals`, `sys.database_role_members` and `sys.database_permissions`. On PostgreSQL:
+The database side repeats the query per database with `sys.database_principals`, `sys.database_role_members` and `sys.database_permissions`. It resolves `major_id` and `minor_id` to the schema, object and column names, because the ids differ between databases and change when an object is recreated. On PostgreSQL:
 
 ```sql
 SELECT
-    role_name = r.rolname,
-    is_superuser = r.rolsuper,
-    can_login = r.rolcanlogin,
-    can_create_role = r.rolcreaterole,
-    can_create_db = r.rolcreatedb,
-    bypasses_rls = r.rolbypassrls,
-    member_of = COALESCE(g.rolname, '')
+    r.rolname AS role_name,
+    r.rolsuper AS is_superuser,
+    r.rolcanlogin AS can_login,
+    r.rolcreaterole AS can_create_role,
+    r.rolcreatedb AS can_create_db,
+    r.rolbypassrls AS bypasses_rls,
+    COALESCE(g.rolname, '') AS member_of
 FROM pg_catalog.pg_roles AS r
 LEFT JOIN pg_catalog.pg_auth_members AS m
   ON m.member = r.oid
@@ -77,9 +79,9 @@ LEFT JOIN pg_catalog.pg_roles AS g
 WHERE r.rolname = ANY($1);
 ```
 
-Table and schema grants come from `information_schema.role_table_grants` and `pg_default_acl`, per database.
+Object grants come from the ACL columns of the catalogs, per database. Schemas are in `pg_namespace.nspacl`, tables, views and sequences in `pg_class.relacl`, functions in `pg_proc.proacl`, and the database in `pg_database.datacl`. Each ACL is expanded with `aclexplode()` and filtered to the marked roles. `pg_default_acl` adds the defaults that new objects get. The `information_schema` grant views are not a source. They show only grants that involve the current role, and they leave out schema USAGE. A snapshot built from them reads as empty when it is incomplete. The snapshot records when the monitoring role lacks the right to read a catalog. The diff can then tell an empty grant set from a blind spot.
 
-The store keeps one row per identity, per grant, per day, with a hash of the whole grant set. A change in the hash raises a diff. The diff feeds three alerts:
+The store keeps one row per identity, per grant, per day, with a hash of the whole grant set. A grant's identity is the permission, the state, the database, the class and the resolved target. The target is the schema, object and column on SQL Server, and the ACL object on PostgreSQL. Without the target, SELECT moving from one table to another gives the same row and the same hash on both days. Role membership is a separate row type, so two roles and three direct grants never collapse into one count. A change in the hash raises a diff. The diff feeds three alerts:
 
 - **Agent permission escalation.** A new server role, a new database role, a new GRANT, or a login that was disabled and is now enabled. Severity high when the new grant is sysadmin, CONTROL SERVER, db_owner, superuser or BYPASSRLS.
 - **Agent identity holds an administrative grant.** Raised on the first snapshot and repeated weekly while it holds. This is the finding that most shops get on day one.
@@ -171,7 +173,7 @@ The ring buffer target avoids the path problem. It loses events on a busy server
 
 #### PostgreSQL
 
-`pg_stat_statements` carries `userid`, so the top queries collector already holds what each role ran, grouped and without parameters. For the marked roles the collector keeps every row instead of the top rows. Full statement text with parameters needs the log. The setup page gives the operator one statement per role:
+`pg_stat_statements` carries `userid`. The statement stats collector already reads every row per user, as interval deltas between reads, with no top-N limit on the target. For the marked roles the activity page shows those deltas as what the role ran in each interval, grouped and without parameters. A delta is interval evidence only: it says how many calls fell between two reads, not when each call ran. Full statement text, with parameters and a timestamp per statement, needs the log. The setup page gives the operator one statement per role:
 
 ```sql
 ALTER ROLE agent_role SET log_statement = 'all';
@@ -187,7 +189,7 @@ Session samples add the host and the application name. A marked identity that co
 
 Layer 3 joins the activity to what Darling already knows about agents and change.
 
-- **Journal evidence.** An investigation request records when an agent claimed it and when the report arrived. Activity under an agent identity inside that span attaches to the request as evidence. The report then shows what the agent ran, not what it said it ran.
+- **Journal evidence.** An investigation request records when an agent claimed it and when the report arrived. A statement with its own timestamp, from the event session or the PostgreSQL log, attaches to the request whose claim span holds it. A `pg_stat_statements` delta never attaches by itself, because two reads that bracket a claim also hold calls from before it. Two requests claimed under one identity at the same time cannot be told apart by time alone. The agent must tag its connection with the request id in `application_name`, which the event session and the log both record. A statement that fits more than one request is shown as ambiguous, not attached to either. The report then shows what the agent ran, not what it said it ran.
 - **Out of band activity.** Activity under an agent identity with no claimed request and no open change window becomes an alert. The alert carries the statements, so the reader can tell a scheduled job from a person using the agent's login.
 - **Permission against use.** Each week the service compares what an identity holds with what its activity needed. An identity that holds ALTER ANY DATABASE and ran only SELECT for 30 days gets a finding with the exact REVOKE statement. The finding is advice, never an action.
 - **Change attribution.** Default trace DDL and permission events under an agent login join the schema change and config change records that Darling already keeps. The change watch page then shows which changes an agent made.
@@ -199,14 +201,14 @@ This is an extension of Darling, not a separate product. Every source in the tab
 - the identity list, with the suggestion query and the per-server or fleet scope
 - the snapshot collector, the daily diff and its three alerts
 - one event session template and its file reader, beside the two sessions Darling already manages
-- the PostgreSQL role filter in the top queries collector and the log reader tag
+- the role filter on the statement stats deltas, the ACL snapshot reads and the log reader tag
 - an agent audit page in the Viewer and the web dashboard, and a read-only MCP tool group with the same data
 
-Lite gets Layer 1 in full and the PostgreSQL half of Layer 2. Lite manages no event sessions, so the SQL Server half of Layer 2 is Darling only.
+Lite gets Layer 1 for SQL Server. Lite stores SQL Server collectors only, so every PostgreSQL part waits on PostgreSQL targets in Lite, which is its own issue. Lite manages no event sessions, so the SQL Server half of Layer 2 is Darling only.
 
 ## Limits to state in the docs
 
-- Session samples miss statements shorter than the cadence. Layer 2 is the complete record, Layer 1 and the session samples are not.
+- Session samples miss statements shorter than the cadence, and `pg_stat_statements` deltas carry no time per call. The event session and the PostgreSQL log are the records with a timestamp per statement, subject to their dropped event counts. Layer 1 and the session samples are not.
 - SQL Server Audit gives the same record as the event session with a stronger tamper story. Reading its files needs CONTROL SERVER and a path the collector can reach, so the event session comes first. A later issue can add SQL Server Audit as a second source.
 - An agent that connects as a shared login, for example the application's own login, cannot be told apart from the application. The identity list must say so when an operator marks a login that other sessions also use.
 - A login with sysadmin can stop or alter the event session. The collector must alert when the session is missing or altered, as it does for the blocked process session.
