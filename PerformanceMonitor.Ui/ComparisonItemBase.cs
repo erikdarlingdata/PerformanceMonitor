@@ -108,6 +108,16 @@ public abstract class ComparisonItemBase
         }
     }
 
+    /// <summary>#13988: the baseline was watched until <paramref name="watchedTo"/> only: this row's baseline ends there, unless it ends earlier.</summary>
+    internal void EndBaselineAt(DateTime watchedTo)
+    {
+        if (BaselineWindowEnd is { } end && watchedTo < end)
+        {
+            BaselineWindowHours = Math.Max(0, BaselineWindowHours - (end - watchedTo).TotalHours);
+            BaselineWindowEnd = watchedTo;
+        }
+    }
+
     /// <summary>#13253: true while nothing shows that the baseline was watched and is still stored, so a row without one is not NEW.</summary>
     public bool BaselineUnknown { get; set; }
 

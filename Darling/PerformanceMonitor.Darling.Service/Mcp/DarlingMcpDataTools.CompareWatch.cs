@@ -56,9 +56,7 @@ public sealed partial class DarlingMcpDataTools
             spokenName: ComparisonWatch.SpokenCollector(collector), cancellationToken: cancellationToken);
         var stopped = collector == "query_store" ? await StoppedDatabasesAsync(postgres, resolved.ServerId, start, end, databases, cancellationToken) : new JsonArray();
         var verdict = await judging;
-        /* The log can name the first run some seconds after the rows it stored. */
-        var from = heldInPart && verdict.FromUtc is { } first && first > start && first - start < TimeSpan.FromMinutes(5) ? first : start;
-        var watch = ComparisonWatch.Of(verdict, collector, (from, end));
+        var watch = ComparisonWatch.Of(verdict, collector, (ComparisonWatch.JudgedFrom(verdict, start, heldInPart), end));
         var said = stopped is null ? string.Join(" ", new[] { verdict.Sentence, "Whether each Query Store was writing could not be read." }.OfType<string>()) : verdict.Sentence;
         reply[CompareWatchKey] = new JsonObject
         {

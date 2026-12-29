@@ -274,8 +274,8 @@ public partial class ViewerServerTab
     /// held length on the rows (<see cref="ComparisonBaselineNote.StampHeldPart"/>). Call it after the rows are bound: until then, and when
     /// that read fails, the grid and the banner stay as they are. A baseline with no rows says why, and its rows are NEW only when
     /// it was watched and is held in full (<see cref="ComparisonBaselineNote.NoteEmpty"/>, #13253). The load does not wait for it (#13344), so it
-    /// never throws, and it writes nothing once another load or pick has the grid. The current range is judged too, and named when it was not
-    /// watched as a whole (<see cref="ComparisonBaselineNote.NoteCurrent"/>, #13522).
+    /// never throws, and it writes nothing once another load or pick has the grid. The current range and a baseline with rows are judged too, and
+    /// named when they were not watched as a whole (<see cref="ComparisonBaselineNote.NoteCurrent"/>, #13522, #13988).
     /// </summary>
     private async Task NoteBaselineAsync<T>(
         ComparisonRead<T> comparison, List<T> items, DataGrid comparisonGrid, TextBlock banner, string collectorName, StripGridReads.Ticket mine)
@@ -319,6 +319,7 @@ public partial class ViewerServerTab
         if (items.Count > 0)
         {
             var stores = collectorName == "query_store" ? ReadComparedQueryStoresAsync(comparison, items, started) : null;
+            var judgedBaseline = JudgeBaselineAsync(comparison, items, collectorName, started);
             try
             {
                 var range = comparison.CurrentRange;
@@ -326,18 +327,20 @@ public partial class ViewerServerTab
                     ?? _dataService.JudgeComparedRangeAsync(_server.ServerId, collectorName, range.From, range.To,
                         comparison.CurrentReadsRaw(), ComparisonBaselineNote.RangeHasRows(items), ViewerReadScope.Current));
                 var stopped = stores is null ? null : await stores;
+                var before = await judgedBaseline;
                 if (!ReferenceEquals(_comparisonLoads[comparisonGrid], load))
                 {
                     _ = emptyBaseline is null ? null : ViewerDataService.ObserveAsync(emptyBaseline);
                     return;
                 }
 
-                banner.Text += ComparisonBaselineNote.NoteCurrent(items, current, collectorName, range, stopped, BannerTime);
+                banner.Text += ComparisonBaselineNote.NoteCurrent(items, current, collectorName, range, stopped, BannerTime, before);
                 comparisonGrid.Items.Refresh();
             }
             catch
             {
                 _ = stores is null ? null : ViewerDataService.ObserveAsync(stores);
+                _ = ViewerDataService.ObserveAsync(judgedBaseline);
                 _ = emptyBaseline is null ? null : ViewerDataService.ObserveAsync(emptyBaseline);
                 throw;
             }
@@ -384,6 +387,25 @@ public partial class ViewerServerTab
     /// <see cref="DurationTrendRouting.TruncationSlack"/> of each other, so the page names the banner's.</summary>
     internal static DateTime? StoredStartAsShown(DateTime? stored, DateTime? shown, DateTime baselineEnd) =>
         shown >= baselineEnd && shown < stored && stored - shown <= DurationTrendRouting.TruncationSlack ? shown : stored;
+
+    /// <summary>#13988: how much of the held part of a baseline with rows was watched, and that part. Null, and nothing is asked, when no row has a
+    /// baseline. Its source holds the rows, so only the runs are judged.</summary>
+    private async Task<(WatchVerdict Verdict, (DateTime From, DateTime To) Range)?> JudgeBaselineAsync<T>(
+        ComparisonRead<T> comparison, List<T> items, string collectorName, Task<DateTime?>? dataStart)
+        where T : ComparisonItemBase
+    {
+        if (ComparisonBaselineNote.HasNoBaselineData(items))
+        {
+            return null;
+        }
+
+        var scope = ViewerReadScope.Current;
+        var baseline = comparison.BaselineRange;
+        var held = ComparedQueryStores.HeldBaseline(baseline, dataStart is null ? null : await DataStartOrNullAsync(dataStart, "Compare baseline"));
+        var verdict = await (QueriesReadsOverride?.ComparedRange?.Invoke(held.From, held.To)
+            ?? _dataService.JudgeComparedRangeAsync(_server.ServerId, collectorName, held.From, held.To, readRaw: false, overRows: true, scope));
+        return (verdict, (ComparisonWatch.JudgedFrom(verdict, held.From, held != baseline), held.To));
+    }
 
     /// <summary>#13665: the Query Stores that stopped in either period, for the databases the grid shows. The baseline is asked from its first stored
     /// row on, whose read is already under way.</summary>
