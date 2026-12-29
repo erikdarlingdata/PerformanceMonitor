@@ -30,8 +30,8 @@ public readonly record struct PgLogFilters(string? Database = null, string? User
 
     private static string? Blank(string? text) => string.IsNullOrWhiteSpace(text) ? null : text;
 
-    internal static void Add(NpgsqlCommand command, string? value) =>
-        command.Parameters.Add(new NpgsqlParameter<string?> { TypedValue = value, NpgsqlDbType = NpgsqlDbType.Text });
+    internal static void Add(NpgsqlParameterCollection parameters, string? value) =>
+        parameters.Add(new NpgsqlParameter<string?> { TypedValue = value, NpgsqlDbType = NpgsqlDbType.Text });
 }
 
 /// <summary>
@@ -269,21 +269,20 @@ public static class DarlingPgLogSummaryReader
     {
         var step = StepSeconds(endUtc - startUtc);
         /* The window's events are sorted whole. At a small work_mem those sorts spill to disk, so this one read runs with 64 MB
-           (raise-only, transaction-local). The scope is declared first, so it is disposed after the reader. */
-        await using var scope = await CollectionHealthRollupSupport.OpenWorkMemReadAsync(dataSource, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
-        await using var command = scope.CreateCommand(SummarySql);
-        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+           (raise-only, for the batch's own transaction). The rows are the batch's second result. */
+        await using var batch = CollectionHealthRollupSupport.CreateWorkMemReadBatch(dataSource, SummarySql, StorageCommandDeadlines.McpReadSeconds);
+        var command = batch.BatchCommands[^1];
         command.Parameters.AddWithValue(serverId);
         command.Parameters.AddWithValue(DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified));
         command.Parameters.AddWithValue(DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified));
-        PgLogFilters.Add(command, family);
-        PgLogFilters.Add(command, filters.Database);
-        PgLogFilters.Add(command, filters.User);
-        PgLogFilters.Add(command, filters.Application);
-        PgLogFilters.Add(command, filters.SqlState);
+        PgLogFilters.Add(command.Parameters, family);
+        PgLogFilters.Add(command.Parameters, filters.Database);
+        PgLogFilters.Add(command.Parameters, filters.User);
+        PgLogFilters.Add(command.Parameters, filters.Application);
+        PgLogFilters.Add(command.Parameters, filters.SqlState);
         command.Parameters.AddWithValue((double)step);
         command.Parameters.AddWithValue(top);
-        PgLogFilters.Add(command, filters.Client);
+        PgLogFilters.Add(command.Parameters, filters.Client);
 
         var bucketCount = Math.Max(1, (int)Math.Ceiling((endUtc - startUtc).TotalSeconds / step));
         var buckets = new Dictionary<string, long>[bucketCount];
@@ -302,7 +301,8 @@ public static class DarlingPgLogSummaryReader
         long checkpoints = 0;
         var autovacuum = new Autovacuum(0, 0, 0);
 
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        await reader.NextResultAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             var kind = reader.GetString(0);

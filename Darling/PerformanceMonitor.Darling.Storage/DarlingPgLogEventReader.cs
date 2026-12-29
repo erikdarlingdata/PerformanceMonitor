@@ -401,11 +401,11 @@ public static class DarlingPgLogEventReader
         });
         command.Parameters.AddWithValue(minSeverityRank);
         command.Parameters.AddWithValue(limit);
-        PgLogFilters.Add(command, filters.Database);
-        PgLogFilters.Add(command, filters.User);
-        PgLogFilters.Add(command, filters.Application);
-        PgLogFilters.Add(command, filters.SqlState);
-        PgLogFilters.Add(command, filters.Client);
+        PgLogFilters.Add(command.Parameters, filters.Database);
+        PgLogFilters.Add(command.Parameters, filters.User);
+        PgLogFilters.Add(command.Parameters, filters.Application);
+        PgLogFilters.Add(command.Parameters, filters.SqlState);
+        PgLogFilters.Add(command.Parameters, filters.Client);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
