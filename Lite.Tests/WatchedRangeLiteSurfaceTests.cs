@@ -1397,6 +1397,20 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
                 }
             }
 
+            /* #13975: the drawn point that was read only in part has a ring. */
+            var drawnPoints = Enumerable.Range(0, 3).Select(i => new QueryTrendPoint
+            {
+                CollectionTime = from.AddHours(i), IntervalEnd = from.AddHours(i + 1), Value = i + 1, PartialCoveredSeconds = i == 1 ? 1800 : null,
+            }).ToList();
+            typeof(ServerTab).GetMethod("UpdateQueryStoreDurationTrendChart", Private)!.Invoke(
+                tab, [drawnPoints, 24, from, Naive(_end), Array.Empty<PerformanceMonitor.Collectors.BaselineDiscontinuity>()]);
+            var rings = queryStore.Plot.GetPlottables<ScottPlot.Plottables.Scatter>().Where(s => s.MarkerShape == ScottPlot.MarkerShape.OpenCircle)
+                .SelectMany(s => s.Data.GetScatterPoints()).Select(p => p.X).ToList();
+            if (!rings.SequenceEqual([from.AddHours(1).ToOADate()]))
+            {
+                problems.Add($"Query Store trend: {rings.Count} rings, not one on the partial point");
+            }
+
             Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
         });
     }
