@@ -1372,13 +1372,13 @@ public partial class FinOpsTab : UserControl
                tab shows for the server, from its p95 CPU, buffer pool and free space. A server with no CPU sample has none (the cell says Not collected). */
 
             /* #13996: the list can change while the servers answer. A closed page then owes the next load, and this one still binds. */
-            var emptyText = build.EmptyText;
             var listed = _serverManager.GetAllServers();
             FinOpsServerInventory.FollowServerList(data, listed);
 
             _serverInventoryCache = data;
             _serverInventoryCacheTime = DateTime.Now;
-            BindServerInventory(data, listed.Count == 0 ? FinOpsServerInventory.EmptyText(0, 0) : emptyText ?? ReadPart.LoadingText);
+            /* With no row left, every server that is still listed is one this load could not read. */
+            BindServerInventory(data, FinOpsServerInventory.EmptyText(listed.Count, Math.Min(build.UnreadableServers, listed.Count)));
         }
         catch (Exception) when (ReadScope.IsCancelled)
         {

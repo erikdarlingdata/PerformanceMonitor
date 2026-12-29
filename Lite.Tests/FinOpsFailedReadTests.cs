@@ -962,19 +962,27 @@ public sealed class FinOpsFailedReadTests
         Assert.Equal(["one", "three", "two renamed"], InventoryNames(tab));
     });
 
-    /// <summary>#13996: when the last row goes and the servers that are left have none, the empty grid says that they could not be reached.</summary>
-    [Fact]
-    public Task WithOnlyUnreachableServersLeft_TheEmptyInventorySaysSo() => WithInventoryAsync(async (tab, manager, servers) =>
+    /// <summary>#13996: when the last row goes, after the load or while it runs, and the servers that are left have none, the empty grid says
+    /// that they could not be reached.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task WithOnlyUnreachableServersLeft_TheEmptyInventorySaysSo(bool whileLoading) => WithInventoryAsync(async (tab, manager, servers) =>
     {
         OpenPageOf(tab, "ServerInventoryDataGrid");
         manager.DeleteServer(servers[1].Id);
         manager.AddServer(new ServerConnection { ServerName = "127.0.0.1,9", DisplayName = "never collected" });
-        await StartUpInventoryLoad(tab);
-        await ReadsEndAsync(tab);
-        Assert.Equal(["one"], InventoryNames(tab));
+        var startUp = StartUpInventoryLoad(tab);
+        if (!whileLoading)
+        {
+            await startUp;
+            await ReadsEndAsync(tab);
+            Assert.Equal(["one"], InventoryNames(tab));
+        }
 
         manager.DeleteServer(servers[0].Id);
         tab.RefreshServerList();
+        await startUp;
         await ReadsEndAsync(tab);
         Assert.Empty(InventoryNames(tab));
         Assert.Equal(FinOpsServerInventory.EmptyText(1, 0), ((TextBlock)tab.FindName("NoServerInventoryMessage")).Text);
