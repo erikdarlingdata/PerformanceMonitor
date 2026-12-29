@@ -313,7 +313,7 @@ public sealed class ObjectUsageChainYieldTests : IDisposable
         Assert.Equal(noWriterChain, await ChainAsync());
     }
 
-    /// <summary>The raw read, the step's write and the chain count of every step are three holds, and each is followed by a yield.</summary>
+    /// <summary>The step's write and the chain count of every step are two holds and each group's raw read is one (#14041), and each is followed by a yield.</summary>
     [Fact]
     public async Task APassWithAPollingWriterInTheWay_YieldsAtLeastOncePerHoldOfEveryStep()
     {
@@ -322,7 +322,8 @@ public sealed class ObjectUsageChainYieldTests : IDisposable
         var (built, yields) = await BuildWithAWriterThatNeverGetsTheLockAsync();
 
         Assert.Equal(Snapshots, built);
-        Assert.True(yields >= 3 * Snapshots, $"the pass yielded {yields} times for {Snapshots} steps of three holds each");
+        var groups = (Snapshots + ObjectUsageChainBuilder.MaxGroupSnapshots - 1) / ObjectUsageChainBuilder.MaxGroupSnapshots;
+        Assert.True(yields >= (2 * Snapshots) + groups, $"the pass yielded {yields} times for {Snapshots} steps of two holds each and {groups} raw reads");
     }
 
     /// <summary>The yield returns at once when no writer polls, so a pass with no writer waiting waits for nothing between its holds.</summary>

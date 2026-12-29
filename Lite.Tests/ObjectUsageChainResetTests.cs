@@ -123,8 +123,11 @@ public sealed class ObjectUsageChainResetTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task AResetBetweenTwoStepsOfOnePass_StopsThePair_AndTheNextPassRebuildsTheChainWhole()
+    /// <summary>The reset runs after the last step of a raw read's group, and after one in the middle of a group (#14041), whose rest is in memory.</summary>
+    [Theory]
+    [InlineData(10 * ObjectUsageChainBuilder.MaxGroupSnapshots)]
+    [InlineData((10 * ObjectUsageChainBuilder.MaxGroupSnapshots) + 2)]
+    public async Task AResetBetweenTwoStepsOfOnePass_StopsThePair_AndTheNextPassRebuildsTheChainWhole(int resetAfterStep)
     {
         await _duckDb.InitializeFromTemplateAsync();
         var rows = ObjectUsageChainHistory.Generate();
@@ -133,8 +136,7 @@ public sealed class ObjectUsageChainResetTests : IDisposable
         await ObjectUsageChainHistory.SeedAsync(_duckDb, ServerId, "ResetSrv", Database, beforeNewest);
         var snapshots = ObjectUsageChainHistory.SnapshotDays().Count() - 1;
 
-        /* The size reset runs between the 40th and the 41st step of one pass, the way the housekeeping reset can during a backfill of minutes. */
-        const int ResetAfterStep = 40;
+        /* The size reset runs between two steps of one pass, the way the housekeeping reset can during a backfill of minutes. */
         var completed = 0;
         var resets = 0;
         var archive = new ArchiveService(_duckDb, _archiveDir, NullLogger<ArchiveService>.Instance);
@@ -142,17 +144,17 @@ public sealed class ObjectUsageChainResetTests : IDisposable
         {
             StepCompletedForTests = async _ =>
             {
-                if (++completed == ResetAfterStep)
+                if (++completed == resetAfterStep)
                 {
                     Assert.True(await archive.ArchiveAllAndResetAsync());
                     resets++;
                 }
             },
         };
-        Assert.Equal(ResetAfterStep, await builder.BuildPassAsync(int.MaxValue, CancellationToken.None));
+        Assert.Equal(resetAfterStep, await builder.BuildPassAsync(int.MaxValue, CancellationToken.None));
         Assert.Equal(1, resets);
 
-        /* The 41st step found the chain cleared and wrote nothing, so no step of the pair sits in the new store without the runs it needs. */
+        /* The next step found the chain cleared and wrote nothing, so no step of the pair sits in the new store without the runs it needs. */
         Assert.Equal(0L, await CountAsync("object_usage_snapshots"));
         Assert.Equal(0L, await CountAsync("object_usage_deltas"));
         Assert.Equal(0L, await CountAsync("object_usage_runs"));
