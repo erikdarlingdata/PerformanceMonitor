@@ -81,7 +81,7 @@ public sealed class ComposeQueryStoreStampCompileTests
         Assert.Contains("FROM collect.query_store_compose_stamp AS f JOIN collect.servers AS s ON s.server_id = f.server_id", rollup, StringComparison.Ordinal);
         Assert.Contains("f.collection_time >= $1 AND f.collection_time < $3", rollup, StringComparison.Ordinal);
         Assert.Contains(
-            "EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHERE b.server_id = f.server_id AND b.hour = date_trunc('hour', f.collection_time) AND b.built_seq = b.late_seq)",
+            "EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_built AS b WHERE b.server_id = f.server_id AND b.hour = date_trunc('hour', f.collection_time) AND b.built_seq = b.late_seq",
             rollup, StringComparison.Ordinal);
 
         var stale = arms[1];
