@@ -232,6 +232,74 @@ VALUES (1, (now() AT TIME ZONE 'UTC') - interval '30 hours', now() AT TIME ZONE 
         Assert.Equal(new[] { 5 }, withRows.Raw);
     }
 
+    private static string FilteredPanel(string dimension, string op, string value) =>
+        "{\"source\":\"query_store_stats\",\"measure\":\"qs_executions\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"server\"],\"viz\":\"table\","
+        + "\"filters\":[{\"dimension\":\"" + dimension + "\",\"op\":\"" + op + "\",\"value\":\"" + value + "\"}]}";
+
+    /// <summary>#14008: over 4 hours a filter outside the raw dedupe's key reads the interval table and gives the raw read's rows, an interval
+    /// that is still open included. A panel without such a filter, and one with a fixed end before the applied point, stay on raw.</summary>
+    [Fact]
+    public async Task AFilterOutsideTheDedupeKey_ReadsTheIntervalTableOverAShortWindow_AndEqualsTheAllRawRead()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), SkipReason);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG")!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await SeedAsync(connection, ct);
+
+        /* An open interval: raw holds three snapshots of it, the table only the newest. */
+        await ExecAsync(connection, @"
+INSERT INTO collect.query_store_stats
+(collection_id, collection_time, server_id, server_name, database_name, module_name, query_hash, query_id, plan_id, execution_type_desc,
+ runtime_stats_interval_id, interval_start_time_utc, first_execution_time, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us)
+SELECT 700000 + s * 10 + snap, n.at - (3 - snap) * interval '5 minutes', s, 'srv' || s, 'db0', 'mod2', 'hashOpen', 50, 50, 'Regular',
+       7000000 + s, n.at - interval '20 minutes', n.at - interval '19 minutes', n.at - (3 - snap) * interval '5 minutes', 100 * snap, 10, 10
+FROM generate_series(1, 4) AS s
+CROSS JOIN generate_series(1, 3) AS snap
+CROSS JOIN (SELECT (now() AT TIME ZONE 'UTC') - interval '1 minute' AS at) AS n;
+
+INSERT INTO collect.query_store_interval_wide
+(collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, module_name, query_hash,
+ execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id, interval_start_time_utc)
+SELECT collection_time, server_id, database_name, query_id, plan_id, execution_type_desc, first_execution_time, last_execution_time, module_name, query_hash,
+       execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id, interval_start_time_utc
+FROM collect.query_store_stats WHERE server_id <= 3 AND query_id = 50 AND execution_count = 300", ct);
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        foreach (var panel in new[] { FilteredPanel("module_name", "eq", "mod2"), FilteredPanel("module_name", "like", "mod%"), FilteredPanel("query_hash", "eq", "hashOpen") })
+        {
+            var (_, end, plan, rollups, coverage) = await PrepareAsync(source, panel, ct);
+            var start = end.AddHours(-4);
+            var resolution = await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(source, null, start, end, null, ct, plan);
+            Assert.True(resolution.Eligible, "the filtered panel must read the interval table over 4 hours: " + panel);
+            Assert.Equal(new[] { 4 }, resolution.RawServerIds);
+
+            var split = new ComposeRunContext(null, start, end, ComposeRunContext.NoVariables, rollups, end, coverage, true, resolution.WideStart,
+                QueryStoreGroupMembers: resolution.GroupMembers, QueryStoreStampThrough: resolution.StampThrough, QueryStoreRawServerIds: resolution.RawServerIds);
+            var expected = await RunRowsAsync(connection, plan, split with { QueryStoreWideEligible = false, QueryStoreRawServerIds = null, QueryStoreWideStart = null, QueryStoreStampThrough = null }, ct);
+            Assert.Equal(4, expected.Count);
+            Assert.Equal(expected, await RunRowsAsync(connection, plan, split, ct));
+
+            var fixedEnd = end.AddHours(-2);
+            Assert.False((await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(source, null, fixedEnd.AddHours(-4), fixedEnd, fixedEnd, ct, plan)).Eligible,
+                "a fixed end before the applied point is exact on raw only: " + panel);
+        }
+
+        foreach (var panel in new[] { s_panels[0], FilteredPanel("database_name", "eq", "db0") })
+        {
+            var (_, end, plan, _, _) = await PrepareAsync(source, panel, ct);
+            Assert.False((await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(source, null, end.AddHours(-4), end, null, ct, plan)).Eligible,
+                "raw answers this short window as fast, so the panel must not pay for the checks: " + panel);
+        }
+
+        var body = new JsonObject { ["panel"] = JsonNode.Parse(FilteredPanel("module_name", "eq", "mod2")), ["hours"] = 4 };
+        var outcome = await DarlingWebEndpoints.RunComposedPanelAsync(source, body, ct);
+        Assert.True(outcome.Payload is not null, "the filtered panel must run: " + outcome.Error);
+        Assert.Contains("query_store_interval_wide", outcome.Payload!["sql"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
     private const string RawColumns =
         "collection_id, collection_time, server_id, server_name, database_name, module_name, query_hash, query_id, plan_id, execution_type_desc, "
         + "runtime_stats_interval_id, interval_start_time_utc, first_execution_time, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us, "
