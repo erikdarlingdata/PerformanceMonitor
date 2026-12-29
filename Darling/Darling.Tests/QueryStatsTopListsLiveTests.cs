@@ -140,7 +140,7 @@ UPDATE {materialization} SET worker_time_sum = 5000 WHERE query_hash IS NULL;", 
     public Task ADayTheDailyHasToRebuild_HasNoList_UntilAnyRefreshHasBuiltIt() =>
         IoStore.WithStoreAsync(async (scratch, connection, today, ct) =>
         {
-            var day = today.AddDays(-12);
+            var day = today.AddDays(-2);
             var now = today.AddHours(5);
             foreach (var hour in new[] { day.AddDays(-1), day, today })
             {
