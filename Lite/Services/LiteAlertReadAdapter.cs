@@ -48,6 +48,9 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         _blockingSnapshotCadenceMinutes = blockingSnapshotCadenceMinutes;
     }
 
+    /// <summary>Tells the store reads that the next round over the servers starts (<see cref="LocalDataService.BeginDatabaseStateRound"/>).</summary>
+    internal void BeginRound() => _dataService.BeginDatabaseStateRound();
+
     /// <summary>
     /// XE blocked-process reports with the DMV snapshot fallback merged in by <see cref="BlockedProcessReportMerge"/>.
     /// </summary>

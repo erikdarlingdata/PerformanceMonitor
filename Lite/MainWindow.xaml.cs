@@ -1462,7 +1462,7 @@ public partial class MainWindow : Window
             /* #9084: a server whose collection is off is not swept: no alert is raised for it and no live msdb read goes to it. */
             /* #11847: one sweep in flight (a round that ends during a sweep leaves one pending, latest wins), so a sweep never overlaps the next.
                The servers' checks run together inside it. Not awaited here: a sweep must not hold the refresh. */
-            _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts)).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
+            _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts, () => _alertReadAdapter?.BeginRound())).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
         }
         catch (Exception ex)
         {
