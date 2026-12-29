@@ -60,7 +60,7 @@ WHERE sp.name IN (SELECT ai.principal_name FROM #agent_identities AS ai)
 OPTION(RECOMPILE);
 ```
 
-The database side repeats the query per database with `sys.database_principals`, `sys.database_role_members` and `sys.database_permissions`. It resolves `major_id` and `minor_id` to the schema, object and column names, because the ids differ between databases and change when an object is recreated. On PostgreSQL:
+The database side repeats the query per database with `sys.database_principals`, `sys.database_role_members` and `sys.database_permissions`. It matches a database user to its login by `sid`, never by name, because a login can map to a user with a different name in each database. A user with no login, or a contained user, is an identity of its own and the operator marks it directly. The query resolves `major_id` and `minor_id` to the schema, object and column names, because the ids differ between databases and change when an object is recreated. On PostgreSQL:
 
 ```sql
 SELECT
@@ -91,7 +91,7 @@ A change in the hash raises a diff. The diff feeds three alerts:
 - **Agent identity holds an administrative grant.** Raised on the first snapshot and repeated weekly while it holds. This is the finding that most shops get on day one.
 - **Agent identity appeared or vanished.** A marked identity that the catalog no longer has, or a new principal whose program name matches an agent pattern.
 
-Lite gets this layer in full. It needs no event session and no store function, only the catalog reads and the daily diff.
+Lite gets this layer for SQL Server. It needs no event session and no store function, only the catalog reads and the daily diff.
 
 ### Layer 2: activity capture scoped to the identities
 
