@@ -121,6 +121,15 @@ public static partial class TimescaleSupport
     /// </summary>
     public const string QueryStatsOrderBy = "query_hash, collection_time DESC";
 
+    /// <summary>The collector table the Procedure Stats collector writes (the bare name, as <c>hypertable_name</c> spells it).</summary>
+    public const string ProcedureStatsTable = "procedure_stats";
+
+    /// <summary>
+    /// procedure_stats's compression orderby (#14024): name first, so a read of named procedures skips the batches whose min and max
+    /// <c>object_name</c> hold none of them. A chunk compressed in another order keeps it until retention drops it.
+    /// </summary>
+    public const string ProcedureStatsOrderBy = "object_name, collection_time DESC";
+
     /// <summary>
     /// The orderby for <paramref name="table"/>, or <c>null</c> for the default (#11404), spelled as
     /// <see cref="CompressionEnabledStateSql"/> reads it back so the two compare equal.
@@ -128,7 +137,12 @@ public static partial class TimescaleSupport
     public static string? CompressionOrderByFor(string table)
     {
         var bare = table.AsSpan(table.LastIndexOf('.') + 1);
-        return bare.Equals(QueryStatsTable, StringComparison.Ordinal) ? QueryStatsOrderBy : null;
+        if (bare.Equals(QueryStatsTable, StringComparison.Ordinal))
+        {
+            return QueryStatsOrderBy;
+        }
+
+        return bare.Equals(ProcedureStatsTable, StringComparison.Ordinal) ? ProcedureStatsOrderBy : null;
     }
 
     /// <summary>
@@ -552,7 +566,7 @@ public static partial class TimescaleSupport
                     /* #5574: a table with a grouping of its own (perfmon_stats) on a TimescaleDB that cannot change the
                        settings while compressed chunks exist keeps compressing under the ones it has, exactly as
                        collection_log does (#4951); the policy call below still runs. A table with an orderby of its own
-                       (query_stats, #11404) is held back the same way. The other tables all want plain server_id and
+                       (query_stats #11404, procedure_stats #14024) is held back the same way. The other tables all want plain server_id and
                        the default order, so they skip this read and attempt the ALTER as before. */
                 }
                 else
@@ -613,7 +627,7 @@ public static partial class TimescaleSupport
             return QueryStatsSparseIndex;
         }
 
-        return bare.Equals("procedure_stats", StringComparison.Ordinal) ? ProcedureStatsSparseIndex : null;
+        return bare.Equals(ProcedureStatsTable, StringComparison.Ordinal) ? ProcedureStatsSparseIndex : null;
     }
 
     /// <summary>
@@ -665,7 +679,7 @@ AND   h.hypertable_name = ANY($1)";
             return 0;
         }
 
-        var tables = new[] { QueryStatsTable, "procedure_stats" };
+        var tables = new[] { QueryStatsTable, ProcedureStatsTable };
         var carried = new HashSet<string>(StringComparer.Ordinal);
         var enabled = new HashSet<string>(StringComparer.Ordinal);
         try
@@ -775,7 +789,7 @@ WHERE h.hypertable_schema = 'collect'";
                 /* Both halves, or the ALTER still has to run: a store whose segmentby was changed out from
                    under this product (or created by an older build with a different one) must converge, which
                    is the whole reason this is a settings comparison and not a boolean. A table with an orderby
-                   of its own (query_stats, #11404) also compares it; every other table's comparison is the
+                   of its own (query_stats #11404, procedure_stats #14024) also compares it; every other table's comparison is the
                    segmentby alone, as it was. */
                 if (enabled && string.Equals(segmentBy, CompressionSegmentByFor(table), StringComparison.Ordinal)
                     && (CompressionOrderByFor(table) is not { } wantedOrderBy || string.Equals(orderBy, wantedOrderBy, StringComparison.Ordinal)))
