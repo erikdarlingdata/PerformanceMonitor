@@ -79,9 +79,13 @@ LEFT JOIN pg_catalog.pg_roles AS g
 WHERE r.rolname = ANY($1);
 ```
 
-Object grants come from the ACL columns of the catalogs, per database. Schemas are in `pg_namespace.nspacl`, tables, views and sequences in `pg_class.relacl`, functions in `pg_proc.proacl`, and the database in `pg_database.datacl`. Each ACL is expanded with `aclexplode()` and filtered to the marked roles. `pg_default_acl` adds the defaults that new objects get. The `information_schema` grant views are not a source. They show only grants that involve the current role, and they leave out schema USAGE. A snapshot built from them reads as empty when it is incomplete. The snapshot records when the monitoring role lacks the right to read a catalog. The diff can then tell an empty grant set from a blind spot.
+Object grants come from the ACL columns of the catalogs, per database. Schemas are in `pg_namespace.nspacl`, tables, views and sequences in `pg_class.relacl`, functions in `pg_proc.proacl`, and the database in `pg_database.datacl`. Each ACL is expanded with `aclexplode()` and filtered to the marked roles. `pg_default_acl` adds the defaults that new objects get.
 
-The store keeps one row per identity, per grant, per day, with a hash of the whole grant set. A grant's identity is the permission, the state, the database, the class and the resolved target. The target is the schema, object and column on SQL Server, and the ACL object on PostgreSQL. Without the target, SELECT moving from one table to another gives the same row and the same hash on both days. Role membership is a separate row type, so two roles and three direct grants never collapse into one count. A change in the hash raises a diff. The diff feeds three alerts:
+The `information_schema` grant views are not a source. They show only grants that involve the current role, and they leave out schema USAGE. A snapshot built from them reads as empty when it is incomplete. The snapshot records when the monitoring role lacks the right to read a catalog. The diff can then tell an empty grant set from a blind spot.
+
+The store keeps one row per identity, per grant, per day, with a hash of the whole grant set. A grant's identity is the permission, the state, the database, the class and the resolved target. The target is the schema, object and column on SQL Server, and the ACL object on PostgreSQL. Without the target, SELECT moving from one table to another gives the same row and the same hash on both days. Role membership is a separate row type, so two roles and three direct grants never collapse into one count.
+
+A change in the hash raises a diff. The diff feeds three alerts:
 
 - **Agent permission escalation.** A new server role, a new database role, a new GRANT, or a login that was disabled and is now enabled. Severity high when the new grant is sysadmin, CONTROL SERVER, db_owner, superuser or BYPASSRLS.
 - **Agent identity holds an administrative grant.** Raised on the first snapshot and repeated weekly while it holds. This is the finding that most shops get on day one.
