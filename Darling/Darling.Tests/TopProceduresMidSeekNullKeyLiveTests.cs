@@ -209,6 +209,40 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
                 Assert.Equal(expected, page);
             });
 
+    /// <summary>#14007: the seek statement reads raw rows with plain index scans off, and the setting ends with the read. A view over the table counts
+    /// the reads under each setting, in sequences because the read's transaction is rolled back.</summary>
+    [Fact]
+    public Task TheSeekRead_TurnsPlainIndexScansOff_ForItselfOnly() =>
+        WithMidStoreAsync(
+            [],
+            async (source, start, end, ct) =>
+            {
+                await using (var connection = await source.OpenConnectionAsync(ct))
+                {
+                    await RunAsync(connection, """
+                        CREATE SCHEMA spy;
+                        CREATE SEQUENCE spy.prefetched;
+                        CREATE SEQUENCE spy.indexed;
+                        CREATE VIEW spy.procedure_stats AS
+                        SELECT *
+                        FROM collect.procedure_stats
+                        WHERE nextval(CASE current_setting('enable_indexscan') WHEN 'off' THEN 'spy.prefetched' ELSE 'spy.indexed' END::regclass) > 0;
+                        """, ct);
+                }
+
+                Assert.Contains(Keyed, await ReadPageAsync(source, start, end, servedByMid: true, ct));
+
+                await using var after = await source.OpenConnectionAsync(ct);
+                await using var seen = new NpgsqlCommand(
+                    "SELECT (SELECT is_called FROM spy.prefetched), (SELECT is_called FROM spy.indexed), current_setting('enable_indexscan')", after);
+                await using var reader = await seen.ExecuteReaderAsync(ct);
+                Assert.True(await reader.ReadAsync(ct));
+                Assert.True(reader.GetBoolean(0), "the read must run with plain index scans off");
+                Assert.False(reader.GetBoolean(1), "no part of the read may keep plain index scans");
+                Assert.Equal("on", reader.GetString(2));
+            },
+            searchPath: "spy," + PgSchemaGenerator.SearchPath);
+
     /// <summary>
     /// The routed read over the window, after proving the route can seek: the name index is there and the mid is planned from the rollup.
     /// <paramref name="servedByMid"/> says whether the mid's page is the one returned.
@@ -274,7 +308,8 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
     /// Mints a scratch TimescaleDB store with the rollups, the name index and the common seed plus <paramref name="extra"/>, refreshes the rollups over the
     /// seeded hours, and runs the body with a fresh data source (coverage is cached per data source) and the window.
     /// </summary>
-    private static async Task WithMidStoreAsync(Seed[] extra, Func<NpgsqlDataSource, DateTime, DateTime, CancellationToken, Task> body)
+    private static async Task WithMidStoreAsync(
+        Seed[] extra, Func<NpgsqlDataSource, DateTime, DateTime, CancellationToken, Task> body, string? searchPath = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -312,7 +347,13 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
                 await refresh.ExecuteNonQueryAsync(ct);
             }
 
-            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            var connectionString = new NpgsqlConnectionStringBuilder(scratch.ConnectionString);
+            if (searchPath is not null)
+            {
+                connectionString.SearchPath = searchPath;
+            }
+
+            await using var source = NpgsqlDataSource.Create(connectionString.ConnectionString);
             await body(source, start, end, ct);
             bodySucceeded = true;
         }

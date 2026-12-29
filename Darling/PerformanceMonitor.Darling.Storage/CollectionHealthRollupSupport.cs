@@ -144,13 +144,23 @@ public static class CollectionHealthRollupSupport
     /// <summary>#10111: the same short transaction on a connection of its own, with <see cref="TopQueriesParallelTupleCostSql"/> run
     /// and work memory left alone, for the MCP Top Queries hourly read (a larger work memory changed its plan with no gain in the lab).
     /// The caller disposes the scope after the reader has closed.</summary>
-    public static async Task<WorkMemReadScope> OpenParallelTupleCostReadAsync(
-        NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    public static Task<WorkMemReadScope> OpenParallelTupleCostReadAsync(
+        NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        OpenScopeAsync(postgres, scope => scope.LowerTopQueriesParallelTupleCostAsync(commandTimeoutSeconds, cancellationToken), commandTimeoutSeconds, cancellationToken);
+
+    /// <summary>#14007: the same short transaction with plain index scans off (<see cref="WorkMemReadScope.AllowIndexScansAsync"/>), for one read of
+    /// many scattered heap pages. The caller disposes the scope after the reader has closed.</summary>
+    public static Task<WorkMemReadScope> OpenPrefetchedHeapReadAsync(
+        NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        OpenScopeAsync(postgres, scope => scope.AllowIndexScansAsync(false, commandTimeoutSeconds, cancellationToken), commandTimeoutSeconds, cancellationToken);
+
+    private static async Task<WorkMemReadScope> OpenScopeAsync(
+        NpgsqlDataSource postgres, Func<WorkMemReadScope, Task> applySetting, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        var scope = await OpenScopeAsync(postgres, null, commandTimeoutSeconds, cancellationToken);
+        var scope = await OpenScopeAsync(postgres, (string?)null, commandTimeoutSeconds, cancellationToken);
         try
         {
-            await scope.LowerTopQueriesParallelTupleCostAsync(commandTimeoutSeconds, cancellationToken);
+            await applySetting(scope);
             return scope;
         }
         catch
