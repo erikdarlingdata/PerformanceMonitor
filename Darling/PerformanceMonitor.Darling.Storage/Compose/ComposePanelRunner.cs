@@ -491,6 +491,8 @@ internal static class ComposePanelRunner
            run_custom_view_panel) get it, because it lives in the shared body. Fails open: no built day, or a fault in
            the lookup, never refuses. The range passed is the one the wide table is read for. */
         DateTime? stampThrough = null;
+        /* #14008: a window that reads the table only for its filter would else read raw, which holds more rows, so the guard never refuses it. */
+        var guardMayRefuse = QueryStoreIntervalWide.MayReadTable(start, end, ComposeQueryStoreWideMinWindow);
         if (queryStoreWideEligible)
         {
             var countedStart = wideResolution.WideStart is { } wideReadStart && wideReadStart > start ? wideReadStart : start;
@@ -514,7 +516,7 @@ internal static class ComposePanelRunner
                exactly what the guard counted before #6115 for those servers, so a split panel is never let through that today's code would
                refuse for the same wide rows; the raw rows can only refuse more. A panel whose every server passes adds nothing and is
                unchanged. A log that cannot answer adds nothing: the guard fails open, as it always has. */
-            if (await QueryStoreWideReadGuard.CheckAsync(postgres, serverScope, countedStart, end, logger, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, limit, stampThrough, rawServerIds, start, readsFleetRollup) is { } tooBig)
+            if (guardMayRefuse && await QueryStoreWideReadGuard.CheckAsync(postgres, serverScope, countedStart, end, logger, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, limit, stampThrough, rawServerIds, start, readsFleetRollup) is { } tooBig)
             {
                 if (!ageRoute.IsCagg)
                 {

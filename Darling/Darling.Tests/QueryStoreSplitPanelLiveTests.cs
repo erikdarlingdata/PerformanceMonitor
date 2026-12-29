@@ -298,6 +298,15 @@ FROM collect.query_store_stats WHERE server_id <= 3 AND query_id = 50 AND execut
         var outcome = await DarlingWebEndpoints.RunComposedPanelAsync(source, body, ct);
         Assert.True(outcome.Payload is not null, "the filtered panel must run: " + outcome.Error);
         Assert.Contains("query_store_interval_wide", outcome.Payload!["sql"]!.GetValue<string>(), StringComparison.Ordinal);
+
+        /* On a store so large that 12 hours are refused, the short window still answers, as its raw read would. */
+        await ExecAsync(connection, "INSERT INTO collect.query_store_top_daily_built (server_id, day, pass, built_at, source_rows) "
+            + "SELECT s, (now() AT TIME ZONE 'UTC')::date - 1, 2, now() AT TIME ZONE 'UTC', 60000000 FROM generate_series(1, 3) AS s", ct);
+        body["hours"] = 13;
+        Assert.StartsWith("This panel reads too much Query Store history", (await DarlingWebEndpoints.RunComposedPanelAsync(source, (JsonObject)body.DeepClone(), ct)).Error, StringComparison.Ordinal);
+        body["hours"] = 4;
+        outcome = await DarlingWebEndpoints.RunComposedPanelAsync(source, (JsonObject)body.DeepClone(), ct);
+        Assert.True(outcome.Payload is not null, "a short filtered panel must not be refused: " + outcome.Error);
     }
 
     private const string RawColumns =
