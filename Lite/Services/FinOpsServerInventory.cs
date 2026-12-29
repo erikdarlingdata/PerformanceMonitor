@@ -47,12 +47,12 @@ internal static class FinOpsServerInventory
     /// change of it alone is not seen.</summary>
     internal sealed record ListedConnection(
         string Id, string ServerName, string? DatabaseName, bool ReadOnlyIntent, bool MultiSubnetFailover, string EncryptMode,
-        bool TrustServerCertificate, string AuthenticationType, string? AzureClientId, string? ManagedIdentityClientId, string? CredentialProfileId);
+        bool TrustServerCertificate, string AuthenticationType, string? AzureClientId, string? ManagedIdentityClientId, string? CredentialProfileId, bool HostConfirmed);
 
-    internal static HashSet<ListedConnection> ConnectionsOf(IEnumerable<ServerConnection> servers) =>
+    internal static HashSet<ListedConnection> ConnectionsOf(IEnumerable<ServerConnection> servers, Func<ServerConnection, bool> hostConfirmed) =>
         servers.Select(s => new ListedConnection(
             s.Id, s.ServerName, s.DatabaseName, s.ReadOnlyIntent, s.MultiSubnetFailover, s.EncryptMode,
-            s.TrustServerCertificate, s.AuthenticationType, s.AzureClientId, s.ManagedIdentityClientId, s.CredentialProfileId)).ToHashSet();
+            s.TrustServerCertificate, s.AuthenticationType, s.AzureClientId, s.ManagedIdentityClientId, s.CredentialProfileId, hostConfirmed(s))).ToHashSet();
 
     /// <summary>
     /// Takes the rows of servers that are not in <paramref name="servers"/> out of <paramref name="rows"/>, and gives the others the name and
@@ -61,10 +61,12 @@ internal static class FinOpsServerInventory
     internal static bool FollowServerList(List<ServerPropertyRow> rows, IEnumerable<ServerConnection> servers)
     {
         var listed = servers.ToLookup(RemoteCollectorService.GetServerId);
-        var changed = rows.RemoveAll(row => !listed.Contains(row.StorageServerId)) > 0;
+        /* A hand-edited servers.json can list one server twice. It has as many rows as entries. */
+        var entries = listed.ToDictionary(server => server.Key, server => server.Count());
+        var changed = rows.RemoveAll(row => !entries.TryGetValue(row.StorageServerId, out var left) || (entries[row.StorageServerId] = left - 1) < 0) > 0;
         foreach (var row in rows)
         {
-            if (listed[row.StorageServerId].ToList() is not [var server]) continue; // a hand-edited servers.json can list one server twice
+            if (listed[row.StorageServerId].ToList() is not [var server]) continue;
             var before = (row.ServerName, row.MonthlyCost);
             row.ServerName = server.DisplayName;
             row.MonthlyCost = server.MonthlyCostUsd;

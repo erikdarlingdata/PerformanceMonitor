@@ -41,7 +41,7 @@ public partial class FinOpsTab : UserControl
     private List<ServerPropertyRow>? _serverInventoryCache;
     private DateTime _serverInventoryCacheTime;
 
-    /* The servers the newest whole inventory load was started for. Null until start-up has started one. */
+    /* The servers the newest whole inventory load was started for, without the ones removed since. Null until start-up has started one. */
     private HashSet<FinOpsServerInventory.ListedConnection>? _inventoryConnections;
 
     /* True until the tab's first show after start-up has re-read the Server Inventory's collected overlay (see
@@ -232,20 +232,30 @@ public partial class FinOpsTab : UserControl
 
     /// <summary>
     /// #13996: the Server Inventory's rows take a removal, a new name and a new cost from the list at once. The whole load, which connects
-    /// to every server, runs only when a server or its connection is another one than at the newest load. A closed page owes it.
+    /// to every server, runs only for a server or a connection that the newest load did not have. A closed page owes it.
     /// </summary>
     private void FollowServerListInInventory(List<ServerConnection> servers)
     {
-        if (_serverInventoryCache is { } rows && FinOpsServerInventory.FollowServerList(rows, servers))
+        var rows = _serverInventoryCache;
+        if (rows != null && (FinOpsServerInventory.FollowServerList(rows, servers) || servers.Count == 0))
         {
             BindServerInventory(rows, servers.Count == 0 ? FinOpsServerInventory.EmptyText(0, 0) : ReadPart.LoadingText);
         }
 
-        if (_inventoryConnections is { } loaded && !loaded.SetEquals(FinOpsServerInventory.ConnectionsOf(servers)))
+        if (_inventoryConnections is not { } loaded) return;
+        var connections = InventoryConnectionsOf(servers);
+        var removed = loaded.RemoveWhere(connection => !connections.Contains(connection)) > 0;
+
+        /* With no row left, the sentence in the empty grid counts the servers that could not be reached, and only a load knows them. */
+        if (connections.Count > loaded.Count || (removed && servers.Count > 0 && rows is { Count: 0 }))
         {
             _ = RefreshServerInventoryAsync();
         }
     }
+
+    /// <summary>The servers with their connections. A host that this user has not confirmed is refused, so confirming it is a change too.</summary>
+    private HashSet<FinOpsServerInventory.ListedConnection> InventoryConnectionsOf(List<ServerConnection> servers) =>
+        FinOpsServerInventory.ConnectionsOf(servers, server => _serverManager!.HostChangeIfSaved(server) is null);
 
     /// <summary>Shows <paramref name="rows"/>, or <paramref name="emptyText"/> when there are none. The grid gets a list of its own, because
     /// it does not see a change inside the list it holds.</summary>
@@ -1319,7 +1329,7 @@ public partial class FinOpsTab : UserControl
         try
         {
             var servers = _serverManager.GetAllServers();
-            _inventoryConnections = FinOpsServerInventory.ConnectionsOf(servers);
+            _inventoryConnections = InventoryConnectionsOf(servers);
 
             /* #4227: ONE fleet round trip for every server's DuckDB-collected metrics, not one per server
                inside the fan-out - that fan-out still runs per server for the LIVE query, which is a real

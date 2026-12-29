@@ -915,10 +915,10 @@ public sealed class FinOpsFailedReadTests
         await ReadsEndAsync(tab);
     });
 
-    /// <summary>#13996: the open Server Inventory follows the server list with one whole load per real change. A name, a cost, a favorite
-    /// or a tag is no reason to connect to every server.</summary>
+    /// <summary>#13996: the open Server Inventory follows the server list with one whole load per new server or connection. A removal, a name,
+    /// a cost or a favorite is no reason to connect to every server.</summary>
     [Fact]
-    public Task AChangedServerList_ReloadsTheOpenInventory_OncePerChangedServer() => WithInventoryAsync(async (tab, manager, servers) =>
+    public Task AChangedServerList_ReloadsTheOpenInventory_OncePerNewConnection() => WithInventoryAsync(async (tab, manager, servers) =>
     {
         OpenPageOf(tab, "ServerInventoryDataGrid");
         await StartUpInventoryLoad(tab);
@@ -936,24 +936,48 @@ public sealed class FinOpsFailedReadTests
         Assert.Equal(40m, InventoryRows(tab).Single(r => r.ServerName == "two renamed").MonthlyCost);
         Assert.Equal(loads, InventoryLoads(tab));
 
-        /* The second change comes while the load of the first one runs, and one save can report itself twice. */
         manager.DeleteServer(servers[0].Id);
         tab.RefreshServerList();
-        tab.RefreshServerList();
         Assert.Equal(["two renamed"], InventoryNames(tab));
-        Assert.Equal(loads + 1, InventoryLoads(tab));
+        Assert.Equal(loads, InventoryLoads(tab));
+
+        /* The second change comes while the load of the first one runs, and one save can report itself twice. */
         manager.AddServer(servers[2]);
+        tab.RefreshServerList();
+        tab.RefreshServerList();
+        Assert.Equal(loads + 1, InventoryLoads(tab));
+        var moved = servers[2].CopyForEdit();
+        moved.EncryptMode = "Strict";
+        manager.UpdateServer(moved);
         tab.RefreshServerList();
         Assert.Equal(loads + 2, InventoryLoads(tab));
         await ReadsEndAsync(tab);
         Assert.Equal(["three", "two renamed"], InventoryNames(tab));
 
-        var moved = servers[2].CopyForEdit();
-        moved.EncryptMode = "Strict";
-        manager.UpdateServer(moved);
+        /* A removed server that comes back needs a load, although an earlier one had it. */
+        manager.AddServer(servers[0]);
         tab.RefreshServerList();
         Assert.Equal(loads + 3, InventoryLoads(tab));
         await ReadsEndAsync(tab);
+        Assert.Equal(["one", "three", "two renamed"], InventoryNames(tab));
+    });
+
+    /// <summary>#13996: when the last row goes and the servers that are left have none, the empty grid says that they could not be reached.</summary>
+    [Fact]
+    public Task WithOnlyUnreachableServersLeft_TheEmptyInventorySaysSo() => WithInventoryAsync(async (tab, manager, servers) =>
+    {
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        manager.DeleteServer(servers[1].Id);
+        manager.AddServer(new ServerConnection { ServerName = "127.0.0.1,9", DisplayName = "never collected" });
+        await StartUpInventoryLoad(tab);
+        await ReadsEndAsync(tab);
+        Assert.Equal(["one"], InventoryNames(tab));
+
+        manager.DeleteServer(servers[0].Id);
+        tab.RefreshServerList();
+        await ReadsEndAsync(tab);
+        Assert.Empty(InventoryNames(tab));
+        Assert.Equal(FinOpsServerInventory.EmptyText(1, 0), ((TextBlock)tab.FindName("NoServerInventoryMessage")).Text);
     });
 
     /// <summary>#13996: a closed inventory page owes the load. It runs once when the page opens, and a load that is left, or that fails, is owed again.</summary>
