@@ -228,7 +228,7 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
     /// #13927: per database, the ranges a run skipped after a pause and the backfill has not read yet. A hole starts at the database's last execution, and the runs
     /// before the pause read on from there, so a range starts at the last of them. Ranges that no interval of the answer can reach are left out, and those of
     /// databases that <paramref name="databaseNames"/> leaves out. The part from <c>From</c> on rates an interval. The part from <c>MarkFrom</c> on makes a point
-    /// partial, and starts earlier when the log does not say whether a failed run tried the database.
+    /// partial, and starts earlier when the log does not say whether a failed run tried the database. A part too short to be a pause is left out (#13997).
     /// </summary>
     private static async Task<List<(string Database, DateTime MarkFrom, DateTime From, DateTime To)>> ReadQueryStoreHolesAsync(
         LockedConnection connection, int serverId, DateTime start, DateTime end, IReadOnlyList<string>? databaseNames)
@@ -241,11 +241,11 @@ AND   COALESCE(actual_state, '') NOT IN ('OFF', 'READ_ONLY')" + dbClause;
             return [];
         }
 
-        var runs = new List<(DateTime Start, DateTime End, bool Good, string? Note, bool Tells)>();
+        var runs = new List<(DateTime Start, bool Good, string? Note, bool Tells)>();
         using (var command = connection.CreateCommand())
         {
             command.CommandText = $@"
-SELECT collection_time, collection_time + to_milliseconds(COALESCE(duration_ms, 0)), COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.NamesAllSql}, false), error_message, status = 'SUCCESS' OR fanout_item_count IS NOT NULL
+SELECT collection_time, COALESCE({CollectorWatchRules.GoodRunPredicateSql} AND {PartialDatabaseFailureNote.NamesAllSql}, false), error_message, status = 'SUCCESS' OR fanout_item_count IS NOT NULL
 FROM v_collection_log
 WHERE server_id = $1
 AND   collector_name = 'query_store'
@@ -258,11 +258,11 @@ ORDER BY collection_time";
             using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                runs.Add((reader.GetDateTime(0), reader.GetDateTime(1), reader.GetBoolean(2), reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetBoolean(4)));
+                runs.Add((reader.GetDateTime(0), reader.GetBoolean(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetBoolean(3)));
             }
         }
 
-        /* The more runs failed on the database directly before a run, the less far it reads back from its end, and one later than that made a hole itself. A run
+        /* The more runs failed on the database directly before a run, the less far it reads back from its start, and one later than that made a hole itself. A run
            that failed before it reached a database does not count for that, and its row does not say so: From leaves it out. MarkFrom counts it, and ends at
            the first read that fell short, because the reads after that one start from its rows when it had any. */
         return holes.Select(hole =>
@@ -279,15 +279,17 @@ ORDER BY collection_time";
                     continue;
                 }
 
-                from = ReadsOn(run.End, knownFailures) ? run.Start : from;
-                fellShort |= !ReadsOn(run.End, failures);
+                from = ReadsOn(run.Start, knownFailures) ? run.Start : from;
+                fellShort |= !ReadsOn(run.Start, failures);
                 markFrom = fellShort ? markFrom : run.Start;
                 (failures, knownFailures) = (0, 0);
             }
 
-            return (hole.Database, MarkFrom: markFrom, From: from, hole.To);
+            return (hole.Database, MarkFrom: PauseFrom(markFrom), From: PauseFrom(from), hole.To);
 
-            bool ReadsOn(DateTime runEnd, int failed) => runEnd <= hole.From + QueryStoreBackfillState.AdaptiveSpan(WatermarkPolicy.MaxCatchup, failed);
+            bool ReadsOn(DateTime runStart, int failed) => runStart <= hole.From + QueryStoreBackfillState.AdaptiveSpan(WatermarkPolicy.MaxCatchup, failed);
+
+            DateTime PauseFrom(DateTime unreadFrom) => hole.To - unreadFrom < QueryStoreBackfillState.MinMarkedRest ? hole.To : unreadFrom;
         }).Where(hole => hole.MarkFrom < hole.To).ToList();
     }
 

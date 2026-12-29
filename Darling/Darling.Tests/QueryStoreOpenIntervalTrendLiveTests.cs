@@ -339,6 +339,42 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
     });
 
     /// <summary>
+    /// #13997: runs an hour apart, and a database idle since just after 11:00. The 12:00 run began within an hour of its last work and read the 11:00 hour, also when
+    /// it ended later or waited for a connection, so the range that the 13:00 run recorded up to 12:00 leaves the hour whole. A longer gap still marks it, and so
+    /// does a failed run before the 12:00 run.
+    /// </summary>
+    [Theory]
+    [InlineData(10, 20)]
+    [InlineData(10, 50)]
+    [InlineData(120, 20)]
+    public Task ARunThatBeganInReach_ReadTheHour_WheneverItEnded(int lastWorkSecond, int endedSecond) => WithStoreAsync(async (connection, postgres, ct) =>
+    {
+        var lastWork = Newest.AddSeconds(lastWorkSecond);
+        var end = Newest.AddHours(1);
+        await SeedAsync(connection, ct, Newest.AddMinutes(3), 105, Newest, 3600, 1000);
+        await CopyToIntervalTableAsync(connection, ct);
+        await LogRunAsync(connection, ct, end.AddSeconds(endedSecond), "SUCCESS", durationMs: 20_000);
+        await LogRunAsync(connection, ct, end.AddHours(1).AddSeconds(5), "SUCCESS", durationMs: 5_000);
+
+        async Task AssertHourAsync(DateTime holeEnd, double perSecond, double? covered)
+        {
+            await HoleAsync(connection, ct, Db, HoleOf(lastWork, holeEnd));
+            await AssertEveryStatementAsync(postgres, Newest, end, ct, (perSecond, covered, 3600));
+        }
+
+        await AssertHourAsync(end, 1, null);
+
+        /* Two minutes and a second between the two runs' reads. The hour is covered to half an hour before the start the log gives, less a minute. */
+        var readTo = (29 * 60) + endedSecond - 20;
+        await AssertHourAsync(end.AddSeconds(121), 3600d / readTo, readTo);
+
+        await LogRunAsync(connection, ct, Newest.AddMinutes(20), "ERROR");
+        await AssertHourAsync(end, 1, 3600);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collection_log SET fanout_item_count = 1 WHERE status = 'ERROR'");
+        await AssertHourAsync(end, 20, 180);
+    });
+
+    /// <summary>
     /// #13927: a database with a skipped range over 11:00 to 12:00 has no row in that hour. The total of the hour is partial over its whole length while the range is
     /// there, at an unchanged rate, and another database read alone is whole. The small range of a database that went idle marks nothing, because a run read it later.
     /// </summary>
