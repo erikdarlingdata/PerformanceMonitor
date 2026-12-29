@@ -123,6 +123,60 @@ VALUES ($1, $2, $3, 'IdleSrv', 'DbElsewhere', '0xE', 1, 10, 20, 1)", _nextId++, 
         Assert.False(await new LocalDataService(_duckDb).HasQueryStatsCoverageAsync(ServerId));
     }
 
+    private async Task SeedServerAsync(int serverId, params DateTime[] timesUtc)
+    {
+        foreach (var t in timesUtc)
+            await ExecAsync(@"
+INSERT INTO query_stats
+    (collection_id, collection_time, server_id, server_name, database_name, query_hash,
+     delta_execution_count, delta_worker_time, delta_elapsed_time, delta_logical_reads)
+VALUES ($1, $2, $3, 'IdleSrv', 'DbElsewhere', '0xE', 1, 10, 20, 1)", _nextId++, t, serverId);
+    }
+
+    /// <summary>One sample at <paramref name="hour"/> on each of the given days before <paramref name="today"/>.</summary>
+    private static DateTime[] DaysBefore(DateTime today, int hour, params int[] days) =>
+        days.Select(d => today.AddDays(-d).AddHours(hour)).ToArray();
+
+    [Fact]
+    public async Task ServersOfOneCall_AreEachJudgedByTheSameRule_WhicheverReadSettlesThem()
+    {
+        var today = new DateTime(2026, 3, 20, 0, 0, 0, DateTimeKind.Utc);
+        var now = today.AddHours(10);
+        var week = new[] { 1, 2, 3, 4, 5, 6, 7 };
+
+        // 1: the only sample before the cutoff is older than the day before the first required day.
+        await SeedServerAsync(1, DaysBefore(today, 12, week));
+        await SeedServerAsync(1, today.AddDays(-30));
+        // 2: the first required day holds a sample before the cutoff.
+        await SeedServerAsync(2, DaysBefore(today, 1, week));
+        // 3: seven full days, the first sample a little after the cutoff.
+        await SeedServerAsync(3, DaysBefore(today, 11, week));
+        // 4: old enough, but yesterday is missing and the day before the first required day must not stand in for it.
+        await SeedServerAsync(4, DaysBefore(today, 1, 2, 3, 4, 5, 6, 7, 8));
+
+        var svc = new LocalDataService(_duckDb);
+
+        Assert.Equal(new[] { 1, 2 }, (await svc.IdleCoveredServerIdsAsync(now, serverId: null)).Order().ToArray());
+        foreach (var (server, covered) in new[] { (1, true), (2, true), (3, false), (4, false) })
+            Assert.Equal(covered ? new[] { server } : Array.Empty<int>(), (await svc.IdleCoveredServerIdsAsync(now, server)).ToArray());
+    }
+
+    [Fact]
+    public async Task SecondsAfterMidnight_TheSampleBeforeTheCutoffOnTheDayBeforeCounts()
+    {
+        var today = new DateTime(2026, 3, 20, 0, 0, 0, DateTimeKind.Utc);
+        var now = today.AddSeconds(5);
+        var week = new[] { 1, 2, 3, 4, 5, 6, 7 };
+
+        await SeedServerAsync(1, DaysBefore(today, 12, week));
+        await SeedServerAsync(1, today.AddDays(-8).AddHours(23));
+        await SeedServerAsync(2, DaysBefore(today, 12, week));
+
+        var svc = new LocalDataService(_duckDb);
+
+        Assert.Equal(new[] { 1 }, (await svc.IdleCoveredServerIdsAsync(now, serverId: null)).ToArray());
+    }
+
     [Fact]
     public async Task FullCoverageWithNoSampleYetToday_IsStillCovered()
     {

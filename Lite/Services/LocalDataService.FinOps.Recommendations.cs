@@ -1193,9 +1193,8 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
 
     /// <summary>
     /// The servers meeting the idle-coverage rule at <paramref name="nowUtc"/>, shared by the per-server check and the fleet read
-    /// (#7014): each of the 7 complete UTC days holds a sample (a range count, so Parquet row groups prune), and the oldest sample is
-    /// at or before now minus 7 days (an existence probe, not a MIN). The hot read and day count share one connection and the archive
-    /// probes use a second. The profile reports only the last statement per connection, harmless for the hot read (no Parquet).
+    /// (#7014). One scan from a day before the first required day counts each server's sampled days and sees most old samples.
+    /// Only a server with every day and no old sample there goes to an existence probe over the whole archive (#14013).
     /// </summary>
     internal async Task<HashSet<int>> IdleCoveredServerIdsAsync(DateTime nowUtc, int? serverId)
     {
@@ -1203,36 +1202,33 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
         /* serverId is an int from this process, never text. */
         var serverFilter = serverId is { } id ? " AND server_id = " + id.ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
 
-        var covered = new HashSet<int>();
-        var oldEnoughInHot = new HashSet<int>();
+        var result = new HashSet<int>();
+        var undecided = new List<int>();
         using (var connection = await OpenConnectionAsync())
         {
-            using (var hot = connection.CreateCommand())
-            {
-                hot.CommandText = "SELECT DISTINCT server_id FROM query_stats WHERE collection_time <= $1" + serverFilter;
-                hot.Parameters.Add(new DuckDBParameter { Value = oldestCutoff });
-                using var hotReader = await hot.ExecuteReaderAsync();
-                while (await hotReader.ReadAsync())
-                    oldEnoughInHot.Add(Convert.ToInt32(hotReader.GetValue(0)));
-            }
-
             using var days = connection.CreateCommand();
             days.CommandText = @"
-SELECT server_id
+SELECT server_id, MIN(collection_time) <= $4 AS old_enough
 FROM v_query_stats
-WHERE collection_time >= $1 AND collection_time < $2" + serverFilter + @"
+WHERE collection_time >= $5 AND collection_time < $2" + serverFilter + @"
 GROUP BY server_id
-HAVING COUNT(DISTINCT CAST(collection_time AS DATE)) >= $3";
+HAVING COUNT(DISTINCT CAST(collection_time AS DATE)) FILTER (WHERE collection_time >= $1) >= $3";
             days.Parameters.Add(new DuckDBParameter { Value = startDay });
             days.Parameters.Add(new DuckDBParameter { Value = endDay });
             days.Parameters.Add(new DuckDBParameter { Value = (long)IdleCoverageDays });
+            days.Parameters.Add(new DuckDBParameter { Value = oldestCutoff });
+            days.Parameters.Add(new DuckDBParameter { Value = startDay.AddDays(-1) });
             using var daysReader = await days.ExecuteReaderAsync();
             while (await daysReader.ReadAsync())
-                covered.Add(Convert.ToInt32(daysReader.GetValue(0)));
+            {
+                var server = Convert.ToInt32(daysReader.GetValue(0));
+                if (Convert.ToBoolean(daysReader.GetValue(1)))
+                    result.Add(server);
+                else
+                    undecided.Add(server);
+            }
         }
 
-        var undecided = covered.Where(c => !oldEnoughInHot.Contains(c)).ToList();
-        var result = covered.Where(oldEnoughInHot.Contains).ToHashSet();
         if (undecided.Count == 0)
             return result;
 

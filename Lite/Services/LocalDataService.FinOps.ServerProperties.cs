@@ -294,6 +294,8 @@ SELECT
     /// </summary>
     public async Task<Dictionary<int, ServerMetricsRow>> GetServerMetricsAsync()
     {
+        using var _profiler = Helpers.MethodProfiler.StartTiming("FinOps-ServerInventory-Store");
+
         /* The servers that meet the idle-coverage rule, before this read's own connection opens (the statements take their own, in turn,
            so no read lock is held while another is taken). A fleet with none gets an empty set, which no server is in. */
         var idleCovered = await IdleCoveredServerIdsAsync(DateTime.UtcNow, serverId: null);
@@ -445,8 +447,8 @@ active_dbs AS (
 ),
 /* The recommendation row's coverage rule (IdleCoveredServerIdsAsync, shared with HasQueryStatsCoverageAsync): a database is called idle for 7
    days only when the oldest query-stats sample is at least 7 days old AND each of the 7 complete UTC days before today holds a sample; today
-   is not required. The servers that meet it are worked out before this statement, from a windowed read and a bounded probe instead of a
-   MIN over the whole archive (#7014). A server without that coverage has no idle_dbs row, so its count is NULL (a dash), never a count made
+   is not required. The servers that meet it are worked out before this statement, from a windowed scan and, where it cannot settle a
+   server, a bounded probe (#7014, #14013). A server without that coverage has no idle_dbs row, so its count is NULL (a dash), never a count made
    from a window nothing watched. Covered servers count 0 when nothing is idle. */
 idle_coverage AS (
     " + idleCoverageSql + @"
