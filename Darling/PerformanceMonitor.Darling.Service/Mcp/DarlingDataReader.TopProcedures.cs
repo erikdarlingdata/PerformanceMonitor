@@ -586,7 +586,11 @@ internal static partial class DarlingDataReader
             var (chosenSql, seekFrom) = await probe;
 
             var midSql = QueryTagReadJoin.Apply(TopKeyFilter.Mark(chosenSql, keys, TopKeyFilter.Anchor.ProcedureRank), serverId, tags);
-            midRead = ReadTopProcedureRowsAsync(postgres, midSql, serverId, startUtc, endUtc, top, databases, mid, clock, midScope.Token, seekFrom, keys);
+            /* #14007: the seek reads each winner's raw rows off scattered heap pages, and a bitmap scan reads those ahead where an index scan waits
+               for each one. A tag filter joins more tables, so it keeps the planner's choice. */
+            midRead = ReadTopProcedureRowsAsync(
+                postgres, midSql, serverId, startUtc, endUtc, top, databases, mid, clock, midScope.Token, seekFrom, keys,
+                prefetchHeap: seekFrom is not null && tags is not { Active: true });
             if (await holeCheck)
             {
                 return (clock, await midRead);
@@ -720,10 +724,14 @@ internal static partial class DarlingDataReader
     /// two hours bind at $7 and $8, and the seek statement's boundary (#9280) at $9.</summary>
     private static async Task<List<TopProcedureRow>> ReadTopProcedureRowsAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
-        HourlyMid? mid, ServerClock clock, CancellationToken cancellationToken, DateTime? seekFrom = null, TopKeyFilter? keys = null)
+        HourlyMid? mid, ServerClock clock, CancellationToken cancellationToken, DateTime? seekFrom = null, TopKeyFilter? keys = null,
+        bool prefetchHeap = false)
     {
         var rows = new List<TopProcedureRow>();
-        await using var command = postgres.CreateCommand(sql);
+        await using var scope = prefetchHeap
+            ? await CollectionHealthRollupSupport.OpenPrefetchedHeapReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken)
+            : null;
+        await using var command = scope?.CreateCommand(sql) ?? postgres.CreateCommand(sql);
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         AddWindow(command, serverId, startUtc, endUtc);
         AddInt(command, top);
