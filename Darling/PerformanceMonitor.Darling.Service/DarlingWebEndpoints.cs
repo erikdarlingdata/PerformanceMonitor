@@ -264,6 +264,11 @@ public static partial class DarlingWebEndpoints
         "update_service_flags",
         /* #6269: the server action switches have their own web routes (GET /api/server-actions and PUT /api/servers/{id}/actions/{action}, admin role); the MCP write is under mcp.allowServerAdmin. */
         "set_server_action",
+        /* #14039: MCP-only under mcp.allowServerAdmin. */
+        "mark_agent_identity",
+        "unmark_agent_identity",
+        "list_agent_identities",
+        "suggest_agent_identities",
         /* #9644: the password key tools are MCP writes under mcp.allowServerAdmin. The web page has no route for them. */
         "new_password_key",
         "reset_password_key",

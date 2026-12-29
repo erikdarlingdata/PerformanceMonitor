@@ -67,6 +67,11 @@ internal static class DarlingMcpWritePolicy
         "add_alert_source",
         "rotate_alert_source",
         "remove_alert_source",
+        /* #14039: the two reads name the server's logins, so they sit with the writes. */
+        "mark_agent_identity",
+        "unmark_agent_identity",
+        "list_agent_identities",
+        "suggest_agent_identities",
     };
 
     /// <summary>The personal token tools (#9643): make, revoke and list a person's MCP token. They are server admin tools, and a call made with a
@@ -103,6 +108,8 @@ internal static class DarlingMcpWritePolicy
         "add_alert_source",
         "rotate_alert_source",
         "remove_alert_source",
+        "mark_agent_identity",
+        "unmark_agent_identity",
         "mute_analysis_finding",
         "unmute_analysis_finding",
         "create_mute_rule",
@@ -241,6 +248,10 @@ internal static class DarlingMcpWritePolicy
     internal static readonly IReadOnlySet<string> NeverAgentTools = new HashSet<string>(StringComparer.Ordinal)
     {
         "get_personal_tokens",
+        "mark_agent_identity",
+        "unmark_agent_identity",
+        "list_agent_identities",
+        "suggest_agent_identities",
         "update_alert_settings",
         "mute_analysis_finding",
         "unmute_analysis_finding",

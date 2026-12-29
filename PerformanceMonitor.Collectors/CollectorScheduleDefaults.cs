@@ -169,6 +169,8 @@ public static class CollectorScheduleDefaults
         ["resource_governor_stats"] = new(5, 30),
         /* #13309: the free space of the host's fixed drives, on database_size_stats' cadence and retention, because the reads compare the two. */
         ["fixed_drive_stats"] = new(60, 90),
+        /* #14039: catalog reads only, and none with no identity marked. The service stores a capture when a grant set changed or once a day. */
+        ["agent_permission_snapshots"] = new(60, 90),
         /* #1119 report server executions (SSRS / Power BI Report Server ExecutionLog3), the Report Failure alert's source. Off until switched on,
            because only a server that holds a report server catalog has anything to read, and the login needs SELECT on the view in that catalog.
            Incremental on the execution's end time, so a pass reads only what ended since the last one: 15 minutes keeps a failure's alert
