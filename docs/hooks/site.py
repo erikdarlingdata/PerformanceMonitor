@@ -64,11 +64,11 @@ def on_config(config):
     for path in tracked:
         folders.update(str(parent) for parent in PurePosixPath(path).parents)
 
-    config.nav = build_nav((ROOT / INDEX).read_text(encoding="utf-8"))
+    config.nav = build_nav((ROOT / INDEX).read_text(encoding="utf-8"), config.exclude_docs)
     return config
 
 
-def build_nav(index):
+def build_nav(index, excluded):
     nav = [{VIRTUAL["index.md"][1]: "index.md"}]
     seen = {"index.md"}
     section = None
@@ -92,6 +92,7 @@ def build_nav(index):
     more = [{title: uri} for uri, (_, title) in VIRTUAL.items() if uri not in seen]
     # The index page itself is in the nav as documentation-index.md.
     rest = {p[len("docs/"):] for p in tracked if p.startswith("docs/") and p.endswith(".md")}
+    rest = {uri for uri in rest if not (excluded and excluded.match_file(uri))}
     more += [{heading(uri): uri} for uri in sorted(rest - seen - {"README.md"})]
     return [entry for entry in nav if all(entry.values())] + [{"More": more}]
 
