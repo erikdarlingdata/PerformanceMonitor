@@ -127,11 +127,12 @@ open_reads AS MATERIALIZED
 holes AS MATERIALIZED
 (
     /* #13927: per database, the ranges a run skipped and the backfill has not read yet, from the last run before the pause that read on from the hole's
-       start. ranges rate an interval, marked ones make a point partial. A malformed part voids the value, as in QueryStoreBackfillState.TryDecodeHoles. */
+       start. ranges rate an interval, marked ones make a point partial, and a rest too short to be a pause does neither (#13997). A malformed part voids the
+       value, as in QueryStoreBackfillState.TryDecodeHoles. */
     SELECT
         v.database_name,
-        range_agg(CASE WHEN GREATEST(v.from_time, l.began) < v.to_time THEN tsrange(GREATEST(v.from_time, l.began), v.to_time, '(]') END) AS ranges,
-        range_agg(CASE WHEN GREATEST(v.from_time, l.surely_began) < v.to_time THEN tsrange(GREATEST(v.from_time, l.surely_began), v.to_time, '(]') END) AS marked
+        range_agg(CASE WHEN GREATEST(v.from_time, l.began) <= v.to_time - interval '{MinRestMinutes} minutes' THEN tsrange(GREATEST(v.from_time, l.began), v.to_time, '(]') END) AS ranges,
+        range_agg(CASE WHEN GREATEST(v.from_time, l.surely_began) <= v.to_time - interval '{MinRestMinutes} minutes' THEN tsrange(GREATEST(v.from_time, l.surely_began), v.to_time, '(]') END) AS marked
     FROM
     (
         SELECT
@@ -146,17 +147,17 @@ holes AS MATERIALIZED
     ) AS v
     LEFT JOIN LATERAL
     (
-        /* The more runs failed on the database directly before a run, the less far it reads back, and one that began later than that made a hole itself. A
+        /* The more runs failed on the database directly before a run, the less far it reads back from its start, and one that began later than that made a hole itself. A
            run that failed before it reached a database does not count for that, and its row does not say so: began leaves it out. surely_began counts it, and
            ends at the first read that fell short, because the reads after that one start from its rows when it had any. */
         SELECT
-            MAX(w.began) FILTER (WHERE w.collection_time <= v.from_time + {ReadBackSql("w.known_failures")}) AS began,
+            MAX(w.began) FILTER (WHERE w.began <= v.from_time + {ReadBackSql("w.known_failures")}) AS began,
             MAX(w.began) FILTER (WHERE w.surely_read) AS surely_began
         FROM
         (
             SELECT
                 s.*,
-                bool_and(s.collection_time <= v.from_time + {ReadBackSql("s.failures")}) OVER (ORDER BY s.collection_time) AS surely_read
+                bool_and(s.began <= v.from_time + {ReadBackSql("s.failures")}) OVER (ORDER BY s.collection_time) AS surely_read
             FROM
             (
                 SELECT
@@ -176,10 +177,11 @@ holes AS MATERIALIZED
                     WHERE r.server_id = $1
                     AND   r.collector_name = 'query_store'
                     AND   r.collection_time > v.from_time
-                    AND   r.collection_time <= v.from_time + interval '{CatchupMinutes} minutes'
+                    /* The log has a run's end, so one that began in reach is looked for an hour longer. */
+                    AND   r.collection_time <= v.from_time + interval '{RunSearchMinutes} minutes'
                     /* The same hours without the hole's own time, so the plan opens only the chunks of the days an interval of the answer can lie in. */
-                    AND   r.collection_time > $2 - interval '1 day' - interval '{CatchupMinutes} minutes'
-                    AND   r.collection_time <= $3 + interval '1 day' + interval '{CatchupMinutes} minutes'
+                    AND   r.collection_time > $2 - interval '1 day' - interval '{RunSearchMinutes} minutes'
+                    AND   r.collection_time <= $3 + interval '1 day' + interval '{RunSearchMinutes} minutes'
                 ) AS q
             ) AS s
             WHERE s.has_read
@@ -289,7 +291,9 @@ per_database AS
         return cases.Append(CultureInfo.InvariantCulture, $" ELSE {Interval(count)} END").ToString();
     }
 
-    private static string CatchupMinutes => WatermarkPolicy.MaxCatchup.TotalMinutes.ToString(CultureInfo.InvariantCulture);
+    private static string RunSearchMinutes => (2 * WatermarkPolicy.MaxCatchup.TotalMinutes).ToString(CultureInfo.InvariantCulture);
+
+    private static string MinRestMinutes => QueryStoreBackfillState.MinMarkedRest.TotalMinutes.ToString(CultureInfo.InvariantCulture);
 
     private static string RefreshMinutes => QueryStoreOpenIntervalState.RefreshEvery.TotalMinutes.ToString(CultureInfo.InvariantCulture);
 }

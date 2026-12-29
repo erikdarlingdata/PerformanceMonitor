@@ -1360,7 +1360,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
     /// #13927: a database whose last work was at 11:10 was still read by the runs until collection stopped, so the 11:00 hour is covered to half an hour before the
     /// last of them, and whole when that one began after 12:00. A failed run, also one whose note leaves names out, shrinks how far the next good one reads back: 40
     /// minutes after the last work it no longer reaches it, and counts only when another good run came before it.
-    /// The run that made the hole does not count either, though the log has it a moment before the time it read back from.
+    /// A run that began more than an hour after the last work does not count either.
     /// </summary>
     [Theory]
     [InlineData(Db)]
@@ -1378,7 +1378,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Task AssertHourAsync(double perSecond, double? covered) => AssertTrendAsync(newest, end, (perSecond, covered, 7800));
 
         await AssertHourAsync(1 + 2, 600);
-        await LogQueryStoreRunAsync(stopped.AddHours(1).AddMilliseconds(-1), "SUCCESS");
+        await LogQueryStoreRunAsync(stopped.AddHours(1).AddMilliseconds(1), "SUCCESS");
         await AssertHourAsync(1 + 2, 600);
         await LogFailedAsync(newest.AddMinutes(15));
         await LogQueryStoreRunAsync(newest.AddMinutes(50), "SUCCESS");
@@ -1418,6 +1418,38 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await LogQueryStoreRunAsync(newest.AddMinutes(45), "SUCCESS");
         await LogQueryStoreRunAsync(newest.AddMinutes(50), "SUCCESS");
         await AssertTrendAsync(newest, end, (600 / 3600d, 3600, 600));
+    }
+
+    /// <summary>
+    /// #13997: runs an hour apart, and a database idle since just after 11:00. The next run began within an hour of its last work and read the 11:00 hour, also when
+    /// it ended later, so a range recorded up to less than two minutes after its start leaves the hour whole. A longer one still marks what lies after that start,
+    /// and a failed run before it leaves the hour partial.
+    /// </summary>
+    [Theory]
+    [InlineData(500, 3600, 0, null)]
+    [InlineData(120_000, 3540, 90, 1740d)]
+    public async Task QueryStoreDurationTrend_ARunThatBeganInReach_ReadTheHour_WheneverItEnded(int lastWorkMs, int beganSecond, int shortGap, double? longGapCovered)
+    {
+        var newest = new DateTime(2026, 3, 10, 11, 0, 0);
+        var began = newest.AddSeconds(beganSecond);
+        await SeedTrendAsync(newest.AddMinutes(3), 9201, newest, 3600, Db);
+        await LogQueryStoreRunAsync(began, "SUCCESS");
+        await LogQueryStoreRunAsync(newest.AddHours(2), "SUCCESS");
+
+        async Task AssertHourAsync(int gapSeconds, double perSecond, double? covered)
+        {
+            await StateAsync(QueryStoreBackfillState.StateCollectorName, QueryStoreBackfillState.HoleKeyPrefix + Db,
+                QueryStoreBackfillState.EncodeHole(newest.AddMilliseconds(lastWorkMs), began.AddSeconds(gapSeconds)));
+            await AssertTrendAsync(newest, newest.AddHours(1), (perSecond, covered, 3600));
+        }
+
+        await AssertHourAsync(shortGap, 1, null);
+        await AssertHourAsync(121, 3600 / (longGapCovered ?? 3600), longGapCovered);
+
+        await LogQueryStoreRunAsync(newest.AddMinutes(20), "ERROR");
+        await AssertHourAsync(shortGap, 1, 3600);
+        await LogQueryStoreRunAsync(newest.AddMinutes(21), "ERROR", databasesRead: 1);
+        await AssertHourAsync(shortGap, 20, 180);
     }
 
     /// <summary>

@@ -71,6 +71,10 @@ public static class QueryStoreBackfillState
     /// </summary>
     public static readonly TimeSpan MinAdaptiveSpan = TimeSpan.FromMinutes(15);
 
+    /// <summary>#13997: the shortest unread rest of a hole that the duration trend marks. A run starts some seconds off its slot, and Darling's log gives its
+    /// start only to about a minute, so a shorter rest is no pause.</summary>
+    public static readonly TimeSpan MinMarkedRest = TimeSpan.FromMinutes(2);
+
     /// <summary>
     /// Consecutive failed slices before the backfill loop skips a database for the ones behind it (#4771). The list order
     /// is fixed, so one that always fails would otherwise be first forever. The third failure is the first at
