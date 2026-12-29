@@ -27,6 +27,10 @@ public sealed class NotificationRouteCacheBackgroundTests
        count of loads on it would include another test's Invalidate. The static class is a thin facade over the same logic. */
     private readonly NotificationRouteCacheCore _cache = new();
 
+    /* A stuck loader stays stuck until its test releases it. On a loaded runner the test can resume more than 10 seconds after
+       the load began (#14032), so this bound only stops a test that never releases it. */
+    private static readonly TimeSpan s_loaderHold = TimeSpan.FromMinutes(2);
+
     private static NotificationRoute Route(int id) => new(id, "High CPU", "https://teams.cache.test/hook", "", "", "", "", true);
 
     private async Task WaitForIdleAsync()
@@ -65,7 +69,7 @@ public sealed class NotificationRouteCacheBackgroundTests
         {
             Interlocked.Increment(ref calls);
             entered.TrySetResult();
-            release.Wait(TimeSpan.FromSeconds(10));
+            release.Wait(s_loaderHold);
             return new[] { Route(1) };
         });
 
@@ -154,7 +158,7 @@ public sealed class NotificationRouteCacheBackgroundTests
         {
             loadThreads.Add(Environment.CurrentManagedThreadId);
             entered.TrySetResult();
-            release.Wait(TimeSpan.FromSeconds(10));
+            release.Wait(s_loaderHold);
             return new[] { Route(9) };
         });
         await WaitForEnteredAsync(entered, "Configure did not start the first load.");
@@ -215,13 +219,13 @@ public sealed class NotificationRouteCacheBackgroundTests
         cache.Configure(() =>
         {
             entered.TrySetResult();
-            release.Wait(TimeSpan.FromSeconds(10));
+            release.Wait(s_loaderHold);
             return new[] { Route(11) };
         });
 
         /* The loader is inside its load, which holds the cache's gate: the worst case, and the only order this test checks (it
            was racy before: the wait ran either ahead of the primed load or behind it). A wait that took the gate would block
-           this thread until the loader's own 10 second wait ran out and then report itself completed. */
+           this thread until the loader's own wait ran out and then report itself completed. */
         await WaitForEnteredAsync(entered, "Configure did not start the first load.");
 
         /* The await can resume on another pool thread, and the "dispatcher" is whichever thread runs the rest of the test (#12466). */
