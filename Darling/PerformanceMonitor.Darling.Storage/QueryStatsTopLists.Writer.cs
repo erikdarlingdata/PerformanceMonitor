@@ -43,8 +43,9 @@ public static partial class QueryStatsTopLists
     private readonly record struct ListToBuild(string View, bool SoFar, DateTime From, DateTime To);
 
     /// <summary>
-    /// Builds the lists that are due, each in its own transaction, and then deletes the ones past <see cref="KeepDays"/>. <paramref name="full"/>
-    /// looks for missing lists even when <see cref="IsDue"/> finds nothing. A manual refresh that holds the lock ends the tick.
+    /// Deletes the lists of days the io daily has to rebuild, builds the lists that are due, each in its own transaction, and then deletes the ones past
+    /// <see cref="KeepDays"/>. <paramref name="full"/> looks for missing lists even when <see cref="IsDue"/> finds nothing. A manual refresh that holds the
+    /// lock ends the tick.
     /// </summary>
     public static async Task<TickResult> RunTickAsync(
         NpgsqlDataSource source, DateTime nowUtc, bool full, ILogger? logger, CancellationToken cancellationToken)
@@ -60,12 +61,24 @@ public static partial class QueryStatsTopLists
         var rollups = await TimescaleSupport.DetectRollupsAsync(source, cancellationToken);
         var coverage = await TimescaleSupport.DetectRollupCoverageAsync(source, rollups, cancellationToken);
         if (coverage.WholeThrough(TimescaleSupport.QueryStatsIoDailyView) is not DateTime dailyEnd
-            || coverage.WholeThrough(TimescaleSupport.QueryStatsIoHourlyView) is not DateTime hourlyEnd)
+            || coverage.WholeThrough(TimescaleSupport.QueryStatsIoHourlyView) is not DateTime hourlyEnd
+            || !coverage.IoDailyUnsettled.TryGetValue(TimescaleSupport.QueryStatsIoDailyView, out var unsettled))
         {
             return new TickResult(0, 0, 0, 0, false);
         }
 
-        var (lists, deferred) = Plan(stored, nowUtc, dailyEnd, hourlyEnd, coverage.FloorOf(TimescaleSupport.QueryStatsIoDailyView));
+        var changed = stored.Where(l => !l.SoFar && IsUnsettled(unsettled, l.Bucket)).ToList();
+        if (changed.Count > 0)
+        {
+            await using var connection = await source.OpenConnectionAsync(cancellationToken);
+            foreach (var list in changed)
+            {
+                await DeleteRangeAsync(connection, TimescaleSupport.QueryStatsIoDailyView, list.Bucket, list.Bucket.AddDays(1), cancellationToken);
+                stored.Remove(list);
+            }
+        }
+
+        var (lists, deferred) = Plan(stored, nowUtc, dailyEnd, hourlyEnd, coverage.FloorOf(TimescaleSupport.QueryStatsIoDailyView), unsettled);
         var built = 0;
         var failed = 0;
         var skipped = false;
@@ -157,9 +170,16 @@ SELECT count(*)::integer FROM lists", connection)
         return builtAt < (newest < last ? newest : last) + DailyRefreshStart + DailyRefreshMargin;
     }
 
-    /// <summary>The lists to build, in order, and how many missing older days are left for the next tick.</summary>
+    private static bool IsUnsettled(IReadOnlyList<(DateTime From, DateTime To)> unsettled, DateTime day) =>
+        unsettled.Any(u => u.From < day.AddDays(1) && u.To > day);
+
+    /// <summary>
+    /// The lists to build, in order, and how many missing older days are left for the next tick. With a list of today so far, once an hour, the list
+    /// with the oldest build is built again: a restore, an older build or a forced refresh can change a day with nothing left in the log.
+    /// </summary>
     private static (List<ListToBuild> Lists, int Deferred) Plan(
-        IReadOnlyList<StoredList> stored, DateTime nowUtc, DateTime dailyEnd, DateTime hourlyEnd, DateTime? dailyFloor)
+        IReadOnlyList<StoredList> stored, DateTime nowUtc, DateTime dailyEnd, DateTime hourlyEnd, DateTime? dailyFloor,
+        IReadOnlyList<(DateTime From, DateTime To)> unsettled)
     {
         var lists = new List<ListToBuild>();
         if (dailyEnd < hourlyEnd && !stored.Any(l => l.SoFar && l.Bucket == dailyEnd && l.ThroughAt >= hourlyEnd))
@@ -178,7 +198,7 @@ SELECT count(*)::integer FROM lists", connection)
             var older = 0;
             for (var day = dailyEnd.Date.AddDays(-1); day >= firstDay && day >= firstKept; day = day.AddDays(-1))
             {
-                if (held.Contains(day))
+                if (held.Contains(day) || IsUnsettled(unsettled, day))
                 {
                     continue;
                 }
@@ -192,6 +212,13 @@ SELECT count(*)::integer FROM lists", connection)
                     deferred++;
                 }
             }
+
+            var recheck = stored
+                .Where(l => !l.SoFar && l.Bucket >= firstDay && l.Bucket >= firstKept && l.Bucket < dailyEnd && l.BuiltAt < nowUtc.AddDays(-1) && !days.Contains(l.Bucket))
+                .OrderBy(l => l.BuiltAt).ThenBy(l => l.Bucket)
+                .Take(lists.Count)
+                .ToList();
+            days.AddRange(recheck.Select(l => l.Bucket));
         }
 
         lists.AddRange(days.OrderByDescending(d => d).Select(d => new ListToBuild(TimescaleSupport.QueryStatsIoDailyView, false, d, d.AddDays(1))));
