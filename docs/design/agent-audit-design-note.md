@@ -1,0 +1,220 @@
+# Auditing agents as database principals: design note
+
+Audience: contributors. This is a design note, kept as history. Do not follow it as a procedure.
+
+Status: proposed (#14035). Nothing here is built. The note records the reasoning so that the build issues can cite it.
+
+## The gap
+
+Darling audits the agents that it dispatches. An investigation request carries a journal and a level that limits what the agent can change. Action proposals need an owner key press, and each person holds a personal MCP token. The server action and plan force tables record what Darling itself did on a monitored server.
+
+None of that sees an agent that holds its own login. An agent with its own MCP server and a SQL Server login, or a PostgreSQL role, connects past Darling. Its permissions, its statements and its schedule are invisible to the monitoring store, and that agent is now the common case.
+
+The monitoring position is the lever. The fingerprints of an agent on a server are catalog rows, sessions, statements and trace events. Darling already reads every one of those sources for other reasons.
+
+## What the sources give
+
+| Source | Engine | What it answers | Already read by |
+|---|---|---|---|
+| `sys.server_principals`, `sys.server_permissions`, `sys.server_role_members`, and the database equivalents | SQL Server | Who the principals are and what they hold | Managed roles and store login code, for the store only |
+| `pg_roles`, `pg_auth_members`, `information_schema.role_table_grants`, default ACLs | PostgreSQL | The same, for roles | Nothing on monitored servers |
+| `sys.dm_exec_sessions` | SQL Server | Program name, host name and login of each session now | The session stats collector, as aggregates only |
+| `pg_stat_activity` | PostgreSQL | Application name, client address and role of each session now | The connection and blocking collectors |
+| Extended Events | SQL Server | Each completed batch and RPC, with text, login and app name | Darling manages the blocked process and deadlock sessions |
+| `pg_stat_statements` | PostgreSQL | Statement text and counts, with `userid` | The top queries collector |
+| The PostgreSQL log | PostgreSQL | Full statement text when `log_statement` is set on a role | The log reader |
+| The default trace | SQL Server | DDL, login changes and permission changes, with the login that ran them | The default trace reader |
+| Query Store | SQL Server | Statement text and runtime | Several collectors. It has no login column, so it cannot tie a statement to an agent |
+
+Two facts shape the design. Query Store cannot answer "what did this login run", so SQL Server needs an event session or SQL Server Audit for statement capture. The session stats collector keeps only the top program name and host name per sample, so it cannot serve as a per-login record.
+
+## Design: three layers
+
+Each layer stands on its own. Layer 1 is the smallest build and gives the finding that most shops need first.
+
+### Layer 1: identity inventory and permission snapshots
+
+An operator marks logins and roles as agent identities, on one server or on every server. Darling suggests candidates from sessions whose program name matches the MCP SDKs and the common drivers that agents use. A suggestion is a hint in the UI, never an automatic mark.
+
+A daily collector snapshots what each agent identity holds. On SQL Server:
+
+```sql
+SELECT
+    principal_name = sp.name,
+    principal_type = sp.type_desc,
+    is_disabled = sp.is_disabled,
+    server_role = ISNULL(r.name, N''),
+    permission_name = ISNULL(pe.permission_name, N''),
+    permission_state = ISNULL(pe.state_desc, N''),
+    class_desc = ISNULL(pe.class_desc, N'')
+FROM sys.server_principals AS sp
+LEFT JOIN sys.server_role_members AS rm
+  ON rm.member_principal_id = sp.principal_id
+LEFT JOIN sys.server_principals AS r
+  ON r.principal_id = rm.role_principal_id
+LEFT JOIN sys.server_permissions AS pe
+  ON pe.grantee_principal_id = sp.principal_id
+WHERE sp.name IN (SELECT ai.principal_name FROM #agent_identities AS ai)
+OPTION(RECOMPILE);
+```
+
+The database side repeats the query per database with `sys.database_principals`, `sys.database_role_members` and `sys.database_permissions`. On PostgreSQL:
+
+```sql
+SELECT
+    role_name = r.rolname,
+    is_superuser = r.rolsuper,
+    can_login = r.rolcanlogin,
+    can_create_role = r.rolcreaterole,
+    can_create_db = r.rolcreatedb,
+    bypasses_rls = r.rolbypassrls,
+    member_of = COALESCE(g.rolname, '')
+FROM pg_catalog.pg_roles AS r
+LEFT JOIN pg_catalog.pg_auth_members AS m
+  ON m.member = r.oid
+LEFT JOIN pg_catalog.pg_roles AS g
+  ON g.oid = m.roleid
+WHERE r.rolname = ANY($1);
+```
+
+Table and schema grants come from `information_schema.role_table_grants` and `pg_default_acl`, per database.
+
+The store keeps one row per identity, per grant, per day, with a hash of the whole grant set. A change in the hash raises a diff. The diff feeds three alerts:
+
+- **Agent permission escalation.** A new server role, a new database role, a new GRANT, or a login that was disabled and is now enabled. Severity high when the new grant is sysadmin, CONTROL SERVER, db_owner, superuser or BYPASSRLS.
+- **Agent identity holds an administrative grant.** Raised on the first snapshot and repeated weekly while it holds. This is the finding that most shops get on day one.
+- **Agent identity appeared or vanished.** A marked identity that the catalog no longer has, or a new principal whose program name matches an agent pattern.
+
+Lite gets this layer in full. It needs no event session and no store function, only the catalog reads and the daily diff.
+
+### Layer 2: activity capture scoped to the identities
+
+The goal is a record of what each agent identity ran, at a cost that stays flat on a busy server. The filter on login is what keeps the cost flat.
+
+#### SQL Server
+
+Darling creates and owns a third event session beside the blocked process and deadlock sessions. It captures completed batches and RPCs for the marked logins only, with the text, the app name, the host, the row count and the duration.
+
+```sql
+CREATE EVENT SESSION
+    darling_agent_activity
+ON SERVER
+ADD EVENT sqlserver.sql_batch_completed
+(
+    SET collect_batch_text = 1
+    ACTION
+    (
+        sqlserver.client_app_name,
+        sqlserver.client_hostname,
+        sqlserver.database_name,
+        sqlserver.server_principal_name,
+        sqlserver.session_id,
+        sqlserver.session_server_principal_name
+    )
+    WHERE sqlserver.session_server_principal_name = N'agent_login'
+),
+ADD EVENT sqlserver.rpc_completed
+(
+    SET collect_statement = 1
+    ACTION
+    (
+        sqlserver.client_app_name,
+        sqlserver.client_hostname,
+        sqlserver.database_name,
+        sqlserver.server_principal_name,
+        sqlserver.session_id,
+        sqlserver.session_server_principal_name
+    )
+    WHERE sqlserver.session_server_principal_name = N'agent_login'
+),
+ADD EVENT sqlserver.error_reported
+(
+    ACTION
+    (
+        sqlserver.client_app_name,
+        sqlserver.server_principal_name,
+        sqlserver.session_server_principal_name,
+        sqlserver.sql_text
+    )
+    WHERE sqlserver.session_server_principal_name = N'agent_login'
+    AND   severity >= 14
+)
+ADD TARGET package0.event_file
+(
+    SET filename = N'darling_agent_activity',
+        max_file_size = 50,
+        max_rollover_files = 4
+)
+WITH
+(
+    MAX_MEMORY = 4096KB,
+    EVENT_RETENTION_MODE = ALLOW_SINGLE_EVENT_LOSS,
+    MAX_DISPATCH_LATENCY = 30 SECONDS,
+    STARTUP_STATE = ON
+);
+```
+
+The real session takes the predicate from the identity list, with one `OR` term per login. An event's predicate cannot change in place. Adding a login means dropping both events and adding them back, and the session stops while that happens. Darling must record that gap in the collection log. A ring buffer loses its events at that stop, and a file target keeps them.
+
+The filter is on `session_server_principal_name`, not on `server_principal_name`. A course session tested on SQL Server 2022 showed why. `server_principal_name` is the security context at the moment the batch completes. A batch that ends inside EXECUTE AS shows the impersonated principal, and so does every later batch until REVERT. A filter on that column loses those batches. A user without a login shows as a SID string.
+
+The session collects both columns, because a difference between them is itself an audit finding: the agent ran as someone else. A batch that impersonates and reverts before it ends shows the original login in both columns. That case is visible only in the batch text, so the activity page must search the text for EXECUTE AS.
+
+The same test found the noise and the field names. `exec sp_reset_connection` rows at 0 ms come from the client's connection pool and are dropped. The text is in `batch_text` for `sql_batch_completed` and in `statement` for `rpc_completed`. Completed events carry the outer call only, so statements inside a procedure or dynamic SQL get no rows of their own.
+ The error event catches permission denials, which are the most useful signal of an agent probing past its grant.
+
+The collector reads the file target on its usual cadence. It stores each event with the login, the text and the digest that the other collectors use for query identity. Events reach the target up to 30 seconds after they fire, so a read that follows a request's close must wait at least that long. The collector also stores the session's dropped event count with each read, because a record with drops is not complete.
+
+The event file target needs a path that the SQL Server service account can write. On Azure SQL Database the session is database scoped (`ON DATABASE`) and the target is a blob container. On RDS the file lives under the instance's log folder.
+
+The ring buffer target avoids the path problem. It loses events on a busy server and can come back truncated from the DMV, so it is the fallback, not the default. The session is untested on Azure SQL Database and its overhead is unmeasured. The build issue measures both before the session ships.
+
+#### PostgreSQL
+
+`pg_stat_statements` carries `userid`, so the top queries collector already holds what each role ran, grouped and without parameters. For the marked roles the collector keeps every row instead of the top rows. Full statement text with parameters needs the log. The setup page gives the operator one statement per role:
+
+```sql
+ALTER ROLE agent_role SET log_statement = 'all';
+```
+
+The log reader then tags each line whose role matches a marked identity and stores it as agent activity. The `pgaudit` extension gives the same record with object names and is preferred when it is installed. The setup page checks `pg_available_extensions` and shows the `pgaudit` statements when it is there.
+
+#### Both engines
+
+Session samples add the host and the application name. A marked identity that connects from a host or an application name that it has not used before becomes an alert.
+
+### Layer 3: correlation
+
+Layer 3 joins the activity to what Darling already knows about agents and change.
+
+- **Journal evidence.** An investigation request records when an agent claimed it and when the report arrived. Activity under an agent identity inside that span attaches to the request as evidence. The report then shows what the agent ran, not what it said it ran.
+- **Out of band activity.** Activity under an agent identity with no claimed request and no open change window becomes an alert. The alert carries the statements, so the reader can tell a scheduled job from a person using the agent's login.
+- **Permission against use.** Each week the service compares what an identity holds with what its activity needed. An identity that holds ALTER ANY DATABASE and ran only SELECT for 30 days gets a finding with the exact REVOKE statement. The finding is advice, never an action.
+- **Change attribution.** Default trace DDL and permission events under an agent login join the schema change and config change records that Darling already keeps. The change watch page then shows which changes an agent made.
+
+## Where it lives
+
+This is an extension of Darling, not a separate product. Every source in the table above is already read, and a separate tool has to re-collect all of it. The new code is:
+
+- the identity list, with the suggestion query and the per-server or fleet scope
+- the snapshot collector, the daily diff and its three alerts
+- one event session template and its file reader, beside the two sessions Darling already manages
+- the PostgreSQL role filter in the top queries collector and the log reader tag
+- an agent audit page in the Viewer and the web dashboard, and a read-only MCP tool group with the same data
+
+Lite gets Layer 1 in full and the PostgreSQL half of Layer 2. Lite manages no event sessions, so the SQL Server half of Layer 2 is Darling only.
+
+## Limits to state in the docs
+
+- Session samples miss statements shorter than the cadence. Layer 2 is the complete record, Layer 1 and the session samples are not.
+- SQL Server Audit gives the same record as the event session with a stronger tamper story. Reading its files needs CONTROL SERVER and a path the collector can reach, so the event session comes first. A later issue can add SQL Server Audit as a second source.
+- An agent that connects as a shared login, for example the application's own login, cannot be told apart from the application. The identity list must say so when an operator marks a login that other sessions also use.
+- A login with sysadmin can stop or alter the event session. The collector must alert when the session is missing or altered, as it does for the blocked process session.
+- Statement text can contain data. The agent activity table follows the same redaction and retention rules as the other text stores.
+
+## Considered and not chosen
+
+- **A separate audit product.** It re-collects sessions, catalogs, statements and traces that Darling already holds, and it needs its own alert pipeline.
+- **A login trigger on the agent login.** It records connections, not statements, and a failing trigger locks the login out. The session samples give the same connection record without the risk.
+- **Reading every statement on the server and filtering later.** The cost grows with the server's load, not with the agent's. A busy server loses events.
+- **Automatic revocation.** A finding that proposes a REVOKE stays a proposal. Layer 2 of the investigation levels already defines who can press one.
