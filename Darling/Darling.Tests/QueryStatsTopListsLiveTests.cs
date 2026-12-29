@@ -134,6 +134,35 @@ UPDATE {materialization} SET worker_time_sum = 5000 WHERE query_hash IS NULL;", 
             Assert.Contains(afterHourly, l => l.Bucket == day);
         });
 
+    /// <summary>Five days without a list: the first tick builds the newest and two older ones and deletes a list past its keep time, and the next builds the
+    /// rest.</summary>
+    [Fact]
+    public Task MissingOlderDays_AreBuiltAFewPerTick_AndAListPastItsKeepTimeIsDeleted() =>
+        IoStore.WithStoreAsync(async (scratch, connection, today, ct) =>
+        {
+            for (var back = 1; back <= 5; back++)
+            {
+                await IoStore.SeedIoDailyAsync(connection, IoStore.ServerOne, today.AddDays(-back), "0xH", "Sales", ct);
+            }
+
+            await ExecuteAsync(connection, $@"
+INSERT INTO collect.{QueryStatsTopLists.ListTable} (so_far, bucket, through_at, worker_time_cut, elapsed_time_cut, execution_count_cut, pairs, built_at)
+SELECT false, d, d + interval '1 day', 0, 0, 0, 1, d + interval '2 days' FROM (SELECT DATE '{today:yyyy-MM-dd}' - {QueryStatsTopLists.KeepDays + 1} + time '00:00' AS d) AS old;
+INSERT INTO collect.{QueryStatsTopLists.PairTable} (so_far, bucket, database_name, query_hash, worker_time_sum, elapsed_time_sum, execution_count_sum)
+SELECT false, bucket, 'Sales', '0xOld', 1, 1, 1 FROM collect.{QueryStatsTopLists.ListTable};", ct);
+
+            await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+            await SettleAsync(source, connection, today, today, ct);
+            var now = today.AddHours(5);
+
+            Assert.Equal(new QueryStatsTopLists.TickResult(5, 3, 2, 0, false), await QueryStatsTopLists.RunTickAsync(source, now, full: true, null, ct));
+            Assert.Equal([-3, -2, -1], (await ReadListsAsync(connection, ct)).Select(l => (l.Bucket - today).Days).Order());
+            Assert.Empty(await ReadPairsAsync(connection, false, today.AddDays(-QueryStatsTopLists.KeepDays - 1), ct));
+
+            Assert.Equal(new QueryStatsTopLists.TickResult(2, 2, 0, 0, false), await QueryStatsTopLists.RunTickAsync(source, now, full: true, null, ct));
+            Assert.Equal([-5, -4, -3, -2, -1], (await ReadListsAsync(connection, ct)).Select(l => (l.Bucket - today).Days).Order());
+        });
+
     /// <summary>Moves both rollups' watermarks, which the seeds leave alone, and settles the io daily's invalidation log.</summary>
     private static async Task SettleAsync(NpgsqlDataSource source, NpgsqlConnection connection, DateTime dailyEnd, DateTime hourlyEnd, CancellationToken ct)
     {
