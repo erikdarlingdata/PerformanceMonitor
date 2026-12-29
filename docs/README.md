@@ -33,6 +33,7 @@ Each page starts with an `Audience:` line under its title. The line tells you if
 
 - [Authentication](authentication.md): authentication types and credential profiles.
 - [Permissions](permissions.md): the grants that each monitored server needs.
+- [Trust boundaries](trust-boundaries.md): each surface that takes outside input, who reaches it, and what check stands there.
 - [Platform notes](platform-notes.md): settings for AWS RDS, Aurora, Azure, Google Cloud SQL and AlloyDB.
 - [Alerts and notifications](alerts.md): alert types, channels, routes and email.
 - [Agent dispatch](darling-agent-dispatch.md): hand an alert to your own AI agent.
