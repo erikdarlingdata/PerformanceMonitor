@@ -215,6 +215,10 @@ public sealed class PlanNavigationController
                 using (SetBusy())
                     actualPlanXml = await executeActual(databaseName ?? "", queryText, estimatedPlanXml, isolationLevel, _actualPlanCts.Token);
             }
+            catch (Exception) when (_owner.IsGone())
+            {
+                return; /* the close cancelled the run */
+            }
             catch (OperationCanceledException)
             {
                 _setStatus?.Invoke("Actual plan capture cancelled.");
@@ -227,6 +231,11 @@ public sealed class PlanNavigationController
                 _setStatus?.Invoke("Actual plan capture failed.");
                 MessageBox.Show(_owner, $"Failed to get the actual plan:\n\n{ex.Message}", "Error",
                     MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            if (_owner.IsGone())
+            {
                 return;
             }
 
