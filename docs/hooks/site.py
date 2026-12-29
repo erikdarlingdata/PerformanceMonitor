@@ -16,6 +16,7 @@ GITHUB = "https://github.com/erikdarlingdata/PerformanceMonitor"
 RAW = "https://raw.githubusercontent.com/erikdarlingdata/PerformanceMonitor/main"
 IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
 INDEX = "docs/README.md"
+CODEMAP = "codemap.html"
 
 # Site page: (repo source, nav title)
 VIRTUAL = {
@@ -42,6 +43,7 @@ LINK = re.compile(
     re.M | re.S | re.X,
 )
 
+HTML_LINK = re.compile(r'(?P<attr>\b(?:src|href)=")(?P<url>[^"]+)')
 FENCE = re.compile(r"(`{3,}|~{3,})")
 ITEM = re.compile(r"( {0,3})([-*+]|\d{1,9}[.)])( {1,4})(?=\S)")
 
@@ -81,12 +83,23 @@ def build_nav(index):
             continue
         path = bullet["path"]
         if path.endswith("/"):
-            section.append({bullet["title"]: folder_pages(path)})
+            pages = folder_pages(path)
+            seen.update(uri for page in pages for uri in page.values())
+            section.append({bullet["title"]: pages})
         elif path not in seen:
             seen.add(path)
             section.append({bullet["title"]: path})
     more = [{title: uri} for uri, (_, title) in VIRTUAL.items() if uri not in seen]
+    # The index page itself is in the nav as documentation-index.md.
+    rest = {p[len("docs/"):] for p in tracked if p.startswith("docs/") and p.endswith(".md")}
+    more += [{heading(uri): uri} for uri in sorted(rest - seen - {"README.md"})]
     return [entry for entry in nav if all(entry.values())] + [{"More": more}]
+
+
+def heading(uri):
+    text = (ROOT / "docs" / uri).read_text(encoding="utf-8")
+    title = re.search(r"^# +(.+?) *$", text, re.M)
+    return title[1].replace("`", "") if title else uri
 
 
 def folder_pages(folder):
@@ -99,13 +112,28 @@ def on_files(files, config):
     files.remove(files.get_file_from_path("README.md"))
     for src_uri, (source, _) in VIRTUAL.items():
         files.append(File.generated(config, src_uri, abs_src_path=str(ROOT / source)))
+
+    # MkDocs copies an HTML file as it is, so its links are rewritten here.
+    old = files.get_file_from_path(CODEMAP)
+    pages = site_pages(files)
+
+    def replace(match):
+        return match["attr"] + resolve(match["url"], source_of(CODEMAP), old, pages, True)
+
+    html = HTML_LINK.sub(replace, old.content_string)
+    files.remove(old)
+    files.append(File.generated(config, CODEMAP, content=html))
     return files
+
+
+def site_pages(files):
+    return {source_of(f.src_uri): f for f in files if f.src_uri.endswith((".md", ".html"))}
 
 
 def on_page_markdown(markdown, page, config, files):
     source = source_of(page.file.src_uri)
     page.edit_url = f"{GITHUB}/edit/main/{source}"
-    pages = {source_of(f.src_uri): f for f in files if f.src_uri.endswith((".md", ".html"))}
+    pages = site_pages(files)
 
     def replace(match):
         for kind in ("inline", "ref", "attr"):
