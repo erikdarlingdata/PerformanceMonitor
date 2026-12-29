@@ -93,6 +93,50 @@ public sealed class ComparisonHeldPartTests(SharedDuckDbFixture fixture) : IClas
         Assert.DoesNotContain("Exec Delta", ComparisonBaselineNote.NoteCurrent(ranOnly, new WatchVerdict(WatchKind.NotWatched, "why."), "query_stats", (end.AddHours(-24), end)), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #13988: a baseline that has rows is judged as the current range is: a query without executions in it is NEW only when it was watched, and a baseline
+    /// that ended early is compared per hour from its held start to the end of the watching.
+    /// </summary>
+    [Fact]
+    public void AQueryOfTheRangeAlone_IsNewOnlyWhenTheBaselineWasWatched()
+    {
+        var end = new DateTime(2026, 3, 10, 17, 0, 0, DateTimeKind.Unspecified);
+        var (current, baseline) = ((From: end.AddHours(-24), To: end), (From: end.AddHours(-48), To: end.AddHours(-24)));
+        var clear = new WatchVerdict(WatchKind.AllClear, null);
+        List<QueryStatsComparisonItem> Rows()
+        {
+            List<QueryStatsComparisonItem> rows = [new() { ExecutionCount = 240, BaselineExecutionCount = 160 }, new() { ExecutionCount = 5 }, new() { BaselineExecutionCount = 5 }];
+            ComparisonItemBase.StampWindows(rows, current.From, current.To, baseline.From, baseline.To);
+            ComparisonBaselineNote.Bind("banner", rows);
+            Assert.Equal("", rows[1].StatusBadge);
+            return rows;
+        }
+
+        foreach (var kind in Enum.GetValues<WatchKind>())
+        {
+            var rows = Rows();
+            var note = ComparisonBaselineNote.NoteCurrent(rows, clear, "query_stats", current, baseline: (new WatchVerdict(kind, "why."), baseline));
+
+            var watched = kind == WatchKind.AllClear;
+            Assert.Equal((watched ? "NEW" : "", watched), (rows[1].StatusBadge, note is null));
+            Assert.True(watched || note!.Contains("why.", StringComparison.Ordinal));
+            var compares = kind is WatchKind.AllClear or WatchKind.NotHeld or WatchKind.Unknown;
+            Assert.Equal(compares ? (50d, -100d) : ((double?)null, (double?)null), (rows[0].ExecutionDeltaPct, rows[2].ExecutionDeltaPct));
+            Assert.Equal("GONE", rows[2].StatusBadge);
+        }
+
+        /* One hour is within the slack in which a late start is not reported. It still counts for the hours. */
+        foreach (var missing in new[] { 1, 2 })
+        {
+            var early = Rows();
+            var held = (From: baseline.From.AddHours(missing), baseline.To);
+            ComparisonBaselineNote.NoteCurrent(early, clear, "query_stats", current,
+                baseline: (new WatchVerdict(WatchKind.PartlyWatched, "why.", held.From, baseline.From.AddHours(18)), held));
+            ComparisonBaselineNote.StampHeldPart(early, current, baseline, held.From, (floor, from) => McpQueryTools.IsWindowTruncated(floor, from), time => "");
+            Assert.Equal((24d, 18d - missing), (early[0].WindowHours, early[0].BaselineWindowHours));
+        }
+    }
+
     private const string Blank = "is blank", PerHour = "per hour", Counts = "for the part that was not watched";
 
     /// <summary>

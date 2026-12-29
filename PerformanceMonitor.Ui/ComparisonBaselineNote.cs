@@ -14,8 +14,8 @@ using PerformanceMonitor.Common;
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
-/// What the Compare grids (Top Queries, Top Procedures, Query Store) say about a baseline that is empty or held only in part, and about a current range that was not watched as a whole. When no
-/// row has a baseline, the rows are NEW only when the baseline was watched and is still stored (#13253).
+/// What the Compare grids (Top Queries, Top Procedures, Query Store) say about a baseline that is empty or held only in part, and about a period that was not watched as a whole. A row without
+/// a baseline is NEW only when the baseline was watched (#13988) and, when no row has one, is still stored (#13253).
 /// </summary>
 public static class ComparisonBaselineNote
 {
@@ -100,9 +100,9 @@ public static class ComparisonBaselineNote
     public const string NoReads = " - reads are not known, because part or all of the hourly history read here has none";
 
     /// <summary>
-    /// #13253: the banner text as the rows are bound. With no baseline row at all, no row is NEW until <see cref="NoteEmpty"/> has the
-    /// verdict on the baseline, and no row is GONE until <see cref="NoteCurrent"/> has the one on the current range (#13522).
-    /// #13665: with <paramref name="readsQueryStore"/> no row is NEW before that either, because its own database can have stopped.
+    /// #13253: the banner text as the rows are bound. No row is NEW or GONE until <see cref="NoteCurrent"/> has the verdict on each period
+    /// (#13522, #13988). With no baseline row at all, <see cref="NoteEmpty"/> has the one on the baseline.
+    /// #13665: with <paramref name="readsQueryStore"/> the row's own database can have stopped too.
     /// </summary>
     public static string Bind(string bannerText, IReadOnlyCollection<ComparisonItemBase> items, bool readsQueryStore = false)
     {
@@ -112,18 +112,27 @@ public static class ComparisonBaselineNote
         }
 
         SetCurrentUnknown(items, true);
-        SetBaselineUnknown(items, HasNoBaselineData(items));
+        SetBaselineUnknown(items, true);
         return items.Any(i => i.AvgReads is null || i.BaselineAvgReads is null) ? bannerText + NoReads : bannerText;
     }
 
     /// <summary>
-    /// #13522: the banner note for a current range that was not watched as a whole, or null. Rows without executions in it are GONE only when it was.
+    /// #13522: the banner note for a period that was not watched as a whole, or null. Rows without executions in the current range are GONE only when it was.
+    /// #13988: <paramref name="baseline"/> does the same for NEW, with the held part of the baseline as its range. It is null when no row has a baseline,
+    /// because <see cref="NoteEmpty"/> answers for that one, and for a caller that did not judge the baseline.
     /// Exec Delta follows <see cref="ComparisonWatch"/>. <paramref name="range"/> is the range that <paramref name="verdict"/> judged.
     /// #13665: on the Query Store grid <paramref name="stores"/> does the same for the rows of each database whose Query Store stopped, in either period.
     /// </summary>
     public static string? NoteCurrent(IReadOnlyCollection<ComparisonItemBase> items, WatchVerdict verdict, string collectorName, (DateTime From, DateTime To) range,
-        ComparedQueryStores? stores = null, Func<DateTime, string>? format = null)
+        ComparedQueryStores? stores = null, Func<DateTime, string>? format = null, (WatchVerdict Verdict, (DateTime From, DateTime To) Range)? baseline = null)
     {
+        var baselineClear = baseline is not { Verdict.IsAllClear: false };
+        var hasBaseline = !HasNoBaselineData(items);
+        if (hasBaseline)
+        {
+            SetBaselineUnknown(items, !baselineClear);
+        }
+
         var now = StopsByDatabase(stores?.Current);
         var before = StopsByDatabase(stores?.Baseline);
         var unread = stores is not null && (stores.Current is null || stores.Baseline is null);
@@ -133,24 +142,30 @@ public static class ComparisonBaselineNote
             item.DatabaseBaselineUnknown = stores is { Baseline: null } || before.ContainsKey(item.DatabaseName);
         }
 
-        if (items.Count == 0 || (verdict.IsAllClear && !unread && now.Count == 0 && before.Count == 0))
+        if (items.Count == 0 || (verdict.IsAllClear && baselineClear && !unread && now.Count == 0 && before.Count == 0))
         {
             return null;
         }
 
         var watch = ComparisonWatch.Of(verdict, collectorName, range);
-        var hours = watch.Hours;
-        var counted = watch.Executions != ComparedExecutions.Blank;
+        var watchBefore = baseline is { } judged ? ComparisonWatch.Of(judged.Verdict, collectorName, judged.Range) : new ComparisonWatch(ComparedExecutions.Whole);
+        var blank = watch.Executions == ComparedExecutions.Blank || watchBefore.Executions == ComparedExecutions.Blank;
+        var perHour = watch.Hours is not null || watchBefore.Hours is not null;
         bool Blanks(Dictionary<string, QueryStoreStop> stops, ComparisonItemBase item) => stops.TryGetValue(item.DatabaseName, out var stop) && !stop.CountsCompare;
         foreach (var item in items)
         {
-            item.ExecutionsUnknown = Blanks(now, item) || Blanks(before, item);
+            item.ExecutionsUnknown = blank || Blanks(now, item) || Blanks(before, item);
         }
 
         foreach (var item in items.Where(i => i.ExecutionCount > 0))
         {
-            item.ExecutionsUnknown |= hours is null ? !counted : item.WindowHours <= 0 || item.BaselineWindowHours <= 0;
-            item.WindowHours = Math.Min(item.WindowHours, hours ?? item.WindowHours);
+            if (watchBefore.Hours is { } hours && baseline?.Verdict.ToUtc is { } watchedTo)
+            {
+                item.EndBaselineAt(watchedTo, hours);
+            }
+
+            item.ExecutionsUnknown |= perHour && (item.WindowHours <= 0 || item.BaselineWindowHours <= 0);
+            item.WindowHours = Math.Min(item.WindowHours, watch.Hours ?? item.WindowHours);
         }
 
         var shown = items.Select(i => i.DatabaseName).ToHashSet(StringComparer.Ordinal);
@@ -158,6 +173,11 @@ public static class ComparisonBaselineNote
         if (!verdict.IsAllClear)
         {
             said.Add($"current range: {verdict.Sentence}");
+        }
+
+        if (!baselineClear)
+        {
+            said.Add($"{(said.Count == 0 ? "baseline" : "Baseline")} period: {baseline!.Value.Verdict.Sentence}");
         }
 
         if (unread)
@@ -172,12 +192,12 @@ public static class ComparisonBaselineNote
             said.Add("A query without executions in the current range is not known to be gone, so its changes are blank.");
         }
 
-        if (items.Any(i => i.ExecutionCount > 0 && i.BaselineExecutionCount == 0 && i.DatabaseBaselineUnknown))
+        if (items.Any(i => i.ExecutionCount > 0 && i.BaselineExecutionCount == 0 && (i.DatabaseBaselineUnknown || (hasBaseline && i.BaselineUnknown))))
         {
             said.Add("A query without executions in the baseline period is not known to be new.");
         }
 
-        said.AddRange(ExecutionSentences(items, watch, now, before));
+        said.AddRange(ExecutionSentences(items, [watch, watchBefore], now, before));
         return said.Count == 0 ? null : " - " + string.Join(" ", said);
     }
 
@@ -186,7 +206,7 @@ public static class ComparisonBaselineNote
 
     /// <summary>#13665: what Exec Delta compares, over the rows with executions in both periods.</summary>
     private static IEnumerable<string> ExecutionSentences(
-        IEnumerable<ComparisonItemBase> items, ComparisonWatch watch, Dictionary<string, QueryStoreStop> now, Dictionary<string, QueryStoreStop> before)
+        IEnumerable<ComparisonItemBase> items, ComparisonWatch[] watches, Dictionary<string, QueryStoreStop> now, Dictionary<string, QueryStoreStop> before)
     {
         var both = items.Where(i => i.ExecutionCount > 0 && i.BaselineExecutionCount > 0).ToList();
         var compared = both.Where(i => !i.ExecutionsUnknown).ToList();
@@ -206,14 +226,14 @@ public static class ComparisonBaselineNote
             yield return "Exec Delta is blank for a database whose Query Store stored nothing for more than a tenth of a period.";
         }
 
-        if (watch.Hours is not null)
+        if (watches.Any(w => w.Hours is not null))
         {
             yield return "Exec Delta compares executions per hour.";
         }
 
         var nowStored = !compared.Any(i => now.ContainsKey(i.DatabaseName));
         var beforeStored = !compared.Any(i => before.ContainsKey(i.DatabaseName));
-        if (watch.Executions == ComparedExecutions.Counts)
+        if (watches.Any(w => w.Executions == ComparedExecutions.Counts))
         {
             yield return "Exec Delta does not allow for the part that was not watched.";
         }

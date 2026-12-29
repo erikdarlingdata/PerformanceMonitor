@@ -169,6 +169,50 @@ public sealed class ViewerComparisonHeldPartTests
     }
 
     /// <summary>
+    /// #13988: a baseline that has rows is judged as the current range is: a query without executions in it is NEW only when it was watched, and a baseline
+    /// that ended early is compared per hour from its held start to the end of the watching.
+    /// </summary>
+    [Fact]
+    public void AQueryOfTheRangeAlone_IsNewOnlyWhenTheBaselineWasWatched()
+    {
+        var end = new DateTime(2026, 3, 10, 17, 0, 0, DateTimeKind.Unspecified);
+        var (current, baseline) = ((From: end.AddHours(-24), To: end), (From: end.AddHours(-48), To: end.AddHours(-24)));
+        var clear = new WatchVerdict(WatchKind.AllClear, null);
+        List<QueryStatsComparisonItem> Rows()
+        {
+            List<QueryStatsComparisonItem> rows = [new() { ExecutionCount = 240, BaselineExecutionCount = 160 }, new() { ExecutionCount = 5 }, new() { BaselineExecutionCount = 5 }];
+            ComparisonItemBase.StampWindows(rows, current.From, current.To, baseline.From, baseline.To);
+            ComparisonBaselineNote.Bind("banner", rows);
+            Assert.Equal("", rows[1].StatusBadge);
+            return rows;
+        }
+
+        foreach (var kind in Enum.GetValues<WatchKind>())
+        {
+            var rows = Rows();
+            var note = ComparisonBaselineNote.NoteCurrent(rows, clear, "query_stats", current, baseline: (new WatchVerdict(kind, "why."), baseline));
+
+            var watched = kind == WatchKind.AllClear;
+            Assert.Equal((watched ? "NEW" : "", watched), (rows[1].StatusBadge, note is null));
+            Assert.True(watched || note!.Contains("why.", StringComparison.Ordinal));
+            var compares = kind is WatchKind.AllClear or WatchKind.NotHeld or WatchKind.Unknown;
+            Assert.Equal(compares ? (50d, -100d) : ((double?)null, (double?)null), (rows[0].ExecutionDeltaPct, rows[2].ExecutionDeltaPct));
+            Assert.Equal("GONE", rows[2].StatusBadge);
+        }
+
+        /* One hour is within the slack in which a late start is not reported. It still counts for the hours. */
+        foreach (var missing in new[] { 1, 2 })
+        {
+            var early = Rows();
+            var held = (From: baseline.From.AddHours(missing), baseline.To);
+            ComparisonBaselineNote.NoteCurrent(early, clear, "query_stats", current,
+                baseline: (new WatchVerdict(WatchKind.PartlyWatched, "why.", held.From, baseline.From.AddHours(18)), held));
+            ComparisonBaselineNote.StampHeldPart(early, current, baseline, held.From, RawWindowFloor.IsTruncated, time => "");
+            Assert.Equal((24d, 18d - missing), (early[0].WindowHours, early[0].BaselineWindowHours));
+        }
+    }
+
+    /// <summary>
     /// #13665: rows of a database whose Query Store stopped are not GONE or NEW, and their Exec Delta is blank when more than a tenth is missing. The rows
     /// of another database keep theirs, whatever comes later for the whole baseline.
     /// </summary>
@@ -352,5 +396,44 @@ public sealed class ViewerComparisonHeldPartTests
         }
 
         Assert.Equal(((double)row.ExecutionCount / minutes / ((double)row.BaselineExecutionCount / length) - 1) * 100, row.ExecutionDeltaPct!.Value, 6);
+    });
+
+    /// <summary>#13988: four hours without a run in a Query Store baseline of 24 blank Exec Delta, and the note says what the run history shows.</summary>
+    [Fact]
+    public Task ABaselineWithAGap_BlanksExecDelta() => QueryStatsComparisonRollupLiveTests.WithStoreAsync(async (scratch, connection, ct) =>
+    {
+        const int Server = -1398801;
+        var today = DateTime.UtcNow.Date;
+        var current = (From: DateTime.SpecifyKind(today.AddDays(-1), DateTimeKind.Unspecified), To: DateTime.SpecifyKind(today, DateTimeKind.Unspecified));
+        var baseline = (From: current.From.AddDays(-1), To: current.From);
+        async Task ExecAsync(string sql, params object[] values)
+        {
+            await using var command = new NpgsqlCommand(sql, connection);
+            foreach (var value in values)
+            {
+                command.Parameters.Add(new NpgsqlParameter { Value = value });
+            }
+
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        await ExecAsync("INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, created_date, modified_date) VALUES ($1, 'srv', 'srv', TRUE, $2, $2)", Server, baseline.From.AddDays(-10));
+        await ExecAsync("""
+            INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+            SELECT row_number() OVER (ORDER BY at), $1, 'srv', 'query_store', at, 10, 'SUCCESS', 1
+            FROM generate_series($2::timestamp - interval '3 hours', $3::timestamp, interval '5 minutes') AS at
+            WHERE at <= $2::timestamp + interval '10 hours' OR at >= $2::timestamp + interval '14 hours'
+            """, Server, baseline.From, current.To);
+
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var verdict = await viewer.JudgeComparedRangeAsync(Server, "query_store", baseline.From, baseline.To, readRaw: false, overRows: true, ct);
+        Assert.Equal(WatchKind.PartlyWatched, verdict.Kind);
+        List<QueryStatsComparisonItem> rows = [new() { ExecutionCount = 240, BaselineExecutionCount = 200 }, new() { ExecutionCount = 5 }];
+        ComparisonItemBase.StampWindows(rows, current.From, current.To, baseline.From, baseline.To);
+        ComparisonBaselineNote.Bind("banner", rows, readsQueryStore: true);
+        var note = ComparisonBaselineNote.NoteCurrent(rows, new WatchVerdict(WatchKind.AllClear, null), "query_store", current, new([], []), baseline: (verdict, baseline));
+
+        Assert.Equal((null, ""), (rows[0].ExecutionDeltaPct, rows[1].StatusBadge));
+        Assert.Contains(verdict.Sentence!, note, StringComparison.Ordinal);
     });
 }

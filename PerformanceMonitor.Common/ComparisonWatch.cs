@@ -54,6 +54,14 @@ public sealed record ComparisonWatch(ComparedExecutions Executions, double? Hour
     public static bool StillCounts(TimeSpan? missing, (DateTime From, DateTime To) range) =>
         missing <= (range.To - range.From) * CountedUnwatchedShare;
 
+    /// <summary>Where the period that <paramref name="verdict"/> judged starts, for one from <paramref name="start"/> on that is
+    /// <paramref name="heldInPart"/>. The log can name the first run some seconds after the rows it stored.</summary>
+    public static DateTime JudgedFrom(WatchVerdict verdict, DateTime start, bool heldInPart)
+    {
+        ArgumentNullException.ThrowIfNull(verdict);
+        return heldInPart && verdict.FromUtc is { } first && first > start && first - start < TimeSpan.FromMinutes(5) ? first : start;
+    }
+
     /// <summary>The words for the collector behind a comparison grid (#13313).</summary>
     public static string SpokenCollector(string collectorName) => collectorName switch
     {

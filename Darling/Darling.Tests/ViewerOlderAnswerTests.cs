@@ -1090,6 +1090,32 @@ public sealed class ViewerOlderAnswerTests
         Assert.DoesNotContain("older", banner.Text, StringComparison.Ordinal);
     });
 
+    /// <summary>#13988: a baseline that has rows and was not watched is named in the banner, and a query without executions in it is not NEW.</summary>
+    [Theory]
+    [InlineData("QueryStats")]
+    [InlineData("ProcStats")]
+    [InlineData("QueryStore")]
+    public void AComparison_NamesABaselineWithRowsThatWasNotWatched(string grid) => RunThemed(async () =>
+    {
+        static List<T> Rows<T>() where T : ComparisonItemBase, new() => [new() { ExecutionCount = 1, BaselineExecutionCount = 1 }, new() { ExecutionCount = 1 }];
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            QueryStatsComparison = (_, _, _, _) => Task.FromResult(Rows<QueryStatsComparisonItem>()),
+            ProcStatsComparison = (_, _, _, _) => Task.FromResult(Rows<ProcedureStatsComparisonItem>()),
+            QueryStoreComparison = (_, _, _, _) => Task.FromResult(Rows<QueryStatsComparisonItem>()),
+            ComparedRange = (from, _) => Task.FromResult(from < Day ? new WatchVerdict(WatchKind.NotWatched, "The earlier range had no run.") : new WatchVerdict(WatchKind.AllClear, null)),
+            QueryStoreStops = (_, _) => Task.FromResult<IReadOnlyList<QueryStoreStop>?>([]),
+        };
+        tab.SetCompareSelectionWithoutReload(2);
+        object? Call(string method, params object?[] arguments) => typeof(ViewerServerTab).GetMethod(method, Private)!.Invoke(tab, arguments);
+        await (Task)Call($"Apply{grid}ComparisonAsync", Call($"Start{grid}Comparison", Day, Day.AddDays(1), null, null), new StripGridReads().BeginPick())!;
+        await tab.BaselineNoteLanded;
+
+        Assert.Contains("The earlier range had no run.", ((TextBlock)tab.FindName(grid + "ComparisonBanner")).Text, StringComparison.Ordinal);
+        Assert.All(((DataGrid)tab.FindName(grid + "ComparisonGrid")).Items.Cast<ComparisonItemBase>(), row => Assert.Equal(("", (double?)null), (row.StatusBadge, row.ExecutionDeltaPct)));
+    });
+
     /// <summary>#13855: the comparison's note names the start in the grid's banner when the oldest row lies just after it, and the row's own
     /// time when it lies far from it.</summary>
     [Theory]
