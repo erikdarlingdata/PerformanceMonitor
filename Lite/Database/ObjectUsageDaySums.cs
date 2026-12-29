@@ -633,14 +633,12 @@ AND   c.day < CAST($3 AS DATE)";
         var boundState = s_bound.GetOrCreateValue(duckDb);
         SyncAsked(holds, duckDb, boundState, logger, nowUtc);
 
-        var serverIds = holds.Run<List<int>?>("server list", connection =>
-            Scalar(connection, TablesPresentSql) == AllTables.Length
-                ? ReadInts(connection, "SELECT DISTINCT server_id FROM v_query_store_stats WHERE collection_time >= $1 - INTERVAL '1 day'", floor)
-                : null);
-        if (serverIds is null)
+        if (holds.Run("tables", connection => Scalar(connection, TablesPresentSql)) != AllTables.Length)
         {
             return 0;
         }
+
+        var serverIds = ReadServerIds(holds, floor.AddDays(-1), today);
 
         /* A removal commits before its rewrite, so an unfinished rewrite runs again, an hour after a failure, before any other removal (#12815). */
         var rewriteRetried = false;
@@ -1006,9 +1004,31 @@ AND   c.day < CAST($3 AS DATE)";
         return built;
     }
 
+    /// <summary>The days of <c>collection_time</c> one hold of the server list reads (#14023).</summary>
+    internal const int ServerListSliceDays = 31;
+
+    /// <summary>The servers with Query Store rows from <paramref name="from"/> on, read in slices of <see cref="ServerListSliceDays"/>, each its own
+    /// hold (#14023). A row keeps its collection time when it goes to the archive, so one slice reads it whichever side holds it, and a server
+    /// found twice counts once. The last slice has no upper bound.</summary>
+    private static List<int> ReadServerIds(PassHolds holds, DateTime from, DateTime today)
+    {
+        const string Sql = "SELECT DISTINCT server_id FROM v_query_store_stats WHERE collection_time >= $1";
+        var found = new SortedSet<int>();
+        var start = from;
+        for (var end = start.AddDays(ServerListSliceDays); end < today; end = start.AddDays(ServerListSliceDays))
+        {
+            var (sliceStart, sliceEnd) = (start, end);
+            found.UnionWith(holds.Run("server list older", connection => ReadInts(connection, Sql + " AND collection_time < $2", sliceStart, sliceEnd)));
+            start = end;
+        }
+
+        found.UnionWith(holds.Run("server list", connection => ReadInts(connection, Sql, start)));
+        return [.. found];
+    }
+
     /// <summary>
-    /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day and fingerprint its rows, the
-    /// statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
+    /// Builds one day's sums in slices, each its own read-lock hold and transaction (#12495): clear the day, fingerprint its rows, look for an
+    /// interval on two days (#14023), the statements, the modules, the texts, and last the catalog row. The row is written only if the rows still match the first slice's
     /// fingerprint and no archived rows came or went (a hot store reset among them) since it (#12496, #13953), else the day stays unbuilt (false) and is read from its rows.
     /// </summary>
     private static bool BuildDay(PassHolds holds, int serverId, DateTime dayStart)
@@ -1017,12 +1037,20 @@ AND   c.day < CAST($3 AS DATE)";
         var usable = false;
         var fingerprint = "";
         var generation = 0L;
+        holds.Run("day clear", connection => InTransactionDo(connection, () => ClearDay(connection, serverId, dayStart)));
         holds.Run("day prepare", connection =>
         {
             generation = holds.RowsGeneration;
-            (usable, fingerprint) = PrepareDay(connection, serverId, dayStart, dayEnd);
+            (usable, fingerprint) = FingerprintDay(connection, serverId, dayStart, dayEnd);
             return 0;
         });
+
+        /* Rows that arrive or move to the archive after the fingerprint leave the day uncataloged, so this slice needs no check of its own. */
+        if (usable)
+        {
+            usable = holds.Run("day straddle", connection =>
+                Scalar(connection, StraddleSql, serverId, dayStart, dayEnd, dayStart.AddDays(-2), dayEnd.AddDays(2)) == 0);
+        }
 
         if (usable)
         {
@@ -1059,22 +1087,28 @@ AND   c.day < CAST($3 AS DATE)";
             return 0;
         });
 
-    /// <summary>The first slice of a day: clears what the day held, tells whether its rows can be summed, and fingerprints them.</summary>
-    private static (bool Usable, string Fingerprint) PrepareDay(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
-        InTransaction(connection, () =>
+    /// <summary>Removes the day's catalog row and sums. The caller holds the read lock and a transaction.</summary>
+    private static void ClearDay(DuckDBConnection connection, int serverId, DateTime dayStart)
+    {
+        foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
         {
-            foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
-            {
-                Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart);
-            }
+            Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart);
+        }
+    }
 
-            var straddle = Scalar(connection, StraddleSql, serverId, dayStart, dayEnd, dayStart.AddDays(-2), dayEnd.AddDays(2));
-
-            /* A row with no interval start is placed by its collection time, so a later snapshot of its interval can land on the next day. */
-            var nullStarts = Scalar(connection, "SELECT count(*) " + DayRows + "\nAND   interval_start_time_utc IS NULL", serverId, dayStart, dayEnd);
-            var usable = straddle == 0 && nullStarts == 0;
-            return (usable, ScalarText(connection, FingerprintTextSql, serverId, dayStart, dayEnd));
-        });
+    /// <summary>The day's fingerprint, and whether every row has an interval start. A row without one is placed by its collection time, so a
+    /// later snapshot of its interval can land on the next day.</summary>
+    private static (bool Usable, string Fingerprint) FingerprintDay(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = FingerprintTextSql;
+        command.Parameters.Add(new DuckDBParameter { Value = serverId });
+        command.Parameters.Add(new DuckDBParameter { Value = dayStart });
+        command.Parameters.Add(new DuckDBParameter { Value = dayEnd });
+        using var reader = command.ExecuteReader();
+        reader.Read();
+        return (Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture) == 0, reader.GetString(0));
+    }
 
     private static void InsertStatements(DuckDBConnection connection, int serverId, DateTime dayStart, DateTime dayEnd) =>
         Execute(connection, @"
@@ -1133,7 +1167,7 @@ GROUP BY s.text_hash");
     /* The rows' fingerprint as one text, so the catalog slice can tell whether the day's rows moved since the first slice. */
     private const string FingerprintExpression = @"concat(count(*), '|', COALESCE(CAST(max(collection_id) AS VARCHAR), ''), '|', COALESCE(CAST(sum(execution_count) AS VARCHAR), ''), '|', COALESCE(CAST(min(collection_time) AS VARCHAR), ''), '|', COALESCE(CAST(max(collection_time) AS VARCHAR), ''))";
 
-    private const string FingerprintTextSql = "SELECT " + FingerprintExpression + DayRows;
+    private const string FingerprintTextSql = "SELECT " + FingerprintExpression + ", count(*) FILTER (WHERE interval_start_time_utc IS NULL)" + DayRows;
 
     /// <summary>The last slice of a day: catalogs it when its rows still have the fingerprint of the first slice, and tells whether it did.</summary>
     private static bool InsertCatalogRowIfUnchanged(
@@ -1158,11 +1192,7 @@ AND    " + FingerprintExpression + " = $5", serverId, dayStart, dayEnd, usable, 
         Execute(connection, "BEGIN TRANSACTION");
         try
         {
-            foreach (var table in new[] { CatalogTable, StatementsTable, ModulesTable, TextsTable })
-            {
-                Execute(connection, $"DELETE FROM {table} WHERE server_id = $1 AND day = CAST($2 AS DATE)", serverId, dayStart);
-            }
-
+            ClearDay(connection, serverId, dayStart);
             InsertCatalogRow(connection, serverId, dayStart, dayEnd, usable: false);
             Execute(connection, "COMMIT");
         }
@@ -1382,18 +1412,6 @@ ON CONFLICT (server_id, collector_name, state_key) DO UPDATE SET state_value = e
         }
 
         return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
-    }
-
-    private static string ScalarText(DuckDBConnection connection, string sql, params object[] parameters)
-    {
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        foreach (var value in parameters)
-        {
-            command.Parameters.Add(new DuckDBParameter { Value = value });
-        }
-
-        return Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture) ?? "";
     }
 
     private static void Execute(DuckDBConnection connection, string sql, params object[] parameters)
