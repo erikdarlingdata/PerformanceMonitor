@@ -87,7 +87,7 @@ public sealed class FinOpsFailedReadTests
         Assert.All(names, n => Assert.Equal(Visibility.Collapsed, ((FrameworkElement)tab.FindName(n)).Visibility));
 
         /* An answer without a row says so. */
-        Call(tab, "UpdateUtilizationSummary", [null]);
+        Call(tab, "UpdateUtilizationSummary", [null!]);
         Assert.Equal(Visibility.Visible, ((FrameworkElement)tab.FindName("ProvisioningStatusBorder")).Visibility);
         return Task.CompletedTask;
     });

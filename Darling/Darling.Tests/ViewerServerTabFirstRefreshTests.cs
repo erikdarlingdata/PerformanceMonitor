@@ -630,12 +630,12 @@ public sealed class ViewerServerTabFirstRefreshTests
             return (bool)guard.GetType().GetField("_inFlight")!.GetValue(guard)!;
         }
 
-        var running = page.GetType().GetField("_refreshInFlight", Instance)!;
+        var running = page.GetType().GetField("_refreshInFlight", Instance);
         do
         {
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
         }
-        while (Busy("_fleet") || Busy("_server") || (bool)running.GetValue(page)!);
+        while (Busy("_fleet") || Busy("_server") || running?.GetValue(page) is true);
     }
 
     /// <summary>#13688: a pick during any read of the Recommendations tab ends that read and starts the picked server's load, whichever control
@@ -768,6 +768,73 @@ public sealed class ViewerServerTabFirstRefreshTests
 
             Assert.Equal(Visibility.Collapsed, ((UIElement)w.FindName("RecommendationsLoadingText")).Visibility);
             Assert.StartsWith("left: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13998: a failed read of the cards does not leave the tab saying that it is loading.</summary>
+    [Fact]
+    public void AFailedFindingsRead_DoesNotLeaveTheRecommendationsTabLoading()
+    {
+        RunThemed(async () =>
+        {
+            using var store = new HeldStore { Failing = "analysis_findings" };
+            var w = RecommendationsShell(store);
+            await Within(Refresh(w));
+
+            Assert.Equal(Visibility.Collapsed, ((UIElement)w.FindName("RecommendationsLoadingText")).Visibility);
+            Assert.Equal(Visibility.Visible, ((UIElement)w.FindName("RecommendationsInsufficientText")).Visibility);
+        });
+    }
+
+    /// <summary>#13998: leaving the Recommendations page, for the tray or for another tab, ends its running read. The return loads the page again.</summary>
+    [Fact]
+    public void LeavingTheRecommendationsPage_StopsItsRead_AndTheReturnLoadsIt()
+    {
+        RunThemed(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore();
+            var w = RecommendationsShell(store);
+            var host = Host(w, 1000, 700);
+            try
+            {
+                var tabs = (TabControl)w.FindName("MainTabs");
+                ((UIElement)w.FindName("EmptyStatePanel")).Visibility = Visibility.Collapsed;
+                tabs.Visibility = Visibility.Visible;
+                var other = new TabItem { Header = "other", Content = new Grid() };
+                tabs.Items.Add(other);
+                var loading = (UIElement)w.FindName("RecommendationsLoadingText");
+                await Within(IdleAsync(w, w));
+                var oneLoad = await OneLoad(w, store);
+
+                var held = store.Hold();
+                var lane = Refresh(w);
+                await Within(held.Reached);
+                host.Hide();
+                await Within(lane);
+                store.LetThrough();
+                var before = store.Statements;
+
+                StaTestThread.ShowOffScreen(host);
+                await Within(IdleAsync(w, w));
+                Assert.Equal(before + oneLoad, store.Statements);
+                Assert.Equal(Visibility.Collapsed, loading.Visibility);
+
+                held = store.Hold();
+                lane = Refresh(w);
+                await Within(held.Reached);
+                tabs.SelectedItem = other;
+                await Within(lane);
+                store.LetThrough();
+                tabs.SelectedItem = w.FindName("RecommendationsTab");
+                await Within(IdleAsync(w, w));
+                Assert.Equal(Visibility.Collapsed, loading.Visibility);
+            }
+            finally
+            {
+                store.LetThrough();
+                host.Close();
+            }
         });
     }
 

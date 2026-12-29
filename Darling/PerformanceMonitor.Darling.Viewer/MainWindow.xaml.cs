@@ -208,6 +208,8 @@ public partial class MainWindow : Window
         AvailabilityGroupsContent.StatusChanged += StatusWriterFor(AvailabilityGroupsTabItem);
         FinOpsContent.StatusChanged += StatusWriterFor(FinOpsTab);
         FinOpsContent.StoppedLoadDue += OnStoppedLoadDue;
+        /* A rebuild of the layout hides the page for a moment, so the check waits until that has ended. */
+        ((UIElement)RecommendationsTab.Content).IsVisibleChanged += (_, _) => _ = Dispatcher.InvokeAsync(OnRecommendationsShownOrHidden);
         /* #8221: a card's brushes are read from the theme when it is bound, so a theme change makes every card read them again. */
         ThemeManager.ThemeChanged += _ =>
         {
@@ -1058,6 +1060,10 @@ public partial class MainWindow : Window
         {
             FinOpsContent.BeginFirstOpen();
         }
+        else if (ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))
+        {
+            _recommendationsLeft = _recommendationsLoadStopped = false; // the refresh below loads the page
+        }
         else if (ReferenceEquals(MainTabs.SelectedItem, PerfCastTabItem))
         {
             /* #11075: the open's clock starts here, so a wait behind another tab's refresh counts in a slow open's line. */
@@ -1157,6 +1163,24 @@ public partial class MainWindow : Window
     private readonly ReloadOrder _recommendationsOrder = new();
 
     private readonly PickedServerLoads _recommendationsLoads = new();
+
+    /* #13998: the Recommendations page was left and no selection has asked for a load since. A load that was stopped or held back then is due on the return. */
+    private bool _recommendationsLeft;
+    private bool _recommendationsLoadStopped;
+
+    /// <summary>#13998: leaving the page stops its reads, so they hold no store connection while the next page loads. The return loads it again.</summary>
+    private void OnRecommendationsShownOrHidden()
+    {
+        _recommendationsLeft = !((UIElement)RecommendationsTab.Content).IsVisible;
+        if (_recommendationsLeft)
+        {
+            _recommendationsLoadStopped |= _recommendationsLoads.Leave();
+        }
+        else if (_recommendationsLoadStopped)
+        {
+            OnStoppedLoadDue();
+        }
+    }
 
     private async Task LoadServersAsync(bool preserveSelection = false)
     {
@@ -2172,6 +2196,12 @@ public partial class MainWindow : Window
             }
         }
 
+        _recommendationsLoadStopped = _recommendationsLeft;
+        if (_recommendationsLeft)
+        {
+            return false;
+        }
+
         if (RecommendationsServerSelector.SelectedItem is not DarlingServer server)
         {
             ApplyRecommendationsViewModel(
@@ -2181,6 +2211,7 @@ public partial class MainWindow : Window
         }
 
         ApplyRecommendationsViewModel(RecommendationsViewModel.Loading());
+        var stopped = false;
         await _recommendationsLoads.RunAsync(async left =>
         {
             try
@@ -2189,16 +2220,23 @@ public partial class MainWindow : Window
             }
             catch (Exception) when (left.IsCancellationRequested)
             {
-                /* The driver can report the cancel as a failure of its own. The picked server's load owns the tab. */
+                /* The driver can report the cancel as a failure of its own. The load that follows, of a picked server or of the return, owns the tab. */
+                stopped = true;
+            }
+            catch (Exception) when (_recommendationsOrder.IsNewest(load))
+            {
+                /* The caller reports the failure. The page must not go on saying that it is loading (#13998). */
+                ApplyRecommendationsViewModel(RecommendationsViewModel.Failed());
+                throw;
             }
         });
-        return _recommendationsOrder.IsNewest(load);
+        return !stopped && _recommendationsOrder.IsNewest(load);
     }
 
     /// <param name="store">The store to read.</param>
     /// <param name="server">The server picked when the load began.</param>
     /// <param name="load">The load's number in <see cref="_recommendationsOrder"/>.</param>
-    /// <param name="left">Cancelled when another server is picked (#13688). Every read takes it.</param>
+    /// <param name="left">Cancelled when another server is picked (#13688) or the page is left (#13998). Every read takes it.</param>
     private async Task LoadRecommendationsAsync(ViewerDataService store, DarlingServer server, int load, System.Threading.CancellationToken left)
     {
         var rows = await store.GetLatestFindingsAsync(server.ServerId, left);
