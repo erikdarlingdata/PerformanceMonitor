@@ -473,9 +473,9 @@ public sealed partial class AlertEngine
     /// <see cref="IAlertStateStore"/> so a host restart cannot repeat an alert.</summary>
     private readonly ConcurrentDictionary<string, InstanceEventFired> _instanceEventFired = new();
 
-    /// <summary>#8890: per server, the newest error time the Severe Error check fired for, seeded once from <see cref="IAlertStateStore"/> so a host restart
-    /// cannot repeat an error.</summary>
-    private readonly ConcurrentDictionary<string, SevereErrorFired> _severeErrorFired = new();
+    /// <summary>#8890: per server and source, the newest collection time the Severe Error check judged, seeded once from <see cref="IAlertStateStore"/> so a
+    /// host restart cannot repeat an error.</summary>
+    private readonly ConcurrentDictionary<(string ServerKey, SevereErrorSources Source), SevereErrorFired> _severeErrorFired = new();
 
     /// <summary>#8890: per server and error number, when the Severe Error alert last fired, so a burst of the same error is one message per cooldown.</summary>
     private readonly ConcurrentDictionary<(string ServerKey, int ErrorNumber), DateTime> _lastSevereErrorAlert = new();

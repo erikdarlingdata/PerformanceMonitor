@@ -211,8 +211,8 @@ public interface IAlertReadAdapter
         string serverKey, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Severe <c>error_reported</c> events (#8890) stored at or after <paramref name="collectedSinceUtc"/>, filtered by
-    /// <see cref="SevereErrorAlertRule"/>, oldest first. Bounded on store time so a late event is still judged.
+    /// Severe <c>error_reported</c> events (#8890) and default trace errors of severity 19 (#14009) first stored at or after
+    /// <paramref name="collectedSinceUtc"/>, filtered by <see cref="SevereErrorAlertRule"/>. Bounded on store time so a late event is still judged.
     /// <para>Never throws for an absent row: no stored event returns an empty list.</para>
     /// </summary>
     Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(
