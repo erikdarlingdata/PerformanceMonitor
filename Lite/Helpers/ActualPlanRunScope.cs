@@ -7,6 +7,7 @@
  */
 
 using System.Threading;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitorLite.Helpers;
 
@@ -17,7 +18,7 @@ namespace PerformanceMonitorLite.Helpers;
 /// </summary>
 internal sealed class ActualPlanRunScope
 {
-    private CancellationTokenSource? _cts;
+    private BackgroundCancelSource? _cts;
 
     /// <summary>True once the owning tab was closed; a run that ends after this must not touch the UI.</summary>
     public bool IsClosed { get; private set; }
@@ -26,7 +27,7 @@ internal sealed class ActualPlanRunScope
     public CancellationToken Begin()
     {
         _cts?.Dispose();
-        _cts = new CancellationTokenSource();
+        _cts = new BackgroundCancelSource();
         if (IsClosed) _cts.Cancel();
         return _cts.Token;
     }
