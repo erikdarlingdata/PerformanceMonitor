@@ -480,6 +480,14 @@ public static class ComposeCompiler
         "server_id", "server_name", "database_name", "query_id", "plan_id", "runtime_stats_interval_id", "first_execution_time", "execution_type_desc", "replica_role",
     };
 
+    /// <summary>True when a Query Store filter is on a column outside <see cref="s_queryStorePartitionKey"/>, so the raw dedupe needs
+    /// <see cref="QueryStorePartitionRestriction"/>, which reads the window's rows a second time (#14008).</summary>
+    internal static bool RestrictsQueryStoreDedupe(PanelPlan plan) => plan.Filters.Any(filter =>
+        IsQueryStoreColumn(filter) && !s_queryStorePartitionKey.Contains(filter.Dimension.Column, StringComparer.Ordinal));
+
+    private static bool IsQueryStoreColumn(ComposeFilter filter) =>
+        !filter.Dimension.ViaModuleJoin && string.Equals(filter.Dimension.SourceTable, QueryStoreTable, StringComparison.Ordinal);
+
     /// <summary>
     /// Limits the raw dedupe to partitions with an in-window filter match, keeping all their rows (#4605). A hashable
     /// NULL-safe semi-join: <c>replica_role</c> is NULL on standalone servers, and an <c>IN ... OR EXISTS</c> shape times out.
@@ -841,7 +849,7 @@ public static class ComposeCompiler
         var partitionFilterClauses = new List<string>();
         var factFilterClauses = new List<string>();
         var moduleFilterClauses = new List<string>();
-        var restrictDedupe = false;
+        var restrictDedupe = RestrictsQueryStoreDedupe(plan);
         /* #11583: the object_name eq and like clauses the procedure name catalog answers, spelled on the fact row and on the catalog key. The key
            spelling is the same clause with its column swapped, so both read the one bound parameter. */
         var catalogFactClauses = new List<string>();
@@ -857,13 +865,10 @@ public static class ComposeCompiler
             }
 
             (filter.Dimension.ViaModuleJoin ? moduleFilterClauses : factFilterClauses).Add(clause);
-            if (!filter.Dimension.ViaModuleJoin
-                && string.Equals(filter.Dimension.SourceTable, QueryStoreTable, StringComparison.Ordinal))
+            if (IsQueryStoreColumn(filter))
             {
                 pushableFilterClauses.Add(clause);
-                var onPartitionColumn = s_queryStorePartitionKey.Contains(filter.Dimension.Column, StringComparer.Ordinal);
-                restrictDedupe |= !onPartitionColumn;
-                if (onPartitionColumn)
+                if (s_queryStorePartitionKey.Contains(filter.Dimension.Column, StringComparer.Ordinal))
                 {
                     partitionFilterClauses.Add(clause);
                 }
