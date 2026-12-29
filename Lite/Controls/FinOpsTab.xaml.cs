@@ -964,8 +964,8 @@ public partial class FinOpsTab : UserControl
         _pageReads.RunOwed();
     }
 
-    /// <summary>The same for the panel <paramref name="load"/> fills. The Server Inventory's overlay is not in <see cref="LoadPanels"/>,
-    /// whose loads a server pick clears: it lists every server.</summary>
+    /// <summary>True when <paramref name="load"/> paints the page that is open, and for a load with no page in <see cref="LoadPanels"/>.
+    /// The Server Inventory's overlay is named here because it is not in that list.</summary>
     private bool IsOnOpenPage(string load) =>
         load == nameof(ReReadServerInventoryOverlayAsync) ? IsOnOpenPage(ServerInventoryDataGrid)
         : !LoadPanels.TryGetValue(load, out var panel) || IsOnOpenPage(panel);
@@ -1665,7 +1665,7 @@ public partial class FinOpsTab : UserControl
     private Dictionary<string, FrameworkElement>? _loadPanelsField;
 
     /// <summary>Every load that paints a part of the selected server, with a panel it paints, which names its page. The Server Inventory lists
-    /// the whole fleet: its loads are not here, and run while any page is open.</summary>
+    /// the whole fleet, so its loads are not here: a server pick must not clear them.</summary>
     private Dictionary<string, FrameworkElement> LoadPanels => _loadPanelsField ??= new(StringComparer.Ordinal)
     {
         [nameof(PopulateIndexAnalysisDatabasesAsync)] = IndexAnalysisDatabaseInput,
