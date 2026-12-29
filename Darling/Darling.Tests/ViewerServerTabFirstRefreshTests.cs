@@ -786,7 +786,8 @@ public sealed class ViewerServerTabFirstRefreshTests
         });
     }
 
-    /// <summary>#13998: leaving the Recommendations page, for the tray or for another tab, ends its running read. The return loads the page again.</summary>
+    /// <summary>#13998: leaving the Recommendations page, for the tray or for another tab, ends its running read. The return loads the page again
+    /// and then shows the note of a "Generate now" that ended meanwhile, unless another server is picked.</summary>
     [Fact]
     public void LeavingTheRecommendationsPage_StopsItsRead_AndTheReturnLoadsIt()
     {
@@ -794,7 +795,7 @@ public sealed class ViewerServerTabFirstRefreshTests
         {
             using var patience = LongReads();
             /* Only the page's own read waits at the gate, not the status bar's reads after a tab switch. */
-            using var store = new HeldStore { Holding = "analysis_findings" };
+            using var store = new HeldStore { Holding = "analysis_findings", CommandResult = (ViewerDataService.StatusFailed, "held result") };
             var w = RecommendationsShell(store);
             var host = Host(w, 1000, 700);
             try
@@ -830,6 +831,27 @@ public sealed class ViewerServerTabFirstRefreshTests
                 tabs.SelectedItem = w.FindName("RecommendationsTab");
                 await Within(IdleAsync(w, w));
                 Assert.Equal(Visibility.Collapsed, loading.Visibility);
+
+                var button = (Button)w.FindName("RecommendationsGenerateButton");
+                foreach (var pickAnother in new[] { false, true })
+                {
+                    host.Hide();
+                    await Within(IdleAsync(w, w));
+                    typeof(MainWindow).GetMethod("RecommendationsGenerateNow_Click", Instance)!.Invoke(w, [button, new RoutedEventArgs()]);
+                    while (!button.IsEnabled)
+                    {
+                        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                    }
+
+                    if (pickAnother)
+                    {
+                        typeof(MainWindow).GetMethod("SyncAggregateServerSelectors", Instance)!.Invoke(w, [s_picked]);
+                    }
+
+                    StaTestThread.ShowOffScreen(host);
+                    await Within(IdleAsync(w, w));
+                    Assert.Equal(!pickAnother, ((TextBlock)w.FindName("RecommendationsStatusText")).Text.Contains("held result", StringComparison.Ordinal));
+                }
             }
             finally
             {

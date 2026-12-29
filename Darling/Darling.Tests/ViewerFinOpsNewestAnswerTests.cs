@@ -532,7 +532,7 @@ public sealed class ViewerFinOpsNewestAnswerTests
             using var store = new HeldStore();
             NewTab(store, 0); // loads the theme
             var tab = new FinOpsTab();
-            string[] names = ["FinOpsProvisioningStatusBorder", "FinOpsUtilizationContent", "FinOpsSummaryContent"];
+            string[] names = ["FinOpsProvisioningStatusBorder", "FinOpsUtilizationContent", "FinOpsSummaryContent", "FinOpsProvisioningTrendCard"];
             Assert.All(names, n => Assert.Equal(Visibility.Collapsed, ((FrameworkElement)tab.FindName(n)).Visibility));
         });
     }

@@ -83,7 +83,7 @@ public sealed class FinOpsFailedReadTests
     [Fact]
     public void BeforeTheFirstRead_TheUtilizationPageShowsNoAnswer() => WithTab(tab =>
     {
-        string[] names = ["ProvisioningStatusBorder", "UtilizationContent", "SummaryContent", "NoUtilizationMessage"];
+        string[] names = ["ProvisioningStatusBorder", "UtilizationContent", "SummaryContent", "ProvisioningTrendCard", "NoUtilizationMessage"];
         Assert.All(names, n => Assert.Equal(Visibility.Collapsed, ((FrameworkElement)tab.FindName(n)).Visibility));
 
         /* An answer without a row says so. */

@@ -426,8 +426,8 @@ public sealed class ArchiveSortedRowGroupSizeTests : IDisposable
         Assert.True(repaired is null || repaired.AsSpan().SequenceEqual(File.ReadAllBytes(DayPath)), "the replaced file came back");
     }
 
-    /// <summary>#13998: a cut dropped for a changed source is tried again on the next pass, also when its temporary file could not be deleted.
-    /// A folder of that name stands in for the file another program holds.</summary>
+    /// <summary>#13998: a cut dropped for a changed source is tried again once its temporary file can be deleted. A pass that finds it still held
+    /// leaves the file for a later one. A folder of that name stands in for the file another program holds.</summary>
     [Fact]
     public void ADroppedCut_WithATempThatCannotBeDeleted_IsTriedAgain()
     {
@@ -446,8 +446,10 @@ public sealed class ArchiveSortedRowGroupSizeTests : IDisposable
 
         Assert.NotNull(held);
         Assert.NotEqual(4096, MaxGroupRows(file));
-        Directory.Delete(held);
         service.AfterRecutMergedForTests = null;
+        service.CompactParquetFiles();
+        Assert.NotEqual(4096, MaxGroupRows(file));
+        Directory.Delete(held);
         service.CompactParquetFiles();
         Assert.Equal(4096, MaxGroupRows(file));
     }

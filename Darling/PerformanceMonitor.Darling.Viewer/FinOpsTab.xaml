@@ -416,7 +416,7 @@
                         <TextBlock x:Name="FinOpsClassificationExplanation" Margin="12,8,10,4" VerticalAlignment="Top"
                                    TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource ForegroundMutedBrush}"/>
 
-                        <ui:ChartPanel x:Name="FinOpsProvisioningTrendCard" Title="7-Day Provisioning Trend" Subtitle="One row per calendar day, today so far last" SubtitleDetail="The badge above covers the last 24 hours; each row is one calendar day, judged on its CPU, memory grants and stolen memory: the six whole days before today, then today so far" Margin="10,8,10,0">
+                        <ui:ChartPanel x:Name="FinOpsProvisioningTrendCard" Visibility="Collapsed" Title="7-Day Provisioning Trend" Subtitle="One row per calendar day, today so far last" SubtitleDetail="The badge above covers the last 24 hours; each row is one calendar day, judged on its CPU, memory grants and stolen memory: the six whole days before today, then today so far" Margin="10,8,10,0">
                             <Grid>
                             <DataGrid x:Name="FinOpsProvisioningTrendGrid" MaxHeight="{x:Static ui:PageScroll.GridMaxHeight}" Style="{StaticResource DarkGrid}" RowStyle="{StaticResource FinOpsRowStyle}"
                                       CanUserSortColumns="False">

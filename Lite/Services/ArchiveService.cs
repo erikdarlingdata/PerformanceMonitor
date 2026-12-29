@@ -2408,11 +2408,18 @@ COPY (
                     continue;
                 }
 
-                started++;
-                if (File.Exists(tempPath))
+                try
                 {
                     File.Delete(tempPath);
                 }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    /* Another program holds what an earlier pass left. The file stays out of the skip list, so a later pass takes it (#13998). */
+                    _logger?.LogInformation("Re-cut of {File} deferred: its temporary file cannot be deleted ({Message}). It is tried again on a later pass", Path.GetFileName(path), ex.Message);
+                    continue;
+                }
+
+                started++;
 
                 var asRead = FileMark(path);
                 if (!ParquetCompaction.TryRecutToFile(table, path, tempPath, spillDirSql, RecutMemoryLimit, SortedRowGroupSizeOverride, stats.NoteDuckDbMemory))

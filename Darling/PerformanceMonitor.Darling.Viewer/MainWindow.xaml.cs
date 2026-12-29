@@ -1168,6 +1168,9 @@ public partial class MainWindow : Window
     private bool _recommendationsLeft;
     private bool _recommendationsLoadStopped;
 
+    /* #13998: what "Generate now" has to say about the picked server. The next load that draws writes it over the time it shows, once. */
+    private string? _generateNowNote;
+
     /// <summary>#13998: leaving the page stops its reads, so they hold no store connection while the next page loads. The return loads it again.</summary>
     private void OnRecommendationsShownOrHidden()
     {
@@ -2313,6 +2316,12 @@ public partial class MainWindow : Window
         /* #6135: an offline server's findings are the last it collected; say so beside the time they came from. */
         RecommendationsStatusText.Text = RecommendationsViewModel.WithOfflineNote(
             RecommendationsStatusText.Text, server.CardStatus == ServerCollectionStatus.Offline);
+        if (_generateNowNote is { } note)
+        {
+            RecommendationsStatusText.Text = note;
+            _generateNowNote = null;
+        }
+
         SetTabStatus(RecommendationsTab, $"{server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
     }
 
@@ -2324,6 +2333,7 @@ public partial class MainWindow : Window
     {
         _recommendationsOrder.Begin();
         _recommendationsLoads.Leave();
+        _generateNowNote = null;
         ApplyRecommendationsViewModel(RecommendationsServerSelector.SelectedItem is DarlingServer
             ? RecommendationsViewModel.Loading()
             : RecommendationsViewModel.FromFindings(Array.Empty<ViewerFindingRow>(), string.Empty));
@@ -2413,7 +2423,7 @@ public partial class MainWindow : Window
     /// <summary>
     /// "Generate now": asks the Darling service for an immediate analysis pass through <c>analyze_now</c>, then refreshes the cards. Disabled on a
     /// read-only seat. A timeout surfaces a "still running" note. Once another server is picked the pass goes on, and its end writes nothing on the
-    /// tab (#13688). Every failure goes to the log, since a newer load can replace the note.
+    /// tab (#13688). A note that comes while the page is left waits for the load of the return (#13998).
     /// </summary>
     private async void RecommendationsGenerateNow_Click(object sender, RoutedEventArgs e)
     {
@@ -2428,6 +2438,7 @@ public partial class MainWindow : Window
         }
 
         ApplyGenerateNowState(analyzing: true);
+        _generateNowNote = null;
         RecommendationsStatusText.Text = $"Analyzing {server.DisplayName}...";
         try
         {
@@ -2443,10 +2454,10 @@ public partial class MainWindow : Window
                 ViewerLogger.Warn("Recommendations", $"Generate now for {server.DisplayName}: {note}");
             }
 
-            /* The load writes the same text, so the note comes after it. */
-            if (RecommendationsShows(server) && await LoadRecommendationsAsync() && note is not null)
+            if (RecommendationsShows(server))
             {
-                RecommendationsStatusText.Text = note;
+                _generateNowNote = note;
+                await LoadRecommendationsAsync();
             }
         }
         catch (ViewerReadOnlyException ex)
@@ -2463,6 +2474,8 @@ public partial class MainWindow : Window
             if (RecommendationsShows(server))
             {
                 RecommendationsStatusText.Text = $"Generate now failed: {ex.Message}";
+                _generateNowNote = _recommendationsLeft ? RecommendationsStatusText.Text : null;
+                _recommendationsLoadStopped |= _recommendationsLeft; // the return loads the page and shows the note
             }
         }
         finally
