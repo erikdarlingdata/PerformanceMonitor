@@ -2768,7 +2768,7 @@ public partial class DuckDbInitializer : IDisposable
     }
 
     /// <summary>Recreates investigation_requests from its current statement and copies every row by column name, all or nothing.</summary>
-    private static async Task RebuildInvestigationRequestsAsync(DuckDBConnection connection)
+    private async Task RebuildInvestigationRequestsAsync(DuckDBConnection connection)
     {
         if (!await TableExistsAsync(connection, "investigation_requests"))
         {
