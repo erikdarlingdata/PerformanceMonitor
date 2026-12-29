@@ -195,7 +195,7 @@ public partial class RecommendationsTab : UserControl
                 /* Drawn here, so the spinner ends in the same step that starts the next pass or frees the page for a click. */
                 if (answer is not null)
                 {
-                    ApplyViewModel(answer);
+                    Draw(answer);
                 }
             }
             while (_reloadRequested);
@@ -203,6 +203,20 @@ public partial class RecommendationsTab : UserControl
         finally
         {
             _isBusy = false;
+        }
+    }
+
+    /// <summary>Draws an answer. A fault while drawing is logged and shows the failed notice, since most callers do not await the load (#13998).</summary>
+    private void Draw(LiteRecommendationsViewModel answer)
+    {
+        try
+        {
+            ApplyViewModel(answer);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Recommendations", $"Failed to draw recommendations: {ex.Message}", ex);
+            ApplyViewModel(LiteRecommendationsViewModel.Failed());
         }
     }
 

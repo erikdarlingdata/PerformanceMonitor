@@ -14,6 +14,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using Darling.Tests;
@@ -233,6 +234,48 @@ public sealed class RecommendationsGenerateNowForcePlanStateTests : IClassFixtur
 
         Assert.Equal((Visibility.Visible, Note), shown[0]);
         Assert.Equal(Visibility.Collapsed, shown[1].Item1);
+    }
+
+    /// <summary>#13998: a fault while the answer is drawn ends the spinner on the failed notice. The seam throws when the note is written.</summary>
+    [Fact]
+    public void AFaultWhileDrawing_ShowsTheFailedNotice()
+    {
+        var passes = PerformanceMonitorLite.Analysis.QuietPasses.For(_duckDb);
+        var (ended, loading, failed) = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var tab = new RecommendationsTab { IsShown = () => true, ReadOverride = _ => Task.FromResult(new List<LiteRecommendationItem>()) };
+            Task load = Task.CompletedTask;
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                tab.Initialize(_duckDb, _serverManager, scheduleManager: null, openTabClock: _ => null);
+                PumpUntilLoaded(tab, "the first load");
+                passes.RecordUnread(_serverId, "most facts could not be read");
+                var text = DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+                EventHandler fault = (_, _) =>
+                {
+                    if (tab.ReplicaNoteText.Text.Length > 0) throw new InvalidOperationException("the note could not be drawn");
+                };
+                text.AddValueChanged(tab.ReplicaNoteText, fault);
+                try
+                {
+                    load = tab.RefreshDataAsync();
+                    TestWait.WaitUntil(
+                        () =>
+                        {
+                            StaTestThread.WaitForIdle(tab.Dispatcher, StaTestThread.IdleLimit);
+                            return load.IsCompleted;
+                        },
+                        TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(5), "the load did not end");
+                }
+                finally
+                {
+                    text.RemoveValueChanged(tab.ReplicaNoteText, fault);
+                }
+            });
+            return (load.IsCompletedSuccessfully, tab.LoadingOverlay.IsLoading, ((UIElement)tab.FindName("FailedMessage")).Visibility);
+        }));
+
+        Assert.Equal((true, false, Visibility.Visible), (ended, loading, failed));
     }
 
     /// <summary>#13891: leaving the page drops the answer that arrives afterwards and ends the spinner. The next show reads once, and a show
