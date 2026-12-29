@@ -48,7 +48,9 @@ public sealed class AgentPermissionSnapshotsSqlServerTests
         {
             await ExecAsync($"CREATE DATABASE [{database}]; CREATE LOGIN [{login}] WITH PASSWORD = N'{Guid.NewGuid():N}aA1!';");
             await ExecAsync($@"USE [{database}]; EXEC(N'CREATE TABLE dbo.orders (id integer NOT NULL, total integer NULL);');
-CREATE USER [other_name] FOR LOGIN [{login}]; ALTER ROLE db_datareader ADD MEMBER [other_name]; GRANT UPDATE ON dbo.orders (total) TO [other_name]; USE master;");
+CREATE USER [other_name] FOR LOGIN [{login}]; ALTER ROLE db_datareader ADD MEMBER [other_name]; GRANT UPDATE ON dbo.orders (total) TO [other_name];
+CREATE ROLE [outer_role]; CREATE ROLE [inner_role]; ALTER ROLE [outer_role] ADD MEMBER [inner_role]; ALTER ROLE [inner_role] ADD MEMBER [other_name];
+ALTER ROLE db_owner ADD MEMBER [outer_role]; GRANT DELETE ON dbo.orders TO [outer_role]; GRANT INSERT ON dbo.orders TO public; USE master;");
 
             var context = new CollectorContext
             {
@@ -63,6 +65,9 @@ CREATE USER [other_name] FOR LOGIN [{login}]; ALTER ROLE db_datareader ADD MEMBE
             Assert.Contains(grants, g => g is { RowType: AgentGrant.DatabaseUser, ObjectName: "other_name" });
             Assert.Contains(grants, g => g is { RowType: AgentGrant.DatabaseRole, ObjectName: "db_datareader" });
             Assert.Contains(grants, g => g is { PermissionName: "UPDATE", PermissionState: "GRANT", SchemaName: "dbo", ObjectName: "orders", ColumnName: "total" });
+            Assert.Contains(grants, g => g.IsAdministrative && g.ObjectName == "db_owner");
+            Assert.Contains(grants, g => g is { PermissionName: "DELETE", ObjectName: "orders" });
+            Assert.Contains(grants, g => g is { PermissionName: "INSERT", ObjectName: "orders" });
             Assert.Contains(rows, r => r.Identity.IdentityId == 7 && r.Grant.RowType == AgentGrant.LoginEnabled);
             Assert.Contains(rows, r => r.Identity.IdentityId == 8 && r.Grant.RowType == AgentGrant.Absent);
         }

@@ -53,6 +53,47 @@ BEGIN
     FROM #agent_identities AS ai;
 END;
 
+TRUNCATE TABLE
+    #agent_principals;
+
+/* The user, every role it reaches through other roles, and public. */
+WITH
+    chain AS
+(
+    SELECT
+        ai.identity_id,
+        dp.principal_id
+    FROM #agent_identities AS ai
+    JOIN sys.database_principals AS dp
+      ON dp.sid = ai.principal_sid
+
+    UNION ALL
+
+    SELECT
+        ch.identity_id,
+        rm.role_principal_id
+    FROM chain AS ch
+    JOIN sys.database_role_members AS rm
+      ON rm.member_principal_id = ch.principal_id
+)
+INSERT
+    #agent_principals
+(
+    identity_id,
+    principal_id
+)
+SELECT /* PerformanceMonitorLite */
+    ch.identity_id,
+    ch.principal_id
+FROM chain AS ch
+
+UNION
+
+SELECT
+    ch.identity_id,
+    0
+FROM chain AS ch;
+
 INSERT
     #agent_grants
 (
@@ -89,13 +130,11 @@ SELECT /* PerformanceMonitorLite */
     DB_NAME(),
     r.name,
     r.principal_id
-FROM #agent_identities AS ai
-JOIN sys.database_principals AS dp
-  ON dp.sid = ai.principal_sid
-JOIN sys.database_role_members AS rm
-  ON rm.member_principal_id = dp.principal_id
+FROM #agent_principals AS ai
 JOIN sys.database_principals AS r
-  ON r.principal_id = rm.role_principal_id;
+  ON r.principal_id = ai.principal_id
+WHERE r.type = 'R'
+AND   r.principal_id <> 0;
 
 INSERT
     #agent_grants
@@ -112,7 +151,7 @@ INSERT
     major_id,
     minor_id
 )
-SELECT /* PerformanceMonitorLite */
+SELECT DISTINCT /* PerformanceMonitorLite */
     ai.identity_id,
     N'database_permission',
     DB_NAME(),
@@ -133,11 +172,16 @@ SELECT /* PerformanceMonitorLite */
     END,
     pe.major_id,
     pe.minor_id
-FROM #agent_identities AS ai
-JOIN sys.database_principals AS dp
-  ON dp.sid = ai.principal_sid
+FROM #agent_principals AS ai
 JOIN sys.database_permissions AS pe
-  ON pe.grantee_principal_id = dp.principal_id
+  ON  pe.grantee_principal_id = ai.principal_id
+  AND NOT
+  (
+      /* What public holds on the system objects is the same everywhere. */
+      ai.principal_id = 0
+      AND pe.class = 1
+      AND pe.major_id < 0
+  )
 LEFT JOIN sys.all_objects AS o
   ON  pe.class = 1
   AND o.object_id = pe.major_id
@@ -180,6 +224,14 @@ OPTION(RECOMPILE);";
     private const string QueryHead = @"
 SET NOCOUNT ON;
 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+CREATE TABLE
+    #agent_principals
+(
+    identity_id bigint NOT NULL,
+    principal_id integer NOT NULL,
+    PRIMARY KEY (identity_id, principal_id)
+);
 
 CREATE TABLE
     #agent_identities
@@ -229,6 +281,43 @@ JOIN sys.server_principals AS sp
 WHERE ai.is_login = 1
 OPTION(RECOMPILE);
 
+WITH
+    chain AS
+(
+    SELECT
+        ai.identity_id,
+        ai.principal_id
+    FROM #agent_identities AS ai
+    WHERE ai.principal_id IS NOT NULL
+
+    UNION ALL
+
+    SELECT
+        ch.identity_id,
+        rm.role_principal_id
+    FROM chain AS ch
+    JOIN sys.server_role_members AS rm
+      ON rm.member_principal_id = ch.principal_id
+)
+INSERT
+    #agent_principals
+(
+    identity_id,
+    principal_id
+)
+SELECT
+    ch.identity_id,
+    ch.principal_id
+FROM chain AS ch
+
+UNION
+
+SELECT
+    ch.identity_id,
+    SUSER_ID(N'public')
+FROM chain AS ch
+OPTION(RECOMPILE);
+
 INSERT
     #agent_grants
 (
@@ -269,11 +358,11 @@ SELECT
     N'',
     r.name,
     r.principal_id
-FROM #agent_identities AS ai
-JOIN sys.server_role_members AS rm
-  ON rm.member_principal_id = ai.principal_id
+FROM #agent_principals AS ai
 JOIN sys.server_principals AS r
-  ON r.principal_id = rm.role_principal_id
+  ON r.principal_id = ai.principal_id
+WHERE r.type = 'R'
+AND   r.name <> N'public'
 OPTION(RECOMPILE);
 
 INSERT
@@ -288,7 +377,7 @@ INSERT
     major_id,
     minor_id
 )
-SELECT
+SELECT DISTINCT
     ai.identity_id,
     N'server_permission',
     pe.permission_name,
@@ -301,7 +390,7 @@ SELECT
     END,
     pe.major_id,
     pe.minor_id
-FROM #agent_identities AS ai
+FROM #agent_principals AS ai
 JOIN sys.server_permissions AS pe
   ON pe.grantee_principal_id = ai.principal_id
 LEFT JOIN sys.server_principals AS gp
