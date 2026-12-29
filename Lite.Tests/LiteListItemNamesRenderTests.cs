@@ -170,6 +170,7 @@ public sealed class LiteListItemNamesRenderTests
             var window = Open(tab);
             try
             {
+                ((FrameworkElement)tab.FindName("SummaryContent")).Visibility = Visibility.Visible; // collapsed until a read answers
                 var chart = (ItemsControl)tab.FindName("DbSizeChart");
                 Reveal(chart);
                 chart.ItemsSource = new[]

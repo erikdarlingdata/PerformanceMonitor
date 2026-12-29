@@ -93,6 +93,38 @@ public partial class ViewerServerTab
         };
     }
 
+    /// <summary>Each section's note with the banners that say where its data starts. A failed read hides them, since they describe the range before (#13998).</summary>
+    private (TextBlock Note, TextBlock Banner)[] PgDataStartBanners() =>
+    [
+        (PgSessionStatesNote, PgSessionStatesDataStartBanner),
+        (PgSessionStatesNote, PgXminDataStartBanner),
+        (PgSessionStatesNote, PgAutovacuumDataStartBanner),
+        (PgTableBloatNote, PgTableBloatDataStartBanner),
+        (PgTableBloatNote, PgIndexUsageDataStartBanner),
+        (PgDatabasesNote, PgDatabasesDataStartBanner),
+        (PgStatementsNote, PgStatementsDataStartBanner),
+        (PgBlockingNote, PgBlockingDataStartBanner),
+        (PgLockStatsNote, PgLockStatsDataStartBanner),
+        (PgFunctionStatsNote, PgFunctionStatsDataStartBanner),
+        (PgKernelStatsNote, PgKernelStatsDataStartBanner),
+        (PgCapturedPlansNote, PgCapturedPlansDataStartBanner),
+        (PgDeadlocksNote, PgDeadlocksDataStartBanner),
+        (PgLogEventsNote, PgLogEventsDataStartBanner),
+        (PgInstanceEventsNote, PgInstanceEventsDataStartBanner),
+        (PgConfigChangesNote, PgConfigChangesDataStartBanner),
+        (PgSchemaChangesNote, PgSchemaChangesDataStartBanner),
+        (PgCpuNote, PgCpuDataStartBanner),
+        (PgWaitsNote, PgWaitStatsDataStartBanner),
+        (PgWaitSamplingNote, PgWaitSamplingDataStartBanner),
+        (PgIoNote, PgIoStatsDataStartBanner),
+        (PgWriteStatsNote, PgWriteStatsDataStartBanner),
+        (PgReplicationStatsNote, PgReplicationStatsDataStartBanner),
+        (PgProgressNote, PgProgressDataStartBanner),
+        (PgConnectionTrendNote, PgConnectionsDataStartBanner),
+        (PgSessionEndingsNote, PgSessionEndingsDataStartBanner),
+        (PgBouncerNote, PgBouncerDataStartBanner),
+    ];
+
     private PgSection Section(string name, TextBlock note, Func<Task> load, params DataGrid[] grids) =>
         Section(name, note, 1, load, grids);
 
@@ -113,10 +145,7 @@ public partial class ViewerServerTab
                 ShowNote(other, new PanelNoteText(string.Empty, null));
             }
 
-            TextBlock[] banners = note == PgSessionStatesNote
-                ? [PgSessionStatesDataStartBanner, PgXminDataStartBanner, PgAutovacuumDataStartBanner]
-                : note == PgTableBloatNote ? [PgTableBloatDataStartBanner, PgIndexUsageDataStartBanner] : [];
-            foreach (var banner in banners)
+            foreach (var (_, banner) in PgDataStartBanners().Where(b => b.Note == note))
             {
                 banner.Visibility = Visibility.Collapsed;
             }

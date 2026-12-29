@@ -407,6 +407,10 @@ public sealed class RecommendationsViewModel
     public static RecommendationsViewModel Loading() =>
         new(Array.Empty<RecommendationSectionViewModel>(), RecommendationsState.Loading, string.Empty);
 
+    /// <summary>The view-model of a read that failed: a note in the place of the cards, which is no all-clear (#13998).</summary>
+    public static RecommendationsViewModel Failed() =>
+        InsufficientData("The recommendations could not be read, so this is not an all-clear. The application log has the error. Try again.");
+
     /// <summary>
     /// Builds the insufficient-data view-model from the persisted analysis-state marker's message (the default when null or blank),
     /// mirroring Lite's <c>LiteRecommendationsViewModel.InsufficientData</c> with the V19 marker as source.

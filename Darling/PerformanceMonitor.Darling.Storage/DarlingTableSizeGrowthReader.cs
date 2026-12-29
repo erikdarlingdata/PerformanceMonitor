@@ -20,7 +20,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// measurement, not a smaller one, so a baseline is null with no old enough snapshot or no table in it.
 /// </summary>
 /// <param name="ReservedMb7dAgo">Reserved MB at the snapshot nearest 7 days before the latest one, within
-/// <see cref="GrowthBaselineReach.Tolerance"/>, else null.</param>
+/// <see cref="GrowthBaselineReach.SearchTolerance"/>, else null.</param>
 /// <param name="ReservedMb30dAgo">Same for 30 days.</param>
 /// <param name="ReservedMbOldest">Reserved MB at the earliest snapshot, null when the table was not in it.</param>
 /// <param name="Snapshot7dTime">The 7-day baseline's snapshot, null when none is in tolerance.</param>

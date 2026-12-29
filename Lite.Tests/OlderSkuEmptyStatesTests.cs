@@ -161,6 +161,7 @@ public sealed class OlderSkuEmptyStatesTests
             var window = Open(tab, 1000, 760);
             try
             {
+                Find<FrameworkElement>(tab, "SummaryContent").Visibility = Visibility.Visible; // collapsed until a read answers
                 var total = Find<DataGrid>(tab, "TopTotalGrid");
                 var avg = Find<DataGrid>(tab, "TopAvgGrid");
                 total.ItemsSource = new List<TopResourceConsumerRow> { new() { DatabaseName = "Sales", CpuTimeMs = 0, ExecutionCount = 0, IoTotalMb = 12m } };
@@ -210,6 +211,7 @@ public sealed class OlderSkuEmptyStatesTests
             var window = Open(host, 1000, 740);
             try
             {
+                Find<FrameworkElement>(tab, "SummaryContent").Visibility = Visibility.Visible; // collapsed until a read answers
                 var total = Find<DataGrid>(tab, "TopTotalGrid");
                 var avg = Find<DataGrid>(tab, "TopAvgGrid");
                 total.ItemsSource = new List<TopResourceConsumerRow> { new() { DatabaseName = "Sales", CpuTimeMs = 0, ExecutionCount = 0, IoTotalMb = 12m } };

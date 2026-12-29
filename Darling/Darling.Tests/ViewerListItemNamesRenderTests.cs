@@ -226,6 +226,7 @@ public sealed class ViewerListItemNamesRenderTests
         var (names, expected) = StaTestThread.Run(() => WithTheme(() =>
         {
             var tab = new FinOpsTab();
+            ((FrameworkElement)tab.FindName("FinOpsSummaryContent")!).Visibility = Visibility.Visible; // collapsed until a read answers
             var list = (ItemsControl)tab.FindName("FinOpsDbSizeChart")!;
             var rows = new List<DatabaseSizeSummaryRow>
             {

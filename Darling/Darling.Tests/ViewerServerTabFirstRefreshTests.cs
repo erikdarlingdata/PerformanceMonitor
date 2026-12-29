@@ -630,12 +630,12 @@ public sealed class ViewerServerTabFirstRefreshTests
             return (bool)guard.GetType().GetField("_inFlight")!.GetValue(guard)!;
         }
 
-        var running = page.GetType().GetField("_refreshInFlight", Instance)!;
+        var running = page.GetType().GetField("_refreshInFlight", Instance);
         do
         {
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
         }
-        while (Busy("_fleet") || Busy("_server") || (bool)running.GetValue(page)!);
+        while (Busy("_fleet") || Busy("_server") || running?.GetValue(page) is true);
     }
 
     /// <summary>#13688: a pick during any read of the Recommendations tab ends that read and starts the picked server's load, whichever control
@@ -736,7 +736,8 @@ public sealed class ViewerServerTabFirstRefreshTests
         });
     }
 
-    /// <summary>#13688: "Generate now" that did not complete says so beside the buttons after the tab's reload, which writes the same text.</summary>
+    /// <summary>#13688: "Generate now" that did not complete says so beside the buttons after the tab's reload, together with the status
+    /// the reload writes there (#13998).</summary>
     [Fact]
     public void AGenerateNow_ThatDidNotComplete_KeepsItsNoteAfterTheReload()
     {
@@ -744,6 +745,10 @@ public sealed class ViewerServerTabFirstRefreshTests
         {
             using var store = new HeldStore { CommandResult = (ViewerDataService.StatusFailed, "held result") };
             var w = RecommendationsShell(store);
+            var offline = new DarlingServer(7110, "offline", "offline", true, 16) { IsOnline = false };
+            var picker = (ComboBox)w.FindName("RecommendationsServerSelector");
+            picker.ItemsSource = new List<DarlingServer> { offline };
+            picker.SelectedItem = offline;
             var button = (Button)w.FindName("RecommendationsGenerateButton");
             typeof(MainWindow).GetMethod("RecommendationsGenerateNow_Click", Instance)!.Invoke(w, [button, new RoutedEventArgs()]);
             while (!button.IsEnabled)
@@ -751,8 +756,10 @@ public sealed class ViewerServerTabFirstRefreshTests
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
             }
 
-            Assert.StartsWith("left: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
-            Assert.Contains("held result", ((TextBlock)w.FindName("RecommendationsStatusText")).Text, StringComparison.Ordinal);
+            Assert.StartsWith("offline: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
+            var status = ((TextBlock)w.FindName("RecommendationsStatusText")).Text;
+            Assert.Contains("held result", status, StringComparison.Ordinal);
+            Assert.EndsWith(FleetRollup.OfflineNote, status, StringComparison.Ordinal);
         });
     }
 
@@ -768,6 +775,150 @@ public sealed class ViewerServerTabFirstRefreshTests
 
             Assert.Equal(Visibility.Collapsed, ((UIElement)w.FindName("RecommendationsLoadingText")).Visibility);
             Assert.StartsWith("left: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13998: a failed read of the cards does not leave the tab saying that it is loading.</summary>
+    [Fact]
+    public void AFailedFindingsRead_DoesNotLeaveTheRecommendationsTabLoading()
+    {
+        RunThemed(async () =>
+        {
+            using var store = new HeldStore { Failing = "analysis_findings" };
+            var w = RecommendationsShell(store);
+            await Within(Refresh(w));
+
+            Assert.Equal(Visibility.Collapsed, ((UIElement)w.FindName("RecommendationsLoadingText")).Visibility);
+            Assert.Equal(Visibility.Visible, ((UIElement)w.FindName("RecommendationsInsufficientText")).Visibility);
+        });
+    }
+
+    /// <summary>#13998: a failed read of the cards after "Generate now" is reported as the read's failure, and the analysis keeps its own result.</summary>
+    [Theory]
+    [InlineData(ViewerDataService.StatusSucceeded)]
+    [InlineData(ViewerDataService.StatusFailed)]
+    public void AGenerateNow_WhoseReloadFails_KeepsTheResultOfTheAnalysis(string status)
+    {
+        RunThemed(async () =>
+        {
+            using var store = new HeldStore { Failing = "analysis_findings", CommandResult = (status, "held result") };
+            var w = RecommendationsShell(store);
+            await GenerateNow(w);
+
+            var note = ((TextBlock)w.FindName("RecommendationsStatusText")).Text;
+            Assert.DoesNotContain("held read refused", note, StringComparison.Ordinal);
+            Assert.Equal(status == ViewerDataService.StatusFailed, note.Contains("held result", StringComparison.Ordinal));
+            Assert.NotEqual(string.Empty, ((TextBlock)w.FindName("StatusText")).Text);
+            Assert.Equal(Visibility.Visible, ((UIElement)w.FindName("RecommendationsInsufficientText")).Visibility);
+        });
+    }
+
+    /// <summary>#13998: a refresh that fails after a newer load has drawn the page does not report its failure over the newer answer.</summary>
+    [Fact]
+    public void AnOlderRefresh_ThatFailsAfterANewerLoad_KeepsTheNewerStatus()
+    {
+        RunThemed(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore { Failing = "analysis_findings", CommandResult = (ViewerDataService.StatusSucceeded, "held result") };
+            var w = RecommendationsShell(store);
+            var held = store.Hold();
+            var older = Refresh(w);
+            await Within(held.Reached);
+            store.Failing = null;
+            store.LetThrough();
+            await GenerateNow(w);
+            var status = (TextBlock)w.FindName("StatusText");
+            Assert.StartsWith("left: refreshed", status.Text, StringComparison.Ordinal);
+
+            held.Open();
+            await Within(older);
+            Assert.StartsWith("left: refreshed", status.Text, StringComparison.Ordinal);
+        });
+    }
+
+    private static async Task GenerateNow(MainWindow w)
+    {
+        var button = (Button)w.FindName("RecommendationsGenerateButton");
+        typeof(MainWindow).GetMethod("RecommendationsGenerateNow_Click", Instance)!.Invoke(w, [button, new RoutedEventArgs()]);
+        while (!button.IsEnabled)
+        {
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+        }
+    }
+
+    /// <summary>#13998: leaving the Recommendations page, for the tray or for another tab, ends its running read. The return loads the page again
+    /// and then shows the note of a "Generate now" that ended meanwhile, unless another server is picked.</summary>
+    [Fact]
+    public void LeavingTheRecommendationsPage_StopsItsRead_AndTheReturnLoadsIt()
+    {
+        RunThemed(async () =>
+        {
+            using var patience = LongReads();
+            /* Only the page's own read waits at the gate, not the status bar's reads after a tab switch. */
+            using var store = new HeldStore { Holding = "analysis_findings", CommandResult = (ViewerDataService.StatusFailed, "held result") };
+            var w = RecommendationsShell(store);
+            var host = Host(w, 1000, 700);
+            try
+            {
+                var tabs = (TabControl)w.FindName("MainTabs");
+                ((UIElement)w.FindName("EmptyStatePanel")).Visibility = Visibility.Collapsed;
+                tabs.Visibility = Visibility.Visible;
+                var other = new TabItem { Header = "other", Content = new Grid() };
+                tabs.Items.Add(other);
+                var loading = (UIElement)w.FindName("RecommendationsLoadingText");
+                await Within(IdleAsync(w, w));
+                var oneLoad = await OneLoad(w, store);
+
+                var held = store.Hold();
+                var lane = Refresh(w);
+                await Within(held.Reached);
+                host.Hide();
+                await Within(lane);
+                store.LetThrough();
+                var before = store.Statements;
+
+                StaTestThread.ShowOffScreen(host);
+                await Within(IdleAsync(w, w));
+                Assert.Equal(before + oneLoad, store.Statements);
+                Assert.Equal(Visibility.Collapsed, loading.Visibility);
+
+                held = store.Hold();
+                lane = Refresh(w);
+                await Within(held.Reached);
+                tabs.SelectedItem = other;
+                await Within(lane);
+                store.LetThrough();
+                tabs.SelectedItem = w.FindName("RecommendationsTab");
+                await Within(IdleAsync(w, w));
+                Assert.Equal(Visibility.Collapsed, loading.Visibility);
+
+                var button = (Button)w.FindName("RecommendationsGenerateButton");
+                foreach (var pickAnother in new[] { false, true })
+                {
+                    host.Hide();
+                    await Within(IdleAsync(w, w));
+                    typeof(MainWindow).GetMethod("RecommendationsGenerateNow_Click", Instance)!.Invoke(w, [button, new RoutedEventArgs()]);
+                    while (!button.IsEnabled)
+                    {
+                        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                    }
+
+                    if (pickAnother)
+                    {
+                        typeof(MainWindow).GetMethod("SyncAggregateServerSelectors", Instance)!.Invoke(w, [s_picked]);
+                    }
+
+                    StaTestThread.ShowOffScreen(host);
+                    await Within(IdleAsync(w, w));
+                    Assert.Equal(!pickAnother, ((TextBlock)w.FindName("RecommendationsStatusText")).Text.Contains("held result", StringComparison.Ordinal));
+                }
+            }
+            finally
+            {
+                store.LetThrough();
+                host.Close();
+            }
         });
     }
 

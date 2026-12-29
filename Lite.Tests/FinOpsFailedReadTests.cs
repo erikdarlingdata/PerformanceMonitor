@@ -81,6 +81,19 @@ public sealed class FinOpsFailedReadTests
         Assert.Equal(own, message.Text);
     });
 
+    /// <summary>#13998: before the first read the page has no answer, so it shows no "No Data" badge and no empty cards.</summary>
+    [Fact]
+    public void BeforeTheFirstRead_TheUtilizationPageShowsNoAnswer() => WithTab(tab =>
+    {
+        string[] names = ["ProvisioningStatusBorder", "UtilizationContent", "SummaryContent", "ProvisioningTrendCard", "NoUtilizationMessage"];
+        Assert.All(names, n => Assert.Equal(Visibility.Collapsed, ((FrameworkElement)tab.FindName(n)).Visibility));
+
+        /* An answer without a row says so. */
+        Call(tab, "UpdateUtilizationSummary", [null!]);
+        Assert.Equal(Visibility.Visible, ((FrameworkElement)tab.FindName("ProvisioningStatusBorder")).Visibility);
+        return Task.CompletedTask;
+    });
+
     [Fact]
     public void AFailedUtilizationRead_HidesAnotherServersSummary() => WithTab(async tab =>
     {

@@ -1942,7 +1942,7 @@ COPY (
                             changedGroups++;
                             foreach (var (tempPath, _) in batchOutputs)
                             {
-                                File.Delete(tempPath);
+                                try { File.Delete(tempPath); } catch { /* best effort */ }
                             }
 
                             _logger?.LogInformation("Compaction of {Month}/{Table} ({Count} files) deferred: a file changed while it was merged. The group is merged on a later pass", month, table, files.Count);
@@ -2131,6 +2131,7 @@ COPY (
         ExpiresSoon,
         LowDiskSpace,
         OverBatchBudget,
+        TempFileHeld,
     }
 
     /* The skip list: one "file name, tab, build" line per file, in the archive folder. No archive glob matches the name
@@ -2204,7 +2205,7 @@ COPY (
     {
         stats.NoteRecutSkip(reason);
         if (reason is RecutSkipReason.LockTimeout or RecutSkipReason.ExpiresSoon
-            or RecutSkipReason.LowDiskSpace or RecutSkipReason.OverBatchBudget)
+            or RecutSkipReason.LowDiskSpace or RecutSkipReason.OverBatchBudget or RecutSkipReason.TempFileHeld)
         {
             return;
         }
@@ -2408,11 +2409,19 @@ COPY (
                     continue;
                 }
 
-                started++;
-                if (File.Exists(tempPath))
+                try
                 {
                     File.Delete(tempPath);
                 }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    /* Another program holds what an earlier pass left. The skip lasts for this pass only (#13998). */
+                    NoteRecutSkip(RecutSkipReason.TempFileHeld, path, stats);
+                    _logger?.LogInformation("Re-cut of {File} deferred: its temporary file cannot be deleted ({Message}). It is tried again on a later pass", Path.GetFileName(path), ex.Message);
+                    continue;
+                }
+
+                started++;
 
                 var asRead = FileMark(path);
                 if (!ParquetCompaction.TryRecutToFile(table, path, tempPath, spillDirSql, RecutMemoryLimit, SortedRowGroupSizeOverride, stats.NoteDuckDbMemory))
@@ -2445,7 +2454,7 @@ COPY (
                            rows the cut read before that. */
                         if (FileMark(path) != asRead)
                         {
-                            File.Delete(tempPath);
+                            try { File.Delete(tempPath); } catch { /* best effort */ }
                             continue;
                         }
 

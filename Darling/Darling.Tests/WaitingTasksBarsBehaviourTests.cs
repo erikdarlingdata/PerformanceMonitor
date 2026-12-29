@@ -202,6 +202,20 @@ public sealed class WaitingTasksBarsBehaviourTests
         Assert.Equal(bars[0].Width, quiet[2], 2);
     }
 
+    /// <summary>#13998: a row of zero draws no bar, so the bars beside it at the axis start and end keep their whole width.</summary>
+    [Theory]
+    [InlineData("zeroStart")]
+    [InlineData("zeroAfterStart")]
+    [InlineData("zeroBeforeLast")]
+    public void ARowOfZeroAtAnEdge_TakesNoRoomFromItsNeighbour(string scenario)
+    {
+        var bars = Run(scenario).GetProperty("bars").EnumerateArray().Select(b => (X: b.GetProperty("x").GetDouble(), Width: b.GetProperty("width").GetDouble())).ToArray();
+
+        Assert.Equal(5, bars.Length);
+        Assert.All(bars, b => Assert.Equal(bars[2].Width, b.Width, 2));
+        Assert.All(bars.Zip(bars.Skip(1)), pair => Assert.True(pair.First.X + pair.First.Width <= pair.Second.X + 0.01, "a bar covers the one before it"));
+    }
+
     [Fact]
     public void MoreThanEightWaitTypes_FoldTheSmallestIntoOther_SoTheBarKeepsItsWholeHeight()
     {

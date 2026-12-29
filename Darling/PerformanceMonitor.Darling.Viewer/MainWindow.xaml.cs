@@ -208,6 +208,8 @@ public partial class MainWindow : Window
         AvailabilityGroupsContent.StatusChanged += StatusWriterFor(AvailabilityGroupsTabItem);
         FinOpsContent.StatusChanged += StatusWriterFor(FinOpsTab);
         FinOpsContent.StoppedLoadDue += OnStoppedLoadDue;
+        /* A rebuild of the layout hides the page for a moment, so the check waits until that has ended. */
+        ((UIElement)RecommendationsTab.Content).IsVisibleChanged += (_, _) => _ = Dispatcher.InvokeAsync(OnRecommendationsShownOrHidden);
         /* #8221: a card's brushes are read from the theme when it is bound, so a theme change makes every card read them again. */
         ThemeManager.ThemeChanged += _ =>
         {
@@ -1058,6 +1060,10 @@ public partial class MainWindow : Window
         {
             FinOpsContent.BeginFirstOpen();
         }
+        else if (ReferenceEquals(MainTabs.SelectedItem, RecommendationsTab))
+        {
+            _recommendationsLeft = _recommendationsLoadStopped = false; // the refresh below loads the page
+        }
         else if (ReferenceEquals(MainTabs.SelectedItem, PerfCastTabItem))
         {
             /* #11075: the open's clock starts here, so a wait behind another tab's refresh counts in a slow open's line. */
@@ -1157,6 +1163,27 @@ public partial class MainWindow : Window
     private readonly ReloadOrder _recommendationsOrder = new();
 
     private readonly PickedServerLoads _recommendationsLoads = new();
+
+    /* #13998: the Recommendations page was left and no selection has asked for a load since. A load that was stopped or held back then is due on the return. */
+    private bool _recommendationsLeft;
+    private bool _recommendationsLoadStopped;
+
+    /* #13998: what "Generate now" has to say about the picked server, with its time. The next load that draws puts it before its own status, once. */
+    private string? _generateNowNote;
+
+    /// <summary>#13998: leaving the page stops its reads, so they hold no store connection while the next page loads. The return loads it again.</summary>
+    private void OnRecommendationsShownOrHidden()
+    {
+        _recommendationsLeft = !((UIElement)RecommendationsTab.Content).IsVisible;
+        if (_recommendationsLeft)
+        {
+            _recommendationsLoadStopped |= _recommendationsLoads.Leave();
+        }
+        else if (_recommendationsLoadStopped)
+        {
+            OnStoppedLoadDue();
+        }
+    }
 
     private async Task LoadServersAsync(bool preserveSelection = false)
     {
@@ -2157,13 +2184,12 @@ public partial class MainWindow : Window
     /// Reads the latest analysis findings and the per-server analysis-state marker (V19) for the Recommendations tab's server and renders advise-only,
     /// incident-grouped cards. The marker separates the zero-finding cases: "still collecting" (the engine skipped for its 24h data-span gate),
     /// "collection appears broken" (span gate passed, nothing collected, #3524, #3551), and a genuine all-clear.
-    /// True when this load ended as the newest one, so the tab shows its answer.
     /// </summary>
-    private async Task<bool> LoadRecommendationsAsync()
+    private async Task LoadRecommendationsAsync()
     {
         if (_dataService is null)
         {
-            return false;
+            return;
         }
 
         var load = _recommendationsOrder.Begin();
@@ -2173,8 +2199,14 @@ public partial class MainWindow : Window
             /* A pick or a load that came during this wait has its own load. */
             if (!_recommendationsOrder.IsNewest(load))
             {
-                return false;
+                return;
             }
+        }
+
+        _recommendationsLoadStopped = _recommendationsLeft;
+        if (_recommendationsLeft)
+        {
+            return;
         }
 
         if (RecommendationsServerSelector.SelectedItem is not DarlingServer server)
@@ -2182,7 +2214,7 @@ public partial class MainWindow : Window
             ApplyRecommendationsViewModel(
                 RecommendationsViewModel.FromFindings(Array.Empty<ViewerFindingRow>(), string.Empty));
             RecommendationsStatusText.Text = string.Empty;
-            return false;
+            return;
         }
 
         ApplyRecommendationsViewModel(RecommendationsViewModel.Loading());
@@ -2194,16 +2226,26 @@ public partial class MainWindow : Window
             }
             catch (Exception) when (left.IsCancellationRequested)
             {
-                /* The driver can report the cancel as a failure of its own. The picked server's load owns the tab. */
+                /* The driver can report the cancel as a failure of its own. The load that follows, of a picked server or of the return, owns the tab. */
+            }
+            catch (Exception ex) when (!_recommendationsOrder.IsNewest(load))
+            {
+                /* The newer load owns the page and the status bar (#13998). */
+                ViewerLogger.Warn("Recommendations", $"an older read failed for {server.DisplayName}: {ex.Message}");
+            }
+            catch (Exception)
+            {
+                /* The caller reports the failure. The page must not go on saying that it is loading (#13998). */
+                ApplyRecommendationsViewModel(RecommendationsViewModel.Failed());
+                throw;
             }
         });
-        return _recommendationsOrder.IsNewest(load);
     }
 
     /// <param name="store">The store to read.</param>
     /// <param name="server">The server picked when the load began.</param>
     /// <param name="load">The load's number in <see cref="_recommendationsOrder"/>.</param>
-    /// <param name="left">Cancelled when another server is picked (#13688). Every read takes it.</param>
+    /// <param name="left">Cancelled when another server is picked (#13688) or the page is left (#13998). Every read takes it.</param>
     private async Task LoadRecommendationsAsync(ViewerDataService store, DarlingServer server, int load, System.Threading.CancellationToken left)
     {
         var rows = await store.GetLatestFindingsAsync(server.ServerId, left);
@@ -2222,7 +2264,7 @@ public partial class MainWindow : Window
            per-server source the viewer's other reads use, and convert each end of the window at its own instant.
            This used to be the viewer machine's offset in force now, added to every window: another zone's clock
            for a server elsewhere, and an hour off for a finding from before a daylight saving change. A server
-           with no collected clock yet gets the machine's offset, which is what Server mode shows for it, not UTC. So does one whose clock read failed (#13688): no other read here throws. */
+           with no collected clock yet gets the machine's offset, which is what Server mode shows for it, not UTC. So does one whose clock read failed (#13688). */
         var clocks = new Dictionary<int, PerformanceMonitor.Analysis.Baselines.ServerClock>();
         try
         {
@@ -2280,6 +2322,12 @@ public partial class MainWindow : Window
         /* #6135: an offline server's findings are the last it collected; say so beside the time they came from. */
         RecommendationsStatusText.Text = RecommendationsViewModel.WithOfflineNote(
             RecommendationsStatusText.Text, server.CardStatus == ServerCollectionStatus.Offline);
+        if (_generateNowNote is { } note)
+        {
+            RecommendationsStatusText.Text = $"{note} {RecommendationsStatusText.Text}".TrimEnd();
+            _generateNowNote = null;
+        }
+
         SetTabStatus(RecommendationsTab, $"{server.DisplayName}: refreshed {ViewerTimeHelper.RefreshedStamp()}");
     }
 
@@ -2291,6 +2339,7 @@ public partial class MainWindow : Window
     {
         _recommendationsOrder.Begin();
         _recommendationsLoads.Leave();
+        _generateNowNote = null;
         ApplyRecommendationsViewModel(RecommendationsServerSelector.SelectedItem is DarlingServer
             ? RecommendationsViewModel.Loading()
             : RecommendationsViewModel.FromFindings(Array.Empty<ViewerFindingRow>(), string.Empty));
@@ -2380,7 +2429,7 @@ public partial class MainWindow : Window
     /// <summary>
     /// "Generate now": asks the Darling service for an immediate analysis pass through <c>analyze_now</c>, then refreshes the cards. Disabled on a
     /// read-only seat. A timeout surfaces a "still running" note. Once another server is picked the pass goes on, and its end writes nothing on the
-    /// tab (#13688). Every failure goes to the log, since a newer load can replace the note.
+    /// tab (#13688). A note that comes while the page is left waits for the load of the return (#13998).
     /// </summary>
     private async void RecommendationsGenerateNow_Click(object sender, RoutedEventArgs e)
     {
@@ -2395,6 +2444,7 @@ public partial class MainWindow : Window
         }
 
         ApplyGenerateNowState(analyzing: true);
+        _generateNowNote = null;
         RecommendationsStatusText.Text = $"Analyzing {server.DisplayName}...";
         try
         {
@@ -2402,18 +2452,28 @@ public partial class MainWindow : Window
             string? note = null;
             if (result is null)
             {
-                note = "Analysis is still running: refresh in a moment.";
+                note = $"Generate now at {ViewerTimeHelper.RefreshedStamp()}: the analysis was still running. Refresh for its result.";
             }
             else if (result.Status != ViewerDataService.StatusSucceeded)
             {
-                note = $"Analysis did not complete: {result.ResultStatus}";
-                ViewerLogger.Warn("Recommendations", $"Generate now for {server.DisplayName}: {note}");
+                note = $"Generate now at {ViewerTimeHelper.RefreshedStamp()}: the analysis did not complete: {result.ResultStatus}.";
+                ViewerLogger.Warn("Recommendations", $"{server.DisplayName}: {note}");
             }
 
-            /* The load writes the same text, so the note comes after it. */
-            if (RecommendationsShows(server) && await LoadRecommendationsAsync() && note is not null)
+            if (RecommendationsShows(server))
             {
-                RecommendationsStatusText.Text = note;
+                _generateNowNote = note;
+                RecommendationsStatusText.Text = note ?? string.Empty; // stays when the load fails
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    await LoadRecommendationsAsync();
+                }
+                catch (Exception ex)
+                {
+                    /* The analysis has its result. Only the read of the cards failed (#13998). */
+                    SetTabStatus(RecommendationsTab, ViewerRefreshFailure.Report(FailedTabName(RecommendationsTab), null, clock.ElapsedMilliseconds, ex));
+                }
             }
         }
         catch (ViewerReadOnlyException ex)
@@ -2429,7 +2489,9 @@ public partial class MainWindow : Window
             ViewerLogger.Warn("Recommendations", $"Generate now failed for {server.DisplayName}: {ex.Message}");
             if (RecommendationsShows(server))
             {
-                RecommendationsStatusText.Text = $"Generate now failed: {ex.Message}";
+                RecommendationsStatusText.Text = $"Generate now at {ViewerTimeHelper.RefreshedStamp()} failed: {ex.Message}";
+                _generateNowNote = _recommendationsLeft ? RecommendationsStatusText.Text : null;
+                _recommendationsLoadStopped |= _recommendationsLeft; // the return loads the page and shows the note
             }
         }
         finally

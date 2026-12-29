@@ -141,12 +141,12 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// The latest analysis run's findings for one server, mapped to display rows, read through <see cref="PgFindingStore"/>
     /// (<c>GetLatestFindingsSql</c>, the MAX(analysis_time) batch, severity descending, with <c>remediation_action_json</c>).
-    /// The store's read degrades to an empty list on error, and the tab then shows the analysis-cadence empty state.
+    /// A failed read throws, because an empty list would show as an all-clear (#13998).
     /// </summary>
     public async Task<List<ViewerFindingRow>> GetLatestFindingsAsync(int serverId, CancellationToken cancellationToken = default)
     {
         _findingStore ??= new PgFindingStore(_dataSource);
-        var findings = await _findingStore.GetLatestFindingsAsync(serverId, cancellationToken);
+        var findings = await _findingStore.ReadLatestFindingsAsync(serverId, cancellationToken);
         var rows = MapFindings(findings);
 
         /* Mark rows whose story pattern is already muted so the tab shows the state and can offer
