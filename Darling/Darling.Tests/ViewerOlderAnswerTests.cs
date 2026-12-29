@@ -1694,6 +1694,26 @@ public sealed class ViewerOlderAnswerTests
         return Task.CompletedTask;
     });
 
+    /// <summary>#13998: a failed read hides the banners about where the data starts, since they describe the range before.</summary>
+    [Theory]
+    [InlineData("LoadPgActivityAsync", "PgStatementsDataStartBanner", "PgDatabasesDataStartBanner", "PgBlockingDataStartBanner")]
+    [InlineData("LoadPgWaitsAsync", "PgWaitStatsDataStartBanner")]
+    [InlineData("LoadPgIoAsync", "PgIoStatsDataStartBanner")]
+    public void AFailedRead_HidesWhereTheDataStarted(string loader, params string[] names) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var banners = names.Select(name => (TextBlock)tab.FindName(name)).ToList();
+        foreach (var banner in banners)
+        {
+            banner.Text = "Data starts later than the range.";
+            banner.Visibility = Visibility.Visible;
+        }
+
+        await (Task)typeof(ViewerServerTab).GetMethod(loader, Private)!.Invoke(tab, [null])!;
+
+        Assert.All(banners, banner => Assert.Equal(Visibility.Collapsed, banner.Visibility));
+    });
+
     /// <summary>#13502: a drag on the Active Queries strip during a slower refresh keeps its rows.</summary>
     [Fact]
     public void AnOlderActiveQueriesRefresh_LeavesTheRowsOfTheDrag() => RunThemed(async () =>
