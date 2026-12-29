@@ -86,6 +86,10 @@ public sealed partial class DarlingManagedPostgres
     /// is the whole install.</summary>
     public const string AutoExplainLibrary = "auto_explain";
 
+    /// <summary>The library whose autoprewarm worker reads the buffered pages back after a restart (#13984). It needs no
+    /// <c>CREATE EXTENSION</c>.</summary>
+    internal const string PrewarmLibrary = "pg_prewarm";
+
     /// <summary>The library v1 preloads, and the base the v13 merge falls back to when the conf carries no
     /// active assignment. A managed conf always carries one by then, because v1 is appended first.</summary>
     internal const string TimescaleLibrary = "timescaledb";
@@ -798,6 +802,45 @@ public sealed partial class DarlingManagedPostgres
         builder.Append(LogLockWaitsSetting).Append(" = ").Append(LogLockWaitsValue).Append('\n');
         return builder.ToString();
     }
+
+    /* ===================== warm buffers after a restart (#13984) ===================== */
+
+    /// <summary>
+    /// The preload list with <see cref="PrewarmLibrary"/> last (#13984), rendered into <c>darling-managed.conf</c> with no marker. When the
+    /// runtime does not hold the library, the list is written without it: PostgreSQL does not start with a library it cannot load.
+    /// </summary>
+    internal static string BuildStorePrewarmConfAppend(string? effectivePreloadList, bool libraryPresent)
+    {
+        var libraries = MergePreloadLibraryNames(effectivePreloadList, StatementStatisticsLibrary, AutoExplainLibrary);
+        if (!libraryPresent)
+        {
+            libraries.RemoveAll(IsRuntimePrewarmLibrary);
+        }
+        else if (!libraries.Exists(library => IsRuntimePrewarmLibrary(Path.GetFileName(library))))
+        {
+            libraries.Add(PrewarmLibrary);
+        }
+
+        return $"\n{PreloadSetting} = '{EscapeConfValue(FormatPreloadList(libraries))}'\n";
+    }
+
+    /// <summary>
+    /// Whether a preload entry loads <see cref="PrewarmLibrary"/> from the runtime's own <c>lib</c>. PostgreSQL reads <c>pg_prewarm</c>,
+    /// <c>pg_prewarm.dll</c> and <c>$libdir/pg_prewarm</c> (or a backslash on Windows) as the same file. An entry with another folder is an operator's own file.
+    /// </summary>
+    internal static bool IsRuntimePrewarmLibrary(string library)
+    {
+        const string libdir = "$libdir";
+        var name = library.StartsWith(libdir + "/", StringComparison.Ordinal) || library.StartsWith(libdir + "\\", StringComparison.Ordinal)
+            ? library[(libdir.Length + 1)..]
+            : library;
+        return name.Equals(PrewarmLibrary, StringComparison.OrdinalIgnoreCase)
+            || name.Equals(PrewarmLibrary + ".dll", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Where the runtime that owns <paramref name="binDirectory"/> keeps <see cref="PrewarmLibrary"/>.</summary>
+    internal static string PrewarmLibraryPath(string binDirectory) =>
+        Path.Combine(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(binDirectory)) ?? binDirectory, "lib", PrewarmLibrary + ".dll");
 
     /* ===================== autovacuum throttle on Windows (#11520) ===================== */
 

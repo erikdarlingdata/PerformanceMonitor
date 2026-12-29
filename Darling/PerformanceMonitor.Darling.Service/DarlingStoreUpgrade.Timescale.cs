@@ -301,9 +301,11 @@ internal sealed partial class DarlingStoreUpgrade
 
     /// <summary>
     /// The quiesced start's server options. Background workers off so the scheduler cannot load the old library or run a job
-    /// mid-update. Autovacuum off because its one-second naptime otherwise fires many times inside the window.
+    /// mid-update. Autovacuum off because its one-second naptime otherwise fires many times inside the window. Autoprewarm off (#13984)
+    /// so this short start does not read the store's pages back only to stop: its page list stays for the real start.
     /// </summary>
-    private const string QuiescedUpdateServerOptions = " -c timescaledb.max_background_workers=0 -c autovacuum=off";
+    private const string QuiescedUpdateServerOptions =
+        " -c timescaledb.max_background_workers=0 -c autovacuum=off -c pg_prewarm.autoprewarm=off";
 
     /// <summary>
     /// How long the quiesced start may take to accept connections. Generous, because crash recovery lands here

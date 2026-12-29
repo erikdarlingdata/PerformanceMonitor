@@ -648,6 +648,32 @@ public sealed class ManagedConfFileTests
         Assert.Equal(first, second);
     }
 
+    /// <summary>#13984: a runtime that holds pg_prewarm gets it once, last, with an operator's own list and order kept. A runtime
+    /// that does not hold it gets a list without it, also when the list in force names it. A second start changes nothing.</summary>
+    [Theory]
+    [InlineData(null, true, "timescaledb,pg_stat_statements,auto_explain,pg_prewarm")]
+    [InlineData("timescaledb,pg_stat_statements,auto_explain", true, "timescaledb,pg_stat_statements,auto_explain,pg_prewarm")]
+    [InlineData("own_a,timescaledb,own_b", true, "own_a,timescaledb,own_b,pg_stat_statements,auto_explain,pg_prewarm")]
+    [InlineData("own_a,PG_Prewarm,timescaledb", true, "own_a,PG_Prewarm,timescaledb,pg_stat_statements,auto_explain")]
+    [InlineData("own_a,pg_prewarm,timescaledb,own_b", false, "own_a,timescaledb,own_b,pg_stat_statements,auto_explain")]
+    [InlineData("timescaledb,pg_stat_statements,auto_explain,PG_Prewarm", false, "timescaledb,pg_stat_statements,auto_explain")]
+    [InlineData("pg_prewarm.dll,timescaledb,$libdir/pg_prewarm", false, "timescaledb,pg_stat_statements,auto_explain")]
+    [InlineData("timescaledb,$libdir\\pg_prewarm.dll", false, "timescaledb,pg_stat_statements,auto_explain")]
+    [InlineData("timescaledb,pg_prewarm.dll", true, "timescaledb,pg_prewarm.dll,pg_stat_statements,auto_explain")]
+    public void RenderBody_PrewarmFollowsTheRuntime_AndKeepsTheOperatorsList(string? inForce, bool libraryPresent, string expected)
+    {
+        var first = PreloadLine(inForce, libraryPresent);
+
+        Assert.Equal(expected, first);
+        Assert.Equal(expected, PreloadLine(first, libraryPresent));
+
+        static string PreloadLine(string? list, bool present)
+        {
+            var body = ManagedConfFile.RenderBody(SampleInputs(effectivePreloadList: list) with { PrewarmLibraryPresent = present });
+            return Assert.Single(DarlingManagedPostgres.ParseConfText(body), a => a.Name == "shared_preload_libraries").Value;
+        }
+    }
+
     /// <summary>Pin: <see cref="ManagedConfFile.RenderBody"/> always renders <c>listen_addresses</c> as
     /// exactly loopback (<c>DarlingManagedPostgres.BuildConfAppend</c>'s v1 line) — never the network
     /// address an exposed store's command line adds. Every verification path that reads this rendered text
@@ -1096,6 +1122,68 @@ public sealed class ManagedConfFileTests
                 line => line.Contains("random_page_cost", StringComparison.Ordinal)
                     && line.Contains("line 2", StringComparison.Ordinal)
                     && line.Contains("stays in force", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(dir.FullName, recursive: true);
+        }
+    }
+
+    /// <summary>#13984: the library file of the runtime about to start decides on every start. A store written by an earlier build
+    /// gains pg_prewarm once, loses it when the runtime under the same path no longer holds the file, and an operator's list below the
+    /// include stays the one in force.</summary>
+    // #9686: Reaches kernel32.dll through the code under test, and only Windows has it.
+    [Trait("Platform", "Windows")]
+    [Fact]
+    public void WriteManagedConfFile_PrewarmFollowsTheLibraryFileOfTheRuntime()
+    {
+        const string key = "shared_preload_libraries";
+        var dir = Directory.CreateTempSubdirectory("darling-13984-");
+        try
+        {
+            var dataDirectory = Path.Combine(dir.FullName, "pg");
+            var bin = Path.Combine(dir.FullName, "pgsql", "bin");
+            var library = Path.Combine(dir.FullName, "pgsql", "lib", "pg_prewarm.dll");
+            Directory.CreateDirectory(dataDirectory);
+            Directory.CreateDirectory(bin);
+            Directory.CreateDirectory(Path.GetDirectoryName(library)!);
+            File.WriteAllText(library, string.Empty);
+            var confPath = Path.Combine(dataDirectory, "postgresql.conf");
+            File.WriteAllText(confPath, "shared_preload_libraries = 'own_a,timescaledb'\n");
+            var logger = new CapturingTestLogger();
+            var cluster = new DarlingManagedPostgres(
+                new PostgresConfig { Managed = true, Port = 55432, DataDirectory = dataDirectory }, logger);
+
+            cluster.WriteManagedConfFile(dataDirectory, postgresMajor: 18);
+            Assert.Equal("own_a,timescaledb,pg_stat_statements,auto_explain", EffectiveValue(dataDirectory, key));
+
+            Assert.True(cluster.WriteManagedConfFile(dataDirectory, 18, bin).Written);
+            Assert.Equal("own_a,timescaledb,pg_stat_statements,auto_explain,pg_prewarm", EffectiveValue(dataDirectory, key));
+            Assert.False(cluster.WriteManagedConfFile(dataDirectory, 18, bin).Written);
+            Assert.DoesNotContain(logger.Lines, line => line.Contains(library, StringComparison.Ordinal));
+
+            File.Delete(library);
+            Assert.True(cluster.WriteManagedConfFile(dataDirectory, 18, bin).Written);
+            Assert.Equal("own_a,timescaledb,pg_stat_statements,auto_explain", EffectiveValue(dataDirectory, key));
+            Assert.Single(logger.Lines, line => line.Contains(library, StringComparison.Ordinal));
+
+            File.WriteAllText(library, string.Empty);
+            File.AppendAllText(confPath, "shared_preload_libraries = 'timescaledb,own_b'\n");
+            cluster.WriteManagedConfFile(dataDirectory, 18, bin);
+            Assert.Equal("timescaledb,own_b", EffectiveValue(dataDirectory, key));
+
+            File.AppendAllText(Path.Combine(dataDirectory, ManagedConfFile.FileName), "work_mem = '5MB'\n");
+            File.Delete(library);
+            var handEditLogger = new CapturingTestLogger();
+            var afterHandEdit = new DarlingManagedPostgres(
+                new PostgresConfig { Managed = true, Port = 55432, DataDirectory = dataDirectory }, handEditLogger);
+            Assert.True(afterHandEdit.WriteManagedConfFile(dataDirectory, 18, bin).HandEdited);
+            Assert.Contains("runs without pg_prewarm", Assert.Single(handEditLogger.Lines, line => line.Contains(library, StringComparison.Ordinal)), StringComparison.Ordinal);
+
+            File.AppendAllText(confPath, "shared_preload_libraries = 'timescaledb,$libdir/pg_prewarm'\n");
+            afterHandEdit.WriteManagedConfFile(dataDirectory, 18, bin);
+            Assert.Contains(handEditLogger.Lines, line => line.Contains(library, StringComparison.Ordinal)
+                && line.Contains("postgresql.conf line", StringComparison.Ordinal) && line.Contains("names pg_prewarm", StringComparison.Ordinal));
         }
         finally
         {
