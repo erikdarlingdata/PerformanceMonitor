@@ -259,6 +259,23 @@ public sealed class ViewerFleetScreenWalkFixesTests : IDisposable
         Assert.DoesNotContain("healthy", Line(enabled: 3), StringComparison.Ordinal);
     }
 
+    /// <summary>#13994: an enabled server without a card may be one the search is for, so the healthy matches do not make an all-clear.
+    /// The page says that a server is missing. With a card for every enabled server the matches are an all-clear.</summary>
+    [Theory]
+    [InlineData("prod", 1)]
+    [InlineData("-", 2)]
+    public void Rollup_WithASearchAndAnEnabledServerThatHasNoCard_DoesNotClaimAllHealthy(string search, int matches)
+    {
+        var cards = new List<ServerSummaryItem> { Healthy("prod-a", 1), Healthy("test-b", 2) };
+        FleetRollup Rollup(int enabled) => OverviewCardView.BuildRollup(cards, new FleetTotals(), registeredCount: enabled, search);
+
+        Assert.Equal(matches, Rollup(enabled: 3).TotalServers);
+        Assert.True(OverviewCardView.ShowsAllClear(Rollup(enabled: 2)));
+        Assert.False(OverviewCardView.ShowsAllClear(Rollup(enabled: 3)));
+        Assert.Equal("", Rollup(enabled: 2).UnknownStatusText);
+        Assert.NotEqual("", Rollup(enabled: 3).UnknownStatusText);
+    }
+
     [Fact]
     public void Rollup_WithNothingRegistered_StaysHidden()
     {

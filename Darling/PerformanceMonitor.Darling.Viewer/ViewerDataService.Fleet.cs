@@ -410,10 +410,11 @@ public sealed class FleetRollup
     public bool HasProblems => WorstServers.Count > 0;
 
     /// <summary>
-    /// True only when EVERY registered server is accounted for and known-healthy: no ranked problems and no unknown status (#2753).
+    /// True only when EVERY registered server is accounted for and known-healthy: no ranked problems, no unknown status (#2753), and
+    /// no server a search could not look at (#13994).
     /// Otherwise "All N servers healthy" would claim health for servers with no summary this cycle.
     /// </summary>
-    public bool IsAllClear => !HasProblems && UnknownCount == 0;
+    public bool IsAllClear => !HasProblems && UnreportedCount == 0;
 
     /// <summary>#8115: how many of <see cref="AdditionalProblemCount"/> are Healthy-banded servers listed for a tile no band reads
     /// (<see cref="FleetRankedServer.HasAdvisoryTile"/>). The band counts leave them under <see cref="HealthyCount"/>, so the overflow
@@ -426,11 +427,11 @@ public sealed class FleetRollup
     /// <summary>"N server(s) didn't report this cycle" when some registered server has no summary this
     /// cycle, else empty — the only place that gap is stated in words rather than silently absorbed into
     /// either the healthy or the problem counts.</summary>
-    public string UnknownStatusText => UnknownCount switch
+    public string UnknownStatusText => UnreportedCount switch
     {
         0 => "",
         1 => "1 server didn't report this cycle",
-        _ => $"{UnknownCount} servers didn't report this cycle",
+        _ => $"{UnreportedCount} servers didn't report this cycle",
     };
 
     /// <summary>The all-clear affirmation shown when nothing needs attention. Content assumes the caller
@@ -442,6 +443,13 @@ public sealed class FleetRollup
     /// <summary>The enabled fleet size when this roll-up counts only the servers the Overview search leaves
     /// (<see cref="OverviewCardView.BuildRollup"/>); null when it counts the whole enabled fleet.</summary>
     public int? FilteredOfTotal { get; internal set; }
+
+    /// <summary>With a search on, the enabled servers without a card, which the search cannot look at (#13994). <see cref="UnknownCount"/>
+    /// is 0 then, as it counts only within the matched cards.</summary>
+    public int OutsideSearchCount { get; internal set; }
+
+    /// <summary>The enabled servers without a summary this cycle, with a search on or off.</summary>
+    public int UnreportedCount => UnknownCount + OutsideSearchCount;
 
     /// <summary>"Monitoring N enabled servers" subtitle for the fleet header; "Monitoring N of M enabled servers"
     /// while the Overview search narrows it to N of the M enabled. The count is the enabled fleet, the servers the

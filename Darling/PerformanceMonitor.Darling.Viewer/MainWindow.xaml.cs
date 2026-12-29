@@ -1869,7 +1869,12 @@ public partial class MainWindow : Window
             reads,
             progressive,
             PaintOverviewProgress,
-            ShowOverviewCards,
+            built =>
+            {
+                /* A first load knows its count when the totals land. A reload has it now, and a count from before a server was disabled would name a missing one. */
+                if (!progressive) _overviewRegisteredCount = list.Count;
+                ShowOverviewCards(built);
+            },
             totals =>
             {
                 /* Fleet-wide NOC roll-up above the cards — the cross-server totals SQL aggregate (the read only
@@ -1922,7 +1927,7 @@ public partial class MainWindow : Window
         FleetStillReadingText.Visibility = stillReading ? Visibility.Visible : Visibility.Collapsed;
         var notRead = FleetNotReadText.Text.Length > 0;
         FleetNotReadText.Visibility = notRead ? Visibility.Visible : Visibility.Collapsed;
-        FleetUnknownStatusText.Visibility = rollup.UnknownCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        FleetUnknownStatusText.Visibility = rollup.UnreportedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup, stillReading, notRead) ? Visibility.Visible : Visibility.Collapsed;
     }
 
