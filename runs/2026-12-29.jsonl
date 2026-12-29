@@ -70,3 +70,4 @@
 {"kind":"classes","run_id":52460616634,"attempt":1,"created_at":"2026-12-29T05:58:59Z","classes_ran":null,"skipped_artifacts":0}
 {"run_id":52461658210,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"79d49a4ae36ece41695306f365439914d912e4e9","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-29T06:06:48Z","finished_at":"2026-12-29T06:15:06Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"kind":"classes","run_id":52461658210,"attempt":1,"created_at":"2026-12-29T06:06:48Z","classes_ran":null,"skipped_artifacts":0}
+{"run_id":52461822678,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/13996-lite-inventory-servers","head_sha":"82c9ae787a0b7878034818cee5b0ec2840db9d24","pr":14002,"fork":false,"conclusion":"success","created_at":"2026-12-29T06:08:01Z","finished_at":"2026-12-29T06:16:24Z","failed_jobs":[],"failed":[],"logs":"none"}
