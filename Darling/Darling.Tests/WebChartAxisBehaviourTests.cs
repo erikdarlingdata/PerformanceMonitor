@@ -530,7 +530,7 @@ public sealed class WebChartAxisBehaviourTests
     private static JsonElement Pie(string name) => Run().GetProperty("pie").GetProperty(name);
 
     /// <summary>#13995: a pie with as many rows as its Top N names the top N, in the center and as the whole of each percent. With fewer rows
-    /// it is a total, and with no Top N it is only what is listed.</summary>
+    /// it is a total.</summary>
     [Fact]
     public void APieCutToTopN_NamesTheTopN_AndAShorterOneSaysTotal()
     {
@@ -541,10 +541,6 @@ public sealed class WebChartAxisBehaviourTests
         var shorter = Pie("short");
         Assert.Equal("total", Assert.Single(Strings(shorter.GetProperty("label"))));
         Assert.All(Strings(shorter.GetProperty("slices")), s => Assert.EndsWith("(50%)", s));
-
-        var unknown = Pie("noTopN");
-        Assert.Equal("listed rows", Assert.Single(Strings(unknown.GetProperty("label"))));
-        Assert.All(Strings(unknown.GetProperty("slices")), s => Assert.EndsWith("(50% of the listed rows)", s));
     }
 
     /// <summary>#13995: the "Other" wedge says that it pools listed rows.</summary>
@@ -565,5 +561,6 @@ public sealed class WebChartAxisBehaviourTests
         Assert.DoesNotContain(Strings(pie.GetProperty("slices")), s => s.Contains('%'));
         Assert.Equal("Other (4), pools 4 listed rows", Strings(pie.GetProperty("slices"))[^1]);
         Assert.Equal("", Strings(pie.GetProperty("legend"))[^1]);
+        Assert.Equal("no total", Assert.Single(Strings(Pie("fewAverages").GetProperty("label"))));
     }
 }

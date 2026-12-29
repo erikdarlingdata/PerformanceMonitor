@@ -242,7 +242,7 @@ const composedPie = (n, topN, additive) => {
 out.pie = {
   full: composedPie(4, 4),
   short: composedPie(2, 4),
-  noTopN: composedPie(2, null),
+  fewAverages: composedPie(2, 4, false),
   pooled: composedPie(12, 20),
   averages: composedPie(12, 12, false),
 };

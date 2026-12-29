@@ -1066,7 +1066,7 @@ export function renderPieChart(spec) {
   const { items, formatValue = (v) => String(v), onSelect = null, topN = null, additive = true } = spec;
   /* As many rows as the limit: more may exist, or the list may be exactly that long, and "top N" is true of both. */
   const cut = topN != null && (items || []).length >= topN;
-  const share = cut ? ` of the top ${topN}` : topN == null ? " of the listed rows" : "";
+  const share = cut ? ` of the top ${topN}` : "";
   const rows = (items || [])
     .filter((d) => d && d.value != null && !isNaN(d.value) && Number(d.value) > 0)
     .map((d) => ({ label: d.label == null || d.label === "" ? "—" : String(d.label), value: Number(d.value), color: d.color, drill: d.drill || null }));
@@ -1115,7 +1115,7 @@ export function renderPieChart(spec) {
     root.appendChild(centerTotal);
   }
   const centerLabel = svg("text", { class: "pie-center-label", x: cx, y: cy + 14, "text-anchor": "middle" });
-  centerLabel.textContent = cut ? `top ${topN}` : !additive ? "no total" : topN == null ? "listed rows" : "total";
+  centerLabel.textContent = cut ? `top ${topN}` : additive ? "total" : "no total";
   root.appendChild(centerLabel);
 
   const legend = el(
