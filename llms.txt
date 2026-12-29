@@ -13,6 +13,7 @@
 
 ## Documentation
 
+- [Documentation site](https://erikdarlingdata.github.io/PerformanceMonitor/): These pages as a searchable website
 - [README](https://github.com/erikdarlingdata/PerformanceMonitor/blob/main/README.md): Overview, quick start for Lite and Darling, and links to the detail pages
 - [Detail pages](https://github.com/erikdarlingdata/PerformanceMonitor/tree/main/docs): Edition comparison, Lite guide and collector reference, permissions, authentication, alert configuration, MCP server setup, and troubleshooting
 - [Darling operator guide](https://github.com/erikdarlingdata/PerformanceMonitor/blob/main/Darling/README.md): Installing and configuring the Darling service, its store, PostgreSQL targets, and its MCP tools
