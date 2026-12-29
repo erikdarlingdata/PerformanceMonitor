@@ -116,12 +116,14 @@ public partial class FinOpsTab : UserControl
     public FinOpsTab()
     {
         IsShown = () => IsVisible;
-        _pageReads = new ShownPageReads(load => IsShown() && (!LoadPanels.TryGetValue(load, out var panel) || IsOnOpenPage(panel)));
+        _pageReads = new ShownPageReads(load => IsShown() && IsOnOpenPage(load));
         InitializeComponent();
         /* WPF opens the first page only at the first layout, which is after the first show has asked for its loads. */
         FinOpsSubTabControl.SelectedIndex = 0;
         /* The analysis' own empty message covers both grids, so the detail grid adds none of its own. */
         PerformanceMonitor.Ui.EmptyState.SetText(IndexAnalysisDetailGrid, "");
+        /* #12805: this grid has no time window, and the panel's own sentence is the one empty message. */
+        PerformanceMonitor.Ui.EmptyState.SetText(RecommendationsDataGrid, "");
         BindStorageCount(_storageLevel);
         ((System.Collections.Specialized.INotifyCollectionChanged)ServerInventoryDataGrid.Items).CollectionChanged += (_, _) => ShowHardwareNoteColumnWhenAnyRowHasANote();
         ShowHardwareNoteColumnWhenAnyRowHasANote();
@@ -556,8 +558,6 @@ public partial class FinOpsTab : UserControl
             }
             var (data, skippedNote, failures) = read!.Value;
             var note = failures.NoteWith(skippedNote);
-            /* #12805: this grid has no time window, and the panel's own sentence is the one empty message. */
-            PerformanceMonitor.Ui.EmptyState.SetText(RecommendationsDataGrid, "");
             _recommendationsFilterMgr!.UpdateData(data);
             /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
             RecommendationsSecondaryNoteText.Text = note ?? "";
@@ -963,6 +963,12 @@ public partial class FinOpsTab : UserControl
         StopHiddenReads();
         _pageReads.RunOwed();
     }
+
+    /// <summary>The same for the panel <paramref name="load"/> fills. The Server Inventory's overlay is not in <see cref="LoadPanels"/>,
+    /// whose loads a server pick clears: it lists every server.</summary>
+    private bool IsOnOpenPage(string load) =>
+        load == nameof(ReReadServerInventoryOverlayAsync) ? IsOnOpenPage(ServerInventoryDataGrid)
+        : !LoadPanels.TryGetValue(load, out var panel) || IsOnOpenPage(panel);
 
     /// <summary>True for a panel of the page that is open in the tab, also while the whole tab is hidden.</summary>
     private bool IsOnOpenPage(FrameworkElement panel)

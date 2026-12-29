@@ -874,6 +874,32 @@ public sealed class FinOpsFailedReadTests
         await ReadsEndAsync(tab);
     });
 
+    /// <summary>#13973: the first show asks for the Server Inventory's collected figures, which read the whole fleet. They wait until
+    /// that page is opened, and are read once.</summary>
+    [Fact]
+    public void TheServerInventoryOverlay_ReadsWhenItsPageIsOpened() => WithTab(async tab =>
+    {
+        PickFirstOfTwo(tab);
+        tab.IsShown = () => true;
+        Set(tab, "_serverInventoryCache", new List<ServerPropertyRow>());
+        Set(tab, "_firstShowPending", false);
+        Set(tab, "_lastPerServerLoadUtc", DateTime.UtcNow);
+        object? OverlayReadAt() => typeof(FinOpsTab).GetField("_inventoryOverlayReadStartedUtc", Private)!.GetValue(tab);
+
+        Call(tab, "OnShownOrHidden");
+        Assert.Null(OverlayReadAt());
+
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        var read = OverlayReadAt();
+        Assert.NotNull(read);
+        await ReadsEndAsync(tab);
+
+        OpenPageOf(tab, "ApplicationConnectionsDataGrid");
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        Assert.Equal(read, OverlayReadAt());
+        await ReadsEndAsync(tab);
+    });
+
     /// <summary>Opens the FinOps page that holds <paramref name="panel"/>, as a click on its header does.</summary>
     private static void OpenPageOf(FinOpsTab tab, string panel)
     {
