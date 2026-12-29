@@ -100,6 +100,7 @@ One monitored server judges each distributed group, so a link that two servers b
 | [MCP server](docs/mcp-server.md) | Setup, the tool list and the Lite investigation tools for AI analysis |
 | [Authentication](docs/authentication.md) | Authentication types and credential profiles |
 | [Permissions](docs/permissions.md) | Grants for on-premises, Azure, AWS RDS, and Google Cloud SQL. The optional agent remediation login is in [Agent dispatch](docs/darling-agent-dispatch.md#the-remediation-login) |
+| [Trust boundaries](docs/trust-boundaries.md) | Each surface that takes outside input, who reaches it, the check that stands there, and what it does not stop |
 | [Platform notes](docs/platform-notes.md) | Configuration for AWS RDS, Aurora, Azure, Google Cloud SQL and AlloyDB |
 | [Performance impact](docs/performance-impact.md) | Load on monitored servers, and local resources for Lite |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems for Lite and Darling |
