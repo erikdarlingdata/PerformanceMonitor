@@ -458,5 +458,14 @@ out.edge = {
   endValueNow: byClass(edgeRoot, "slicer-handle-end")[0].attrs["aria-valuenow"],
 };
 
+/* 23. #13985: with a database picked, a strip whose read cannot take the filter carries the scope mark in its head. */
+const stripScopes = async (server, databases) => {
+  modules.util.setActiveDatabaseFilter({ server, databases });
+  const scoped = await draw(ctxOf(), "blocking", server);
+  modules.util.setActiveDatabaseFilter(null);
+  return byClass(scoped, "slicer").map((n) => byClass(n, "db-scope").map((c) => c.dataset.dbScope).join(","));
+};
+out.stripScopes = { picked: await stripScopes("s1", ["db1"]), none: await stripScopes("s2", []) };
+
 console.log(JSON.stringify(out));
 process.exit(0);
