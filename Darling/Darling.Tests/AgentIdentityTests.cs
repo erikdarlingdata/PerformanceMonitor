@@ -200,8 +200,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 
         var fleetMark = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
         var owner = new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner");
-        await CaptureAsync(connection, fleetMark, Start, ct, Login, Reader, owner);
-        await CaptureAsync(connection, fleetMark, Start.AddHours(1), ct, Login, owner, new AgentGrant(AgentGrant.Unread, "hr"));
+        var hidden = new AgentGrant(AgentGrant.Unread, "hr");
+        await CaptureAsync(connection, fleetMark, Start, ct, Login, Reader, owner, hidden);
+        await CaptureAsync(connection, fleetMark, Start.AddHours(1), ct, Login, owner, hidden);
 
         /* One grant fits: the administrative one is listed and the count still says two. */
         var held = Assert.Single((await ReadAsync(limit: 1))["identities"]!.AsArray())!;

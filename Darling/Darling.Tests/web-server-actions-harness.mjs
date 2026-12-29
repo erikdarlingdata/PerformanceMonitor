@@ -55,7 +55,7 @@ try {
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   fs.writeFileSync(path.join(scratch, "panels.js"),
     'import { el } from "./util.js";\n' +
-    'export const VIZ = { table(data, opts) { const rows = data[opts.rowsKey]; const col = opts.columns.find((c) => c.key === "change");\n' +
+    'export const VIZ = { table(data, opts) { const rows = data[opts.rowsKey]; (globalThis.drawn ||= {})[opts.rowsKey] = rows; const col = opts.columns.find((c) => c.key === "change" && c.render);\n' +
     '  return el("div", { class: "stub-table" }, rows.map((r) => el("div", { class: "stub-row", "data-key": r.action_key }, col ? [col.render(r)] : []))); } };\n');
   fs.writeFileSync(path.join(scratch, "pages", "admin.js"), "export const unused = 1;\n");
 
@@ -143,13 +143,10 @@ try {
       };
       return { status: 200, ok: true, text: async () => JSON.stringify(body), headers: { get: () => "application/json" } };
     };
-    fs.writeFileSync(path.join(scratch, "panels.js"),
-      'export const drawn = {};\nexport const VIZ = { table(data, opts) { drawn[opts.rowsKey] = data[opts.rowsKey]; return document.createElement("table"); } };\n');
     const page = await import(pathToFileURL(path.join(scratch, "pages", "admin-agent-identities.js")).href);
-    const { drawn } = await import(pathToFileURL(path.join(scratch, "panels.js")).href);
     const tab = { ...ctx, repaint: () => page.buildAgentIdentities(body, ++generation, tab) };
     await tab.repaint();
-    out.drawn = JSON.parse(JSON.stringify(drawn));
+    out.drawn = JSON.parse(JSON.stringify(globalThis.drawn));
     out.cut = strips().join(" ");
     const select = body.every((n) => n.tag === "select")[0];
     select.value = "7";
