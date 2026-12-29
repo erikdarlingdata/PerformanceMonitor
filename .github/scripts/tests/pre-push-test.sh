@@ -264,6 +264,24 @@ check cs "both projects built" $([ "$(grep -c '^build ' "$calls")" -eq 2 ]; echo
 check cs "the Guard stage ran in both suites" $(grep -c -- '^[a-z]* -trait Stage=Guard' "$calls" | grep -qx 2; echo $?)
 g checkout -q "$main_br"
 
+# 3d2. #14051: a changed declaration selects the classes that name it, not those that name a call or a word of a text in its body
+dev_was=$(g rev-parse origin/dev)
+g checkout -q -b body-names origin/dev && mkdir -p "$repo/Darling/Product"
+for c in 'NamesMethodTests LabelOf(r)' 'NamesAttributedTests MarkedOf(r)' 'NamesConstantTests InsertText' 'NamesCallTests r.TextAt(1)' 'NamesTableTests "sample_rows"'; do
+  printf 'namespace Darling.Tests;\npublic class %s\n{ object o = %s; }\n' "${c%% *}" "${c#* }" > "$repo/Darling/Darling.Tests/${c%% *}.cs"
+done
+g add -A && g commit -qm tests && g update-ref refs/remotes/origin/dev HEAD
+{ echo 'public static string LabelOf(Reader reader) => reader.TextAt(0);'
+  echo '[Obsolete("x", DiagnosticId = "Y")] public static string MarkedOf(Reader reader) { return ""; }'
+  echo 'private const string InsertText = "INSERT INTO sample_rows (sample_id) VALUES (1)";'; } > "$repo/Darling/Product/Sample.cs"
+g add -A && g commit -qm product
+run_gate bodynames '{"full": false, "selected": {"darling": ["AlphaTests"], "lite": ["BetaTests"]}}' \
+  '["Darling.Tests.AlphaTests", "Darling.Tests.NamesMethodTests", "Darling.Tests.NamesAttributedTests", "Darling.Tests.NamesConstantTests", "Darling.Tests.NamesCallTests", "Darling.Tests.NamesTableTests"]' "$list_l" --skip-build
+ran=$(grep '^darling -class ' "$calls" | grep -oE 'Names[A-Za-z]+Tests' | sort | tr '\n' ' ')
+check bodynames "the three declared names select their classes, the call and the table do not (ran: $ran)" $([ "$ran" = 'NamesAttributedTests NamesConstantTests NamesMethodTests ' ]; echo $?)
+g update-ref refs/remotes/origin/dev "$dev_was"
+g checkout -q "$main_br"
+
 # 3e. #11366: the map was wanted (no --no-map) and none could be used (the fake gh has no login, the cache is empty): a diff of
 # more than tests and documents ends in GATE STOP, not GATE GREEN on the symbol set alone. The Guard stage still ran and a red in it
 # wins; a diff of documents only, or of test files only, stays GATE GREEN; --no-map is the caller's own choice (nomapcode above)

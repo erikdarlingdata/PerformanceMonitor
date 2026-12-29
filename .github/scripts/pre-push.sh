@@ -211,11 +211,13 @@ STOP='public|private|protected|internal|static|const|readonly|override|virtual|a
 # public or internal member still selects the classes that use it. Product files keep every modifier.
 MOD='public|private|protected|internal|static|const|readonly|override|virtual|abstract|sealed|async|partial|record|class|enum|interface|struct|event|delegate|function|export'
 diff_lines() { grep -E '^[+-][^+-]' "$1" | sed 's/^[+-]//'; grep -E '^@@' "$1" | sed -E 's/^@@[^@]*@@ ?//'; }
+# #14051: the names come from the declaration, not from its body on the same line: a call after `=>` or a word of a SQL text after `=` declares nothing.
+declared_part() { sed -E 's/^[[:space:]]*(\[[^]]*\][[:space:]]*)*//; s/=>.*$/=>/; s/([^=!<>])=([^=>].*)?$/\1=/'; }
 git diff --no-renames -U0 "$base" HEAD -- '*.cs' '*.js' '*.xaml' ':!Darling/Darling.Tests' ':!Lite.Tests' > "$SCRATCH/diff.txt"
 git diff --no-renames -U0 "$base" HEAD -- 'Darling/Darling.Tests/*.cs' 'Lite.Tests/*.cs' > "$SCRATCH/diff-tests.txt"
 { diff_lines "$SCRATCH/diff.txt"; diff_lines "$SCRATCH/diff-tests.txt" | grep -vE "^\s*(\[[^]]*\]\s*)*(($MOD)\s+)*private\b"; } \
   | grep -vE '^\s*(//|\*|/\*)' \
-  | grep -E "^\s*(\[[^]]*\]\s*)*($MOD)\b" \
+  | grep -E "^\s*(\[[^]]*\]\s*)*($MOD)\b" | declared_part \
   | grep -oE '\b[A-Za-z_][A-Za-z0-9_]*\s*(\(|\{|=|;|=>|<[A-Za-z0-9_, ]*>\s*\()' | sed -E 's/\s*(\(|\{|=|;|=>|<.*)$//' \
   | grep -vE "^($STOP)$" | grep -E '^.{4,}$' > "$SCRATCH/names.txt"
 git diff --no-renames --name-only --diff-filter=A "$base" HEAD -- '*.cs' | sed -E 's#.*/##; s/\.xaml\.cs$//; s/\.cs$//' >> "$SCRATCH/names.txt"
