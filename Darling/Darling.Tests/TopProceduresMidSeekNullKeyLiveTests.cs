@@ -12,8 +12,10 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -323,6 +325,80 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
                 }
             });
 
+    /// <summary>#14024: a batch stored after the winners are ranked and before their rows are read changes neither the page's order nor its sums.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABatchStoredBetweenTheTwoStatements_IsNotInThePage(bool tagFilter)
+    {
+        using var log = new BeforeWideStatement();
+        await WithMidStoreAsync(
+            [],
+            async (source, start, end, ct) =>
+            {
+                await PlanMidAsync(source, start, end, ct);
+                log.Run = () =>
+                {
+                    using var late = source.CreateCommand($"""
+                        INSERT INTO collect.procedure_stats
+                            (collection_id, collection_time, server_id, server_name, database_name, schema_name, object_name, object_type,
+                             delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
+                        VALUES (9000, timestamp '{end.AddHours(-6):yyyy-MM-dd HH:mm:ss}', {ServerId}, '{ServerName}', 'Sales', 'dbo', 'usp_Anchor', 'P', 1, 5000, 5000, 300)
+                        """);
+                    late.ExecuteNonQuery();
+                };
+
+                var tags = tagFilter ? new QueryTagFilter([], Untagged: true, Unknown: false, Requested: null) : null;
+                var result = await DarlingDataReader.GetTopProceduresByCpuRoutedAsync(
+                    source, ServerId, start, end, Top, DatabaseFilter.All, TopRanking.Cpu, ct, tags: tags);
+
+                Assert.True(result.ServedByHourlyMid);
+                Assert.Null(log.Run);
+                Assert.Equal([("usp_Keyed", 1200L), ("usp_Anchor", 10L)], result.Rows.Select(r => (r.ObjectName, r.TotalCpuUs)));
+            },
+            loggerFactory: log);
+    }
+
+    /// <summary>#14024: a read that has used its deadline up ends as a timeout and starts no further statement.</summary>
+    [Fact]
+    public void AReadWithNoSecondsLeft_TimesOut()
+    {
+        Assert.Equal(1, DarlingDataReader.ReadSecondsLeft(TimeSpan.FromSeconds(McpCommandDeadlines.ReadSeconds - 1)));
+        Assert.Throws<TimeoutException>(() => DarlingDataReader.ReadSecondsLeft(TimeSpan.FromSeconds(McpCommandDeadlines.ReadSeconds)));
+    }
+
+    /// <summary>Runs <see cref="Run"/> once, right before the driver sends the wide statement.</summary>
+    private sealed class BeforeWideStatement : ILoggerFactory, ILogger
+    {
+        private static readonly string s_wide = DarlingDataReader.BuildProceduresMidSeekWideSql(hasUnnamedWinner: false);
+
+        public Action? Run { get; set; }
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+        }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Debug;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (Run is { } run && formatter(state, exception) is var message
+                && message.StartsWith("Executing command:", StringComparison.Ordinal) && message.Contains(s_wide, StringComparison.Ordinal))
+            {
+                Run = null;
+                run();
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
     /// <summary>Compresses the chunk that holds <paramref name="at"/>.</summary>
     private static async Task CompressChunkAsync(NpgsqlConnection connection, DateTime at, CancellationToken ct)
     {
@@ -337,7 +413,7 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
     }
 
     /// <summary>Each columnar scan's rows handed on and compressed batches opened.</summary>
-    private static IEnumerable<(double Rows, double Batches)> ColumnarScans(JsonElement node)
+    internal static IEnumerable<(double Rows, double Batches)> ColumnarScans(JsonElement node)
     {
         static double Rows(JsonElement n) => n.GetProperty("Actual Rows").GetDouble() * n.GetProperty("Actual Loops").GetDouble();
         var children = node.TryGetProperty("Plans", out var plans) ? plans.EnumerateArray().ToList() : [];
@@ -423,7 +499,8 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
     /// seeded hours, and runs the body with a fresh data source (coverage is cached per data source) and the window.
     /// </summary>
     private static async Task WithMidStoreAsync(
-        Seed[] extra, Func<NpgsqlDataSource, DateTime, DateTime, CancellationToken, Task> body, string? searchPath = null, int hours = 48)
+        Seed[] extra, Func<NpgsqlDataSource, DateTime, DateTime, CancellationToken, Task> body, string? searchPath = null, int hours = 48,
+        ILoggerFactory? loggerFactory = null)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -467,7 +544,7 @@ public sealed class TopProceduresMidSeekNullKeyLiveTests
                 connectionString.SearchPath = searchPath;
             }
 
-            await using var source = NpgsqlDataSource.Create(connectionString.ConnectionString);
+            await using var source = new NpgsqlDataSourceBuilder(connectionString.ConnectionString).UseLoggerFactory(loggerFactory).Build();
             await body(source, start, end, ct);
             bodySucceeded = true;
         }

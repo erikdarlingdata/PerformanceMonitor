@@ -618,7 +618,7 @@ internal static partial class DarlingDataReader
                for each one. A tag filter joins more tables, so it keeps the planner's choice. */
             midRead = ReadTopProcedureRowsAsync(
                 postgres, midSql, serverId, startUtc, endUtc, top, databases, mid, clock, midScope.Token, seekFrom, keys,
-                prefetchHeap: seekFrom is not null && tags is not { Active: true });
+                prefetchHeap: tags is not { Active: true });
             if (await holeCheck)
             {
                 return (clock, await midRead);
@@ -750,19 +750,19 @@ internal static partial class DarlingDataReader
     }
 
     /// <summary>Runs a top-procedures statement (<see cref="TopProceduresSql"/>, or the mid route's) and reads its rows. The mid's
-    /// two hours bind at $7 and $8. With <paramref name="seekFrom"/> the statement names the winners, and the wide pass over them follows on the same
-    /// connection settings, within the one read deadline (#14024).</summary>
+    /// two hours bind at $7 and $8. With <paramref name="seekFrom"/> the statement names the winners, and the wide pass over them follows in the same
+    /// snapshot, so a batch stored between the two cannot reorder the page, and within the one read deadline (#14024).</summary>
     private static async Task<List<TopProcedureRow>> ReadTopProcedureRowsAsync(
         NpgsqlDataSource postgres, string sql, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
         HourlyMid? mid, ServerClock clock, CancellationToken cancellationToken, DateTime? seekFrom = null, TopKeyFilter? keys = null,
         bool prefetchHeap = false)
     {
         var elapsed = Stopwatch.StartNew();
-        await using var scope = prefetchHeap
-            ? await CollectionHealthRollupSupport.OpenPrefetchedHeapReadAsync(postgres, McpCommandDeadlines.ReadSeconds, cancellationToken)
-            : null;
+        await using var scope = seekFrom is null
+            ? null
+            : await CollectionHealthRollupSupport.OpenSnapshotReadAsync(postgres, prefetchHeap, McpCommandDeadlines.ReadSeconds, cancellationToken);
         await using var command = scope?.CreateCommand(sql) ?? postgres.CreateCommand(sql);
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.CommandTimeout = ReadSecondsLeft(elapsed.Elapsed);
         AddWindow(command, serverId, startUtc, endUtc);
         AddInt(command, top);
         AddDatabases(command, databases);
@@ -783,13 +783,20 @@ internal static partial class DarlingDataReader
 
             var wideSql = BuildProceduresMidSeekWideSql(winners.Any(w => w.Object is null));
             await using var wide = scope?.CreateCommand(wideSql) ?? postgres.CreateCommand(wideSql);
-            wide.CommandTimeout = Math.Max(1, McpCommandDeadlines.ReadSeconds - (int)elapsed.Elapsed.TotalSeconds);
+            wide.CommandTimeout = ReadSecondsLeft(elapsed.Elapsed);
             BindProceduresMidSeek(wide, serverId, startUtc, endUtc, databases, boundary, winners);
             return await ReadTopProcedureRowsAsync(wide, clock, keyed: false, cancellationToken);
         }
 
         keys?.Bind(command);
         return await ReadTopProcedureRowsAsync(command, clock, keyed: keys is not null, cancellationToken);
+    }
+
+    /// <summary>#14024: the whole seconds the next statement of a read may take after <paramref name="elapsed"/>. A read with none left ends as a timeout.</summary>
+    internal static int ReadSecondsLeft(TimeSpan elapsed)
+    {
+        var left = McpCommandDeadlines.ReadSeconds - (int)elapsed.TotalSeconds;
+        return left > 0 ? left : throw new TimeoutException($"The read ran past its {McpCommandDeadlines.ReadSeconds} s deadline.");
     }
 
     /// <summary>#14024: the names the winners' statement returns, in page order.</summary>
