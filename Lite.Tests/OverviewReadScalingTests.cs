@@ -40,8 +40,8 @@ public sealed class OverviewReadScalingTests : IDisposable
        history, as Darling's twin does on purpose (a collection_time bound would turn a module into "ad hoc" when the procedure_stats
        collector is disabled or failed for the window), so its READ_PARQUET scan and its WINDOW rows grow with the archive: 72,000
        rows with one archived day, 576,000 with eight, and 167 ms for the whole read at 30 archived days. It is exempt from the
-       two growth checks. It still fails above a third of the procedure_stats rows both stores hold: #6362's handle filter ranks
-       the handles of the page's groups (23,815 and 42,295 rows measured), a revert ranks every row (129,600 and 230,400). */
+       two growth checks. It still fails above a third of 16 days of procedure_stats rows: #6362's handle filter ranks only the
+       handles of the page's groups, a revert ranks every row of the two stores (144,000 and 244,800). */
     private const string TopQueriesRead = "top queries by CPU";
     private const long MaxTopQueriesWindowRows = Databases * SnapshotsPerDay * 16 / 3;
 
@@ -142,7 +142,7 @@ FROM slots, range(10) b(c) ORDER BY t;
     /// A store as the app leaves it after days of running: <see cref="HotDays"/> days in DuckDB and <paramref name="archivedDays"/>
     /// older days moved to Parquet by one real <c>ArchiveOldDataAsync</c> pass (the archive is one file per table). Rows are stamped from .NET UTC; DuckDB's <c>now()::TIMESTAMP</c> goes through the session time zone.
     /// </summary>
-    private async Task<LocalDataService> BuildStoreAsync(string name, int archivedDays, int hotDays = HotDays, int servers = 1)
+    private async Task<LocalDataService> BuildStoreAsync(string name, int archivedDays, int hotDays = HotDays, int servers = 1, string? beforeArchiveSql = null)
     {
         var dir = Path.Combine(_tempDir, name);
         var archiveDir = Path.Combine(dir, "archive");
@@ -164,6 +164,12 @@ FROM slots, range(10) b(c) ORDER BY t;
             for (var server = 2; server <= servers; server++)
             {
                 cmd.CommandText = $"INSERT INTO query_stats SELECT * REPLACE (collection_id + {server * 100_000_000L} AS collection_id, {server} AS server_id) FROM query_stats WHERE server_id = {ServerId}";
+                await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+
+            if (beforeArchiveSql != null)
+            {
+                cmd.CommandText = beforeArchiveSql;
                 await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
             }
         }
@@ -396,6 +402,22 @@ FROM slots, range(10) b(c) ORDER BY t;
         Assert.Equal(new[] { 1, 2, 3, 4 }, (await four.IdleCoveredServerIdsAsync(now, serverId: null)).Order().ToArray());
         Assert.NotEmpty(oneScans.Scans);
         Assert.Equal(oneScans.Scans.Count, fourScans.Scans.Count);
+    }
+
+    /// <summary>
+    /// A server with seven full days whose only old sample is archived and older than the coverage scan's window: the existence probe
+    /// answers for it from the archive.
+    /// </summary>
+    [Fact]
+    public async Task IdleCoverage_OldSampleOnlyInTheArchiveBeforeTheScan_IsFoundByTheProbe()
+    {
+        var today = DateTime.UtcNow.Date;
+        var gapStart = today.AddDays(-10).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var gapEnd = today.AddDays(-7).AddHours(12).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        var store = await BuildStoreAsync("p1", archivedDays: 10, hotDays: 3,
+            beforeArchiveSql: $"DELETE FROM query_stats WHERE collection_time >= TIMESTAMP '{gapStart}' AND collection_time < TIMESTAMP '{gapEnd}'");
+
+        Assert.Equal(new[] { ServerId }, (await store.IdleCoveredServerIdsAsync(today.AddHours(10), serverId: null)).ToArray());
     }
 
     /// <summary>
