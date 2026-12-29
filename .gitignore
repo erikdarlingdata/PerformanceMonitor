@@ -104,3 +104,7 @@ outbox/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Documentation site build
+site/
+.venv-docs/
