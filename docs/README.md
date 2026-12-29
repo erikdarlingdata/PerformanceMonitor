@@ -74,6 +74,7 @@ These pages are kept as history. They record the reasoning at the time. Do not f
 
 - [PostgreSQL alerting scoping note](design/postgres-alerting-design-note.md): why the PostgreSQL alert thresholds are constants.
 - [PostgreSQL blocking chains design note](design/postgres-blocking-design-note.md): how PostgreSQL blocking collection was designed and what building it changed.
+- [Agent audit design note](design/agent-audit-design-note.md): how to audit agents that hold their own logins on monitored servers, in three layers.
 
 ## Maintainers
 
