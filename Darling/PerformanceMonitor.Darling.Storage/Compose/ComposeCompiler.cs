@@ -2076,9 +2076,7 @@ public static class ComposeCompiler
 
         var rollup = $"SELECT {Head}{rollupPartials} FROM {schema}.{StampTable} AS f JOIN {servers} AS s ON s.server_id = f.server_id "
             + $"WHERE f.collection_time >= {wideStartParam} AND f.collection_time < {through} "
-            + $"AND EXISTS (SELECT 1 FROM {built} AS b WHERE b.server_id = f.server_id AND b.hour = date_trunc('hour', f.collection_time) AND b.built_seq = b.late_seq"
-            /* #14008: implied by the hour above. Without it the planner drives from the ledger's pairs of all kept hours and reads a server's window once per pair. */
-            + $" AND b.hour >= date_trunc('hour', {wideStartParam}) AND b.hour < {through})"
+            + $"AND EXISTS (SELECT 1 FROM {built} AS b WHERE b.server_id = f.server_id AND b.hour = date_trunc('hour', f.collection_time) AND b.built_seq = b.late_seq)"
             + scopeAndFilters;
 
         /* #7146: the fleet read. Arm 1 takes an hour's rows from the fleet table when NO pair of that hour is unfit for it, and from the
