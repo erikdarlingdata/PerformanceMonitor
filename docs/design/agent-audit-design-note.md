@@ -83,7 +83,7 @@ LEFT JOIN pg_catalog.pg_roles AS g
 WHERE r.rolname = ANY($1);
 ```
 
-Object grants come from the ACL columns of the catalogs, per database. Schemas are in `pg_namespace.nspacl`, tables, views and sequences in `pg_class.relacl`, columns in `pg_attribute.attacl`, functions in `pg_proc.proacl`, and the database in `pg_database.datacl`. The ACL filter covers the marked role, every role it is a member of through `pg_auth_members` to the end of the chain, and `public`. Each ACL is expanded with `aclexplode()` and filtered to the marked roles. `pg_default_acl` adds the defaults that new objects get.
+Object grants come from the ACL columns of the catalogs, per database. Schemas are in `pg_namespace.nspacl`, tables, views and sequences in `pg_class.relacl`, columns in `pg_attribute.attacl`, functions in `pg_proc.proacl`, and the database in `pg_database.datacl`. The ACL filter covers the marked role, every role it is a member of through `pg_auth_members` to the end of the chain, and `public`. Each ACL is expanded with `aclexplode()` before that filter. `pg_default_acl` adds the defaults that new objects get.
 
 The `information_schema` grant views are not a source. They show only grants that involve the current role, and they leave out schema USAGE. A snapshot built from them reads as empty when it is incomplete. The snapshot records when the monitoring role lacks the right to read a catalog. The diff can then tell an empty grant set from a blind spot.
 
@@ -103,7 +103,7 @@ The goal is a record of what each agent identity ran, at a cost that stays flat 
 
 #### SQL Server
 
-The service creates and owns a fifth event session beside the four that both editions already create. It captures completed batches and RPCs for the marked logins only, with the text, the app name, the host, the row count and the duration.
+Darling creates and owns one more event session, beside the four that both editions create and the schema change session that only Darling has. It captures completed batches and RPCs for the marked logins only, with the text, the app name, the host, the row count and the duration.
 
 ```sql
 CREATE EVENT SESSION
@@ -209,11 +209,11 @@ This is an extension of Darling, not a separate product. Every source in the tab
 
 - the identity list, with the suggestion query and the per-server or fleet scope
 - the snapshot collector, the daily diff and its three alerts
-- one event session template and its file reader, beside the four sessions both editions already create
+- one event session definition and its file reader, beside the sessions that exist today, with the code that creates, starts and drops it in each edition
 - the role filter on the statement stats deltas, the ACL snapshot reads and the log reader tag
 - an agent audit page in the Viewer and the web dashboard, and a read-only MCP tool group with the same data
 
-Lite gets Layer 1 and the SQL Server half of Layer 2. Lite creates the same four event sessions through the shared collectors code, so the agent activity session is shared work with no Lite-only part. Lite stores SQL Server collectors only, so every PostgreSQL part waits on PostgreSQL targets in Lite, which is its own issue.
+Lite gets Layer 1 and the SQL Server half of Layer 2. The session definition and the parser can be shared. Lite needs its own code to create, start and drop the session, a DuckDB table, a collector schedule entry, a page and an MCP tool. Lite stores SQL Server collectors only, so every PostgreSQL part waits on PostgreSQL targets in Lite, which is its own issue.
 
 ## Limits to state in the docs
 
