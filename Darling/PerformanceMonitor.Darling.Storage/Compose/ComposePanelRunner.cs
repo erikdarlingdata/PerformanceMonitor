@@ -491,8 +491,9 @@ internal static class ComposePanelRunner
            run_custom_view_panel) get it, because it lives in the shared body. Fails open: no built day, or a fault in
            the lookup, never refuses. The range passed is the one the wide table is read for. */
         DateTime? stampThrough = null;
-        /* #14008: a window that reads the table only for its filter would else read raw, which holds more rows, so the guard never refuses it. */
-        var guardMayRefuse = QueryStoreIntervalWide.MayReadTable(start, end, ComposeQueryStoreWideMinWindow);
+        /* #14008: a window that reads the table only for its filter would else read raw, which holds more rows, so the guard never refuses it.
+           Where the rollup is the fallback, a refusal costs nothing, so the guard always runs. */
+        var guardMayRefuse = ageRoute.IsCagg || QueryStoreIntervalWide.MayReadTable(start, end, ComposeQueryStoreWideMinWindow);
         if (queryStoreWideEligible)
         {
             var countedStart = wideResolution.WideStart is { } wideReadStart && wideReadStart > start ? wideReadStart : start;
@@ -938,7 +939,7 @@ internal static class ComposePanelRunner
     internal static readonly TimeSpan ComposeQueryStoreWideMinWindow = QueryStoreIntervalWide.GridWideMinWindow;
 
     /// <summary>#14008: the same limit for a panel whose filter makes the raw dedupe read its window twice
-    /// (<see cref="ComposeCompiler.RestrictsQueryStoreDedupe"/>). The checks cost less than that second read from an hour on.</summary>
+    /// (<see cref="ComposeCompiler.RestrictsQueryStoreDedupe"/>). For such a panel the interval table is the faster read from an hour on.</summary>
     internal static readonly TimeSpan ComposeQueryStoreFilteredWideMinWindow = TimeSpan.FromHours(1);
 
     /// <summary>#9960: whether the relation named by <c>$1</c> exists, for the hour ledger guard's sample-count form.</summary>
@@ -986,7 +987,8 @@ internal static class ComposePanelRunner
                 return default;
             }
 
-            /* The eligibility checks and the group-member count below see the enabled servers only. */
+            /* The checks and the group-member count below see the enabled servers, and a disabled one only while raw holds rows of it in the window. */
+            var disabledServers = new List<(int Id, string Name)>();
             await using (var servers = new NpgsqlCommand(QueryStoreWideServerIdsSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds })
             {
                 servers.Parameters.Add(new NpgsqlParameter
@@ -997,11 +999,14 @@ internal static class ComposePanelRunner
                 await using var reader = await servers.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    if (reader.GetBoolean(2))
-                    {
-                        wideServers.Add((reader.GetInt32(0), reader.GetString(1)));
-                    }
+                    (reader.GetBoolean(2) ? wideServers : disabledServers).Add((reader.GetInt32(0), reader.GetString(1)));
                 }
+            }
+
+            if (disabledServers.Count > 0)
+            {
+                var held = await ReadServersWithRawRowsAsync(connection, [.. disabledServers.Select(s => s.Id)], start, end, cancellationToken);
+                wideServers.AddRange(disabledServers.Where(s => held.Contains(s.Id)));
             }
 
             if (wideServers.Count == 0)
@@ -1099,8 +1104,7 @@ internal static class ComposePanelRunner
                 return default;
             }
 
-            /* A server in scope that is not enabled is not gated, and the all-wide text has always read its retained rows from the
-               interval table unchecked. The split keeps that: it is on the wide side, and costs the raw half nothing. */
+            /* A disabled server with no raw row in the window is not gated: the wide side reads what the interval table keeps of it. */
             IReadOnlyList<int>? rawServerIds = rawServers.Count > 0 ? rawServers : null;
 
             /* #13005: raw answers from the window's start only for the servers it still reaches there. */
@@ -1287,6 +1291,19 @@ internal static class ComposePanelRunner
     internal const string QueryStoreServerHasRowsSql =
         "SELECT EXISTS (SELECT 1 FROM collect.query_store_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3)";
 
+    /// <summary>#14008: which of the servers $1 hold a raw Query Store row in the window ($2 start, $3 end). One index probe per server that stops
+    /// at its first row.</summary>
+    internal const string QueryStoreServersWithRowsSql = """
+        SELECT s.server_id
+        FROM unnest($1::integer[]) AS s(server_id)
+        CROSS JOIN LATERAL (
+            SELECT 1
+            FROM collect.query_store_stats AS q
+            WHERE q.server_id = s.server_id AND q.collection_time >= $2 AND q.collection_time <= $3
+            LIMIT 1
+        ) AS held
+        """;
+
     /// <summary>#13005: which of the servers $1 hold a raw Query Store row at or before the window's start $2. One index probe per server that
     /// stops at its first row. Read only on a store with no chunk floor.</summary>
     internal const string QueryStoreRawReachesStartSql = """
@@ -1350,6 +1367,23 @@ internal static class ComposePanelRunner
         }
 
         return covered;
+    }
+
+    private static async Task<HashSet<int>> ReadServersWithRawRowsAsync(
+        NpgsqlConnection connection, int[] serverIds, DateTime start, DateTime end, System.Threading.CancellationToken cancellationToken)
+    {
+        var held = new HashSet<int>();
+        await using var command = new NpgsqlCommand(QueryStoreServersWithRowsSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, Value = serverIds });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            held.Add(reader.GetInt32(0));
+        }
+
+        return held;
     }
 
     private static async Task<bool> QueryStoreServerHasRowsAsync(
