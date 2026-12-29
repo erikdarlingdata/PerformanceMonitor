@@ -975,6 +975,12 @@ public partial class MainWindow : Window
             }
         }
 
+        /* #14023: no next pass follows, so state still in memory is written now, without a time limit on the lock. */
+        if (_collectorService is { } collectorService)
+        {
+            await Task.Run(() => collectorService.SaveUnsavedCollectorStateAsync(lockBudget: null, CancellationToken.None));
+        }
+
         /* #5820: the sweep loop ends on _backgroundCts, cancelled above; a pass in flight gets the same five seconds. */
         if (_investigationSweepLoop != null)
         {

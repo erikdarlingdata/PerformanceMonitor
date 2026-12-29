@@ -1157,6 +1157,9 @@ RETURNING state_key";
             await conn.OpenAsync(cancellationToken);
             using var transaction = conn.BeginTransaction();
 
+            /* #14023: a hole or done mark still in memory goes in first, so the read below sees it and it cannot overwrite this change later. */
+            var unsaved = await WriteUnsavedStateAsync(conn, transaction, cancellationToken);
+
             async Task<string?> ReadAsync(string key)
             {
                 using var read = conn.CreateCommand();
@@ -1202,6 +1205,7 @@ RETURNING state_key";
             await WriteAsync(lostKey, lost, nextLost);
             await WriteAsync(holeKey, hole, nextHole);
             transaction.Commit();
+            ForgetSavedState(unsaved);
         }
         catch (Exception ex)
         {
