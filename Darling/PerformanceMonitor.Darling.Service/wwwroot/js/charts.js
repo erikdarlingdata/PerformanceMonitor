@@ -1059,8 +1059,8 @@ export function renderBarChart(spec) {
 /**
  * Render a RANKED donut chart into a returned `.chart` node (the compose "pie" viz). Slices beyond MAX_SLICES are
  * pooled into an "Other" wedge so a long tail stays legible; the center carries the sum of the listed rows, named by
- * what it covers (#13995: `topN` cuts the list). `additive` false (averages, extremes) draws no sum or percent. A legend with
- * per-slice values sits below. Slice/legend text is textContent-only (labels may be untrusted).
+ * what it covers (#13995: `topN` cuts the list). `additive` false (averages, extremes) draws no sum, percent or "Other", and a
+ * note counts the rows left out. A legend with per-slice values sits below. Slice/legend text is textContent-only (labels may be untrusted).
  */
 export function renderPieChart(spec) {
   const { items, formatValue = (v) => String(v), onSelect = null, topN = null, additive = true } = spec;
@@ -1074,8 +1074,8 @@ export function renderPieChart(spec) {
 
   /* Pool the long tail into "Other" so the donut never fans into unreadable slivers (the pooled wedge is a mix of
      categories, so it carries no drill — D6). */
-  let slices = rows;
-  if (rows.length > MAX_SLICES) {
+  let slices = additive ? rows : rows.slice(0, MAX_SLICES);
+  if (slices.length > MAX_SLICES) {
     const head = rows.slice(0, MAX_SLICES - 1);
     const tail = rows.slice(MAX_SLICES - 1);
     const otherValue = tail.reduce((sum, d) => sum + d.value, 0);
@@ -1100,8 +1100,7 @@ export function renderPieChart(spec) {
     const drillable = !!(onSelect && d.drill);
     const path = svg("path", { class: drillable ? "pie-slice drillable" : "pie-slice", d: donutArc(cx, cy, rOuter, rInner, angle, angle + sweep), fill: normalizeColor(d.color) });
     const title = svg("title");
-    /* A pooled wedge of averages or extremes has no value of its own. */
-    const figure = additive ? `, ${formatValue(d.value)} (${Math.round((d.value / total) * 100)}%${share})` : d.pooled ? "" : `, ${formatValue(d.value)}`;
+    const figure = `, ${formatValue(d.value)}` + (additive ? ` (${Math.round((d.value / total) * 100)}%${share})` : "");
     title.textContent = d.label + figure + (d.pooled ? `, pools ${d.pooled} listed rows` : "") + (drillable ? ", click to filter" : "");
     path.appendChild(title);
     if (drillable) path.addEventListener("click", () => onSelect(d.drill));
@@ -1115,7 +1114,8 @@ export function renderPieChart(spec) {
     root.appendChild(centerTotal);
   }
   const centerLabel = svg("text", { class: "pie-center-label", x: cx, y: cy + 14, "text-anchor": "middle" });
-  centerLabel.textContent = cut ? `top ${topN}` : additive ? "total" : "no total";
+  const leftOut = !additive && rows.length > slices.length;
+  centerLabel.textContent = leftOut ? `top ${slices.length}` : cut ? `top ${topN}` : additive ? "total" : "no total";
   root.appendChild(centerLabel);
 
   const legend = el(
@@ -1131,12 +1131,13 @@ export function renderPieChart(spec) {
       return el("span", props, [
         el("span", { class: "swatch dot", style: "background:" + normalizeColor(d.color) }),
         el("span", { text: d.label }),
-        el("span", { class: "leg-val", text: d.pooled && !additive ? "" : formatValue(d.value) }),
+        el("span", { class: "leg-val", text: formatValue(d.value) }),
       ]);
     })
   );
 
-  return el("div", { class: "chart chart-pie" }, [el("div", { class: "pie-wrap" }, [root]), legend]);
+  const note = leftOut ? [el("div", { class: "chart-note", text: `Showing the top ${slices.length} of ${rows.length}.` })] : [];
+  return el("div", { class: "chart chart-pie" }, [el("div", { class: "pie-wrap" }, [root]), legend, ...note]);
 }
 
 /**

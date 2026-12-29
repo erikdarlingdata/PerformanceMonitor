@@ -237,6 +237,7 @@ const composedPie = (n, topN, additive) => {
     label: texts("pie-center-label"),
     slices: find(holder, (node) => node.tag === "title").map((node) => node.textContent),
     legend: texts("leg-val"),
+    note: texts("chart-note"),
   };
 };
 out.pie = {

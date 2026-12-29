@@ -551,16 +551,18 @@ public sealed class WebChartAxisBehaviourTests
         Assert.EndsWith("pools 4 listed rows", other);
     }
 
-    /// <summary>#13995: averages do not add up, so the pie draws no sum, no percent and no value for the pooled wedge.</summary>
+    /// <summary>#13995: averages do not add up, so the pie draws no sum, no percent and no pooled wedge. A note counts the rows it leaves out.</summary>
     [Fact]
     public void APieOfAverages_DrawsNoSumAndNoPercent()
     {
         var pie = Pie("averages");
         Assert.Empty(Strings(pie.GetProperty("total")));
-        Assert.Equal("top 12", Assert.Single(Strings(pie.GetProperty("label"))));
+        Assert.Equal("top 9", Assert.Single(Strings(pie.GetProperty("label"))));
         Assert.DoesNotContain(Strings(pie.GetProperty("slices")), s => s.Contains('%'));
-        Assert.Equal("Other (4), pools 4 listed rows", Strings(pie.GetProperty("slices"))[^1]);
-        Assert.Equal("", Strings(pie.GetProperty("legend"))[^1]);
+        Assert.DoesNotContain(Strings(pie.GetProperty("slices")), s => s.StartsWith("Other", StringComparison.Ordinal));
+        Assert.Equal(9, Strings(pie.GetProperty("legend")).Length);
+        Assert.Contains("9 of 12", Assert.Single(Strings(pie.GetProperty("note"))), StringComparison.Ordinal);
+        Assert.Empty(Strings(Pie("fewAverages").GetProperty("note")));
         Assert.Equal("no total", Assert.Single(Strings(Pie("fewAverages").GetProperty("label"))));
     }
 }
