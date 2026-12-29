@@ -92,7 +92,8 @@ internal static class FinOpsServerInventory
 
     /// <summary>
     /// The inventory rows for <paramref name="servers"/>, in list order, with the counts behind the empty sentence. A server with
-    /// neither a live read nor a collected row is left out. A failing overlay marks its rows.
+    /// neither a live read nor a collected row is left out. A failing overlay marks its rows. The overlay read and the servers' reads
+    /// start together (#14010), and the rows are put together when all of them have ended.
     /// </summary>
     /// <param name="servers">The servers the monitor lists. Only these can produce a row.</param>
     /// <param name="readLive">One server's live properties (a network call to the monitored server).</param>
@@ -110,9 +111,9 @@ internal static class FinOpsServerInventory
         Func<ServerConnection, Task<ServerClock>>? readClock = null,
         Func<ServerConnection, ServerConnectionStatus?>? readStatus = null)
     {
-        var (fleetMetrics, overlayReadFailed) = await TryReadCollectedMetricsAsync(readCollectedMetrics);
+        var overlayRead = TryReadCollectedMetricsAsync(readCollectedMetrics);
 
-        var tasks = servers.Select(async server =>
+        var serverReads = Task.WhenAll(servers.Select(async server =>
         {
             ServerPropertyRow? item;
             try
@@ -123,7 +124,7 @@ internal static class FinOpsServerInventory
             {
                 AppLogger.Error("FinOps", $"Failed to query {server.DisplayName}: {ex.Message}", ex);
                 var (lastKnown, readFailed) = await ReadLastKnownAsync(server, readCollected, ex, readStatus?.Invoke(server));
-                if (lastKnown == null) return (Row: (ServerPropertyRow?)null, UnreadableId: readFailed ? server.Id : null);
+                if (lastKnown == null) return (Server: server, Row: (ServerPropertyRow?)null, UnreadableId: readFailed ? server.Id : null);
                 item = lastKnown;
             }
 
@@ -134,6 +135,18 @@ internal static class FinOpsServerInventory
             /* The row's own server's clock, guarded on its own (see StampClockAsync), so a failed read costs the row nothing else. */
             if (readClock != null) await StampClockAsync(item, server, readClock);
 
+            return (Server: server, Row: item, UnreadableId: (string?)null);
+        }));
+
+        /* Waits for both also when one throws, so a stopped page leaves no read whose failure nobody sees. */
+        await Task.WhenAll(overlayRead, serverReads);
+        var (fleetMetrics, overlayReadFailed) = await overlayRead;
+        var results = await serverReads;
+
+        foreach (var (server, item, _) in results)
+        {
+            if (item == null) continue;
+
             /* Step 2: lay this server's collected metrics from the fleet-wide read on top. Guarded on its
                own (see ApplyCollectedMetrics), so it cannot cost the row above its place. The row keeps the storage
                total its own read brought beside the overlay's, for a re-read whose overlay has none (see
@@ -141,11 +154,8 @@ internal static class FinOpsServerInventory
             item.OwnStorageTotalGb = item.StorageTotalGb;
             item.OverlayReadFailed = overlayReadFailed;
             ApplyCollectedMetrics(item, server, fleetMetrics);
+        }
 
-            return (Row: item, UnreadableId: (string?)null);
-        });
-
-        var results = await Task.WhenAll(tasks);
         return new InventoryBuild(
             results.Where(r => r.Row != null).Select(r => r.Row!).ToList(),
             ListedServers: results.Length,

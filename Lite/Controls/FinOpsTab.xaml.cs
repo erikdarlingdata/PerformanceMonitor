@@ -264,7 +264,17 @@ public partial class FinOpsTab : UserControl
         _serverInventoryFilterMgr!.UpdateData(rows.ToList());
         if (rows.Count == 0) NoServerInventoryMessage.Text = emptyText;
         NoServerInventoryMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        ServerInventoryCountIndicator.Text = rows.Count > 0 ? CountText.Plural(rows.Count, "server") : "";
+        ShowServerInventoryCount();
+    }
+
+    /// <summary>True while the newest whole load of the Server Inventory runs (#14010).</summary>
+    private bool _serverInventoryLoads;
+
+    /// <summary>The count line over the rows on screen, which says so while a load is about to replace them.</summary>
+    private void ShowServerInventoryCount()
+    {
+        var count = _serverInventoryFilterMgr?.UnfilteredRows?.Count ?? 0;
+        ServerInventoryCountIndicator.Text = count > 0 ? CountText.WithRefreshing(CountText.Plural(count, "server"), _serverInventoryLoads) : "";
     }
 
     private void PopulateServerSelector()
@@ -1317,7 +1327,7 @@ public partial class FinOpsTab : UserControl
         {
             _serverInventoryFilterMgr!.UpdateData(_serverInventoryCache);
             NoServerInventoryMessage.Visibility = _serverInventoryCache.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            ServerInventoryCountIndicator.Text = _serverInventoryCache.Count > 0 ? CountText.Plural(_serverInventoryCache.Count, "server") : "";
+            ShowServerInventoryCount();
             return;
         }
 
@@ -1325,6 +1335,8 @@ public partial class FinOpsTab : UserControl
         var gen = _loads.Claim(nameof(LoadServerInventoryAsync));
         _inventoryOverlayReadStartedUtc = DateTime.UtcNow;
         if (!InventoryShowsRows) ShowServerInventoryMessage(ReadPart.LoadingText);
+        _serverInventoryLoads = true;
+        ShowServerInventoryCount();
 
         try
         {
@@ -1391,6 +1403,15 @@ public partial class FinOpsTab : UserControl
             if (_loads.Superseded(nameof(LoadServerInventoryAsync), gen)) return;
             if (!InventoryShowsRows) ShowServerInventoryMessage(FinOpsServerInventoryText.ReadFailed);
             _pageReads.Owe(nameof(LoadServerInventoryAsync));
+        }
+        finally
+        {
+            /* However this load ended. One that a newer load replaced leaves the line to that one. */
+            if (!_loads.Superseded(nameof(LoadServerInventoryAsync), gen))
+            {
+                _serverInventoryLoads = false;
+                ShowServerInventoryCount();
+            }
         }
     }
 

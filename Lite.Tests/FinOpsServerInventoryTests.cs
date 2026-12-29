@@ -14,6 +14,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
@@ -136,6 +137,62 @@ public sealed class FinOpsServerInventoryTests : IDisposable
         Assert.Contains(log, l => l.Contains("[FinOps]", StringComparison.Ordinal)
             && l.Contains("planted overlay read failure", StringComparison.Ordinal)
             && l.Contains("overlay stays blank", StringComparison.Ordinal));
+    }
+
+    /// <summary>#14010: the servers are asked while the store read still runs, the last-known and clock reads included. The rows wait for that
+    /// read, keep the list's order and take its figures, or its failure.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheServersAreAsked_WhileTheOverlayReadRuns(bool overlayFails)
+    {
+        var offline = Server("inv-side-offline");
+        var healthy = Server("inv-side-healthy");
+        var overlay = new TaskCompletionSource<IReadOnlyDictionary<int, LocalDataService.ServerMetricsRow>>();
+        var asked = new List<string>();
+
+        var build = FinOpsServerInventory.BuildAsync(
+            new[] { offline, healthy },
+            server =>
+            {
+                asked.Add("live " + server.ServerName);
+                return server == offline ? throw new InvalidOperationException("planted live failure") : Live(server);
+            },
+            server =>
+            {
+                asked.Add("collected " + server.ServerName);
+                return Task.FromResult<ServerPropertiesRow?>(Collected());
+            },
+            () => overlay.Task,
+            server =>
+            {
+                asked.Add("clock " + server.ServerName);
+                return Task.FromResult(ServerClock.Resolve(null, 60));
+            });
+
+        Assert.Equal(
+            ["live inv-side-offline", "collected inv-side-offline", "clock inv-side-offline", "live inv-side-healthy", "clock inv-side-healthy"],
+            asked);
+        Assert.False(build.IsCompleted);
+
+        if (overlayFails)
+        {
+            overlay.SetException(new InvalidOperationException("planted overlay read failure"));
+        }
+        else
+        {
+            overlay.SetResult(new Dictionary<int, LocalDataService.ServerMetricsRow>
+            {
+                [IdOf(offline)] = new(AvgCpuPct: 11m, StorageTotalGb: 1m, IdleDbCount: 1, ProvisioningStatus: "right_sized"),
+                [IdOf(healthy)] = new(AvgCpuPct: 22m, StorageTotalGb: 2m, IdleDbCount: 2, ProvisioningStatus: "right_sized"),
+            });
+        }
+
+        var result = await build;
+        Assert.Equal(new[] { offline.DisplayName, healthy.DisplayName }, result.Rows.Select(r => r.ServerName));
+        Assert.Equal(overlayFails, result.OverlayReadFailed);
+        Assert.All(result.Rows, r => Assert.Equal(overlayFails, r.OverlayReadFailed));
+        Assert.Equal(overlayFails ? new decimal?[] { null, null } : new decimal?[] { 11m, 22m }, result.Rows.Select(r => r.AvgCpuPct));
     }
 
     /// <summary>A planted throw in the per-server merge leaves that overlay blank and logs it. The merge used

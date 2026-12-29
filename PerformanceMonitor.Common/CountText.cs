@@ -32,6 +32,11 @@ public static class CountText
     public static string Plural(int count, string singular, string plural) =>
         count == 1 ? $"1 {singular}" : $"{count.ToString("N0", CultureInfo.InvariantCulture)} {plural}";
 
+    /// <summary>A count line over rows that stay on screen while a load replaces them (#14010): "6 servers, refreshing..." while it runs. An
+    /// empty line stays empty, because a list without rows says on its own that it is loading.</summary>
+    public static string WithRefreshing(string count, bool refreshing) =>
+        refreshing && !string.IsNullOrEmpty(count) ? count + ", refreshing\u2026" : count;
+
     /// <summary>The <see cref="Plural(int, string)"/> form for a count the store returns as a 64-bit integer.</summary>
     public static string Plural(long count, string singular) => Plural(count, singular, singular + "s");
 

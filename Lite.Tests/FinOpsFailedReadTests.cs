@@ -1094,6 +1094,85 @@ public sealed class FinOpsFailedReadTests
         Assert.Equal("", ((TextBlock)tab.FindName("ServerInventoryCountIndicator")).Text);
     });
 
+    /// <summary>#14010: a load over rows says so in the count line until it ends: with an answer, stopped, failed, or with an answer that a newer
+    /// load makes void. A repaint from the cache starts no load, so it neither adds the word nor takes it from a load that runs.</summary>
+    [Fact]
+    public Task ALoadOverRows_SaysSoInTheCountLine_UntilItEnds() => WithInventoryAsync(async (tab, manager, servers) =>
+    {
+        const string Rest = "2 servers";
+        const string Running = "2 servers, refreshing\u2026";
+        var count = (TextBlock)tab.FindName("ServerInventoryCountIndicator");
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        var first = StartUpInventoryLoad(tab);
+        Assert.Equal("", count.Text);
+        await first;
+        Assert.Equal(Rest, count.Text);
+
+        var refresh = StartUpInventoryLoad(tab, forceRefresh: true);
+        Assert.Equal(Running, count.Text);
+        await StartUpInventoryLoad(tab);
+        Assert.Equal(Running, count.Text);
+        await refresh;
+        Assert.Equal(Rest, count.Text);
+        await StartUpInventoryLoad(tab);
+        Assert.Equal(Rest, count.Text);
+
+        /* The page is left, and the return loads again. */
+        var stopped = (Task)typeof(FinOpsTab).GetMethod("RefreshServerInventoryAsync", Private)!.Invoke(tab, null)!;
+        Assert.Equal(Running, count.Text);
+        OpenPageOf(tab, "ApplicationConnectionsDataGrid");
+        await stopped;
+        Assert.Equal(Rest, count.Text);
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        Assert.Equal(Running, count.Text);
+        await ReadsEndAsync(tab);
+        Assert.Equal(Rest, count.Text);
+
+        /* A newer load began, so the older one's end leaves the word. Then the newest one fails. */
+        var older = StartUpInventoryLoad(tab, forceRefresh: true);
+        var loads = typeof(FinOpsTab).GetField("_loads", Private)!.GetValue(tab)!;
+        loads.GetType().GetMethod("Claim", Private | BindingFlags.Public, [typeof(string)])!.Invoke(loads, ["LoadServerInventoryAsync"]);
+        await older;
+        Assert.Equal(Running, count.Text);
+        Func<int, ServerClock?> fail = _ => throw new InvalidOperationException("a load that fails");
+        Set(tab, "_openTabClock", fail);
+        await StartUpInventoryLoad(tab, forceRefresh: true);
+        Assert.Equal(Rest, count.Text);
+        Assert.Equal(["one", "two"], InventoryNames(tab));
+    });
+
+    /// <summary>#14010: a server list that changes during a load changes the count, and the line still says that the load runs. No row, no line.</summary>
+    [Fact]
+    public Task AServerListChangedDuringALoad_KeepsTheWordInTheCountLine() => WithInventoryAsync(async (tab, manager, servers) =>
+    {
+        var count = (TextBlock)tab.FindName("ServerInventoryCountIndicator");
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        await StartUpInventoryLoad(tab);
+
+        var refresh = StartUpInventoryLoad(tab, forceRefresh: true);
+        var renamed = servers[1].CopyForEdit();
+        renamed.DisplayName = "two renamed";
+        manager.UpdateServer(renamed);
+        tab.RefreshServerList();
+        Assert.Equal(["one", "two renamed"], InventoryNames(tab));
+        Assert.Equal("2 servers, refreshing\u2026", count.Text);
+        manager.DeleteServer(servers[0].Id);
+        tab.RefreshServerList();
+        Assert.Equal("1 server, refreshing\u2026", count.Text);
+        await refresh;
+        await ReadsEndAsync(tab);
+        Assert.Equal("1 server", count.Text);
+
+        refresh = StartUpInventoryLoad(tab, forceRefresh: true);
+        Assert.Equal("1 server, refreshing\u2026", count.Text);
+        manager.DeleteServer(servers[1].Id);
+        tab.RefreshServerList();
+        Assert.Equal("", count.Text);
+        await refresh;
+        await ReadsEndAsync(tab);
+        Assert.Equal("", count.Text);
+    });
+
     private static Task StartUpInventoryLoad(FinOpsTab tab, bool forceRefresh = false) =>
         (Task)typeof(FinOpsTab).GetMethod("LoadServerInventoryAsync", Private)!.Invoke(tab, [forceRefresh])!;
 
