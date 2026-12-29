@@ -252,7 +252,7 @@ VALUES (1, TIMESTAMP '{at}', 2, 'EdgeServer2', 'AppDb1', '0xHASH1', '0xHANDLE1',
     }
 
     /// <summary>A store whose io hourly starts on 15 January at 06:00, with the frozen interval hourly below it.</summary>
-    internal static RollupCoverage StitchedCoverage(string source, DateTime now)
+    internal static RollupCoverage StitchedCoverage(string source, DateTime now, IReadOnlyList<(DateTime From, DateTime To)>? unsettled = null)
     {
         var old = now.AddDays(-30).Date;
         var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
@@ -274,7 +274,7 @@ VALUES (1, TIMESTAMP '{at}', 2, 'EdgeServer2', 'AppDb1', '0xHASH1', '0xHANDLE1',
         return new RollupCoverage(
             floors, new Dictionary<string, DateTime>(StringComparer.Ordinal) { [source] = now.AddDays(-4) }, RollupAvailability.All, ceilings)
         {
-            IoDailyUnsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal) { [source + "_io_daily"] = [] },
+            IoDailyUnsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal) { [source + "_io_daily"] = unsettled ?? [] },
         };
     }
 

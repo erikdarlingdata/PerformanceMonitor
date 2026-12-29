@@ -92,6 +92,7 @@ FROM (VALUES
     [Theory]
     [InlineData("a day has no list")]
     [InlineData("the so-far list is old")]
+    [InlineData("a day's list is from before the last refresh")]
     [InlineData("the cuts prove nothing")]
     [InlineData("a NULL database is in the top")]
     [InlineData("the io daily does not hold the last day whole")]
@@ -118,6 +119,7 @@ FROM (VALUES
             {
                 "a day has no list" => "DELETE FROM collect.query_stats_top_list WHERE bucket = TIMESTAMP '2026-01-03'",
                 "the so-far list is old" => "UPDATE collect.query_stats_top_list SET built_at = TIMESTAMP '2026-01-05 10:37:20' WHERE so_far",
+                "a day's list is from before the last refresh" => "UPDATE collect.query_stats_top_list SET built_at = TIMESTAMP '2026-01-05 01:40' WHERE bucket = TIMESTAMP '2026-01-03'",
                 "the cuts prove nothing" => "UPDATE collect.query_stats_top_list SET execution_count_cut = 2000000",
                 _ => null,
             };
@@ -132,7 +134,7 @@ FROM (VALUES
             Assert.Equal(expected["rows"]!.ToJsonString(), actual["rows"]!.ToJsonString());
         });
 
-    /// <summary>The last case starts more than a day before the first whole day, which one list does not bound.</summary>
+    /// <summary>The last two cases start more than a day before the first whole day, which one list does not bound, and in a day the io daily has to rebuild.</summary>
     [Theory]
     [InlineData("\"topN\":5,\"groupBy\":[\"database_name\",\"query_hash\"]", null, 114, true)]
     [InlineData("\"topN\":5,\"groupBy\":[\"query_hash\",\"database_name\"]", null, 114, true)]
@@ -141,7 +143,8 @@ FROM (VALUES
     [InlineData("\"topN\":5,\"groupBy\":[\"query_hash\"]", null, 114, false)]
     [InlineData("\"topN\":500,\"groupBy\":[\"database_name\",\"query_hash\"]", null, 114, false)]
     [InlineData("\"topN\":5,\"groupBy\":[\"database_name\",\"query_hash\"]", null, 168, false)]
-    public void OnlyAPanelTheListsCanAnswer_CompilesWithTheListRead(string shape, string? server, int hours, bool reads)
+    [InlineData("\"topN\":5,\"groupBy\":[\"database_name\",\"query_hash\"]", null, 114, false, true)]
+    public void OnlyAPanelTheListsCanAnswer_CompilesWithTheListRead(string shape, string? server, int hours, bool reads, bool firstDayChanged = false)
     {
         var now = new DateTime(2026, 1, 20, 12, 0, 0, DateTimeKind.Utc);
         var (plan, error) = ComposeSpec.TryParsePanel(JsonNode.Parse(
@@ -149,7 +152,8 @@ FROM (VALUES
         Assert.True(plan is not null, error);
         var context = new ComposeRunContext(
             server is null ? null : [server], now.AddHours(-hours), now, new Dictionary<string, string?>(StringComparer.Ordinal),
-            RollupAvailability.All, now, ComposeRollupEdgesLiveTests.StitchedCoverage("query_stats", now));
+            RollupAvailability.All, now, ComposeRollupEdgesLiveTests.StitchedCoverage("query_stats", now,
+                firstDayChanged ? [(new DateTime(2026, 1, 15, 20, 0, 0), new DateTime(2026, 1, 15, 21, 0, 0))] : []));
 
         var (compiled, compileError) = ComposeCompiler.Compile(plan!, context);
 
