@@ -113,12 +113,26 @@ public sealed partial class DarlingManagedPostgres
     /// body, replaces <c>darling-managed.conf</c> (<see cref="ManagedConfFile.ShouldReplaceManagedConf"/>, #4215). A header-only difference
     /// (<c>data-volume-free-gib</c> crossing a rounding boundary) never rewrites. Always ensures the <c>include</c> line is present in
     /// <c>postgresql.conf</c>. Never throws: an I/O failure is reported in the result and the file in force stays in force.
+    /// <paramref name="binDirectory"/> is the runtime about to start, which decides whether <c>pg_prewarm</c> is in the list (#13984).
     /// </summary>
     [SupportedOSPlatform("windows")]
-    internal ManagedConfWriteResult WriteManagedConfFile(string dataDirectory, int postgresMajor)
+    internal ManagedConfWriteResult WriteManagedConfFile(string dataDirectory, int postgresMajor, string? binDirectory = null)
     {
         var managedPath = Path.Combine(dataDirectory, ManagedConfFile.FileName);
         var inputs = GatherManagedConfRenderInputs(dataDirectory, postgresMajor);
+
+        /* #13984: checked on every start, because the runtime under the same path can change between two starts. */
+        if (binDirectory is not null)
+        {
+            var prewarmPath = PrewarmLibraryPath(binDirectory);
+            inputs = inputs with { PrewarmLibraryPresent = File.Exists(prewarmPath) };
+            if (inputs.PrewarmLibraryPresent == false)
+            {
+                _logger.LogWarning(
+                    "{Path} is not there, so {ManagedFile} leaves {Library} out of shared_preload_libraries: PostgreSQL does not start with a library it cannot load. The first reads after a restart come from disk until the runtime has it.",
+                    prewarmPath, ManagedConfFile.FileName, PrewarmLibrary);
+            }
+        }
 
         string? existingText = null;
         try
@@ -242,7 +256,7 @@ public sealed partial class DarlingManagedPostgres
     internal async Task EnsureManagedConfReadyAsync(string binDirectory, string dataDirectory, CancellationToken cancellationToken)
     {
         var postgresMajor = DarlingStoreUpgrade.TryReadDataDirectoryMajor(dataDirectory) ?? 0;
-        LastManagedConfWriteResult = WriteManagedConfFile(dataDirectory, postgresMajor);
+        LastManagedConfWriteResult = WriteManagedConfFile(dataDirectory, postgresMajor, binDirectory);
         LastStartUsedLastGoodManagedConf = false;
 
         var (valid, output) = await ValidateManagedConfAsync(binDirectory, dataDirectory, cancellationToken);

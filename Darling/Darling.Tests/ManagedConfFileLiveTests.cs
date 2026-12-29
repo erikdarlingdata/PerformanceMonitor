@@ -185,6 +185,73 @@ public sealed class ManagedConfFileLiveTests
         }
     }
 
+    /// <summary>#13984: the pages a table had in shared buffers before a restart are there after it, and no session read them. The
+    /// first start of a new store runs on the legacy blocks, so the second one is the first with the library loaded.</summary>
+    [Fact]
+    public async Task ARestart_BringsTheBufferedPagesBack_WithoutARead_Gated()
+    {
+        var runtimeRoot = SkipUnlessRuntimeAvailable();
+        var root = Directory.CreateTempSubdirectory("darling-prewarm-");
+        var dataDirectory = Path.Combine(root.FullName, "pg");
+        var config = new PostgresConfig { Managed = true, Port = DarlingManagedPostgresTests.FindFreeTcpPort(), DataDirectory = dataDirectory };
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+
+            var first = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot);
+            await first.EnsureRunningAsync(timeout.Token);
+            await first.StopIfStartedByThisProcessAsync();
+
+            const string buffered = "SELECT count(*) FROM pg_buffercache WHERE relfilenode = pg_relation_filenode('prewarm_probe') AND relforknumber = 0 "
+                + "AND reldatabase = (SELECT oid FROM pg_database WHERE datname = current_database())";
+            long before;
+            var second = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot);
+            var connectionString = await second.EnsureRunningAsync(timeout.Token);
+            try
+            {
+                await ScalarAsync(connectionString, "CREATE EXTENSION pg_buffercache", timeout.Token);
+                await ScalarAsync(connectionString, "CREATE TABLE prewarm_probe AS SELECT g AS id, repeat('x', 500) AS pad FROM generate_series(1, 5000) AS g", timeout.Token);
+                await ScalarAsync(connectionString, "SELECT sum(length(pad)) FROM prewarm_probe", timeout.Token);
+                before = Convert.ToInt64(await ScalarAsync(connectionString, buffered, timeout.Token), System.Globalization.CultureInfo.InvariantCulture);
+                Assert.True(before > 100, $"the probe table has {before} pages in shared buffers before the restart");
+            }
+            finally
+            {
+                await second.StopIfStartedByThisProcessAsync();
+            }
+
+            var third = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot);
+            connectionString = await third.EnsureRunningAsync(timeout.Token);
+            try
+            {
+                long after = 0;
+                for (var attempt = 0; attempt < 80 && after < before; attempt++)
+                {
+                    await Task.Delay(250, timeout.Token);
+                    after = Convert.ToInt64(await ScalarAsync(connectionString, buffered, timeout.Token), System.Globalization.CultureInfo.InvariantCulture);
+                }
+
+                Assert.Equal(before, after);
+            }
+            finally
+            {
+                await third.StopIfStartedByThisProcessAsync();
+            }
+        }
+        finally
+        {
+            DarlingManagedPostgresTests.TryDeleteRecursive(root.FullName);
+        }
+
+        static async Task<object?> ScalarAsync(string connectionString, string sql, CancellationToken cancellationToken)
+        {
+            await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ConnectionString);
+            await connection.OpenAsync(cancellationToken);
+            await using var command = new NpgsqlCommand(sql, connection);
+            return await command.ExecuteScalarAsync(cancellationToken);
+        }
+    }
+
     [Fact]
     public async Task RejectedValue_WithLastGood_FallsBackAndStarts_Gated()
     {
