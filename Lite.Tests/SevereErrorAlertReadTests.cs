@@ -10,6 +10,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
@@ -79,6 +80,60 @@ public sealed class SevereErrorAlertReadTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal("AppDb", e824.DatabaseName);
         Assert.Equal("lite probe 824", e824.Message);
     }
+
+    [Fact]
+    public async Task TheRead_FindsSeverity19InTheDefaultTrace_EachErrorOnce_WithItsUtcTimeDatabaseAndMessage()
+    {
+        var service = new LocalDataService(_duckDb);
+        var now = DateTime.UtcNow;
+        now = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc);
+        var since = now.AddMinutes(-30);
+
+        /* The server's own clock is 4 hours behind UTC. */
+        await ExecAsync(
+            "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition, utc_offset_minutes) "
+            + "VALUES ($1, $2, $3, $4, 'Developer Edition', '16.0.4000.1', 'RTM', 3, -240)",
+            _nextId++, Naive(now.AddHours(-1)), ServerId, ServerName);
+
+        var at = now.AddMinutes(-12);
+        await StoreTraceAsync(ServerId, at, now.AddMinutes(-10), 50000, 19, 100);
+        /* The same event stored again. */
+        await StoreTraceAsync(ServerId, at, now.AddMinutes(-5), 50000, 19, 100);
+        /* Other severities, and another event class. */
+        await StoreTraceAsync(ServerId, at, now.AddMinutes(-10), 50001, 20, 101);
+        await StoreTraceAsync(ServerId, at, now.AddMinutes(-10), 50002, 16, 102);
+        await StoreTraceAsync(ServerId, at, now.AddMinutes(-10), 50003, 19, 103, eventClass: 21);
+        /* First stored before the time, and a second copy after it. */
+        await StoreTraceAsync(ServerId, now.AddMinutes(-40), now.AddMinutes(-35), 50004, 19, 104);
+        await StoreTraceAsync(ServerId, now.AddMinutes(-40), now.AddMinutes(-5), 50004, 19, 104);
+        /* Over a day old when it is first stored. */
+        await StoreTraceAsync(ServerId, now.AddHours(-26), now.AddMinutes(-10), 50005, 19, 105);
+        await StoreTraceAsync(ServerId + 1, at, now.AddMinutes(-10), 50006, 19, 106);
+
+        var error = Assert.Single(await service.GetSevereErrorAlertEventsAsync(ServerId, since));
+
+        Assert.Equal(50000, error.ErrorNumber);
+        Assert.Equal(19, error.Severity);
+        Assert.Equal(1, error.State);
+        Assert.Equal(at, error.EventTimeUtc);
+        Assert.Equal(now.AddMinutes(-10), error.CollectedAtUtc);
+        Assert.Equal("AppDb", error.DatabaseName);
+        Assert.Equal("sev 19 from master", error.Message);
+        Assert.Equal(SevereErrorSources.DefaultTrace, error.Source);
+
+        /* With a system_health error in the window, both come back. */
+        await StoreAsync(ServerId, at, now.AddMinutes(-10), ErrorXml(at, 824, 24, 7));
+        var both = await service.GetSevereErrorAlertEventsAsync(ServerId, since);
+        Assert.Equal(new[] { 824, 50000 }, both.Select(e => e.ErrorNumber).OrderBy(n => n).ToArray());
+    }
+
+    private Task StoreTraceAsync(int serverId, DateTime eventTimeUtc, DateTime collectedAt, int errorNumber, int severity, long sequence, int eventClass = 22) =>
+        ExecAsync(
+            "INSERT INTO default_trace_events (default_trace_event_id, collection_time, server_id, server_name, event_time, event_name, event_class, database_name, text_data, error_number, severity, state, event_sequence) "
+            + "VALUES ($1, $2, $3, $4, $5, 'ErrorLog', $6, 'AppDb', $7, $8, $9, 1, $10)",
+            _nextId++, Naive(collectedAt), serverId, ServerName, Naive(eventTimeUtc.AddHours(-4)), eventClass,
+            $"2026-12-29 08:40:31.09 spid55      Error: {errorNumber}, Severity: {severity}, State: 1.\n2026-12-29 08:40:31.09 spid55      sev 19 from master\n",
+            errorNumber, severity, sequence);
 
     private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
 
