@@ -410,10 +410,11 @@ public sealed class FleetRollup
     public bool HasProblems => WorstServers.Count > 0;
 
     /// <summary>
-    /// True only when EVERY registered server is accounted for and known-healthy: no ranked problems and no unknown status (#2753).
+    /// True only when EVERY registered server is accounted for and known-healthy: no ranked problems, no unknown status (#2753), and
+    /// no server a search could not look at (#13994).
     /// Otherwise "All N servers healthy" would claim health for servers with no summary this cycle.
     /// </summary>
-    public bool IsAllClear => !HasProblems && UnknownCount == 0;
+    public bool IsAllClear => !HasProblems && UnknownCount == 0 && !SearchMayMissServers;
 
     /// <summary>#8115: how many of <see cref="AdditionalProblemCount"/> are Healthy-banded servers listed for a tile no band reads
     /// (<see cref="FleetRankedServer.HasAdvisoryTile"/>). The band counts leave them under <see cref="HealthyCount"/>, so the overflow
@@ -442,6 +443,10 @@ public sealed class FleetRollup
     /// <summary>The enabled fleet size when this roll-up counts only the servers the Overview search leaves
     /// (<see cref="OverviewCardView.BuildRollup"/>); null when it counts the whole enabled fleet.</summary>
     public int? FilteredOfTotal { get; internal set; }
+
+    /// <summary>A search narrows this roll-up while an enabled server has no card. <see cref="UnknownCount"/> is 0 then, as it
+    /// counts only within the matched cards (#13994).</summary>
+    public bool SearchMayMissServers { get; internal set; }
 
     /// <summary>"Monitoring N enabled servers" subtitle for the fleet header; "Monitoring N of M enabled servers"
     /// while the Overview search narrows it to N of the M enabled. The count is the enabled fleet, the servers the
