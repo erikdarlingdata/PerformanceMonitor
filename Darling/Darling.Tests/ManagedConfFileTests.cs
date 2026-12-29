@@ -657,6 +657,8 @@ public sealed class ManagedConfFileTests
     [InlineData("own_a,PG_Prewarm,timescaledb", true, "own_a,PG_Prewarm,timescaledb,pg_stat_statements,auto_explain")]
     [InlineData("own_a,pg_prewarm,timescaledb,own_b", false, "own_a,timescaledb,own_b,pg_stat_statements,auto_explain")]
     [InlineData("timescaledb,pg_stat_statements,auto_explain,PG_Prewarm", false, "timescaledb,pg_stat_statements,auto_explain")]
+    [InlineData("pg_prewarm.dll,timescaledb,$libdir/pg_prewarm", false, "timescaledb,pg_stat_statements,auto_explain")]
+    [InlineData("timescaledb,pg_prewarm.dll", true, "timescaledb,pg_prewarm.dll,pg_stat_statements,auto_explain")]
     public void RenderBody_PrewarmFollowsTheRuntime_AndKeepsTheOperatorsList(string? inForce, bool libraryPresent, string expected)
     {
         var first = PreloadLine(inForce, libraryPresent);
@@ -1175,7 +1177,12 @@ public sealed class ManagedConfFileTests
             var afterHandEdit = new DarlingManagedPostgres(
                 new PostgresConfig { Managed = true, Port = 55432, DataDirectory = dataDirectory }, handEditLogger);
             Assert.True(afterHandEdit.WriteManagedConfFile(dataDirectory, 18, bin).HandEdited);
-            Assert.Contains("still names pg_prewarm", Assert.Single(handEditLogger.Lines, line => line.Contains(library, StringComparison.Ordinal)), StringComparison.Ordinal);
+            Assert.Contains("runs without pg_prewarm", Assert.Single(handEditLogger.Lines, line => line.Contains(library, StringComparison.Ordinal)), StringComparison.Ordinal);
+
+            File.AppendAllText(confPath, "shared_preload_libraries = 'timescaledb,$libdir/pg_prewarm'\n");
+            afterHandEdit.WriteManagedConfFile(dataDirectory, 18, bin);
+            Assert.Contains(handEditLogger.Lines, line => line.Contains(library, StringComparison.Ordinal)
+                && line.Contains("postgresql.conf line", StringComparison.Ordinal) && line.Contains("names pg_prewarm", StringComparison.Ordinal));
         }
         finally
         {

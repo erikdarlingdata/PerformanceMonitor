@@ -811,13 +811,29 @@ public sealed partial class DarlingManagedPostgres
     /// </summary>
     internal static string BuildStorePrewarmConfAppend(string? effectivePreloadList, bool libraryPresent)
     {
-        var libraries = MergePreloadLibraryNames(effectivePreloadList, StatementStatisticsLibrary, AutoExplainLibrary, PrewarmLibrary);
+        var libraries = MergePreloadLibraryNames(effectivePreloadList, StatementStatisticsLibrary, AutoExplainLibrary);
         if (!libraryPresent)
         {
-            libraries.RemoveAll(library => library.Equals(PrewarmLibrary, StringComparison.OrdinalIgnoreCase));
+            libraries.RemoveAll(IsRuntimePrewarmLibrary);
+        }
+        else if (!libraries.Exists(library => IsRuntimePrewarmLibrary(Path.GetFileName(library))))
+        {
+            libraries.Add(PrewarmLibrary);
         }
 
         return $"\n{PreloadSetting} = '{EscapeConfValue(FormatPreloadList(libraries))}'\n";
+    }
+
+    /// <summary>
+    /// Whether a preload entry loads <see cref="PrewarmLibrary"/> from the runtime's own <c>lib</c>. PostgreSQL reads <c>pg_prewarm</c>,
+    /// <c>pg_prewarm.dll</c> and <c>$libdir/pg_prewarm</c> as the same file. An entry with another folder is an operator's own file.
+    /// </summary>
+    internal static bool IsRuntimePrewarmLibrary(string library)
+    {
+        const string libdir = "$libdir/";
+        var name = library.StartsWith(libdir, StringComparison.Ordinal) ? library[libdir.Length..] : library;
+        return name.Equals(PrewarmLibrary, StringComparison.OrdinalIgnoreCase)
+            || name.Equals(PrewarmLibrary + ".dll", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Where the runtime that owns <paramref name="binDirectory"/> keeps <see cref="PrewarmLibrary"/>.</summary>

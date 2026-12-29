@@ -173,15 +173,15 @@ public sealed partial class DarlingManagedPostgres
                     managedPath, diff.Key, diff.FileValue ?? "(absent)", diff.RenderedValue ?? "(absent)");
             }
 
-            LogMissingPrewarmLibrary(missingPrewarmPath, managedPath, keptText: existingText);
             EnsureManagedIncludeLine(dataDirectory);
+            LogMissingPrewarmLibrary(missingPrewarmPath, dataDirectory);
             return new ManagedConfWriteResult(Written: false, HandEdited: true, WriteFailed: false, rendered, diffs);
         }
 
         if (!ManagedConfFile.ShouldReplaceManagedConf(existingText, rendered))
         {
-            LogMissingPrewarmLibrary(missingPrewarmPath, managedPath, keptText: existingText);
             EnsureManagedIncludeLine(dataDirectory);
+            LogMissingPrewarmLibrary(missingPrewarmPath, dataDirectory);
             return new ManagedConfWriteResult(Written: false, HandEdited: false, WriteFailed: false, rendered, []);
         }
 
@@ -192,42 +192,43 @@ public sealed partial class DarlingManagedPostgres
                 writeError,
                 "Could not update {Path}; the file already in force stays in force.",
                 managedPath);
-            LogMissingPrewarmLibrary(missingPrewarmPath, managedPath, keptText: existingText);
             EnsureManagedIncludeLine(dataDirectory);
+            LogMissingPrewarmLibrary(missingPrewarmPath, dataDirectory);
             return new ManagedConfWriteResult(Written: false, HandEdited: false, WriteFailed: true, rendered, []);
         }
 
         _logger.LogInformation(
             existingText is null ? "Wrote {Path}" : "Updated {Path}",
             managedPath);
-        LogMissingPrewarmLibrary(missingPrewarmPath, managedPath, keptText: rendered);
         EnsureManagedIncludeLine(dataDirectory);
+        LogMissingPrewarmLibrary(missingPrewarmPath, dataDirectory);
         return new ManagedConfWriteResult(Written: true, HandEdited: false, WriteFailed: false, rendered, [], PreviousText: existingText, Inputs: inputs);
     }
 
     /// <summary>
-    /// Says what a runtime without <see cref="PrewarmLibrary"/> means for this start (#13984). <paramref name="keptText"/> is the managed
-    /// file that is now on disk: one the service could not write can still name the library, and <c>postgres -C</c> does not catch that.
+    /// Says what a runtime without <see cref="PrewarmLibrary"/> means for this start (#13984). The list in force decides: a hand edit, a line
+    /// below the include or <c>ALTER SYSTEM</c> can name the library, and <c>postgres -C</c> does not catch that.
     /// </summary>
-    private void LogMissingPrewarmLibrary(string? missingPath, string managedPath, string? keptText)
+    private void LogMissingPrewarmLibrary(string? missingPath, string dataDirectory)
     {
         if (missingPath is null)
         {
             return;
         }
 
-        var preload = ParseConfText(keptText).LastOrDefault(a => a.Name.Equals(PreloadSetting, StringComparison.OrdinalIgnoreCase)).Value;
-        if (ParsePreloadList(preload).Contains(PrewarmLibrary, StringComparer.OrdinalIgnoreCase))
+        var chain = ReadConfAssignments(Path.Combine(dataDirectory, "postgresql.conf"), PreloadSetting);
+        chain.AddRange(ReadConfAssignments(Path.Combine(dataDirectory, "postgresql.auto.conf"), PreloadSetting));
+        if (chain.Count > 0 && ParsePreloadList(chain[^1].Value).Exists(IsRuntimePrewarmLibrary))
         {
             _logger.LogError(
-                "{Path} is not there, and {ManagedPath} still names {Library} in shared_preload_libraries. PostgreSQL does not start with a library it cannot load. Take {Library} out of that line, or put the file back.",
-                missingPath, managedPath, PrewarmLibrary, PrewarmLibrary);
+                "{Path} is not there, and {File} line {Line} names {Library} in shared_preload_libraries. PostgreSQL does not start with a library it cannot load. Take it out of that line, or put the file back.",
+                missingPath, chain[^1].File, chain[^1].Line, PrewarmLibrary);
             return;
         }
 
         _logger.LogWarning(
-            "{Path} is not there, so {ManagedPath} leaves {Library} out of shared_preload_libraries: PostgreSQL does not start with a library it cannot load. The first reads after a restart come from disk until the runtime has it.",
-            missingPath, managedPath, PrewarmLibrary);
+            "{Path} is not there, so the store runs without {Library}: PostgreSQL does not start with a library it cannot load. The first reads after a restart come from disk until the runtime has it.",
+            missingPath, PrewarmLibrary);
     }
 
     /// <summary>
