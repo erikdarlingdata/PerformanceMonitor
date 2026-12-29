@@ -1458,7 +1458,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         if (engine != CollectorTargetEngine.PostgreSql)
         {
-            var agentReadClock = Stopwatch.StartNew();
+            var agentIdentityClock = Stopwatch.StartNew();
             try
             {
                 await CheckAgentIdentitiesAsync(postgres, serverId, serverName, cancellationToken, sweepGeneration: generation);
@@ -1469,8 +1469,8 @@ internal sealed partial class DarlingSelfAlertEvaluator
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "[{Server}] Agent-identity self-alert failed after {ElapsedMs} ms: {Message}", serverName, agentReadClock.ElapsedMilliseconds, ex.Message);
-                _readFailures?.RecordReadFailure(Key(serverId), AgentIdentityReadName, agentReadClock.ElapsedMilliseconds);
+                _logger?.LogError(ex, "[{Server}] Agent-identity self-alert failed after {ElapsedMs} ms: {Message}", serverName, agentIdentityClock.ElapsedMilliseconds, ex.Message);
+                _readFailures?.RecordReadFailure(Key(serverId), AgentIdentityReadName, agentIdentityClock.ElapsedMilliseconds);
             }
         }
 

@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -231,9 +232,12 @@ public sealed class DarlingMcpAgentIdentityTools
             return (0, Refuse("not_found", "server_name is not the full name of one defined server. list_servers shows the names."));
         }
 
-        return target.Candidates[0].IsPostgres
+        var serverId = target.Candidates[0].ServerId;
+        await using var command = owner.CreateCommand("SELECT lower(engine) LIKE 'postgres%' FROM config.config_monitored_servers WHERE server_id = $1");
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync() is true
             ? (0, Refuse("not_for_engine", "Agent identities cover SQL Server only."))
-            : (target.Candidates[0].ServerId, null);
+            : (serverId, null);
     }
 
     private static bool TryParseSid(string text, out byte[]? sid)
