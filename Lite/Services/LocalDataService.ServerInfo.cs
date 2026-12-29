@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
@@ -83,6 +84,28 @@ LIMIT 1";
     public async Task<ServerClock?> GetServerClockAsync(int serverId)
     {
         using var connection = await OpenConnectionAsync();
+        return await ReadServerClockAsync(connection, serverId);
+    }
+
+    /// <summary><see cref="GetServerClockAsync"/> for several servers on one connection, so a page waits for the store lock once (#14023).
+    /// A server with no clock has no entry.</summary>
+    internal async Task<Dictionary<int, ServerClock>> GetServerClocksAsync(IEnumerable<int> serverIds)
+    {
+        var clocks = new Dictionary<int, ServerClock>();
+        using var connection = await OpenConnectionAsync();
+        foreach (var serverId in serverIds.Distinct())
+        {
+            if (await ReadServerClockAsync(connection, serverId) is { } clock)
+            {
+                clocks[serverId] = clock;
+            }
+        }
+
+        return clocks;
+    }
+
+    private async Task<ServerClock?> ReadServerClockAsync(LockedConnection connection, int serverId)
+    {
         using var command = connection.CreateCommand();
         command.CommandText = ServerClockSqlFor(await ServerPropertiesWithOffsetRelationAsync(connection, serverId));
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
