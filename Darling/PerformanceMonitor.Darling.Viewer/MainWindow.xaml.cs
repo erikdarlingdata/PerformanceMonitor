@@ -1869,7 +1869,12 @@ public partial class MainWindow : Window
             reads,
             progressive,
             PaintOverviewProgress,
-            ShowOverviewCards,
+            built =>
+            {
+                /* A first load knows its count when the totals land. A reload has it now, and a count from before a server was disabled would name a missing one. */
+                if (!progressive) _overviewRegisteredCount = list.Count;
+                ShowOverviewCards(built);
+            },
             totals =>
             {
                 /* Fleet-wide NOC roll-up above the cards — the cross-server totals SQL aggregate (the read only

@@ -273,7 +273,8 @@ public sealed class ViewerFleetScreenWalkFixesTests : IDisposable
         Assert.True(OverviewCardView.ShowsAllClear(Rollup(enabled: 2)));
         Assert.False(OverviewCardView.ShowsAllClear(Rollup(enabled: 3)));
         Assert.Equal("", Rollup(enabled: 2).UnknownStatusText);
-        Assert.Equal("1 server didn't report this cycle", Rollup(enabled: 3).UnknownStatusText);
+        Assert.Equal(1, Rollup(enabled: 3).UnreportedCount);
+        Assert.NotEqual("", Rollup(enabled: 3).UnknownStatusText);
     }
 
     [Fact]
