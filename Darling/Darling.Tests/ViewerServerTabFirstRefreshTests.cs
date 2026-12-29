@@ -793,6 +793,60 @@ public sealed class ViewerServerTabFirstRefreshTests
         });
     }
 
+    /// <summary>#13998: a failed read of the cards after "Generate now" is reported as the read's failure, and the analysis keeps its own result.</summary>
+    [Theory]
+    [InlineData(ViewerDataService.StatusSucceeded)]
+    [InlineData(ViewerDataService.StatusFailed)]
+    public void AGenerateNow_WhoseReloadFails_KeepsTheResultOfTheAnalysis(string status)
+    {
+        RunThemed(async () =>
+        {
+            using var store = new HeldStore { Failing = "analysis_findings", CommandResult = (status, "held result") };
+            var w = RecommendationsShell(store);
+            await GenerateNow(w);
+
+            var note = ((TextBlock)w.FindName("RecommendationsStatusText")).Text;
+            Assert.DoesNotContain("held read refused", note, StringComparison.Ordinal);
+            Assert.Equal(status == ViewerDataService.StatusFailed, note.Contains("held result", StringComparison.Ordinal));
+            Assert.NotEqual(string.Empty, ((TextBlock)w.FindName("StatusText")).Text);
+            Assert.Equal(Visibility.Visible, ((UIElement)w.FindName("RecommendationsInsufficientText")).Visibility);
+        });
+    }
+
+    /// <summary>#13998: a refresh that fails after a newer load has drawn the page does not report its failure over the newer answer.</summary>
+    [Fact]
+    public void AnOlderRefresh_ThatFailsAfterANewerLoad_KeepsTheNewerStatus()
+    {
+        RunThemed(async () =>
+        {
+            using var patience = LongReads();
+            using var store = new HeldStore { Failing = "analysis_findings", CommandResult = (ViewerDataService.StatusSucceeded, "held result") };
+            var w = RecommendationsShell(store);
+            var held = store.Hold();
+            var older = Refresh(w);
+            await Within(held.Reached);
+            store.Failing = null;
+            store.LetThrough();
+            await GenerateNow(w);
+            var status = (TextBlock)w.FindName("StatusText");
+            Assert.StartsWith("left: refreshed", status.Text, StringComparison.Ordinal);
+
+            held.Open();
+            await Within(older);
+            Assert.StartsWith("left: refreshed", status.Text, StringComparison.Ordinal);
+        });
+    }
+
+    private static async Task GenerateNow(MainWindow w)
+    {
+        var button = (Button)w.FindName("RecommendationsGenerateButton");
+        typeof(MainWindow).GetMethod("RecommendationsGenerateNow_Click", Instance)!.Invoke(w, [button, new RoutedEventArgs()]);
+        while (!button.IsEnabled)
+        {
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+        }
+    }
+
     /// <summary>#13998: leaving the Recommendations page, for the tray or for another tab, ends its running read. The return loads the page again
     /// and then shows the note of a "Generate now" that ended meanwhile, unless another server is picked.</summary>
     [Fact]

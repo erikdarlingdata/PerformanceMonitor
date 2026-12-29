@@ -2226,7 +2226,13 @@ public partial class MainWindow : Window
                 /* The driver can report the cancel as a failure of its own. The load that follows, of a picked server or of the return, owns the tab. */
                 stopped = true;
             }
-            catch (Exception) when (_recommendationsOrder.IsNewest(load))
+            catch (Exception ex) when (!_recommendationsOrder.IsNewest(load))
+            {
+                /* The newer load owns the page and the status bar (#13998). */
+                ViewerLogger.Warn("Recommendations", $"an older read failed for {server.DisplayName}: {ex.Message}");
+                stopped = true;
+            }
+            catch (Exception)
             {
                 /* The caller reports the failure. The page must not go on saying that it is loading (#13998). */
                 ApplyRecommendationsViewModel(RecommendationsViewModel.Failed());
@@ -2458,7 +2464,16 @@ public partial class MainWindow : Window
             {
                 _generateNowNote = note;
                 RecommendationsStatusText.Text = note ?? string.Empty; // stays when the load fails
-                await LoadRecommendationsAsync();
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    await LoadRecommendationsAsync();
+                }
+                catch (Exception ex)
+                {
+                    /* The analysis has its result. Only the read of the cards failed (#13998). */
+                    SetTabStatus(RecommendationsTab, ViewerRefreshFailure.Report(FailedTabName(RecommendationsTab), null, clock.ElapsedMilliseconds, ex));
+                }
             }
         }
         catch (ViewerReadOnlyException ex)
