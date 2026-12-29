@@ -1942,7 +1942,7 @@ COPY (
                             changedGroups++;
                             foreach (var (tempPath, _) in batchOutputs)
                             {
-                                File.Delete(tempPath);
+                                try { File.Delete(tempPath); } catch { /* best effort */ }
                             }
 
                             _logger?.LogInformation("Compaction of {Month}/{Table} ({Count} files) deferred: a file changed while it was merged. The group is merged on a later pass", month, table, files.Count);
@@ -2445,7 +2445,7 @@ COPY (
                            rows the cut read before that. */
                         if (FileMark(path) != asRead)
                         {
-                            File.Delete(tempPath);
+                            try { File.Delete(tempPath); } catch { /* best effort */ }
                             continue;
                         }
 

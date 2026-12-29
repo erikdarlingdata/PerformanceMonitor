@@ -7,11 +7,13 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using Microsoft.Extensions.Logging;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Services;
 using Xunit;
@@ -182,6 +184,42 @@ public sealed class ArchiveRowsGenerationTests : IDisposable
         Assert.True(service.CompactParquetFiles());
         AssertMerged("wait_stats");
         await AssertNewestAsync(new Reads(_duckDb), 7, 4);
+    }
+
+    /// <summary>#13998: a merge put off for a changed input stays put off when its temporary file cannot be deleted. A folder of that name
+    /// stands in for the file another program holds.</summary>
+    [Fact]
+    public async Task AMergePutOff_WithATempThatCannotBeDeleted_HasNotFailed()
+    {
+        await OpenWithFilesToMergeAsync();
+        var log = new CapturingLogger();
+        var service = new ArchiveService(_duckDb, _archiveDir, log) { WriteLockBudget = TimeSpan.FromSeconds(10), TimestampForTests = "20260901_0000" };
+        service.OnCompactionTempsReadyForTests = temps =>
+        {
+            if (temps.SingleOrDefault(t => t.Contains("_wait_stats", StringComparison.Ordinal)) is { } temp)
+            {
+                File.SetLastWriteTimeUtc(Path.Combine(_archiveDir, "20260801_0100_wait_stats.parquet"), T0);
+                File.Delete(temp);
+                Directory.CreateDirectory(temp);
+            }
+        };
+
+        Assert.False(service.CompactParquetFiles(), "a pass that left a group says so");
+
+        AssertMerged("collection_log");
+        Assert.DoesNotContain(log.Entries, entry => entry.Level >= LogLevel.Error);
+    }
+
+    private sealed class CapturingLogger : ILogger<ArchiveService>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Entries.Add((logLevel, formatter(state, exception)));
     }
 
     /// <summary>The seam takes a row out of the merged wait stats file, as a merge that removes copies would.</summary>

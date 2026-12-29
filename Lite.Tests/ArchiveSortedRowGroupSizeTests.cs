@@ -426,6 +426,32 @@ public sealed class ArchiveSortedRowGroupSizeTests : IDisposable
         Assert.True(repaired is null || repaired.AsSpan().SequenceEqual(File.ReadAllBytes(DayPath)), "the replaced file came back");
     }
 
+    /// <summary>#13998: a cut dropped for a changed source is tried again on the next pass, also when its temporary file could not be deleted.
+    /// A folder of that name stands in for the file another program holds.</summary>
+    [Fact]
+    public void ADroppedCut_WithATempThatCannotBeDeleted_IsTriedAgain()
+    {
+        var file = WriteUnsorted(DayFile, 30_000);
+        var service = NewService(sortedRowGroupSize: 4096);
+        string? held = null;
+        service.AfterRecutMergedForTests = temp =>
+        {
+            held = temp;
+            File.SetLastWriteTimeUtc(DayPath, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            File.Delete(temp);
+            Directory.CreateDirectory(temp);
+        };
+
+        service.CompactParquetFiles();
+
+        Assert.NotNull(held);
+        Assert.NotEqual(4096, MaxGroupRows(file));
+        Directory.Delete(held);
+        service.AfterRecutMergedForTests = null;
+        service.CompactParquetFiles();
+        Assert.Equal(4096, MaxGroupRows(file));
+    }
+
     /// <summary>
     /// The merge leaves a file over its batch budget alone. A file over that budget is not cut either: the sort is one thread
     /// holding the archive lock, which the hourly archive does not wait for.
