@@ -37,6 +37,9 @@ hooks:
 exclude_docs: |
   /hooks/
   /requirements.txt
+  # Stubs that point at docs/design/. Old GitHub links need them, the site does not.
+  /postgres-alerting-design-note.md
+  /postgres-blocking-design-note.md
 
 validation:
   links:
