@@ -36,6 +36,9 @@ public static class StorePassSteps
     /// <summary>The 15-minute recent module-map refresh (#9960).</summary>
     public const string ModuleMapRecentPass = "module_map";
 
+    /// <summary>The stored top query lists (#13613), checked every minute. A tick with no list due records nothing.</summary>
+    public const string QueryStatsTopListsPass = "query_stats_top_lists";
+
     /// <summary>The hourly store self-metrics tick.</summary>
     public const string StoreSelfMetricsPass = "store_self_metrics";
 

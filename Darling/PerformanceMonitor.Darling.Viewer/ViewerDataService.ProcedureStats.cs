@@ -527,6 +527,8 @@ public sealed partial class ViewerDataService
                 WHERE server_id = $1
                 AND   collection_time > $2
                 AND   collection_time <= $3
+                /* #14024: the bare name, because a compressed batch keeps its min and max object_name and not the full name's. */
+                AND   object_name = ANY($6::text[])
                 AND   (
                           {armsSql}
                       )

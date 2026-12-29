@@ -445,6 +445,21 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>
+    /// The stored top query lists' launcher (#13613): one tracked tick at a time, so a long build never holds the launch loop.
+    /// </summary>
+    internal bool TryStartQueryStatsTopListsTick(Func<CancellationToken, Task> runTick, CancellationToken stoppingToken)
+    {
+        if (_queryStatsTopListsTick is { IsCompleted: false })
+        {
+            _logger.LogDebug("the previous build of the stored top query lists is still running, so this one is skipped");
+            return false;
+        }
+
+        _queryStatsTopListsTick = RunTrackedTickAsync("stored top query lists tick", runTick, stoppingToken);
+        return true;
+    }
+
+    /// <summary>
     /// The Query Store corrected daily copy's long-batch step launcher (#10580): one tracked run, on its own task so a batch of up to
     /// <see cref="TimescaleSupport.QueryStoreDailyCopyLongBatchBudget"/> blocks neither the hourly tick nor the retention pass.
     /// </summary>
@@ -1367,6 +1382,63 @@ public sealed partial class DarlingWorker
         {
             _logger.LogWarning("module_map recent refresh could not run; the next 15-minute tick retries: {Message}", ex.Message);
         }
+    }
+
+    /// <summary>
+    /// The stored top query lists' tick body (#13613, see <see cref="QueryStatsTopLists.RunTickAsync"/>). It records a pass step only when
+    /// a list was due or the tick threw, because the timer runs every minute.
+    /// </summary>
+    private async Task BuildQueryStatsTopListsAsync(CancellationToken stoppingToken)
+    {
+        var full = _queryStatsTopListsFull;
+        var started = DateTime.UtcNow;
+        var clock = Stopwatch.StartNew();
+        QueryStatsTopLists.TickResult? tick = null;
+        string? failure = null;
+        try
+        {
+            tick = await QueryStatsTopLists.RunTickAsync(_postgres!, started, full, _logger, stoppingToken);
+        }
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            failure = ex.Message;
+            _logger.LogWarning("The stored top query lists could not be built, and a later tick retries: {Message}", ex.Message);
+        }
+        finally
+        {
+            var next = NextQueryStatsTopListsTick(full, tick);
+            _queryStatsTopListsFull = next.Full;
+            _nextQueryStatsTopListsUtc = DateTime.UtcNow + next.Wait;
+        }
+
+        if (failure is not null || tick is { Due: > 0 })
+        {
+            var counts = tick is null
+                ? default
+                : new StorePassSteps.StepCounts(
+                    Built: tick.Built, Failed: tick.Failed, Skipped: tick.Skipped,
+                    Detail: tick.Skipped
+                        ? "a manual refresh held the lock"
+                        : $"{tick.Due} due, {tick.Deferred} left for the next tick, {tick.Failed} failed");
+            await PassSteps.RecordAsync(
+                StorePassSteps.QueryStatsTopListsPass, "query_stats_top_lists", started, clock.Elapsed, counts, failure);
+        }
+    }
+
+    /// <summary>
+    /// Whether the next tick of the stored top query lists also looks for missing older days, and how long it waits.
+    /// <paramref name="last"/> is null when the tick threw. A full look that did not finish is owed again.
+    /// </summary>
+    internal static (bool Full, TimeSpan Wait) NextQueryStatsTopListsTick(bool wasFull, QueryStatsTopLists.TickResult? last)
+    {
+        if (last is null)
+        {
+            return (wasFull, QueryStatsTopListsRetryInterval);
+        }
+
+        return (
+            last.Deferred > 0 || (wasFull && (last.Skipped || last.Failed > 0)),
+            last is { Due: > 0, Built: 0 } ? QueryStatsTopListsRetryInterval : QueryStatsTopListsInterval);
     }
 
     /// <summary>

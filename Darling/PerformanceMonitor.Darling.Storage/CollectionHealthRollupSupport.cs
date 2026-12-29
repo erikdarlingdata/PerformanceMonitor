@@ -148,16 +148,24 @@ public static class CollectionHealthRollupSupport
         NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
         OpenScopeAsync(postgres, scope => scope.LowerTopQueriesParallelTupleCostAsync(commandTimeoutSeconds, cancellationToken), commandTimeoutSeconds, cancellationToken);
 
-    /// <summary>#14007: the same short transaction with plain index scans off (<see cref="WorkMemReadScope.AllowIndexScansAsync"/>), for one read of
-    /// many scattered heap pages. The caller disposes the scope after the reader has closed.</summary>
-    public static Task<WorkMemReadScope> OpenPrefetchedHeapReadAsync(
-        NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
-        OpenScopeAsync(postgres, scope => scope.AllowIndexScansAsync(false, commandTimeoutSeconds, cancellationToken), commandTimeoutSeconds, cancellationToken);
+    /// <summary>#14024: the same short transaction as one REPEATABLE READ snapshot, for a read whose statements must agree on the rows. With
+    /// <paramref name="prefetchHeap"/> plain index scans are off (<see cref="WorkMemReadScope.AllowIndexScansAsync"/>), for many scattered heap
+    /// pages (#14007). The caller disposes the scope after the reader has closed.</summary>
+    public static Task<WorkMemReadScope> OpenSnapshotReadAsync(
+        NpgsqlDataSource postgres, bool prefetchHeap, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
+        /* A chunk compressed for the first time after the snapshot keeps its rows in the read: compress_chunk truncates it and writes the rows frozen
+           into a new compressed chunk, so every snapshot sees them (TimescaleDB 2.13 and later with the default compress_truncate_behaviour,
+           https://github.com/timescale/timescaledb/commit/8767de658b). */
+        OpenScopeAsync(
+            postgres,
+            scope => prefetchHeap ? scope.AllowIndexScansAsync(false, commandTimeoutSeconds, cancellationToken) : Task.CompletedTask,
+            commandTimeoutSeconds, cancellationToken, System.Data.IsolationLevel.RepeatableRead);
 
     private static async Task<WorkMemReadScope> OpenScopeAsync(
-        NpgsqlDataSource postgres, Func<WorkMemReadScope, Task> applySetting, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, Func<WorkMemReadScope, Task> applySetting, int commandTimeoutSeconds, CancellationToken cancellationToken,
+        System.Data.IsolationLevel isolation = System.Data.IsolationLevel.ReadCommitted)
     {
-        var scope = await OpenScopeAsync(postgres, (string?)null, commandTimeoutSeconds, cancellationToken);
+        var scope = await OpenScopeAsync(postgres, (string?)null, commandTimeoutSeconds, cancellationToken, isolation);
         try
         {
             await applySetting(scope);
@@ -171,12 +179,13 @@ public static class CollectionHealthRollupSupport
     }
 
     private static async Task<WorkMemReadScope> OpenScopeAsync(
-        NpgsqlDataSource postgres, string? firstStatementSql, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlDataSource postgres, string? firstStatementSql, int commandTimeoutSeconds, CancellationToken cancellationToken,
+        System.Data.IsolationLevel isolation = System.Data.IsolationLevel.ReadCommitted)
     {
         var connection = await postgres.OpenConnectionAsync(cancellationToken);
         try
         {
-            var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            var transaction = await connection.BeginTransactionAsync(isolation, cancellationToken);
             try
             {
                 if (firstStatementSql is not null)

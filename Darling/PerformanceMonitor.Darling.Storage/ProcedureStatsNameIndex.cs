@@ -21,7 +21,7 @@ namespace PerformanceMonitor.Darling.Storage;
 /// the reads compare (<see cref="DurationTrendRouting.ProcedureFullNameSql"/>), so the planner matches it.
 ///
 /// <para>#9280: the top-procedures mid route also seeks it on uncompressed chunks
-/// (<c>DarlingDataReader.TopProceduresMidSeekWideSql</c>) and keeps its one-statement join where it is missing.</para>
+/// (<c>DarlingDataReader.BuildProceduresMidSeekWideSql</c>) and keeps its one-statement join where it is missing.</para>
 ///
 /// <para>A compressed chunk keeps no B-tree rows, so the index covers uncompressed chunks only. The service builds it before the
 /// collectors start (<see cref="PgTableTuning.Statements"/>), and <see cref="IsPresentAsync"/> says whether the store has it.</para>

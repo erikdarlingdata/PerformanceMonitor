@@ -811,23 +811,20 @@ AND   ca.user_view_name = '{view}'";
         Func<CancellationToken, Task<IReadOnlyList<DateTime>>>? readPartialDays = null, IReadOnlyList<DateTime>? knownPartialDays = null,
         DateTime? utcNow = null)
     {
-        if (!string.Equals(view, QueryStatsIoDailyCount.SourceView, StringComparison.Ordinal))
+        var isIoDaily = string.Equals(view, QueryStatsIoDailyCount.SourceView, StringComparison.Ordinal);
+        if (!isIoDaily && !string.Equals(view, TimescaleSupport.QueryStatsIoHourlyView, StringComparison.Ordinal))
         {
             return await RefreshUnclampedCoreAsync(
                 connection, view, fromUtc, toUtc, force, disclosure, concurrentRefreshAttempts, budgetLeft, concurrentWait,
                 floorFrom, readPartialDays, knownPartialDays, utcNow, cancellationToken);
         }
 
-        /* #11247: the io daily's closed days carry a stored count (QueryStatsIoDailyCount). A refresh is the one path that rewrites a closed day, so it holds
-           the count lock exclusively (the writer recounts only under the shared lock and skips its pass while this is held) and deletes the range's count rows
-           BEFORE the CALL and again after it. Deleting first keeps a crash between the CALL and the second delete safe: the rows are already gone and the writer
-           recounts the days afterwards. The second delete runs when the CALL throws too, since a refresh cut short may have committed part of the range.
-           A refused lock behaves like a concurrent refresh: the lock is polled with the same attempts, budget and wait the core uses, and the same 55P03 ends it,
-           with nothing deleted before the lock is held. */
+        /* #11247, #13613: the stored counts and top lists of the range are deleted before the CALL, so a crash leaves no stale one, and again after it,
+           also when it throws, since it may have committed a part. Their writers skip while this lock is held. */
         await QueryStatsIoDailyCount.AcquireLockAsync(connection, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait);
         try
         {
-            await QueryStatsIoDailyCount.DeleteRangeAsync(connection, fromUtc, toUtc, cancellationToken);
+            await DeleteStoredAsync(cancellationToken);
             var refreshed = false;
             try
             {
@@ -841,7 +838,7 @@ AND   ca.user_view_name = '{view}'";
             {
                 try
                 {
-                    await QueryStatsIoDailyCount.DeleteRangeAsync(connection, fromUtc, toUtc, CancellationToken.None);
+                    await DeleteStoredAsync(CancellationToken.None);
                 }
                 catch (Exception) when (!refreshed)
                 {
@@ -853,6 +850,16 @@ AND   ca.user_view_name = '{view}'";
         finally
         {
             await QueryStatsIoDailyCount.ReleaseLockAsync(connection);
+        }
+
+        async Task DeleteStoredAsync(CancellationToken token)
+        {
+            if (isIoDaily)
+            {
+                await QueryStatsIoDailyCount.DeleteRangeAsync(connection, fromUtc, toUtc, token);
+            }
+
+            await QueryStatsTopLists.DeleteRangeAsync(connection, view, fromUtc, toUtc, token);
         }
     }
 

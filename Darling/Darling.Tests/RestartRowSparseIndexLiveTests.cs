@@ -46,6 +46,62 @@ FROM generate_series(1, 2) s, generate_series(0, 287) sl, generate_series(1, 40)
     public Task ProcedureStats_NewChunkSkipsBatchesWithNoRestartRow_AndTheRowsStayTheSame() =>
         RunAsync("procedure_stats", ProcedureStatsSeed, IntervalRollupRestartRows.ProcedureStatsRestartRowsSql);
 
+    /// <summary>#14024: a store whose procedure_stats compresses by time gets the name order and keeps its sparse entries at the first pass, the second pass
+    /// leaves the settings row alone, and the chunk compressed before it keeps its order and its rows.</summary>
+    [Fact]
+    public async Task ProcedureStatsInTimeOrder_GetsTheNameOrderOnce_AndTheOldChunkStaysReadable()
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        Assert.SkipUnless(scratch.TimescaleEnabled, "TimescaleDB is not enabled on this cluster.");
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var version = await TimescaleSupport.ReadTimescaleVersionAsync(connection, null, ct);
+        Assert.SkipWhen(version is null || version < TimescaleSupport.RestartRowSparseIndexMinVersion, "The sparse_index setting needs TimescaleDB 2.27 or later.");
+        await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await ExecAsync(connection, "ALTER TABLE collect.procedure_stats SET (timescaledb.compress, timescaledb.compress_segmentby = 'server_id', "
+            + $"timescaledb.compress_orderby = 'collection_time DESC', timescaledb.sparse_index = '{TimescaleSupport.ProcedureStatsSparseIndex}')", ct);
+        await ExecAsync(connection, ProcedureStatsSeed, ct, 1L, DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-5), DateTimeKind.Unspecified), true);
+        var chunk = (await ChunksAsync(connection, "procedure_stats", ct))[0].Qualified;
+        await ExecAsync(connection, $"SELECT compress_chunk('{chunk}')", ct);
+        const string rowHash = "SELECT count(*) || ':' || md5(string_agg(t::text, '|' ORDER BY t.collection_id)) FROM collect.procedure_stats AS t";
+        var rows = await TextAsync(connection, rowHash, ct);
+        var oldChunk = await TextAsync(connection, SettingsSql, ct, chunk);
+
+        await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+
+        var settings = await TextAsync(connection, SettingsSql, ct, "collect.procedure_stats");
+        Assert.Contains("{object_name,collection_time}", settings, StringComparison.Ordinal);
+        Assert.Contains("minmax:\"sample_interval_seconds\"", await EntriesAsync(connection, "collect.procedure_stats", ct));
+        Assert.Contains("bloom:\"database_name\"", await EntriesAsync(connection, "collect.procedure_stats", ct));
+
+        await TimescaleSupport.ApplyCompressionPolicyAsync(connection, null, ct);
+
+        Assert.Equal(settings, await TextAsync(connection, SettingsSql, ct, "collect.procedure_stats"));
+        Assert.Contains("{collection_time}", oldChunk, StringComparison.Ordinal);
+        Assert.Equal(oldChunk, await TextAsync(connection, SettingsSql, ct, chunk));
+        Assert.Equal(rows, await TextAsync(connection, rowHash, ct));
+    }
+
+    /// <summary>A relation's compression order, with the version of its settings row: any later ALTER writes a new one.</summary>
+    private const string SettingsSql =
+        "SELECT cs.orderby::text || ' xmin ' || cs.xmin::text || ' ctid ' || cs.ctid::text FROM _timescaledb_catalog.compression_settings AS cs WHERE cs.relid = $1::regclass";
+
+    private static async Task<string> TextAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params object[] parameters)
+    {
+        await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
+        foreach (var parameter in parameters)
+        {
+            command.Parameters.AddWithValue(parameter);
+        }
+
+        return (string)(await command.ExecuteScalarAsync(ct))!;
+    }
+
     private static async Task RunAsync(string table, string seed, string armSql)
     {
         var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");

@@ -1459,6 +1459,8 @@ END $$;";
         new Migration(AzureSqlResourceIdCheck.Version, "azure-sql-resource-id", AzureSqlResourceIdCheck.MigrationSql),
         /* V417 (#13309): collect.fixed_drive_stats, a new table, so a rollback reads nothing differently. */
         new Migration(FixedDriveStatsTable.Version, "fixed-drive-stats", FixedDriveStatsTable.MigrationSql),
+        /* V418 (#13613): collect.query_stats_top_list and query_stats_top_pair, new tables, so a rollback reads nothing differently. */
+        new Migration(QueryStatsTopLists.Version, "query-stats-top-lists", QueryStatsTopLists.MigrationSql),
         /* V419 (#14039): the agent identity tables, new tables, so a rollback reads nothing differently. */
         new Migration(AgentIdentityTables.Version, "agent-identities", AgentIdentityTables.MigrationSql),
     };

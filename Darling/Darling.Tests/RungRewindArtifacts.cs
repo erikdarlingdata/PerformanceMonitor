@@ -1383,6 +1383,8 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         new(417, null, "DROP TABLE IF EXISTS collect.fixed_drive_stats;"),
         // V419 (#14039): the agent identity tables, no probe sentinel. The rewind drops them.
         new(419, null, "DROP TABLE IF EXISTS collect.agent_permission_snapshots; DROP TABLE IF EXISTS collect.agent_permission_changes; DROP TABLE IF EXISTS collect.agent_alert_marks; DROP TABLE IF EXISTS config.agent_identities;"),
+        // V418 (#13613): the two stored top list tables, no probe sentinel. The rewind drops them.
+        new(418, null, "DROP TABLE IF EXISTS collect.query_stats_top_list, collect.query_stats_top_pair;"),
     ];
 
     /// <summary>
