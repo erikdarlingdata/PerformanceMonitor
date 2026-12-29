@@ -45,7 +45,7 @@ public sealed partial class ViewerDataService
         }
 
         /* #11361: the gaps the Severe Error alert covers are not gaps, by the one resolver every surface uses. */
-        var covered = await SevereErrorCoverage.IsCoveredAsync(
+        var covered = await SevereErrorCoverage.ReadSourcesAsync(
             _dataSource, serverId, nowUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         return AgentAlertStatus.Evaluate(read.Alerts, covered).Gaps;
     }
@@ -68,11 +68,11 @@ public sealed partial class ViewerDataService
 
         /* #11361: the one resolver every surface uses, asked once for every server. It judges each server by its own registry row and the mute rules, as
            the per-server ask does, so a server's answer does not depend on the others asked. */
-        var covered = await SevereErrorCoverage.ReadCoveredServerIdsAsync(
+        var covered = await SevereErrorCoverage.ReadCoverageAsync(
             _dataSource, nowUtc, null, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
         foreach (var (serverId, read) in reads.Where(r => r.Value.HasCapture))
         {
-            gaps[serverId] = AgentAlertStatus.Evaluate(read.Alerts, covered.Contains(serverId)).Gaps;
+            gaps[serverId] = AgentAlertStatus.Evaluate(read.Alerts, covered.GetValueOrDefault(serverId)).Gaps;
         }
 
         return gaps;

@@ -774,7 +774,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
     /// </summary>
     internal async Task ApplyAgentAlertSetupAsync(
         int serverId, string serverName, AgentAlertRead? read, CancellationToken cancellationToken, int? sweepGeneration = null,
-        bool severeErrorCoverage = false)
+        SevereErrorSources severeErrorSources = SevereErrorSources.None)
     {
         if (IsStaleSweep(serverId, sweepGeneration) || !_settings.AlertsEnabled || !_agentAlertSetupEnabled() || read is null)
         {
@@ -783,7 +783,7 @@ internal sealed partial class DarlingSelfAlertEvaluator
 
         var key = Key(serverId);
         var now = _utcNow();
-        var status = AgentAlertStatus.Evaluate(read.Alerts, severeErrorCoverage);
+        var status = AgentAlertStatus.Evaluate(read.Alerts, severeErrorSources);
         if (status.Gaps.Count > 0)
         {
             _activeAgentAlertGaps[key] = true;

@@ -1392,12 +1392,13 @@ internal sealed partial class DarlingSelfAlertEvaluator
             {
                 var read = await ReadAgentAlertSetupAsync(postgres, serverId, cancellationToken);
                 agentAlertReadClock.Restart();
-                /* #11361: the Severe Error alert covers severities 20 and up and errors 823 and 824 while it would page for this server. The
+                /* #11361: the Severe Error alert covers what its collected sources let it page on for this server (severity 19 from the default trace, #14009). The
                    one resolver the other surfaces use, so the alert and the card agree. A capture-less pass judges nothing, so it asks nothing. */
-                var severeCoverage = read is not null
-                    && await SevereErrorCoverage.IsCoveredAsync(postgres, serverId, _utcNow(), DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
+                var severeErrorSources = read is null
+                    ? SevereErrorSources.None
+                    : await SevereErrorCoverage.ReadSourcesAsync(postgres, serverId, _utcNow(), DarlingAlertReadAdapter.AlertPassCommandTimeoutSeconds, cancellationToken);
                 agentAlertReadClock.Restart();
-                await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation, severeErrorCoverage: severeCoverage);
+                await ApplyAgentAlertSetupAsync(serverId, serverName, read, cancellationToken, sweepGeneration: generation, severeErrorSources: severeErrorSources);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
