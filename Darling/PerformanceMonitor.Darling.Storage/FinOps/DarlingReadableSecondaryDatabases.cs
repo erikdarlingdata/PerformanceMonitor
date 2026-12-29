@@ -31,6 +31,8 @@ public static class DarlingReadableSecondaryDatabases
     /// $3 is the current time. Kind <c>recent</c> is a database's last secondary moment in the 15 days before it, by the databases its group held
     /// at the group's last secondary moment of each day: a database can leave a group that stays secondary. Members and standby are read at one
     /// snapshot a day, because both tables hold a row per database and minute.
+    /// #14004: a table is read at a snapshot's time in a lateral subquery, where OFFSET 0 keeps the planner from making it a join. A join on that
+    /// time reads the whole kept history of the server.
     /// </summary>
     public const string FactsSql = @"
 WITH asof AS (
@@ -62,13 +64,25 @@ role_facts AS (
     SELECT a.at_index, 'properties' AS kind, NULL::text AS group_name, a.role::text AS value FROM asof AS a
     UNION ALL
     SELECT a.at_index, 'replica', x.ag_name::text, x.role_desc::text
-    FROM asof AS a JOIN ag_replica_states AS x ON x.server_id = $1 AND x.collection_time = a.replicas_at AND x.is_local
+    FROM asof AS a
+    CROSS JOIN LATERAL (
+        SELECT n.ag_name, n.role_desc FROM ag_replica_states AS n
+        WHERE n.server_id = $1 AND n.collection_time = a.replicas_at AND n.is_local
+        OFFSET 0) AS x
     UNION ALL
     SELECT a.at_index, 'member', x.ag_name::text, x.database_name::text
-    FROM asof AS a JOIN ag_database_replica_states AS x ON x.server_id = $1 AND x.collection_time = a.members_at AND x.is_local
+    FROM asof AS a
+    CROSS JOIN LATERAL (
+        SELECT n.ag_name, n.database_name FROM ag_database_replica_states AS n
+        WHERE n.server_id = $1 AND n.collection_time = a.members_at AND n.is_local
+        OFFSET 0) AS x
     UNION ALL
     SELECT a.at_index, 'forwarder', x.member_ag_name::text, NULL
-    FROM asof AS a JOIN dag_link_states AS x ON x.server_id = $1 AND x.collection_time = a.links_at AND x.is_local AND upper(x.role_desc) = 'SECONDARY'
+    FROM asof AS a
+    CROSS JOIN LATERAL (
+        SELECT n.member_ag_name FROM dag_link_states AS n
+        WHERE n.server_id = $1 AND n.collection_time = a.links_at AND n.is_local AND upper(n.role_desc) = 'SECONDARY'
+        OFFSET 0) AS x
     UNION ALL
     SELECT 0, 'standby', NULL, s.database_name::text
     FROM database_states AS s
@@ -90,7 +104,10 @@ recent_facts AS (
     CROSS JOIN LATERAL (
         SELECT MAX(n.collection_time) AS taken FROM ag_database_replica_states AS n
         WHERE n.server_id = $1 AND n.collection_time <= g.at_time AND n.collection_time >= g.at_time - INTERVAL '1 hour') AS m
-    JOIN ag_database_replica_states AS x ON x.server_id = $1 AND x.collection_time = m.taken AND x.is_local AND upper(x.ag_name) = g.group_name
+    CROSS JOIN LATERAL (
+        SELECT n.database_name FROM ag_database_replica_states AS n
+        WHERE n.server_id = $1 AND n.collection_time = m.taken AND n.is_local AND upper(n.ag_name) = g.group_name
+        OFFSET 0) AS x
     GROUP BY x.database_name
     UNION ALL
     SELECT s.database_name::text, p.taken
@@ -102,7 +119,10 @@ recent_facts AS (
         AND   n.collection_time > $3 - (d.days_back + 1) * INTERVAL '1 day'
         ORDER BY n.collection_time DESC
         LIMIT 1) AS p
-    JOIN database_states AS s ON s.server_id = $1 AND s.collection_time = p.taken AND s.is_in_standby
+    CROSS JOIN LATERAL (
+        SELECT n.database_name FROM database_states AS n
+        WHERE n.server_id = $1 AND n.collection_time = p.taken AND n.is_in_standby
+        OFFSET 0) AS s
     UNION ALL
     SELECT NULL, MAX(sp.collection_time)
     FROM server_properties AS sp

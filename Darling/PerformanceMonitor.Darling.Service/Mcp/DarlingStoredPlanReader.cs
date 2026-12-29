@@ -115,7 +115,8 @@ internal static class DarlingStoredPlanReader
 
     /// <summary>The stored plan of each (capture, session, request) key given, in one statement (#9055): <see cref="QuerySnapshotPlanSql"/> for
     /// many rows at once. The key is the active-query row's own natural key; a NULL request_id matches 0, as the single read does.
-    /// $1 server_id, $2 collection times, $3 session ids, $4 request ids (three parallel arrays).</summary>
+    /// $1 server_id, $2 collection times, $3 session ids, $4 request ids (three parallel arrays). The times are also a filter of their own (#14004):
+    /// the join alone reads the whole kept history of the server.</summary>
     public const string QuerySnapshotPlansBatchSql = """
         SELECT q.collection_time, q.session_id, COALESCE(q.request_id, 0), q.query_plan, COALESCE(q.database_name, '')
         FROM unnest($2::timestamp[], $3::int[], $4::int[]) AS k(collection_time, session_id, request_id)
@@ -125,6 +126,7 @@ internal static class DarlingStoredPlanReader
           AND q.session_id = k.session_id
           AND COALESCE(q.request_id, 0) = k.request_id
         WHERE q.query_plan IS NOT NULL
+        AND   q.collection_time = ANY ($2)
         """;
 
     /// <summary>The live/actual plan twin of <see cref="QuerySnapshotPlanSql"/>; byte-equal to the Viewer's
