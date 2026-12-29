@@ -27,7 +27,7 @@ namespace Darling.Tests;
 [Trait("Cost", "Slow")]
 public sealed class ComposeRollupEdgesLiveTests
 {
-    private static readonly DateTime Anchor = new(2026, 1, 5, 12, 37, 21, DateTimeKind.Utc);
+    internal static readonly DateTime Anchor = new(2026, 1, 5, 12, 37, 21, DateTimeKind.Utc);
     private static readonly DateTime HourlyEnd = new(2026, 1, 5, 8, 0, 0, DateTimeKind.Utc);
     private static readonly DateTime DailyEnd = new(2026, 1, 4, 0, 0, 0, DateTimeKind.Utc);
 
@@ -190,10 +190,10 @@ public sealed class ComposeRollupEdgesLiveTests
     execution_count, total_worker_time, total_elapsed_time, delta_execution_count, delta_worker_time, delta_elapsed_time, sample_interval_seconds)
 VALUES (1, TIMESTAMP '{at}', 2, 'EdgeServer2', 'AppDb1', '0xHASH1', '0xHANDLE1', 1, 1, 1, 100000, 7, 9, 1200)";
 
-    private static string RefreshSql(string view, string from, string to) =>
+    internal static string RefreshSql(string view, string from, string to) =>
         $"CALL refresh_continuous_aggregate('collect.{view}'::regclass, TIMESTAMP '{from}', TIMESTAMP '{to}')";
 
-    private static async Task ExecAsync(NpgsqlDataSource source, string sql, CancellationToken ct)
+    internal static async Task ExecAsync(NpgsqlDataSource source, string sql, CancellationToken ct)
     {
         await using var command = source.CreateCommand(sql);
         await command.ExecuteNonQueryAsync(ct);
@@ -236,6 +236,24 @@ VALUES (1, TIMESTAMP '{at}', 2, 'EdgeServer2', 'AppDb1', '0xHASH1', '0xHANDLE1',
     public void AStitchedHourlyRoute_TakesDaysOnlyAboveTheFirstWholeDayOfTheIoHourly(string source, string measure)
     {
         var now = new DateTime(2026, 1, 20, 12, 0, 0, DateTimeKind.Utc);
+        var coverage = StitchedCoverage(source, now);
+        var (plan, error) = ComposeSpec.TryParsePanel(JsonNode.Parse(
+            "{\"source\":\"" + source + "\",\"measure\":\"" + measure + "\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"table\"}")!.AsObject(), []);
+        Assert.True(plan is not null, error);
+        var start = now.AddDays(-7);
+        var route = ComposeSourceRouter.Resolve(plan!, now, start, RollupAvailability.All, coverage);
+
+        var legs = ComposeRollupEdges.For(source, route, start, now, now, RollupAvailability.All, coverage, dayGrain: true)!.Legs!;
+
+        Assert.Equal(
+            [(start, new DateTime(2026, 1, 16)), (new DateTime(2026, 1, 16), new DateTime(2026, 1, 19)), (new DateTime(2026, 1, 19), now.AddHours(-4)), (now.AddHours(-4), now)],
+            legs.Select(l => (l.FromUtc, l.ToUtc)));
+        Assert.Equal(TimeSpan.FromDays(1), Assert.Single(legs, l => l.FromClause?.Contains(source + "_io_daily", StringComparison.Ordinal) == true).Grain);
+    }
+
+    /// <summary>A store whose io hourly starts on 15 January at 06:00, with the frozen interval hourly below it.</summary>
+    internal static RollupCoverage StitchedCoverage(string source, DateTime now, IReadOnlyList<(DateTime From, DateTime To)>? unsettled = null)
+    {
         var old = now.AddDays(-30).Date;
         var floors = new Dictionary<string, DateTime>(StringComparer.Ordinal)
         {
@@ -253,27 +271,15 @@ VALUES (1, TIMESTAMP '{at}', 2, 'EdgeServer2', 'AppDb1', '0xHASH1', '0xHANDLE1',
             [source + "_io_hourly"] = now.AddHours(-4),
             [source + "_io_daily"] = now.AddDays(-1).Date,
         };
-        var coverage = new RollupCoverage(
+        return new RollupCoverage(
             floors, new Dictionary<string, DateTime>(StringComparer.Ordinal) { [source] = now.AddDays(-4) }, RollupAvailability.All, ceilings)
         {
-            IoDailyUnsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal) { [source + "_io_daily"] = [] },
+            IoDailyUnsettled = new Dictionary<string, IReadOnlyList<(DateTime From, DateTime To)>>(StringComparer.Ordinal) { [source + "_io_daily"] = unsettled ?? [] },
         };
-        var (plan, error) = ComposeSpec.TryParsePanel(JsonNode.Parse(
-            "{\"source\":\"" + source + "\",\"measure\":\"" + measure + "\",\"aggregate\":\"sum\",\"topN\":10,\"groupBy\":[\"database_name\"],\"viz\":\"table\"}")!.AsObject(), []);
-        Assert.True(plan is not null, error);
-        var start = now.AddDays(-7);
-        var route = ComposeSourceRouter.Resolve(plan!, now, start, RollupAvailability.All, coverage);
-
-        var legs = ComposeRollupEdges.For(source, route, start, now, now, RollupAvailability.All, coverage, dayGrain: true)!.Legs!;
-
-        Assert.Equal(
-            [(start, new DateTime(2026, 1, 16)), (new DateTime(2026, 1, 16), new DateTime(2026, 1, 19)), (new DateTime(2026, 1, 19), now.AddHours(-4)), (now.AddHours(-4), now)],
-            legs.Select(l => (l.FromUtc, l.ToUtc)));
-        Assert.Equal(TimeSpan.FromDays(1), Assert.Single(legs, l => l.FromClause?.Contains(source + "_io_daily", StringComparison.Ordinal) == true).Grain);
     }
 
     /// <summary>Forty minutes into an hour raw still holds, and before the first whole day of the daily.</summary>
-    private static readonly DateTime FirstEvening = new(2026, 1, 1, 20, 40, 0, DateTimeKind.Utc);
+    internal static readonly DateTime FirstEvening = new(2026, 1, 1, 20, 40, 0, DateTimeKind.Utc);
 
     private static bool ReadsTheIoDaily(JsonObject answer) => ((string)answer["sql"]!).Contains(TimescaleSupport.QueryStatsIoDailyView, StringComparison.Ordinal);
 
@@ -332,7 +338,7 @@ VALUES (1, TIMESTAMP '{at}', 2, 'EdgeServer2', 'AppDb1', '0xHASH1', '0xHANDLE1',
     private static Task<JsonObject> PanelJsonAsync(NpgsqlDataSource source, string panel, DateTime start, DateTime end, CancellationToken ct) =>
         SpecAsync(source, "\"source\":\"query_stats\",\"measure\":\"query_executions\"," + panel, start, end, ct);
 
-    private static async Task<JsonObject> SpecAsync(NpgsqlDataSource source, string panel, DateTime start, DateTime end, CancellationToken ct)
+    internal static async Task<JsonObject> SpecAsync(NpgsqlDataSource source, string panel, DateTime start, DateTime end, CancellationToken ct)
     {
         var body = JsonNode.Parse(
             "{\"windowStart\":\"" + start.ToString("s") + "Z\",\"windowEnd\":\"" + end.ToString("s") + "Z\",\"panel\":{"
@@ -353,7 +359,7 @@ VALUES (1, TIMESTAMP '{at}', 2, 'EdgeServer2', 'AppDb1', '0xHASH1', '0xHANDLE1',
 
     /// <summary>Three rows an hour for six days, three on an old day, and the largest value in an hour no rollup holds. Two more servers add a row
     /// every 20 minutes for each of two databases and three hashes.</summary>
-    private static async Task RunAsync(Func<NpgsqlDataSource, CancellationToken, Task> check, bool refreshIoDaily = true)
+    internal static async Task RunAsync(Func<NpgsqlDataSource, CancellationToken, Task> check, bool refreshIoDaily = true)
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DARLING_TEST_PG")), "Set DARLING_TEST_PG to run the #13400 live tests.");
         var ct = TestContext.Current.CancellationToken;

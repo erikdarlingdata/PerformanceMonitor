@@ -423,7 +423,7 @@ ANALYZE collect.{QueryStatsIoDailyCount.Table};", connection)
         await RollupBackfill.RepairAsync(connection, IoDaily, day, day.AddDays(1), new RefreshDisclosure(_ => { }), ct);
 
     /// <summary>TimescaleDB's own forced refresh, the call an older build or an operator makes without the product's count handling.</summary>
-    private static async Task RefreshWithoutTheHookAsync(NpgsqlConnection connection, DateTime from, DateTime to, CancellationToken ct)
+    internal static async Task RefreshWithoutTheHookAsync(NpgsqlConnection connection, DateTime from, DateTime to, CancellationToken ct)
     {
         await using var refresh = new NpgsqlCommand($"CALL refresh_continuous_aggregate('collect.{IoDaily}'::regclass, $1::timestamp, $2::timestamp, force => true)", connection);
         refresh.Parameters.AddWithValue(from);

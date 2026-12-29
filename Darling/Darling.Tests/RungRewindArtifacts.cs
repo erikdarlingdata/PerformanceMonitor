@@ -1381,6 +1381,8 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
             "ALTER TABLE IF EXISTS config.config_monitored_servers DROP CONSTRAINT IF EXISTS config_monitored_servers_azure_resource_id_check;"),
         // V417 (#13309): the fixed_drive_stats table, no probe sentinel. The rewind drops it.
         new(417, null, "DROP TABLE IF EXISTS collect.fixed_drive_stats;"),
+        // V418 (#13613): the two stored top list tables, no probe sentinel. The rewind drops them.
+        new(418, null, "DROP TABLE IF EXISTS collect.query_stats_top_list, collect.query_stats_top_pair;"),
     ];
 
     /// <summary>

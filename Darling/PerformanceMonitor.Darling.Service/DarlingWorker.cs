@@ -644,6 +644,11 @@ public sealed partial class DarlingWorker : BackgroundService
        watermark). Every 15 minutes it is 10 to 25. Each refresh re-reads its 10-minute slack, so the store reads about 1.4 times the rows an hour. */
     private static readonly TimeSpan s_moduleMapRecentInterval = TimeSpan.FromMinutes(15);
 
+    /* #13613: the stored top query lists' own timer. A tick with no list due is one cheap check. A tick that found lists due and built none
+       waits the retry interval, so a build that keeps failing does not run back to back. */
+    internal static readonly TimeSpan QueryStatsTopListsInterval = TimeSpan.FromMinutes(1);
+    internal static readonly TimeSpan QueryStatsTopListsRetryInterval = TimeSpan.FromMinutes(2);
+
     /* #10580: how often the launch loop looks for the Query Store corrected daily copy's long batch. The step reads one marker row and returns
        when no long day is owed or it already ran that day today, so ten minutes costs one small read, and a step that found the copy's lock held
        (the hourly pass's copy takes it for up to two minutes) runs again within a tick or two. */
@@ -1322,6 +1327,12 @@ public sealed partial class DarlingWorker : BackgroundService
     /* #9960: the in-flight recent module-map refresh tick and its next due time, same contract as the compose rollup's two above. */
     private Task? _moduleMapRecentTick;
 
+    /* #13613: the in-flight tick of the stored top query lists, when the next one is due and whether it also looks for missing older days. The
+       tick writes the last two as it ends, and the launch loop reads them only while no tick is in flight. */
+    private Task? _queryStatsTopListsTick;
+    private DateTime _nextQueryStatsTopListsUtc = DateTime.MinValue;
+    private bool _queryStatsTopListsFull = true;
+
     /* #10442: the procedure plan locator's catch-up and the signal it waits on. The sweep loop's first pass, which runs after the collectors
        start, raises the signal and launches the first run; the hourly pass launches it again while this process is not caught up and no run
        is in flight. The task and the drained flag change only under the gate, so a launch either lands before the shutdown drain takes the
@@ -1351,6 +1362,7 @@ public sealed partial class DarlingWorker : BackgroundService
     internal Task? StoreMetricsTickForTests => _storeMetricsTick;
     internal Task? ComposeStampTickForTests => _composeStampTick;
     internal Task? ModuleMapRecentTickForTests => _moduleMapRecentTick;
+    internal Task? QueryStatsTopListsTickForTests => _queryStatsTopListsTick;
     internal Task? ProcedurePlanLocatorCatchUpForTests => _procedurePlanLocatorCatchUp;
     private DateTime _nextModuleMapRecentUtc = DateTime.MinValue;
     private DateTime _nextComposeStampUtc = DateTime.MinValue;

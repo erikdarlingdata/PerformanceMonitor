@@ -849,6 +849,11 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             var pass = await QueryStatsIoDailyCount.RunPassAsync(source, _logger, ct);
             return pass.CaughtUp > 0 && !pass.Skipped;
         });
+        await LoopAsync("query_stats_top_lists", async () =>
+        {
+            var tick = await QueryStatsTopLists.RunTickAsync(source, endUtc, full: true, _logger, ct);
+            return tick.Deferred > 0 && tick.Built > 0;
+        });
         await LoopAsync("pg_io_stats_hourly", async () =>
         {
             var tick = await PgIoStatsHourlyBuilder.RunTickAsync(source, endUtc, _logger, ct);

@@ -15,6 +15,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -129,51 +130,66 @@ public sealed class StoreMaintenanceTickLaunchTests
         Assert.True(secondRan);
     }
 
-    /* #7762: the compose build's own 15-minute timer launches through TryStartComposeStampTick. The loop's call to it has no seam a test can
-       see without reading the worker's source; the launcher is what these tests run. */
-    [Fact]
-    public async Task ComposeStampLauncher_RunsTheTick_SkipsASecondWhileItRuns_AndStartsTheNextAfterItCompletes()
+    /* #7762, #9960, #13613: each of these timers launches through a launcher of its own with one contract. The loop's call to it has no seam a
+       test can see without reading the worker's source, so the launcher is what this runs. */
+    [Theory]
+    [InlineData("compose")]
+    [InlineData("module_map")]
+    [InlineData("top_lists")]
+    public async Task TimerLauncher_RunsTheTick_SkipsASecondWhileItRuns_AndStartsTheNextAfterItCompletes(string timer)
     {
         var (worker, _) = MakeWorker();
+        bool Start(Func<CancellationToken, Task> run) => timer switch
+        {
+            "compose" => worker.TryStartComposeStampTick(run, CancellationToken.None),
+            "module_map" => worker.TryStartModuleMapRecentTick(run, CancellationToken.None),
+            _ => worker.TryStartQueryStatsTopListsTick(run, CancellationToken.None),
+        };
+        Task? InFlight() => timer switch
+        {
+            "compose" => worker.ComposeStampTickForTests,
+            "module_map" => worker.ModuleMapRecentTickForTests,
+            _ => worker.QueryStatsTopListsTickForTests,
+        };
+
         var gate = new TaskCompletionSource();
         var firstRan = new TaskCompletionSource();
-        Assert.True(worker.TryStartComposeStampTick(_ => { firstRan.SetResult(); return gate.Task; }, CancellationToken.None));
-        await firstRan.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(Start(_ => { firstRan.SetResult(); return gate.Task; }));
+        await firstRan.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
 
         var secondRan = false;
-        Assert.False(worker.TryStartComposeStampTick(_ => { secondRan = true; return Task.CompletedTask; }, CancellationToken.None));
+        Assert.False(Start(_ => { secondRan = true; return Task.CompletedTask; }));
         Assert.False(secondRan);
 
         gate.SetResult();
-        await worker.ComposeStampTickForTests!.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await InFlight()!.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         var third = new TaskCompletionSource();
-        Assert.True(
-            worker.TryStartComposeStampTick(_ => { third.SetResult(); return Task.CompletedTask; }, CancellationToken.None),
-            "the launcher refused a tick after the first completed");
-        await third.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(Start(_ => { third.SetResult(); return Task.CompletedTask; }), "the launcher refused a tick after the first completed");
+        await third.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
     }
 
-    /* #9960: the recent module-map refresh's own 15-minute timer launches through TryStartModuleMapRecentTick, the same contract as the compose build's. */
+    /* #13613: a full look that was cut short is owed again, and a tick that found lists due and built none waits the longer interval. */
     [Fact]
-    public async Task ModuleMapRecentLauncher_RunsTheTick_SkipsASecondWhileItRuns_AndStartsTheNextAfterItCompletes()
+    public void NextQueryStatsTopListsTick_OwesAnUnfinishedFullLook_AndWaitsLongerWhenNothingWasBuilt()
     {
-        var (worker, _) = MakeWorker();
-        var gate = new TaskCompletionSource();
-        var firstRan = new TaskCompletionSource();
-        Assert.True(worker.TryStartModuleMapRecentTick(_ => { firstRan.SetResult(); return gate.Task; }, CancellationToken.None));
-        await firstRan.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        static (bool Full, int Minutes) Next(bool wasFull, QueryStatsTopLists.TickResult? last)
+        {
+            var (full, wait) = DarlingWorker.NextQueryStatsTopListsTick(wasFull, last);
+            return (full, (int)wait.TotalMinutes);
+        }
 
-        var secondRan = false;
-        Assert.False(worker.TryStartModuleMapRecentTick(_ => { secondRan = true; return Task.CompletedTask; }, CancellationToken.None));
-        Assert.False(secondRan);
+        static QueryStatsTopLists.TickResult Tick(int due, int built, int deferred = 0, int failed = 0, bool skipped = false) =>
+            new(due, built, deferred, failed, skipped);
 
-        gate.SetResult();
-        await worker.ModuleMapRecentTickForTests!.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
-        var third = new TaskCompletionSource();
-        Assert.True(
-            worker.TryStartModuleMapRecentTick(_ => { third.SetResult(); return Task.CompletedTask; }, CancellationToken.None),
-            "the launcher refused a refresh after the first completed");
-        await third.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal((false, 1), Next(true, Tick(due: 0, built: 0)));
+        Assert.Equal((false, 1), Next(true, Tick(due: 3, built: 3)));
+        Assert.Equal((true, 1), Next(false, Tick(due: 5, built: 2, deferred: 3)));
+        Assert.Equal((true, 2), Next(false, Tick(due: 5, built: 0, deferred: 5)));
+        Assert.Equal((false, 2), Next(false, Tick(due: 1, built: 0, failed: 1)));
+        Assert.Equal((true, 1), Next(true, Tick(due: 2, built: 1, failed: 1)));
+        Assert.Equal((true, 2), Next(true, Tick(due: 2, built: 0, skipped: true)));
+        Assert.Equal((true, 2), Next(true, null));
+        Assert.Equal((false, 2), Next(false, null));
     }
 
     [Fact]

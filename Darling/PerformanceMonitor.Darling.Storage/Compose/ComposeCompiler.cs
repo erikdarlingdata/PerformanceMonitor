@@ -86,6 +86,9 @@ public sealed record ComposeCompiled(string Sql, IReadOnlyList<NpgsqlParameter> 
 
     /// <summary>The width a time series is drawn at, with <see cref="ComposeTimeBucket.Auto"/> resolved. None for any other panel.</summary>
     public ComposeTimeBucket Bucket { get; init; }
+
+    /// <summary>#13613: the read of the same rows from the stored top lists, or null when they cannot answer this panel. The runner tries it first.</summary>
+    internal ComposeTopListRead? TopList { get; init; }
 }
 
 /// <summary>
@@ -1383,6 +1386,7 @@ public static class ComposeCompiler
             Bucket = effectiveBucket,
             ServerIdsParameter = p.ServerIds,
             ServerScopeNames = p.ServerIds is null ? null : context.Servers,
+            TopList = ComposeTopListRead.For(plan, context, rollupEdges, (measure, aggregate, unit) => BuildValueExpr(measure, aggregate, unit, route)),
         }, null);
     }
 
@@ -1880,7 +1884,7 @@ public static class ComposeCompiler
     /// The predicate every row's <c>sample_interval_seconds</c> must pass before its delta joins an aggregate (#3653, #2234, #3540). Emitted as the
     /// aggregate's own <c>FILTER (WHERE ...)</c> clause, parameter-free so it cannot shift the $n order of the filter clauses.
     /// </summary>
-    private const string MeasuredDeltaPredicate = "sample_interval_seconds IS DISTINCT FROM 0";
+    internal const string MeasuredDeltaPredicate = "sample_interval_seconds IS DISTINCT FROM 0";
 
     /// <summary>
     /// The <c>FILTER</c> a raw aggregate over a delta column carries, else empty. An interval of <c>0</c> marks a row that
