@@ -503,7 +503,7 @@ FROM range(1000000) a, range(1000000) b";
     /// is thread-affine, so the thread that took it releases it. Timed out rather than unbounded, so a stuck test cannot
     /// wedge the suite.
     /// </summary>
-    private static Task HoldWriteLock(DuckDbInitializer duckDb, ManualResetEventSlim release, out Task acquired)
+    internal static Task HoldWriteLock(DuckDbInitializer duckDb, ManualResetEventSlim release, out Task acquired)
     {
         var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         acquired = signal.Task;
@@ -672,6 +672,34 @@ public sealed class CollectionHealthCancellationLogTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => PerformanceMonitorLite.Helpers.MethodProfiler.TimeAsync<int>(
             "failed-context", async () => { await Task.Delay(5); throw new InvalidOperationException(); }));
         Assert.Contains("failed-context", System.IO.File.ReadAllText(logFile), StringComparison.Ordinal);
+    }
+
+    /// <summary>#14022: the Server Inventory store read's own entry says how long it waited for the store lock.</summary>
+    [Fact]
+    public async Task TheInventoryStoreReadsEntry_NamesTheLockWait()
+    {
+        using var duckDb = new PerformanceMonitorLite.Database.DuckDbInitializer(System.IO.Path.Combine(_dir, "test.duckdb"));
+        await duckDb.InitializeFromTemplateAsync();
+        var logFile = ArmProfiler(thresholdMs: 0);
+        var release = new ManualResetEventSlim();
+        var held = CollectionHealthReadBehaviourTests.HoldWriteLock(duckDb, release, out var acquired);
+        await acquired.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        var read = Task.Run(() => new LocalDataService(duckDb).GetServerMetricsAsync());
+        var queued = SpinWait.SpinUntil(() => duckDb.WaitingReaderCountForTests > 0, TimeSpan.FromSeconds(30));
+        /* Measured while the read is known to wait, so the wait it reports is never the shorter one. */
+        var waited = Stopwatch.StartNew();
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        var waitedMs = Math.Floor(waited.Elapsed.TotalMilliseconds);
+        release.Set();
+        await held;
+        await read;
+
+        Assert.True(queued, "the read never reached the lock wait");
+        var waits = System.Text.RegularExpressions.Regex.Matches(await System.IO.File.ReadAllTextAsync(logFile, TestContext.Current.CancellationToken),
+                @"FinOps-ServerInventory-Store \(lock wait (\d+) ms")
+            .Select(m => double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Contains(waits, ms => ms >= waitedMs);
     }
 
     private string ArmProfiler(double thresholdMs)

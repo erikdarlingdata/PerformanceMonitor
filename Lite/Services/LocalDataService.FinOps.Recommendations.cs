@@ -17,6 +17,7 @@ using PerformanceMonitor.Analysis.PerfCast;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Analysis;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -1198,15 +1199,21 @@ AND   sqlserver_cpu_utilization IS NOT NULL";
     /// </summary>
     internal async Task<HashSet<int>> IdleCoveredServerIdsAsync(DateTime nowUtc, int? serverId)
     {
+        using var connection = await OpenConnectionAsync();
+        return await IdleCoveredServerIdsAsync(connection, nowUtc, serverId);
+    }
+
+    /// <summary>The same read on the caller's connection, for a caller that already holds the store's read lock (#14022).</summary>
+    private static async Task<HashSet<int>> IdleCoveredServerIdsAsync(LockedConnection connection, DateTime nowUtc, int? serverId)
+    {
         var (startDay, endDay, oldestCutoff) = IdleCoverageBounds(nowUtc);
         /* serverId is an int from this process, never text. */
         var serverFilter = serverId is { } id ? " AND server_id = " + id.ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
 
         var result = new HashSet<int>();
         var undecided = new List<int>();
-        using (var connection = await OpenConnectionAsync())
+        using (var days = connection.CreateCommand())
         {
-            using var days = connection.CreateCommand();
             days.CommandText = @"
 SELECT server_id, MIN(collection_time) <= $4 AS old_enough
 FROM v_query_stats
@@ -1234,9 +1241,8 @@ HAVING COUNT(DISTINCT CAST(collection_time AS DATE)) FILTER (WHERE collection_ti
 
         /* One uncorrelated LIMIT 1 branch per server. A correlated EXISTS or a join would be a semi-join over the whole archive
            up to the cutoff; a LIMIT 1 over the filtered scan stops at the first row it finds. */
-        using (var connection = await OpenConnectionAsync())
+        using (var probe = connection.CreateCommand())
         {
-            using var probe = connection.CreateCommand();
             probe.CommandText = string.Join(" UNION ALL ", undecided.Select(u =>
                 "SELECT " + u.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 + " AS server_id FROM (SELECT 1 FROM v_query_stats WHERE server_id = " + u.ToString(System.Globalization.CultureInfo.InvariantCulture)

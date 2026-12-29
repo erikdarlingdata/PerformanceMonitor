@@ -296,14 +296,15 @@ SELECT
     {
         using var _profiler = Helpers.MethodProfiler.StartTiming("FinOps-ServerInventory-Store");
 
-        /* The servers that meet the idle-coverage rule, before this read's own connection opens (the statements take their own, in turn,
-           so no read lock is held while another is taken). A fleet with none gets an empty set, which no server is in. */
-        var idleCovered = await IdleCoveredServerIdsAsync(DateTime.UtcNow, serverId: null);
+        /* #14022: one connection for every statement of this read, so it waits for the store lock once. Nothing below may open another. */
+        using var connection = await OpenConnectionAsync(_profiler.Phases, System.Threading.CancellationToken.None);
+
+        /* The servers that meet the idle-coverage rule. A fleet with none gets an empty set, which no server is in. */
+        var idleCovered = await IdleCoveredServerIdsAsync(connection, DateTime.UtcNow, serverId: null);
         var idleCoverageSql = idleCovered.Count == 0
             ? "SELECT server_id FROM known_servers WHERE false"
             : "SELECT * FROM (VALUES " + string.Join(", ", idleCovered.Select(id => "(" + id + ")")) + ") AS c(server_id)";
 
-        using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
         var cpuCutoff = DateTime.UtcNow.AddHours(-24);
