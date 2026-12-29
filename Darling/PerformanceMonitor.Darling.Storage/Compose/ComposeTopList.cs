@@ -285,7 +285,7 @@ internal sealed record ComposeTopListRead
 
     /// <summary>
     /// The read. <c>lb</c> bounds each listed pair from below and above, <c>f</c> is the lowest sum that is surely in the top, <c>cand</c> the pairs that
-    /// can reach it, and <c>r</c> every part of their exact sums: listed, tail, looked up on the days that do not list them, and head.
+    /// can reach it, <c>lc</c> their listed days (so the search for missing days stays small under any plan), and <c>r</c> every part of their exact sums: listed, tail, looked up on the days that do not list them, and head.
     /// </summary>
     private string ReadSql(DateTime soFarBucket, DateTime through, Args args)
     {
@@ -297,7 +297,7 @@ internal sealed record ComposeTopListRead
 
         var arms = new List<string>
         {
-            $"SELECT cand.db, cand.q, {Sums("l.")} FROM cand JOIN l ON l.db = cand.db AND l.q = cand.q WHERE l.d >= {firstDay}",
+            $"SELECT db, q, {Sums("")} FROM lc WHERE d >= {firstDay}",
             $"SELECT cand.db, cand.q, {Sums("t.")} FROM cand JOIN t ON t.db = cand.db AND t.q = cand.q",
         };
 
@@ -344,8 +344,9 @@ lb AS MATERIALIZED (SELECT ls.db, ls.q, ls.low + coalesce(t.{w}, 0) AS low, ls.h
 f AS MATERIALIZED (SELECT low AS floor FROM lb ORDER BY low DESC OFFSET {Number(Limit - 1)} LIMIT 1),
 cand AS MATERIALIZED (SELECT db, q FROM lb WHERE high >= (SELECT floor FROM f)
   UNION ALL SELECT t.db, t.q FROM t WHERE t.{w} >= (SELECT floor FROM f) - (SELECT s FROM k) AND NOT EXISTS (SELECT 1 FROM ls WHERE ls.db = t.db AND ls.q = t.q)),
+lc AS MATERIALIZED (SELECT l.d, l.db, l.q, {Sums("l.")} FROM cand JOIN l ON l.db = cand.db AND l.q = cand.q),
 miss AS MATERIALIZED (SELECT cand.db, cand.q, c.d FROM cand CROSS JOIN c
-  WHERE c.d >= {firstDay} AND NOT EXISTS (SELECT 1 FROM l WHERE l.d = c.d AND l.db = cand.db AND l.q = cand.q)),
+  WHERE c.d >= {firstDay} AND NOT EXISTS (SELECT 1 FROM lc WHERE lc.d = c.d AND lc.db = cand.db AND lc.q = cand.q)),
 r AS (
   {string.Join("\n  UNION ALL ", arms)})
 SELECT {dims}, {string.Join(", ", Values)}, (SELECT bool_and(db IS NOT NULL AND q IS NOT NULL) FROM cand) AS exact
