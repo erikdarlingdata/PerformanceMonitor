@@ -154,17 +154,17 @@ public static class ComparisonBaselineNote
         bool Blanks(Dictionary<string, QueryStoreStop> stops, ComparisonItemBase item) => stops.TryGetValue(item.DatabaseName, out var stop) && !stop.CountsCompare;
         foreach (var item in items)
         {
-            item.ExecutionsUnknown = Blanks(now, item) || Blanks(before, item);
+            item.ExecutionsUnknown = blank || Blanks(now, item) || Blanks(before, item);
         }
 
         foreach (var item in items.Where(i => i.ExecutionCount > 0))
         {
-            if (watchBefore.Hours is not null && baseline?.Verdict.ToUtc is { } watchedTo)
+            if (watchBefore.Hours is { } hours && baseline?.Verdict.ToUtc is { } watchedTo)
             {
-                item.EndBaselineAt(watchedTo);
+                item.EndBaselineAt(watchedTo, hours);
             }
 
-            item.ExecutionsUnknown |= blank || (perHour && (item.WindowHours <= 0 || item.BaselineWindowHours <= 0));
+            item.ExecutionsUnknown |= perHour && (item.WindowHours <= 0 || item.BaselineWindowHours <= 0);
             item.WindowHours = Math.Min(item.WindowHours, watch.Hours ?? item.WindowHours);
         }
 
