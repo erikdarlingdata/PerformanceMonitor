@@ -110,7 +110,7 @@ public sealed class SevereErrorAlertReadTests : IClassFixture<SharedDuckDbFixtur
         await StoreTraceAsync(ServerId, now.AddHours(-26), now.AddMinutes(-10), 50005, 19, 105);
         await StoreTraceAsync(ServerId + 1, at, now.AddMinutes(-10), 50006, 19, 106);
 
-        var error = Assert.Single(await service.GetSevereErrorAlertEventsAsync(ServerId, since));
+        var error = Assert.Single(await service.GetSevereTraceErrorsAsync(ServerId, since));
 
         Assert.Equal(50000, error.ErrorNumber);
         Assert.Equal(19, error.Severity);
@@ -120,11 +120,6 @@ public sealed class SevereErrorAlertReadTests : IClassFixture<SharedDuckDbFixtur
         Assert.Equal("AppDb", error.DatabaseName);
         Assert.Equal("sev 19 from master", error.Message);
         Assert.Equal(SevereErrorSources.DefaultTrace, error.Source);
-
-        /* With a system_health error in the window, both come back. */
-        await StoreAsync(ServerId, at, now.AddMinutes(-10), ErrorXml(at, 824, 24, 7));
-        var both = await service.GetSevereErrorAlertEventsAsync(ServerId, since);
-        Assert.Equal(new[] { 824, 50000 }, both.Select(e => e.ErrorNumber).OrderBy(n => n).ToArray());
     }
 
     private Task StoreTraceAsync(int serverId, DateTime eventTimeUtc, DateTime collectedAt, int errorNumber, int severity, long sequence, int eventClass = 22) =>

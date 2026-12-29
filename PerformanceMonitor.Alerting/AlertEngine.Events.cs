@@ -927,7 +927,7 @@ public sealed partial class AlertEngine
     /// <item>A send reaching no channel is retried (#10179, <see cref="AfterFire"/>), and each saved mark stays below held errors
     /// until one lands. A switched-off alert or suppressed server drops held errors and saves the marks, so they never go out late.</item>
     /// </list>
-    /// No resolution. Azure SQL Database is skipped. A failed read logs and skips the pass.
+    /// No resolution. Azure SQL Database is skipped. A failed read is logged and skips only its own source.
     /// </summary>
     private async Task CheckSevereErrorsAsync(
         AlertServerSnapshot snapshot, string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -953,30 +953,14 @@ public sealed partial class AlertEngine
             return;
         }
 
-        List<SevereErrorEventInfo> errors;
-        var readClock = Stopwatch.StartNew();
-        try
-        {
-            errors = await _readAdapter.GetSevereErrorsAsync(key, now.AddMinutes(-SevereErrorLookbackMinutes), ct);
-            _checkFailures.Succeeded((key, "severe errors"));
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            LogCheckFailure(key, "severe errors", ex, "Failed to check severe errors for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures?.RecordReadFailure(key, "severe errors", readClock.ElapsedMilliseconds);
-            return;
-        }
-
         var fresh = new List<SevereErrorEventInfo>();
         var bySource = new List<(SevereErrorFired Fired, List<SevereErrorEventInfo> Errors)>();
         foreach (var (source, firedMetric) in SevereErrorWatermarks)
         {
+            /* A source that cannot be read keeps its mark, and the other source is judged. */
+            var ofSource = await ReadSevereErrorsAsync(source, key, serverName, now.AddMinutes(-SevereErrorLookbackMinutes), ct);
+
             /* What was judged is read only when an error of the source is in hand, which is rare: an ordinary sweep reads the window and nothing else. */
-            var ofSource = errors.Where(e => e.Source == source).ToList();
             if (ofSource.Count == 0)
             {
                 continue;
@@ -1000,14 +984,14 @@ public sealed partial class AlertEngine
                 {
                     LogCheckFailure(key, "severe errors seed", ex, "Failed to read what the severe error alert fired for {Server} after {ElapsedMs} ms: {Message}", serverName, seedClock.ElapsedMilliseconds, ex.Message);
                     _readFailures?.RecordReadFailure(key, "severe errors seed", seedClock.ElapsedMilliseconds);
-                    return;
+                    continue;
                 }
             }
 
             bySource.Add((fired, ofSource));
         }
 
-        /* No mark moves before every seed read has succeeded: a failed one ends the pass, and an error already passed would never be sent.
+        /* No mark moves before every read is done: a cancel between them ends the pass, and an error already passed would never be sent.
            The mark is the collection time, not the error time: two collector runs can each store errors of the same second, so a mark in whole seconds
            of error time would pass over the second run's. */
         foreach (var (fired, ofSource) in bySource)
@@ -1063,6 +1047,32 @@ public sealed partial class AlertEngine
         }
 
         await SaveSevereErrorMarksIfChangedAsync(key, ct);
+    }
+
+    /// <summary>One source's stored errors. A failed read is logged and recorded, and returns none.</summary>
+    private async Task<List<SevereErrorEventInfo>> ReadSevereErrorsAsync(
+        SevereErrorSources source, string key, string serverName, DateTime collectedSinceUtc, CancellationToken ct)
+    {
+        var check = source == SevereErrorSources.DefaultTrace ? "severe errors of the default trace" : "severe errors";
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var errors = source == SevereErrorSources.DefaultTrace
+                ? await _readAdapter.GetSevereTraceErrorsAsync(key, collectedSinceUtc, ct)
+                : await _readAdapter.GetSevereErrorsAsync(key, collectedSinceUtc, ct);
+            _checkFailures.Succeeded((key, check));
+            return errors;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, check, ex, "Failed to check {Check} for {Server} after {ElapsedMs} ms: {Message}", check, serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, check, readClock.ElapsedMilliseconds);
+            return [];
+        }
     }
 
     private async Task<AlertDelivery?> FireSevereErrorAsync(

@@ -281,6 +281,14 @@ public sealed class LiteAlertReadAdapter : IAlertReadAdapter
         return await Task.Run(() => _dataService.GetSevereErrorAlertEventsAsync(serverId, collectedSinceUtc), cancellationToken);
     }
 
+    /// <summary>#14009: the severity 19 errors the default trace collector stored since <paramref name="collectedSinceUtc"/>. Off the WPF dispatcher like its siblings (#1202).</summary>
+    public async Task<List<SevereErrorEventInfo>> GetSevereTraceErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
+    {
+        var serverId = ParseServerKey(serverKey);
+        return await Task.Run(() => _dataService.GetSevereTraceErrorsAsync(serverId, collectedSinceUtc), cancellationToken);
+    }
+
     /// <summary>#10153: the Wait Pile-up window (successful snapshot runs and per-collection wait counts). Off the WPF dispatcher like its siblings (#1202).</summary>
     public async Task<WaitPileupWindow> GetWaitPileupWindowAsync(
         string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default)

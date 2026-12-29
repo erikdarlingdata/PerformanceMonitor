@@ -293,7 +293,7 @@ VALUES ($1,$2,$3,$4,$5,$6)", CollectionIdGenerator.Next(), now.AddHours(-1), Ser
             await StoreTraceAsync(connection, ct, ServerId, now.AddHours(-26), now.AddMinutes(-10), 50005, 19, 105);
             await StoreTraceAsync(connection, ct, OtherServerId, at, now.AddMinutes(-10), 50006, 19, 106);
 
-            var error = Assert.Single(await adapter.GetSevereErrorsAsync(key, since, ct));
+            var error = Assert.Single(await adapter.GetSevereTraceErrorsAsync(key, since, ct));
 
             Assert.Equal(50000, error.ErrorNumber);
             Assert.Equal(19, error.Severity);
@@ -303,11 +303,6 @@ VALUES ($1,$2,$3,$4,$5,$6)", CollectionIdGenerator.Next(), now.AddHours(-1), Ser
             Assert.Equal("AppDb", error.DatabaseName);
             Assert.Equal("sev 19 from master", error.Message);
             Assert.Equal(SevereErrorSources.DefaultTrace, error.Source);
-
-            /* With a system_health error in the window, both come back. */
-            await StoreAsync(connection, ct, ServerId, at, now.AddMinutes(-10), ErrorXml(at, 824, 24, 7));
-            var both = await adapter.GetSevereErrorsAsync(key, since, ct);
-            Assert.Equal(new[] { 824, 50000 }, both.Select(e => e.ErrorNumber).OrderBy(n => n).ToArray());
 
             bodySucceeded = true;
         }

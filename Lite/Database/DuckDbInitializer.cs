@@ -730,9 +730,9 @@ public partial class DuckDbInitializer : IDisposable
                copy the startup cleanup keeps (StoredEventCopies.Deadlocks). */
         };
 
-    /* Tables whose dedup keeps the EARLIEST collected copy instead of the newest (the default). No table needs it
-       now that deadlocks are hidden per read, but the rule stays for a table that does. */
-    private static readonly HashSet<string> ArchiveViewDedupKeepsEarliest = new(StringComparer.Ordinal);
+    /* Tables whose dedup keeps the EARLIEST collected copy instead of the newest (the default). The Severe Error alert knows a new
+       default trace error by its first collection time (#14009). The copies are alike in every other column but the local id. */
+    private static readonly HashSet<string> ArchiveViewDedupKeepsEarliest = new(StringComparer.Ordinal) { "default_trace_events" };
 
     /// <summary>
     /// <c>checkpoint_threshold=1GB</c> disables automatic WAL checkpoints, which stall collector writes (a manual CHECKPOINT runs

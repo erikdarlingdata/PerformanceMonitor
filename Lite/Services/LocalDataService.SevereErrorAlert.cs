@@ -21,7 +21,7 @@ namespace PerformanceMonitorLite.Services;
 /// <summary>
 /// The DuckDB read of the Severe Error alert (#8890): the <c>error_reported</c> events the system_health collector first stored after
 /// the given time, each stored event once (<see cref="StoredEventCopies.SystemHealthEvents"/>), shredded and filtered by
-/// <see cref="SevereErrorAlertRule"/>, with each database id named as of the error's time, and the severity 19 errors of the default trace (#14009). Darling twin: <c>DarlingAlertReadAdapter.GetSevereErrorsAsync</c>.
+/// <see cref="SevereErrorAlertRule"/>, with each database id named as of the error's time. Darling twin: <c>DarlingAlertReadAdapter.GetSevereErrorsAsync</c>.
 /// </summary>
 public sealed partial class LocalDataService
 {
@@ -49,10 +49,10 @@ ORDER BY collection_time";
             }
         }
 
-        var traceErrors = await GetSevereTraceErrorsAsync(serverId, collectedSinceUtc);
-        if (SevereErrorAlertRule.FromStoredEvents(stored).Count == 0)
+        var errors = SevereErrorAlertRule.FromStoredEvents(stored);
+        if (errors.Count == 0)
         {
-            return traceErrors;
+            return errors;
         }
 
         /* #5373: each error is named by what its database id carried at the error's own time. The shred is read again for the ids, which the info record
@@ -63,25 +63,28 @@ ORDER BY collection_time";
             .Select(r => (r!.DatabaseId, r.EventTime))
             .ToList();
         var names = await GetDatabaseNameHistoryAsync(serverId, records);
-        var errors = SevereErrorAlertRule.FromStoredEvents(stored, (id, time) => names.Resolve(id, time));
-        errors.AddRange(traceErrors);
-        return errors;
+        return SevereErrorAlertRule.FromStoredEvents(stored, (id, time) => names.Resolve(id, time));
     }
 
-    private async Task<List<SevereErrorEventInfo>> GetSevereTraceErrorsAsync(int serverId, DateTime collectedSinceUtc)
+    /// <summary>The severity 19 errors the store holds from the default trace (#14009), each event once. Darling twin:
+    /// <c>DarlingAlertReadAdapter.GetSevereTraceErrorsAsync</c>.</summary>
+    public async Task<List<SevereErrorEventInfo>> GetSevereTraceErrorsAsync(int serverId, DateTime collectedSinceUtc)
     {
-        if ((await GetSevereTraceRowsAsync(serverId, collectedSinceUtc)).Count == 0)
+        /* DuckDB runs a filter below the archive view's window only on that window's own keys, and event_time is one of them. The rule drops an older
+           event by its UTC time, and no server clock is more than 14 hours from UTC. */
+        var eventSinceLocal = collectedSinceUtc - SevereErrorAlertRule.TraceEventReach - TimeSpan.FromHours(14);
+        if ((await GetSevereTraceRowsAsync(serverId, collectedSinceUtc, eventSinceLocal)).Count == 0)
         {
             return [];
         }
 
         /* The wider read finds the first copy of an event that a later run stored again. */
-        var rows = await GetSevereTraceRowsAsync(serverId, collectedSinceUtc - SevereErrorAlertRule.TraceEventReach);
+        var rows = await GetSevereTraceRowsAsync(serverId, collectedSinceUtc - SevereErrorAlertRule.TraceEventReach, eventSinceLocal);
         var clock = await GetServerClockAsync(serverId) ?? ServerClock.Utc;
         return SevereErrorAlertRule.FromTraceRows(rows, clock.ToUtc, collectedSinceUtc);
     }
 
-    private async Task<List<SevereErrorTraceRow>> GetSevereTraceRowsAsync(int serverId, DateTime storedSinceUtc)
+    private async Task<List<SevereErrorTraceRow>> GetSevereTraceRowsAsync(int serverId, DateTime storedSinceUtc, DateTime eventSinceLocal)
     {
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
@@ -100,7 +103,7 @@ WHERE server_id = $1
 AND   collection_time >= $2
 AND   event_class = $3
 AND   severity = $4
-AND   event_time IS NOT NULL
+AND   event_time >= $5
 AND   error_number IS NOT NULL
 ORDER BY collection_time";
 
@@ -108,6 +111,7 @@ ORDER BY collection_time";
         command.Parameters.Add(new DuckDBParameter { Value = storedSinceUtc });
         command.Parameters.Add(new DuckDBParameter { Value = SevereErrorAlertRule.ErrorLogEventClass });
         command.Parameters.Add(new DuckDBParameter { Value = SevereErrorAlertRule.DefaultTraceSeverity });
+        command.Parameters.Add(new DuckDBParameter { Value = eventSinceLocal });
 
         var rows = new List<SevereErrorTraceRow>();
         using var reader = await command.ExecuteReaderAsync();
