@@ -50,8 +50,7 @@ internal sealed class ObjectUsageChainBuilder
     internal const int MaxGroupSnapshots = 4;
 
     /// <summary>
-    /// The most raw rows one group holds in memory, about 10 MB: four snapshots of a database with 6,250 indexes. A snapshot with more rows
-    /// than this is read alone.
+    /// The most raw rows one group holds in memory, about 10 MB. A snapshot with more rows than this is read alone.
     /// </summary>
     internal const int MaxGroupRows = 25_000;
 

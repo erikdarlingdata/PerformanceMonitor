@@ -218,20 +218,22 @@ public sealed class ObjectUsageChainYieldTests : IDisposable
     /// One pass with a writer that polls from the start and never gets the lock: another reader holds it for the whole pass, so every yield
     /// of the pass finds the writer polling. The yield's wait is cut short so the pass does not spend its bound at each one.
     /// </summary>
-    private async Task<(int Built, int Yields)> BuildWithAWriterThatNeverGetsTheLockAsync()
+    private async Task<(int Built, int Yields)> BuildWithAWriterThatNeverGetsTheLockAsync(int groupRowLimit = ObjectUsageChainBuilder.MaxGroupRows)
     {
         var store = _duckDb;
+        var yieldsBefore = store.PollingWriterYieldCountForTests;
         store.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
         store.NotesNoMeasuredReadHoldForTests = true;
         var rig = new PollingWriterRig(store);
-        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > 0, () => { }, rig.Stop, rig.WriterAsked);
+        store.WritePollClockForTests = new WakeOnlyPollClock(() => store.PollingWriterYieldCountForTests > yieldsBefore, () => { }, rig.Stop, rig.WriterAsked);
         var shippedBound = DuckDbInitializer.PollingWriterYieldBoundForTests;
         DuckDbInitializer.PollingWriterYieldBoundForTests = TimeSpan.FromMilliseconds(5);
         try
         {
             rig.StartWriterBehindAnotherReader();
-            var built = await new ObjectUsageChainBuilder(store, () => Now).BuildPassAsync(int.MaxValue, TestContext.Current.CancellationToken);
-            return (built, store.PollingWriterYieldCountForTests);
+            var builder = new ObjectUsageChainBuilder(store, () => Now) { GroupRowLimit = groupRowLimit };
+            var built = await builder.BuildPassAsync(int.MaxValue, TestContext.Current.CancellationToken);
+            return (built, store.PollingWriterYieldCountForTests - yieldsBefore);
         }
         finally
         {
@@ -324,6 +326,13 @@ public sealed class ObjectUsageChainYieldTests : IDisposable
         Assert.Equal(Snapshots, built);
         var groups = (Snapshots + ObjectUsageChainBuilder.MaxGroupSnapshots - 1) / ObjectUsageChainBuilder.MaxGroupSnapshots;
         Assert.True(yields >= (2 * Snapshots) + groups, $"the pass yielded {yields} times for {Snapshots} steps of two holds each and {groups} raw reads");
+
+        /* The same pass with one raw read per snapshot differs only in its raw reads, so the difference counts the yields that follow them. */
+        await ClearChainAsync();
+        var (singleBuilt, singleYields) = await BuildWithAWriterThatNeverGetsTheLockAsync(groupRowLimit: 1);
+
+        Assert.Equal(Snapshots, singleBuilt);
+        Assert.Equal(Snapshots - groups, singleYields - yields);
     }
 
     /// <summary>The yield returns at once when no writer polls, so a pass with no writer waiting waits for nothing between its holds.</summary>

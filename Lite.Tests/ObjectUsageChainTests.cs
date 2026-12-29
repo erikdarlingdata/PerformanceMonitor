@@ -346,8 +346,6 @@ public sealed class ObjectUsageChainTests : IClassFixture<SharedDuckDbFixture>, 
         Assert.Equal(backfill, stepped);
         const string SnapshotsSql = "SELECT collection_time, step_version, answering_server_name, sqlserver_start_time, node_key, compared_with, kept_start, reasons, "
             + "counted, index_resets, blind_from FROM object_usage_snapshots WHERE database_name = $1 ORDER BY collection_time";
-        const string RunsSql = "SELECT object_id, index_id, first_time, last_time, schema_name, object_name, is_indexed_view, is_memory_optimized FROM object_usage_runs "
-            + "WHERE database_name = $1 ORDER BY object_id, index_id, first_time";
         foreach (var sql in new[] { SnapshotsSql, RunsSql })
         {
             var expected = await QueryAsync(sql, "Sales");
