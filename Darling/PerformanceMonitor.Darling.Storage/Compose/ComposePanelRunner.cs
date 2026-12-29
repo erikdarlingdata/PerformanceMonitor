@@ -935,6 +935,10 @@ internal static class ComposePanelRunner
     /// at the grid's measured 12h.</summary>
     internal static readonly TimeSpan ComposeQueryStoreWideMinWindow = QueryStoreIntervalWide.GridWideMinWindow;
 
+    /// <summary>#14008: the same limit for a panel whose filter makes the raw dedupe read its window twice
+    /// (<see cref="ComposeCompiler.RestrictsQueryStoreDedupe"/>). The checks cost less than that second read from an hour on.</summary>
+    internal static readonly TimeSpan ComposeQueryStoreFilteredWideMinWindow = TimeSpan.FromHours(1);
+
     /// <summary>#9960: whether the relation named by <c>$1</c> exists, for the hour ledger guard's sample-count form.</summary>
     internal const string SampleCountViewProbeSql = "SELECT to_regclass($1) IS NOT NULL";
 
@@ -956,9 +960,10 @@ internal static class ComposePanelRunner
     /// </summary>
     internal static async Task<(bool Eligible, DateTime? WideStart, QueryStoreIntervalWide.WideStartBound Bound, string? SettingServer, long? GroupMembers, DateTime? StampThrough, IReadOnlyList<int>? RawServerIds, bool FleetReady, int RawServersShortOfStart, bool LastIntervalMayBeMissing)> ResolveQueryStoreWideEligibleAsync(
         NpgsqlDataSource postgres, IReadOnlyList<string>? serverScope, DateTime start, DateTime end,
-        DateTime? literalWindowEnd, System.Threading.CancellationToken cancellationToken, PanelPlan? groupMembersFor = null)
+        DateTime? literalWindowEnd, System.Threading.CancellationToken cancellationToken, PanelPlan? panel = null)
     {
-        if (!QueryStoreIntervalWide.MayReadTable(start, end, ComposeQueryStoreWideMinWindow))
+        var minWindow = panel is not null && ComposeCompiler.RestrictsQueryStoreDedupe(panel) ? ComposeQueryStoreFilteredWideMinWindow : ComposeQueryStoreWideMinWindow;
+        if (!QueryStoreIntervalWide.MayReadTable(start, end, minWindow))
         {
             return default;
         }
@@ -1045,7 +1050,7 @@ internal static class ComposePanelRunner
 
                 var gateEnd = rawReachesStart is null || rawReachesStart.Contains(serverId) ? literalWindowEnd : null;
                 var plan = await QueryStoreIntervalWide.ResolveReadAsync(
-                    connection, serverId, start, end, gateEnd, ComposeQueryStoreWideMinWindow,
+                    connection, serverId, start, end, gateEnd, minWindow,
                     StorageCommandDeadlines.ComposedReadSeconds, ComposeReadNotes.CurrentLogger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, storeWide: storeWide);
                 if (!plan.UseTable)
                 {
@@ -1106,9 +1111,9 @@ internal static class ComposePanelRunner
 
             /* #5582: for a Query Store RankedTimeSeries panel, the members of its group dimension, on this same connection, so the
                compiler can bound the single-scan base CTE (buckets x members). Null for any other panel, and when unknown. */
-            long? groupMembers = groupMembersFor is null
+            long? groupMembers = panel is null
                 ? null
-                : await QueryStoreGroupMembers.ResolveAsync(connection, groupMembersFor, wideServers.Count, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, ComposeReadNotes.CurrentLogger);
+                : await QueryStoreGroupMembers.ResolveAsync(connection, panel, wideServers.Count, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, ComposeReadNotes.CurrentLogger);
 
             /* #5582 part 3: where the compose rollup stops answering, on this same connection. Null (today's route) on any fault. */
             var stampThrough = await ResolveQueryStoreStampThroughAsync(connection, wideStart, end, schemaVersion, cancellationToken);
