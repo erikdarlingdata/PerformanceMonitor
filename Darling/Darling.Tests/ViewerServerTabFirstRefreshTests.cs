@@ -736,7 +736,8 @@ public sealed class ViewerServerTabFirstRefreshTests
         });
     }
 
-    /// <summary>#13688: "Generate now" that did not complete says so beside the buttons after the tab's reload, which writes the same text.</summary>
+    /// <summary>#13688: "Generate now" that did not complete says so beside the buttons after the tab's reload, together with the status
+    /// the reload writes there (#13998).</summary>
     [Fact]
     public void AGenerateNow_ThatDidNotComplete_KeepsItsNoteAfterTheReload()
     {
@@ -744,6 +745,10 @@ public sealed class ViewerServerTabFirstRefreshTests
         {
             using var store = new HeldStore { CommandResult = (ViewerDataService.StatusFailed, "held result") };
             var w = RecommendationsShell(store);
+            var offline = new DarlingServer(7110, "offline", "offline", true, 16) { IsOnline = false };
+            var picker = (ComboBox)w.FindName("RecommendationsServerSelector");
+            picker.ItemsSource = new List<DarlingServer> { offline };
+            picker.SelectedItem = offline;
             var button = (Button)w.FindName("RecommendationsGenerateButton");
             typeof(MainWindow).GetMethod("RecommendationsGenerateNow_Click", Instance)!.Invoke(w, [button, new RoutedEventArgs()]);
             while (!button.IsEnabled)
@@ -751,8 +756,10 @@ public sealed class ViewerServerTabFirstRefreshTests
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
             }
 
-            Assert.StartsWith("left: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
-            Assert.Contains("held result", ((TextBlock)w.FindName("RecommendationsStatusText")).Text, StringComparison.Ordinal);
+            Assert.StartsWith("offline: refreshed", ((TextBlock)w.FindName("StatusText")).Text, StringComparison.Ordinal);
+            var status = ((TextBlock)w.FindName("RecommendationsStatusText")).Text;
+            Assert.Contains("held result", status, StringComparison.Ordinal);
+            Assert.EndsWith(FleetRollup.OfflineNote, status, StringComparison.Ordinal);
         });
     }
 

@@ -1168,7 +1168,7 @@ public partial class MainWindow : Window
     private bool _recommendationsLeft;
     private bool _recommendationsLoadStopped;
 
-    /* #13998: what "Generate now" has to say about the picked server. The next load that draws writes it over the time it shows, once. */
+    /* #13998: what "Generate now" has to say about the picked server, with its time. The next load that draws puts it before its own status, once. */
     private string? _generateNowNote;
 
     /// <summary>#13998: leaving the page stops its reads, so they hold no store connection while the next page loads. The return loads it again.</summary>
@@ -2318,7 +2318,7 @@ public partial class MainWindow : Window
             RecommendationsStatusText.Text, server.CardStatus == ServerCollectionStatus.Offline);
         if (_generateNowNote is { } note)
         {
-            RecommendationsStatusText.Text = note;
+            RecommendationsStatusText.Text = $"{note} {RecommendationsStatusText.Text}".TrimEnd();
             _generateNowNote = null;
         }
 
@@ -2446,17 +2446,18 @@ public partial class MainWindow : Window
             string? note = null;
             if (result is null)
             {
-                note = "Analysis is still running: refresh in a moment.";
+                note = $"Generate now at {ViewerTimeHelper.RefreshedStamp()}: the analysis was still running. Refresh for its result.";
             }
             else if (result.Status != ViewerDataService.StatusSucceeded)
             {
-                note = $"Analysis did not complete: {result.ResultStatus}";
-                ViewerLogger.Warn("Recommendations", $"Generate now for {server.DisplayName}: {note}");
+                note = $"Generate now at {ViewerTimeHelper.RefreshedStamp()}: the analysis did not complete: {result.ResultStatus}.";
+                ViewerLogger.Warn("Recommendations", $"{server.DisplayName}: {note}");
             }
 
             if (RecommendationsShows(server))
             {
                 _generateNowNote = note;
+                RecommendationsStatusText.Text = note ?? string.Empty; // stays when the load fails
                 await LoadRecommendationsAsync();
             }
         }
@@ -2473,7 +2474,7 @@ public partial class MainWindow : Window
             ViewerLogger.Warn("Recommendations", $"Generate now failed for {server.DisplayName}: {ex.Message}");
             if (RecommendationsShows(server))
             {
-                RecommendationsStatusText.Text = $"Generate now failed: {ex.Message}";
+                RecommendationsStatusText.Text = $"Generate now at {ViewerTimeHelper.RefreshedStamp()} failed: {ex.Message}";
                 _generateNowNote = _recommendationsLeft ? RecommendationsStatusText.Text : null;
                 _recommendationsLoadStopped |= _recommendationsLeft; // the return loads the page and shows the note
             }
