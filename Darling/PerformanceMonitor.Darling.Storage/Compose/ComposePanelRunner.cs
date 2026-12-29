@@ -212,7 +212,7 @@ internal static class ComposePanelRunner
     /// from the open (other than a <see cref="PostgresException"/> the server sent at login), or a bare
     /// <see cref="TimeoutException"/> (the driver's wait for a data source's first-time setup, #5016), is raised as
     /// <see cref="ComposeStoreOpenException"/>. A cancellation propagates unchanged: it is the caller's.</summary>
-    private static async Task<NpgsqlConnection> OpenComposeConnectionAsync(
+    internal static async Task<NpgsqlConnection> OpenComposeConnectionAsync(
         NpgsqlDataSource postgres, System.Threading.CancellationToken cancellationToken)
     {
         var timeout = OpenTimeoutOrZero(postgres);
@@ -630,7 +630,8 @@ internal static class ComposePanelRunner
             var composedQuerySeconds = candidateComposedSeconds ?? await host.ResolveComposedQuerySeconds(postgres, cancellationToken);
 
             var clientSeconds = ComposeClientDeadlineSeconds(composedQuerySeconds, clientDeadlineHeadroomSeconds);
-            var rows = await RunComposedQueryAsync(postgres, compiled!, clientSeconds, cancellationToken, snapshot?.Connection);
+            var listed = snapshot is null && compiled!.TopList is { } topList ? await topList.TryReadAsync(postgres, clientSeconds, cancellationToken) : null;
+            var rows = listed?.Rows ?? await RunComposedQueryAsync(postgres, compiled!, clientSeconds, cancellationToken, snapshot?.Connection);
             var defaultTopNCut = plan!.TopNDefaulted && rows.Count > plan.TopN;
             if (defaultTopNCut)
             {
@@ -656,7 +657,7 @@ internal static class ComposePanelRunner
             /* #10279: the annotation reads and the server-clock read take the ids the panel read just resolved (or took from the snapshot),
                so a run resolves its scoped names once however many annotation sources it carries. */
             var annotations = await RunAnnotationsAsync(postgres, plan!, runContext, clientSeconds, compiled!.ServerIdsParameter?.Value as int[], cancellationToken);
-            var payload = new JsonObject { ["sql"] = compiled!.Sql, ["rows"] = rows, ["annotations"] = annotations };
+            var payload = new JsonObject { ["sql"] = listed?.Sql ?? compiled!.Sql, ["rows"] = rows, ["annotations"] = annotations };
             if (compiled.BucketSeconds > 0)
             {
                 payload["bucket_minutes"] = compiled.BucketSeconds / 60;
