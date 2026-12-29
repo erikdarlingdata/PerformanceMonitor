@@ -153,8 +153,9 @@ public static class CollectionHealthRollupSupport
     /// pages (#14007). The caller disposes the scope after the reader has closed.</summary>
     public static Task<WorkMemReadScope> OpenSnapshotReadAsync(
         NpgsqlDataSource postgres, bool prefetchHeap, int commandTimeoutSeconds, CancellationToken cancellationToken) =>
-        /* A chunk compressed after the snapshot keeps its rows in the read: compress_chunk truncates it and writes the compressed rows frozen, so
-           every snapshot sees them (TimescaleDB 2.13 and later, commit 8767de658b, its test compression_freeze.spec). */
+        /* A chunk compressed for the first time after the snapshot keeps its rows in the read: compress_chunk truncates it and writes the rows frozen
+           into a new compressed chunk, so every snapshot sees them (TimescaleDB 2.13 and later with the default compress_truncate_behaviour,
+           https://github.com/timescale/timescaledb/commit/8767de658b). */
         OpenScopeAsync(
             postgres,
             scope => prefetchHeap ? scope.AllowIndexScansAsync(false, commandTimeoutSeconds, cancellationToken) : Task.CompletedTask,
