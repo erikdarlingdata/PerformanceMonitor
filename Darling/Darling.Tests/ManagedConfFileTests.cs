@@ -1168,6 +1168,14 @@ public sealed class ManagedConfFileTests
             File.AppendAllText(confPath, "shared_preload_libraries = 'timescaledb,own_b'\n");
             cluster.WriteManagedConfFile(dataDirectory, 18, bin);
             Assert.Equal("timescaledb,own_b", EffectiveValue(dataDirectory, key));
+
+            File.AppendAllText(Path.Combine(dataDirectory, ManagedConfFile.FileName), "work_mem = '5MB'\n");
+            File.Delete(library);
+            var handEditLogger = new CapturingTestLogger();
+            var afterHandEdit = new DarlingManagedPostgres(
+                new PostgresConfig { Managed = true, Port = 55432, DataDirectory = dataDirectory }, handEditLogger);
+            Assert.True(afterHandEdit.WriteManagedConfFile(dataDirectory, 18, bin).HandEdited);
+            Assert.Contains("still names pg_prewarm", Assert.Single(handEditLogger.Lines, line => line.Contains(library, StringComparison.Ordinal)), StringComparison.Ordinal);
         }
         finally
         {

@@ -287,10 +287,10 @@ internal sealed partial class DarlingStoreUpgrade
     /// Server options pg_upgrade passes to BOTH clusters. <c>-c</c> outranks the store's postgresql.conf.
     /// <c>max_background_workers=0</c> avoids a scheduler/restore deadlock on <c>template0</c> (timescale/timescaledb#1593).
     /// <c>listen_addresses=localhost</c>: pg_upgrade connects by name, which resolves to <c>::1</c> first, while the managed
-    /// conf binds only <c>127.0.0.1</c>.
+    /// conf binds only <c>127.0.0.1</c>. Autoprewarm off (#13984): a short start has no use for the store's cached pages.
     /// </summary>
     internal const string QuiesceTimescaleServerOptions =
-        "-c timescaledb.max_background_workers=0 -c listen_addresses=localhost";
+        "-c timescaledb.max_background_workers=0 -c listen_addresses=localhost -c pg_prewarm.autoprewarm=off";
 
     /// <summary>
     /// The ports pg_upgrade's throwaway old/new postmasters run on. They differ from each other and from the store's port so
