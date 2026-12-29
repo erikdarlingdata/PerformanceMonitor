@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -81,12 +82,17 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                answers[name] = ex.GetType().Name;
+                TestContext.Current.TestOutputHelper?.WriteLine($"{name}: {ex}");
+                answers[name] = IsLostConnection(ex) ? nameof(PostgresException) : ex.GetType().Name;
             }
         }
 
         return answers;
     }
+
+    /// <summary>A backend that ends itself can close the socket before the client has read its last message, and the client then has an I/O error in
+    /// place of the server's own. A pool with no connection left has a <see cref="TimeoutException"/> inside and stays apart (#13070).</summary>
+    private static bool IsLostConnection(Exception ex) => ex is NpgsqlException { InnerException: IOException };
 
     internal static string Ids(IEnumerable<long> queryIds) => string.Join(',', queryIds.Order());
 
