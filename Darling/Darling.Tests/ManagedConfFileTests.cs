@@ -658,6 +658,7 @@ public sealed class ManagedConfFileTests
     [InlineData("own_a,pg_prewarm,timescaledb,own_b", false, "own_a,timescaledb,own_b,pg_stat_statements,auto_explain")]
     [InlineData("timescaledb,pg_stat_statements,auto_explain,PG_Prewarm", false, "timescaledb,pg_stat_statements,auto_explain")]
     [InlineData("pg_prewarm.dll,timescaledb,$libdir/pg_prewarm", false, "timescaledb,pg_stat_statements,auto_explain")]
+    [InlineData("timescaledb,$libdir\\pg_prewarm.dll", false, "timescaledb,pg_stat_statements,auto_explain")]
     [InlineData("timescaledb,pg_prewarm.dll", true, "timescaledb,pg_prewarm.dll,pg_stat_statements,auto_explain")]
     public void RenderBody_PrewarmFollowsTheRuntime_AndKeepsTheOperatorsList(string? inForce, bool libraryPresent, string expected)
     {
