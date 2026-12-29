@@ -7,9 +7,11 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using Darling.Tests;
 using PerformanceMonitorLite.Database;
 using Xunit;
@@ -137,6 +139,66 @@ public sealed class BudgetedWriterPollTests : IDisposable
         /* With the long read gone the writer gets its turn: it is still inside its budget. */
         Assert.True(writer!.Join(HangBackstop), "the writer neither got the lock nor gave up");
         Assert.True(writerFailure is null, $"the writer did not get the lock once the long read ended: {writerFailure}");
+    }
+
+    /// <summary>A poll clock that stands still, tells when the writer's ask failed, and lets it ask again when the test says so.</summary>
+    private sealed class GatedPollClock : IWritePollClock
+    {
+        internal readonly ManualResetEventSlim Asked = new(false);
+        internal readonly ManualResetEventSlim AskAgain = new(false);
+
+        public long NowTicks() => 0;
+
+        public void WaitForWakeOrTime(Task wake, TimeSpan duration)
+        {
+            Asked.Set();
+            AskAgain.Wait(HangBackstop);
+        }
+    }
+
+    /// <summary>#14023: while a collector's state write waits behind a long read, a page's read still gets in, and the state is stored after.</summary>
+    [Fact]
+    public async Task AReadThatArrivesWhileACollectorsStateWriteWaits_GetsIn_BeforeTheWriteParks()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        initializer.WriteLockParkTail = DuckDbInitializer.DefaultWriteLockParkTail;
+        initializer.NotesNoMeasuredReadHoldForTests = true;
+        var clock = new GatedPollClock();
+        initializer.WritePollClockForTests = clock;
+        var store = new Lite.Tests.CollectorStateStoreTests.StateStore(initializer);
+        var longReadHeld = new ManualResetEventSlim(false);
+        var releaseLongRead = new ManualResetEventSlim(false);
+        var longRead = StartThread(() =>
+        {
+            using (initializer.AcquireReadLock())
+            {
+                longReadHeld.Set();
+                releaseLongRead.Wait(HangBackstop + HangBackstop);
+            }
+        });
+        var asked = false;
+        var gotIn = false;
+        Task? save = null;
+        try
+        {
+            Assert.True(longReadHeld.Wait(HangBackstop, TestContext.Current.CancellationToken), "the long read never took the read lock");
+            save = Task.Run(() => store.SaveAsync(1, "a_collector", new Dictionary<string, string> { ["key"] = "new" }), TestContext.Current.CancellationToken);
+            asked = clock.Asked.Wait(HangBackstop, TestContext.Current.CancellationToken);
+            using var read = initializer.TryAcquireReadLock(TimeSpan.Zero);
+            gotIn = read is not null;
+        }
+        finally
+        {
+            releaseLongRead.Set();
+            longRead.Join(HangBackstop);
+            clock.AskAgain.Set();
+            await (save ?? Task.CompletedTask);
+        }
+
+        Assert.True(asked, "the state write parked without asking first");
+        Assert.True(gotIn, "a read could not get in while the state write waited");
+        Assert.Equal("new", (await store.LoadAsync(1, "a_collector"))["key"]);
     }
 
     [Fact]

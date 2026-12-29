@@ -391,12 +391,12 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
     }
 
     /// <summary>
-    /// Pins the slicing: each built day runs its prepare, statements, modules, texts and catalog slices as five holds, and no hold is still
+    /// Pins the slicing: each built day runs its clear, prepare, straddle, statements, modules, texts and catalog slices as seven holds, and no hold is still
     /// open when a step ends. The writer asks after the hold, so what fails on a build that holds across steps is the lock, and what fails on
     /// a build that merges slices is the step count. A writer that asks during a hold is the next test.
     /// </summary>
     [Fact]
-    public async Task EachDayIsBuiltInFiveSlices_AndNoHoldOutlastsItsStep()
+    public async Task EachDayIsBuiltInSevenSlices_AndNoHoldOutlastsItsStep()
     {
         await InitStoreAsync();
         using (_store!.AcquireReadLock())
@@ -425,7 +425,7 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         Assert.Contains("server list", steps);
         Assert.Contains("due scan", steps);
         Assert.Equal(2, steps.Count(s => s == "day catalog"));
-        foreach (var slice in new[] { "day prepare", "day statements", "day modules", "day texts" })
+        foreach (var slice in new[] { "day clear", "day prepare", "day straddle", "day statements", "day modules", "day texts" })
         {
             Assert.Equal(2, steps.Count(s => s == slice));
         }
@@ -624,6 +624,80 @@ public sealed class ObjectUsageDaySumsTests : IDisposable
         {
             var plan = await AssertSameReplyAsync(service, database, start);
             Assert.Equal(new[] { DateOnly.FromDateTime(_today.AddDays(-2)), DateOnly.FromDateTime(_today.AddDays(-1)) }, plan.SummedDays.OrderBy(d => d).ToArray());
+        }
+    }
+
+    private void ArchiveNow(DateTime fileDate, int hotDataHours) => ArchiveAsync(fileDate, hotDataHours).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// #14023: a writer gets in after the named slice, a late snapshot lands and the older days move to the archive. The reads equal the rows
+    /// after that pass and after the next, which leaves no day unbuilt. A server whose rows are all 60 days old is on the list
+    /// although its rows change sides between two slices of it.
+    /// </summary>
+    [Theory]
+    [InlineData("server list older")]
+    [InlineData("day clear")]
+    [InlineData("day straddle")]
+    public async Task AWriteAndAnArchiveMoveBetweenTwoSlices_LeaveTheSumsRight(string slice)
+    {
+        const int OldServer = ServerId + 1;
+        var ct = TestContext.Current.CancellationToken;
+        await InitStoreAsync();
+        var store = _store!;
+        var old = _today.AddDays(-60).AddHours(3);
+        using (store.AcquireReadLock())
+        using (var c = store.CreateConnection())
+        {
+            c.Open();
+            SeedDays(c);
+            Snapshot(c, old, old, "Sales", 1, 9003, 5, "Adhoc", "select 1 from dbo.Orders", viaDimension: false, serverId: OldServer);
+        }
+
+        var moved = false;
+        Exception? writerFailure = null;
+        await ObjectUsageDaySums.BuildAsync(
+            store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: ct,
+            afterStep: step =>
+            {
+                if (step != slice || moved)
+                {
+                    return;
+                }
+
+                moved = true;
+                writerFailure = WriterOutcome();
+                using (store.AcquireReadLock())
+                using (var c = store.CreateConnection())
+                {
+                    c.Open();
+                    Snapshot(c, _today.AddDays(-1).AddHours(3).AddMinutes(55), _today.AddDays(-1).AddHours(3), "Sales", 1, 103, 40, "Adhoc", "select 1 from dbo.Orders", viaDimension: false);
+                }
+
+                ArchiveNow(DateTime.UtcNow.AddDays(-4), hotDataHours: 4 * 24);
+            });
+
+        Assert.True(moved, $"the pass has no slice '{slice}'");
+        Assert.Null(writerFailure);
+        var service = new LocalDataService(store);
+        var start = _today.AddDays(-6).AddHours(12);
+        foreach (var database in new[] { "Sales", "Other", "Reports" })
+        {
+            await AssertSameReplyAsync(service, database, start);
+        }
+
+        await ObjectUsageDaySums.BuildAsync(store, logger: null, maxDays: 100, nowUtc: _today.AddHours(12), cancellationToken: ct);
+
+        foreach (var database in new[] { "Sales", "Other", "Reports" })
+        {
+            var plan = await AssertSameReplyAsync(service, database, start);
+            Assert.Equal(5, plan.SummedDays.Count);
+        }
+
+        using (store.AcquireReadLock())
+        using (var c = store.CreateConnection())
+        {
+            c.Open();
+            Assert.Equal(1L, CountOf(c, $"SELECT count(*) FROM object_usage_day_catalog WHERE usable AND server_id = {OldServer}"));
         }
     }
 

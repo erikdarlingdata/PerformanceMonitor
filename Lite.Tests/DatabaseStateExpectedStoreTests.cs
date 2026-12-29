@@ -56,7 +56,9 @@ public sealed class DatabaseStateExpectedStoreTests : IClassFixture<SharedDuckDb
     }
 
     /// <summary>Seeds one database_states snapshot (all rows share collection_time; each row a unique collection_id).</summary>
-    private async Task SeedSnapshotAsync(DateTime when, params (string Db, string State, bool Standby)[] dbs)
+    private Task SeedSnapshotAsync(DateTime when, params (string Db, string State, bool Standby)[] dbs) => SeedSnapshotOfAsync(ServerId, when, dbs);
+
+    private async Task SeedSnapshotOfAsync(int serverId, DateTime when, params (string Db, string State, bool Standby)[] dbs)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
@@ -69,7 +71,7 @@ INSERT INTO database_states (collection_id, collection_time, server_id, server_n
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
             cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
             cmd.Parameters.Add(new DuckDBParameter { Value = when });
-            cmd.Parameters.Add(new DuckDBParameter { Value = ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = serverId });
             cmd.Parameters.Add(new DuckDBParameter { Value = "DEMO-SQL" });
             cmd.Parameters.Add(new DuckDBParameter { Value = db });
             cmd.Parameters.Add(new DuckDBParameter { Value = dbId++ });
@@ -205,6 +207,47 @@ SELECT $1, $2, $3, $4, now()::TIMESTAMP";
         cmd.Parameters.Add(new DuckDBParameter { Value = database });
         var value = await cmd.ExecuteScalarAsync();
         return value is null or DBNull ? null : (DateTime)value;
+    }
+
+    /// <summary>
+    /// #14023: a round whose wait for the write lock ran out skips the maintenance of every server, and only the first server waits. Each
+    /// server still gets its verdict, and the next round, with the lock free, seeds every server.
+    /// </summary>
+    [Fact]
+    public async Task ARoundOverSeveralServers_WaitsForTheWriteLockOnce()
+    {
+        int[] ids = [ServerId, ServerId + 1, ServerId + 2];
+        foreach (var id in ids)
+        {
+            await SeedSnapshotOfAsync(id, T0, ("DbA", "ONLINE", false));
+            await SeedSnapshotOfAsync(id, T0.AddMinutes(1), ("DbA", "ONLINE", false));
+        }
+
+        var adapter = new LiteAlertReadAdapter(new LocalDataService(_duckDb));
+        var verdicts = new System.Collections.Concurrent.ConcurrentDictionary<int, List<DatabaseStateInfo>?>();
+        var runner = new AlertSweepRunner(async s => verdicts[s.ServerId] = await adapter.GetDatabaseStatesAsync(s.ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture)), adapter.BeginRound);
+        var servers = ids.Select(id => new ServerSummaryItem { ServerId = id, DisplayName = "Server " + id }).ToList();
+        using (var busy = new CollectorStateStoreTests.BusyAtTheAsk(_duckDb))
+        {
+            await runner.RequestAsync(servers);
+            Assert.Equal(1, busy.WaitsThatRanOut);
+        }
+
+        Assert.Equal(3, verdicts.Values.Count(v => v is not null));
+        Assert.Equal(0L, await BaselinesAsync());
+
+        await runner.RequestAsync(servers);
+
+        Assert.Equal(3L, await BaselinesAsync());
+    }
+
+    private async Task<long> BaselinesAsync()
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT count(*) FROM config_database_state_expected";
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private Task StaleAllAsync() =>

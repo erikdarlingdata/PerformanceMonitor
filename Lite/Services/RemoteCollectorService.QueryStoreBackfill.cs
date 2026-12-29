@@ -1007,6 +1007,12 @@ RETURNING state_key";
     /// </summary>
     protected async Task<bool> PruneOrphanedQueryStoreDatabaseStateAsync(int serverId, CancellationToken cancellationToken)
     {
+        /* #14023: a value still in memory goes in first, or a later write would store it for a database this prune has retired. */
+        if (!await SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, cancellationToken))
+        {
+            return false;
+        }
+
         try
         {
             using var conn = _duckDb.CreateConnection();
@@ -1085,6 +1091,12 @@ RETURNING state_key";
             return;
         }
 
+        /* #14023: as in PruneOrphanedQueryStoreDatabaseStateAsync. This prune runs every cycle, so the next one takes what this one leaves. */
+        if (!await SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, cancellationToken))
+        {
+            return;
+        }
+
         try
         {
             using var conn = _duckDb.CreateConnection();
@@ -1135,7 +1147,7 @@ RETURNING state_key";
     /// <summary>Takes the range a hole slice just dug out of the database's recorded holes and saves what is left, or
     /// deletes the key when nothing is (#9352). Reads the value as it is now, so a hole the live collector recorded
     /// while the slice ran stays. The part below the floor is saved as lost (#13932).</summary>
-    private Task RetireDugHoleRangeAsync(
+    private protected Task RetireDugHoleRangeAsync(
         int serverId, string databaseName, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc, CancellationToken cancellationToken)
         => UpdateHoleStateAsync(
             serverId, databaseName,
@@ -1156,6 +1168,9 @@ RETURNING state_key";
             using var conn = _duckDb.CreateConnection();
             await conn.OpenAsync(cancellationToken);
             using var transaction = conn.BeginTransaction();
+
+            /* #14023: a hole or done mark still in memory goes in first, so the read below sees it and it cannot overwrite this change later. */
+            var unsaved = await WriteUnsavedStateAsync(conn, transaction, cancellationToken);
 
             async Task<string?> ReadAsync(string key)
             {
@@ -1202,6 +1217,7 @@ RETURNING state_key";
             await WriteAsync(lostKey, lost, nextLost);
             await WriteAsync(holeKey, hole, nextHole);
             transaction.Commit();
+            ForgetSavedState(unsaved);
         }
         catch (Exception ex)
         {

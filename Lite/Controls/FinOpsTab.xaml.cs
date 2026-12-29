@@ -1371,6 +1371,10 @@ public partial class FinOpsTab : UserControl
                 openTabClocks[id] = _openTabClock.Invoke(id);
             }
 
+            /* #14023: every row's clock comes from one read, so the page waits for the store lock once for all of them. */
+            var collectedClocks = new Lazy<Task<Dictionary<int, ServerClock>>>(() => Task.Run(() => _dataService!.GetServerClocksAsync(
+                servers.Select(server => RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server))).ToList())));
+
             var build = await FinOpsServerInventory.BuildAsync(
                 servers,
                 server => LocalDataService.GetServerPropertiesLiveAsync(_credentialResolver.GetConnectionString(server), ReadScope.Current),
@@ -1380,7 +1384,7 @@ public partial class FinOpsTab : UserControl
                 async server =>
                 {
                     var id = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
-                    var collected = await Task.Run(() => _dataService!.GetServerClockAsync(id));
+                    var collected = (await collectedClocks.Value).GetValueOrDefault(id);
                     return ServerTimeHelper.ClockForServer(collected, openTabClocks.GetValueOrDefault(id));
                 },
                 /* #9769: a server left out for want of a collected row is logged with the sidebar's connection state for it. */

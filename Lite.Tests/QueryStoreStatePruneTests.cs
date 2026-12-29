@@ -76,6 +76,9 @@ public sealed class QueryStoreStatePruneTests : IClassFixture<SharedDuckDbFixtur
         /// against a database_states snapshot.</summary>
         public Task PruneForeignAsync(int serverId, string ownDatabase) =>
             PruneForeignQueryStoreDatabaseStateAsync(serverId, ownDatabase, CancellationToken.None);
+
+        public Task SaveAsync(int serverId, string key, string value) =>
+            SaveCollectorStateAsync(serverId, QueryStoreBackfillState.StateCollectorName, new Dictionary<string, string> { [key] = value }, CancellationToken.None);
     }
 
     /// <summary>
@@ -238,6 +241,33 @@ public sealed class QueryStoreStatePruneTests : IClassFixture<SharedDuckDbFixtur
 
         Assert.Null(await ValueAsync(ServerId, QueryStoreOpenIntervalState.StateCollectorName,
             QueryStoreOpenIntervalState.WatermarkKeyPrefix + "Dropped"));
+    }
+
+    /// <summary>#14023: a done mark whose write ran out of time goes with its database. A write after the prune must not bring it back,
+    /// or a database made again under the name would skip its history.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Prune_RetiresAMarkStillInMemory(bool azure)
+    {
+        using (var busy = new CollectorStateStoreTests.BusyAtTheAsk(_duckDb))
+        {
+            await _pruner.SaveAsync(ServerId, Done("Dropped"), "2026-08-11T09:00:00Z");
+            Assert.Equal(1, busy.WaitsThatRanOut);
+        }
+
+        if (azure)
+        {
+            await _pruner.PruneForeignAsync(ServerId, "Live");
+        }
+        else
+        {
+            await SeedSnapshotAsync(DateTime.SpecifyKind(DateTime.UtcNow.AddHours(1), DateTimeKind.Unspecified), "Live");
+            await _pruner.PruneAsync(ServerId);
+        }
+
+        Assert.True(await _pruner.SaveUnsavedCollectorStateAsync(TimeSpan.FromMinutes(2), TestContext.Current.CancellationToken));
+        Assert.Null(await ValueAsync(ServerId, QueryStoreBackfillState.StateCollectorName, Done("Dropped")));
     }
 
     /* ---------------- helpers ---------------- */

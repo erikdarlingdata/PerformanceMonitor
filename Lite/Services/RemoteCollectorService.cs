@@ -677,6 +677,9 @@ public partial class RemoteCollectorService
         /* #5990: the query-tag map, once per round: rebuilt when the rules moved, otherwise extended for new sightings. */
         await RunQueryTagMapPassAsync(cancellationToken);
 
+        /* #14023: a state write that found the lock busy is tried again before the round ends. */
+        await SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, cancellationToken);
+
         await RunPostCollectionCheckpointAsync(LocalDataService.WriteLockBudget, cancellationToken);
     }
 
@@ -2490,6 +2493,8 @@ LIMIT 1";
         int serverId, string collectorName, CancellationToken cancellationToken)
     {
         var state = new Dictionary<string, string>(StringComparer.Ordinal);
+        /* Taken before the store is read: a value written and forgotten in between is then in both, never in neither. */
+        var unsaved = UnsavedStateOf(serverId, collectorName);
         try
         {
             // Read lock (#4343): a plain SELECT, cancelable since this method already carries the token.
@@ -2508,6 +2513,11 @@ LIMIT 1";
                     state[reader.GetString(0)] = reader.GetString(1);
                 }
             }
+
+            foreach (var (key, value) in unsaved)
+            {
+                state[key] = value;
+            }
         }
         catch (Exception ex)
         {
@@ -2519,8 +2529,8 @@ LIMIT 1";
 
     /// <summary>
     /// Upserts what the definition observed this cycle (<see cref="PerformanceMonitor.Collectors.CollectorContext.PendingState"/>) after
-    /// the cycle completed, so a cycle that collected zero rows still records it. Best-effort: a failed write leaves the older value and
-    /// the next cycle re-derives from it or falls back.
+    /// the cycle completed, so a cycle that collected zero rows still records it. A write that fails or finds the lock busy keeps the
+    /// values in memory (#14023): <see cref="GetCollectorStateAsync"/> returns them and the next save, round or close writes them.
     /// </summary>
     protected async Task SaveCollectorStateAsync(
         int serverId, string collectorName, IReadOnlyDictionary<string, string> state, CancellationToken cancellationToken)
@@ -2530,32 +2540,112 @@ LIMIT 1";
             return;
         }
 
-        try
+        var observedUtc = DateTime.UtcNow;
+        lock (_unsavedStateGate)
         {
-            /* Write lock (#4343): INSERT OR REPLACE is an upsert, which can collide with another writer of
-               the same key (DuckDbInitializer's own rule). No cancelable write-lock overload exists, so
-               this blocks like the class's other non-UI, best-effort writers — the whole call is already
-               caught and logged as non-fatal below. */
-            using var writeLock = _duckDb.AcquireWriteLock();
-            using var conn = _duckDb.CreateConnection();
-            await conn.OpenAsync(cancellationToken);
             foreach (var entry in state)
             {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = @"
-INSERT OR REPLACE INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
-VALUES ($1, $2, $3, $4, $5)";
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = serverId });
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = collectorName });
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = entry.Key });
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = entry.Value });
-                cmd.Parameters.Add(new DuckDB.NET.Data.DuckDBParameter { Value = DateTime.UtcNow });
-                await cmd.ExecuteNonQueryAsync(cancellationToken);
+                _unsavedState[(serverId, collectorName, entry.Key)] = new UnsavedState(entry.Value, observedUtc);
             }
+        }
+
+        await SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, cancellationToken);
+    }
+
+    /// <summary>A collector's state value the store does not hold yet, and when the collector observed it.</summary>
+    private sealed record UnsavedState(string Value, DateTime ObservedUtc);
+
+    private readonly object _unsavedStateGate = new();
+
+    /* #14023: the newest value of each state key until its write commits. */
+    private readonly Dictionary<(int ServerId, string Collector, string Key), UnsavedState> _unsavedState = [];
+
+    private List<(string Key, string Value)> UnsavedStateOf(int serverId, string collectorName)
+    {
+        lock (_unsavedStateGate)
+        {
+            return _unsavedState
+                .Where(e => e.Key.ServerId == serverId && string.Equals(e.Key.Collector, collectorName, StringComparison.Ordinal))
+                .Select(e => (e.Key.Key, e.Value.Value))
+                .ToList();
+        }
+    }
+
+    /// <summary>
+    /// Writes every state value the store does not hold yet, whichever collector left it (#14023). A budgeted wait asks first and parks last,
+    /// so page reads get in while it waits.
+    /// Never throws: false means the values are not written and stay for the next call.
+    /// </summary>
+    internal async Task<bool> SaveUnsavedCollectorStateAsync(TimeSpan lockBudget, CancellationToken cancellationToken)
+    {
+        lock (_unsavedStateGate)
+        {
+            if (_unsavedState.Count == 0)
+            {
+                return true;
+            }
+        }
+
+        try
+        {
+            /* Write lock (#4343): INSERT OR REPLACE is an upsert, which can collide with another writer of the same key. */
+            using var writeLock = _duckDb.AcquireWriteLock(lockBudget);
+            using var conn = _duckDb.CreateConnection();
+            await conn.OpenAsync(cancellationToken);
+            using var transaction = conn.BeginTransaction();
+            var written = await WriteUnsavedStateAsync(conn, transaction, cancellationToken);
+            transaction.Commit();
+            ForgetSavedState(written);
+            return true;
         }
         catch (Exception ex)
         {
-            _logger?.LogDebug(ex, "Storing collector state for {Collector} failed; next cycle uses the older value", collectorName);
+            _logger?.LogInformation("Storing collector state failed, the values stay in memory until the next write: {Reason}", ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>Writes the unsaved values in the caller's transaction and returns them for <see cref="ForgetSavedState"/> after its commit.
+    /// The caller holds the write lock.</summary>
+    private async Task<List<KeyValuePair<(int ServerId, string Collector, string Key), UnsavedState>>> WriteUnsavedStateAsync(
+        DuckDBConnection conn, DuckDBTransaction transaction, CancellationToken cancellationToken)
+    {
+        List<KeyValuePair<(int ServerId, string Collector, string Key), UnsavedState>> unsaved;
+        lock (_unsavedStateGate)
+        {
+            unsaved = _unsavedState.ToList();
+        }
+
+        foreach (var (id, entry) in unsaved)
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = transaction;
+            cmd.CommandText = @"
+INSERT OR REPLACE INTO collector_state (server_id, collector_name, state_key, state_value, updated_at)
+VALUES ($1, $2, $3, $4, $5)";
+            cmd.Parameters.Add(new DuckDBParameter { Value = id.ServerId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = id.Collector });
+            cmd.Parameters.Add(new DuckDBParameter { Value = id.Key });
+            cmd.Parameters.Add(new DuckDBParameter { Value = entry.Value });
+            cmd.Parameters.Add(new DuckDBParameter { Value = entry.ObservedUtc });
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return unsaved;
+    }
+
+    /// <summary>Drops the values a committed write stored. A newer value of the same key stays.</summary>
+    private void ForgetSavedState(List<KeyValuePair<(int ServerId, string Collector, string Key), UnsavedState>> written)
+    {
+        lock (_unsavedStateGate)
+        {
+            foreach (var (id, entry) in written)
+            {
+                if (_unsavedState.TryGetValue(id, out var now) && ReferenceEquals(now, entry))
+                {
+                    _unsavedState.Remove(id);
+                }
+            }
         }
     }
 

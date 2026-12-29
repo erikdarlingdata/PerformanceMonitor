@@ -975,6 +975,15 @@ public partial class MainWindow : Window
             }
         }
 
+        /* #14023: no next pass follows, so state still in memory is written now, unless the store is damaged. The wait has a limit, because a
+           long read or export can hold the lock and the window stays open until this returns. */
+        if (_collectorService is { } collectorService
+            && !_databaseInitializer.LocalDatabaseHealth.CollectionStopped
+            && !await Task.Run(() => collectorService.SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, CancellationToken.None)))
+        {
+            AppLogger.Warn("MainWindow", "The last collector state could not be stored at the close. The next start goes on from the state before it.");
+        }
+
         /* #5820: the sweep loop ends on _backgroundCts, cancelled above; a pass in flight gets the same five seconds. */
         if (_investigationSweepLoop != null)
         {
@@ -1456,7 +1465,7 @@ public partial class MainWindow : Window
             /* #9084: a server whose collection is off is not swept: no alert is raised for it and no live msdb read goes to it. */
             /* #11847: one sweep in flight (a round that ends during a sweep leaves one pending, latest wins), so a sweep never overlaps the next.
                The servers' checks run together inside it. Not awaited here: a sweep must not hold the refresh. */
-            _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts)).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
+            _ = (_alertSweeps ??= new AlertSweepRunner(CheckPerformanceAlerts, () => _alertReadAdapter?.BeginRound())).RequestAsync(DisabledServerGate.SummariesToSweep(summaries, servers));
         }
         catch (Exception ex)
         {

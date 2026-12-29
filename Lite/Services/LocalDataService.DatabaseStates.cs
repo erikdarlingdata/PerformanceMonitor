@@ -8,8 +8,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
@@ -44,6 +46,35 @@ public partial class LocalDataService
 
     private TimeSpan MaintenanceSkipLogQuietPeriod =>
         MaintenanceSkipLogQuietPeriodOverride ?? _backgroundWriteLockBudget + TimeSpan.FromSeconds(5);
+
+    /// <summary>One alert round's wait for the write lock (#14023). The round's servers take turns and share one budget. Once it ran out,
+    /// <see cref="SkipHolder"/> is set and the servers after it skip their maintenance without asking.</summary>
+    private sealed class MaintenanceRound(TimeSpan budget)
+    {
+        internal SemaphoreSlim Turn { get; } = new(1, 1);
+        internal TimeSpan Left { get; set; } = budget;
+        internal string? SkipHolder { get; set; }
+    }
+
+    /* Null on an instance that runs no alert rounds, such as the override editor's: its read waits for itself. */
+    private MaintenanceRound? _maintenanceRound;
+
+    /// <summary>Starts the next round: its database-state maintenance waits for the write lock once in all, not once per server (#14023).</summary>
+    internal void BeginDatabaseStateRound() => Volatile.Write(ref _maintenanceRound, new MaintenanceRound(_backgroundWriteLockBudget));
+
+    private async Task<LockedConnection> OpenMaintenanceConnectionAsync(MaintenanceRound? round)
+    {
+        if (round is null)
+        {
+            return await OpenWriteConnectionAsync();
+        }
+
+        var asked = Stopwatch.GetTimestamp();
+        var writeLock = _duckDb.AcquireWriteLock(timeout: round.Left);
+        var left = round.Left - Stopwatch.GetElapsedTime(asked);
+        round.Left = left > TimeSpan.Zero ? left : TimeSpan.Zero;
+        return await OpenLockedAsync(writeLock);
+    }
 
     private void NoteMaintenanceSkipped(string server, string holder)
     {
@@ -218,11 +249,25 @@ SELECT
         var skipHolder = "holder unknown";
         var judged = false;
         List<DatabaseStateInfo>? deviations = null;
+        var round = Volatile.Read(ref _maintenanceRound);
+        if (round is not null)
+        {
+            await round.Turn.WaitAsync();
+        }
+
         try
         {
-            using var maintenance = await OpenWriteConnectionAsync();
-            deviations = await SweepDatabaseStatesAsync(maintenance, serverId);
-            judged = true;
+            if (round?.SkipHolder is { } roundHolder)
+            {
+                maintenanceSkipped = true;
+                skipHolder = roundHolder;
+            }
+            else
+            {
+                using var maintenance = await OpenMaintenanceConnectionAsync(round);
+                deviations = await SweepDatabaseStatesAsync(maintenance, serverId);
+                judged = true;
+            }
         }
         catch (TimeoutException ex)
         {
@@ -233,6 +278,15 @@ SELECT
             {
                 skipHolder = StoreLockTimeoutException.FormatHolders(typed.Holders);
             }
+
+            if (round is not null)
+            {
+                round.SkipHolder = skipHolder;
+            }
+        }
+        finally
+        {
+            round?.Turn.Release();
         }
 
         /* #2266: report the skip, on the TRANSITION. Warn rather than Error, because a single skipped cycle is
