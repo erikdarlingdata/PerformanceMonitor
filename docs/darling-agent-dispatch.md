@@ -151,6 +151,12 @@ Past the hourly or daily limit, no request opens, and the journal says `limit_re
 
 You can also pick a **Fallback route**. A request that nobody claims goes to that route's channels.
 
+### Security requests
+
+The **Agent Permission Escalation**, **Agent Administrative Grant** and **Agent Identity Changed** alerts open requests of the `security` investigation family. They never join an availability request on the same server, or the other way around. The investigation families are `blocking`, `query_performance`, `resources`, `availability`, `jobs`, `self_monitor`, `security` and `other`. `list_investigation_requests` and the Investigations pages filter on them.
+
+A notification route matches a metric name or an alert family, not an investigation family, and these three alerts are in the `performance` alert family. To send security requests to a different agent, add one route for each of the three metric names and give each its own agent, level and limits. To send them to no agent, set the agent level of those routes to 0. A route that names the metric exactly wins over a route for the family or for every metric.
+
 ### Change Watch requests
 
 A Change Watch request opens when a watch window saw the measures move after a recorded change (a plan forced or unforced, a setting changed). It is not an alert: the metric on the request is `Change Watch`, and its investigation family is `query_performance`.
