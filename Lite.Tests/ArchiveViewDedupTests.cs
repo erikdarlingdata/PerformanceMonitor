@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Services;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -269,6 +271,30 @@ SELECT * FROM v_job_history WHERE run_datetime >= TIMESTAMP '2025-12-01 00:00:00
                 WalkPlan(child, filtersOnRunDatetime, scansWith, scansWithout);
     }
 
+    /* #14009 */
+    [Fact]
+    public async Task TheSevereErrorAlert_DoesNotTakeAnArchivedErrorForNew_WhenAReCollectionStoresItAgain()
+    {
+        using var initializer = new DuckDbInitializer(_dbPath);
+        await initializer.InitializeFromTemplateAsync();
+        var now = DateTime.UtcNow;
+        string Row(int id, DateTime collected, DateTime at, int number) =>
+            "INSERT INTO default_trace_events (default_trace_event_id, collection_time, server_id, server_name, event_time, event_name, event_class, severity, error_number, state, text_data, event_sequence) "
+            + string.Create(CultureInfo.InvariantCulture, $"VALUES ({id}, TIMESTAMP '{collected:yyyy-MM-dd HH:mm:ss}', 1, 'S1', TIMESTAMP '{at:yyyy-MM-dd HH:mm:ss}', 'ErrorLog', 22, 19, {number}, 1, 'text', {number});");
+
+        using (var connection = await OpenAsync())
+        {
+            await StageArchiveAndRecollectAsync(connection, "default_trace_events",
+                Row(1, now.AddHours(-2), now.AddHours(-3), 50001),
+                Row(11, now.AddMinutes(-5), now.AddHours(-3), 50001) + Row(12, now.AddMinutes(-5), now.AddMinutes(-6), 50002));
+        }
+
+        await initializer.CreateArchiveViewsAsync();
+
+        var error = Assert.Single(await new LocalDataService(initializer).GetSevereTraceErrorsAsync(1, now.AddMinutes(-30)));
+        Assert.Equal(50002, error.ErrorNumber);
+    }
+
     [Fact]
     public async Task VDefaultTraceEvents_DedupsReCollectedRowsOnEventTimeAndSequence()
     {
@@ -303,9 +329,10 @@ VALUES
                 "SELECT MAX(c) FROM (SELECT COUNT(*) AS c FROM v_default_trace_events GROUP BY server_id, event_time, event_sequence)"));
             Assert.Equal("archived-A", await ScalarAsync<string>(connection,
                 "SELECT event_name FROM v_default_trace_events WHERE event_sequence = 1"));
-            Assert.Equal("hot-B", await ScalarAsync<string>(connection,
+            /* The first collected copy wins: the Severe Error alert knows a new error by its first collection time (#14009). */
+            Assert.Equal("archived-B", await ScalarAsync<string>(connection,
                 "SELECT event_name FROM v_default_trace_events WHERE event_sequence = 2"));
-            Assert.Equal("hot-C", await ScalarAsync<string>(connection,
+            Assert.Equal("archived-C", await ScalarAsync<string>(connection,
                 "SELECT event_name FROM v_default_trace_events WHERE event_sequence = 3"));
         }
     }

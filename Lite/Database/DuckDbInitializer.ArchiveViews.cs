@@ -333,10 +333,9 @@ WHERE NOT EXISTS (
 
         if (ArchiveViewDedupKeys.TryGetValue(table, out var dedupKey))
         {
-            /* Dedup the hot∪parquet union on the server-side natural key so a logical event that was
-               re-collected after the 512MB emergency reset (still present in parquet) appears exactly
-               once. QUALIFY keeps the newest-collected copy — the re-collected hot row outranks its
-               archived parquet twin (identical content either way). */
+            /* Dedup the hot∪parquet union on the server-side natural key: an event re-collected after the 512MB
+               emergency reset is still in parquet and must appear once. QUALIFY keeps the newest-collected copy,
+               or the earliest for a table in ArchiveViewDedupKeepsEarliest. */
             return $@"CREATE OR REPLACE VIEW v_{table} AS
 SELECT *
 FROM

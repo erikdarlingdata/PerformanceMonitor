@@ -837,19 +837,30 @@ public sealed partial class AlertEngine
     /// <summary>The metric name of the Severe Error alert (#8890). A webhook automation key like every metric name.</summary>
     public const string SevereErrorMetric = "Severe Error";
 
-    /// <summary>How far back, in minutes, each pass reads the errors the system_health collector STORED (#8890). The collector runs every 5 minutes by
-    /// default, so this covers several of its runs and a late one. An error stored longer ago than this is history: turning the alert on later, or starting
+    /// <summary>How far back, in minutes, each pass reads the errors the system_health and default trace collectors STORED (#8890). Each runs every few
+    /// minutes by default, so this covers several of their runs and a late one. An error stored longer ago than this is history: turning the alert on later, or starting
     /// the host, never announces an old error.</summary>
     public const int SevereErrorLookbackMinutes = 30;
 
     /// <summary>The most databases one message lists in its detail (#8890). The rest are named as a count; the count line still counts every error.</summary>
     public const int SevereErrorDetailDatabases = 10;
 
-    /// <summary>The edge-trigger watermark row that remembers the newest collection time of the errors the Severe Error alert judged (#8890), so a host
-    /// restart does not repeat an error. The value is an <see cref="InstanceEventMark"/>.</summary>
+    /// <summary>The edge-trigger watermark row that remembers the newest collection time of the system_health errors the Severe Error alert judged (#8890), so
+    /// a host restart does not repeat an error. The value is an <see cref="InstanceEventMark"/>.</summary>
     public const string SevereErrorFiredMetric = "Severe Error fired newest";
 
-    /// <summary>Per-server memory of the newest collection time the Severe Error check judged (#8890), as an <see cref="InstanceEventMark"/>.</summary>
+    /// <summary>The same watermark row for the default trace's errors (#14009).</summary>
+    public const string SevereErrorTraceFiredMetric = "Severe Error fired newest trace";
+
+    /// <summary>The sources of the Severe Error alert, each with its own watermark row (#14009). The two collectors store at different times, so one shared
+    /// mark would pass over an error of one source stored just before a judged error of the other.</summary>
+    private static readonly (SevereErrorSources Source, string FiredMetric)[] SevereErrorWatermarks =
+    [
+        (SevereErrorSources.SystemHealth, SevereErrorFiredMetric),
+        (SevereErrorSources.DefaultTrace, SevereErrorTraceFiredMetric),
+    ];
+
+    /// <summary>Per server and source, the newest collection time the Severe Error check judged (#8890), as an <see cref="InstanceEventMark"/>.</summary>
     private sealed class SevereErrorFired
     {
         public bool Seeded;
@@ -863,34 +874,60 @@ public sealed partial class AlertEngine
         public int? Saved;
     }
 
-    /// <summary>#10179: saves <c>min(Mark, floors)</c> when it differs from what the store holds. Called at the end of every pass, so a floor that appears or
+    /// <summary>#10179: per source, saves <c>min(Mark, floors)</c> when it differs from what the store holds. Called at the end of every pass, so a floor that appears or
     /// clears with no new error is saved too, and a quiet pass writes nothing. A failed save leaves <see cref="SevereErrorFired.Saved"/> alone, so the next pass retries.</summary>
-    private async Task SaveSevereErrorMarkIfChangedAsync(SevereErrorFired fired, string key, CancellationToken ct)
+    private async Task SaveSevereErrorMarksIfChangedAsync(string key, CancellationToken ct)
     {
-        if (fired.Mark is not { } mark)
+        foreach (var (source, firedMetric) in SevereErrorWatermarks)
         {
-            return;
-        }
+            if (!_severeErrorFired.TryGetValue((key, source), out var fired) || fired.Mark is not { } mark)
+            {
+                continue;
+            }
 
-        var save = fired.UnsentFloor.Count > 0 ? Math.Min(mark, fired.UnsentFloor.Values.Min()) : mark;
-        if (fired.Saved != save && await SaveInstanceEventMarkAsync(key, SevereErrorFiredMetric, save, ct))
+            var save = fired.UnsentFloor.Count > 0 ? Math.Min(mark, fired.UnsentFloor.Values.Min()) : mark;
+            if (fired.Saved != save && await SaveInstanceEventMarkAsync(key, firedMetric, save, ct))
+            {
+                fired.Saved = save;
+            }
+        }
+    }
+
+    /// <summary>Holds a number's errors for a later pass, and keeps each source's saved mark below its own errors among them (#10179, #14009).</summary>
+    private void HoldSevereErrors(string key, int number, List<SevereErrorEventInfo> group)
+    {
+        _heldSevereErrors[(key, number)] = group;
+        ClearSevereErrorFloors(key, number);
+        foreach (var ofSource in group.GroupBy(e => e.Source))
         {
-            fired.Saved = save;
+            _severeErrorFired[(key, ofSource.Key)].UnsentFloor[number] = ofSource.Min(e => InstanceEventMark(e.CollectedAtUtc)) - 1;
+        }
+    }
+
+    private void ClearSevereErrorFloors(string key, int number)
+    {
+        foreach (var (source, _) in SevereErrorWatermarks)
+        {
+            if (_severeErrorFired.TryGetValue((key, source), out var fired))
+            {
+                fired.UnsentFloor.Remove(number);
+            }
         }
     }
 
     /// <summary>
-    /// The Severe Error alert (#8890), off by default: the severity 20 or higher errors (including 823 and 824) system_health stored.
+    /// The Severe Error alert (#8890), off by default: the severity 20 or higher errors (including 823 and 824) system_health stored,
+    /// and the severity 19 errors the default trace stored (#14009).
     /// <list type="bullet">
     /// <item>Each pass keeps errors from the last <see cref="SevereErrorLookbackMinutes"/> stored after the newest collection
-    /// already judged, the mark saved through <see cref="IAlertStateStore"/> so a restart does not repeat one.</item>
-    /// <item>New errors group into one message per error number. A number in cooldown is held in memory and goes out with the
+    /// already judged from the same source, the mark saved through <see cref="IAlertStateStore"/> so a restart does not repeat one.</item>
+    /// <item>New errors group into one message per error number, whatever their source. A number in cooldown is held in memory and goes out with the
     /// next one or when the cooldown ends.</item>
     /// <item>823, 824 and severity 22 or higher are Critical, the rest Warning.</item>
-    /// <item>A send reaching no channel is retried (#10179, <see cref="AfterFire"/>), and the saved mark stays below held errors
-    /// until one lands. A switched-off alert or suppressed server drops held errors and saves the mark, so they never go out late.</item>
+    /// <item>A send reaching no channel is retried (#10179, <see cref="AfterFire"/>), and each saved mark stays below held errors
+    /// until one lands. A switched-off alert or suppressed server drops held errors and saves the marks, so they never go out late.</item>
     /// </list>
-    /// No resolution. Azure SQL Database is skipped. A failed read logs and skips the pass.
+    /// No resolution. Azure SQL Database is skipped. A failed read is logged and skips only its own source.
     /// </summary>
     private async Task CheckSevereErrorsAsync(
         AlertServerSnapshot snapshot, string key, string serverName, int? serverId, string fingerprintServer, DateTime now, TimeSpan alertCooldown, bool suppressed, CancellationToken ct)
@@ -904,45 +941,38 @@ public sealed partial class AlertEngine
                 _heldSevereErrors.TryRemove(heldKey, out _);
             }
 
-            if (_severeErrorFired.TryGetValue(key, out var off))
+            foreach (var (source, _) in SevereErrorWatermarks)
             {
-                off.UnsentFloor.Clear();
-                await SaveSevereErrorMarkIfChangedAsync(off, key, ct);
+                if (_severeErrorFired.TryGetValue((key, source), out var off))
+                {
+                    off.UnsentFloor.Clear();
+                }
             }
 
-            return;
-        }
-
-        List<SevereErrorEventInfo> errors;
-        var readClock = Stopwatch.StartNew();
-        try
-        {
-            errors = await _readAdapter.GetSevereErrorsAsync(key, now.AddMinutes(-SevereErrorLookbackMinutes), ct);
-            _checkFailures.Succeeded((key, "severe errors"));
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            LogCheckFailure(key, "severe errors", ex, "Failed to check severe errors for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures?.RecordReadFailure(key, "severe errors", readClock.ElapsedMilliseconds);
+            await SaveSevereErrorMarksIfChangedAsync(key, ct);
             return;
         }
 
         var fresh = new List<SevereErrorEventInfo>();
-        int? newMark = null;
-        var fired = _severeErrorFired.GetOrAdd(key, _ => new SevereErrorFired());
-        if (errors.Count > 0)
+        var bySource = new List<(SevereErrorFired Fired, List<SevereErrorEventInfo> Errors)>();
+        foreach (var (source, firedMetric) in SevereErrorWatermarks)
         {
-            /* What was judged is read only when an error is in hand, which is rare: an ordinary sweep reads the window and nothing else. */
+            /* A source that cannot be read keeps its mark, and the other source is judged. */
+            var ofSource = await ReadSevereErrorsAsync(source, key, serverName, now.AddMinutes(-SevereErrorLookbackMinutes), ct);
+
+            /* What was judged is read only when an error of the source is in hand, which is rare: an ordinary sweep reads the window and nothing else. */
+            if (ofSource.Count == 0)
+            {
+                continue;
+            }
+
+            var fired = _severeErrorFired.GetOrAdd((key, source), _ => new SevereErrorFired());
             if (!fired.Seeded)
             {
                 var seedClock = Stopwatch.StartNew();
                 try
                 {
-                    fired.Mark = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, SevereErrorFiredMetric);
+                    fired.Mark = await _stateStore.LoadEdgeTriggerWatermarkAsync(key, firedMetric);
                     fired.Saved = fired.Mark;
                     fired.Seeded = true;
                 }
@@ -954,18 +984,24 @@ public sealed partial class AlertEngine
                 {
                     LogCheckFailure(key, "severe errors seed", ex, "Failed to read what the severe error alert fired for {Server} after {ElapsedMs} ms: {Message}", serverName, seedClock.ElapsedMilliseconds, ex.Message);
                     _readFailures?.RecordReadFailure(key, "severe errors seed", seedClock.ElapsedMilliseconds);
-                    return;
+                    continue;
                 }
             }
 
-            /* The mark is the collection time: each collector run stores its batch at one time, minutes apart, while two runs can each store errors of the
-               same second, so an error-time mark in whole seconds would pass over the second run's errors. */
+            bySource.Add((fired, ofSource));
+        }
+
+        /* No mark moves before every read is done: a cancel between them ends the pass, and an error already passed would never be sent.
+           The mark is the collection time, not the error time: two collector runs can each store errors of the same second, so a mark in whole seconds
+           of error time would pass over the second run's. */
+        foreach (var (fired, ofSource) in bySource)
+        {
             var lastMark = fired.Mark;
-            fresh = errors.Where(e => lastMark is not { } m || InstanceEventMark(e.CollectedAtUtc) > m).ToList();
-            if (fresh.Count > 0)
+            var freshOfSource = ofSource.Where(e => lastMark is not { } m || InstanceEventMark(e.CollectedAtUtc) > m).ToList();
+            if (freshOfSource.Count > 0)
             {
-                newMark = fresh.Max(e => InstanceEventMark(e.CollectedAtUtc));
-                fired.Mark = newMark;
+                fired.Mark = freshOfSource.Max(e => InstanceEventMark(e.CollectedAtUtc));
+                fresh.AddRange(freshOfSource);
             }
         }
 
@@ -992,8 +1028,7 @@ public sealed partial class AlertEngine
             if (_lastSevereErrorAlert.TryGetValue(cooldownKey, out var lastAlert) && now - lastAlert < alertCooldown)
             {
                 /* #10179: held in memory only, so the saved mark stays below it until it is sent. A restart in the cooldown reads it again. */
-                _heldSevereErrors[cooldownKey] = group;
-                fired.UnsentFloor[number] = group.Min(e => InstanceEventMark(e.CollectedAtUtc)) - 1;
+                HoldSevereErrors(key, number, group);
                 continue;
             }
 
@@ -1003,16 +1038,46 @@ public sealed partial class AlertEngine
             if (EveryChannelFailed(delivery))
             {
                 /* #10179: nothing reached an operator, so the errors stay held for the retry and the saved mark stays below them. */
-                _heldSevereErrors[cooldownKey] = group;
-                fired.UnsentFloor[number] = group.Min(e => InstanceEventMark(e.CollectedAtUtc)) - 1;
+                HoldSevereErrors(key, number, group);
                 continue;
             }
 
             _heldSevereErrors.TryRemove(cooldownKey, out _);
-            fired.UnsentFloor.Remove(number);
+            ClearSevereErrorFloors(key, number);
         }
 
-        await SaveSevereErrorMarkIfChangedAsync(fired, key, ct);
+        await SaveSevereErrorMarksIfChangedAsync(key, ct);
+    }
+
+    /// <summary>One source's stored errors. A failed read is logged and recorded, and returns none.</summary>
+    private async Task<List<SevereErrorEventInfo>> ReadSevereErrorsAsync(
+        SevereErrorSources source, string key, string serverName, DateTime collectedSinceUtc, CancellationToken ct)
+    {
+        var readClock = Stopwatch.StartNew();
+        try
+        {
+            var errors = await (source == SevereErrorSources.DefaultTrace
+                ? _readAdapter.GetSevereTraceErrorsAsync(key, collectedSinceUtc, ct)
+                : _readAdapter.GetSevereErrorsAsync(key, collectedSinceUtc, ct));
+            _checkFailures.Succeeded((key, source == SevereErrorSources.DefaultTrace ? "severe errors of the default trace" : "severe errors"));
+            return errors;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (source == SevereErrorSources.DefaultTrace)
+        {
+            LogCheckFailure(key, "severe errors of the default trace", ex, "Failed to check severe errors of the default trace for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "severe errors of the default trace", readClock.ElapsedMilliseconds);
+            return [];
+        }
+        catch (Exception ex)
+        {
+            LogCheckFailure(key, "severe errors", ex, "Failed to check severe errors for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "severe errors", readClock.ElapsedMilliseconds);
+            return [];
+        }
     }
 
     private async Task<AlertDelivery?> FireSevereErrorAsync(
@@ -1066,7 +1131,7 @@ public sealed partial class AlertEngine
         return await FireAsync(new AlertOutcome(
             key, serverName, SevereErrorMetric,
             $"Error {number}, severity {maxSeverity}, {count}x, last {last}",
-            $"Severity {SevereErrorAlertRule.MinimumSeverity}+ or error 823/824",
+            $"Severity {SevereErrorAlertRule.DefaultTraceSeverity}+ or error 823/824",
             context, AlertContextBuilders.ContextToDetailText(context),
             NumericCurrentValue: ordered.Count, NumericThresholdValue: null,
             Muted: mute.Muted, Severity: severity,

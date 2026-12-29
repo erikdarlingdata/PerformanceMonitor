@@ -13,24 +13,29 @@ using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Notifications;
 
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #11361: whether the Severe Error alert would page for a server now, for the Agent alerts check
-/// (<see cref="AgentAlertStatus.Evaluate(IReadOnlyList{AgentAlertFact}, bool)"/>). The one resolver shared by the Agent Alert Gaps alert,
+/// #11361: which severe errors the Severe Error alert would page on for a server now, for the Agent alerts check
+/// (<see cref="AgentAlertStatus.Evaluate(IReadOnlyList{AgentAlertFact}, SevereErrorSources)"/>). The one resolver shared by the Agent Alert Gaps alert,
 /// fleet card, <c>get_agent_alerts</c>, Agent Alerts tab and Viewer chip. Reads only the store, so Viewer and service agree.
 /// <para>Covered only when <c>enabled</c> and <c>severe_error_enabled</c> are both on, the server is not Azure SQL Database (no
-/// system_health), its system_health collector is enabled and no mute rule matches. Darling's engine "suppressed" input is always
-/// false.</para>
+/// system_health and no default trace) and no mute rule matches. Each source then counts by its own collector: system_health while that
+/// collector is enabled, the default trace (#14009) while its collector is enabled and its newest success in the last day did not find the
+/// trace off. Darling's engine "suppressed" input is always false.</para>
 /// <para>Any matching mute rule (<see cref="MuteRule.MatchesAt"/>) removes coverage, even a database-limited one: showing the gap is the
 /// safe side.</para>
 /// </summary>
 public static class SevereErrorCoverage
 {
-    /// <summary>The collector the Severe Error alert reads.</summary>
-    public const string CollectorName = "system_health_events";
+    /// <summary>The collector behind <see cref="SevereErrorSources.SystemHealth"/>.</summary>
+    public const string SystemHealthCollectorName = "system_health_events";
+
+    /// <summary>The collector behind <see cref="SevereErrorSources.DefaultTrace"/>.</summary>
+    public const string DefaultTraceCollectorName = "default_trace_events";
 
     /// <summary>The metric name a mute rule must name (or leave open) to mute the Severe Error alert.</summary>
     public const string MetricName = AlertEngine.SevereErrorMetric;
@@ -43,18 +48,35 @@ public static class SevereErrorCoverage
     public const string SwitchSql = "SELECT enabled AND severe_error_enabled FROM config.config_alert_settings WHERE id = 1";
 
     /// <summary>
-    /// The servers that can be covered before mutes: not Azure SQL Database (edition 5) and with the system_health collector enabled,
-    /// by the scheduler's layering (the server's own row, the fleet row, the shipped default). $1 is one server id, or NULL for all.
+    /// The servers that can be covered before mutes, not Azure SQL Database (edition 5): whether system_health is collected, whether the
+    /// default trace is collected and had a success in the day before $2, and that run's note. $1 is one server id, or NULL for all. $2 is now.
+    /// The newest success, not the newest run, so one failed run or a restart does not make the gap come and go.
     /// </summary>
     public static readonly string CandidateServersSql = $@"
-SELECT s.server_id, COALESCE(s.display_name, s.server_name)
+SELECT s.server_id, COALESCE(s.display_name, s.server_name),
+       {EnabledSql(SystemHealthCollectorName)} AS system_health_collected,
+       {EnabledSql(DefaultTraceCollectorName)} AND run.collection_time IS NOT NULL AS default_trace_collected,
+       run.error_message
 FROM servers AS s
+LEFT JOIN LATERAL (
+    SELECT cl.collection_time, cl.error_message
+    FROM collection_log AS cl
+    WHERE cl.server_id = s.server_id
+    AND   cl.collector_name = '{DefaultTraceCollectorName}'
+    AND   cl.status = '{CollectorRuntimePrecondition.CollectorSuccessStatus}'
+    AND   cl.collection_time > $2::timestamp - INTERVAL '1 day'
+    AND   cl.collection_time <= $2::timestamp
+    ORDER BY cl.collection_time DESC
+    LIMIT 1
+) AS run ON TRUE
 WHERE ($1::int IS NULL OR s.server_id = $1)
-AND   s.sql_engine_edition IS DISTINCT FROM 5
-AND   COALESCE(
-          (SELECT cs.enabled FROM config.config_collector_schedules AS cs WHERE cs.collector_name = '{CollectorName}' AND cs.server_id = s.server_id),
-          (SELECT cs.enabled FROM config.config_collector_schedules AS cs WHERE cs.collector_name = '{CollectorName}' AND cs.server_id IS NULL),
-          {(CollectorScheduleDefaults.All[CollectorName].DefaultEnabled ? "TRUE" : "FALSE")})";
+AND   s.sql_engine_edition IS DISTINCT FROM 5";
+
+    /// <summary>Whether a collector is enabled for server <c>s</c>, by the scheduler's layering: the server's own row, the fleet row, the shipped default.</summary>
+    private static string EnabledSql(string collectorName) => $@"COALESCE(
+          (SELECT cs.enabled FROM config.config_collector_schedules AS cs WHERE cs.collector_name = '{collectorName}' AND cs.server_id = s.server_id),
+          (SELECT cs.enabled FROM config.config_collector_schedules AS cs WHERE cs.collector_name = '{collectorName}' AND cs.server_id IS NULL),
+          {(CollectorScheduleDefaults.All[collectorName].DefaultEnabled ? "TRUE" : "FALSE")})";
 
     /// <summary>The enabled rules that can reach the Severe Error alert: no metric, or its metric. The matcher decides the rest. $1 is the metric name.</summary>
     public const string MuteRulesSql = @"
@@ -62,27 +84,37 @@ SELECT " + MuteRuleRows.Columns + @"
 FROM config_mute_rules
 WHERE enabled AND (metric_name IS NULL OR lower(metric_name) = lower($1))";
 
-    /// <summary>The ids of the servers the Severe Error alert covers now, among <paramref name="serverId"/> or, when null, every server.</summary>
-    public static async Task<IReadOnlySet<int>> ReadCoveredServerIdsAsync(
+    /// <summary>The sources that cover each server now, for <paramref name="serverId"/> or, when null, every server. A server not covered is absent.</summary>
+    public static async Task<IReadOnlyDictionary<int, SevereErrorSources>> ReadCoverageAsync(
         NpgsqlDataSource postgres, DateTime nowUtc, int? serverId = null,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(postgres);
-        var covered = new HashSet<int>();
+        var covered = new Dictionary<int, SevereErrorSources>();
         if (!await ReadSwitchAsync(postgres, commandTimeoutSeconds, cancellationToken))
         {
             return covered;
         }
 
-        var candidates = new List<(int ServerId, string Name)>();
+        var candidates = new List<(int ServerId, string Name, SevereErrorSources Sources)>();
         await using (var command = postgres.CreateCommand(CandidateServersSql))
         {
             command.CommandTimeout = commandTimeoutSeconds;
             command.Parameters.Add(new NpgsqlParameter<int?> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(nowUtc, DateTimeKind.Unspecified) });
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                candidates.Add((reader.GetInt32(0), reader.IsDBNull(1) ? "" : reader.GetString(1)));
+                var sources = reader.GetBoolean(2) ? SevereErrorSources.SystemHealth : SevereErrorSources.None;
+                if (reader.GetBoolean(3) && !DefaultTraceOffNote.TryParse(reader.IsDBNull(4) ? null : reader.GetString(4)))
+                {
+                    sources |= SevereErrorSources.DefaultTrace;
+                }
+
+                if (sources != SevereErrorSources.None)
+                {
+                    candidates.Add((reader.GetInt32(0), reader.IsDBNull(1) ? "" : reader.GetString(1), sources));
+                }
             }
         }
 
@@ -93,23 +125,23 @@ WHERE enabled AND (metric_name IS NULL OR lower(metric_name) = lower($1))";
 
         var rules = await ReadMuteRulesAsync(postgres, commandTimeoutSeconds, cancellationToken);
         var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
-        foreach (var (id, name) in candidates)
+        foreach (var (id, name, sources) in candidates)
         {
             var context = new AlertMuteContext { ServerName = name, ServerId = id, MetricName = MetricName };
             if (!rules.Exists(rule => rule.MatchesAt(context, now)))
             {
-                covered.Add(id);
+                covered.Add(id, sources);
             }
         }
 
         return covered;
     }
 
-    /// <summary>Whether the Severe Error alert covers <paramref name="serverId"/> now.</summary>
-    public static async Task<bool> IsCoveredAsync(
+    /// <summary>The sources that cover <paramref name="serverId"/> now.</summary>
+    public static async Task<SevereErrorSources> ReadSourcesAsync(
         NpgsqlDataSource postgres, int serverId, DateTime nowUtc,
         int commandTimeoutSeconds = StorageCommandDeadlines.McpReadSeconds, CancellationToken cancellationToken = default) =>
-        (await ReadCoveredServerIdsAsync(postgres, nowUtc, serverId, commandTimeoutSeconds, cancellationToken)).Contains(serverId);
+        (await ReadCoverageAsync(postgres, nowUtc, serverId, commandTimeoutSeconds, cancellationToken)).GetValueOrDefault(serverId);
 
     private static async Task<bool> ReadSwitchAsync(NpgsqlDataSource postgres, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {

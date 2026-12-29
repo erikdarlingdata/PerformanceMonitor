@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service;
@@ -248,6 +249,79 @@ VALUES ($1,$2,$3,$4,$5,$6)", CollectionIdGenerator.Next(), now.AddHours(-1), Ser
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
         }
     }
+
+    [Fact]
+    public async Task TheAdapter_ReadsSeverity19FromTheDefaultTrace_EachErrorOnce_WithItsUtcTimeDatabaseAndMessage()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+        var adapter = new DarlingAlertReadAdapter(dataSource);
+        var key = ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        var bodySucceeded = false;
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, OtherServerId, OtherServerName, ct);
+            var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+            var since = now.AddMinutes(-30);
+
+            /* The server's own clock is 4 hours behind UTC. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, utc_offset_minutes) VALUES ($1,$2,$3,$4,$5)",
+                CollectionIdGenerator.Next(), now.AddHours(-1), ServerId, ServerName, -240);
+
+            var at = now.AddMinutes(-12);
+            await StoreTraceAsync(connection, ct, ServerId, at, now.AddMinutes(-10), 50000, 19, 100);
+            /* The same event stored again. */
+            await StoreTraceAsync(connection, ct, ServerId, at, now.AddMinutes(-5), 50000, 19, 100);
+            /* Other severities, and another event class. */
+            await StoreTraceAsync(connection, ct, ServerId, at, now.AddMinutes(-10), 50001, 20, 101);
+            await StoreTraceAsync(connection, ct, ServerId, at, now.AddMinutes(-10), 50002, 16, 102);
+            await StoreTraceAsync(connection, ct, ServerId, at, now.AddMinutes(-10), 50003, 19, 103, eventClass: 21);
+            /* First stored before the time, and a second copy after it. */
+            await StoreTraceAsync(connection, ct, ServerId, now.AddMinutes(-40), now.AddMinutes(-35), 50004, 19, 104);
+            await StoreTraceAsync(connection, ct, ServerId, now.AddMinutes(-40), now.AddMinutes(-5), 50004, 19, 104);
+            /* Over a day old when it is first stored. */
+            await StoreTraceAsync(connection, ct, ServerId, now.AddHours(-26), now.AddMinutes(-10), 50005, 19, 105);
+            await StoreTraceAsync(connection, ct, OtherServerId, at, now.AddMinutes(-10), 50006, 19, 106);
+
+            var error = Assert.Single(await adapter.GetSevereTraceErrorsAsync(key, since, ct));
+
+            Assert.Equal(50000, error.ErrorNumber);
+            Assert.Equal(19, error.Severity);
+            Assert.Equal(1, error.State);
+            Assert.Equal(at, error.EventTimeUtc);
+            Assert.Equal(now.AddMinutes(-10), error.CollectedAtUtc);
+            Assert.Equal("AppDb", error.DatabaseName);
+            Assert.Equal("sev 19 from master", error.Message);
+            Assert.Equal(SevereErrorSources.DefaultTrace, error.Source);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, static (_, _) => Task.CompletedTask);
+        }
+    }
+
+    private static Task StoreTraceAsync(
+        NpgsqlConnection connection, CancellationToken ct, int serverId, DateTime eventTimeUtc, DateTime collectedAt, int errorNumber, int severity, long sequence, int eventClass = 22) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO default_trace_events (default_trace_event_id, collection_time, server_id, server_name, event_time, event_name, event_class, database_name, text_data, error_number, severity, state, event_sequence)
+VALUES ($1,$2,$3,$4,$5,'ErrorLog',$6,'AppDb',$7,$8,$9,1,$10)",
+            CollectionIdGenerator.Next(), collectedAt, serverId, serverId == ServerId ? ServerName : OtherServerName, eventTimeUtc.AddHours(-4), eventClass,
+            TraceText(errorNumber, severity), errorNumber, severity, sequence);
+
+    private static string TraceText(int errorNumber, int severity) =>
+        $"2026-12-29 08:40:31.09 spid55      Error: {errorNumber}, Severity: {severity}, State: 1.\n2026-12-29 08:40:31.09 spid55      sev 19 from master\n";
 
     private static string ErrorXml(DateTime at, int errorNumber, int severity, int databaseId) =>
         $"<event name=\"error_reported\" package=\"sqlserver\" timestamp=\"{at:yyyy-MM-ddTHH:mm:ss.fffZ}\">" +

@@ -392,6 +392,7 @@ public sealed class AlertEngineTests
         public DateTime? LastSevereErrorSince { get; private set; }
         public int SevereErrorReads { get; private set; }
         public bool ThrowOnSevereErrors { get; set; }
+        public bool ThrowOnSevereTraceErrors { get; set; }
 
         public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
         {
@@ -402,8 +403,13 @@ public sealed class AlertEngineTests
                 throw new InvalidOperationException("store down");
             }
 
-            return Task.FromResult(SevereErrors.Where(e => e.CollectedAtUtc >= collectedSinceUtc).ToList());
+            return Task.FromResult(SevereErrors.Where(e => e.Source == SevereErrorSources.SystemHealth && e.CollectedAtUtc >= collectedSinceUtc).ToList());
         }
+
+        public Task<List<SevereErrorEventInfo>> GetSevereTraceErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
+            ThrowOnSevereTraceErrors
+                ? throw new InvalidOperationException("store down")
+                : Task.FromResult(SevereErrors.Where(e => e.Source == SevereErrorSources.DefaultTrace && e.CollectedAtUtc >= collectedSinceUtc).ToList());
 
         /// <summary>#10153: the Wait Pile-up window and card rows the fake store holds; the engine's reads leave what they asked for here.</summary>
         public WaitPileupWindow WaitPileup { get; set; } = WaitPileupWindow.Empty;
@@ -6819,6 +6825,8 @@ public sealed class AlertEngineTests
             Task.FromResult(new InstanceEventInfo(null, null));
         public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<SevereErrorEventInfo>());
+        public Task<List<SevereErrorEventInfo>> GetSevereTraceErrorsAsync(string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<SevereErrorEventInfo>());
         public Task<WaitPileupWindow> GetWaitPileupWindowAsync(string serverKey, int lookbackMinutes, DateTime now, int windowMinutes, CancellationToken cancellationToken = default) =>
             Task.FromResult(WaitPileupWindow.Empty);
         public Task<IReadOnlyList<WaitPileupRequest>> GetWaitPileupRequestsAsync(
@@ -7042,6 +7050,95 @@ public sealed class AlertEngineTests
         await h.Build().EvaluateServerAsync(Harness.Snapshot());
 
         Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+    }
+
+    /* The default trace's own watermark row. The name is stored in the field, so the test spells it out. */
+    private const string TraceFiredMetric = "Severe Error fired newest trace";
+
+    private static SevereErrorEventInfo TraceError(DateTime collectedAt, int number = 50000) =>
+        new(collectedAt.AddMinutes(-1), number, 19, 1, "sev 19 from master", "master", collectedAt, SevereErrorSources.DefaultTrace);
+
+    [Fact]
+    public async Task SevereError_ATraceErrorStoredBeforeAnAlreadyJudgedSystemHealthError_StillFires()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h, collectedAgeMinutes: 1));
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        /* The trace collector stored its row 3 seconds before the judged error, and its write is first visible to the next pass. */
+        h.Adapter.SevereErrors.Add(TraceError(h.Now.AddMinutes(-1).AddSeconds(-3)));
+        h.Now = h.Now.AddMinutes(1);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        Assert.Contains("50000", fired[1].CurrentValue, StringComparison.Ordinal);
+        Assert.Equal(AlertSeverityLevel.Warning, fired[1].Severity);
+    }
+
+    [Fact]
+    public async Task SevereError_WhenOneSourceCannotBeRead_TheOthersErrorFires_AndTheUnreadOneFiresLater()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h, collectedAgeMinutes: 1));
+        h.Adapter.SevereErrors.Add(TraceError(h.Now.AddMinutes(-2)));
+        h.Adapter.ThrowOnSevereTraceErrors = true;
+        var engine = h.Build();
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var first = Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+        Assert.DoesNotContain("50000", first.CurrentValue, StringComparison.Ordinal);
+
+        h.Adapter.ThrowOnSevereTraceErrors = false;
+        h.Now = h.Now.AddMinutes(1);
+        await engine.EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        Assert.Contains("50000", fired[1].CurrentValue, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SevereError_AfterAHostRestart_NeitherSourceFiresAgain()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Adapter.SevereErrors.Add(SevereError(h, collectedAgeMinutes: 1));
+        h.Adapter.SevereErrors.Add(TraceError(h.Now.AddMinutes(-4)));
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        Assert.Equal(2, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
+
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Equal(2, h.Deliverer.Outcomes.Count(o => o.MetricName == AlertEngine.SevereErrorMetric));
+    }
+
+    [Fact]
+    public async Task SevereError_OneNumberFromBothSources_IsOneMessage_AndAFailedSendKeepsEachSourcesMarkBelowItsOwnError()
+    {
+        var h = new Harness();
+        h.Settings.SevereErrorEnabled = true;
+        h.Deliverer.Report = _ => FailedByEmail();
+        h.Adapter.SevereErrors.Add(SevereError(h, number: 50000, severity: 20, collectedAgeMinutes: 1));
+        h.Adapter.SevereErrors.Add(TraceError(h.Now.AddMinutes(-4)));
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        Assert.Single(h.Deliverer.Outcomes, o => o.MetricName == AlertEngine.SevereErrorMetric);
+        var systemHealthMark = h.StateStore.SavedEdge.Last(s => s.Metric == AlertEngine.SevereErrorFiredMetric).Watermark;
+        var traceMark = h.StateStore.SavedEdge.Last(s => s.Metric == TraceFiredMetric).Watermark;
+        Assert.Equal(180, systemHealthMark - traceMark);
+
+        /* A restart before the retry reads both errors again, and the delivered message ends it for both. */
+        h.Deliverer.Report = _ => DeliveredByWebhook();
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+        await h.Build().EvaluateServerAsync(Harness.Snapshot());
+
+        var fired = h.Deliverer.Outcomes.Where(o => o.MetricName == AlertEngine.SevereErrorMetric).ToList();
+        Assert.Equal(2, fired.Count);
+        Assert.Equal(2, fired[1].NumericCurrentValue);
     }
 
     [Fact]

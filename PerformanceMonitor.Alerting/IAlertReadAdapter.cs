@@ -219,6 +219,13 @@ public interface IAlertReadAdapter
         string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The default trace's severity 19 errors (#14009) first stored at or after <paramref name="collectedSinceUtc"/>. A read of its own, so
+    /// its failure cannot hold back an error of <see cref="GetSevereErrorsAsync"/>.
+    /// </summary>
+    Task<List<SevereErrorEventInfo>> GetSevereTraceErrorsAsync(
+        string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Wait Pile-up read (#10153): successful <c>query_snapshots</c> run times (an idle run writes no row) and waiting
     /// rows counted per time, wait type and database, without the monitor's sessions. Counts start at
     /// <see cref="WaitPileupEvaluator.CountsFloor"/>, none when null. Returns <see cref="WaitPileupWindow.Empty"/>,

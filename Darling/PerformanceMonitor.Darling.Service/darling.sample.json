@@ -294,7 +294,7 @@
     // Instance Restarted and Memory Dumps: alert when the instance start time moves later, and when a new memory dump file appears. Default true. The file seeds a new store only.
     "instanceRestartedEnabled": true,
     "memoryDumpsEnabled": true,
-    // Severe Error: alert on a new error_reported event of severity 20 or higher, or error 823 / 824, from the system_health session. Default false. The file seeds a new store only.
+    // Severe Error: alert on a new error_reported event of severity 20 or higher, or error 823 / 824, from the system_health session, and on a new severity 19 error from the default trace. Default false. The file seeds a new store only.
     "severeErrorEnabled": false,
     // Wait Pile-up: alert when one wait type holds at least waitPileupWarningRequests active requests (Critical at waitPileupCriticalRequests) in every
     // active query snapshot of the last waitPileupWindowMinutes (3 to 60). Lock waits are left to the Blocking alert. Default false, 10, 20, 5. The file seeds a new store only.
