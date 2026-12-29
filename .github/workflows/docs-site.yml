@@ -14,13 +14,26 @@ on:
       - 'Exporter/README.md'
       - 'mkdocs.yml'
       - '.github/workflows/docs-site.yml'
+  # A pull request runs the strict build only, so a broken docs link fails the PR and not the deploy from main.
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'Darling/README.md'
+      - 'Darling/AGENTS.example.md'
+      - 'Darling/helm/performancemonitor-darling/README.md'
+      - 'Darling/compose/secrets/README.md'
+      - 'Exporter/README.md'
+      - 'mkdocs.yml'
+      - '.github/workflows/docs-site.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pages
+  group: docs-site-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -52,6 +65,7 @@ jobs:
 
   deploy:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pages: write
