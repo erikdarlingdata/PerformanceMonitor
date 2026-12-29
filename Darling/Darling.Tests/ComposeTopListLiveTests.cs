@@ -66,6 +66,30 @@ FROM (VALUES
             Assert.Equal(expected["rows"]!.ToJsonString(), actual["rows"]!.ToJsonString());
         });
 
+    /// <summary>The lists that <see cref="QueryStatsTopLists.RunTickAsync"/> builds from this store's rollups answer the panel.</summary>
+    [Fact]
+    public async Task TheListsTheServiceBuilds_AnswerThePanel_WithTheCompiledStatementsRows() =>
+        await ComposeRollupEdgesLiveTests.RunAsync(async (source, ct) =>
+        {
+            const string Worker = Panel + "\"query_worker_us\"";
+            await SeedAsync(source, ct);
+            var expected = await AnswerAsync(source, Worker, ComposeRollupEdgesLiveTests.FirstEvening, ct);
+            QueryStatsTopLists.TickResult tick;
+            var ticks = 0;
+            do
+            {
+                tick = await QueryStatsTopLists.RunTickAsync(source, ComposeRollupEdgesLiveTests.Anchor, full: true, null, ct);
+                Assert.True(tick is { Built: > 0, Failed: 0, Skipped: false } && ++ticks < 10, $"tick {ticks}: {tick}");
+            }
+            while (tick.Deferred > 0);
+
+            var actual = await AnswerAsync(source, Worker, ComposeRollupEdgesLiveTests.FirstEvening, ct);
+
+            Assert.False(ReadsTheLists(expected), (string)expected["sql"]!);
+            Assert.True(ReadsTheLists(actual), (string)actual["sql"]!);
+            Assert.Equal(expected["rows"]!.ToJsonString(), actual["rows"]!.ToJsonString());
+        });
+
     /// <summary>Each case breaks one condition of the proof. Without its check the lists would answer, for the last two cases with other rows.</summary>
     [Theory]
     [InlineData("a day has no list")]

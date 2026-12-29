@@ -321,7 +321,7 @@ internal sealed record ComposeTopListRead
             {
                 var (time, sums, from, extra) = leg.FromClause is { } clause
                     ? (ComposeRoute.CaggTimeColumn, Sums(F + "."), clause, "")
-                    : ("collection_time", RawColumns(), $"{Collect}.query_stats AS {F}", $" AND {F}.sample_interval_seconds IS DISTINCT FROM 0");
+                    : ("collection_time", RawColumns(), $"{Collect}.query_stats AS {F}", $" AND {F}.{ComposeCompiler.MeasuredDeltaPredicate}");
                 return $"SELECT {F}.database_name AS db, {F}.query_hash AS q, {sums} FROM {from} WHERE {F}.{time} >= {args.At(leg.FromUtc)} AND {F}.{time} < {args.At(leg.ToUtc)}{extra}"
                     + $" AND {F}.query_hash = ANY (ARRAY(SELECT DISTINCT q FROM cand))";
             });
@@ -337,7 +337,7 @@ internal sealed record ComposeTopListRead
 c AS MATERIALIZED (SELECT bucket AS d, {RankBase}_cut AS cut FROM {Collect}.{QueryStatsTopLists.ListTable} WHERE {used}),
 k AS MATERIALIZED (SELECT sum(cut) AS s FROM c),
 t AS MATERIALIZED (SELECT database_name AS db, query_hash AS q, {tail} FROM {Collect}.query_stats
-  WHERE collection_time >= {args.At(through)} AND collection_time {(IncludesEnd ? "<=" : "<")} {args.At(EndUtc)} AND sample_interval_seconds IS DISTINCT FROM 0 GROUP BY 1, 2),
+  WHERE collection_time >= {args.At(through)} AND collection_time {(IncludesEnd ? "<=" : "<")} {args.At(EndUtc)} AND {ComposeCompiler.MeasuredDeltaPredicate} GROUP BY 1, 2),
 ls AS MATERIALIZED (SELECT l.db, l.q, coalesce(sum(l.{w}) FILTER (WHERE l.d >= {firstDay}), 0) AS low, coalesce(sum(l.{w}), 0) - sum(c.cut) + (SELECT s FROM k) AS high
   FROM l JOIN c ON c.d = l.d GROUP BY 1, 2),
 lb AS MATERIALIZED (SELECT ls.db, ls.q, ls.low + coalesce(t.{w}, 0) AS low, ls.high + coalesce(t.{w}, 0) AS high FROM ls LEFT JOIN t ON t.db = ls.db AND t.q = ls.q),
