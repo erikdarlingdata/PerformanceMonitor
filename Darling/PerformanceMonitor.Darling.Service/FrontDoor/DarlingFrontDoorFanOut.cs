@@ -29,7 +29,7 @@ internal static class DarlingFrontDoorFanOut
     /// <summary>The front door's instructions sentence for a read that names no store: it is asked of every store, the answer holds one reply per store
     /// within one response budget, and the answer names any store it left out and the call that reads it.</summary>
     internal static readonly string InstructionsLine = string.Create(CultureInfo.InvariantCulture,
-        $"A read that names no store is asked of every store and answers once per store within one {McpResponseBudget.DefaultBytes:#,0}-byte reply: a store whose reply does not fit is a short entry (budget_cut) and budget_note names it and the call that reads it.");
+        $"A read that names no store is asked of every store and answers once per store within one {McpResponseBudget.DefaultBytes:#,0}-byte reply: one that does not fit is a short entry (budget_cut) and budget_note names it and the call that reads it.");
 
     /// <summary>
     /// Asks <paramref name="askStore"/> for each store whose health is not <see cref="FrontDoorStoreHealth.AuthFailed"/> and builds
