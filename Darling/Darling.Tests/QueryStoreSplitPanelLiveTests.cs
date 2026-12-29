@@ -389,6 +389,18 @@ FROM collect.query_store_stats AS r WHERE r.server_id = 1", ct);
                 Assert.Equal(expected, got);
             }
 
+            /* #14008: a short filtered window reads the interval table alone, although the rollup has its hours. */
+            var (_, shortEnd, shortPlan, shortRollups, shortCoverage) = await PrepareAsync(source, FilteredPanel("module_name", "like", "%"), ct, clock);
+            var shortStart = shortEnd.AddHours(-4);
+            var shortRead = await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(source, null, shortStart, shortEnd, null, ct, shortPlan);
+            Assert.True(shortRead.Eligible, "the filtered panel must read the interval table over 4 hours");
+            Assert.Null(shortRead.StampThrough);
+            var table = new ComposeRunContext(null, shortStart, shortEnd, ComposeRunContext.NoVariables, shortRollups, shortEnd, shortCoverage, true, shortRead.WideStart,
+                QueryStoreGroupMembers: shortRead.GroupMembers, QueryStoreRawServerIds: shortRead.RawServerIds);
+            var fromRaw = await RunRowsAsync(connection, shortPlan, table with { QueryStoreWideEligible = false, QueryStoreRawServerIds = null, QueryStoreWideStart = null }, ct);
+            Assert.NotEmpty(fromRaw);
+            Assert.Equal(fromRaw, await RunRowsAsync(connection, shortPlan, table, ct));
+
             /* The raw arm reads the refused server's raw rows: a new raw row for server 4 shows in the split result and in the all-raw one, alike. */
             await PoisonAsync(connection, 4, 1_000, clock, ct);
             var afterRefused = await RunBothAsync(panels[0]);
