@@ -60,7 +60,9 @@ WHERE sp.name IN (SELECT ai.principal_name FROM #agent_identities AS ai)
 OPTION(RECOMPILE);
 ```
 
-The database side repeats the query per database with `sys.database_principals`, `sys.database_role_members` and `sys.database_permissions`. It matches a database user to its login by `sid`, never by name. A login can map to a user with a different name in each database. A user with no login, or a contained user, is an identity of its own and the operator marks it directly. The query resolves `major_id` and `minor_id` to the schema, object and column names. The ids differ between databases and change when an object is recreated. On PostgreSQL:
+The database side repeats the query per database with `sys.database_principals`, `sys.database_role_members` and `sys.database_permissions`. It matches a database user to its login by `sid`, never by name. A login can map to a user with a different name in each database. A user with no login, or a contained user, is an identity of its own and the operator marks it directly.
+
+The query resolves `major_id` and `minor_id` to the schema, object and column names. The ids differ between databases and change when an object is recreated. On PostgreSQL:
 
 ```sql
 SELECT
