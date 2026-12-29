@@ -145,9 +145,8 @@ public partial class ViewerServerTab
         _left = true;
         _stoppedLoad |= _refreshRequested || _loadPass is not null || _pgActivityPass is not null;
         _refreshRequested = false;
-        /* The driver opens a connection for each cancel request, so the cancel stays off the UI thread. */
-        _ = _loadPass?.CancelAsync();
-        _ = _pgActivityPass?.CancelAsync();
+        _loadPass?.Cancel();
+        _pgActivityPass?.Cancel();
     }
 
     /* #8367: Loaded fires again on every switch back to this tab, so the window is hooked once; a tab that moves to another

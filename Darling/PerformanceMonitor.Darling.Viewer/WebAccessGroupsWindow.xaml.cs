@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -22,7 +23,7 @@ public partial class WebAccessGroupsWindow : Window
 {
     public sealed record TagChoice(int Id, string Path);
     private readonly ViewerDataService _data;
-    private readonly CancellationTokenSource _lifetime = new();
+    private readonly BackgroundCancelSource _lifetime = new();
     private WebAccessGroup? _selected;
     private bool _busy;
     private bool _loading;

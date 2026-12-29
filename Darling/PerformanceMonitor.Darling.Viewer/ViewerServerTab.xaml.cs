@@ -106,7 +106,7 @@ public partial class ViewerServerTab : UserControl
 
     /* #9194: the cancellation of the sub-tab load now running, and that sub-tab's name. Null between loads. A pick of another sub-tab
        cancels it, so the picked tab's read starts at once instead of waiting behind the one being left. */
-    private CancellationTokenSource? _loadPass;
+    private BackgroundCancelSource? _loadPass;
     private string? _loadPassName;
     private string? _loadPassSurface;
 
@@ -566,7 +566,7 @@ public partial class ViewerServerTab : UserControl
                     /* The first pass hands this refresh's clock on, so the sub-tab's reads land in the same line; a second pass
                        (the reader switched tabs mid-load) is an ordinary load on its own clock. */
                     bool stopped;
-                    using (var pass = new CancellationTokenSource())
+                    using (var pass = new BackgroundCancelSource())
                     {
                         if (_left)
                         {

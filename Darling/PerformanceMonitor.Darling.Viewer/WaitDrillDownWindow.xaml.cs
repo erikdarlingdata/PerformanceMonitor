@@ -39,7 +39,7 @@ public partial class WaitDrillDownWindow : Window
     private readonly DataGridFilterManager<ViewerQuerySnapshotRow> _filterManager;
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
-    private System.Threading.CancellationTokenSource? _actualPlanCts;
+    private BackgroundCancelSource? _actualPlanCts;
 
     public WaitDrillDownWindow(
         ViewerDataService dataService, int serverId, string serverName, string waitType, DateTime fromUtc, DateTime toUtc, bool isAzureSqlDb = false)
@@ -466,7 +466,7 @@ public partial class WaitDrillDownWindow : Window
         var label = $"Actual Plan - SPID {row.SessionId}";
 
         _actualPlanCts?.Dispose();
-        _actualPlanCts = new System.Threading.CancellationTokenSource();
+        _actualPlanCts = new BackgroundCancelSource();
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
             this, _dataService, _serverId, _serverName, row.DatabaseName, row.QueryText,

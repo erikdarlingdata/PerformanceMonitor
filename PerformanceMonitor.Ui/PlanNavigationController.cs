@@ -31,7 +31,7 @@ public sealed class PlanNavigationController
     private readonly string _serverName;
     private readonly Action<string>? _setStatus;
     private readonly Func<Exception, string> _describeError;
-    private CancellationTokenSource? _actualPlanCts;
+    private BackgroundCancelSource? _actualPlanCts;
     private bool _actualPlanInProgress;
 
     /// <param name="owner">Host window, owns the dialogs and cancels a running capture when closed.</param>
@@ -200,7 +200,7 @@ public sealed class PlanNavigationController
             }
 
             _actualPlanCts?.Dispose();
-            _actualPlanCts = new CancellationTokenSource();
+            _actualPlanCts = new BackgroundCancelSource();
 
             string? actualPlanXml;
             try
@@ -215,6 +215,10 @@ public sealed class PlanNavigationController
                 using (SetBusy())
                     actualPlanXml = await executeActual(databaseName ?? "", queryText, estimatedPlanXml, isolationLevel, _actualPlanCts.Token);
             }
+            catch (Exception) when (_owner.IsGone())
+            {
+                return; /* the close cancelled the run */
+            }
             catch (OperationCanceledException)
             {
                 _setStatus?.Invoke("Actual plan capture cancelled.");
@@ -227,6 +231,11 @@ public sealed class PlanNavigationController
                 _setStatus?.Invoke("Actual plan capture failed.");
                 MessageBox.Show(_owner, $"Failed to get the actual plan:\n\n{ex.Message}", "Error",
                     MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+
+            if (_owner.IsGone())
+            {
                 return;
             }
 

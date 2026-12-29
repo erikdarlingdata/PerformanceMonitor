@@ -43,7 +43,7 @@ public partial class QueryStoreHistoryWindow : Window
     private readonly DataGridFilterManager<ViewerQueryStoreHistoryRow> _filterManager;
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
-    private System.Threading.CancellationTokenSource? _actualPlanCts;
+    private BackgroundCancelSource? _actualPlanCts;
 
     /// <summary>View Plan's read of one stored plan, the store's unless a test sets it.</summary>
     internal Func<long, Task<string?>> ReadPlanText { get; set; }
@@ -333,7 +333,7 @@ public partial class QueryStoreHistoryWindow : Window
         var label = $"Actual Plan - QS {_queryId}/{planId}";
 
         _actualPlanCts?.Dispose();
-        _actualPlanCts = new System.Threading.CancellationTokenSource();
+        _actualPlanCts = new BackgroundCancelSource();
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
             this, _dataService, _serverId, _serverName, _databaseName, _queryText,
