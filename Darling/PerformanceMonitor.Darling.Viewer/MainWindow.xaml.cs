@@ -2179,13 +2179,12 @@ public partial class MainWindow : Window
     /// Reads the latest analysis findings and the per-server analysis-state marker (V19) for the Recommendations tab's server and renders advise-only,
     /// incident-grouped cards. The marker separates the zero-finding cases: "still collecting" (the engine skipped for its 24h data-span gate),
     /// "collection appears broken" (span gate passed, nothing collected, #3524, #3551), and a genuine all-clear.
-    /// True when this load ended as the newest one, so the tab shows its answer.
     /// </summary>
-    private async Task<bool> LoadRecommendationsAsync()
+    private async Task LoadRecommendationsAsync()
     {
         if (_dataService is null)
         {
-            return false;
+            return;
         }
 
         var load = _recommendationsOrder.Begin();
@@ -2195,14 +2194,14 @@ public partial class MainWindow : Window
             /* A pick or a load that came during this wait has its own load. */
             if (!_recommendationsOrder.IsNewest(load))
             {
-                return false;
+                return;
             }
         }
 
         _recommendationsLoadStopped = _recommendationsLeft;
         if (_recommendationsLeft)
         {
-            return false;
+            return;
         }
 
         if (RecommendationsServerSelector.SelectedItem is not DarlingServer server)
@@ -2210,11 +2209,10 @@ public partial class MainWindow : Window
             ApplyRecommendationsViewModel(
                 RecommendationsViewModel.FromFindings(Array.Empty<ViewerFindingRow>(), string.Empty));
             RecommendationsStatusText.Text = string.Empty;
-            return false;
+            return;
         }
 
         ApplyRecommendationsViewModel(RecommendationsViewModel.Loading());
-        var stopped = false;
         await _recommendationsLoads.RunAsync(async left =>
         {
             try
@@ -2224,13 +2222,11 @@ public partial class MainWindow : Window
             catch (Exception) when (left.IsCancellationRequested)
             {
                 /* The driver can report the cancel as a failure of its own. The load that follows, of a picked server or of the return, owns the tab. */
-                stopped = true;
             }
             catch (Exception ex) when (!_recommendationsOrder.IsNewest(load))
             {
                 /* The newer load owns the page and the status bar (#13998). */
                 ViewerLogger.Warn("Recommendations", $"an older read failed for {server.DisplayName}: {ex.Message}");
-                stopped = true;
             }
             catch (Exception)
             {
@@ -2239,7 +2235,6 @@ public partial class MainWindow : Window
                 throw;
             }
         });
-        return !stopped && _recommendationsOrder.IsNewest(load);
     }
 
     /// <param name="store">The store to read.</param>
@@ -2264,7 +2259,7 @@ public partial class MainWindow : Window
            per-server source the viewer's other reads use, and convert each end of the window at its own instant.
            This used to be the viewer machine's offset in force now, added to every window: another zone's clock
            for a server elsewhere, and an hour off for a finding from before a daylight saving change. A server
-           with no collected clock yet gets the machine's offset, which is what Server mode shows for it, not UTC. So does one whose clock read failed (#13688): no other read here throws. */
+           with no collected clock yet gets the machine's offset, which is what Server mode shows for it, not UTC. So does one whose clock read failed (#13688). */
         var clocks = new Dictionary<int, PerformanceMonitor.Analysis.Baselines.ServerClock>();
         try
         {
