@@ -913,6 +913,31 @@ public sealed class ActualPlanCaptureLoopTests
         Assert.Equal(PlanA, captured);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunThatFails_EndsAsCancelled_OnlyWhenItsTokenWasCancelled(bool cancelled)
+    {
+        using var stop = new CancellationTokenSource();
+        var failure = new InvalidOperationException("the client's own error");
+        var run = ActualPlanExecutor.ExecuteForActualPlanAsync(
+            "Server=unused", "db", "SELECT 1", planXml: null, isolationLevel: null, isAzureSqlDb: false,
+            timeoutSeconds: 0, ActualPlanExecutor.DefaultProductName,
+            async (_, _, _, _, _, _) =>
+            {
+                if (cancelled) await stop.CancelAsync();
+                throw failure;
+            },
+            stop.Token);
+
+        var thrown = await Record.ExceptionAsync(() => run);
+
+        if (cancelled)
+            Assert.Same(failure, Assert.IsType<OperationCanceledException>(thrown).InnerException);
+        else
+            Assert.Same(failure, thrown);
+    }
+
     [Fact]
     public async Task SingleColumnDataThatIsNotAPlan_IsDiscarded_NotMistakenForAPlan()
     {
