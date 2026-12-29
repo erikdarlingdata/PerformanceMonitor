@@ -299,7 +299,7 @@
                             <TextBlock Text="Utilization Efficiency" VerticalAlignment="Center" Margin="0,0,10,0"
                                        FontWeight="Bold" FontSize="14" Foreground="{DynamicResource ForegroundBrush}"/>
                             <Border x:Name="FinOpsProvisioningStatusBorder" CornerRadius="4" Padding="8,2" Margin="12,0,0,0"
-                                    VerticalAlignment="Center" Background="Gray">
+                                    VerticalAlignment="Center" Background="Gray" Visibility="Collapsed">
                                 <TextBlock x:Name="FinOpsProvisioningStatusText" Text="No Data" FontWeight="Bold" Foreground="Black"/>
                             </Border>
                             <Border x:Name="FinOpsHealthScoreBorder" CornerRadius="4" Padding="6,2" Margin="8,0,0,0"
@@ -319,7 +319,7 @@
                         <!-- #8226: one scroll area for the page; each block below is a card, and each grid sizes to its rows up to the shared cap, then scrolls inside. -->
                         <ScrollViewer Grid.Row="1" x:Name="FinOpsUtilizationScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PreviewMouseWheel="FinOpsPageScroll_PreviewMouseWheel">
                         <StackPanel>
-                        <Grid Margin="10,0,10,0" x:Name="FinOpsUtilizationContent">
+                        <Grid Margin="10,0,10,0" x:Name="FinOpsUtilizationContent" Visibility="Collapsed">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="*"/>
@@ -457,7 +457,7 @@
                             </Grid>
                         </ui:ChartPanel>
 
-                            <Grid x:Name="FinOpsSummaryContent">
+                            <Grid x:Name="FinOpsSummaryContent" Visibility="Collapsed">
                                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                 <Grid Grid.Row="0" Margin="10,4,10,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

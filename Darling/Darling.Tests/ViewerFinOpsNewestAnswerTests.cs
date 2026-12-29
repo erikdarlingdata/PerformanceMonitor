@@ -523,6 +523,20 @@ public sealed class ViewerFinOpsNewestAnswerTests
         });
     }
 
+    /// <summary>#13998: before the first read the page has no answer, so it shows no "No Data" badge and no empty cards.</summary>
+    [Fact]
+    public void BeforeTheFirstRead_TheUtilizationPageShowsNoAnswer()
+    {
+        StaTestThread.Run(() =>
+        {
+            using var store = new HeldStore();
+            NewTab(store, 0); // loads the theme
+            var tab = new FinOpsTab();
+            string[] names = ["FinOpsProvisioningStatusBorder", "FinOpsUtilizationContent", "FinOpsSummaryContent"];
+            Assert.All(names, n => Assert.Equal(Visibility.Collapsed, ((FrameworkElement)tab.FindName(n)).Visibility));
+        });
+    }
+
     /// <summary>A switch empties every panel, on screen or not, and one read later the panel has its own empty text again.</summary>
     [Fact]
     public void ASwitch_LeavesNoPanelWithRowsOfTheServerBefore()

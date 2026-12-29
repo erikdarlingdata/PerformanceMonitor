@@ -152,7 +152,7 @@
                     <Button Content="Refresh" Click="RefreshUtilization_Click"
                             Margin="12,0,0,0" Padding="10,4" MinWidth="70"/>
                     <Border x:Name="ProvisioningStatusBorder" CornerRadius="4" Padding="8,2" Margin="12,0,0,0"
-                            VerticalAlignment="Center" Background="Gray">
+                            VerticalAlignment="Center" Background="Gray" Visibility="Collapsed">
                         <TextBlock x:Name="ProvisioningStatusText" Text="No Data"
                                    FontWeight="Bold" Foreground="Black"/>
                     </Border>
@@ -166,7 +166,7 @@
                 <ScrollViewer Grid.Row="1" x:Name="UtilizationScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PreviewMouseWheel="PageScroll_PreviewMouseWheel">
                 <StackPanel>
                 <!-- Utilization Summary — compact, top-aligned -->
-                <Grid Margin="10,0,10,0" x:Name="UtilizationContent">
+                <Grid Margin="10,0,10,0" x:Name="UtilizationContent" Visibility="Collapsed">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="*"/>
@@ -435,7 +435,7 @@
                 </ui:ChartPanel>
 
                 <!-- Resource Summaries -->
-                    <Grid x:Name="SummaryContent">
+                    <Grid x:Name="SummaryContent" Visibility="Collapsed">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
