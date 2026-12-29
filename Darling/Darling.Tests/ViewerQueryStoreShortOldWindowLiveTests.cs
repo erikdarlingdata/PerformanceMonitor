@@ -270,7 +270,7 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
             () => Assert.Equal(("True", "True"), (held["slicer"], held["trend"])));
 
         await DropDaySFromRawAsync(rig, ct);
-        Assert.All(await AnswersAsync(reads, End), answer => Assert.Equal((answer.Key, nameof(NpgsqlException)), (answer.Key, answer.Value)));
+        Assert.All(await AnswersAsync(reads, End), answer => Assert.Equal((answer.Key, nameof(PostgresException)), (answer.Key, answer.Value)));
 
         /* Query 3, collected at S + 25 h 10 min, is all raw holds of the longer range. */
         var (partEnd, rawStart) = (S.AddHours(30), S.AddHours(25).AddMinutes(10));

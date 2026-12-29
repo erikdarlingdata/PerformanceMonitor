@@ -81,8 +81,7 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                /* A connection the server ends can reach the reader as its FATAL message or as a closed stream, which have different types. */
-                answers[name] = ex is NpgsqlException ? nameof(NpgsqlException) : ex.GetType().Name;
+                answers[name] = ex.GetType().Name;
             }
         }
 
@@ -296,7 +295,7 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
             () => Assert.Equal("raw", held["history"]));
 
         await DropDaySFromRawAsync(rig, ct);
-        Assert.All(await AnswersAsync(reads, OldEnd), answer => Assert.Equal((answer.Key, nameof(NpgsqlException)), (answer.Key, answer.Value)));
+        Assert.All(await AnswersAsync(reads, OldEnd), answer => Assert.Equal((answer.Key, nameof(PostgresException)), (answer.Key, answer.Value)));
 
         /* Query 3 is what raw still holds of the longer range. */
         var part = await AnswersAsync(reads, PartEnd);
