@@ -880,6 +880,11 @@ public partial class FinOpsTab
     /// <summary>The "Show removed servers" choice the list on screen was read for, null when no list is shown.</summary>
     private bool? _finopsInventoryShown;
 
+    /// <summary>The count line over the rows on screen. <paramref name="refreshing"/> is true while the newest load runs (#14010).</summary>
+    private void ShowInventoryCount(bool refreshing) =>
+        FinOpsServerInventoryCountIndicator.Text = FinOpsServerChoice.InventoryCountText(
+            _finopsServerInventoryFilterMgr?.UnfilteredRows?.Count ?? 0, _finopsInventoryShown == true, refreshing);
+
     /// <summary>The page says that it is loading while it shows no list.</summary>
     private void SayInventoryLoads()
     {
@@ -898,7 +903,20 @@ public partial class FinOpsTab
         var includeRemoved = FinOpsServerChoice.IncludeRemoved(FinOpsShowRemovedCheck.IsChecked);
         var token = _finopsInventoryLoads.Begin();
         SayInventoryLoads();
+        ShowInventoryCount(refreshing: true);
+        try
+        {
+            return await ApplyServerInventoryAsync(token, includeRemoved, timer);
+        }
+        finally
+        {
+            /* A load that a newer one replaced leaves the line to that one. */
+            if (_finopsInventoryLoads.IsCurrent(token)) ShowInventoryCount(refreshing: false);
+        }
+    }
 
+    private async Task<bool> ApplyServerInventoryAsync(int token, bool includeRemoved, ViewerLoadTimer? timer)
+    {
         /* The list holds the whole fleet, so another picked server does not drop it. */
         var applied = await _finopsInventoryLoads.ApplyAsync(
             token,
@@ -908,7 +926,6 @@ public partial class FinOpsTab
                 _finopsServerInventoryFilterMgr!.UpdateData(servers);
                 FinOpsNoServerInventoryMessage.Text = FinOpsServerChoice.InventoryEmptyText((ServerSelector.ItemsSource as IEnumerable<DarlingServer>)?.ToList());
                 FinOpsNoServerInventoryMessage.Visibility = servers.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                FinOpsServerInventoryCountIndicator.Text = FinOpsServerChoice.InventoryCountText(servers.Count, includeRemoved);
                 _finopsInventoryShown = includeRemoved;
             },
             () => FinOpsServerChoice.IncludeRemoved(FinOpsShowRemovedCheck.IsChecked) == includeRemoved,
@@ -919,7 +936,6 @@ public partial class FinOpsTab
                 {
                     _finopsInventoryShown = null;
                     EmptyRows(_finopsServerInventoryFilterMgr);
-                    FinOpsServerInventoryCountIndicator.Text = "";
                     FinOpsNoServerInventoryMessage.Text = FinOpsServerInventoryText.ReadFailed;
                     FinOpsNoServerInventoryMessage.Visibility = Visibility.Visible;
                 }
