@@ -151,6 +151,7 @@ def indent_lists(markdown):
     items = []  # content column of each open list item
     fence = None
     after_marker = False
+    block_is_list = False  # the lines since the last blank one start with a list item
     for line in markdown.splitlines():
         text = line.lstrip(" ")
         column = len(line) - len(text)
@@ -166,6 +167,8 @@ def indent_lists(markdown):
             continue
 
         follows_text = bool(out and out[-1])
+        if not follows_text:
+            block_is_list = False
         depth = len(items)
         open_items = [content for content in items if content <= column]
         inner = open_items[-1] if open_items else 0
@@ -183,16 +186,19 @@ def indent_lists(markdown):
             interrupts = follows_text and new_list and not after_marker
             if interrupts and item[2][0].isdigit() and item[2][:-1] != "1":
                 item = None
-            elif interrupts:
+            elif interrupts or (follows_text and not block_is_list):
                 out.append("")
         if item:
             marker = item[2].replace(")", ".")
             out.append(" " * 4 * level + marker + " " + line[inner + item.end():])
             items = items + [inner + item.end()]
-            after_marker = True
+            after_marker = block_is_list = True
             continue
 
-        out.append(" " * 4 * level + line[inner:])
+        content = line[inner:]
+        if re.match(r"#+[^#\s]", content):
+            content = "\\" + content  # Python-Markdown reads "#123" at a line start as a heading
+        out.append(" " * 4 * level + content)
         after_marker = False
         if opens_fence and column - inner < 4:
             fence = opens_fence[1]
