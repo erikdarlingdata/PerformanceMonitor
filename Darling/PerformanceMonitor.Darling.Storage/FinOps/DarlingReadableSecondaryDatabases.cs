@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -187,6 +188,8 @@ LEFT JOIN LATERAL (
         }
 
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        /* The statements judge one moment only when all see the same rows: a state row that lands between two of them is in one and not in the other. */
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         return await ReadAsync(connection, serverId, asked, DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified), commandTimeoutSeconds, cancellationToken);
     }
 
@@ -194,11 +197,15 @@ LEFT JOIN LATERAL (
     internal static async Task<SecondaryCopies> ReadAsync(
         NpgsqlConnection connection, int serverId, IReadOnlyList<(string Database, DateTime TakenUtc)> asked, DateTime now, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
+        /* All statements share the one time limit, so the caller waits no longer than it asked for. */
+        var clock = Stopwatch.StartNew();
+        int SecondsLeft() => commandTimeoutSeconds <= 0 ? 0 : Math.Max(1, commandTimeoutSeconds - (int)clock.Elapsed.TotalSeconds);
+
         /* Place 0 is now, and has no upper end. */
         DateTime[] times = [DateTime.MaxValue, .. asked.Select(a => a.TakenUtc).Distinct()];
         var newest = now - NewestSpan;
         var firstAsked = times.Min();
-        var (properties, statesAt) = await ReadStartAsync(connection, serverId, times, (firstAsked < now ? firstAsked : now) - NewestSpan, newest, commandTimeoutSeconds, cancellationToken);
+        var (properties, statesAt) = await ReadStartAsync(connection, serverId, times, (firstAsked < now ? firstAsked : now) - NewestSpan, newest, SecondsLeft, cancellationToken);
 
         var roles = properties.Select(_ => new LocalReplicaRoles()).ToArray();
         for (var i = 0; i < roles.Length; i++)
@@ -210,7 +217,7 @@ LEFT JOIN LATERAL (
         var groups = new List<(string? Name, DateTime LastUtc)>();
         var lastSecondary = new List<(string? Database, DateTime LastUtc)>();
         var hasMembers = false;
-        await using (var command = Command(connection, RolesSql, serverId, commandTimeoutSeconds))
+        await using (var command = Command(connection, RolesSql, serverId, SecondsLeft()))
         {
             command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = times });
             command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = since });
@@ -240,7 +247,7 @@ LEFT JOIN LATERAL (
 
         if (groups.Count > 0)
         {
-            await using var command = Command(connection, RecentMembersSql, serverId, commandTimeoutSeconds);
+            await using var command = Command(connection, RecentMembersSql, serverId, SecondsLeft());
             command.Parameters.Add(new NpgsqlParameter<string?[]> { TypedValue = groups.Select(g => g.Name).ToArray() });
             command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = groups.Select(g => g.LastUtc).ToArray() });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = groups.Min(g => g.LastUtc).AddHours(-1) });
@@ -253,7 +260,7 @@ LEFT JOIN LATERAL (
 
         /* A server with group members is judged by them alone. */
         var queryStoreSaysSecondary = !hasMembers
-            && await QueryStoreSaysSecondaryAsync(connection, serverId, properties[0], newest, commandTimeoutSeconds, cancellationToken);
+            && await QueryStoreSaysSecondaryAsync(connection, serverId, properties[0], newest, SecondsLeft, cancellationToken);
 
         return SecondaryCopies.Of(
             asked.Select(a => (a.Database, a.TakenUtc,
@@ -263,13 +270,13 @@ LEFT JOIN LATERAL (
 
     /// <summary><see cref="StartSql"/> from the two bounds on. A row it does not find is looked for once more without its bound.</summary>
     private static async Task<((DateTime? Taken, string? Role)[] Properties, DateTime? StatesAt)> ReadStartAsync(
-        NpgsqlConnection connection, int serverId, DateTime[] times, DateTime propertiesFrom, DateTime statesFrom, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlConnection connection, int serverId, DateTime[] times, DateTime propertiesFrom, DateTime statesFrom, Func<int> secondsLeft, CancellationToken cancellationToken)
     {
         while (true)
         {
             var properties = new (DateTime? Taken, string? Role)[times.Length];
             DateTime? statesAt = null;
-            await using (var command = Command(connection, StartSql, serverId, commandTimeoutSeconds))
+            await using (var command = Command(connection, StartSql, serverId, secondsLeft()))
             {
                 command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = times });
                 command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = propertiesFrom });
@@ -300,13 +307,13 @@ LEFT JOIN LATERAL (
     /// collected, not what the server is.
     /// </summary>
     private static async Task<bool> QueryStoreSaysSecondaryAsync(
-        NpgsqlConnection connection, int serverId, (DateTime? Taken, string? Role) properties, DateTime newest, int commandTimeoutSeconds, CancellationToken cancellationToken)
+        NpgsqlConnection connection, int serverId, (DateTime? Taken, string? Role) properties, DateTime newest, Func<int> secondsLeft, CancellationToken cancellationToken)
     {
         var capture = await NewestCaptureAsync(newest) ?? await NewestCaptureAsync(DateTime.MinValue) ?? DateTime.MinValue;
         var from = capture > newest ? capture : newest;
         while (true)
         {
-            await using var command = Command(connection, QueryStoreRunsSql, serverId, commandTimeoutSeconds);
+            await using var command = Command(connection, QueryStoreRunsSql, serverId, secondsLeft());
             command.Parameters.Add(new NpgsqlParameter { Value = (object?)properties.Taken ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Timestamp });
             command.Parameters.Add(new NpgsqlParameter { Value = (object?)properties.Role ?? DBNull.Value, NpgsqlDbType = NpgsqlDbType.Text });
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = capture });
@@ -329,7 +336,7 @@ LEFT JOIN LATERAL (
 
         async Task<DateTime?> NewestCaptureAsync(DateTime since)
         {
-            await using var command = Command(connection, NewestCaptureSql, serverId, commandTimeoutSeconds);
+            await using var command = Command(connection, NewestCaptureSql, serverId, secondsLeft());
             command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = since });
             return await command.ExecuteScalarAsync(cancellationToken) as DateTime?;
         }

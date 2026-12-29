@@ -226,6 +226,14 @@ public sealed class ReadableSecondaryIndexUsageLiveTests
         /* Index rows from weeks ago are judged by the role of then. */
         const string propertiesThen = "INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, ag_replica_role) SELECT 1, $1::timestamp - INTERVAL '22 days', $2::integer, 's', 'Secondary'";
         Assert.Equal("now", await JudgeAsync("Primary", 0.1, now.AddDays(-21), [(21.01, "SECONDARY"), (0.01, "PRIMARY")], propertiesThen));
+
+        /* Two databases of that server with index rows of different times in one call: each is judged by the role of its own time. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) "
+            + "SELECT collection_id + 1000000, collection_time, server_id, server_name, ag_name, 'ReadLongAgo', replica_server_name, is_local FROM ag_database_replica_states WHERE server_id = $1", id);
+        var both = await DarlingReadableSecondaryDatabases.ReadAsync(connection, id, [(InGroup, usual), ("ReadLongAgo", now.AddDays(-21))], now, 30, ct);
+        Assert.Equal(["ReadLongAgo"], both.Now);
+        Assert.Empty(both.Recent);
         Assert.Equal("no", await JudgeAsync("Primary", 0.1, now.AddDays(-21), [(21.01, "PRIMARY"), (20, "SECONDARY"), (0.01, "PRIMARY")], propertiesThen));
     }
 
