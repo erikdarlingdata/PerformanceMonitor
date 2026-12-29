@@ -210,7 +210,7 @@ public sealed class ManagedConfFileLiveTests
             try
             {
                 await ScalarAsync(connectionString, "CREATE EXTENSION pg_buffercache", timeout.Token);
-                await ScalarAsync(connectionString, "CREATE TABLE prewarm_probe AS SELECT g AS id, repeat('x', 500) AS pad FROM generate_series(1, 5000) AS g", timeout.Token);
+                await ScalarAsync(connectionString, "CREATE TABLE prewarm_probe WITH (autovacuum_enabled = off) AS SELECT g AS id, repeat('x', 500) AS pad FROM generate_series(1, 5000) AS g", timeout.Token);
                 await ScalarAsync(connectionString, "SELECT sum(length(pad)) FROM prewarm_probe", timeout.Token);
                 before = Convert.ToInt64(await ScalarAsync(connectionString, buffered, timeout.Token), System.Globalization.CultureInfo.InvariantCulture);
                 Assert.True(before > 100, $"the probe table has {before} pages in shared buffers before the restart");
