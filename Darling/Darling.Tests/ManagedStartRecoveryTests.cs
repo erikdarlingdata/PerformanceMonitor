@@ -27,6 +27,16 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ManagedStartRecoveryTests
 {
+    /// <summary>A postmaster.pid in PostgreSQL's layout: PID, data directory, start time, port, socket directory, listen address, shared memory key, status.
+    /// PostgreSQL pads the status to eight characters and overwrites the file in place. A file emptied first reads as a server that is gone (#14019).</summary>
+    internal static void WritePidFile(string dataDirectory, int pid, int port, string status)
+    {
+        var text = string.Join("\n",
+            pid.ToString(CultureInfo.InvariantCulture), dataDirectory, "1758585600", port.ToString(CultureInfo.InvariantCulture), "", "127.0.0.1", "0", status.PadRight(8)) + "\n";
+        using var file = new FileStream(Path.Combine(dataDirectory, "postmaster.pid"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
+        file.Write(System.Text.Encoding.UTF8.GetBytes(text));
+    }
+
     // #9686: Exercises the managed PostgreSQL store, which the product runs on Windows only.
     [Trait("Platform", "Windows")]
     [Fact]
@@ -166,12 +176,7 @@ public sealed class ManagedStartRecoveryTests
             WritePostmasterPid(status);
         }
 
-        /// <summary>A postmaster.pid in PostgreSQL's layout: PID, data directory, start time, port, socket directory, listen address, shared memory key, status.</summary>
-        public void WritePostmasterPid(string status)
-            => File.WriteAllText(
-                Path.Combine(DataDirectory, "postmaster.pid"),
-                string.Join("\n",
-                    _postmaster!.Id.ToString(CultureInfo.InvariantCulture), DataDirectory, "1758585600", "5996", "", "127.0.0.1", "0", status) + "\n");
+        public void WritePostmasterPid(string status) => WritePidFile(DataDirectory, _postmaster!.Id, port: 5996, status);
 
         public void KillPostmaster()
         {
