@@ -73,8 +73,9 @@ public sealed class ManageQueryTagsWindowTests : IClassFixture<SharedDuckDbFixtu
             window.RuleServerBox.SelectedItem = window.RuleServerBox.Items.Cast<QueryTagServerChoice>().First(c => c.Id is null);
             window.PatternBox.Text = "new*";
             Click(window, "_Add rule");
-            Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.RuleGrid.Items.Count == 3), "the new rule did not show");
-            Assert.Null(window.RuleGrid.SelectedItem);
+            /* The window closes the open rule in a later dispatcher turn than the one that enables the work area. */
+            Assert.True(await PumpUntilAsync(() => window.WorkArea.IsEnabled && window.RuleGrid.Items.Count == 3 && window.RuleGrid.SelectedItem is null),
+                "the new rule did not show, or a rule stayed open");
             window.StatusText.Text = string.Empty;
             Click(window, "_Save edit");
             Assert.True(window.WorkArea.IsEnabled);
