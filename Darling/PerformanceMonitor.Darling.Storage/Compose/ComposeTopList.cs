@@ -285,7 +285,8 @@ internal sealed record ComposeTopListRead
 
     /// <summary>
     /// The read. <c>lb</c> bounds each listed pair from below and above, <c>f</c> is the lowest sum that is surely in the top, <c>cand</c> the pairs that
-    /// can reach it, <c>lc</c> their listed days (so the search for missing days stays small under any plan), and <c>r</c> every part of their exact sums: listed, tail, looked up on the days that do not list them, and head.
+    /// can reach it, <c>lc</c> their listed days (so the search for missing days stays
+    /// small under any plan), and <c>r</c> every part of their exact sums: listed, tail, looked up on the days that do not list them, and head.
     /// </summary>
     private string ReadSql(DateTime soFarBucket, DateTime through, Args args)
     {
