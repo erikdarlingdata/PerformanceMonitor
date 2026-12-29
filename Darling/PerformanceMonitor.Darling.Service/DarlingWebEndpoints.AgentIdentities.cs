@@ -87,7 +87,7 @@ public static partial class DarlingWebEndpoints
                 ["server_id"] = a.ServerId,
                 ["server_name"] = a.ServerName,
                 ["metric_name"] = a.MetricName,
-                ["detail"] = a.Detail,
+                ["detail"] = a.DetailText,
                 ["sent"] = a.Sent,
                 ["muted"] = a.Muted,
             }).ToArray()),

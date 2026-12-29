@@ -105,6 +105,6 @@ public sealed class AgentIdentityAlertViewRow(AgentAlertRow row)
     public string WhenDisplay => AgentGrantViewRow.Time(row.AlertTimeUtc);
     public string Server => row.ServerName;
     public string Alert => row.MetricName;
-    public string Detail => row.Detail ?? "";
+    public string Detail => row.DetailText ?? "";
     public string Delivery => row.Muted ? "Muted" : row.Sent ? "Sent" : "Not sent";
 }

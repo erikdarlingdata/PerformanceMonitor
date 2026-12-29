@@ -34,7 +34,7 @@ public sealed record AgentPermissionChangeRow(
     AgentGrantChange Change, DateTime? PreviousCaptureTimeUtc, DateTime CaptureTimeUtc);
 
 /// <summary>One firing of an agent identity alert.</summary>
-public sealed record AgentAlertRow(DateTime AlertTimeUtc, int ServerId, string ServerName, string MetricName, string? Detail, bool Sent, bool Muted);
+public sealed record AgentAlertRow(DateTime AlertTimeUtc, int ServerId, string ServerName, string MetricName, string? DetailText, bool Sent, bool Muted);
 
 /// <summary>A server that agent identities can cover.</summary>
 public sealed record AgentIdentityServer(int ServerId, string ServerName);
