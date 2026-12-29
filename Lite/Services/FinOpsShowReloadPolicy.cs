@@ -11,17 +11,16 @@ using System;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// When the FinOps tab re-reads everything for the selected server as it is shown. The tab loads once at start-up, before the
-/// first collection, so a store closed for days shows "No Data" until the server is reselected. The first show after start-up
-/// always reloads. Later shows skip it when the last whole load is recent. A visible tab reloads when a collection for its
-/// selected server completes, at most once a minute.
+/// When every page of the FinOps tab has to read the selected server again. The page on screen reads at once, another page when it is
+/// opened (#13973). The first show after start-up always reloads, since the store can hold nothing newer than the last run. Later shows
+/// skip it when the last whole load is recent. A visible tab reloads when a collection for its selected server completes, at most once a minute.
 /// </summary>
 internal static class FinOpsShowReloadPolicy
 {
-    /// <summary>How recent the last whole per-server load may be for a show to skip the reload: flipping between tabs does not re-run fourteen reads each time.</summary>
+    /// <summary>How recent the last whole per-server load may be for a show to skip the reload: flipping between tabs does not re-run the open page's reads each time.</summary>
     internal static readonly TimeSpan MinAge = TimeSpan.FromSeconds(30);
 
-    /// <summary>How recent the last whole load may be for a completed collection to skip the reload: a collector cycle runs every minute, and 14 reads per cycle is the most a visible tab should add.</summary>
+    /// <summary>How recent the last whole load may be for a completed collection to skip the reload: a collector cycle runs every minute, and one round of the open page's reads per cycle is the most a visible tab should add.</summary>
     internal static readonly TimeSpan CollectionReloadMinAge = TimeSpan.FromSeconds(60);
 
     /// <summary>

@@ -809,13 +809,47 @@ public sealed class RefreshCoordinatorTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => failed);
     }
 
+    /// <summary>#13973: a page with sub-tabs. A load of a sub-tab that is not open is owed, opening one stops the reads of the one that was left, and
+    /// each owed read runs once.</summary>
+    [Fact]
+    public async Task ASubTab_ReadsWhenItIsOpened_AndStopsWhenAnotherIsOpened()
+    {
+        var page = new Page { Open = "a" };
+        void OpenSubTab(string name)
+        {
+            page.Open = name;
+            page.PageReads.StopIfHidden();
+            page.PageReads.RunOwed();
+        }
+
+        var left = page.Load("a1");
+        _ = page.Load("b1");
+        _ = page.Load("c1");
+        Assert.Equal(["a1"], page.Reads.Select(r => r.Key));
+
+        OpenSubTab("b");
+        Assert.Equal(["a1", "b1"], page.Reads.Select(r => r.Key));
+        Assert.Equal([true, false], page.Reads.Select(r => r.Token.IsCancellationRequested));
+        page.Reads.ForEach(r => r.Gate.SetResult());
+        await Completes(left);
+
+        OpenSubTab("a");
+        page.Reads[^1].Gate.SetResult();
+        OpenSubTab("b");
+        OpenSubTab("a");
+        Assert.Equal(["a1", "b1", "a1"], page.Reads.Select(r => r.Key));
+    }
+
     private sealed class Page
     {
         internal bool Shown = true;
+
+        /// <summary>The first letter of the loads of the open sub-tab. Null: the page has none.</summary>
+        internal string? Open;
         internal readonly List<(string Key, CancellationToken Token, TaskCompletionSource Gate)> Reads = [];
         internal readonly ShownPageReads PageReads;
 
-        internal Page() => PageReads = new ShownPageReads(() => Shown);
+        internal Page() => PageReads = new ShownPageReads(key => Shown && (Open is null || key.StartsWith(Open, StringComparison.Ordinal)));
 
         internal Task Load(string key) => PageReads.ReadAsync(key, token =>
         {

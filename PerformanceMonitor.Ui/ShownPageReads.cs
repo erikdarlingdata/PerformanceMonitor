@@ -16,13 +16,19 @@ namespace PerformanceMonitor.Ui;
 
 /// <summary>
 /// The reads of a page that loads its panels separately (#13891). Leaving the page stops every read that runs and owes it, and the next
-/// show runs each owed read once. A read that ended is not owed, so coming back does not repeat it.
+/// show runs each owed read once. A read that ended is not owed, so coming back does not repeat it. A page with sub-tabs answers per load,
+/// so the same holds for each sub-tab (#13973).
 /// <para>Keyed per load: a newer read of a key stops the older one and settles what the key owed.
 /// Not thread-safe: every caller is on the UI thread. A server tab has one pass at a time and uses <see cref="RefreshCoordinator"/>.</para>
 /// </summary>
-/// <param name="isShown">Whether the page is on screen now.</param>
-internal sealed class ShownPageReads(Func<bool> isShown)
+/// <param name="isShown">Whether the panels of the load with this key are on screen now.</param>
+internal sealed class ShownPageReads(Func<string, bool> isShown)
 {
+    /// <summary>A page whose panels are all on screen together.</summary>
+    internal ShownPageReads(Func<bool> isShown) : this(_ => isShown())
+    {
+    }
+
     private readonly Dictionary<string, (CancellationTokenSource Stop, Func<Task> Again)> _running = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Func<Task>> _owed = new(StringComparer.Ordinal);
 
@@ -38,7 +44,7 @@ internal sealed class ShownPageReads(Func<bool> isShown)
             Cancel(older.Stop);
         }
 
-        if (!isShown())
+        if (!isShown(key))
         {
             _owed[key] = again;
             return;
@@ -72,36 +78,30 @@ internal sealed class ShownPageReads(Func<bool> isShown)
         }
     }
 
-    /// <summary>The page may have been left. Stops and owes each running read. True when it stopped one.</summary>
+    /// <summary>The page may have been left. Stops and owes each running read that is not on screen. True when it stopped one.</summary>
     internal bool StopIfHidden()
     {
-        if (_running.Count == 0 || isShown())
-        {
-            return false;
-        }
-
-        var stopped = _running.ToList();
-        _running.Clear();
+        var stopped = _running.Where(read => !isShown(read.Key)).ToList();
         foreach (var (key, read) in stopped)
         {
+            _running.Remove(key);
             _owed[key] = read.Again;
             Cancel(read.Stop);
         }
 
-        return true;
+        return stopped.Count > 0;
     }
 
-    /// <summary>The page is on screen: starts each owed read. One a newer load answered meanwhile is not owed.</summary>
+    /// <summary>Starts each owed read that is on screen now. One a newer load answered meanwhile is not owed.</summary>
     internal void RunOwed()
     {
-        if (!isShown())
+        var owed = _owed.Where(read => isShown(read.Key)).ToList();
+        foreach (var (key, _) in owed)
         {
-            return;
+            _owed.Remove(key);
         }
 
-        var owed = _owed.Values.ToList();
-        _owed.Clear();
-        foreach (var again in owed)
+        foreach (var (_, again) in owed)
         {
             _ = again();
         }

@@ -16,6 +16,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using Darling.Tests;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
@@ -153,6 +154,7 @@ public sealed class FinOpsFailedReadTests
         servers.ItemsSource = new[] { new ServerConnection { ServerName = "first", DisplayName = "first" } };
         servers.SelectedIndex = 0;
         tab.IsShown = () => true;
+        OpenPageOf(tab, "ObjectGrowthDetailGrid");
         var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
         var title = (TextBlock)tab.FindName("StorageBreadcrumb");
         count.Text = "12 databases";
@@ -184,6 +186,7 @@ public sealed class FinOpsFailedReadTests
             servers.ItemsSource = new[] { new ServerConnection { ServerName = "first", DisplayName = "first" } };
             servers.SelectedIndex = 0;
             tab.IsShown = () => true;
+            OpenPageOf(tab, "ObjectGrowthDetailGrid");
             var objects = (DataGrid)tab.FindName("ObjectGrowthDetailGrid");
             var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
             count.Text = "12 databases";
@@ -213,6 +216,7 @@ public sealed class FinOpsFailedReadTests
         {
             PickFirstOfTwo(tab);
             tab.IsShown = () => true;
+            OpenPageOf(tab, gridName);
             var grid = (DataGrid)tab.FindName(gridName);
             var message = (TextBlock)tab.FindName(messageName);
             var count = (TextBlock)tab.FindName("StorageGrowthCountIndicator");
@@ -682,6 +686,7 @@ public sealed class FinOpsFailedReadTests
             Set(tab, "_firstShowPending", false);
             Set(tab, "_inventoryFirstShowPending", false);
             Set(tab, "_lastPerServerLoadUtc", DateTime.UtcNow);
+            OpenPageOf(tab, "ObjectGrowthDetailGrid");
             var objects = (DataGrid)tab.FindName("ObjectGrowthDetailGrid");
             var message = (TextBlock)tab.FindName("ObjectGrowthNoDataMessage");
             var service = (LocalDataService)typeof(FinOpsTab).GetField("_dataService", Private)!.GetValue(tab)!;
@@ -745,6 +750,7 @@ public sealed class FinOpsFailedReadTests
             Set(tab, "_firstShowPending", false);
             Set(tab, "_inventoryFirstShowPending", false);
             Set(tab, "_lastPerServerLoadUtc", DateTime.UtcNow);
+            OpenPageOf(tab, "IndexLockingDataGrid");
             var grid = (DataGrid)tab.FindName("IndexLockingDataGrid");
             var detail = (UIElement)tab.FindName("LockingDetailView");
             var service = (LocalDataService)typeof(FinOpsTab).GetField("_dataService", Private)!.GetValue(tab)!;
@@ -780,6 +786,117 @@ public sealed class FinOpsFailedReadTests
                 window.Close();
             }
         }, db.DuckDb);
+    }
+
+    /// <summary>#13973: a server pick starts the open page's loads and no other's. Another page loads when it is opened, once for each pick.</summary>
+    [Fact]
+    public async Task AServerPick_LoadsTheOpenPage_AndEveryOtherPageWhenItIsOpened()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            var servers = PickFirstOfTwo(tab);
+            tab.IsShown = () => true;
+            OpenPageOf(tab, "IndexLockingDataGrid");
+
+            /* A read needs this thread to resume, so each panel that reads still says so here. */
+            servers.SelectedIndex = 1;
+            Assert.Equal(["NoIndexLockingMessage"], PanelsThatLoad(tab));
+            await ReadsEndAsync(tab);
+            Assert.Empty(PanelsThatLoad(tab));
+
+            OpenPageOf(tab, "IdleDatabasesDataGrid");
+            Assert.Equal(
+                ["ExpensiveQueriesNoDataMessage", "IdleDatabasesNoDataMessage", "MemoryGrantEfficiencyNoDataMessage", "TempdbPressureNoDataMessage", "WaitCategorySummaryNoDataMessage"],
+                PanelsThatLoad(tab));
+            await ReadsEndAsync(tab);
+
+            var loads = LoadsStarted(tab);
+            OpenPageOf(tab, "IndexLockingDataGrid");
+            OpenPageOf(tab, "IdleDatabasesDataGrid");
+            OpenPageOf(tab, "IndexLockingDataGrid");
+            Assert.Equal(loads, LoadsStarted(tab));
+
+            servers.SelectedIndex = 0;
+            Assert.Equal(["NoIndexLockingMessage"], PanelsThatLoad(tab));
+            await ReadsEndAsync(tab);
+            OpenPageOf(tab, "IdleDatabasesDataGrid");
+            Assert.Equal(5, PanelsThatLoad(tab).Length);
+            await ReadsEndAsync(tab);
+        }, db.DuckDb);
+    }
+
+    /// <summary>#13973: a page left while it reads stops, so the opened page does not wait behind it, and reads again when it is opened again.</summary>
+    [Fact]
+    public async Task APageLeftWhileItReads_Stops_AndReadsAgainWhenItIsOpenedAgain()
+    {
+        await using var db = new SharedDuckDbFixture();
+        await db.InitializeAsync();
+        WithTab(async tab =>
+        {
+            var servers = PickFirstOfTwo(tab);
+            tab.IsShown = () => true;
+            OpenPageOf(tab, "HighImpactDataGrid");
+            servers.SelectedIndex = 1;
+            Assert.Equal(["HighImpactNoDataMessage"], PanelsThatLoad(tab));
+
+            OpenPageOf(tab, "ApplicationConnectionsDataGrid");
+            Assert.Equal(["NoAppConnectionsMessage"], PanelsThatLoad(tab));
+            await ReadsEndAsync(tab);
+
+            OpenPageOf(tab, "HighImpactDataGrid");
+            Assert.Equal(["HighImpactNoDataMessage"], PanelsThatLoad(tab));
+            await ReadsEndAsync(tab);
+            Assert.NotEqual(ReadPart.LoadingText, ((TextBlock)tab.FindName("HighImpactNoDataMessage")).Text);
+        }, db.DuckDb);
+    }
+
+    /// <summary>#13973: a page whose read failed reads again when it is opened again. A selection inside the page opens nothing.</summary>
+    [Fact]
+    public void APageWhoseReadFailed_ReadsAgainWhenItIsOpenedAgain() => WithTab(async tab =>
+    {
+        var servers = PickFirstOfTwo(tab);
+        tab.IsShown = () => true;
+        OpenPageOf(tab, "HighImpactDataGrid");
+        servers.SelectedIndex = 1;
+        await ReadsEndAsync(tab);
+        var failed = LoadsStarted(tab)["LoadHighImpactQueriesAsync"];
+
+        ((DataGrid)tab.FindName("HighImpactDataGrid")).RaiseEvent(
+            new SelectionChangedEventArgs(System.Windows.Controls.Primitives.Selector.SelectionChangedEvent, Array.Empty<object>(), Array.Empty<object>()));
+        Assert.Equal(failed, LoadsStarted(tab)["LoadHighImpactQueriesAsync"]);
+
+        OpenPageOf(tab, "ApplicationConnectionsDataGrid");
+        await ReadsEndAsync(tab);
+        OpenPageOf(tab, "HighImpactDataGrid");
+        Assert.Equal(failed + 1, LoadsStarted(tab)["LoadHighImpactQueriesAsync"]);
+        await ReadsEndAsync(tab);
+    });
+
+    /// <summary>Opens the FinOps page that holds <paramref name="panel"/>, as a click on its header does.</summary>
+    private static void OpenPageOf(FinOpsTab tab, string panel)
+    {
+        var page = (FrameworkElement)tab.FindName(panel);
+        while (page is not TabItem) page = (FrameworkElement)page.Parent;
+        ((TabControl)page.Parent).SelectedItem = page;
+    }
+
+    private static string[] PanelsThatLoad(FinOpsTab tab) =>
+        [.. Descendants(tab).OfType<TextBlock>().Where(t => t.Text == ReadPart.LoadingText && t.Visibility == Visibility.Visible).Select(t => t.Name).Order(StringComparer.Ordinal)];
+
+    /// <summary>How often each load began or was superseded.</summary>
+    private static Dictionary<string, int> LoadsStarted(FinOpsTab tab)
+    {
+        var loads = typeof(FinOpsTab).GetField("_loads", Private)!.GetValue(tab)!;
+        return new((Dictionary<string, int>)loads.GetType().GetField("_generations", Private)!.GetValue(loads)!);
+    }
+
+    private static Task ReadsEndAsync(FinOpsTab tab)
+    {
+        var reads = typeof(FinOpsTab).GetField("_pageReads", Private)!.GetValue(tab)!;
+        var running = (ICollection)reads.GetType().GetField("_running", Private)!.GetValue(reads)!;
+        return TestWait.UntilAsync(() => running.Count == 0, "the page's reads to end", TimeSpan.FromSeconds(60), TestContext.Current.CancellationToken);
     }
 
     private static async Task SetVisibilityAsync(FinOpsTab tab, Visibility visibility)

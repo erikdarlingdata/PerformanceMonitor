@@ -107,6 +107,11 @@ public sealed class FinOpsObjectHeatmapDisplayZoneTests : IDisposable
             Task Names(string time) => TestWait.UntilAsync(() => sentence.Text.Contains(time, StringComparison.Ordinal),
                 $"the sentence to name {time}", TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
 
+            /* The drill starts on the Storage Growth page, and only an open page reads. */
+            FrameworkElement page = sentence;
+            while (page is not TabItem) page = (FrameworkElement)page.Parent;
+            ((TabControl)page.Parent).SelectedItem = page;
+
             await Call(tab, "DrillToObjectsAsync", DatabaseName);
             Assert.Contains(pacific, sentence.Text, StringComparison.Ordinal);
 
