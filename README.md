@@ -77,7 +77,7 @@ One monitored server judges each distributed group, so a link that two servers b
 
 ## Documentation
 
-Read these pages as a searchable website at <https://erikdarlingdata.github.io/PerformanceMonitor/>.
+Read these pages as a searchable website at <https://docs.erikdarling.com/>.
 
 | Page | What it covers |
 |---|---|
