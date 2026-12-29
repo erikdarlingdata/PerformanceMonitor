@@ -1058,11 +1058,15 @@ export function renderBarChart(spec) {
 
 /**
  * Render a RANKED donut chart into a returned `.chart` node (the compose "pie" viz). Slices beyond MAX_SLICES are
- * pooled into an "Other" wedge so a long tail stays legible; the center carries the grand total. A legend with
+ * pooled into an "Other" wedge so a long tail stays legible; the center carries the sum of the listed rows, named by
+ * what it covers (#13995: `topN` cuts the list). `additive` false (averages, extremes) draws no sum or percent. A legend with
  * per-slice values sits below. Slice/legend text is textContent-only (labels may be untrusted).
  */
 export function renderPieChart(spec) {
-  const { items, formatValue = (v) => String(v), onSelect = null } = spec;
+  const { items, formatValue = (v) => String(v), onSelect = null, topN = null, additive = true } = spec;
+  /* As many rows as the limit: more may exist, or the list may be exactly that long, and "top N" is true of both. */
+  const cut = topN != null && (items || []).length >= topN;
+  const share = cut ? ` of the top ${topN}` : topN == null ? " of the listed rows" : "";
   const rows = (items || [])
     .filter((d) => d && d.value != null && !isNaN(d.value) && Number(d.value) > 0)
     .map((d) => ({ label: d.label == null || d.label === "" ? "—" : String(d.label), value: Number(d.value), color: d.color, drill: d.drill || null }));
@@ -1075,7 +1079,7 @@ export function renderPieChart(spec) {
     const head = rows.slice(0, MAX_SLICES - 1);
     const tail = rows.slice(MAX_SLICES - 1);
     const otherValue = tail.reduce((sum, d) => sum + d.value, 0);
-    slices = head.concat([{ label: `Other (${tail.length})`, value: otherValue, color: NEUTRAL_SLICE, drill: null }]);
+    slices = head.concat([{ label: `Other (${tail.length})`, value: otherValue, color: NEUTRAL_SLICE, drill: null, pooled: tail.length }]);
   }
   slices.forEach((d, i) => {
     if (!d.color) d.color = CATEGORICAL_COLORS[i % CATEGORICAL_COLORS.length];
@@ -1096,18 +1100,22 @@ export function renderPieChart(spec) {
     const drillable = !!(onSelect && d.drill);
     const path = svg("path", { class: drillable ? "pie-slice drillable" : "pie-slice", d: donutArc(cx, cy, rOuter, rInner, angle, angle + sweep), fill: normalizeColor(d.color) });
     const title = svg("title");
-    title.textContent = `${d.label}, ${formatValue(d.value)} (${Math.round((d.value / total) * 100)}%)` + (drillable ? ", click to filter" : "");
+    /* A pooled wedge of averages or extremes has no value of its own. */
+    const figure = additive ? `, ${formatValue(d.value)} (${Math.round((d.value / total) * 100)}%${share})` : d.pooled ? "" : `, ${formatValue(d.value)}`;
+    title.textContent = d.label + figure + (d.pooled ? `, pools ${d.pooled} listed rows` : "") + (drillable ? ", click to filter" : "");
     path.appendChild(title);
     if (drillable) path.addEventListener("click", () => onSelect(d.drill));
     root.appendChild(path);
     angle += sweep;
   }
 
-  const centerTotal = svg("text", { class: "pie-center", x: cx, y: cy - 2, "text-anchor": "middle" });
-  centerTotal.textContent = formatValue(total);
+  if (additive) {
+    const centerTotal = svg("text", { class: "pie-center", x: cx, y: cy - 2, "text-anchor": "middle" });
+    centerTotal.textContent = formatValue(total);
+    root.appendChild(centerTotal);
+  }
   const centerLabel = svg("text", { class: "pie-center-label", x: cx, y: cy + 14, "text-anchor": "middle" });
-  centerLabel.textContent = "total";
-  root.appendChild(centerTotal);
+  centerLabel.textContent = cut ? `top ${topN}` : !additive ? "no total" : topN == null ? "listed rows" : "total";
   root.appendChild(centerLabel);
 
   const legend = el(
@@ -1123,7 +1131,7 @@ export function renderPieChart(spec) {
       return el("span", props, [
         el("span", { class: "swatch dot", style: "background:" + normalizeColor(d.color) }),
         el("span", { text: d.label }),
-        el("span", { class: "leg-val", text: formatValue(d.value) }),
+        el("span", { class: "leg-val", text: d.pooled && !additive ? "" : formatValue(d.value) }),
       ]);
     })
   );

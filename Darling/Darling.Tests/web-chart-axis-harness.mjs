@@ -225,6 +225,27 @@ const composedAxes = (panel, values, values2) => {
 };
 const composedPlain = composedAxes({ viz: "line", unit: "mb", measure: "memory" }, [42000, 51000, 60000, 58000]);
 const composedOverlay = composedAxes({ viz: "line", unit: "mb", measure: "memory", overlay: { measure: "other", unit: "mb" } }, [42000, 51000, 60000, 58000], [10000, 20000, 30000, 24000]);
+/* #13995: a composed pie, drawn from n rows of value 10 under a Top N. What it writes in the center, on each slice and in the legend. */
+const composedPie = (n, topN, additive) => {
+  const holder = new FakeNode("div");
+  const rows = Array.from({ length: n }, (_, i) => ({ wait_type: "w" + i, value: 10 }));
+  compose.renderComposedResult({ sql: "", rows, additive }, { viz: "pie", measure: "m", topN, groupBy: ["wait_type"] })
+    .filter(Boolean).forEach((node) => holder.appendChild(node));
+  const texts = (name) => find(holder, (node) => cls(node).split(" ").includes(name)).map((node) => node.textContent);
+  return {
+    total: texts("pie-center"),
+    label: texts("pie-center-label"),
+    slices: find(holder, (node) => node.tag === "title").map((node) => node.textContent),
+    legend: texts("leg-val"),
+  };
+};
+out.pie = {
+  full: composedPie(4, 4),
+  short: composedPie(2, 4),
+  noTopN: composedPie(2, null),
+  pooled: composedPie(12, 20),
+  averages: composedPie(12, 12, false),
+};
 const mbPanel = (values) => {
   const holder = new FakeNode("div");
   holder.appendChild(panels.VIZ.line({ trend: rows(values) }, { rowsKey: "trend", xKey: "t", series: [{ key: "a", label: "A" }], format: "mb" }));
