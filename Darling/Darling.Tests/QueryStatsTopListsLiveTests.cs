@@ -148,7 +148,7 @@ UPDATE {materialization} SET worker_time_sum = 5000 WHERE query_hash IS NULL;", 
 
             await ExecuteAsync(connection, $@"
 INSERT INTO collect.{QueryStatsTopLists.ListTable} (so_far, bucket, through_at, worker_time_cut, elapsed_time_cut, execution_count_cut, pairs, built_at)
-SELECT false, d, d + interval '1 day', 0, 0, 0, 1, d + interval '2 days' FROM (SELECT DATE '{today:yyyy-MM-dd}' - {QueryStatsTopLists.KeepDays + 1} + time '00:00' AS d) AS old;
+SELECT false, d, d + interval '1 day', 0, 0, 0, 1, d + interval '6 days' FROM (SELECT DATE '{today:yyyy-MM-dd}' - {QueryStatsTopLists.KeepDays + 1} + time '00:00' AS d) AS old;
 INSERT INTO collect.{QueryStatsTopLists.PairTable} (so_far, bucket, database_name, query_hash, worker_time_sum, elapsed_time_sum, execution_count_sum)
 SELECT false, bucket, 'Sales', '0xOld', 1, 1, 1 FROM collect.{QueryStatsTopLists.ListTable};", ct);
 
