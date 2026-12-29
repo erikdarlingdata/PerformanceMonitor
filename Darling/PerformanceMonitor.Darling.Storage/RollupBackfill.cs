@@ -859,7 +859,7 @@ AND   ca.user_view_name = '{view}'";
                 await QueryStatsIoDailyCount.DeleteRangeAsync(connection, fromUtc, toUtc, token);
             }
 
-            /* list delete taken out */
+            await QueryStatsTopLists.DeleteRangeAsync(connection, view, fromUtc, toUtc, token);
         }
     }
 
