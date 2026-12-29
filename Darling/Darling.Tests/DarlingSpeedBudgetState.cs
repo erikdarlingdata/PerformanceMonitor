@@ -560,9 +560,7 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
         var work = Stopwatch.StartNew();
         foreach (var jobId in jobs)
         {
-            await using var run = new NpgsqlCommand("CALL run_job($1)", connection) { CommandTimeout = 0 };
-            run.Parameters.AddWithValue(jobId);
-            await run.ExecuteNonQueryAsync(ct);
+            await RunPolicyJobAsync(connection, jobId, ct);
         }
 
         if (timings is not null)
@@ -590,6 +588,15 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
             timings["policy_jobs_scheduled"] = scheduled.Elapsed;
         }
     }
+
+    /// <summary>One policy job's work in this session, after any refresh of the same view that the scheduler is running.</summary>
+    internal static Task RunPolicyJobAsync(NpgsqlConnection connection, int jobId, CancellationToken ct) =>
+        RetryWhileRefreshRunsAsync(async () =>
+        {
+            await using var run = new NpgsqlCommand("CALL run_job($1)", connection) { CommandTimeout = 0 };
+            run.Parameters.AddWithValue(jobId);
+            await run.ExecuteNonQueryAsync(ct);
+        }, ct);
 
     /// <summary>
     /// Waits until every armed retention job of the store schema has finished its first run (#11715). The sweep arms a rollup's retention job when its
@@ -741,20 +748,29 @@ internal sealed class DarlingSpeedBudgetState : IDarlingSeedPhases
 
         foreach (var view in RefreshOrder(ends.Keys))
         {
-            for (var attempt = 1; ; attempt++)
+            /* The view's own job covers its policy window only, so this refresh still has to run after it. */
+            await RetryWhileRefreshRunsAsync(async () =>
             {
-                try
-                {
-                    await using var refresh = new NpgsqlCommand(
-                        $"CALL refresh_continuous_aggregate('{PgSchemaGenerator.CollectSchema}.{view}', NULL, '{ends[view]}'::timestamp)", connection) { CommandTimeout = 0 };
-                    await refresh.ExecuteNonQueryAsync(ct);
-                    break;
-                }
-                catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable && attempt < ConcurrentRefreshAttempts)
-                {
-                    /* #11715: the view's own refresh job is running (55P03). The job covers its policy window only, so this refresh still has to run after it. */
-                    await Task.Delay(ConcurrentRefreshWait, ct);
-                }
+                await using var refresh = new NpgsqlCommand(
+                    $"CALL refresh_continuous_aggregate('{PgSchemaGenerator.CollectSchema}.{view}', NULL, '{ends[view]}'::timestamp)", connection) { CommandTimeout = 0 };
+                await refresh.ExecuteNonQueryAsync(ct);
+            }, ct);
+        }
+    }
+
+    /// <summary>TimescaleDB fails a refresh at once (55P03) while another session refreshes the same view (#11715, #14034).</summary>
+    private static async Task RetryWhileRefreshRunsAsync(Func<Task> work, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await work();
+                return;
+            }
+            catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.LockNotAvailable && attempt < ConcurrentRefreshAttempts)
+            {
+                await Task.Delay(ConcurrentRefreshWait, ct);
             }
         }
     }
