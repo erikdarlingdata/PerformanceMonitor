@@ -446,11 +446,11 @@ public sealed class ManagedConfFileLiveTests
     /// #4215 flake: the CI runner's free disk can cross a GiB rounding boundary between the two starts here,
     /// changing only the header's display-only <c>data-volume-free-gib</c> field
     /// (<see cref="ManagedConfFile.RenderHeader"/>). <see cref="ManagedConfFile.ShouldReplaceManagedConf"/>
-    /// compares bodies, not whole-file bytes, so that header-only drift no longer causes a rewrite and this
-    /// test is stable regardless of what the runner's disk does between the two starts.
+    /// compares bodies, not whole-file bytes, so header-only drift causes no rewrite. The first start writes the file the legacy blocks
+    /// give, and the second one adds pg_prewarm to it (#13984), so the file is compared from the second start on.
     /// </summary>
     [Fact]
-    public async Task SecondStart_UnchangedInputs_DoesNotRewriteFile_Gated()
+    public async Task ThirdStart_UnchangedInputs_DoesNotRewriteFile_Gated()
     {
         var runtimeRoot = SkipUnlessRuntimeAvailable();
         var root = Directory.CreateTempSubdirectory("darling-managedconf-");
@@ -460,25 +460,28 @@ public sealed class ManagedConfFileLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
 
-            var first = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot);
-            await first.EnsureRunningAsync(timeout.Token);
-            await first.StopIfStartedByThisProcessAsync();
+            for (var start = 0; start < 2; start++)
+            {
+                var settling = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot);
+                await settling.EnsureRunningAsync(timeout.Token);
+                await settling.StopIfStartedByThisProcessAsync();
+            }
 
             var managedPath = Path.Combine(dataDirectory, ManagedConfFile.FileName);
-            var bytesAfterFirst = File.ReadAllBytes(managedPath);
-            var writeTimeAfterFirst = File.GetLastWriteTimeUtc(managedPath);
+            var bytesBefore = File.ReadAllBytes(managedPath);
+            var writeTimeBefore = File.GetLastWriteTimeUtc(managedPath);
 
-            var second = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot);
-            await second.EnsureRunningAsync(timeout.Token);
+            var third = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot);
+            await third.EnsureRunningAsync(timeout.Token);
             try
             {
-                Assert.True(second.StartedByThisProcess);
-                Assert.Equal(bytesAfterFirst, File.ReadAllBytes(managedPath));
-                Assert.Equal(writeTimeAfterFirst, File.GetLastWriteTimeUtc(managedPath));
+                Assert.True(third.StartedByThisProcess);
+                Assert.Equal(bytesBefore, File.ReadAllBytes(managedPath));
+                Assert.Equal(writeTimeBefore, File.GetLastWriteTimeUtc(managedPath));
             }
             finally
             {
-                await second.StopIfStartedByThisProcessAsync();
+                await third.StopIfStartedByThisProcessAsync();
             }
         }
         finally
@@ -488,15 +491,14 @@ public sealed class ManagedConfFileLiveTests
     }
 
     /// <summary>
-    /// #5459: the same two-start proof as <see cref="SecondStart_UnchangedInputs_DoesNotRewriteFile_Gated"/>, with
+    /// #5459: the same proof as <see cref="ThirdStart_UnchangedInputs_DoesNotRewriteFile_Gated"/>, with
     /// the free space each start reads planted on either side of the 128 GiB edge of the WAL ladder (the runner's
-    /// disk cannot be steered there, and a runner standing next to an edge is what failed that test: the second
-    /// start derived another <c>max_wal_size</c>, so the body changed and the file was rewritten). The planted
+    /// disk cannot be steered there). The planted
     /// movement is 400 MB, what a busy machine moves a volume by between two starts. The file must stay
-    /// byte-identical with an unchanged write time, and still hold the rung the first start wrote.
+    /// byte-identical with an unchanged write time, and still hold the rung the earlier starts wrote.
     /// </summary>
     [Fact]
-    public async Task SecondStart_FreeSpaceCrossesWalLadderEdge_DoesNotRewriteFile_Gated()
+    public async Task ThirdStart_FreeSpaceCrossesWalLadderEdge_DoesNotRewriteFile_Gated()
     {
         const long gib = 1024L * 1024 * 1024;
         const long mib = 1024L * 1024;
@@ -508,33 +510,35 @@ public sealed class ManagedConfFileLiveTests
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
 
-            var first = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot)
+            for (var start = 0; start < 2; start++)
             {
-                TestOnlyVolumeSpaceReader = _ => (128 * gib - 200 * mib, 512 * gib),
-            };
-            await first.EnsureRunningAsync(timeout.Token);
-            await first.StopIfStartedByThisProcessAsync();
+                var settling = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot)
+                {
+                    TestOnlyVolumeSpaceReader = _ => (128 * gib - 200 * mib, 512 * gib),
+                };
+                await settling.EnsureRunningAsync(timeout.Token);
+                await settling.StopIfStartedByThisProcessAsync();
+            }
 
             var managedPath = Path.Combine(dataDirectory, ManagedConfFile.FileName);
-            var textAfterFirst = File.ReadAllText(managedPath);
-            var bytesAfterFirst = File.ReadAllBytes(managedPath);
-            var writeTimeAfterFirst = File.GetLastWriteTimeUtc(managedPath);
-            Assert.Contains("max_wal_size = '8192MB'", textAfterFirst, StringComparison.Ordinal);
+            var bytesBefore = File.ReadAllBytes(managedPath);
+            var writeTimeBefore = File.GetLastWriteTimeUtc(managedPath);
+            Assert.Contains("max_wal_size = '8192MB'", File.ReadAllText(managedPath), StringComparison.Ordinal);
 
-            var second = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot)
+            var third = new DarlingManagedPostgres(config, NullLogger.Instance, runtimeRoot)
             {
                 TestOnlyVolumeSpaceReader = _ => (128 * gib + 200 * mib, 512 * gib),
             };
-            await second.EnsureRunningAsync(timeout.Token);
+            await third.EnsureRunningAsync(timeout.Token);
             try
             {
-                Assert.True(second.StartedByThisProcess);
-                Assert.Equal(bytesAfterFirst, File.ReadAllBytes(managedPath));
-                Assert.Equal(writeTimeAfterFirst, File.GetLastWriteTimeUtc(managedPath));
+                Assert.True(third.StartedByThisProcess);
+                Assert.Equal(bytesBefore, File.ReadAllBytes(managedPath));
+                Assert.Equal(writeTimeBefore, File.GetLastWriteTimeUtc(managedPath));
             }
             finally
             {
-                await second.StopIfStartedByThisProcessAsync();
+                await third.StopIfStartedByThisProcessAsync();
             }
         }
         finally
