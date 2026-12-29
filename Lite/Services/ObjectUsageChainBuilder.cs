@@ -44,8 +44,8 @@ internal sealed class ObjectUsageChainBuilder
     internal const int MaxStepsPerPass = 5000;
 
     /// <summary>
-    /// The most snapshots one raw read takes (#14041). Opening the archive files is paid once per read, and a waiting writer waits for the
-    /// whole read, so the group stays small enough for the read to end within that writer's <see cref="DuckDbInitializer.DefaultWriteLockParkTail"/>.
+    /// The most snapshots one raw read takes (#14041). Opening the archive files is paid once per read, but a waiting writer waits for the
+    /// whole read, and a longer read also lengthens the time in which that writer keeps new readers out (#9196).
     /// </summary>
     internal const int MaxGroupSnapshots = 4;
 
