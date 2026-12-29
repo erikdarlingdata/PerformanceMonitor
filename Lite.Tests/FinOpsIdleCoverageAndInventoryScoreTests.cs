@@ -177,6 +177,45 @@ VALUES ($1, $2, $3, 'IdleSrv', 'DbElsewhere', '0xE', 1, 10, 20, 1)", _nextId++, 
         Assert.Equal(new[] { 1 }, (await svc.IdleCoveredServerIdsAsync(now, serverId: null)).ToArray());
     }
 
+    /// <summary>Seven full days for <see cref="ServerId"/>. The scan sees a sample before the cutoff, or only the probe finds the old one.</summary>
+    private async Task SeedCoveredServerAsync(bool needsProbe)
+    {
+        var today = DateTime.UtcNow.Date;
+        await SeedServerAsync(ServerId, DaysBefore(today, 12, 1, 2, 3, 4, 5, 6));
+        await SeedServerAsync(ServerId, today.AddDays(-6).AddSeconds(-1), today.AddDays(needsProbe ? -30 : -8).AddHours(12));
+    }
+
+    /// <summary>#14022: each opened connection takes the store's read lock, so a second one queues behind every waiting writer again.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheInventoryStoreRead_OpensOneConnection(bool needsProbe)
+    {
+        await SeedDatabaseAsync("DbOne");
+        await ExecAsync("INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, edition, product_version, product_level, engine_edition) VALUES ($1, $2, $3, 'IdleSrv', 'Enterprise Edition', '16.0.1000.6', 'RTM', 3)",
+            _nextId++, DateTime.UtcNow, ServerId);
+        await SeedCoveredServerAsync(needsProbe);
+        var opened = 0;
+        var svc = new LocalDataService(_duckDb) { ConnectionOpened = _ => opened++ };
+
+        var metrics = await svc.GetServerMetricsAsync();
+
+        // The count is there only for a covered server, so the probe answered where it was needed.
+        Assert.Equal(1, metrics[ServerId].IdleDbCount);
+        Assert.Equal(1, opened);
+    }
+
+    [Fact]
+    public async Task TheOneServerCheck_OpensOneConnection_AlsoWhenItNeedsTheProbe()
+    {
+        await SeedCoveredServerAsync(needsProbe: true);
+        var opened = 0;
+        var svc = new LocalDataService(_duckDb) { ConnectionOpened = _ => opened++ };
+
+        Assert.True(await svc.HasQueryStatsCoverageAsync(ServerId));
+        Assert.Equal(1, opened);
+    }
+
     [Fact]
     public async Task FullCoverageWithNoSampleYetToday_IsStillCovered()
     {
