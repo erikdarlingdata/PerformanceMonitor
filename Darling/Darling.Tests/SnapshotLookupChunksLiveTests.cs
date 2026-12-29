@@ -7,10 +7,12 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -43,22 +45,84 @@ public sealed class SnapshotLookupChunksLiveTests
         await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE collect.ag_replica_states, collect.ag_database_replica_states");
 
         await using var transaction = await connection.BeginTransactionAsync(ct);
-        await using (var lookup = new NpgsqlCommand(DarlingReadableSecondaryDatabases.FactsSql, connection, transaction))
-        {
-            lookup.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 1400401 });
-            lookup.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = [now.AddHours(-1)] });
-            lookup.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
-            await using var reader = await lookup.ExecuteReaderAsync(ct);
-            var members = 0;
-            while (await reader.ReadAsync(ct))
-            {
-                members += reader.GetString(7) == "member" ? 1 : 0;
-            }
-
-            Assert.Equal(1, members);
-        }
+        var copies = await DarlingReadableSecondaryDatabases.ReadAsync(connection, 1400401, [("InGroup", now.AddHours(-1))], now, 30, ct);
+        Assert.Empty(copies.Now);
 
         Assert.Equal(0, await OlderRowsReadAsync(connection, transaction, "ag_database_replica_states", now.AddDays(-1), ct));
+    }
+
+    /// <summary>
+    /// #14044: the planner takes no chunk of the readable secondary lookup that lies before the time it needs: 15 days for the groups, the
+    /// states and the properties, the last days for the runs and the health capture. A chunk in a plan stays locked until the transaction ends.
+    /// One server has group members and was a secondary, the other has none and is judged by the Query Store runs.
+    /// </summary>
+    [Fact]
+    public async Task TheRoleLookup_PlansNoChunkBeforeItsBounds()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live role lookup plan test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "SELECT _timescaledb_functions.stop_background_workers()");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+
+        var now = LiveClock.AnchoredEnd();
+        await DarlingMcpTestData.RegisterServerAsync(connection, 1404401, "plan-members", ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, 1404402, "plan-no-members", ct);
+        const string days = " FROM generate_series(0, 27) AS d (day), (VALUES (1404401, 'plan-members'), (1404402, 'plan-no-members')) AS s (id, name)";
+        const string key = "d.day * 10 + s.id - 1404400, $1::timestamp - make_interval(days => d.day, mins => 5), s.id, s.name";
+        foreach (var insert in new[]
+        {
+            $"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name, ag_replica_role) SELECT {key}, 'Primary' {days}",
+            $"INSERT INTO ag_replica_states (collection_id, collection_time, server_id, server_name, ag_name, replica_server_name, is_local, role_desc) SELECT {key}, 'ag1', s.name, true, CASE WHEN d.day = 3 THEN 'SECONDARY' ELSE 'PRIMARY' END {days}",
+            $"INSERT INTO ag_database_replica_states (collection_id, collection_time, server_id, server_name, ag_name, database_name, replica_server_name, is_local) SELECT {key}, 'ag1', 'InGroup', s.name, true {days} WHERE s.id = 1404401",
+            $"INSERT INTO dag_link_states (collection_id, collection_time, server_id, server_name, dag_name, member_ag_name, role_desc, is_local) SELECT {key}, 'dag', 'ag1', 'PRIMARY', true {days}",
+            $"INSERT INTO database_states (collection_id, collection_time, server_id, server_name, database_name, database_id, state_desc, is_in_standby) SELECT {key}, 'InGroup', 5, 'ONLINE', false {days}",
+            $"INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state) SELECT {key}, 'InGroup', 'READ_WRITE' {days}",
+            $"INSERT INTO collection_log (log_id, collection_time, server_id, server_name, collector_name, status, duration_ms, rows_collected, fanout_item_count) SELECT d.day * 10 + s.id - 1404400 + c.n * 1000, $1::timestamp - make_interval(days => d.day, mins => 2), s.id, s.name, c.name, 'SUCCESS', 5, 1, 1 {days}, (VALUES (1, 'query_store'), (2, 'query_store_hints'), (3, 'dag_link_states')) AS c (n, name)",
+        })
+        {
+            await using var command = new NpgsqlCommand(insert, connection);
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now });
+            await command.ExecuteNonQueryAsync(ct);
+        }
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE");
+        var before = new Dictionary<string, uint[]>();
+        foreach (var (table, bound) in new[]
+        {
+            ("server_properties", 17), ("ag_replica_states", 17), ("ag_database_replica_states", 17), ("dag_link_states", 17), ("database_states", 17),
+            ("query_store_health", 4), ("collection_log", 4),
+        })
+        {
+            await using var chunks = new NpgsqlCommand($"SELECT array_agg(c::oid) FROM show_chunks('collect.{table}', older_than => $1::timestamp) AS c", connection);
+            chunks.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = now.AddDays(-bound) });
+            before[table] = await chunks.ExecuteScalarAsync(ct) as uint[] ?? [];
+            Assert.True(before[table].Length >= 5, $"the history of {table} must lie in several chunks");
+        }
+
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        var members = await DarlingReadableSecondaryDatabases.ReadAsync(connection, 1404401, [("InGroup", now.AddHours(-1))], now, 30, ct);
+        var noMembers = await DarlingReadableSecondaryDatabases.ReadAsync(connection, 1404402, [("InGroup", now.AddHours(-1))], now, 30, ct);
+        Assert.Equal(["InGroup"], members.Recent);
+        Assert.Empty(noMembers.Now);
+
+        var planned = new List<string>();
+        foreach (var (table, chunks) in before)
+        {
+            await using var locks = new NpgsqlCommand("SELECT count(DISTINCT relation) FROM pg_locks WHERE pid = pg_backend_pid() AND relation = ANY($1)", connection, transaction);
+            locks.Parameters.Add(new NpgsqlParameter { Value = chunks, NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Oid });
+            var count = (long)(await locks.ExecuteScalarAsync(ct))!;
+            if (count > 0)
+            {
+                planned.Add($"{table}: {count}");
+            }
+        }
+
+        Assert.Empty(planned);
     }
 
     /// <summary>The stored plans of a few snapshot rows come from the chunks of those rows.</summary>
