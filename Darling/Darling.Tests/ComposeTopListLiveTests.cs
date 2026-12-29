@@ -74,14 +74,12 @@ FROM (VALUES
             const string Worker = Panel + "\"query_worker_us\"";
             await SeedAsync(source, ct);
             var expected = await AnswerAsync(source, Worker, ComposeRollupEdgesLiveTests.FirstEvening, ct);
-            QueryStatsTopLists.TickResult tick;
-            var ticks = 0;
-            do
+            /* Two older days a tick, newest first: three ticks reach past the window's first day. */
+            for (var i = 0; i < 3; i++)
             {
-                tick = await QueryStatsTopLists.RunTickAsync(source, ComposeRollupEdgesLiveTests.Anchor, full: true, null, ct);
-                Assert.True(tick is { Built: > 0, Failed: 0, Skipped: false } && ++ticks < 10, $"tick {ticks}: {tick}");
+                var tick = await QueryStatsTopLists.RunTickAsync(source, ComposeRollupEdgesLiveTests.Anchor, full: true, null, ct);
+                Assert.True(tick is { Built: >= QueryStatsTopLists.OlderDaysPerTick, Failed: 0, Skipped: false }, tick.ToString());
             }
-            while (tick.Deferred > 0);
 
             var actual = await AnswerAsync(source, Worker, ComposeRollupEdgesLiveTests.FirstEvening, ct);
 
