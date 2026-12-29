@@ -277,6 +277,14 @@ public partial class FinOpsTab : UserControl
         ServerInventoryCountIndicator.Text = count > 0 ? CountText.WithRefreshing(CountText.Plural(count, "server"), _serverInventoryLoads) : "";
     }
 
+    /// <summary>The load <paramref name="gen"/> ended, however it did. One that a newer load replaced leaves the count line to that one.</summary>
+    private void EndServerInventoryLoad(int gen)
+    {
+        if (_loads.Superseded(nameof(LoadServerInventoryAsync), gen)) return;
+        _serverInventoryLoads = false;
+        ShowServerInventoryCount();
+    }
+
     private void PopulateServerSelector()
     {
         if (_serverManager == null) return;
@@ -1406,12 +1414,7 @@ public partial class FinOpsTab : UserControl
         }
         finally
         {
-            /* However this load ended. One that a newer load replaced leaves the line to that one. */
-            if (!_loads.Superseded(nameof(LoadServerInventoryAsync), gen))
-            {
-                _serverInventoryLoads = false;
-                ShowServerInventoryCount();
-            }
+            EndServerInventoryLoad(gen);
         }
     }
 
