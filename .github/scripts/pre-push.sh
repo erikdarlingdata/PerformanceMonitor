@@ -211,7 +211,7 @@ STOP='public|private|protected|internal|static|const|readonly|override|virtual|a
 # public or internal member still selects the classes that use it. Product files keep every modifier.
 MOD='public|private|protected|internal|static|const|readonly|override|virtual|abstract|sealed|async|partial|record|class|enum|interface|struct|event|delegate|function|export'
 diff_lines() { grep -E '^[+-][^+-]' "$1" | sed 's/^[+-]//'; grep -E '^@@' "$1" | sed -E 's/^@@[^@]*@@ ?//'; }
-# #14051: the names come from the declaration, not from its body on the same line: a call after `=>` or a word of a SQL text after `=` declares nothing.
+# #14051: a call after `=>` or `=`, or a word of a SQL text, declares nothing, so neither gives a name. A one-line `{ }` body is still read.
 # After the first single `=` two things still declare a name: a further declarator (`const int Low = 1, High = 9;`) and a record's
 # further property (`record Range(int Low = 1, int High = 9)`). A method's later parameter does not: no test class is found by it.
 declared_part() {
