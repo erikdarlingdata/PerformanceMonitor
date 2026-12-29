@@ -636,6 +636,7 @@ public partial class ServerTab : UserControl
 
                 /* #7181: the tab closed while the query ran; there is no tab left to show a result or a message. */
                 if (_actualPlanRun.IsClosed) return;
+                actualPlanToken.ThrowIfCancellationRequested(); /* a plan that comes after the cancel is not opened */
 
                 if (!string.IsNullOrEmpty(actualPlanXml))
                 {
