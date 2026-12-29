@@ -91,9 +91,8 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0, $6 FROM collecti
 
             var covered = await GetBlockingAsync(ds, name, end);
             Assert.Equal("empty", covered.GetProperty("status").GetString());
-            /* #12948: the snapshots at both ends bound the longer watched part, so the answer takes its range from them. */
-            Assert.Contains($"Only {end.AddHours(-24):yyyy-MM-dd HH:mm}", covered.GetProperty("message").GetString(), StringComparison.Ordinal);
-            Assert.Contains("The longest gap in it is", covered.GetProperty("message").GetString(), StringComparison.Ordinal);
+            /* #12948: the snapshots at both ends bound the range, so the answer names the gap that ends at the newest one. */
+            Assert.Contains($"to {end.AddMinutes(-1):yyyy-MM-dd HH:mm}", covered.GetProperty("message").GetString(), StringComparison.Ordinal);
             var hints = covered.GetProperty("hints");
             Assert.Equal(BlockedProcessThresholdOffNote.Hint, hints.GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString());
 

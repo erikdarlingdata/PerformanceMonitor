@@ -569,12 +569,20 @@ internal static class ComposeStoreAvailability
     internal static async Task<DataStartNotice?> FindDataStartNoticeAsync(
         NpgsqlDataSource postgres, string sourceTable, ComposeRoute route, IReadOnlyList<string>? servers,
         DateTime windowStartUtc, DateTime windowEndUtc, int commandTimeoutSeconds, CancellationToken cancellationToken,
+        ILogger? logger = null) =>
+        (await FindDataStartAsync(
+            postgres, sourceTable, route, servers, windowStartUtc, windowEndUtc, commandTimeoutSeconds, cancellationToken, logger)).Notice;
+
+    /// <summary><see cref="FindDataStartNoticeAsync"/> with the data's own start, which is also known when it lies too close to the window's start for a notice.</summary>
+    internal static async Task<(DateTime? DataStartUtc, DataStartNotice? Notice)> FindDataStartAsync(
+        NpgsqlDataSource postgres, string sourceTable, ComposeRoute route, IReadOnlyList<string>? servers,
+        DateTime windowStartUtc, DateTime windowEndUtc, int commandTimeoutSeconds, CancellationToken cancellationToken,
         ILogger? logger = null)
     {
         var sources = DataStartSources(sourceTable, route);
         if (sources.Count == 0)
         {
-            return null;
+            return (null, null);
         }
 
         DateTime? dataStart;
@@ -585,12 +593,12 @@ internal static class ComposeStoreAvailability
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             logger?.LogDebug(ex, "The data-start probe for a composed panel over {SourceTable} failed; the panel is answered without a partial-window notice.", sourceTable);
-            return null;
+            return (null, null);
         }
 
-        return RawWindowFloor.IsTruncated(dataStart, windowStartUtc)
+        return (dataStart, RawWindowFloor.IsTruncated(dataStart, windowStartUtc)
             ? new DataStartNotice(BuildDataStartNotice(dataStart!.Value, windowStartUtc, windowEndUtc), dataStart.Value)
-            : null;
+            : null);
     }
 
     /// <summary>The text of <see cref="BuildDataStartNoticeAsync"/>'s notice: where the data starts, where the

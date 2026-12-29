@@ -40,7 +40,7 @@ internal sealed class ScopedLoadGenerations
         return next;
     }
 
-    private readonly Dictionary<string, CancellationTokenSource> _sources = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, BackgroundCancelSource> _sources = new(StringComparer.Ordinal);
 
     /// <summary>
     /// <see cref="Claim"/>, and a token cancelled when the next load claims the same surface (#8549). A superseded load's
@@ -56,7 +56,7 @@ internal sealed class ScopedLoadGenerations
             previous.Dispose();
         }
 
-        var source = new CancellationTokenSource();
+        var source = new BackgroundCancelSource();
         _sources[surface] = source;
         return (generation, source.Token);
     }

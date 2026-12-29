@@ -21,7 +21,7 @@ namespace PerformanceMonitor.Ui;
 internal sealed class OpenPanelRead<T>(Action<T?, string?> show, Action<Exception> onFailed) where T : class
 {
     private Func<CancellationToken, Task<T>>? _read;
-    private CancellationTokenSource? _running;
+    private BackgroundCancelSource? _running;
     private object? _choice;
     private object? _drawnChoice;
     private int _pageReads;
@@ -107,8 +107,7 @@ internal sealed class OpenPanelRead<T>(Action<T?, string?> show, Action<Exceptio
     private void Stop()
     {
         _owed |= _running is not null;
-        /* Not Cancel: the PostgreSQL driver opens a connection to send a cancel request, and this is the UI thread. */
-        _ = _running?.CancelAsync();
+        _running?.Cancel();
         _running = null;
     }
 
@@ -120,7 +119,7 @@ internal sealed class OpenPanelRead<T>(Action<T?, string?> show, Action<Exceptio
         }
 
         _owed = false;
-        using var mine = _running = new CancellationTokenSource();
+        using var mine = _running = new BackgroundCancelSource();
         if (_drawnChoice is null)
         {
             Show(null, EmptyState.LoadingText);

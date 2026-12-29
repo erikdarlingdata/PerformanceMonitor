@@ -137,6 +137,19 @@ public sealed class WebQueriesHourlyNoteBehaviourTests
         Assert.Equal(said, Run("raw", reply, "Query Store Duration Trend").Text.Contains("1 point was read in part.", StringComparison.Ordinal));
     }
 
+    /// <summary>#13975: each point the caption counts has a ring and one more tooltip line. A partial point that ended after the note's end has neither, and so has every point of a reply without the note.</summary>
+    [Theory]
+    [InlineData("qs-rings", new[] { 1, 3 }, new[] { 1, 2, 1, 2, 1 })]
+    [InlineData("qs-rings-no-note", new int[0], new[] { 1, 1, 1, 1, 1 })]
+    public void QueryStoreDurationTrend_RingsThePointsReadInPart_AndNamesThemOnHover(string reply, int[] ringed, int[] tooltipRows)
+    {
+        var chart = Run("raw", reply, "Query Store Duration Trend").Chart;
+
+        Assert.Equal(tooltipRows.Length, chart.GetProperty("tooltipRows").GetArrayLength());
+        Assert.Equal(ringed, chart.GetProperty("ringed").EnumerateArray().Select(n => n.GetInt32()));
+        Assert.Equal(tooltipRows, chart.GetProperty("tooltipRows").EnumerateArray().Select(n => n.GetInt32()));
+    }
+
     [Fact]
     public void QueryStoreDurationTrend_DoesNotOptIntoTheNote_EvenForAReplyThatSaysHourly()
     {

@@ -411,10 +411,12 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>Shows the shared note above a master target's blocking or deadlock list or charts when it has separately monitored
-    /// sibling databases; they keep master's server-wide rows while the counts skip them. Hidden otherwise.</summary>
-    private void ApplySeparatelyMonitoredListNote(System.Windows.Controls.TextBlock noteText)
+    /// sibling databases; they keep master's server-wide rows while the counts skip them. With a database filter set, a sub-tab that
+    /// <paramref name="chartsDeadlocks"/> also says that the filter does not limit those charts (#13967). The Deadlocks list obeys it.</summary>
+    private void ApplyScopeNote(System.Windows.Controls.TextBlock noteText, bool chartsDeadlocks)
     {
-        var note = PerformanceMonitorLite.Analysis.SeparatelyMonitoredScope.ListNote(_serverId);
+        var note = PerformanceMonitor.Common.DeadlockScopeNote.WithScreenNote(
+            PerformanceMonitorLite.Analysis.SeparatelyMonitoredScope.ListNote(_serverId), chartsDeadlocks && SelectedDatabaseFilter is not null);
         noteText.Text = note ?? "";
         noteText.Visibility = note is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
     }
@@ -1419,8 +1421,7 @@ public partial class ServerTab : UserControl
         if (truncated && watched.ToUtc is { } to && to >= endUtc)
         {
             /* #12948: a late start with a hole after it: the start keeps its words and the hole is named too. */
-            var hole = sentence.IndexOf(" The longest gap", StringComparison.Ordinal);
-            banner.Text += hole < 0 ? "" : "." + sentence[hole..];
+            banner.Text += watched.GapSentence is { } hole ? ". " + hole : "";
         }
         else
         {
@@ -1719,7 +1720,7 @@ public partial class ServerTab : UserControl
                     }
 
                     TrendsFailed();
-                    ApplySeparatelyMonitoredListNote(BlockingTrendsNoteText);
+                    ApplyScopeNote(BlockingTrendsNoteText, chartsDeadlocks: true);
                     try { await RefreshBlockingTrendsBannersAsync(lwt.Result ?? [], bt.Result ?? [], dt.Result ?? [], hoursBack, fromDate, toDate, SelectedDatabaseFilter); }
                     finally { TrendsFailed(); }
                     break;
@@ -1761,7 +1762,7 @@ public partial class ServerTab : UserControl
                         EndBlockingFailure(subTab, bpr.Count, blockedText);
                         _blockedProcessFilterMgr!.UpdateData(bpr);
                     }
-                    ApplySeparatelyMonitoredListNote(BlockedProcessReportNoteText);
+                    ApplyScopeNote(BlockedProcessReportNoteText, chartsDeadlocks: false);
                     var blockedStart = ReadStoredStartAsync(QueryWindowRelation.BlockedProcessReports, windowStart6, windowEnd6);
                     if (blockedMine.IsNewest)
                     {
@@ -1784,7 +1785,7 @@ public partial class ServerTab : UserControl
                         EndBlockingFailure(subTab, dlrDetails.Count, deadlockText);
                         _deadlockFilterMgr!.UpdateData(dlrDetails);
                     }
-                    ApplySeparatelyMonitoredListNote(DeadlockNoteText);
+                    ApplyScopeNote(DeadlockNoteText, chartsDeadlocks: false);
                     var deadlocksStart = ReadStoredStartAsync(QueryWindowRelation.Deadlocks, windowStart7, windowEnd7);
                     if (deadlockMine.IsNewest)
                     {
@@ -1818,7 +1819,7 @@ public partial class ServerTab : UserControl
                     }
 
                     StatsFailed();
-                    ApplySeparatelyMonitoredListNote(BlockingStatsNoteText);
+                    ApplyScopeNote(BlockingStatsNoteText, chartsDeadlocks: true);
                     try { await RefreshBlockingStatsBannersAsync(durations, severity, counts.Sum(d => (long)d.Count), hoursBack, fromDate, toDate, SelectedDatabaseFilter); }
                     finally { StatsFailed(); }
                     break;
@@ -1911,7 +1912,7 @@ public partial class ServerTab : UserControl
             else
             {
                 mine?.TakeStrip();
-                DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
+                DeadlockSlicer.LoadData(data, PerformanceMonitor.Common.DeadlockScopeNote.StripLabel(SelectedDatabaseFilter is not null), slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd), runs, storedStart);
             }
 
             if (mine?.GridNeedsWholeRange(DeadlockSlicer.IsNarrowed) == true)

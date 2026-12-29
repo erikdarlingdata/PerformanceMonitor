@@ -25,6 +25,9 @@ public sealed class QueryTrendPoint
     public DateTime CollectionTime { get; set; }
     public double Value { get; set; }
     public long ExecutionCount { get; set; }
+
+    /// <summary>A Query Store point that was read only in part, which the chart marks with a ring (#13975).</summary>
+    public bool Partial { get; set; }
 }
 
 /// <summary>One routed Performance Trends series and what it covers (#3653).</summary>
@@ -65,6 +68,9 @@ public sealed record QueryTrendSeries(List<QueryTrendPoint> Points, RetentionTie
 public sealed record QueryStoreTrendSeries(
     List<QueryTrendPoint> Points, QueryStoreTrendRouting.QueryStoreTrendRoute Route, DateTime EffectiveStartUtc, DateTime? UnservedBeforeUtc, DateTime? RawStartUtc = null, bool FromTable = false, bool FromIntervalTotals = false, int PartialPoints = 0)
 {
+    /// <summary>A drawn point has a ring, so the note says so (#13975).</summary>
+    public bool HasMarkedPoint => Points.Exists(p => p.Partial);
+
     /// <summary>What served the chart: <see cref="QueryStoreTrendRouting.SourceWord"/> (<c>rollup+raw</c> / <c>raw</c>), the tool's own words, or the table that answered.</summary>
     public string Source => FromIntervalTotals ? QueryStoreTrendHourlyRead.SourceWord : FromTable ? "interval table" : QueryStoreTrendRouting.SourceWord(Route);
 
@@ -556,16 +562,18 @@ public sealed partial class ViewerDataService
                 ex => ViewerLogger.Warn("QueryStore", $"Query Store duration trend: the interval totals read failed ({ex.GetType().Name}: {ex.Message}), so the older route answers (#13117)"),
                 ViewerReadScope.Effective(cancellationToken)) is { } exact)
         {
+            var endedBy = QueryStorePartialPoints.EndedBy();
             /* A chart has nowhere to draw an unknown rate, so an unrated point is left out, as in the reads below. */
             var drawn = exact.Where(p => p.DurationMsPerSecond is not null).Select(p => new QueryTrendPoint
             {
                 CollectionTime = p.IntervalStartUtc,
                 Value = p.DurationMsPerSecond!.Value,
                 ExecutionCount = (long)(p.ExecutionsPerSecond ?? 0),
+                Partial = QueryStorePartialPoints.IsPartial(p.IntervalStartUtc, p.IntervalEndUtc, p.CoveredSeconds, endedBy),
             }).ToList();
             var (servedFrom, _) = DurationTrendRouting.DescribeCoverage(drawn.Count > 0 ? drawn[0].CollectionTime : null, startUtc);
             return new QueryStoreTrendSeries(drawn, QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly, servedFrom, UnservedBeforeUtc: null, FromIntervalTotals: true,
-                PartialPoints: QueryStorePartialPoints.Count(exact.Select(p => (p.IntervalStartUtc, p.IntervalEndUtc, p.CoveredSeconds)), QueryStorePartialPoints.EndedBy()));
+                PartialPoints: QueryStorePartialPoints.Count(exact.Select(p => (p.IntervalStartUtc, p.IntervalEndUtc, p.CoveredSeconds)), endedBy));
         }
 
         var (_, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
@@ -604,7 +612,7 @@ public sealed partial class ViewerDataService
            chart and the payload name the same instant), the unserved head from the route's measured floor. */
         var (effectiveStart, _) = DurationTrendRouting.DescribeCoverage(points.Count > 0 ? points[0].CollectionTime : null, startUtc);
         return new QueryStoreTrendSeries(points, route, effectiveStart, QueryStoreTrendRouting.UnservedBefore(route, startUtc), rawStart, fromTable is not null,
-            PartialPoints: QueryStorePartialPoints.Count(rows.Spans, QueryStorePartialPoints.EndedBy()));
+            PartialPoints: QueryStorePartialPoints.Count(rows.Spans, rows.EndedBy));
     }
 
     /// <summary>
@@ -671,14 +679,17 @@ public sealed partial class ViewerDataService
     /// <summary>What a Query Store trend statement returned: the rated points, and the span and covered seconds of every point.</summary>
     private sealed record QueryStoreTrendRows(List<QueryTrendPoint> Points, List<(DateTime Start, DateTime? End, double? CoveredSeconds)> Spans)
     {
+        /// <summary>The latest end of a partial point, one instant for the marks and the count.</summary>
+        public DateTime EndedBy { get; } = QueryStorePartialPoints.EndedBy();
+
         /// <summary>Adds the reader's row.</summary>
         public void Add(Npgsql.NpgsqlDataReader reader)
         {
             var (covered, end) = (reader.GetOrdinal("covered_seconds"), reader.GetOrdinal("interval_end"));
             var start = reader.GetDateTime(0);
-            Spans.Add((start,
-                reader.IsDBNull(end) ? null : reader.GetDateTime(end),
-                reader.IsDBNull(covered) ? null : Convert.ToDouble(reader.GetValue(covered))));
+            DateTime? endedAt = reader.IsDBNull(end) ? null : reader.GetDateTime(end);
+            double? coveredSeconds = reader.IsDBNull(covered) ? null : Convert.ToDouble(reader.GetValue(covered));
+            Spans.Add((start, endedAt, coveredSeconds));
 
             /* #3541 A12: a chart has nowhere to draw an unknown rate, so an unrated point is left out and not drawn as 0. */
             if (!reader.IsDBNull(1))
@@ -688,6 +699,7 @@ public sealed partial class ViewerDataService
                     CollectionTime = start,
                     Value = Convert.ToDouble(reader.GetValue(1)),
                     ExecutionCount = reader.IsDBNull(2) ? 0 : (long)Convert.ToDouble(reader.GetValue(2)),
+                    Partial = QueryStorePartialPoints.IsPartial(start, endedAt, coveredSeconds, EndedBy),
                 });
             }
         }

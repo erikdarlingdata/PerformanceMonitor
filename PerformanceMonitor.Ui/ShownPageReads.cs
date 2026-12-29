@@ -29,7 +29,7 @@ internal sealed class ShownPageReads(Func<string, bool> isShown)
     {
     }
 
-    private readonly Dictionary<string, (CancellationTokenSource Stop, Func<Task> Again)> _running = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (BackgroundCancelSource Stop, Func<Task> Again)> _running = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Func<Task>> _owed = new(StringComparer.Ordinal);
 
     /// <summary>
@@ -41,7 +41,7 @@ internal sealed class ShownPageReads(Func<string, bool> isShown)
         _owed.Remove(key);
         if (_running.Remove(key, out var older))
         {
-            Cancel(older.Stop);
+            older.Stop.Cancel();
         }
 
         if (!isShown(key))
@@ -50,7 +50,7 @@ internal sealed class ShownPageReads(Func<string, bool> isShown)
             return;
         }
 
-        using var stop = new CancellationTokenSource();
+        using var stop = new BackgroundCancelSource();
         _running[key] = (stop, again);
         try
         {
@@ -86,7 +86,7 @@ internal sealed class ShownPageReads(Func<string, bool> isShown)
         {
             _running.Remove(key);
             _owed[key] = read.Again;
-            Cancel(read.Stop);
+            read.Stop.Cancel();
         }
 
         return stopped.Count > 0;
@@ -106,7 +106,4 @@ internal sealed class ShownPageReads(Func<string, bool> isShown)
             _ = again();
         }
     }
-
-    /* Off the UI thread: SqlClient sends its cancel to the server from the token's callback. The token reads as cancelled at once. */
-    private static void Cancel(CancellationTokenSource stop) => _ = stop.CancelAsync();
 }

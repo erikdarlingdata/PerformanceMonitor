@@ -153,8 +153,8 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0, $7)",
 
         var covered = await GetReportsAsync();
         Assert.Equal("empty", covered.GetProperty("status").GetString());
-        static string BeforeWatched(JsonElement root) => root.GetProperty("message").GetString()!.Split(" Only ")[0];
-        Assert.Equal(BeforeWatched(uncovered), BeforeWatched(covered));
+        static string FirstSentence(JsonElement root) => root.GetProperty("message").GetString()!.Split(". ")[0].TrimEnd('.');
+        Assert.Equal(FirstSentence(uncovered), FirstSentence(covered));
         var hints = covered.GetProperty("hints");
         /* #13750: this range is over, so each answer tells the cause in the past and names no step. */
         foreach (var reply in new[]

@@ -1465,7 +1465,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         async Task<int> CountAsync()
         {
             var points = await new LocalDataService(_duckDb).GetQueryStoreDurationTrendAsync(ServerId, fromDate: newest.AddHours(-1), toDate: newest.AddHours(3));
-            return LocalDataService.QueryStorePartialCount(points);
+            return LocalDataService.QueryStorePartialCount(points, PerformanceMonitor.Common.QueryStorePartialPoints.EndedBy());
         }
 
         Assert.Equal(1, await CountAsync());

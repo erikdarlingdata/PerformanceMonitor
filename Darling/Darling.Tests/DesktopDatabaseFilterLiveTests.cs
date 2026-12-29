@@ -552,6 +552,10 @@ public sealed class DesktopDatabaseFilterTabLiveTests
                 "INSERT INTO memory_stats (collection_id, collection_time, server_id, server_name, total_physical_memory_mb, available_physical_memory_mb, target_server_memory_mb, total_server_memory_mb, buffer_pool_mb) VALUES ($1, $2, $3, $4, 16000, 8000, 12000, 12000, 8000)",
                 CollectionIdGenerator.Next(), Naive(now.AddMinutes(-5)), ServerId, ServerName);
 
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO deadlocks (deadlock_id, collection_time, server_id, server_name, deadlock_time, deadlock_graph_xml) VALUES ($1, $2, $3, $4, $2, '<deadlock/>')",
+                CollectionIdGenerator.Next(), Naive(now.AddMinutes(-5)), ServerId, ServerName);
+
             var server = new DarlingServer(ServerId, ServerName, ServerName, isEnabled: true, sqlMajorVersion: 16);
             var unfilteredStore = new ViewerServerStore(Path.Combine(storeDir, "unfiltered.json"));
             var filteredStore = new ViewerServerStore(Path.Combine(storeDir, "filtered.json"));
@@ -595,6 +599,37 @@ public sealed class DesktopDatabaseFilterTabLiveTests
                     finally
                     {
                         serverTab.Dispose();
+                    }
+
+                    /* #13967: the sub-tabs that chart deadlocks say that the filter does not limit them. The two lists, which it does limit, do not. */
+                    foreach (var (store, line) in new[] { (filteredStore, DeadlockScopeNote.Screen), (unfilteredStore, "") })
+                    {
+                        var blockingTab = new ViewerServerTab(viewer, server, serverStore: store);
+                        try
+                        {
+                            foreach (var (index, note, expected) in new[]
+                            {
+                                (0, "BlockingTrendsSeparatelyMonitoredNote", line),
+                                (1, "BlockingStatsSeparatelyMonitoredNote", line),
+                                (3, "BlockingSeparatelyMonitoredNote", ""),
+                                (4, "DeadlockSeparatelyMonitoredNote", ""),
+                            })
+                            {
+                                Named<TabControl>(blockingTab, "BlockingSubTabs").SelectedIndex = index;
+                                await Load(blockingTab, "LoadBlockingAsync", new object?[] { null });
+                                var shown = Named<TextBlock>(blockingTab, note);
+                                Assert.Equal(expected, shown.Text);
+                                Assert.Equal(expected.Length == 0 ? Visibility.Collapsed : Visibility.Visible, shown.Visibility);
+                            }
+
+                            /* The strip above the Deadlocks list counts every database, so its own label says so. */
+                            Assert.Equal(DeadlockScopeNote.StripLabel(ReferenceEquals(store, filteredStore)),
+                                ((TextBlock)Named<FrameworkElement>(blockingTab, "DeadlockSlicer").FindName("MetricLabel")).Text);
+                        }
+                        finally
+                        {
+                            blockingTab.Dispose();
+                        }
                     }
 
                     async Task<(FinOpsTab Tab, string Score)> Utilization(ViewerServerStore store)

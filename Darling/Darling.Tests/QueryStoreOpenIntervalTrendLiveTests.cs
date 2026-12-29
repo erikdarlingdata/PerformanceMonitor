@@ -381,6 +381,7 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
     /// <summary>
     /// #13950: the web answer and the Viewer's chart count an hour that no run read after its end, then none once a run did, then the hours that a pause
     /// left partial, one of them without a rate. The MCP answer never carries the words.
+    /// #13975: the marked points are the counted ones that have a rate.
     /// </summary>
     [Fact]
     public Task TheChartNote_CountsTheHoursThatWereReadOnlyInPart() => WithStoreAsync(async (connection, postgres, ct) =>
@@ -394,13 +395,14 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
         await LogRunAsync(connection, ct, Newest.AddMinutes(151), "SUCCESS");
         await using var viewer = new ViewerDataService(new NpgsqlConnectionStringBuilder(ConnectionString) { Database = connection.Database }.ConnectionString);
 
-        async Task AssertNoteAsync(int counted)
+        async Task AssertNoteAsync(int counted, params DateTime[] marked)
         {
             var series = await viewer.GetQueryStoreDurationTrendAsync(ServerId, asOf.AddHours(-6), asOf, cancellationToken: ct);
             Assert.Equal(counted, series.PartialPoints);
+            Assert.Equal(marked, series.Points.Where(p => p.Partial).Select(p => p.CollectionTime));
             var shown = Math.Max(counted, 1);
-            Assert.Equal(counted > 0, ViewerServerTab.DescribeQueryStoreTrendCoverage(series).EndsWith(PerformanceMonitor.Common.QueryStorePartialPoints.Note(shown), StringComparison.Ordinal));
-            Assert.Equal(counted > 0, ViewerServerTab.ShortTrendCoverage(series, null).EndsWith(PerformanceMonitor.Common.QueryStorePartialPoints.ShortNote(shown), StringComparison.Ordinal));
+            Assert.Equal(counted > 0, ViewerServerTab.DescribeQueryStoreTrendCoverage(series).EndsWith(PerformanceMonitor.Common.QueryStorePartialPoints.Note(shown, marked.Length > 0), StringComparison.Ordinal));
+            Assert.Equal(counted > 0, ViewerServerTab.ShortTrendCoverage(series, null).EndsWith(PerformanceMonitor.Common.QueryStorePartialPoints.ShortNote(shown, marked.Length > 0), StringComparison.Ordinal));
 
             var web = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, ServerName, 6, asOf.ToString("s") + "Z", DatabaseFilter.All, ct)).RootElement;
             Assert.Equal(counted, web.GetProperty("trend").EnumerateArray().Count(p => p.TryGetProperty("partial", out var partial) && partial.GetBoolean()));
@@ -409,11 +411,11 @@ public sealed class QueryStoreOpenIntervalTrendLiveTests
             Assert.False(mcp.TryGetProperty("partial_note", out _));
         }
 
-        await AssertNoteAsync(1);
+        await AssertNoteAsync(1, Newest.AddHours(2));
         await LogRunAsync(connection, ct, Newest.AddMinutes(185), "SUCCESS");
         await AssertNoteAsync(0);
         await HoleAsync(connection, ct, Db, HoleOf(Newest.AddSeconds(30), Newest.AddMinutes(90)));
-        await AssertNoteAsync(2);
+        await AssertNoteAsync(2, Newest.AddHours(1));
     });
 
     private static string HoleOf(DateTime from, DateTime to) => PerformanceMonitor.Collectors.QueryStoreBackfillState.EncodeHole(from, to);

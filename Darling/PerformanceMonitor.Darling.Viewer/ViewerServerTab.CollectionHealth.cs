@@ -524,7 +524,7 @@ public partial class ViewerServerTab
 
     /* #4825: the watch on a purge the service started in the background (PurgeNowWatch). At most one runs at a
        time; the tab closing or unloading ends it. */
-    private CancellationTokenSource? _purgeWatchCts;
+    private BackgroundCancelSource? _purgeWatchCts;
 
     private const string PurgeStartedText =
         "Purge started. It runs in the background, paced; when it finishes, its totals are written to the collection log under (fleet)";
@@ -537,7 +537,7 @@ public partial class ViewerServerTab
     private void StartPurgeWatch(DateTime startedAtUtc)
     {
         _purgeWatchCts?.Cancel();
-        var cts = new CancellationTokenSource();
+        var cts = new BackgroundCancelSource();
         _purgeWatchCts = cts;
 
         Unloaded -= OnPurgeWatchTabUnloaded;
@@ -550,7 +550,7 @@ public partial class ViewerServerTab
     /// Runs <see cref="PurgeNowWatch.WatchAsync"/> against the real read, delay and clock, and owns <paramref name="cts"/>.
     /// The read's lower bound is the service's <paramref name="startedAtUtc"/>. Nothing awaits this task, so nothing may escape it.
     /// </summary>
-    private async Task RunPurgeWatchAsync(DateTime startedAtUtc, CancellationTokenSource cts)
+    private async Task RunPurgeWatchAsync(DateTime startedAtUtc, BackgroundCancelSource cts)
     {
         try
         {

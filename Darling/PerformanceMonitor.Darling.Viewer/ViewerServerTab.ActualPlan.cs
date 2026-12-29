@@ -10,6 +10,7 @@ using System;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using PerformanceMonitor.Ui;
 using static PerformanceMonitor.Ui.DataGridHelpers;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -45,7 +46,7 @@ public partial class ViewerServerTab
 
         /* The Plan Viewer overlay's Cancel button cancels this token (shared with Fetch Live Plan). */
         _planLoadCts?.Dispose();
-        _planLoadCts = new CancellationTokenSource();
+        _planLoadCts = new BackgroundCancelSource();
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
             Window.GetWindow(this)!, _dataService, _server.ServerId, _server.DisplayName, stats.DatabaseName,
@@ -104,7 +105,7 @@ public partial class ViewerServerTab
 
         /* The Plan Viewer overlay's Cancel button cancels this token (shared with Fetch Live Plan). */
         _planLoadCts?.Dispose();
-        _planLoadCts = new CancellationTokenSource();
+        _planLoadCts = new BackgroundCancelSource();
 
         var capture = await ViewerActualPlanFlow.RequestActualPlanAsync(
             Window.GetWindow(this)!, _dataService, _server.ServerId, _server.DisplayName, databaseName,

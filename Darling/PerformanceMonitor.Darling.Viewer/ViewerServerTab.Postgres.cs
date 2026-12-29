@@ -849,13 +849,13 @@ public partial class ViewerServerTab
         await LoadPgActivityInPassAsync();
     }
 
-    private CancellationTokenSource? _pgActivityPass;
+    private BackgroundCancelSource? _pgActivityPass;
 
     /// <summary>An Activity load that no tab refresh started. A newer range or a newer load cancels it, and then it draws nothing more (#13525).</summary>
     private async Task LoadPgActivityInPassAsync()
     {
         _pgActivityPass?.Cancel();
-        using var pass = new CancellationTokenSource();
+        using var pass = new BackgroundCancelSource();
         _pgActivityPass = pass;
         ViewerReadScope.Enter(pass.Token);
         try

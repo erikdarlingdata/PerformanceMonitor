@@ -1052,6 +1052,25 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 5)", _nextId++, _serverId, ServerName
         Assert.Equal($"Showing since {_end.AddHours(-6):yyyy-MM-dd HH:mm:ss}", text);
     }
 
+    /// <summary>#13971: a range that starts two hours late still counts as whole for an hourly collector, and its banner names the hole after the start.</summary>
+    [Fact]
+    public void Banner_LateStartWithAHoleAfterIt_NamesTheHoleToo()
+    {
+        var start = _end.AddHours(-24);
+        var range = new WatchedRange("index_object_stats", start, _end, 60, false, FirstOkUtc: start.AddHours(2), LastOkUtc: _end, OkRuns: 18, TypicalMinutes: 60,
+            HeldFromUtc: start.AddHours(2), RowsStored: 5, HoleCount: 1, HoleFromUtc: start.AddHours(8), HoleToUtc: start.AddHours(12));
+
+        var text = StaTestThread.Run(() =>
+        {
+            var banner = new System.Windows.Controls.TextBlock();
+            ServerTab.ApplyWindowFloorToBanner(banner, start.AddHours(2), start, TimeZoneInfo.Utc, range.Judge(overRows: true), _end);
+            return banner.Text;
+        });
+
+        Assert.StartsWith($"Showing since {start.AddHours(2):yyyy-MM-dd HH:mm:ss}", text, StringComparison.Ordinal);
+        Assert.Contains($"{WatchedRange.DefaultTime(start.AddHours(8))} to {WatchedRange.DefaultTime(start.AddHours(12))}", text, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(Held, Held)]
     [InlineData(Held, Stopped)]
@@ -1376,6 +1395,20 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
                 {
                     problems.Add($"Query Store trend with {partial} partial said: '{middle}', note '{note}'");
                 }
+            }
+
+            /* #13975: the drawn point that was read only in part has a ring. */
+            var drawnPoints = Enumerable.Range(0, 3).Select(i => new QueryTrendPoint
+            {
+                CollectionTime = from.AddHours(i), IntervalEnd = from.AddHours(i + 1), Value = i + 1, PartialCoveredSeconds = i == 1 ? 1800 : null,
+            }).ToList();
+            typeof(ServerTab).GetMethod("UpdateQueryStoreDurationTrendChart", Private)!.Invoke(
+                tab, [drawnPoints, 24, from, Naive(_end), Array.Empty<PerformanceMonitor.Collectors.BaselineDiscontinuity>()]);
+            var rings = queryStore.Plot.GetPlottables<ScottPlot.Plottables.Scatter>().Where(s => s.MarkerShape == ScottPlot.MarkerShape.OpenCircle)
+                .SelectMany(s => s.Data.GetScatterPoints()).Select(p => p.X).ToList();
+            if (!rings.SequenceEqual([from.AddHours(1).ToOADate()]))
+            {
+                problems.Add($"Query Store trend: {rings.Count} rings, not one on the partial point");
             }
 
             Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));

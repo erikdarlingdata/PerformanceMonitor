@@ -47,7 +47,7 @@ public partial class SettingsWindow : Window
     private static readonly TimeSpan s_pauseFollowInterval = TimeSpan.FromSeconds(5);
 
     /// <summary>Cancelled when the window closes.</summary>
-    private readonly System.Threading.CancellationTokenSource _closed = new();
+    private readonly BackgroundCancelSource _closed = new();
 
     private readonly ViewerAppSettingsStore _appSettingsStore;
     private readonly ViewerAppSettings _appSettings;

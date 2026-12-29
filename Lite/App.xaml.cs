@@ -757,6 +757,7 @@ public partial class App : Application
            still lands in the log. The watcher that re-applies an outside edit starts after the logger. */
         ThemeManager.OverridesFilePath = Path.Combine(ConfigDirectory, ThemeColorOverrides.FileName);
         ThemeManager.LogWarning = message => AppLogger.Warn("Theme", message);
+        BackgroundCancelSource.LogWarning = message => AppLogger.Warn("App", message);
         ThemeManager.LogInfo = message => AppLogger.Info("Theme", message);
 
         // Apply saved color theme before the main window is shown
