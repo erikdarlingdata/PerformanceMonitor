@@ -46,7 +46,7 @@ BEGIN
         row_type,
         database_name
     )
-    SELECT
+    SELECT /* PerformanceMonitorLite */
         ai.identity_id,
         N'unread',
         DB_NAME()
@@ -63,7 +63,7 @@ INSERT
     object_name,
     major_id
 )
-SELECT
+SELECT /* PerformanceMonitorLite */
     ai.identity_id,
     N'database_user',
     DB_NAME(),
@@ -83,7 +83,7 @@ INSERT
     object_name,
     major_id
 )
-SELECT
+SELECT /* PerformanceMonitorLite */
     ai.identity_id,
     N'database_role',
     DB_NAME(),
@@ -112,7 +112,7 @@ INSERT
     major_id,
     minor_id
 )
-SELECT
+SELECT /* PerformanceMonitorLite */
     ai.identity_id,
     N'database_permission',
     DB_NAME(),

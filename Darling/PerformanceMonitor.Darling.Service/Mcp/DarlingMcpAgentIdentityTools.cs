@@ -234,6 +234,7 @@ public sealed class DarlingMcpAgentIdentityTools
 
         var serverId = target.Candidates[0].ServerId;
         await using var command = owner.CreateCommand("SELECT engine FROM config.config_monitored_servers WHERE server_id = $1");
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.AddWithValue(serverId);
         return MonitoredEngineKind.ParseConfiguredEngine(await command.ExecuteScalarAsync() as string) == CollectorTargetEngine.PostgreSql
             ? (0, Refuse("not_for_engine", "Agent identities cover SQL Server only."))

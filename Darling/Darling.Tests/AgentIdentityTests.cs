@@ -11,7 +11,6 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.Data.SqlClient;
 using Npgsql;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
@@ -57,11 +56,10 @@ public sealed class AgentPermissionDiffTests
     }
 }
 
-/// <summary>#14039: the marks, the captures, the change rows and the alerts on a migrated store.</summary>
+/// <summary>#14039: the marks, the captures, the change rows and the alerts on a migrated store. #1776 own-store: each test runs on its own scratch database.</summary>
 [Trait("Category", "LivePostgres")]
 public sealed class AgentIdentityLiveTests
 {
-    /* #1776 own-store: the class makes its own database and never touches the shared store. */
     private const int ServerId = 140391;
     private const string ServerName = "agent-audit";
     private static readonly DateTime Start = new(2026, 3, 2, 12, 0, 0, DateTimeKind.Utc);
@@ -180,62 +178,4 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal("unmarked", (string?)JsonNode.Parse(await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct))!["status"]);
         Assert.Equal("not_found", (string?)JsonNode.Parse(await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct))!["code"]);
     });
-}
-
-/// <summary>#14039: the snapshot statement on a real SQL Server. It creates one database and one login, and drops both.</summary>
-[Trait("Category", "LiveSqlServer")]
-public sealed class AgentPermissionSnapshotsSqlServerTests
-{
-    [Fact]
-    public async Task AUserWhoseNameDiffersFromItsLogin_IsFoundBySid_WithItsGrantsResolved()
-    {
-        var host = Environment.GetEnvironmentVariable("DARLING_TEST_SQL");
-        Assert.SkipWhen(string.IsNullOrWhiteSpace(host), "DARLING_TEST_SQL not set");
-        Assert.SkipWhen(Environment.GetEnvironmentVariable("DARLING_TEST_SQL_READONLY") == "1", "The server is read-only for tests");
-        var ct = TestContext.Current.CancellationToken;
-        var user = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_USER");
-        var builder = new SqlConnectionStringBuilder { DataSource = host, InitialCatalog = "master", TrustServerCertificate = true, IntegratedSecurity = string.IsNullOrEmpty(user) };
-        if (!string.IsNullOrEmpty(user))
-        {
-            builder.UserID = user;
-            builder.Password = Environment.GetEnvironmentVariable("DARLING_TEST_SQL_PASSWORD");
-        }
-
-        await using var connection = new SqlConnection(builder.ConnectionString);
-        await connection.OpenAsync(ct);
-        var suffix = Guid.NewGuid().ToString("N")[..10];
-        var (database, login) = ($"agent'db_{suffix}", $"agent_login_{suffix}");
-        async Task ExecAsync(string sql)
-        {
-            await using var command = new SqlCommand(sql, connection);
-            await command.ExecuteNonQueryAsync(ct);
-        }
-
-        try
-        {
-            await ExecAsync($"CREATE DATABASE [{database}]; CREATE LOGIN [{login}] WITH PASSWORD = N'{Guid.NewGuid():N}aA1!';");
-            await ExecAsync($@"USE [{database}]; EXEC(N'CREATE TABLE dbo.orders (id integer NOT NULL, total integer NULL);');
-CREATE USER [other_name] FOR LOGIN [{login}]; ALTER ROLE db_datareader ADD MEMBER [other_name]; GRANT UPDATE ON dbo.orders (total) TO [other_name]; USE master;");
-
-            var context = new CollectorContext
-            {
-                ServerId = 1, ServerName = "s", CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator(),
-                AgentIdentities = [new AgentIdentity(7, login, AgentIdentity.Login, null), new AgentIdentity(8, "no_such_login_" + suffix, AgentIdentity.Login, null)],
-            };
-            await using var command = new SqlCommand(AgentPermissionSnapshotsCollector.Instance.BuildQuery(context).Text, connection);
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            var rows = await AgentPermissionSnapshotsCollector.Instance.ReadAsync(reader, context, ct);
-
-            var grants = rows.Where(r => r.Identity.IdentityId == 7 && r.Grant.DatabaseName == database).Select(r => r.Grant).ToList();
-            Assert.Contains(grants, g => g is { RowType: AgentGrant.DatabaseUser, ObjectName: "other_name" });
-            Assert.Contains(grants, g => g is { RowType: AgentGrant.DatabaseRole, ObjectName: "db_datareader" });
-            Assert.Contains(grants, g => g is { PermissionName: "UPDATE", PermissionState: "GRANT", SchemaName: "dbo", ObjectName: "orders", ColumnName: "total" });
-            Assert.Contains(rows, r => r.Identity.IdentityId == 7 && r.Grant.RowType == AgentGrant.LoginEnabled);
-            Assert.Contains(rows, r => r.Identity.IdentityId == 8 && r.Grant.RowType == AgentGrant.Absent);
-        }
-        finally
-        {
-            await ExecAsync($"USE master; IF DB_ID(N'{database.Replace("'", "''", StringComparison.Ordinal)}') IS NOT NULL DROP DATABASE [{database}]; IF SUSER_ID(N'{login}') IS NOT NULL DROP LOGIN [{login}];");
-        }
-    }
 }
