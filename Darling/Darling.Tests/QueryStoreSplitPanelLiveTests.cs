@@ -294,6 +294,22 @@ FROM collect.query_store_stats WHERE server_id <= 3 AND query_id = 50 AND execut
                 "raw answers this short window as fast, so the panel must not pay for the checks: " + panel);
         }
 
+        /* A disabled server that holds raw rows and no interval row keeps them, over the short window and over a day. Server 5 is disabled and empty. */
+        await ExecAsync(connection, "UPDATE collect.servers SET is_enabled = FALSE WHERE server_id IN (4, 5)", ct);
+        foreach (var (panel, hours) in new[] { (FilteredPanel("module_name", "eq", "mod2"), 4), (s_panels[0], 24) })
+        {
+            var (_, end, plan, rollups, coverage) = await PrepareAsync(source, panel, ct);
+            var start = end.AddHours(-hours);
+            var resolution = await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(source, null, start, end, null, ct, plan);
+            Assert.True(resolution.Eligible, "the enabled servers still pass: " + panel);
+            Assert.Equal(new[] { 4 }, resolution.RawServerIds);
+            var split = new ComposeRunContext(null, start, end, ComposeRunContext.NoVariables, rollups, end, coverage, true, resolution.WideStart,
+                QueryStoreGroupMembers: resolution.GroupMembers, QueryStoreStampThrough: resolution.StampThrough, QueryStoreRawServerIds: resolution.RawServerIds);
+            var expected = await RunRowsAsync(connection, plan, split with { QueryStoreWideEligible = false, QueryStoreRawServerIds = null, QueryStoreWideStart = null, QueryStoreStampThrough = null }, ct);
+            Assert.NotEmpty(expected);
+            Assert.Equal(expected, await RunRowsAsync(connection, plan, split, ct));
+        }
+
         var body = new JsonObject { ["panel"] = JsonNode.Parse(FilteredPanel("module_name", "eq", "mod2")), ["hours"] = 4 };
         var outcome = await DarlingWebEndpoints.RunComposedPanelAsync(source, body, ct);
         Assert.True(outcome.Payload is not null, "the filtered panel must run: " + outcome.Error);

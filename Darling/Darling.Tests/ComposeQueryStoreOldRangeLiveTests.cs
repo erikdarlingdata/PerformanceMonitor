@@ -44,6 +44,31 @@ public sealed class ComposeQueryStoreOldRangeLiveTests
         });
     }
 
+    /// <summary>#14008: the rollup is the fallback of a short range that starts over three days back, so the size limit still sends it there.</summary>
+    [Fact]
+    public async Task AShortOldRangeOverTheSizeLimit_ReadsTheRollup()
+    {
+        await RunAsync(84, static (_, _) => Task.CompletedTask, async (source, collected, ct) =>
+        {
+            Assert.Equal(2 * Once, Total(await PanelAsync(source, "", "", collected, collected.AddHours(4), ct)));
+
+            await using (var connection = await source.OpenConnectionAsync(ct))
+            {
+                await ComposeStampLiveSupport.ExecAsync(connection, $@"
+INSERT INTO collect.query_store_top_daily_built (server_id, day, pass, built_at, source_rows)
+SELECT s, DATE '{collected:yyyy-MM-dd}' + d, 2, now() AT TIME ZONE 'UTC', 60000000
+FROM generate_series(1, 3) AS s CROSS JOIN generate_series(0, 1) AS d;
+INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+SELECT 14008000 + s, s, 'srv' || s, 'query_store', TIMESTAMP '{ComposeStampLiveSupport.At(collected.AddMinutes(50))}', 'SUCCESS', 60000000
+FROM generate_series(1, 3) AS s", ct);
+            }
+
+            var answer = await PanelAsync(source, "", "", collected, collected.AddHours(4), ct);
+            Assert.Equal(2 * InBothHours, Total(answer));
+            Assert.Contains(ComposePanelRunner.QueryStoreHourStraddleText, Notice(answer), StringComparison.Ordinal);
+        });
+    }
+
     [Fact]
     public async Task ARangeThatStartsBeforeTheIntervalTable_ReadsTheRollup_AndSaysHowItCounts()
     {
