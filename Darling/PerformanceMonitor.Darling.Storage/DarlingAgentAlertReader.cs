@@ -120,36 +120,43 @@ public static class AgentAlertStatus
     public static readonly IReadOnlyList<int> RequiredErrors = [823, 824, 825];
 
     /// <summary>
-    /// The required severities the Severe Error alert pages on (#11361): those at or above <see cref="SevereErrorAlertRule.MinimumSeverity"/>.
-    /// From the rule's own constants, so a change to the rule moves the check. Severity 19 is never in it: system_health does not capture it.
+    /// The required severities the Severe Error alert pages on from <paramref name="sources"/> (#11361): system_health from
+    /// <see cref="SevereErrorAlertRule.MinimumSeverity"/> up, the default trace <see cref="SevereErrorAlertRule.DefaultTraceSeverity"/> alone (#14009).
     /// </summary>
-    public static IReadOnlyList<int> SevereErrorCoveredSeverities { get; } =
-        RequiredSeverities.Where(s => s >= SevereErrorAlertRule.MinimumSeverity).ToList();
-
-    /// <summary>The required errors the Severe Error alert always pages on (#11361). Error 825 is never in it: system_health does not capture it.</summary>
-    public static IReadOnlyList<int> SevereErrorCoveredErrors { get; } =
-        RequiredErrors.Where(SevereErrorAlertRule.AlwaysPagedErrorNumbers.Contains).ToList();
-
-    /// <summary>The gaps in one capture's alerts. <paramref name="alerts"/> is empty for the marker row: no alert defined is itself a gap.</summary>
-    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts) => Evaluate(alerts, severeErrorCoverage: false);
+    public static IReadOnlyList<int> SeveritiesCoveredBy(SevereErrorSources sources) =>
+        RequiredSeverities.Where(s =>
+            (sources.HasFlag(SevereErrorSources.SystemHealth) && s >= SevereErrorAlertRule.MinimumSeverity)
+            || (sources.HasFlag(SevereErrorSources.DefaultTrace) && s == SevereErrorAlertRule.DefaultTraceSeverity)).ToList();
 
     /// <summary>
-    /// The gaps in one capture's alerts (#11361). With <paramref name="severeErrorCoverage"/> the severities and errors the Severe Error
-    /// alert covers (see <see cref="SevereErrorCoverage"/>) leave the gaps and come back on the status as covered.
+    /// The required errors the Severe Error alert pages on from <paramref name="sources"/> (#11361): 823 and 824, from system_health. Error 825
+    /// is never in it: neither source pages on it.
     /// </summary>
-    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts, bool severeErrorCoverage)
+    public static IReadOnlyList<int> ErrorsCoveredBy(SevereErrorSources sources) =>
+        sources.HasFlag(SevereErrorSources.SystemHealth)
+            ? RequiredErrors.Where(SevereErrorAlertRule.AlwaysPagedErrorNumbers.Contains).ToList()
+            : [];
+
+    /// <summary>The gaps in one capture's alerts. <paramref name="alerts"/> is empty for the marker row: no alert defined is itself a gap.</summary>
+    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts) => Evaluate(alerts, SevereErrorSources.None);
+
+    /// <summary>
+    /// The gaps in one capture's alerts (#11361). The severities and errors the Severe Error alert covers from
+    /// <paramref name="sources"/> (see <see cref="SevereErrorCoverage"/>) leave the gaps and come back on the status as covered.
+    /// </summary>
+    public static AgentAlertInstanceStatus Evaluate(IReadOnlyList<AgentAlertFact> alerts, SevereErrorSources sources)
     {
         ArgumentNullException.ThrowIfNull(alerts);
         var gaps = new List<AgentAlertGap>();
 
         var missingSeverities = RequiredSeverities.Where(s => !alerts.Any(a => a.Severity == s)).ToList();
         var missingErrors = RequiredErrors.Where(e => !alerts.Any(a => a.MessageId == e)).ToList();
-        var coveredSeverities = severeErrorCoverage ? missingSeverities.Where(SevereErrorCoveredSeverities.Contains).ToList() : new List<int>();
-        var coveredErrors = severeErrorCoverage ? missingErrors.Where(SevereErrorCoveredErrors.Contains).ToList() : new List<int>();
+        var coveredSeverities = missingSeverities.Intersect(SeveritiesCoveredBy(sources)).ToList();
+        var coveredErrors = missingErrors.Intersect(ErrorsCoveredBy(sources)).ToList();
         missingSeverities = missingSeverities.Except(coveredSeverities).ToList();
         missingErrors = missingErrors.Except(coveredErrors).ToList();
 
-        if (alerts.Count == 0 && (!severeErrorCoverage || missingSeverities.Count > 0 || missingErrors.Count > 0))
+        if (alerts.Count == 0 && (sources == SevereErrorSources.None || missingSeverities.Count > 0 || missingErrors.Count > 0))
             gaps.Add(new AgentAlertGap(NoAlertsDefined, "No SQL Server Agent alert is defined on this instance.", [], []));
 
         if (missingSeverities.Count > 0)
