@@ -1056,9 +1056,9 @@ public sealed partial class AlertEngine
         var readClock = Stopwatch.StartNew();
         try
         {
-            var errors = source == SevereErrorSources.DefaultTrace
-                ? await _readAdapter.GetSevereTraceErrorsAsync(key, collectedSinceUtc, ct)
-                : await _readAdapter.GetSevereErrorsAsync(key, collectedSinceUtc, ct);
+            var errors = await (source == SevereErrorSources.DefaultTrace
+                ? _readAdapter.GetSevereTraceErrorsAsync(key, collectedSinceUtc, ct)
+                : _readAdapter.GetSevereErrorsAsync(key, collectedSinceUtc, ct));
             _checkFailures.Succeeded((key, source == SevereErrorSources.DefaultTrace ? "severe errors of the default trace" : "severe errors"));
             return errors;
         }
