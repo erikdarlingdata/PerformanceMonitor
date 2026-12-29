@@ -260,7 +260,7 @@ public sealed class ViewerFleetScreenWalkFixesTests : IDisposable
     }
 
     /// <summary>#13994: an enabled server without a card may be one the search is for, so the healthy matches do not make an all-clear.
-    /// With a card for every enabled server they do.</summary>
+    /// The page says that a server is missing. With a card for every enabled server the matches are an all-clear.</summary>
     [Theory]
     [InlineData("prod", 1)]
     [InlineData("-", 2)]
@@ -272,6 +272,8 @@ public sealed class ViewerFleetScreenWalkFixesTests : IDisposable
         Assert.Equal(matches, Rollup(enabled: 3).TotalServers);
         Assert.True(OverviewCardView.ShowsAllClear(Rollup(enabled: 2)));
         Assert.False(OverviewCardView.ShowsAllClear(Rollup(enabled: 3)));
+        Assert.Equal("", Rollup(enabled: 2).UnknownStatusText);
+        Assert.Equal("1 server didn't report this cycle", Rollup(enabled: 3).UnknownStatusText);
     }
 
     [Fact]

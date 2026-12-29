@@ -1922,7 +1922,7 @@ public partial class MainWindow : Window
         FleetStillReadingText.Visibility = stillReading ? Visibility.Visible : Visibility.Collapsed;
         var notRead = FleetNotReadText.Text.Length > 0;
         FleetNotReadText.Visibility = notRead ? Visibility.Visible : Visibility.Collapsed;
-        FleetUnknownStatusText.Visibility = rollup.UnknownCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        FleetUnknownStatusText.Visibility = rollup.UnreportedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         FleetAllHealthyText.Visibility = OverviewCardView.ShowsAllClear(rollup, stillReading, notRead) ? Visibility.Visible : Visibility.Collapsed;
     }
 

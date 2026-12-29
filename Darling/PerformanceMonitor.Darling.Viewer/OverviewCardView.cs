@@ -105,7 +105,7 @@ public static class OverviewCardView
         var rollup = FleetRollup.Build(matched, matchedTotals, totalServerCount: matched.Count);
         rollup.FilteredOfTotal = registeredCount;
         /* #13994: a server without a card has no name or tags to search, so it may be one the search is for. */
-        rollup.SearchMayMissServers = NotAllRead(partNotRead: false, cards.Count, registeredCount);
+        rollup.OutsideSearchCount = Math.Max(0, registeredCount - cards.Count);
         return rollup;
     }
 
