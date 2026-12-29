@@ -180,7 +180,7 @@ public sealed class ViewerComparisonHeldPartTests
         var clear = new WatchVerdict(WatchKind.AllClear, null);
         List<QueryStatsComparisonItem> Rows()
         {
-            List<QueryStatsComparisonItem> rows = [new() { ExecutionCount = 240, BaselineExecutionCount = 160 }, new() { ExecutionCount = 5 }];
+            List<QueryStatsComparisonItem> rows = [new() { ExecutionCount = 240, BaselineExecutionCount = 160 }, new() { ExecutionCount = 5 }, new() { BaselineExecutionCount = 5 }];
             ComparisonItemBase.StampWindows(rows, current.From, current.To, baseline.From, baseline.To);
             ComparisonBaselineNote.Bind("banner", rows);
             Assert.Equal("", rows[1].StatusBadge);
@@ -195,15 +195,21 @@ public sealed class ViewerComparisonHeldPartTests
             var watched = kind == WatchKind.AllClear;
             Assert.Equal((watched ? "NEW" : "", watched), (rows[1].StatusBadge, note is null));
             Assert.True(watched || note!.Contains("why.", StringComparison.Ordinal));
-            Assert.Equal(kind is WatchKind.AllClear or WatchKind.NotHeld or WatchKind.Unknown ? 50.0 : (double?)null, rows[0].ExecutionDeltaPct);
+            var compares = kind is WatchKind.AllClear or WatchKind.NotHeld or WatchKind.Unknown;
+            Assert.Equal(compares ? (50d, -100d) : ((double?)null, (double?)null), (rows[0].ExecutionDeltaPct, rows[2].ExecutionDeltaPct));
+            Assert.Equal("GONE", rows[2].StatusBadge);
         }
 
-        var early = Rows();
-        var held = (From: baseline.From.AddHours(2), baseline.To);
-        ComparisonBaselineNote.NoteCurrent(early, clear, "query_stats", current,
-            baseline: (new WatchVerdict(WatchKind.PartlyWatched, "why.", held.From, baseline.From.AddHours(18)), held));
-        ComparisonBaselineNote.StampHeldPart(early, current, baseline, held.From, RawWindowFloor.IsTruncated, time => "");
-        Assert.Equal((24d, 16d, 0d), (early[0].WindowHours, early[0].BaselineWindowHours, early[0].ExecutionDeltaPct!.Value));
+        /* One hour is within the slack in which a late start is not reported. It still counts for the hours. */
+        foreach (var missing in new[] { 1, 2 })
+        {
+            var early = Rows();
+            var held = (From: baseline.From.AddHours(missing), baseline.To);
+            ComparisonBaselineNote.NoteCurrent(early, clear, "query_stats", current,
+                baseline: (new WatchVerdict(WatchKind.PartlyWatched, "why.", held.From, baseline.From.AddHours(18)), held));
+            ComparisonBaselineNote.StampHeldPart(early, current, baseline, held.From, RawWindowFloor.IsTruncated, time => "");
+            Assert.Equal((24d, 18d - missing), (early[0].WindowHours, early[0].BaselineWindowHours));
+        }
     }
 
     /// <summary>
