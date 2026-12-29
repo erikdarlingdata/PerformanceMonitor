@@ -975,9 +975,10 @@ public partial class MainWindow : Window
             }
         }
 
-        /* #14023: no next pass follows, so state still in memory is written now. The wait has a limit, because a long read or export
-           can hold the lock and the window stays open until this returns. */
+        /* #14023: no next pass follows, so state still in memory is written now, unless the store is damaged. The wait has a limit, because a
+           long read or export can hold the lock and the window stays open until this returns. */
         if (_collectorService is { } collectorService
+            && !_databaseInitializer.LocalDatabaseHealth.CollectionStopped
             && !await Task.Run(() => collectorService.SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, CancellationToken.None)))
         {
             AppLogger.Warn("MainWindow", "The last collector state could not be stored at the close. The next start goes on from the state before it.");

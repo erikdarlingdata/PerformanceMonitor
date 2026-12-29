@@ -2600,7 +2600,7 @@ LIMIT 1";
         }
         catch (Exception ex)
         {
-            _logger?.LogDebug(ex, "Storing collector state failed; the values stay in memory and the next pass stores them");
+            _logger?.LogInformation("Storing collector state failed, the values stay in memory until the next write: {Reason}", ex.Message);
             return false;
         }
     }

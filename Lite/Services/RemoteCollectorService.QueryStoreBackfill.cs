@@ -1007,6 +1007,12 @@ RETURNING state_key";
     /// </summary>
     protected async Task<bool> PruneOrphanedQueryStoreDatabaseStateAsync(int serverId, CancellationToken cancellationToken)
     {
+        /* #14023: a value still in memory goes in first, or a later write would store it for a database this prune has retired. */
+        if (!await SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, cancellationToken))
+        {
+            return false;
+        }
+
         try
         {
             using var conn = _duckDb.CreateConnection();
@@ -1081,6 +1087,12 @@ RETURNING state_key";
         int serverId, string ownDatabase, CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(ownDatabase))
+        {
+            return;
+        }
+
+        /* #14023: as in PruneOrphanedQueryStoreDatabaseStateAsync. This prune runs every cycle, so the next one takes what this one leaves. */
+        if (!await SaveUnsavedCollectorStateAsync(LocalDataService.WriteLockBudget, cancellationToken))
         {
             return;
         }
