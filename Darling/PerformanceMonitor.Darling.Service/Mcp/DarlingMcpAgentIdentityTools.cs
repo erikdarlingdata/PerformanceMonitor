@@ -80,7 +80,7 @@ public sealed class DarlingMcpAgentIdentityTools
             int? serverId = null;
             if (!string.IsNullOrWhiteSpace(serverName))
             {
-                var (id, refusal) = await ResolveAsync(owner, serverName);
+                var (id, _, refusal) = await ResolveAsync(owner, serverName);
                 if (refusal is not null)
                 {
                     return refusal;
@@ -188,9 +188,9 @@ public sealed class DarlingMcpAgentIdentityTools
     {
         try
         {
-            if (hoursBack is < 1 or > MaxSuggestHours)
+            if (DarlingReadWindow.ValidateHoursBack(hoursBack, MaxSuggestHours) is { } badWindow)
             {
-                return Refuse("invalid", $"hours_back is 1 to {MaxSuggestHours}.");
+                return badWindow;
             }
 
             if (owner is null)
@@ -198,14 +198,18 @@ public sealed class DarlingMcpAgentIdentityTools
                 return NoOwner();
             }
 
-            var (serverId, refusal) = await ResolveAsync(owner, serverName);
+            var (serverId, storedName, refusal) = await ResolveAsync(owner, serverName);
             if (refusal is not null)
             {
                 return refusal;
             }
 
-            var logins = await AgentIdentityStore.SuggestAsync(owner, serverId, DateTime.UtcNow.AddHours(-hoursBack), McpCommandDeadlines.ReadSeconds, ct);
-            return new JsonObject
+            var windowEnd = DateTime.UtcNow;
+            var windowStart = windowEnd.AddHours(-hoursBack);
+            var logins = await AgentIdentityStore.SuggestAsync(owner, serverId, windowStart, McpCommandDeadlines.ReadSeconds, ct);
+            var notice = await DarlingMcpWindowNotice.ReadForCollectorTableAsync(
+                owner, "query_snapshots", storedName, windowStart, windowEnd, emptyAnswer: logins.Count == 0, logger: null, ct);
+            return DarlingMcpWindowNotice.Attach(new JsonObject
             {
                 ["server_name"] = serverName,
                 ["hours_back"] = hoursBack,
@@ -215,7 +219,7 @@ public sealed class DarlingMcpAgentIdentityTools
                     ["program_name"] = l.ProgramName,
                     ["last_seen"] = l.LastSeenUtc.ToString("o"),
                 }).ToArray()),
-            }.ToJsonString();
+            }.ToJsonString(), notice);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -223,22 +227,22 @@ public sealed class DarlingMcpAgentIdentityTools
         }
     }
 
-    private static async Task<(int ServerId, string? Refusal)> ResolveAsync(NpgsqlDataSource owner, string serverName)
+    private static async Task<(int ServerId, string ServerName, string? Refusal)> ResolveAsync(NpgsqlDataSource owner, string serverName)
     {
         var definitions = await DarlingMcpServerAdminTools.LoadDefinitionsForRemovalAsync(owner);
         var target = DarlingMcpServerAdminTools.ResolveForRemoval(definitions.Select(static d => d.Server).ToList(), serverName ?? "", nameClash: NameClash.Refuse);
         if (target.MatchedBy != "exact" || target.Candidates.Count != 1)
         {
-            return (0, Refuse("not_found", "server_name is not the full name of one defined server. list_servers shows the names."));
+            return (0, "", Refuse("not_found", "server_name is not the full name of one defined server. list_servers shows the names."));
         }
 
-        var serverId = target.Candidates[0].ServerId;
+        var (serverId, storedName) = (target.Candidates[0].ServerId, target.Candidates[0].ServerName);
         await using var command = owner.CreateCommand("SELECT engine FROM config.config_monitored_servers WHERE server_id = $1");
         command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
         command.Parameters.AddWithValue(serverId);
         return MonitoredEngineKind.ParseConfiguredEngine(await command.ExecuteScalarAsync() as string) == CollectorTargetEngine.PostgreSql
-            ? (0, Refuse("not_for_engine", "Agent identities cover SQL Server only."))
-            : (serverId, null);
+            ? (0, "", Refuse("not_for_engine", "Agent identities cover SQL Server only."))
+            : (serverId, storedName, null);
     }
 
     private static bool TryParseSid(string text, out byte[]? sid)
