@@ -43,6 +43,37 @@ internal static class FinOpsServerInventory
         return $"{servers} could not be reached: the collected properties of {unreadableServers} could not be read and {none} {(none == 1 ? "has" : "have")} none yet";
     }
 
+    /// <summary>A listed server and every saved setting its connection string is built from. The password is not in servers.json, so a
+    /// change of it alone is not seen.</summary>
+    internal sealed record ListedConnection(
+        string Id, string ServerName, string? DatabaseName, bool ReadOnlyIntent, bool MultiSubnetFailover, string EncryptMode,
+        bool TrustServerCertificate, string AuthenticationType, string? AzureClientId, string? ManagedIdentityClientId, string? CredentialProfileId);
+
+    internal static HashSet<ListedConnection> ConnectionsOf(IEnumerable<ServerConnection> servers) =>
+        servers.Select(s => new ListedConnection(
+            s.Id, s.ServerName, s.DatabaseName, s.ReadOnlyIntent, s.MultiSubnetFailover, s.EncryptMode,
+            s.TrustServerCertificate, s.AuthenticationType, s.AzureClientId, s.ManagedIdentityClientId, s.CredentialProfileId)).ToHashSet();
+
+    /// <summary>
+    /// Takes the rows of servers that are not in <paramref name="servers"/> out of <paramref name="rows"/>, and gives the others the name and
+    /// cost of the list. True when that changed something. It adds no row: a new server's needs a read.
+    /// </summary>
+    internal static bool FollowServerList(List<ServerPropertyRow> rows, IEnumerable<ServerConnection> servers)
+    {
+        var listed = servers.ToLookup(RemoteCollectorService.GetServerId);
+        var changed = rows.RemoveAll(row => !listed.Contains(row.StorageServerId)) > 0;
+        foreach (var row in rows)
+        {
+            if (listed[row.StorageServerId].ToList() is not [var server]) continue; // a hand-edited servers.json can list one server twice
+            var before = (row.ServerName, row.MonthlyCost);
+            row.ServerName = server.DisplayName;
+            row.MonthlyCost = server.MonthlyCostUsd;
+            changed |= before != (row.ServerName, row.MonthlyCost);
+        }
+
+        return changed;
+    }
+
     /// <summary>What <see cref="BuildAsync"/> produced: the rows, and the counts behind the sentence an empty grid shows.</summary>
     /// <param name="Rows">One row per server that answered live or had a collected row, in list order.</param>
     /// <param name="ListedServers">The servers the monitor lists.</param>

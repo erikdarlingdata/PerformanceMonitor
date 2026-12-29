@@ -17,6 +17,8 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using Darling.Tests;
+using DuckDB.NET.Data;
+using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Controls;
@@ -912,6 +914,180 @@ public sealed class FinOpsFailedReadTests
         Assert.Equal(read, OverlayReadAt());
         await ReadsEndAsync(tab);
     });
+
+    /// <summary>#13996: the open Server Inventory follows the server list with one whole load per real change. A name, a cost, a favorite
+    /// or a tag is no reason to connect to every server.</summary>
+    [Fact]
+    public Task AChangedServerList_ReloadsTheOpenInventory_OncePerChangedServer() => WithInventoryAsync(async (tab, manager, servers) =>
+    {
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        await StartUpInventoryLoad(tab);
+        await ReadsEndAsync(tab);
+        Assert.Equal(["one", "two"], InventoryNames(tab));
+        var loads = InventoryLoads(tab);
+
+        var renamed = servers[1].CopyForEdit();
+        renamed.DisplayName = "two renamed";
+        renamed.MonthlyCostUsd = 40m;
+        manager.UpdateServer(renamed);
+        manager.ToggleFavorite(renamed.Id);
+        tab.RefreshServerList();
+        Assert.Equal(["one", "two renamed"], InventoryNames(tab));
+        Assert.Equal(40m, InventoryRows(tab).Single(r => r.ServerName == "two renamed").MonthlyCost);
+        Assert.Equal(loads, InventoryLoads(tab));
+
+        /* The second change comes while the load of the first one runs, and one save can report itself twice. */
+        manager.DeleteServer(servers[0].Id);
+        tab.RefreshServerList();
+        tab.RefreshServerList();
+        Assert.Equal(["two renamed"], InventoryNames(tab));
+        Assert.Equal(loads + 1, InventoryLoads(tab));
+        manager.AddServer(servers[2]);
+        tab.RefreshServerList();
+        Assert.Equal(loads + 2, InventoryLoads(tab));
+        await ReadsEndAsync(tab);
+        Assert.Equal(["three", "two renamed"], InventoryNames(tab));
+
+        var moved = servers[2].CopyForEdit();
+        moved.EncryptMode = "Strict";
+        manager.UpdateServer(moved);
+        tab.RefreshServerList();
+        Assert.Equal(loads + 3, InventoryLoads(tab));
+        await ReadsEndAsync(tab);
+    });
+
+    /// <summary>#13996: a closed inventory page owes the load. It runs once when the page opens, and a load that is left, or that fails, is owed again.</summary>
+    [Fact]
+    public Task AServerListChangedWhileTheInventoryIsClosed_LoadsOnceWhenItOpens() => WithInventoryAsync(async (tab, manager, servers) =>
+    {
+        await StartUpInventoryLoad(tab);
+        await ReadsEndAsync(tab);
+        var loads = InventoryLoads(tab);
+
+        manager.DeleteServer(servers[0].Id);
+        tab.RefreshServerList();
+        manager.AddServer(servers[2]);
+        tab.RefreshServerList();
+        Assert.Equal(["two"], InventoryNames(tab));
+        Assert.Equal(loads, InventoryLoads(tab));
+
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        Assert.Equal(loads + 1, InventoryLoads(tab));
+        OpenPageOf(tab, "ApplicationConnectionsDataGrid");
+        await ReadsEndAsync(tab);
+        Assert.Equal(["two"], InventoryNames(tab));
+
+        Func<int, ServerClock?> fail = _ => throw new InvalidOperationException("a load that fails");
+        Set(tab, "_openTabClock", fail);
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        Assert.Equal(loads + 2, InventoryLoads(tab));
+        await ReadsEndAsync(tab);
+        Func<int, ServerClock?> none = _ => null;
+        Set(tab, "_openTabClock", none);
+
+        OpenPageOf(tab, "ApplicationConnectionsDataGrid");
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        Assert.Equal(loads + 3, InventoryLoads(tab));
+        await ReadsEndAsync(tab);
+        Assert.Equal(["three", "two"], InventoryNames(tab));
+
+        OpenPageOf(tab, "ApplicationConnectionsDataGrid");
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        Assert.Equal(loads + 3, InventoryLoads(tab));
+        await ReadsEndAsync(tab);
+    });
+
+    /// <summary>#13996: the answer of a load that began before a server was removed does not list that server, whether its page is open or not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task AServerRemovedWhileTheInventoryLoads_IsNotListedByItsAnswer(bool open) => WithInventoryAsync(async (tab, manager, servers) =>
+    {
+        if (open) OpenPageOf(tab, "ServerInventoryDataGrid");
+        var startUp = StartUpInventoryLoad(tab);
+        manager.DeleteServer(servers[0].Id);
+        tab.RefreshServerList();
+        await startUp;
+        await ReadsEndAsync(tab);
+        Assert.Equal(["two"], InventoryNames(tab));
+        Assert.Equal("1 server", ((TextBlock)tab.FindName("ServerInventoryCountIndicator")).Text);
+    });
+
+    /// <summary>#13996: with the last server removed the inventory is empty at once and says that nothing is collected.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task WithTheLastServerRemoved_TheInventoryIsEmpty_AndSaysSo(bool open) => WithInventoryAsync(async (tab, manager, servers) =>
+    {
+        if (open) OpenPageOf(tab, "ServerInventoryDataGrid");
+        await StartUpInventoryLoad(tab);
+        await ReadsEndAsync(tab);
+
+        manager.DeleteServer(servers[0].Id);
+        manager.DeleteServer(servers[1].Id);
+        tab.RefreshServerList();
+        await ReadsEndAsync(tab);
+        Assert.Empty(InventoryNames(tab));
+        var message = (TextBlock)tab.FindName("NoServerInventoryMessage");
+        Assert.Equal(Visibility.Visible, message.Visibility);
+        Assert.Equal(FinOpsServerInventory.EmptyText(0, 0), message.Text);
+        Assert.Equal("", ((TextBlock)tab.FindName("ServerInventoryCountIndicator")).Text);
+    });
+
+    private static Task StartUpInventoryLoad(FinOpsTab tab) =>
+        (Task)typeof(FinOpsTab).GetMethod("LoadServerInventoryAsync", Private)!.Invoke(tab, [false])!;
+
+    private static int InventoryLoads(FinOpsTab tab) => LoadsStarted(tab)["LoadServerInventoryAsync"];
+
+    private static List<ServerPropertyRow> InventoryRows(FinOpsTab tab) => [.. ((DataGrid)tab.FindName("ServerInventoryDataGrid")).Items.OfType<ServerPropertyRow>()];
+
+    private static string[] InventoryNames(FinOpsTab tab) => [.. InventoryRows(tab).Select(r => r.ServerName).Order(StringComparer.Ordinal)];
+
+    /// <summary>A shown tab that lists the first two of three servers. No live read connects: the resolver knows no confirmed host and refuses
+    /// each one, so a row comes from the properties the store holds for its server.</summary>
+    private static async Task WithInventoryAsync(Func<FinOpsTab, ServerManager, ServerConnection[], Task> body)
+    {
+        var directory = Directory.CreateTempSubdirectory("finops-inventory-").FullName;
+        try
+        {
+            ServerConnection[] servers = [.. new[] { "one", "two", "three" }.Select((name, i) => new ServerConnection { ServerName = $"127.0.0.1,{i + 1}", DisplayName = name })];
+            var path = Path.Combine(directory, "inventory.duckdb");
+            using var store = new DuckDbInitializer(path);
+            await store.InitializeFromTemplateAsync();
+            using (var connection = new DuckDBConnection($"Data Source={path}"))
+            {
+                await connection.OpenAsync(TestContext.Current.CancellationToken);
+                for (var i = 0; i < servers.Length; i++)
+                {
+                    using var insert = connection.CreateCommand();
+                    insert.CommandText = @"INSERT INTO server_properties (collection_id, collection_time, server_id, server_name,
+                                             edition, product_version, product_level, engine_edition, cpu_count, hyperthread_ratio, physical_memory_mb, socket_count, cores_per_socket)
+                                           VALUES ($1, $2, $3, $4, 'Developer Edition', '16.0.4150.1', 'RTM', 3, 4, 2, 8192, 1, 4)";
+                    insert.Parameters.Add(new DuckDBParameter { Value = (long)-1 - i });
+                    insert.Parameters.Add(new DuckDBParameter { Value = new DateTime(2026, 11, 7, 9, 30, 0, DateTimeKind.Utc) });
+                    insert.Parameters.Add(new DuckDBParameter { Value = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(servers[i])) });
+                    insert.Parameters.Add(new DuckDBParameter { Value = servers[i].ServerName });
+                    await insert.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+                }
+            }
+
+            WithTab(async tab =>
+            {
+                var manager = new ServerManager(directory);
+                manager.AddServer(servers[0]);
+                manager.AddServer(servers[1]);
+                Set(tab, "_serverManager", manager);
+                Set(tab, "_credentialResolver", new CredentialResolver(new CredentialService(), null, new ServerHostBindings(Path.Combine(directory, "no-hosts.json"))));
+                tab.IsShown = () => true;
+                await body(tab, manager, servers);
+            }, store);
+        }
+        finally
+        {
+            /* A stopped read can hold the store's file a moment longer. */
+            try { Directory.Delete(directory, recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
 
     /// <summary>Opens the FinOps page that holds <paramref name="panel"/>, as a click on its header does.</summary>
     private static void OpenPageOf(FinOpsTab tab, string panel)

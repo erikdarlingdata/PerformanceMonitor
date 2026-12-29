@@ -41,6 +41,9 @@ public partial class FinOpsTab : UserControl
     private List<ServerPropertyRow>? _serverInventoryCache;
     private DateTime _serverInventoryCacheTime;
 
+    /* The servers the newest whole inventory load was started for. Null until start-up has started one. */
+    private HashSet<FinOpsServerInventory.ListedConnection>? _inventoryConnections;
+
     /* True until the tab's first show after start-up has re-read the Server Inventory's collected overlay (see
        OnShownOrHidden). */
     private bool _inventoryFirstShowPending = true;
@@ -187,7 +190,7 @@ public partial class FinOpsTab : UserControl
 
     /// <summary>
     /// Refreshes the server dropdown from the current server list.
-    /// Called when servers are added, removed or edited, a favorite included. The Server Inventory keeps its rows until its Refresh.
+    /// Called when servers are added, removed or edited, a favorite included. The Server Inventory follows the list too.
     /// </summary>
     public void RefreshServerList()
     {
@@ -195,6 +198,7 @@ public partial class FinOpsTab : UserControl
 
         var previousSelection = ServerSelector.SelectedItem as ServerConnection;
         var servers = _serverManager.GetAllServers();
+        FollowServerListInInventory(servers);
 
         if (previousSelection != null
             && servers.FirstOrDefault(s => s.Id == previousSelection.Id) is { } match)
@@ -224,6 +228,33 @@ public partial class FinOpsTab : UserControl
         ServerSelector.ItemsSource = servers;
         if (servers.Count > 0)
             ServerSelector.SelectedIndex = 0;
+    }
+
+    /// <summary>
+    /// #13996: the Server Inventory's rows take a removal, a new name and a new cost from the list at once. The whole load, which connects
+    /// to every server, runs only when a server or its connection is another one than at the newest load. A closed page owes it.
+    /// </summary>
+    private void FollowServerListInInventory(List<ServerConnection> servers)
+    {
+        if (_serverInventoryCache is { } rows && FinOpsServerInventory.FollowServerList(rows, servers))
+        {
+            BindServerInventory(rows, servers.Count == 0 ? FinOpsServerInventory.EmptyText(0, 0) : ReadPart.LoadingText);
+        }
+
+        if (_inventoryConnections is { } loaded && !loaded.SetEquals(FinOpsServerInventory.ConnectionsOf(servers)))
+        {
+            _ = RefreshServerInventoryAsync();
+        }
+    }
+
+    /// <summary>Shows <paramref name="rows"/>, or <paramref name="emptyText"/> when there are none. The grid gets a list of its own, because
+    /// it does not see a change inside the list it holds.</summary>
+    private void BindServerInventory(List<ServerPropertyRow> rows, string emptyText)
+    {
+        _serverInventoryFilterMgr!.UpdateData(rows.ToList());
+        if (rows.Count == 0) NoServerInventoryMessage.Text = emptyText;
+        NoServerInventoryMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ServerInventoryCountIndicator.Text = rows.Count > 0 ? CountText.Plural(rows.Count, "server") : "";
     }
 
     private void PopulateServerSelector()
@@ -947,7 +978,8 @@ public partial class FinOpsTab : UserControl
         _pageReads.RunOwed();
 
         /* The Server Inventory lists every server, so it does not wait for a selected one. Start-up reads its collected overlay before any
-           collection, so the first show reads that again whatever its age. The live read of every server stays with start-up and Refresh. */
+           collection, so the first show reads that again whatever its age. The live read of every server stays with start-up, Refresh and a
+           changed server list. */
         var firstInventoryShow = _inventoryFirstShowPending;
         _inventoryFirstShowPending = false;
         ReReadServerInventoryOverlay(firstInventoryShow);
@@ -964,9 +996,9 @@ public partial class FinOpsTab : UserControl
     }
 
     /// <summary>True when <paramref name="load"/> paints the page that is open, and for a load with no page in <see cref="LoadPanels"/>.
-    /// The Server Inventory's overlay is named here because it is not in that list.</summary>
+    /// The Server Inventory's two loads are named here because they are not in that list.</summary>
     private bool IsOnOpenPage(string load) =>
-        load == nameof(ReReadServerInventoryOverlayAsync) ? IsOnOpenPage(ServerInventoryDataGrid)
+        load is nameof(ReReadServerInventoryOverlayAsync) or nameof(LoadServerInventoryAsync) ? IsOnOpenPage(ServerInventoryDataGrid)
         : !LoadPanels.TryGetValue(load, out var panel) || IsOnOpenPage(panel);
 
     /// <summary>True for a panel of the page that is open in the tab, also while the whole tab is hidden.</summary>
@@ -1287,6 +1319,7 @@ public partial class FinOpsTab : UserControl
         try
         {
             var servers = _serverManager.GetAllServers();
+            _inventoryConnections = FinOpsServerInventory.ConnectionsOf(servers);
 
             /* #4227: ONE fleet round trip for every server's DuckDB-collected metrics, not one per server
                inside the fan-out - that fan-out still runs per server for the LIVE query, which is a real
@@ -1328,13 +1361,14 @@ public partial class FinOpsTab : UserControl
             /* The Health column comes with the collected overlay (FinOpsServerInventory.ApplyCollectedMetrics): the same score the Utilization
                tab shows for the server, from its p95 CPU, buffer pool and free space. A server with no CPU sample has none (the cell says Not collected). */
 
+            /* #13996: the list can change while the servers answer. A closed page then owes the next load, and this one still binds. */
+            var emptyText = build.EmptyText;
+            var listed = _serverManager.GetAllServers();
+            FinOpsServerInventory.FollowServerList(data, listed);
+
             _serverInventoryCache = data;
             _serverInventoryCacheTime = DateTime.Now;
-
-            _serverInventoryFilterMgr!.UpdateData(data);
-            if (build.EmptyText is { } emptyText) NoServerInventoryMessage.Text = emptyText;
-            NoServerInventoryMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            ServerInventoryCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "server") : "";
+            BindServerInventory(data, listed.Count == 0 ? FinOpsServerInventory.EmptyText(0, 0) : emptyText ?? ReadPart.LoadingText);
         }
         catch (Exception) when (ReadScope.IsCancelled)
         {
@@ -1345,6 +1379,7 @@ public partial class FinOpsTab : UserControl
             AppLogger.Error("FinOps", $"Failed to load server inventory: {ex.Message}", ex);
             if (_loads.Superseded(nameof(LoadServerInventoryAsync), gen)) return;
             if (!InventoryShowsRows) ShowServerInventoryMessage(FinOpsServerInventoryText.ReadFailed);
+            _pageReads.Owe(nameof(LoadServerInventoryAsync));
         }
     }
 
