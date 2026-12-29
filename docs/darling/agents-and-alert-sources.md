@@ -19,6 +19,22 @@ At Level 1 an agent reads and reports. At Level 2 it can change alert settings o
 
    **Tell Darling whether a report was right (#5913).** Open a reported request and say whether its report was right, partly right or wrong, what it should have said (`real`, `false_positive` or `needs_person`), the step the agent missed, and a comment. Do it in the viewer's Investigations window, on the **Report Feedback** tab, or on the web Admin page's **Report Feedback** tab. Each person has one feedback per report; saving again replaces it, and the author is the login you are signed in as. Feedback is recorded only under the admin login: the viewer needs `postgres.connectAs` set to `"admin"`, and on a store where the web connects as the `web` role, which cannot write feedback (managed, compose and bring-your-own stores) the web tab lists feedback with no form, says so, and feedback is given in the viewer instead (the web asks the store whether its login may write, so an admin sign-in on such a store gets no form either). Feedback feeds two things. `get_investigation_reports` returns each report's feedback next to it, and, for a time window, a count per alert family of how many investigations ended as false positives, once as the agent reported them and once after people's corrections (a correction can raise or lower the count). The settled verdict of a request is the corrected verdict of the newest feedback that gave one; a later feedback that gives no corrected verdict does not displace an earlier one that did. The same counts are at the top of both Report Feedback tabs, each stating its window: the viewer's tab defaults to the requests opened in the last 30 days (a 7, 30 or 90 day picker), the web tab to the last 7 days; both list the newest 200 reports, and the counts cover every reported request in the window, not only the listed ones.
 
+## See what your agents can do (#14040)
+
+An operator marks a SQL Server login or user as an agent identity with the MCP tool `mark_agent_identity`. That tool needs `mcp.allowServerAdmin`. Darling then reads what the identity holds each hour. Azure SQL Database and PostgreSQL servers are not covered.
+
+Three places show the result:
+
+- The web Admin page has an **Agent Identities** tab.
+- The Viewer has the same tab in **Manage Investigations...**.
+- The MCP tools `get_agent_permissions` and `get_agent_permission_changes` answer an agent or a script.
+
+Each identity has one row per server, with its newest capture. A row with no capture yet says nothing about what the identity holds. A database that Darling could not read is named. If an earlier capture read it, those older grants are still shown. If none did, its grants are unknown.
+
+The change list shows each grant that appeared or vanished, with the captures before and after it. The change happened between those two times. Darling cannot say who made it. Change rows are kept for 365 days. The tabs show the last 30 days.
+
+The tabs also list the recent firings of the three agent identity alerts. The [alerts page](alerts-and-notifications.md) says when each one fires.
+
 ## Planned change windows (#9485)
 
 A planned change that touches many servers can open one investigation request on each server it touches. A change window tells Darling that the work is planned, so those requests are held for one review instead of being worked as separate incidents.

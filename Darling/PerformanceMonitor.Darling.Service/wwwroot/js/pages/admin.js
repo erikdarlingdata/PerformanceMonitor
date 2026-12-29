@@ -38,6 +38,7 @@ import { dailyReportEditor, dailyReportPreviewOnly, clearDailyReportDraft, hasDa
 import { databaseProtectionEditor, clearDatabaseProtectionDraft, hasDatabaseProtectionEdits } from "./admin-database-protection.js";
 import { sectionNodes, clearSectionDrafts, hasSectionEdits } from "./admin-settings-edit.js";
 import { buildAgentChanges, resetAgentChangesStatus } from "./admin-agent-changes.js";
+import { buildAgentIdentities } from "./admin-agent-identities.js";
 import { buildServerActions, resetServerActionsStatus, engineWord } from "./admin-server-actions.js";
 import { buildPeople, resetPeopleStatus } from "./admin-people.js";
 import { buildDatabaseStates, buildCollectorSchedules, resetSchedulesStatus, hasScheduleEdits } from "./admin-schedules.js";
@@ -818,6 +819,7 @@ export const TABS = [
   { id: "pending", label: "Notes" },
   { id: "overrides", label: "Threshold Overrides" },
   { id: "agent-changes", label: "Agent Changes" },
+  { id: "agent-identities", label: "Agent Identities" },
   { id: "server-actions", label: "Server Actions" },
   { id: "profiles", label: "Environment Profiles" },
   { id: "people", label: "People" },
@@ -2342,6 +2344,16 @@ const agentChangesContext = {
 };
 const buildAgentChangesTab = (body, generation) => buildAgentChanges(body, generation, agentChangesContext);
 
+/* Agent identities (#14040) lives in its own file too, with the same helpers. */
+const agentIdentitiesContext = {
+  ...agentChangesContext,
+  repaint: () => {
+    if (shownTab === "agent-identities" && shownBody) return startBuilder("agent-identities", shownBody, ++renderGeneration);
+    return null;
+  },
+};
+const buildAgentIdentitiesTab = (body, generation) => buildAgentIdentities(body, generation, agentIdentitiesContext);
+
 /* Server actions (#6269) lives in its own file too, with the same helpers. */
 const serverActionsContext = {
   ...agentChangesContext,
@@ -2367,7 +2379,7 @@ const buildPeopleTab = (body, generation) => buildPeople(body, generation, peopl
 const scheduleEditorTab = (tabId, build) => (body, generation) => build(body, () => onAdmin && generation === renderGeneration,
   () => (shownTab === tabId && shownBody ? startBuilder(tabId, shownBody, ++renderGeneration) : undefined));
 
-const BUILDERS = { states: scheduleEditorTab("states", buildDatabaseStates), schedules: scheduleEditorTab("schedules", buildCollectorSchedules), servers: buildServers, routes: buildRoutes, settings: buildSettings, feedback: buildFeedback, practice: buildPractice, pending: buildPending, overrides: buildOverrides, "agent-changes": buildAgentChangesTab, profiles: buildProfilesTab, "server-actions": buildServerActionsTab, people: buildPeopleTab };
+const BUILDERS = { states: scheduleEditorTab("states", buildDatabaseStates), schedules: scheduleEditorTab("schedules", buildCollectorSchedules), servers: buildServers, routes: buildRoutes, settings: buildSettings, feedback: buildFeedback, practice: buildPractice, pending: buildPending, overrides: buildOverrides, "agent-changes": buildAgentChangesTab, "agent-identities": buildAgentIdentitiesTab, profiles: buildProfilesTab, "server-actions": buildServerActionsTab, people: buildPeopleTab };
 
 /* Run a tab's builder. A builder that throws leaves an error strip: in the Servers tab's table area when its boxes are on the
    page (the form above it is never replaced), else in the body. */

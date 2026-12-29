@@ -178,4 +178,82 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         Assert.Equal("unmarked", (string?)JsonNode.Parse(await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct))!["status"]);
         Assert.Equal("not_found", (string?)JsonNode.Parse(await DarlingMcpAgentIdentityTools.UnmarkAsync(store, id, ct))!["code"]);
     });
+
+    private static Task RegisterAsync(NpgsqlConnection connection, CancellationToken ct, int id = ServerId, string name = ServerName, string engine = "sqlserver") =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, engine_kind) VALUES ($1, $2, $2, true, $3)", id, name, engine);
+
+    /// <summary>#14040: the newest capture is what an identity holds, a server's own mark replaces the fleet mark there, and nothing stored is never read as nothing held.</summary>
+    [Fact]
+    public Task GetAgentPermissions_ReadsTheNewestCapture_AndSaysWhatIsUnknown() => RunAsync(async (store, connection, ct) =>
+    {
+        async Task<JsonNode> ReadAsync(string? server = null, int limit = 150) =>
+            JsonNode.Parse(await DarlingMcpAgentPermissionTools.GetAgentPermissions(store, server, limit, ct))!;
+
+        await RegisterAsync(connection, ct);
+        await RegisterAsync(connection, ct, ServerId + 1, "agent-audit-pg", "postgres");
+        Assert.Equal("empty", (string?)(await ReadAsync())["status"]);
+
+        await AgentIdentityStore.MarkAsync(store, null, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        Assert.Equal("unavailable", (string?)(await ReadAsync(ServerName))["status"]);
+        Assert.Equal("not_collected", (string?)(await ReadAsync("agent-audit-pg"))["status"]);
+
+        var fleetMark = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
+        var owner = new AgentGrant(AgentGrant.DatabaseRole, "app", ObjectName: "db_owner");
+        await CaptureAsync(connection, fleetMark, Start, ct, Login, Reader, owner);
+        await CaptureAsync(connection, fleetMark, Start.AddHours(1), ct, Login, owner, new AgentGrant(AgentGrant.Unread, "hr"));
+
+        /* One grant fits: the administrative one is listed and the count still says two. */
+        var held = Assert.Single((await ReadAsync(limit: 1))["identities"]!.AsArray())!;
+        Assert.Equal("2026-03-02T13:00:00", ((string?)held["capture_time"])![..19]);
+        Assert.Equal((2L, true), ((long)held["grant_count"]!, (bool)held["grants_truncated"]!));
+        Assert.Equal("db_owner", (string?)Assert.Single(held["grants"]!.AsArray())!["object_name"]);
+        var unread = Assert.Single(held["unread_databases"]!.AsArray())!;
+        Assert.Equal(("hr", false), ((string?)unread["database"], (bool)unread["carried"]!));
+
+        var ownId = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        await AgentIdentityStore.MarkAsync(store, null, "other", AgentIdentity.Login, null, "test", null, 30, ct);
+        await CaptureAsync(connection, fleetMark with { IdentityId = ownId }, Start.AddHours(2), ct, Login);
+        var both = (await ReadAsync(ServerName))["identities"]!.AsArray();
+        Assert.Equal([("agent", (long?)ownId), ("other", null)],
+            both.Select(static i => ((string?)i!["principal_name"], i["capture_time"] is null ? null : (long?)i["identity_id"])));
+    });
+
+    /// <summary>#14040: the changes tool and the page body over one store: the window, the identity, the order, the limit and the alerts.</summary>
+    [Fact]
+    public Task TheChangeTimeline_IsNewestFirst_InsideTheWindow_AndThePageAddsTheAlerts() => RunAsync(async (store, connection, ct) =>
+    {
+        await RegisterAsync(connection, ct);
+        var id = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var identity = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
+        async Task<JsonNode> ReadAsync(int hours, int limit = 100, long? only = null) => JsonNode.Parse(await DarlingMcpAgentPermissionTools.GetAgentPermissionChanges(
+            store, ServerName, only, hours, Start.AddDays(2).ToString("o"), limit, ct))!;
+
+        await CaptureAsync(connection, identity, Start, ct, Login);
+        Assert.Equal("empty", (string?)(await ReadAsync(48))["status"]);
+        await CaptureAsync(connection, identity, Start.AddDays(1), ct, Login, Reader);
+        await CaptureAsync(connection, identity, Start.AddDays(2), ct, Login);
+
+        var all = await ReadAsync(48);
+        Assert.Equal(["vanished", "appeared"], all["changes"]!.AsArray().Select(static c => (string?)c!["change"]));
+        Assert.Equal((true, "2026-03-02T12:00:00"), ((bool)all["changes"]![1]!["widens_access"]!, ((string?)all["changes"]![1]!["previous_capture_time"])![..19]));
+        Assert.False((bool)all["truncated"]!);
+        Assert.True((bool)(await ReadAsync(48, limit: 1))["truncated"]!);
+        Assert.Equal("vanished", (string?)Assert.Single((await ReadAsync(24))["changes"]!.AsArray())!["change"]);
+        Assert.Equal("empty", (string?)(await ReadAsync(48, only: id + 1000))["status"]);
+
+        foreach (var (metric, dismissed) in new[] { (DarlingSelfAlertEvaluator.AgentEscalationMetric, false), (DarlingSelfAlertEvaluator.AgentIdentityChangedMetric, true), ("High CPU", false) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO config.config_alert_log (alert_time, server_id, server_name, metric_name, current_value, threshold_value, alert_sent, dismissed) VALUES ($1, $2, $3, $4, 1, 0, true, $5)",
+                DateTime.SpecifyKind(Start.AddDays(1), DateTimeKind.Unspecified), ServerId, ServerName, metric, dismissed);
+        }
+
+        var page = await DarlingWebEndpoints.AgentIdentitiesBodyAsync(store, ServerId, Start.AddDays(2), ct);
+        Assert.Equal(DarlingSelfAlertEvaluator.AgentEscalationMetric, (string?)Assert.Single(page["alerts"]!.AsArray())!["metric_name"]);
+        Assert.Equal(2, page["changes"]!.AsArray().Count);
+        Assert.Single(page["identities"]!.AsArray());
+        var elsewhere = await DarlingWebEndpoints.AgentIdentitiesBodyAsync(store, ServerId + 1, Start.AddDays(2), ct);
+        Assert.Equal((0, 0), (elsewhere["alerts"]!.AsArray().Count, elsewhere["changes"]!.AsArray().Count));
+    });
 }

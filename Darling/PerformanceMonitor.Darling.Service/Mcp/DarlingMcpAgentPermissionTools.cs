@@ -1,0 +1,236 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using ModelContextProtocol.Server;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+
+#pragma warning disable CA1707 // MCP tools use snake_case naming convention
+
+namespace PerformanceMonitor.Darling.Service.Mcp;
+
+/// <summary>What the marked agent identities hold and how it changed (#14040), read from the store on the reader's own connection.</summary>
+[McpServerToolType]
+public sealed class DarlingMcpAgentPermissionTools
+{
+    internal const int MaxIdentities = 100;
+    internal const int MaxGrants = 1000;
+    internal const int MaxChanges = 500;
+    private const int MaxUnreadListed = 50;
+    private const string Collector = "agent_permission_snapshots";
+
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_agent_permissions"), Description(
+        "What each marked agent identity (a SQL Server login or user that an AI agent uses) holds, on one server or on every server: roles, grants and logins from its newest capture, with the capture time and the databases that could not be read. <<GUIDE>> " +
+        "identities[] has one entry per identity and server, because a mark for every server has its own capture on each one. capture_time is when that set was stored: an unchanged set is stored again once a day, so an older time means the collector has not read the server since. It is null when no capture is stored yet, which says nothing about what the identity holds. " +
+        "grants[] lists administrative grants first (administrative true: sysadmin, CONTROL SERVER or db_owner), then roles, then single permissions. A grant held through a role is listed as the identity's own. row_type principal is the login with its sid, login_enabled means it can log in. An empty field is left out, and a grant with no database is at server scope. A DENY is listed with permission_state DENY and takes access away. " +
+        "grant_count is the full count for the identity. limit caps the grants of the whole answer, so grants_truncated true means this identity holds more than is listed: ask for one server or raise limit. identity_count counts every entry and identities_truncated says when the list is cut. " +
+        "unread_databases[] names each scope of the capture that could not be read, with database null for the server's own permissions. carried true means the listed grants for it come from an earlier capture. carried false means no capture has read all of it, so what it grants is unknown and never none. absent true means the catalog does not have the identity. " +
+        "Use get_agent_permission_changes for what was added or removed. Status words: empty (no identity is marked for the scope), unavailable (identities are marked and no capture is stored), not_collected (the server's engine has no such capture).")]
+    public static async Task<string> GetAgentPermissions(
+        NpgsqlDataSource postgres,
+        [Description("Server name or display name. Omit it for every server.")] string? server_name = null,
+        [Description("Most grants listed over the whole answer, 1 to 1000. Default 150.")] int limit = 150,
+        CancellationToken cancellationToken = default)
+    {
+        if (McpHelpers.ValidateTop(limit, MaxGrants) is { } badLimit)
+        {
+            return badLimit;
+        }
+
+        var (server, error) = await ResolveAsync(postgres, server_name, cancellationToken);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        try
+        {
+            var read = await DarlingAgentPermissionReader.ReadPermissionsAsync(
+                postgres, server?.Id, MaxIdentities, limit, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (read.Identities.All(static i => i.CaptureTimeUtc is null))
+            {
+                return await NothingCapturedAsync(postgres, read, server, cancellationToken);
+            }
+
+            return new JsonObject
+            {
+                ["server"] = server?.Name,
+                ["identity_count"] = read.IdentityCount,
+                ["identities_truncated"] = read.IdentityCount > read.Identities.Count,
+                ["identities"] = IdentityNodes(read.Identities),
+            }.ToJsonString();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_agent_permissions", ex);
+        }
+    }
+
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_agent_permission_changes"), Description(
+        "The grants that appeared or vanished for the marked agent identities, newest first, for one server, one identity or the fleet over hours_back. <<GUIDE>> " +
+        "Each row is one difference between two captures. change is appeared or vanished. The change happened after previous_capture_time and at or before capture_time, so capture_time is when Darling saw it and not when somebody ran the GRANT. A null previous_capture_time is a first capture that did not find the identity. Darling cannot say who made the change. " +
+        "widens_access true is an appeared role, grant or enabled login. administrative true is sysadmin, CONTROL SERVER or db_owner. row_type absent that appeared means the identity is gone from the catalog, and absent that vanished means it is back. A principal row that vanished beside one that appeared is a login recreated with a new sid. " +
+        "A first capture is a baseline and gives no rows, and so does the first read of a database that could not be read before. A database that stops being readable gives no rows either: get_agent_permissions lists it as unread. " +
+        "Rows are kept for 365 days, also after the identity is unmarked. count is the rows returned and truncated true means older rows of the window exist: raise limit or move as_of back to the oldest capture_time. " +
+        "Status words: empty (captures exist and nothing changed in the window, or no identity is marked), unavailable (identities are marked and no capture is stored), not_collected (the server's engine has no such capture).")]
+    public static async Task<string> GetAgentPermissionChanges(
+        NpgsqlDataSource postgres,
+        [Description("Server name or display name. Omit it for every server.")] string? server_name = null,
+        [Description("Only this identity: the identity_id that get_agent_permissions shows.")] long? identity_id = null,
+        [Description("Hours of changes ending at as_of, 1 to 8760. Default 168 (7 days).")] int hours_back = 168,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description("Most changes returned, 1 to 500. Default 100.")] int limit = 100,
+        CancellationToken cancellationToken = default)
+    {
+        if (McpHelpers.ValidateTop(limit, MaxChanges) is { } badLimit)
+        {
+            return badLimit;
+        }
+
+        if (identity_id < 1)
+        {
+            return McpHelpers.Refusal("identity_id", "identity_id is a positive number from get_agent_permissions.");
+        }
+
+        if (DarlingReadWindow.Validate(hours_back, as_of, DarlingAgentPermissionReader.MaxHoursBack, out var windowEnd) is { } badWindow)
+        {
+            return badWindow;
+        }
+
+        var (server, error) = await ResolveAsync(postgres, server_name, cancellationToken);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        try
+        {
+            var start = windowEnd.AddHours(-hours_back);
+            var rows = await DarlingAgentPermissionReader.ReadChangesAsync(
+                postgres, server?.Id, identity_id, start, windowEnd, limit + 1, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            if (rows.Count == 0)
+            {
+                var read = await DarlingAgentPermissionReader.ReadPermissionsAsync(postgres, server?.Id, MaxIdentities, 1, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                return read.Identities.All(static i => i.CaptureTimeUtc is null)
+                    ? await NothingCapturedAsync(postgres, read, server, cancellationToken)
+                    : McpHelpers.Status("empty",
+                        $"No agent grant change is stored{On(server)}{(identity_id is { } id ? $" for identity {id}" : "")} in the {hours_back} hours ending {McpHelpers.FormatUtcInstant(windowEnd)}.");
+            }
+
+            return new JsonObject
+            {
+                ["server"] = server?.Name,
+                ["hours_back"] = hours_back,
+                ["window_start"] = McpHelpers.FormatUtcInstant(start),
+                ["window_end"] = McpHelpers.FormatUtcInstant(windowEnd),
+                ["count"] = Math.Min(rows.Count, limit),
+                ["truncated"] = rows.Count > limit,
+                ["changes"] = ChangeNodes(rows.Take(limit)),
+            }.ToJsonString();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_agent_permission_changes", ex);
+        }
+    }
+
+    internal static JsonArray IdentityNodes(IEnumerable<AgentIdentityPermissions> identities) => new(identities.Select(static i => (JsonNode)new JsonObject
+    {
+        ["identity_id"] = i.Identity.IdentityId,
+        ["principal_name"] = i.Identity.PrincipalName,
+        ["kind"] = i.Identity.Kind,
+        ["server_id"] = i.ServerId,
+        ["server_name"] = i.ServerName,
+        ["marked_on"] = i.EveryServer ? "every server" : "this server",
+        ["note"] = i.Note,
+        ["capture_time"] = McpHelpers.FormatUtcInstant(i.CaptureTimeUtc),
+        ["grant_set_hash"] = i.GrantSetHash,
+        ["absent"] = i.Absent,
+        ["unread_count"] = i.Unread.Count,
+        ["unread_databases"] = new JsonArray(i.Unread.Take(MaxUnreadListed).Select(static u => (JsonNode)new JsonObject
+        {
+            ["database"] = u.DatabaseName.Length == 0 ? null : u.DatabaseName,
+            ["carried"] = u.Carried,
+        }).ToArray()),
+        ["grant_count"] = i.GrantCount,
+        ["grants_truncated"] = i.GrantCount > i.Grants.Count,
+        ["grants"] = new JsonArray(i.Grants.Select(static g => (JsonNode)GrantNode(g)).ToArray()),
+    }).ToArray());
+
+    internal static JsonArray ChangeNodes(IEnumerable<AgentPermissionChangeRow> rows) => new(rows.Select(static r =>
+    {
+        var node = GrantNode(r.Change.Grant);
+        node["change_id"] = r.ChangeId;
+        node["change"] = r.Change.Appeared ? "appeared" : "vanished";
+        node["capture_time"] = McpHelpers.FormatUtcInstant(r.CaptureTimeUtc);
+        node["previous_capture_time"] = McpHelpers.FormatUtcInstant(r.PreviousCaptureTimeUtc);
+        node["server_id"] = r.ServerId;
+        node["server_name"] = r.ServerName;
+        node["identity_id"] = r.IdentityId;
+        node["principal_name"] = r.PrincipalName;
+        node["kind"] = r.IdentityKind;
+        node["widens_access"] = r.Change.Appeared && r.Change.Grant.WidensAccess;
+        return (JsonNode)node;
+    }).ToArray());
+
+    private static JsonObject GrantNode(AgentGrant grant)
+    {
+        var node = new JsonObject { ["row_type"] = grant.RowType, ["description"] = grant.Describe(), ["administrative"] = grant.IsAdministrative };
+        foreach (var (name, value) in new[]
+        {
+            ("database_name", grant.DatabaseName), ("permission_name", grant.PermissionName), ("permission_state", grant.PermissionState),
+            ("class_desc", grant.ClassDesc), ("schema_name", grant.SchemaName), ("object_name", grant.ObjectName), ("column_name", grant.ColumnName),
+        })
+        {
+            if (value.Length > 0)
+            {
+                node[name] = value;
+            }
+        }
+
+        return node;
+    }
+
+    private static async Task<((int Id, string Name)? Server, string? Error)> ResolveAsync(NpgsqlDataSource postgres, string? serverName, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(serverName))
+        {
+            return (null, null);
+        }
+
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, serverName, cancellationToken);
+        return error is null ? ((resolved.ServerId, resolved.DisplayName), null) : (null, error);
+    }
+
+    private static string On((int Id, string Name)? server) => server is { } s ? $" on {s.Name}" : "";
+
+    /// <summary>The answer when no capture is stored for the scope: the engine's gap first, then no mark, then a capture that is missing.</summary>
+    private static async Task<string> NothingCapturedAsync(NpgsqlDataSource postgres, AgentPermissionsRead read, (int Id, string Name)? server, CancellationToken cancellationToken)
+    {
+        if (server is { } s && await DarlingEngineCapability.NotCollectedStatusAsync(postgres, s.Id, s.Name, Collector, cancellationToken) is { } notCollected)
+        {
+            return notCollected;
+        }
+
+        return read.MarkCount == 0
+            ? McpHelpers.Status("empty", $"No agent identity is marked{On(server)}. An operator marks one with mark_agent_identity, which is served when mcp.allowServerAdmin is on.")
+            : McpHelpers.Status("unavailable",
+                $"{CountText.Plural(read.MarkCount, "agent identity mark")} {(read.MarkCount == 1 ? "applies" : "apply")}{On(server)} and no capture is stored. "
+                + $"The {Collector} collector runs every hour, so a new mark has its first capture within the hour. After that, check the collector with get_collection_health.");
+    }
+}

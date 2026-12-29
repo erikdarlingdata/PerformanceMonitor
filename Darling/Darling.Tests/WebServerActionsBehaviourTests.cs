@@ -55,6 +55,22 @@ public sealed class WebServerActionsBehaviourTests
         }
     }
 
+    /// <summary>#14040: the Agent Identities tab tells a missing capture and an unread scope apart from holding nothing, says what is cut, and reads the picked server.</summary>
+    [Fact]
+    public void TheAgentIdentitiesTab_ShowsWhatIsUnknown_AndReadsThePickedServer()
+    {
+        var page = Run("agentIdentities");
+        var identities = page.GetProperty("drawn").GetProperty("identities");
+        Assert.Equal("server permissions (earlier grants shown), hr (never read)", identities[0].GetProperty("unread").GetString());
+        Assert.Equal("database role db_owner in database app", identities[0].GetProperty("administrative").GetString());
+        Assert.Equal("No capture yet", identities[1].GetProperty("state").GetString());
+        Assert.Equal(JsonValueKind.Null, identities[1].GetProperty("grants").ValueKind);
+        Assert.Equal("Appeared", page.GetProperty("drawn").GetProperty("changes")[0].GetProperty("change").GetString());
+        Assert.Equal("Sent", page.GetProperty("drawn").GetProperty("alerts")[0].GetProperty("delivery").GetString());
+        Assert.Contains("only part of the grants", page.GetProperty("cut").GetString(), StringComparison.Ordinal);
+        Assert.Equal(["/api/agent-identities", "/api/agent-identities?server_id=7"], page.GetProperty("urls").EnumerateArray().Select(static u => u.GetString()!));
+    }
+
     /// <summary>
     /// A click on a switch while another change was in flight hit <c>if (busy) return;</c> and vanished with no message (4 of 5 back-to-back
     /// cycles in a live check). The switches now lock and a Saving line shows until the answer is in, so no click is taken and dropped.

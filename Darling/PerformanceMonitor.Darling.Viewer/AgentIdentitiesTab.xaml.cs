@@ -1,0 +1,96 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Controls;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Ui;
+
+namespace PerformanceMonitor.Darling.Viewer;
+
+/// <summary>The Agent Identities tab of the Investigations window (#14040). It only reads. A failed read goes to <see cref="Status"/>.</summary>
+public partial class AgentIdentitiesTab : UserControl
+{
+    private static readonly AgentIdentityServer s_allServers = new(0, "All servers");
+    private readonly ReloadOrder _order = new();
+    private ViewerDataService? _dataService;
+    private bool _filling;
+
+    public AgentIdentitiesTab() => InitializeComponent();
+
+    /// <summary>The sentence of a failed read, for the host's status line.</summary>
+    public event Action<string>? Status;
+
+    internal void Initialize(ViewerDataService dataService) => _dataService = dataService ?? throw new ArgumentNullException(nameof(dataService));
+
+    internal async Task LoadAsync()
+    {
+        if (_dataService is null)
+            return;
+        var load = _order.Begin();
+        var timer = new ViewerLoadTimer();
+        try
+        {
+            var picked = ServerPicker.SelectedItem as AgentIdentityServer ?? s_allServers;
+            var read = await ViewerServerTab.Timed(timer, "agent identities read",
+                _dataService.ReadAgentIdentitiesAsync(ReferenceEquals(picked, s_allServers) ? null : picked.ServerId));
+            if (!_order.IsNewest(load))
+                return;
+            FillServers(read.Servers, picked);
+            Fill(read);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            var line = ViewerRefreshFailure.Report("Agent Identities", timer, ex);
+            if (_order.IsNewest(load))
+                Status?.Invoke(line);
+        }
+    }
+
+    private void Fill(AgentIdentitiesRead read)
+    {
+        IdentitiesGrid.ItemsSource = read.Permissions.Identities.Select(static i => new AgentIdentityViewRow(i)).ToList();
+        var grants = read.Permissions.Identities.SelectMany(static i => i.Grants.Select(g => new AgentGrantViewRow(i, g))).ToList();
+        GrantsGrid.ItemsSource = grants;
+        ChangesGrid.ItemsSource = read.Changes.Select(static c => new AgentGrantChangeViewRow(c)).ToList();
+        AlertsGrid.ItemsSource = read.Alerts.Select(static a => new AgentIdentityAlertViewRow(a)).ToList();
+        CutText.Text = read.CutText;
+        EmptyState.Show(IdentitiesGrid, read.Permissions.Identities.Count == 0,
+            read.Permissions.MarkCount > 0 ? "No marked identity applies to a SQL Server that Darling reads." : "No agent identity is marked.");
+        EmptyState.Show(GrantsGrid, grants.Count == 0, "No grant is stored.");
+        EmptyState.Show(ChangesGrid, read.Changes.Count == 0, "No grant changed in the last 30 days.");
+        EmptyState.Show(AlertsGrid, read.Alerts.Count == 0, "No agent identity alert fired in the last 30 days.");
+    }
+
+    private void FillServers(IReadOnlyList<AgentIdentityServer> servers, AgentIdentityServer picked)
+    {
+        _filling = true;
+        try
+        {
+            /* A picked server that left the registry stays in the list, so the picker names what the grids show. */
+            var items = new List<AgentIdentityServer> { s_allServers };
+            items.AddRange(servers);
+            if (!items.Contains(picked))
+                items.Add(picked);
+            ServerPicker.ItemsSource = items;
+            ServerPicker.SelectedItem = picked;
+        }
+        finally
+        {
+            _filling = false;
+        }
+    }
+
+    private async void ServerPicker_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_filling)
+            await LoadAsync();
+    }
+}

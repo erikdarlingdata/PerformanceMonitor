@@ -124,6 +124,38 @@ try {
     const kinds = ["plan_force", "plan_unforce", "plan_evict", "session_kill", "something_new"];
     out.kinds = page.agentChangeRows({ changes: kinds.map((kind, i) => ({ called_id: i, kind })) }).map((r) => r.kind);
   };
+  /* The Agent Identities tab (#14040): what each table is given, and that a picked server narrows the next read. */
+  scenarios.agentIdentities = async () => {
+    const urls = [];
+    const grant = { row_type: "database_role", description: "database role db_owner in database app", database_name: "app", administrative: true };
+    const seen = { server_name: "SRV1", principal_name: "agent" };
+    globalThis.fetch = async (url) => {
+      urls.push(String(url));
+      const body = {
+        days: 30, servers: [{ server_id: 7, server_name: "SRV1" }], mark_count: 1, identity_count: 2,
+        identities: [
+          { ...seen, capture_time: "2026-03-02T12:00:00Z", absent: false, grant_count: 5, grants_truncated: true, grants: [grant], unread_count: 2,
+            unread_databases: [{ database: null, carried: true }, { database: "hr", carried: false }] },
+          { ...seen, server_name: "SRV2", capture_time: null, grant_count: 0, grants: [], unread_count: 0, unread_databases: [] },
+        ],
+        changes: [{ ...seen, ...grant, change: "appeared", capture_time: "2026-03-02T12:00:00Z", previous_capture_time: null }],
+        alerts: [{ server_name: "SRV1", metric_name: "Agent Administrative Grant", sent: true, muted: false }],
+      };
+      return { status: 200, ok: true, text: async () => JSON.stringify(body), headers: { get: () => "application/json" } };
+    };
+    fs.writeFileSync(path.join(scratch, "panels.js"),
+      'export const drawn = {};\nexport const VIZ = { table(data, opts) { drawn[opts.rowsKey] = data[opts.rowsKey]; return document.createElement("table"); } };\n');
+    const page = await import(pathToFileURL(path.join(scratch, "pages", "admin-agent-identities.js")).href);
+    const { drawn } = await import(pathToFileURL(path.join(scratch, "panels.js")).href);
+    const tab = { ...ctx, repaint: () => page.buildAgentIdentities(body, ++generation, tab) };
+    await tab.repaint();
+    out.drawn = JSON.parse(JSON.stringify(drawn));
+    out.cut = strips().join(" ");
+    const select = body.every((n) => n.tag === "select")[0];
+    select.value = "7";
+    for (const fn of select.listeners.change) await fn({});
+    out.urls = urls.map((u) => u.slice(u.indexOf("/api/")));
+  };
   await scenarios[scenario]();
   console.log(JSON.stringify(out));
 } finally {

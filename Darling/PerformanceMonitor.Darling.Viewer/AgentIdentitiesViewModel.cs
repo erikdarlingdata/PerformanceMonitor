@@ -1,0 +1,110 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Storage;
+
+namespace PerformanceMonitor.Darling.Viewer;
+
+/// <summary>Everything the Agent Identities tab shows (#14040).</summary>
+public sealed record AgentIdentitiesRead(
+    IReadOnlyList<AgentIdentityServer> Servers, AgentPermissionsRead Permissions, IReadOnlyList<AgentPermissionChangeRow> Changes, IReadOnlyList<AgentAlertRow> Alerts)
+{
+    /// <summary>What the lists leave out, or empty when they are whole.</summary>
+    public string CutText
+    {
+        get
+        {
+            var cut = new List<string>();
+            if (Permissions.IdentityCount > Permissions.Identities.Count)
+                cut.Add($"the first {Permissions.Identities.Count} of {Permissions.IdentityCount} identities");
+            if (Permissions.Identities.Any(static i => i.GrantCount > i.Grants.Count))
+                cut.Add("only part of the grants");
+            if (Changes.Count >= ViewerDataService.AgentIdentityRows)
+                cut.Add($"at most the newest {ViewerDataService.AgentIdentityRows} changes");
+            if (Alerts.Count >= ViewerDataService.AgentIdentityRows)
+                cut.Add($"at most the newest {ViewerDataService.AgentIdentityRows} alerts");
+            return cut.Count == 0 ? "" : "Shows " + string.Join(", ", cut) + ". Pick one server to see more.";
+        }
+    }
+}
+
+public sealed partial class ViewerDataService
+{
+    internal const int AgentIdentityRows = 200;
+
+    /// <summary>The marks with their newest captures, and 30 days of changes and alerts, for one server or all of them.</summary>
+    public async Task<AgentIdentitiesRead> ReadAgentIdentitiesAsync(int? serverId, CancellationToken cancellationToken = default)
+    {
+        var timeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+        var end = DateTime.UtcNow;
+        var start = end.AddDays(-30);
+        return new AgentIdentitiesRead(
+            await DarlingAgentPermissionReader.ReadServersAsync(_dataSource, timeout, cancellationToken),
+            await DarlingAgentPermissionReader.ReadPermissionsAsync(_dataSource, serverId, 100, 1000, timeout, cancellationToken),
+            await DarlingAgentPermissionReader.ReadChangesAsync(_dataSource, serverId, null, start, end, AgentIdentityRows, timeout, cancellationToken),
+            await DarlingAgentPermissionReader.ReadAlertsAsync(_dataSource, serverId, start, end, AgentIdentityRows, timeout, cancellationToken));
+    }
+}
+
+public sealed class AgentIdentityViewRow(AgentIdentityPermissions row)
+{
+    public string Server => row.ServerName;
+    public string Identity => row.Identity.PrincipalName;
+    public string Kind => row.Identity.Kind;
+    public string MarkedOn => row.EveryServer ? "every server" : "this server";
+    public string State => row.CaptureTimeUtc is null ? "No capture yet" : row.Absent ? "Not in the catalog" : "Captured";
+    public DateTime? CapturedAtUtc => row.CaptureTimeUtc;
+    public string CapturedDisplay => AgentGrantViewRow.Time(row.CaptureTimeUtc);
+    public long? Grants => row.CaptureTimeUtc is null ? null : row.GrantCount;
+    public string Administrative => string.Join(", ", row.Grants.Where(static g => g.IsAdministrative).Select(static g => g.Describe()));
+
+    /// <summary>A carried scope still shows its earlier grants. What any other unread scope grants is unknown.</summary>
+    public string Unread => string.Join(", ", row.Unread.Select(static u =>
+        (u.DatabaseName.Length == 0 ? "server permissions" : u.DatabaseName) + (u.Carried ? " (earlier grants shown)" : " (never read)")));
+
+    public string Note => row.Note ?? "";
+}
+
+public sealed class AgentGrantViewRow(AgentIdentityPermissions row, AgentGrant grant)
+{
+    public string Server => row.ServerName;
+    public string Identity => row.Identity.PrincipalName;
+    public string Database => grant.DatabaseName;
+    public string Grant => grant.Describe();
+    public string Administrative => grant.IsAdministrative ? "Yes" : "";
+
+    internal static string Time(DateTime? utc) => utc is { } t ? ViewerTimeHelper.FormatFleetWide(t, "yyyy-MM-dd HH:mm") : "";
+}
+
+public sealed class AgentGrantChangeViewRow(AgentPermissionChangeRow row)
+{
+    public DateTime SeenAtUtc => row.CaptureTimeUtc;
+    public string SeenDisplay => AgentGrantViewRow.Time(row.CaptureTimeUtc);
+    public DateTime? PreviousAtUtc => row.PreviousCaptureTimeUtc;
+    public string PreviousDisplay => AgentGrantViewRow.Time(row.PreviousCaptureTimeUtc);
+    public string Server => row.ServerName;
+    public string Identity => row.PrincipalName;
+    public string Change => row.Change.Appeared ? "Appeared" : "Vanished";
+    public string Grant => row.Change.Grant.Describe();
+    public string Administrative => row.Change.Grant.IsAdministrative ? "Yes" : "";
+}
+
+public sealed class AgentIdentityAlertViewRow(AgentAlertRow row)
+{
+    public DateTime AlertAtUtc => row.AlertTimeUtc;
+    public string WhenDisplay => AgentGrantViewRow.Time(row.AlertTimeUtc);
+    public string Server => row.ServerName;
+    public string Alert => row.MetricName;
+    public string Detail => row.Detail ?? "";
+    public string Delivery => row.Muted ? "Muted" : row.Sent ? "Sent" : "Not sent";
+}
