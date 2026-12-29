@@ -140,6 +140,7 @@ UPDATE {materialization} SET worker_time_sum = 5000 WHERE query_hash IS NULL;", 
     public Task MissingOlderDays_AreBuiltAFewPerTick_AndAListPastItsKeepTimeIsDeleted() =>
         IoStore.WithStoreAsync(async (scratch, connection, today, ct) =>
         {
+            await IoStore.SeedIoHourlyAsync(connection, IoStore.ServerOne, today.AddHours(-1), "0xH", ct);
             for (var back = 1; back <= 5; back++)
             {
                 await IoStore.SeedIoDailyAsync(connection, IoStore.ServerOne, today.AddDays(-back), "0xH", "Sales", ct);
