@@ -43,14 +43,49 @@ internal static class FinOpsServerInventory
         return $"{servers} could not be reached: the collected properties of {unreadableServers} could not be read and {none} {(none == 1 ? "has" : "have")} none yet";
     }
 
+    /// <summary>A listed server and every saved setting its connection string is built from. The password is not in servers.json, so a
+    /// change of it alone is not seen.</summary>
+    internal sealed record ListedConnection(
+        string Id, string ServerName, string? DatabaseName, bool ReadOnlyIntent, bool MultiSubnetFailover, string EncryptMode,
+        bool TrustServerCertificate, string AuthenticationType, string? AzureClientId, string? ManagedIdentityClientId, string? CredentialProfileId, bool HostConfirmed);
+
+    internal static HashSet<ListedConnection> ConnectionsOf(IEnumerable<ServerConnection> servers, Func<ServerConnection, bool> hostConfirmed) =>
+        servers.Select(s => new ListedConnection(
+            s.Id, s.ServerName, s.DatabaseName, s.ReadOnlyIntent, s.MultiSubnetFailover, s.EncryptMode,
+            s.TrustServerCertificate, s.AuthenticationType, s.AzureClientId, s.ManagedIdentityClientId, s.CredentialProfileId, hostConfirmed(s))).ToHashSet();
+
+    /// <summary>
+    /// Takes the rows of servers that are not in <paramref name="servers"/> out of <paramref name="rows"/>, and gives the others the name and
+    /// cost of the list. True when that changed something. It adds no row: a new server's needs a read.
+    /// </summary>
+    internal static bool FollowServerList(List<ServerPropertyRow> rows, IEnumerable<ServerConnection> servers)
+    {
+        var listed = servers.ToLookup(RemoteCollectorService.GetServerId);
+        /* A hand-edited servers.json can list one server twice. It has as many rows as entries. */
+        var entries = listed.ToDictionary(server => server.Key, server => server.Count());
+        var changed = rows.RemoveAll(row => !entries.TryGetValue(row.StorageServerId, out var left) || (entries[row.StorageServerId] = left - 1) < 0) > 0;
+        foreach (var row in rows)
+        {
+            if (listed[row.StorageServerId].ToList() is not [var server]) continue;
+            var before = (row.ServerName, row.MonthlyCost);
+            row.ServerName = server.DisplayName;
+            row.MonthlyCost = server.MonthlyCostUsd;
+            changed |= before != (row.ServerName, row.MonthlyCost);
+        }
+
+        return changed;
+    }
+
     /// <summary>What <see cref="BuildAsync"/> produced: the rows, and the counts behind the sentence an empty grid shows.</summary>
     /// <param name="Rows">One row per server that answered live or had a collected row, in list order.</param>
     /// <param name="ListedServers">The servers the monitor lists.</param>
-    /// <param name="UnreadableServers">The servers left out because their collected read threw after the live read failed.</param>
+    /// <param name="UnreadableIds">The ids of the servers left out because their collected read threw after the live read failed.</param>
     /// <param name="OverlayReadFailed">True when the fleet-wide overlay read threw, which marks every row
     /// <see cref="ServerPropertyRow.OverlayReadFailed"/>.</param>
-    internal sealed record InventoryBuild(List<ServerPropertyRow> Rows, int ListedServers, int UnreadableServers, bool OverlayReadFailed = false)
+    internal sealed record InventoryBuild(List<ServerPropertyRow> Rows, int ListedServers, HashSet<string> UnreadableIds, bool OverlayReadFailed = false)
     {
+        public int UnreadableServers => UnreadableIds.Count;
+
         /// <summary>The sentence under the grid when it has no row, or null when it has rows.</summary>
         public string? EmptyText => Rows.Count == 0 ? FinOpsServerInventory.EmptyText(ListedServers, UnreadableServers) : null;
     }
@@ -88,7 +123,7 @@ internal static class FinOpsServerInventory
             {
                 AppLogger.Error("FinOps", $"Failed to query {server.DisplayName}: {ex.Message}", ex);
                 var (lastKnown, readFailed) = await ReadLastKnownAsync(server, readCollected, ex, readStatus?.Invoke(server));
-                if (lastKnown == null) return (Row: (ServerPropertyRow?)null, ReadFailed: readFailed);
+                if (lastKnown == null) return (Row: (ServerPropertyRow?)null, UnreadableId: readFailed ? server.Id : null);
                 item = lastKnown;
             }
 
@@ -107,14 +142,14 @@ internal static class FinOpsServerInventory
             item.OverlayReadFailed = overlayReadFailed;
             ApplyCollectedMetrics(item, server, fleetMetrics);
 
-            return (Row: item, ReadFailed: false);
+            return (Row: item, UnreadableId: (string?)null);
         });
 
         var results = await Task.WhenAll(tasks);
         return new InventoryBuild(
             results.Where(r => r.Row != null).Select(r => r.Row!).ToList(),
             ListedServers: results.Length,
-            UnreadableServers: results.Count(r => r.ReadFailed),
+            UnreadableIds: results.Where(r => r.UnreadableId != null).Select(r => r.UnreadableId!).ToHashSet(),
             OverlayReadFailed: overlayReadFailed);
     }
 
