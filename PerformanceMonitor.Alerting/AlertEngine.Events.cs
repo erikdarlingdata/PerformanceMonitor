@@ -1053,24 +1053,29 @@ public sealed partial class AlertEngine
     private async Task<List<SevereErrorEventInfo>> ReadSevereErrorsAsync(
         SevereErrorSources source, string key, string serverName, DateTime collectedSinceUtc, CancellationToken ct)
     {
-        var check = source == SevereErrorSources.DefaultTrace ? "severe errors of the default trace" : "severe errors";
         var readClock = Stopwatch.StartNew();
         try
         {
             var errors = source == SevereErrorSources.DefaultTrace
                 ? await _readAdapter.GetSevereTraceErrorsAsync(key, collectedSinceUtc, ct)
                 : await _readAdapter.GetSevereErrorsAsync(key, collectedSinceUtc, ct);
-            _checkFailures.Succeeded((key, check));
+            _checkFailures.Succeeded((key, source == SevereErrorSources.DefaultTrace ? "severe errors of the default trace" : "severe errors"));
             return errors;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
+        catch (Exception ex) when (source == SevereErrorSources.DefaultTrace)
+        {
+            LogCheckFailure(key, "severe errors of the default trace", ex, "Failed to check severe errors of the default trace for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "severe errors of the default trace", readClock.ElapsedMilliseconds);
+            return [];
+        }
         catch (Exception ex)
         {
-            LogCheckFailure(key, check, ex, "Failed to check {Check} for {Server} after {ElapsedMs} ms: {Message}", check, serverName, readClock.ElapsedMilliseconds, ex.Message);
-            _readFailures?.RecordReadFailure(key, check, readClock.ElapsedMilliseconds);
+            LogCheckFailure(key, "severe errors", ex, "Failed to check severe errors for {Server} after {ElapsedMs} ms: {Message}", serverName, readClock.ElapsedMilliseconds, ex.Message);
+            _readFailures?.RecordReadFailure(key, "severe errors", readClock.ElapsedMilliseconds);
             return [];
         }
     }
