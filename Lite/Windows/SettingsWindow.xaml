@@ -318,9 +318,9 @@
                                     <CheckBox x:Name="AlertMemoryDumpsCheckBox" Content="Memory dump created" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
-                                <!-- #8890: off by default. Pages on a new error_reported event of severity 20 or higher, or error 823 / 824, from system_health. -->
+                                <!-- #8890: off by default. Pages on a new error of severity 20 or higher, or 823 / 824, from system_health, and of severity 19 from the default trace (#14009). -->
                                 <WrapPanel Orientation="Horizontal" Margin="20,6,0,0">
-                                    <CheckBox x:Name="AlertSevereErrorCheckBox" Content="Severe error: severity 20+, 823 and 824" VerticalAlignment="Center"
+                                    <CheckBox x:Name="AlertSevereErrorCheckBox" Content="Severe error: severity 19+, 823 and 824" VerticalAlignment="Center"
                                               Foreground="{DynamicResource ForegroundBrush}"/>
                                 </WrapPanel>
                                 <!-- #10153: off by default. Pages when one wait type holds at least the Warning bar of active requests in every query_snapshots
