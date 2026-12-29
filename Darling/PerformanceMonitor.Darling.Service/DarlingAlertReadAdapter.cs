@@ -2331,8 +2331,31 @@ FROM
 WHERE first_copy.collection_time >= $2
 ORDER BY first_copy.collection_time";
 
-    /// <summary>The severe errors the store holds for the Severe Error alert (#8890), each event once, with its database named as it was at the error's
-    /// time. Lite's twin is <c>LocalDataService.GetSevereErrorAlertEventsAsync</c>.</summary>
+    /// <summary>
+    /// The Severe Error alert's default trace read (#14009): <c>$3</c> is <see cref="SevereErrorAlertRule.ErrorLogEventClass"/> and
+    /// <c>$4</c> <see cref="SevereErrorAlertRule.DefaultTraceSeverity"/>.
+    /// </summary>
+    public const string SevereErrorTraceSql = @"
+SELECT
+    event_time,
+    error_number,
+    severity,
+    state,
+    text_data,
+    database_name,
+    event_sequence,
+    collection_time
+FROM default_trace_events
+WHERE server_id = $1
+AND   collection_time >= $2
+AND   event_class = $3
+AND   severity = $4
+AND   event_time IS NOT NULL
+AND   error_number IS NOT NULL
+ORDER BY collection_time";
+
+    /// <summary>The severe errors the store holds for the Severe Error alert (#8890) from system_health and the default trace, each event once, with its
+    /// database named as it was at the error's time. Lite's twin is <c>LocalDataService.GetSevereErrorAlertEventsAsync</c>.</summary>
     public Task<List<SevereErrorEventInfo>> GetSevereErrorsAsync(
         string serverKey, DateTime collectedSinceUtc, CancellationToken cancellationToken = default)
     {
@@ -2348,24 +2371,28 @@ ORDER BY first_copy.collection_time";
     {
         var serverId = ParseServerKey(serverKey);
         var stored = new List<(string EventXml, DateTime CollectedAtUtc)>();
+        List<SevereErrorEventInfo> traceErrors;
         await using (var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AlertEngine, cancellationToken))
-        await using (var command = new NpgsqlCommand(SevereErrorEventsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
         {
-            command.Parameters.AddWithValue(serverId);
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc, DateTimeKind.Unspecified) });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc - EventWindowFloor.SkewAllowance, DateTimeKind.Unspecified) });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc - CollectorContext.EventFallbackWindow, DateTimeKind.Unspecified) });
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
+            await using (var command = new NpgsqlCommand(SevereErrorEventsSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds })
             {
-                stored.Add((reader.GetString(0), reader.GetDateTime(1)));
+                command.Parameters.AddWithValue(serverId);
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc, DateTimeKind.Unspecified) });
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc - EventWindowFloor.SkewAllowance, DateTimeKind.Unspecified) });
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(collectedSinceUtc - CollectorContext.EventFallbackWindow, DateTimeKind.Unspecified) });
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    stored.Add((reader.GetString(0), reader.GetDateTime(1)));
+                }
             }
+
+            traceErrors = await ReadSevereTraceErrorsAsync(connection, serverId, collectedSinceUtc, cancellationToken);
         }
 
-        var errors = SevereErrorAlertRule.FromStoredEvents(stored);
-        if (errors.Count == 0)
+        if (SevereErrorAlertRule.FromStoredEvents(stored).Count == 0)
         {
-            return errors;
+            return traceErrors;
         }
 
         /* #5373: each error is named by what its database id carried at the error's own time. */
@@ -2375,7 +2402,50 @@ ORDER BY first_copy.collection_time";
             .Select(r => (r!.DatabaseId, r.EventTime))
             .ToList();
         var names = await DatabaseNameHistoryReader.ReadAsync(_postgres, serverId, ids, AlertPassCommandTimeoutSeconds, cancellationToken);
-        return SevereErrorAlertRule.FromStoredEvents(stored, (id, time) => names.Resolve(id, time));
+        var errors = SevereErrorAlertRule.FromStoredEvents(stored, (id, time) => names.Resolve(id, time));
+        errors.AddRange(traceErrors);
+        return errors;
+    }
+
+    private static async Task<List<SevereErrorEventInfo>> ReadSevereTraceErrorsAsync(
+        NpgsqlConnection connection, int serverId, DateTime collectedSinceUtc, CancellationToken cancellationToken)
+    {
+        if ((await ReadSevereTraceRowsAsync(connection, serverId, collectedSinceUtc, cancellationToken)).Count == 0)
+        {
+            return [];
+        }
+
+        /* The wider read finds the first copy of an event that a later run stored again. */
+        var rows = await ReadSevereTraceRowsAsync(connection, serverId, collectedSinceUtc - SevereErrorAlertRule.TraceEventReach, cancellationToken);
+        var clock = await Mcp.DarlingServerClockReader.ReadOrNullAsync(connection, serverId, AlertPassCommandTimeoutSeconds, cancellationToken)
+            ?? ServerClock.Utc;
+        return SevereErrorAlertRule.FromTraceRows(rows, clock.ToUtc, collectedSinceUtc);
+    }
+
+    private static async Task<List<SevereErrorTraceRow>> ReadSevereTraceRowsAsync(
+        NpgsqlConnection connection, int serverId, DateTime storedSinceUtc, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(SevereErrorTraceSql, connection) { CommandTimeout = AlertPassCommandTimeoutSeconds };
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(storedSinceUtc, DateTimeKind.Unspecified) });
+        command.Parameters.AddWithValue(SevereErrorAlertRule.ErrorLogEventClass);
+        command.Parameters.AddWithValue(SevereErrorAlertRule.DefaultTraceSeverity);
+        var rows = new List<SevereErrorTraceRow>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new SevereErrorTraceRow(
+                reader.GetDateTime(0),
+                reader.GetInt32(1),
+                reader.GetInt32(2),
+                reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.IsDBNull(5) ? null : reader.GetString(5),
+                reader.IsDBNull(6) ? null : reader.GetInt64(6),
+                reader.GetDateTime(7)));
+        }
+
+        return rows;
     }
 
     public Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(
