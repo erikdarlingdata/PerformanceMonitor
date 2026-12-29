@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 

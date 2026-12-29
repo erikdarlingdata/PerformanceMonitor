@@ -1135,7 +1135,7 @@ RETURNING state_key";
     /// <summary>Takes the range a hole slice just dug out of the database's recorded holes and saves what is left, or
     /// deletes the key when nothing is (#9352). Reads the value as it is now, so a hole the live collector recorded
     /// while the slice ran stays. The part below the floor is saved as lost (#13932).</summary>
-    private Task RetireDugHoleRangeAsync(
+    private protected Task RetireDugHoleRangeAsync(
         int serverId, string databaseName, DateTime dugFromUtc, DateTime dugToUtc, DateTime floorUtc, CancellationToken cancellationToken)
         => UpdateHoleStateAsync(
             serverId, databaseName,

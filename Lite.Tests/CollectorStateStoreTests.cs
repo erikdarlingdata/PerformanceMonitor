@@ -52,7 +52,7 @@ public sealed class CollectorStateStoreTests : IClassFixture<SharedDuckDbFixture
     }
 
     /// <summary>Exposes the runner's protected state accessors; only <c>_duckDb</c> is exercised.</summary>
-    private sealed class StateStore(DuckDbInitializer duckDb)
+    internal sealed class StateStore(DuckDbInitializer duckDb)
         : RemoteCollectorService(duckDb, serverManager: null!, scheduleManager: null!)
     {
         public Task<Dictionary<string, string>> LoadAsync(int serverId, string collector) =>
@@ -60,6 +60,9 @@ public sealed class CollectorStateStoreTests : IClassFixture<SharedDuckDbFixture
 
         public Task SaveAsync(int serverId, string collector, IReadOnlyDictionary<string, string> state) =>
             SaveCollectorStateAsync(serverId, collector, state, CancellationToken.None);
+
+        public Task RetireAsync(int serverId, string database, DateTime from, DateTime to) =>
+            RetireDugHoleRangeAsync(serverId, database, from, to, floorUtc: from, CancellationToken.None);
     }
 
     private static Dictionary<string, string> Path(string value) =>
@@ -101,6 +104,212 @@ public sealed class CollectorStateStoreTests : IClassFixture<SharedDuckDbFixture
         {
             Directory.Delete(configDir, recursive: true);
         }
+    }
+
+    /// <summary>
+    /// Makes every budgeted wait for the write lock run out at once: another thread takes a read as the writer starts its wait and ends it when the
+    /// writer has given up. The read is open for that moment only, so a writer another test class has parked on the process-wide lock
+    /// cannot get between it and a read of this test. Each look at the clock is an hour later.
+    /// </summary>
+    internal sealed class BusyAtTheAsk : IWritePollClock, IDisposable
+    {
+        private readonly DuckDbInitializer _duckDb;
+        private readonly IWritePollClock _shipped;
+        private readonly object _gate = new();
+        private long _now;
+        private ManualResetEventSlim? _release;
+        private Thread? _reader;
+        private bool _parked;
+
+        internal BusyAtTheAsk(DuckDbInitializer duckDb)
+        {
+            _duckDb = duckDb;
+            _shipped = duckDb.WritePollClockForTests;
+            duckDb.WritePollClockForTests = this;
+            duckDb.WriterParkedForTests = () =>
+            {
+                lock (_gate)
+                {
+                    WaitsThatRanOut++;
+                    _parked = true;
+                }
+            };
+        }
+
+        internal int WaitsThatRanOut { get; private set; }
+
+        public long NowTicks()
+        {
+            lock (_gate)
+            {
+                if (_parked)
+                {
+                    _parked = false;
+                    EndRead();
+                }
+                else if (_reader is null)
+                {
+                    StartRead();
+                }
+
+                return _now += 3600 * System.Diagnostics.Stopwatch.Frequency;
+            }
+        }
+
+        public void WaitForWakeOrTime(Task wake, TimeSpan duration)
+        {
+        }
+
+        private void StartRead()
+        {
+            var release = _release = new ManualResetEventSlim(false);
+            var held = new ManualResetEventSlim(false);
+            _reader = new Thread(() =>
+            {
+                using (_duckDb.AcquireReadLock())
+                {
+                    held.Set();
+                    release.Wait(TimeSpan.FromSeconds(60));
+                }
+            })
+            { IsBackground = true };
+            _reader.Start();
+            held.Wait(TimeSpan.FromSeconds(60));
+        }
+
+        private void EndRead()
+        {
+            _release?.Set();
+            _reader?.Join(TimeSpan.FromSeconds(60));
+            _reader = null;
+        }
+
+        public void Dispose()
+        {
+            _duckDb.WriterParkedForTests = null;
+            _duckDb.WritePollClockForTests = _shipped;
+            lock (_gate)
+            {
+                EndRead();
+            }
+        }
+    }
+
+    /// <summary>
+    /// #14023: two state writes run out of time. The next pass stores the first one's state, the close of the app the second one's, and the trace
+    /// hands every event of the one tick again on each read, so state that was lost would show as an event stored twice.
+    /// </summary>
+    [Fact]
+    public async Task AStateWriteThatRanOutOfTime_IsStoredLater_AndNoEventIsStoredTwiceOrMissed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var tick = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddHours(-1), DateTimeKind.Unspecified);
+        var configDir = Directory.CreateTempSubdirectory("LiteTests_").FullName;
+        try
+        {
+            var servers = new ServerManager(configDir);
+            var server = new ServerConnection { ServerName = "state-host", DisplayName = "state-host" };
+            servers.AddServer(server);
+            var serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+            var events = 0;
+            RemoteCollectorService Start() => new(_duckDb, servers, new ScheduleManager(configDir))
+            {
+                ServerReaderOverrideForTests = _ => TraceOf(++events, tick),
+            };
+
+            async Task PassWithABusyLockAsync(RemoteCollectorService service)
+            {
+                using var busy = new BusyAtTheAsk(_duckDb);
+                await service.RunCollectorDefinitionAsync(DefaultTraceEventsCollector.Instance, server, ct);
+                Assert.Equal(1, busy.WaitsThatRanOut);
+            }
+
+            var first = Start();
+            await PassWithABusyLockAsync(first);
+            Assert.Empty(await _store.LoadAsync(serverId, Collector));
+
+            await first.RunCollectorDefinitionAsync(DefaultTraceEventsCollector.Instance, server, ct);
+            Assert.EndsWith(":1,2", (await _store.LoadAsync(serverId, Collector))[DefaultTraceEventsCollector.WatermarkTickSequencesStateKey], StringComparison.Ordinal);
+
+            await PassWithABusyLockAsync(first);
+            await first.SaveUnsavedCollectorStateAsync(lockBudget: null, ct);
+
+            await Start().RunCollectorDefinitionAsync(DefaultTraceEventsCollector.Instance, server, ct);
+
+            Assert.Equal(new long[] { 1, 2, 3, 4 }, await StoredSequencesAsync(serverId));
+        }
+        finally
+        {
+            Directory.Delete(configDir, recursive: true);
+        }
+    }
+
+    /// <summary>#14023: a hole whose write ran out of time is dug and retired before the retry. The retry must not bring it back.</summary>
+    [Fact]
+    public async Task AHoleStillInMemory_StaysGone_WhenItWasRetiredBeforeItsWrite()
+    {
+        const string holeKey = QueryStoreBackfillState.HoleKeyPrefix + "Sales";
+        var to = DateTime.UtcNow.Date;
+        var from = to.AddHours(-3);
+        using (var busy = new BusyAtTheAsk(_duckDb))
+        {
+            await _store.SaveAsync(1, QueryStoreBackfillState.StateCollectorName, new Dictionary<string, string> { [holeKey] = QueryStoreBackfillState.EncodeHole(from, to) });
+            Assert.Equal(1, busy.WaitsThatRanOut);
+        }
+
+        Assert.True((await _store.LoadAsync(1, QueryStoreBackfillState.StateCollectorName)).ContainsKey(holeKey));
+
+        await _store.RetireAsync(1, "Sales", from, to);
+        await _store.SaveUnsavedCollectorStateAsync(lockBudget: null, TestContext.Current.CancellationToken);
+
+        Assert.False((await _store.LoadAsync(1, QueryStoreBackfillState.StateCollectorName)).ContainsKey(holeKey));
+    }
+
+    /// <summary>The trace as the server hands it: events 1 to <paramref name="count"/>, all of one tick, then the running trace's file.</summary>
+    private static DataTableReader TraceOf(int count, DateTime tick)
+    {
+        var results = new DataSet();
+        var events = results.Tables.Add();
+        foreach (var column in DefaultTraceEventsCollector.Instance.PayloadColumns)
+        {
+            events.Columns.Add(column.Name, column.Name switch
+            {
+                "event_time" or "end_time" => typeof(DateTime),
+                "event_sequence" => typeof(long),
+                _ => typeof(object),
+            });
+        }
+
+        for (var sequence = 1; sequence <= count; sequence++)
+        {
+            var row = events.NewRow();
+            row["event_time"] = tick;
+            row["event_name"] = "Object:Created";
+            row["event_sequence"] = (long)sequence;
+            events.Rows.Add(row);
+        }
+
+        var tail = results.Tables.Add();
+        tail.Columns.Add("path", typeof(string));
+        tail.Rows.Add(@"S:\Log\log_766.trc");
+        return results.CreateDataReader();
+    }
+
+    private async Task<long[]> StoredSequencesAsync(int serverId)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT event_sequence FROM default_trace_events WHERE server_id = {serverId} ORDER BY event_sequence";
+        var sequences = new List<long>();
+        using var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken);
+        while (await reader.ReadAsync(TestContext.Current.CancellationToken))
+        {
+            sequences.Add(reader.GetInt64(0));
+        }
+
+        return sequences.ToArray();
     }
 
     [Fact]

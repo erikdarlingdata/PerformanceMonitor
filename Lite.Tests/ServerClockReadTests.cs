@@ -113,6 +113,23 @@ public sealed class ServerClockReadTests : IClassFixture<SharedDuckDbFixture>, I
         Assert.Null(await service.GetServerClockAsync(ServerId));
     }
 
+    /// <summary>#14023: the clocks of Server Inventory's rows wait for the store lock once, and are the ones the single read gives.</summary>
+    [Fact]
+    public async Task GetServerClocksAsync_OpensOneConnection_ForEveryServer()
+    {
+        await SeedServerPropertiesAsync(ServerId, At(2026, 2, 10, 0, 0), -300, EasternZone);
+        await SeedServerPropertiesAsync(OtherServerId, At(2026, 2, 10, 0, 0), 60, null);
+        var opened = 0;
+        var service = new LocalDataService(_duckDb) { ConnectionOpened = _ => opened++ };
+
+        var clocks = await service.GetServerClocksAsync([ServerId, OtherServerId, -1]);
+
+        Assert.Equal(1, opened);
+        Assert.Equal(2, clocks.Count);
+        Assert.Equal(-240, clocks[ServerId].OffsetMinutesAt(At(2026, 7, 1, 12, 0)));
+        Assert.Equal(60, clocks[OtherServerId].OffsetMinutesAt(At(2026, 7, 1, 12, 0)));
+    }
+
     [Fact]
     public async Task GetServerClockAsync_ReadsAgain_AndPicksUpAZoneReportedLater()
     {
