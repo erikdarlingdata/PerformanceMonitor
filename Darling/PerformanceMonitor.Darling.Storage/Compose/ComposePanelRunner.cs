@@ -1117,8 +1117,11 @@ internal static class ComposePanelRunner
                 ? null
                 : await QueryStoreGroupMembers.ResolveAsync(connection, panel, wideServers.Count, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, ComposeReadNotes.CurrentLogger);
 
-            /* #5582 part 3: where the compose rollup stops answering, on this same connection. Null (today's route) on any fault. */
-            var stampThrough = await ResolveQueryStoreStampThroughAsync(connection, wideStart, end, schemaVersion, cancellationToken);
+            /* #5582 part 3: where the compose rollup stops answering, on this same connection. Null (today's route) on any fault.
+               #14008: under the unfiltered minimum the interval table alone is as fast, and a small store is far slower with the rollup's ledger check. */
+            var stampThrough = QueryStoreIntervalWide.MayReadTable(start, end, ComposeQueryStoreWideMinWindow)
+                ? await ResolveQueryStoreStampThroughAsync(connection, wideStart, end, schemaVersion, cancellationToken)
+                : null;
 
             return (true, wideStart, bound, settingServer, groupMembers, stampThrough, rawServerIds, schemaVersion >= QueryStoreComposeStamp.FleetRungVersion, rawServersShortOfStart, lastIntervalMayBeMissing);
         }
