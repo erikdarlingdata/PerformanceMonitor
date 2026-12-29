@@ -1,2 +1,3 @@
 {"run_id":52413702987,"attempt":1,"workflow":"PR CI","event":"pull_request","branch":"fix/13976-cancel-off-ui-thread","head_sha":"8345cf35f506494e12916a4f963b000ec36d49f9","pr":13979,"fork":false,"conclusion":"cancelled","created_at":"2026-12-29T00:04:24Z","finished_at":"2026-12-29T00:12:45Z","failed_jobs":[],"failed":[],"logs":"none"}
 {"run_id":52413977344,"attempt":1,"workflow":"PR CI","event":"push","branch":"dev","head_sha":"e3b18c8f30c1d983ba28592b6f46ce4083cde0ab","pr":null,"fork":false,"conclusion":"success","created_at":"2026-12-29T00:06:15Z","finished_at":"2026-12-29T00:13:44Z","failed_jobs":[],"failed":[],"logs":"none"}
+{"kind":"classes","run_id":52413977344,"attempt":1,"created_at":"2026-12-29T00:06:15Z","classes_ran":null,"skipped_artifacts":0}
