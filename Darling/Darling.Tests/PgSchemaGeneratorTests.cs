@@ -764,7 +764,6 @@ public sealed class PgSchemaGeneratorTests
             (415, InstanceCloudEventsCollector.Instance),
             (415, InstanceCloudStateCollector.Instance),
             (417, FixedDriveStatsCollector.Instance),
-            (419, AgentPermissionSnapshotsCollector.Instance),
         };
 
         /* Every PostgreSQL collector must appear above. One added without a rung listed here would
