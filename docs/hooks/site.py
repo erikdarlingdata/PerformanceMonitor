@@ -124,6 +124,9 @@ def resolve(url, source, file, pages, is_html):
     suffix = hash_mark + anchor
     target = posixpath.normpath(posixpath.join(posixpath.dirname(source), path))
     name = unquote(target)
+    if source.startswith("docs/changelog/") and name not in tracked and unquote(path) in tracked:
+        # The release notes write some links from the repo root, as CHANGELOG.md does.
+        target, name = path, unquote(path)
     if name in pages:
         if is_html:  # MkDocs does not convert paths inside raw HTML.
             return pages[name].url_relative_to(file) + suffix
