@@ -229,6 +229,15 @@ public sealed class TimeSlicerBehaviourTests
         }
     }
 
+    /// <summary>#13985: with a database picked, only the Deadlocks strip is marked, because its read counts every database.</summary>
+    [Fact]
+    public void WithADatabasePicked_OnlyTheDeadlocksStripIsMarkedAsUnfiltered()
+    {
+        var scopes = Page().GetProperty("stripScopes");
+        Assert.Equal(["", "unfiltered"], scopes.GetProperty("picked").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal(["", ""], scopes.GetProperty("none").EnumerateArray().Select(e => e.GetString()).ToArray());
+    }
+
     /// <summary>A drag on the Deadlocks strip narrows the Blocking and Deadlocks grids, the deadlock graphs and the report XML to the same window.</summary>
     [Fact]
     public void DraggingABlockingStrip_NarrowsEveryBlockingAndDeadlockGrid()
