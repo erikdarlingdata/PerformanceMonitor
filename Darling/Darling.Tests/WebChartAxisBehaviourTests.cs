@@ -526,4 +526,43 @@ public sealed class WebChartAxisBehaviourTests
         Assert.True(c.GetProperty("numbers").GetInt32() > 0);
         Assert.Equal("MB", Assert.Single(c.GetProperty("captions").EnumerateArray()).GetString());
     }
+
+    private static JsonElement Pie(string name) => Run().GetProperty("pie").GetProperty(name);
+
+    /// <summary>#13995: a pie with as many rows as its Top N names the top N, in the center and as the whole of each percent. With fewer rows
+    /// it is a total.</summary>
+    [Fact]
+    public void APieCutToTopN_NamesTheTopN_AndAShorterOneSaysTotal()
+    {
+        var full = Pie("full");
+        Assert.Equal("top 4", Assert.Single(Strings(full.GetProperty("label"))));
+        Assert.All(Strings(full.GetProperty("slices")), s => Assert.EndsWith("(25% of the top 4)", s));
+
+        var shorter = Pie("short");
+        Assert.Equal("total", Assert.Single(Strings(shorter.GetProperty("label"))));
+        Assert.All(Strings(shorter.GetProperty("slices")), s => Assert.EndsWith("(50%)", s));
+    }
+
+    /// <summary>#13995: the "Other" wedge says that it pools listed rows.</summary>
+    [Fact]
+    public void ThePooledWedge_SaysItPoolsListedRows()
+    {
+        var other = Strings(Pie("pooled").GetProperty("slices")).Single(s => s.StartsWith("Other (4)", StringComparison.Ordinal));
+        Assert.EndsWith("pools 4 listed rows", other);
+    }
+
+    /// <summary>#13995: averages do not add up, so the pie draws no sum, no percent and no pooled wedge. A note counts the rows it leaves out.</summary>
+    [Fact]
+    public void APieOfAverages_DrawsNoSumAndNoPercent()
+    {
+        var pie = Pie("averages");
+        Assert.Empty(Strings(pie.GetProperty("total")));
+        Assert.Equal("top 9", Assert.Single(Strings(pie.GetProperty("label"))));
+        Assert.DoesNotContain(Strings(pie.GetProperty("slices")), s => s.Contains('%'));
+        Assert.DoesNotContain(Strings(pie.GetProperty("slices")), s => s.StartsWith("Other", StringComparison.Ordinal));
+        Assert.Equal(9, Strings(pie.GetProperty("legend")).Length);
+        Assert.Contains("9 of 12", Assert.Single(Strings(pie.GetProperty("note"))), StringComparison.Ordinal);
+        Assert.Empty(Strings(Pie("fewAverages").GetProperty("note")));
+        Assert.Equal("no total", Assert.Single(Strings(Pie("fewAverages").GetProperty("label"))));
+    }
 }

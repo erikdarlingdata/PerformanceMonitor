@@ -659,6 +659,12 @@ internal static class ComposePanelRunner
                 payload["bucket_minutes"] = compiled.BucketSeconds / 60;
             }
 
+            /* #13995: a ranked list of averages, extremes or ratios has no total, so the page draws none. */
+            if (plan.Mode == PanelMode.Ranked && !AddsUp(plan.Measure, plan.Aggregate))
+            {
+                payload["additive"] = false;
+            }
+
             /* Partial window, and says so (#1665): when the route landed on a tier whose retention cannot
                reach the window's start on a retention-active store, tell the caller instead of quietly
                returning a short slice of what they asked for. Additive — absent when the window fits.
@@ -1890,16 +1896,17 @@ internal static class ComposePanelRunner
         return extent;
     }
 
+    /// <summary>Whether values of this measure and aggregate may be summed: a sum, a count or a weighted total.</summary>
+    private static bool AddsUp(ComposeMeasure measure, ComposeAggregate aggregate) =>
+        measure.Kind == MeasureKind.Ratio
+            ? measure.RatioMode == MeasureRatioMode.WeightedSum
+            : aggregate is ComposeAggregate.Sum or ComposeAggregate.Count;
+
     /// <summary>The sentence that says the first or last point of a series of sums or counts covers only part of its bucket, because
     /// the window starts or ends inside it. Null when every point is whole, and for an average, an extreme or a ratio with a denominator.</summary>
     /// <param name="windowStart">Where the counted data starts: the window's start, or the data's own start when that is later.</param>
     internal static string? PartialBucketNote(PanelPlan plan, ComposeTimeBucket bucket, JsonArray rows, DateTime windowStart, DateTime countedTo)
     {
-        static bool AddsUp(ComposeMeasure measure, ComposeAggregate aggregate) =>
-            measure.Kind == MeasureKind.Ratio
-                ? measure.RatioMode == MeasureRatioMode.WeightedSum
-                : aggregate is ComposeAggregate.Sum or ComposeAggregate.Count;
-
         if (bucket == ComposeTimeBucket.None
             || !(AddsUp(plan.Measure, plan.Aggregate) || (plan.Overlay is { } overlay && AddsUp(overlay.Measure, overlay.Aggregate)))
             || BucketExtent(rows) is not { } extent)

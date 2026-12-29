@@ -121,5 +121,23 @@ public sealed class ComposePanelUnwatchedNoticeLiveTests
         Assert.NotNull(purged);
         Assert.Contains("The store no longer holds the rows from the time of this range", purged, StringComparison.Ordinal);
         Assert.Null((await RunAtAsync(Count, 120, end.AddDays(-15), Old)).Notice);
+
+        /* #13995: the values of a ranked list of averages do not add up, and the answer says so. A list of sums carries no such mark. */
+        async Task<JsonNode?> AdditiveAsync(string aggregate)
+        {
+            var body = new JsonObject
+            {
+                ["panel"] = JsonNode.Parse($$"""{"source":"wait_stats","measure":"wait_time_ms","aggregate":"{{aggregate}}","topN":5,"groupBy":["wait_type"],"viz":"pie"}"""),
+                ["hours"] = 1,
+            };
+            var outcome = await ComposePanelRunner.RunComposedPanelCoreAsync(
+                DarlingWebEndpoints.ComposeHost, source, body, ComposePanelRunner.ComposeClientDeadlineHeadroomSeconds,
+                remapClientTimeout: true, includeDataStartFields: false, ct, nowUtc: end);
+            Assert.NotNull(outcome.Payload);
+            return outcome.Payload!["additive"];
+        }
+
+        Assert.False((await AdditiveAsync("avg"))!.GetValue<bool>());
+        Assert.Null(await AdditiveAsync("sum"));
     }
 }

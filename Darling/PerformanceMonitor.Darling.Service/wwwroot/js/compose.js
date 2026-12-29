@@ -561,7 +561,9 @@ export function renderComposedResult(result, panelSpec, opts = {}) {
       nodes.push(renderBarChart({ items: rankedItems(rows, groupDims), formatValue: fmt, unit: axisUnit(unit), thresholds, onSelect, widthKey: widthId }));
       break;
     case "pie":
-      nodes.push(renderPieChart({ items: rankedItems(rows, groupDims), formatValue: fmt, onSelect }));
+      /* #13995: the server caps topN at 1000, and says additive:false when the values do not add up. */
+      nodes.push(renderPieChart({ items: rankedItems(rows, groupDims), formatValue: fmt, onSelect,
+        topN: Number(panelSpec.topN) > 0 ? Math.min(Number(panelSpec.topN), 1000) : null, additive: result.additive !== false }));
       break;
     case "scatter": {
       /* Two-measure scatter (#1606): x = the primary (ranked) value, y = the overlay's value2, one point
