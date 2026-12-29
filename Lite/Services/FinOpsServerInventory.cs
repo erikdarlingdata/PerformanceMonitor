@@ -79,11 +79,13 @@ internal static class FinOpsServerInventory
     /// <summary>What <see cref="BuildAsync"/> produced: the rows, and the counts behind the sentence an empty grid shows.</summary>
     /// <param name="Rows">One row per server that answered live or had a collected row, in list order.</param>
     /// <param name="ListedServers">The servers the monitor lists.</param>
-    /// <param name="UnreadableServers">The servers left out because their collected read threw after the live read failed.</param>
+    /// <param name="UnreadableIds">The ids of the servers left out because their collected read threw after the live read failed.</param>
     /// <param name="OverlayReadFailed">True when the fleet-wide overlay read threw, which marks every row
     /// <see cref="ServerPropertyRow.OverlayReadFailed"/>.</param>
-    internal sealed record InventoryBuild(List<ServerPropertyRow> Rows, int ListedServers, int UnreadableServers, bool OverlayReadFailed = false)
+    internal sealed record InventoryBuild(List<ServerPropertyRow> Rows, int ListedServers, HashSet<string> UnreadableIds, bool OverlayReadFailed = false)
     {
+        public int UnreadableServers => UnreadableIds.Count;
+
         /// <summary>The sentence under the grid when it has no row, or null when it has rows.</summary>
         public string? EmptyText => Rows.Count == 0 ? FinOpsServerInventory.EmptyText(ListedServers, UnreadableServers) : null;
     }
@@ -121,7 +123,7 @@ internal static class FinOpsServerInventory
             {
                 AppLogger.Error("FinOps", $"Failed to query {server.DisplayName}: {ex.Message}", ex);
                 var (lastKnown, readFailed) = await ReadLastKnownAsync(server, readCollected, ex, readStatus?.Invoke(server));
-                if (lastKnown == null) return (Row: (ServerPropertyRow?)null, ReadFailed: readFailed);
+                if (lastKnown == null) return (Row: (ServerPropertyRow?)null, UnreadableId: readFailed ? server.Id : null);
                 item = lastKnown;
             }
 
@@ -140,14 +142,14 @@ internal static class FinOpsServerInventory
             item.OverlayReadFailed = overlayReadFailed;
             ApplyCollectedMetrics(item, server, fleetMetrics);
 
-            return (Row: item, ReadFailed: false);
+            return (Row: item, UnreadableId: (string?)null);
         });
 
         var results = await Task.WhenAll(tasks);
         return new InventoryBuild(
             results.Where(r => r.Row != null).Select(r => r.Row!).ToList(),
             ListedServers: results.Length,
-            UnreadableServers: results.Count(r => r.ReadFailed),
+            UnreadableIds: results.Where(r => r.UnreadableId != null).Select(r => r.UnreadableId!).ToHashSet(),
             OverlayReadFailed: overlayReadFailed);
     }
 

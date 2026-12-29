@@ -1029,7 +1029,8 @@ public sealed class FinOpsFailedReadTests
         await ReadsEndAsync(tab);
     });
 
-    /// <summary>#13996: the answer of a load that began before a server was removed does not list that server, whether its page is open or not.</summary>
+    /// <summary>#13996: the answer of a load that began before a server was removed does not list that server, whether its page is open or not.
+    /// Nor does it list a server whose host changed meanwhile: the row is the old host's.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1043,6 +1044,20 @@ public sealed class FinOpsFailedReadTests
         await ReadsEndAsync(tab);
         Assert.Equal(["two"], InventoryNames(tab));
         Assert.Equal("1 server", ((TextBlock)tab.FindName("ServerInventoryCountIndicator")).Text);
+        if (open) return;
+
+        var refresh = StartUpInventoryLoad(tab, forceRefresh: true);
+        var moved = servers[1].CopyForEdit();
+        moved.ServerName = servers[2].ServerName;
+        manager.UpdateServer(moved);
+        tab.RefreshServerList();
+        await refresh;
+        await ReadsEndAsync(tab);
+        Assert.Empty(InventoryNames(tab));
+
+        OpenPageOf(tab, "ServerInventoryDataGrid");
+        await ReadsEndAsync(tab);
+        Assert.Equal(["two"], InventoryNames(tab));
     });
 
     /// <summary>#13996: with the last server removed the inventory is empty at once and says that nothing is collected.</summary>
@@ -1066,8 +1081,8 @@ public sealed class FinOpsFailedReadTests
         Assert.Equal("", ((TextBlock)tab.FindName("ServerInventoryCountIndicator")).Text);
     });
 
-    private static Task StartUpInventoryLoad(FinOpsTab tab) =>
-        (Task)typeof(FinOpsTab).GetMethod("LoadServerInventoryAsync", Private)!.Invoke(tab, [false])!;
+    private static Task StartUpInventoryLoad(FinOpsTab tab, bool forceRefresh = false) =>
+        (Task)typeof(FinOpsTab).GetMethod("LoadServerInventoryAsync", Private)!.Invoke(tab, [forceRefresh])!;
 
     private static int InventoryLoads(FinOpsTab tab) => LoadsStarted(tab)["LoadServerInventoryAsync"];
 

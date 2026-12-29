@@ -1328,7 +1328,8 @@ public partial class FinOpsTab : UserControl
 
         try
         {
-            var servers = _serverManager.GetAllServers();
+            /* Copies: an edit during the load changes the manager's own object, and the old host's answer would get the new host's name. */
+            var servers = _serverManager.GetAllServers().Select(server => server.CopyForEdit()).ToList();
             _inventoryConnections = InventoryConnectionsOf(servers);
 
             /* #4227: ONE fleet round trip for every server's DuckDB-collected metrics, not one per server
@@ -1378,7 +1379,7 @@ public partial class FinOpsTab : UserControl
             _serverInventoryCache = data;
             _serverInventoryCacheTime = DateTime.Now;
             /* With no row left, every server that is still listed is one this load could not read. */
-            BindServerInventory(data, FinOpsServerInventory.EmptyText(listed.Count, Math.Min(build.UnreadableServers, listed.Count)));
+            BindServerInventory(data, FinOpsServerInventory.EmptyText(listed.Count, listed.Count(server => build.UnreadableIds.Contains(server.Id))));
         }
         catch (Exception) when (ReadScope.IsCancelled)
         {
