@@ -75,9 +75,9 @@ internal interface IGateHost
 /// investigations arm (its setting, a usable token and the writes setting off); anything else is an unknown tool.
 /// </para>
 /// <para>
-/// The apps differ by intent in two places, each written once below: <see cref="TokenInForce"/> (Lite's tokenless setting
-/// ignores a stored token, Darling's applies only when no token is stored) and <see cref="Registers"/> (the investigations
-/// arm serves 2 tools in Lite and 21 in Darling, the 4 mute rule writes among them in Darling only).
+/// Each intended difference between the apps is written once below, marked INTENDED DIFFERENCE: <see cref="TokenInForce"/>
+/// (a stored token beside the tokenless setting), <see cref="Registers"/> (tools one app lacks), and in <see cref="Expected"/>
+/// the mute rule writes under the investigations arm and the switch the agent identity tools sit behind.
 /// </para>
 /// </summary>
 internal static class McpGateParityMatrix
@@ -97,7 +97,8 @@ internal static class McpGateParityMatrix
     internal static readonly string[] SharedReads =
     {
         "analyze_plan_xml", "analyze_procedure_plan", "analyze_query_plan", "analyze_query_store_plan", "analyze_server", "analyze_window",
-        "audit_config", "compare_analysis", "find_database", "find_hotspots", "find_tools", "get_active_queries", "get_alert_history", "get_alert_settings",
+        "audit_config", "compare_analysis", "find_database", "find_hotspots", "find_tools", "get_active_queries",
+        "get_agent_permission_changes", "get_agent_permissions", "get_alert_history", "get_alert_settings",
         "get_analysis_facts", "get_analysis_findings", "get_blocked_process_xml", "get_blocking_stats", "get_blocking_trend",
         "get_client_timeouts", "get_collection_health", "get_collection_log", "get_collector_schedules", "get_cpu_by_database", "get_cpu_scheduler_pressure",
         "get_cpu_utilization", "get_current_waits_trend", "get_daily_summary", "get_daily_summary_range", "get_database_config",
@@ -140,6 +141,14 @@ internal static class McpGateParityMatrix
     /// <c>McpWritePolicy.IsServed</c> does the same. Darling also has <c>set_server_action</c> in this set: Lite has no such tool, so it is not a matrix name.</summary>
     internal static readonly string[] SharedServerAdminTools = { "add_servers", "remove_server", "edit_server" };
 
+    /// <summary>The agent identity reads (#14085): plain reads in Lite, server admin tools in Darling
+    /// (docs/trust-boundaries.md). The difference is written once, in <see cref="Expected"/>.</summary>
+    internal static readonly string[] SharedAgentIdentityReads = { "list_agent_identities", "suggest_agent_identities" };
+
+    /// <summary>The agent identity mark and its undo (#14085): served under the writes arm in Lite and the server-admin arm in
+    /// Darling. The difference is written once, in <see cref="Expected"/>.</summary>
+    internal static readonly string[] SharedAgentIdentityWrites = { "mark_agent_identity", "unmark_agent_identity" };
+
     /// <summary>The investigation state tools both apps register: served only under the investigations arm.</summary>
     internal static readonly string[] SharedInvestigationTools =
     {
@@ -177,6 +186,8 @@ internal static class McpGateParityMatrix
     internal static readonly string[] Tools = SharedReads
         .Concat(SharedWrites)
         .Concat(SharedServerAdminTools)
+        .Concat(SharedAgentIdentityReads)
+        .Concat(SharedAgentIdentityWrites)
         .Concat(SharedMuteRuleWrites)
         .Concat(SharedInvestigationTools)
         .Concat(DarlingInvestigationArmTools)
@@ -360,6 +371,11 @@ internal static class McpGateParityMatrix
         else if (SharedServerAdminTools.Contains(tool))
         {
             served = serverAdmin;
+        }
+        else if (SharedAgentIdentityReads.Contains(tool) || SharedAgentIdentityWrites.Contains(tool))
+        {
+            /* INTENDED DIFFERENCE: Darling puts all four behind the server-admin switch. Lite serves the reads to every admitted request. */
+            served = app == GateApp.Darling ? serverAdmin : writes || SharedAgentIdentityReads.Contains(tool);
         }
         else if (SharedMuteRuleWrites.Contains(tool))
         {

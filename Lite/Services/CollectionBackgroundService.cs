@@ -1267,6 +1267,14 @@ public class CollectionBackgroundService : BackgroundService
             () => data.PurgeOldQueryTagSightingsAsync(),
             () => _lastDismissedAlertsCleanupTime = DateTime.UtcNow,
             _logger);
+        try
+        {
+            await new AgentIdentityStore(_duckDb).PurgeOldChangesAsync(DateTime.UtcNow);
+        }
+        catch (Exception ex)
+        {
+            LogPurgeFailure(_logger, ex, "Agent permission change cleanup", "nothing was purged and the next daily sweep retries");
+        }
     }
 
     /// <summary>

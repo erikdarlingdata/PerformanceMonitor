@@ -264,7 +264,10 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         $"INSERT INTO investigation_report_corrections (correction_id, report_id, corrected_at, agent_id, text) VALUES (1, 1, {Ts(T2)}, 'agent-a', 'the chain was the nightly job')",
         $"INSERT INTO investigation_journal (journal_id, event_time, request_id, server_id, event, actor, once_key) VALUES (1, {Ts(T1)}, '{Request}', 7, 'claimed', 'agent:agent-a', 'claimed:{Request}')",
         $"INSERT INTO investigation_notes (note_id, server_id, note_text, author, source_request_id, state, created_at, expires_at, decided_at, decided_by) VALUES (1, 7, 'the nightly ETL holds this lock', 'agent:agent-a', '{Request}', 'approved', {Ts(T2)}, {Ts(T3)}, {Ts(T3)}, 'person:admin')",
-        $"INSERT INTO agent_environment_profiles (profile_id, scope_server_id, profile_text, modified_at) VALUES (1, 7, 'a reporting server', {Ts(T3)})"
+        $"INSERT INTO agent_environment_profiles (profile_id, scope_server_id, profile_text, modified_at) VALUES (1, 7, 'a reporting server', {Ts(T3)})",
+        "INSERT INTO agent_identities (identity_id, principal_name, sid, kind, marked_by, marked_at) VALUES (1, 'agent', unhex('01AB'), 'login', 'dba', " + Ts(T1) + ")",
+        $"INSERT INTO agent_permission_changes VALUES (1, 7, 'srv', 1, 'agent', 'login', 'appeared', 'server_role', '', '', '', '', '', 'sysadmin', '', NULL, {Ts(T1)}, {Ts(T2)})",
+        $"INSERT INTO agent_alert_marks VALUES (7, 'admin:1', {Ts(T2)})"
     ];
 
     /// <summary>#5820: the six investigation tables (and the report corrections table, #10245) survive a size-triggered reset the way the route table does, through
@@ -283,6 +286,9 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         Assert.Equal(1, await CountAsync($"SELECT COUNT(*) FROM investigation_journal WHERE once_key = 'claimed:{Request}'"));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM investigation_notes WHERE state = 'approved' AND decided_by = 'person:admin'"));
         Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM agent_environment_profiles WHERE scope_server_id = 7"));
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM agent_identities WHERE identity_id = 1 AND hex(sid) = '01AB'"));
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM agent_permission_changes WHERE object_name = 'sysadmin' AND announced_at IS NOT NULL"));
+        Assert.Equal(1, await CountAsync("SELECT COUNT(*) FROM agent_alert_marks WHERE mark_key = 'admin:1'"));
 
         var read = await new DuckDbInvestigationStore(_duckDb).ReadReportsAsync(
             Guid.Parse(Request), null, DateTime.MinValue, 10, 10, TestContext.Current.CancellationToken);
@@ -315,7 +321,8 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         "config_incident_occurrences", "config_alert_persistence_state", "config_database_state_expected",
         "collector_state", "analysis_muted", "server_tags", "server_tag_map", "notification_routes",
         "investigation_requests", "investigation_request_alerts", "investigation_reports", "investigation_journal",
-        "investigation_notes", "agent_environment_profiles"
+        "investigation_notes", "agent_environment_profiles",
+        "agent_identities", "agent_permission_changes", "agent_alert_marks"
     ];
 
     /// <summary>Rows seeded per preserved table; two in the two tables the pins also count by value.</summary>
@@ -337,7 +344,10 @@ public sealed class ArchiveResetRestoresStateTests : IDisposable
         ["investigation_reports"] = 1,
         ["investigation_journal"] = 1,
         ["investigation_notes"] = 1,
-        ["agent_environment_profiles"] = 1
+        ["agent_environment_profiles"] = 1,
+        ["agent_identities"] = 1,
+        ["agent_permission_changes"] = 1,
+        ["agent_alert_marks"] = 1
     };
 
     private Task SeedAllPreservedTablesAsync() => SeedAsync(
