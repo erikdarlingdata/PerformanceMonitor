@@ -122,7 +122,8 @@ const DAG_COLUMNS = [
 ];
 
 /* The table rows for the API's distributed_ags, or [] when there are none. */
-export function dagLinkRows(d, fleetCards, nameOf = sharedNames(fleetCards)) {
+export function dagLinkRows(d, fleetCards, nameOf) {
+  const shownName = nameOf || sharedNames(fleetCards);
   const dags = (d && Array.isArray(d.distributed_ags) && d.distributed_ags) || [];
   return dags.map((v) => ({
     dag_name: v.dag_name,
@@ -136,7 +137,7 @@ export function dagLinkRows(d, fleetCards, nameOf = sharedNames(fleetCards)) {
     worst_lag: v.worst_secondary_lag_seconds,
     database_count: v.database_count,
     last_commit: v.latest_commit_time,
-    reported_by: nameOf(v.server_name, displayNameFor(fleetCards, v.server_name)),
+    reported_by: shownName(v.server_name, displayNameFor(fleetCards, v.server_name)),
     severity: v.severity,
     is_stale: v.is_stale,
   }));
@@ -275,12 +276,13 @@ export function primaryNote(g) {
 
 /* Whose view this is, and how fresh. The two collector sweeps land independently, so the database grain gets its
    own "as of" whenever it differs from the replica grain. */
-export function viewSubtitle(g, fleetCards, nameOf = sharedNames(fleetCards)) {
+export function viewSubtitle(g, fleetCards, nameOf) {
+  const shownName = nameOf || sharedNames(fleetCards);
   /* #5489: a group past the fleet's offline mark is a memory of the last snapshot, not a current status — say
      so ahead of the "as reported by" line, which keeps the time the snapshot was taken. */
   let text =
     (g.is_stale ? "Stale: no current data. " : "") +
-    "As reported by " + nameOf(g.server_name, displayNameFor(fleetCards, g.server_name)) + ", " + (g.is_stale ? "last collected " : "collected ") + relTime(g.collection_time);
+    "As reported by " + shownName(g.server_name, displayNameFor(fleetCards, g.server_name)) + ", " + (g.is_stale ? "last collected " : "collected ") + relTime(g.collection_time);
   if (g.database_collection_time && g.database_collection_time !== g.collection_time) {
     text += ", databases " + relTime(g.database_collection_time);
   }
