@@ -32,6 +32,11 @@ public static class CollectorWatchRules
     public const string PartReadRunPredicateSql =
         "(status = 'SUCCESS' AND COALESCE(error_message, '') LIKE '%[" + PartReadMark + "]%')";
 
+    /// <summary>A good run after which its source still holds events that no run has read (#14164). A later good run without the mark has read
+    /// them all. Reads <c>status</c> and <c>error_message</c>.</summary>
+    public const string BehindRunPredicateSql =
+        "(status = 'SUCCESS' AND COALESCE(error_message, '') LIKE '%" + AgentActivityCollector.HasMoreMeasurement + "=1%')";
+
     /// <summary>How Lite's logged message starts when a capture session could not be created or started, before the session's kind.</summary>
     public const string SessionEnsureFailed = "Failed to ensure ";
 

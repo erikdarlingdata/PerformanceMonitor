@@ -53,6 +53,9 @@ public sealed partial class AgentActivityCollector : CollectorDefinitionBase<Age
     /// <summary>The count of events the running session has dropped since it started.</summary>
     public const string DroppedEventsMeasurement = "dropped_events_since_session_start";
 
+    /// <summary>Set on a run that ends while the session's files hold events that no read has reached (#14164).</summary>
+    public const string HasMoreMeasurement = "agent_events_not_read_yet";
+
     /// <summary>The most events one run reads. More than one 4096 KB session's buffer can hold, so a full read always finishes a buffer.</summary>
     public const int MaxEventsPerRun = 10_000;
 
@@ -234,11 +237,13 @@ WHERE 1 = 0;";
         Bookmark? current = null;
         var rowsBeforeCurrent = 0;
         var events = 0;
+        AgentActivityLeft? left = null;
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var replica = context.AgentActivityReplicas.Current;
-        if (Bookmark.Parse(replica.Bookmark) is { } start)
+        var start = Bookmark.Parse(replica.Bookmark);
+        if (start is { } resumed)
         {
-            files.Add(start.File);
+            files.Add(resumed.File);
         }
 
         IReadOnlyList<AgentLogin> logins = context.AgentLogins;
@@ -271,9 +276,12 @@ WHERE 1 = 0;";
                     files.Add(position.File);
                 }
 
-                /* A read that did not resume can return events an earlier one stored. */
-                var row = Parse(reader.GetString(2), time => LoginsAt(position.File, time), scrub.Text);
-                if (row is not null && (reader.GetBoolean(3) || replica.NewestEvent is not { } stored || row.EventTime > stored))
+                /* A read that did not resume can return events an earlier one stored. In a second read the store's own rows tell. */
+                var row = Parse(
+                    reader.GetString(2), time => LoginsAt(position.File, time), scrub.Text,
+                    onStoredElsewhere: () => left ??= replica.Left ?? new((finished ?? start)?.ToString(), string.Empty, []));
+                if (row is not null
+                    && (reader.GetBoolean(3) || replica.RereadTo is not null || replica.NewestEvent is not { } stored || row.EventTime > stored))
                 {
                     rows.Add(row);
                 }
@@ -282,7 +290,8 @@ WHERE 1 = 0;";
         while (await reader.NextResultAsync(cancellationToken));
 
         /* The cap can stop inside a buffer, and a bookmark skips whole buffers, so the next run reads that buffer from its start. */
-        if (events >= MaxEventsPerRun && finished is not null)
+        var hasMore = events >= MaxEventsPerRun;
+        if (hasMore && finished is not null)
         {
             rows.RemoveRange(rowsBeforeCurrent, rows.Count - rowsBeforeCurrent);
             current = finished;
@@ -294,14 +303,27 @@ WHERE 1 = 0;";
             {
                 Bookmark = reached.ToString(),
                 Periods = AgentLoginPeriod.From(replica.Periods, reached.File, files),
+                Left = left is null ? replica.Left
+                    : left with { To = reached.ToString(), ServerIds = left.ServerIds.Union(context.AgentActivityReaders).ToList() },
+                HasMore = hasMore,
             });
+        }
+        else if (replica.HasMore)
+        {
+            StageReplica(context, replica with { HasMore = false });
+        }
+
+        if (context.AgentActivityReplicas.HasMore)
+        {
+            context.Measure(HasMoreMeasurement, 1);
         }
 
         return rows;
     }
 
     /// <summary>One event as a row, or null for a connection pool reset, a login with no mark and one that another registration stores.</summary>
-    public static Row? Parse(string eventXml, Func<DateTime, IReadOnlyList<AgentLogin>> loginsAt, Func<string, string?> scrub)
+    public static Row? Parse(
+        string eventXml, Func<DateTime, IReadOnlyList<AgentLogin>> loginsAt, Func<string, string?> scrub, Action? onStoredElsewhere = null)
     {
         ArgumentNullException.ThrowIfNull(loginsAt);
         ArgumentNullException.ThrowIfNull(scrub);
@@ -324,8 +346,14 @@ WHERE 1 = 0;";
         var logins = loginsAt(eventTime);
         var login = logins.FirstOrDefault(l => string.Equals(l.LoginName, loginName, StringComparison.Ordinal))
             ?? logins.FirstOrDefault(l => string.Equals(l.LoginName, loginName, StringComparison.OrdinalIgnoreCase));
-        if (login is null or { StoredElsewhere: true } || string.Equals(objectName, PoolReset, StringComparison.OrdinalIgnoreCase))
+        if (login is null || string.Equals(objectName, PoolReset, StringComparison.OrdinalIgnoreCase))
         {
+            return null;
+        }
+
+        if (login.StoredElsewhere)
+        {
+            onStoredElsewhere?.Invoke();
             return null;
         }
 
