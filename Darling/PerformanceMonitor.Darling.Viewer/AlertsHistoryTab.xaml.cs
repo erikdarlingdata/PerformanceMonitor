@@ -39,8 +39,8 @@ public partial class AlertsHistoryTab : UserControl
 
     private ViewerDataService? _dataService;
 
-    /// <summary>The registered servers' addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
-    internal Func<IReadOnlyDictionary<int, string>>? ServerAddresses { get; set; }
+    /// <summary>The registered servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
     private DataGridFilterManager<ViewerAlertRow>? _filterManager;
     private Popup? _filterPopup;
     private ColumnFilterPopup? _filterPopupContent;
@@ -297,7 +297,7 @@ public partial class AlertsHistoryTab : UserControl
             offered,
             [],
             alerts.Select(a => new JobHistoryFilterChoices.ServerChoice(a.ServerId, a.ServerName ?? string.Empty)));
-        return (servers, JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke()));
+        return (servers, JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke()));
     }
 
     /// <summary>

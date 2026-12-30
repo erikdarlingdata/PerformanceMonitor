@@ -29,8 +29,8 @@ public partial class JobHistoryTab : UserControl
 {
     private ViewerDataService? _dataService;
 
-    /// <summary>The registered servers' addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
-    internal Func<IReadOnlyDictionary<int, string>>? ServerAddresses { get; set; }
+    /// <summary>The registered servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
     private DataGridFilterManager<ViewerJobHistoryRow>? _filterManager;
     private readonly PerformanceMonitor.Ui.ScopedLoadGenerations _loads = new();
     private Popup? _filterPopup;
@@ -649,7 +649,7 @@ public partial class JobHistoryTab : UserControl
             .ToList();
 
         /* The item keeps the plain name in DataContext, because the next read merges by it. */
-        var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke());
         var labelById = servers.Zip(labels).ToDictionary(p => p.First.ServerId, p => p.Second);
         var relabelled = false;
         foreach (var row in rows)

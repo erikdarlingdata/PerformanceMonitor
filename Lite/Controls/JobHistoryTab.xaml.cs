@@ -37,8 +37,8 @@ public partial class JobHistoryTab : UserControl
     /// alone name the servers.</summary>
     internal Func<IReadOnlyDictionary<int, string>>? OfferedServers { get; set; }
 
-    /// <summary>The configured servers' addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
-    internal Func<IReadOnlyDictionary<int, string>>? ServerAddresses { get; set; }
+    /// <summary>The configured servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
     private Func<IReadOnlyDictionary<int, ServerClock>>? _openTabClocks;
     private DataGridFilterManager<JobHistoryRow>? _filterManager;
     private readonly ScopedLoadGenerations _loads = new();
@@ -653,7 +653,7 @@ public partial class JobHistoryTab : UserControl
             .ToList();
 
         /* The item keeps the plain name in DataContext, because the next read merges by it. */
-        var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke());
 
         /* A row whose own name is not the choice's name keeps its own. */
         var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);

@@ -50,8 +50,8 @@ public partial class AlertsHistoryTab : UserControl
     /* #4766: the clock of the open server tab for a server id, or null when that server has no tab open. */
     private Func<int, ServerClock?> _openTabClock = _ => null;
 
-    /// <summary>The configured servers' addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
-    internal Func<IReadOnlyDictionary<int, string>>? ServerAddresses { get; set; }
+    /// <summary>The configured servers' names and addresses by server id, for a name that two servers share (#14110). Set by the shell.</summary>
+    internal Func<IReadOnlyDictionary<int, (string Name, string Address)>>? RegisteredServers { get; set; }
 
     public MuteRuleService? MuteRuleService { get; set; }
 
@@ -333,7 +333,7 @@ public partial class AlertsHistoryTab : UserControl
             alerts.Select(a => new JobHistoryFilterChoices.ServerChoice(a.ServerId, a.ServerName ?? string.Empty)));
 
         /* The item keeps the plain name in DataContext, because the next read merges by it. */
-        var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
+        var labels = JobHistoryFilterChoices.ServerLabels(servers, RegisteredServers?.Invoke());
 
         /* A row whose own name is not the choice's name keeps its own. */
         var labelOf = servers.Zip(labels).ToDictionary(p => p.First, p => p.Second);

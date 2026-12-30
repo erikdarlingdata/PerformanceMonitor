@@ -30,7 +30,8 @@ public sealed class SharedServerNameTests
     private const string AddressA = "sql-a.example.com";
     private const string AddressB = "sql-b.example.com";
 
-    private static readonly Dictionary<int, string> Addresses = new() { [1] = AddressA, [2] = AddressB, [3] = "sql-c.example.com" };
+    private static readonly Dictionary<int, (string, string)> Registered = new()
+        { [1] = (Shared, AddressA), [2] = (Shared, AddressB), [3] = ("Billing", "sql-c.example.com") };
 
     private static DataGridTextColumn ServerColumn(DataGrid grid) => grid.Columns.OfType<DataGridTextColumn>().Single(c =>
         c.Header is StackPanel panel && panel.Children.OfType<TextBlock>().Any(t => t.Text == "Server"));
@@ -53,7 +54,7 @@ public sealed class SharedServerNameTests
         StaTestThread.Run(() =>
         {
             static AlertHistoryRow Row(int id, string name) => new() { ServerId = id, ServerName = name, MetricName = "CPU" };
-            var tab = new AlertsHistoryTab { ServerAddresses = () => Addresses };
+            var tab = new AlertsHistoryTab { RegisteredServers = () => Registered };
             tab.Initialize(null!, _ => null);
             /* Server 1 also has a row under another name, and server 4 is not in the server list. */
             List<AlertHistoryRow> rows = [Row(1, "old-name"), Row(1, Shared), Row(2, Shared), Row(3, "Billing"), Row(4, Shared)];
@@ -75,7 +76,7 @@ public sealed class SharedServerNameTests
         {
             static JobHistoryRow Row(int id, string name) => new() { ServerId = id, ServerName = name, JobName = "Nightly" };
             var names = new Dictionary<int, string> { [1] = Shared, [2] = Shared, [3] = "Billing" };
-            var tab = new JobHistoryTab { ServerAddresses = () => Addresses, OfferedServers = () => names };
+            var tab = new JobHistoryTab { RegisteredServers = () => Registered, OfferedServers = () => names };
             tab.Initialize(null!, () => names);
             /* Server 2 has no run here, and its name still makes server 1's a shared one. */
             List<JobHistoryRow> rows = [Row(1, AddressA), Row(3, "sql-c.example.com"), Row(4, "removed.example.com")];

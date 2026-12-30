@@ -63,27 +63,29 @@ public sealed class ViewerPickerNamesTests
     [InlineData(true)]
     public void HistoryRows_ShowTheAddressOfASharedName_AndTheColumnFilterFindsIt(bool jobs) => StaTestThread.Run(() =>
     {
-        var addresses = new Dictionary<int, string> { [1] = "sql-a.example.com", [2] = "sql-b.example.com", [3] = "sql-c.example.com" };
         string[] names = ["Sales Reporting", "Sales Reporting", "Billing"];
+        var registered = new Dictionary<int, (string, string)> { [1] = (names[0], "sql-a.example.com"), [3] = (names[2], "sql-c.example.com") };
         var service = new ViewerDataService(FastFailingStore.Endpoint + ";Username=nobody;Database=nothing;Timeout=3;Pooling=false");
         DataGrid grid;
         Action<ColumnFilterState> filter;
         if (jobs)
         {
-            var tab = new JobHistoryTab { ServerAddresses = () => addresses };
+            var tab = new JobHistoryTab { RegisteredServers = () => registered };
             tab.Initialize(service);
             grid = tab.JobHistoryDataGrid;
             filter = f => tab.FilterPopup_FilterApplied(null, new FilterAppliedEventArgs { FilterState = f });
             var rows = new[] { 1, 3 }.Select(id => new ViewerJobHistoryRow { ServerId = id, ServerName = names[id - 1], JobName = "nightly" }).ToList();
             tab.BindRows(rows);
             Assert.Equal(["Sales Reporting", "Billing"], Shown(grid));
+            registered[2] = (names[1], "sql-b.example.com");
             tab.ApplyChoices(new([.. names.Select((n, i) => new JobHistoryFilterChoices.ServerChoice(i + 1, n))],
                 new HashSet<int>(), new Dictionary<int, string>()), null, rows);
             Assert.Equal(["Sales Reporting", "Billing"], rows.Select(r => r.ServerName));
         }
         else
         {
-            var tab = new AlertsHistoryTab { ServerAddresses = () => addresses };
+            var tab = new AlertsHistoryTab { RegisteredServers = () => registered };
+            registered[2] = (names[1], "sql-b.example.com");
             tab.Initialize(service);
             grid = tab.AlertsDataGrid;
             filter = f => tab.FilterPopup_FilterApplied(null, new FilterAppliedEventArgs { FilterState = f });
