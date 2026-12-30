@@ -29,6 +29,7 @@ namespace Darling.Tests;
 /// operator token and one agent token: each token's <c>tools/list</c> is its own set, and a call outside the set fails as an unknown
 /// tool. The unit cases cover the start checks, the constant-time match, the legacy single token and the log identity.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingMcpNamedTokenTests
 {
     private const string OperatorToken = "operator-token-value-aaaaaaaaaaaa-1";

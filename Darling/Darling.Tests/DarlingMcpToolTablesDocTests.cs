@@ -20,6 +20,7 @@ namespace Darling.Tests;
 /// read as data: its three tool tables, one row per tool. A tool that changes something (a write or an investigation tool) is in the third
 /// table and every other tool is in one of the first two, so the doc and the write policy cannot disagree about which tools write.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingMcpToolTablesDocTests
 {
     private const string ReadTable = "Tools that read collected data";

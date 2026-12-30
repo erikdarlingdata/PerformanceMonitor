@@ -22,6 +22,7 @@ namespace Darling.Tests;
 /// #8572, the three classes the field re-check still found: unrounded floats in a reply, a count of four digits or more written without its
 /// separators inside a sentence, and a tracker number in reader text. Each test calls the code that builds the text and asserts on what a reader gets.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpReplyTextRestTests
 {
     [Fact]

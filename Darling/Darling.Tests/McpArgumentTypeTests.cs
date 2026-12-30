@@ -23,6 +23,7 @@ namespace Darling.Tests;
 /// <see cref="McpArgumentTypeRows"/> pins both halves: the binder on its own reads or rejects the value as the row
 /// says, and the guard refuses exactly the values the binder rejects, by a message that names the argument.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpArgumentTypeTests : IClassFixture<McpArgumentTypeTests.Hosts>
 {
     /// <summary>The two in-process servers every row shares: one with the guard in, one with it left out.</summary>

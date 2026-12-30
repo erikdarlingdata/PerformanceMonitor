@@ -21,6 +21,7 @@ namespace PerformanceMonitorLite.Tests;
 /// interface. A red-watch confirmed this fails against the pre-#3898-Phase-2 instructions (52,942 characters,
 /// with the old per-family table headings present).
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpInstructionsBudgetTests
 {
     /* The rule for this ceiling (#5944). The instructions text is sent to every MCP client at the start of every session,

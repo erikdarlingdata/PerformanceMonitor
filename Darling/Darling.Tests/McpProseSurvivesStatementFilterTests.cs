@@ -25,6 +25,7 @@ namespace Darling.Tests;
 /// key: a note can quote collected text, and the sweep is the one choke point the design relies on, so the last
 /// test holds the other direction too.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class McpProseSurvivesStatementFilterTests
 {
     /// <summary>Every served tool's guide tail, discovered from the served list and not a hand-kept roster, comes
