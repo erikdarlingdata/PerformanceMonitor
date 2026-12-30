@@ -2424,12 +2424,18 @@ public partial class MainWindow : Window
         }
     }
 
-    /* #5904: the read-only investigations panel. Modeless, so it can stay open beside the servers; it reads through the
+    /* #5904: the investigations panel. Modeless, so it can stay open beside the servers; it reads through the
        store at Full, as the operator's own window (mcp.dataDetail masks agents over MCP only, so _mcpDataDetail is not used here). */
     private void InvestigationsButton_Click(object sender, RoutedEventArgs e)
     {
         var reader = new PerformanceMonitorLite.Investigations.InvestigationPanelReader(InvestigationStore);
-        new PerformanceMonitorLite.Windows.InvestigationsWindow(reader) { Owner = this }.Show();
+        var agentIdentities = _dataService is { } dataService
+            ? new PerformanceMonitorLite.Windows.AgentIdentitiesViewModel(
+                new Database.AgentIdentityStore(_databaseInitializer),
+                () => AgentIdentityServers.CoveredAsync(_serverManager, dataService),
+                () => AgentIdentityServers.Names(_serverManager))
+            : null;
+        new PerformanceMonitorLite.Windows.InvestigationsWindow(reader, agentIdentities) { Owner = this }.Show();
     }
 
     private async void ManageTagsButton_Click(object sender, RoutedEventArgs e)

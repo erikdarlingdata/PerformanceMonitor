@@ -97,6 +97,10 @@ internal static class McpWritePolicy
 
         /* #9639: the alert-settings update, Darling's twin. get_alert_settings is a read. */
         "update_alert_settings",
+
+        /* #14085: the agent identity mark and its undo. list_agent_identities and suggest_agent_identities are reads. */
+        "mark_agent_identity",
+        "unmark_agent_identity",
     };
 
     /// <summary>A write, a server administration tool included (every one is also in <see cref="WriteTools"/>).</summary>

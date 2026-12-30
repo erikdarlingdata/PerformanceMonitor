@@ -80,6 +80,8 @@ A named token has the role `reader`, `operator` or `agent`. An unknown role is `
 
 In Darling, `get_agent_permissions` and `get_agent_permission_changes` are reads behind no flag. Any token that can read can call them, and so can a tokenless loopback client. They show the names of the marked logins and users, their grants, and the databases, schemas and objects those grants name. A login's `sid` is shown too. They show no password. Marking an identity still needs `allowServerAdmin`.
 
+In Lite, the same two reads, `list_agent_identities` and `suggest_agent_identities` are behind no flag. Marking and unmarking an identity over MCP needs `mcp_allow_writes`.
+
 The web Agent Identities tab shows the same data to every seat that is not limited to server tags. A seat limited to server tags is refused.
 
 Custom views and custom alert rules are JSON specifications, not SQL. Every source, measure, filter and dimension is resolved against the measure catalog, and every filter value is a bound parameter. A panel runs in a read-only transaction on the `web` or `mcp` role, under that role's statement timeout, and reaches only the `collect` tables.

@@ -363,6 +363,9 @@ public sealed class McpHostService : BackgroundService
             /* #9640: add_servers and remove_server, Darling's twins, served only with mcp_allow_server_admin as well as mcp_allow_writes. */
             .WithGeminiCompatibleTools<McpServerRegistryTools>()
             .WithGeminiCompatibleTools<McpHealthParserTools>()
+            /* #14085: the agent identity marks, what they hold and how it changed. */
+            .WithGeminiCompatibleTools<McpAgentIdentityTools>()
+            .WithGeminiCompatibleTools<McpAgentPermissionTools>()
             .WithGeminiCompatibleTools<McpAnalysisTools>()
             /* #3898 D1: get_tool_guide serves the reading guides tools/list leaves out (the tails split off
                at McpToolGuide.Marker in WithGeminiCompatibleTools) and the cross-tool topics. Darling twin:

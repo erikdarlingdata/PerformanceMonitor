@@ -31,7 +31,7 @@ internal sealed record StoredAgentChange(long ChangeId, long IdentityId, string 
 /// v97 (#14085), the twin of Darling's <c>AgentIdentityTables</c>: the marked agent identities, the grants that appeared or vanished
 /// between two captures, and when each standing alert last went out. The captures are a generated collector table.
 /// </summary>
-internal sealed class AgentIdentityStore(DuckDbInitializer db)
+internal sealed partial class AgentIdentityStore(DuckDbInitializer db)
 {
     /// <summary>The <c>agent_alert_marks</c> key of a login already recorded is this and the login's name.</summary>
     internal const string LoginMarkPrefix = "login:";
@@ -59,6 +59,7 @@ internal sealed class AgentIdentityStore(DuckDbInitializer db)
         }
 
         using var writeLock = db.AcquireWriteLock();
+        PreservedTableRestore.ThrowIfRestorePending(db.ArchivePath, "agent_identities");
         using var connection = db.CreateConnection();
         await connection.OpenAsync();
         object? existing;
@@ -92,6 +93,7 @@ AND   (kind = 'login' OR hex(sid) = $4)", serverId, kind, principalName, sid is 
     internal async Task<bool> UnmarkAsync(long identityId)
     {
         using var writeLock = db.AcquireWriteLock();
+        PreservedTableRestore.ThrowIfRestorePending(db.ArchivePath, "agent_identities");
         using var connection = db.CreateConnection();
         await connection.OpenAsync();
         using var command = Command(connection, "DELETE FROM agent_identities WHERE identity_id = $1", identityId);
@@ -105,7 +107,7 @@ AND   (kind = 'login' OR hex(sid) = $4)", serverId, kind, principalName, sid is 
     internal Task<List<AgentIdentity>> ReadForServerAsync(int serverId) => WithReadLockAsync(async connection =>
         (await ReadMarksAsync(connection, MarkColumns + " WHERE server_id = $1 OR server_id IS NULL ORDER BY server_id NULLS LAST, identity_id", serverId))
             .Select(static m => m.Identity)
-            .DistinctBy(static i => (i.Kind, i.PrincipalName, i.Kind == AgentIdentity.Login ? "" : Convert.ToHexString(i.Sid ?? [])))
+            .DistinctBy(PrincipalKey)
             .ToList());
 
     /// <summary>
