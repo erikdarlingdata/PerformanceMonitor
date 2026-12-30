@@ -111,7 +111,7 @@ FROM generate_series(1, 2) s, generate_series(0, 287) sl, generate_series(1, 40)
             + "timescaledb.sparse_index = 'minmax(sample_interval_seconds), bloom(query_hash, collection_time)')", ct);
         await ExecAsync(connection, "SET search_path = " + PgSchemaGenerator.SearchPath, ct);
         await ExecAsync(connection, "INSERT INTO collect.servers (server_id, server_name) VALUES (1, 'srv1'), (2, 'srv2')", ct);
-        await ExecAsync(connection, "INSERT INTO collect.query_text_dim (digest, query_text) SELECT sha256(('text ' || h)::bytea), 'SELECT ' || h FROM generate_series(1, 40) h", ct);
+        await ExecAsync(connection, "INSERT INTO collect.query_text_dim (digest, query_text, last_seen) SELECT sha256(('text ' || h)::bytea), 'SELECT ' || h, timezone('UTC', now()) FROM generate_series(1, 40) h", ct);
 
         var older = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
         var newer = older.AddDays(1);
