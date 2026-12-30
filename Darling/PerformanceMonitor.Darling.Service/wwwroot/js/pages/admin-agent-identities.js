@@ -126,6 +126,11 @@ function activityUrl(params) {
   return "/api/agent-activity" + (query.length ? "?" + query.join("&") : "");
 }
 
+/** The answer to draw, or null when the read failed. An answer without events has the words for the empty table. */
+function activityAnswer(res) {
+  return res.kind === "data" ? res.data || {} : res.kind === "empty" ? { message: res.message } : null;
+}
+
 /** The Activity section. A pick of another identity starts a new read, and an answer to an older read is dropped. */
 function activitySection(identities, generation, ctx) {
   const names = new Map(identities.map((i) => [String(i.identity_id), i.principal_name]));
@@ -148,13 +153,14 @@ function activitySection(identities, generation, ctx) {
       const mine = ++read;
       const res = await apiGet(activityUrl({ server_id: serverId, identity_id: identityFilter, before: answer.next_before, as_of: answer.window_end }));
       if (mine !== read || !ctx.isCurrent(generation)) return;
-      const bad = ctx.failure(res);
+      const answered = activityAnswer(res);
+      const bad = answered ? null : ctx.failure(res);
       if (bad) {
         more.disabled = false;
         return mount(problem, [bad]);
       }
       /* The window's oldest rows can be purged between two pages, and then the answer has no events. */
-      show(events.concat(res.data.events || []), res.data);
+      show(events.concat(answered.events || []), answered);
     });
     mount(section, [
       ...head,
@@ -177,9 +183,9 @@ function activitySection(identities, generation, ctx) {
     mount(section, [...head, loadingStrip("Loading agent activity")]);
     const res = await apiGet(activityUrl({ server_id: serverId, identity_id: identityFilter }));
     if (mine !== read || !ctx.isCurrent(generation)) return;
-    const bad = ctx.failure(res);
-    if (bad) return mount(section, [...head, bad]);
-    show((res.data || {}).events || [], res.data || {});
+    const answered = activityAnswer(res);
+    if (!answered) return mount(section, [...head, ctx.failure(res)]);
+    show(answered.events || [], answered);
   };
   select.addEventListener("change", () => {
     identityFilter = select.value;
