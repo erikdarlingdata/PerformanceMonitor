@@ -107,9 +107,10 @@ VALUES ($1, $2, $3, $4, $5, 'agent', 'login', 'h', 'login_enabled', '', '', '', 
     [Fact]
     public Task AChangeAnswer_DoesNotCallALostGrantOptionWider_AndSaysWhenItsWindowIsOlderThanTheRetention() => RunAsync(async (store, connection, ct) =>
     {
-        await AddCaptureAsync(connection, ct, 1);
-        await AddChangesAsync(connection, ct, 1, "vanished", "GRANT_WITH_GRANT_OPTION", 1);
-        await AddChangesAsync(connection, ct, 1, "appeared", "GRANT", 2);
+        var id = await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        await AddCaptureAsync(connection, ct, id);
+        await AddChangesAsync(connection, ct, id, "vanished", "GRANT_WITH_GRANT_OPTION", 1);
+        await AddChangesAsync(connection, ct, id, "appeared", "GRANT", 2);
 
         /* The page ends between the two rows of t1. */
         var page = await ChangesAsync(store, ct, limit: 2);
