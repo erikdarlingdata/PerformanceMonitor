@@ -38,7 +38,6 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
     private readonly AgentIdentityStore _store;
     private readonly ServerManager _servers;
     private readonly int _alpha;
-    private readonly int _beta;
 
     public AgentIdentityToolTests()
     {
@@ -48,7 +47,7 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         _store = new AgentIdentityStore(_db);
         _servers = new ServerManager(_root);
         _alpha = Add("alpha");
-        _beta = Add("beta");
+        Add("beta");
     }
 
     public async ValueTask InitializeAsync() => await _db.InitializeAsync();
