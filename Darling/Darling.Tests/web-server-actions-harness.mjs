@@ -188,6 +188,37 @@ try {
     out.cutGrants = globalThis.emptyTexts.grants;
     out.cutChanges = globalThis.emptyTexts.changes;
   };
+  /* #14086: the picked identity is missing from the next list, first because the list is cut and then because the picked server has no such mark. */
+  scenarios.agentIdentityKept = async () => {
+    const activityUrls = [];
+    const identity = (id, name) => ({ server_name: "SRV1", principal_name: name, identity_id: id, capture_time: null, grants: [], unread_count: 0, unread_databases: [] });
+    const lists = [
+      { identity_count: 2, identities: [identity(41, "agent"), identity(42, "other")] },
+      { identity_count: 101, identities: [identity(42, "other")] },
+      { identity_count: 1, identities: [identity(42, "other")] },
+    ];
+    globalThis.fetch = async (url) => {
+      const isActivity = String(url).includes("/api/agent-activity");
+      if (isActivity) activityUrls.push(String(url).slice(String(url).indexOf("/api/")));
+      const answer = isActivity ? { events: [] } : { days: 30, servers: [{ server_id: 7, server_name: "SRV1" }], mark_count: 1, changes: [], alerts: [], ...lists.shift() };
+      return { status: 200, ok: true, text: async () => JSON.stringify(answer), headers: { get: () => "application/json" } };
+    };
+    const page = await import(pathToFileURL(path.join(scratch, "pages", "admin-agent-identities.js")).href);
+    const tab = { ...ctx, repaint: () => page.buildAgentIdentities(body, ++generation, tab) };
+    const selects = () => body.every((n) => n.tag === "select");
+    const pick = async (select, value) => {
+      select.value = value;
+      await Promise.all(select.listeners.change.map((fn) => fn({})));
+    };
+    await tab.repaint();
+    await pick(selects()[1], "41");
+    await tab.repaint();
+    out.kept = selects()[1].value;
+    out.keptText = selects()[1].every((n) => n.tag === "option" && (n.value ?? n.getAttribute("value")) === "41").map((n) => n.textContent).join();
+    await pick(selects()[0], "7");
+    out.otherServer = selects()[1].value;
+    out.activityUrls = activityUrls;
+  };
   await scenarios[scenario]();
   console.log(JSON.stringify(out));
 } finally {

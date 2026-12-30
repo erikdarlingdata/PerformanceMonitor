@@ -84,7 +84,7 @@ FROM generate_series(1, $8) AS g",
             var page = await ReadAsync(store, ct, limit: 20, before: before);
             Assert.InRange(Encoding.UTF8.GetByteCount(page.ToJsonString()), 1, McpResponseBudget.DefaultBytes);
             Assert.Equal((int)page["count"]!, page["events"]!.AsArray().Count);
-            Assert.Equal(30, (long)page["identities"]![0]!["event_count"]!);
+            Assert.Equal(before is null ? 30L : null, (long?)page["identities"]?[0]!["event_count"]);
             seen.AddRange(page["events"]!.AsArray().Select(static e => (long)e!["activity_id"]!));
             before = (string?)page["next_before"];
             Assert.Equal(before is not null, (bool)page["truncated"]!);
@@ -114,6 +114,78 @@ FROM generate_series(1, $8) AS g",
         var web = await DarlingWebEndpoints.AgentActivityBodyAsync(store, null, marked, null, Now, ct);
         Assert.Equal(4, (int)web!["count"]!);
         Assert.Null(await DarlingWebEndpoints.AgentActivityBodyAsync(store, 1, null, null, Now, ct));
+    });
+
+    /// <summary>The mark goes and the events stay. A statement that ran as another login still belongs to the login that connected.</summary>
+    [Fact]
+    public Task AnUnmarkedLoginThatRanAsAnother_KeepsItsNameOnItsEvents() => RunAsync(async (store, connection, ct) =>
+    {
+        await AddServerAsync(connection, ct);
+        var id = (await AgentIdentityStore.MarkAsync(store, ServerId, "agent", AgentIdentity.Login, null, "test", null, 30, ct)).IdentityId;
+        await StoreAsync(connection, ct, AgentActivityCollector.Parse(
+            AgentActivityTests.Event("sql_batch_completed", "agent", "SELECT 1", time: Now.AddHours(-1).ToString("o"), effectiveLogin: "zz_owner"),
+            [new AgentLogin(id, "agent")], static t => t)!);
+
+        async Task FoundAsync()
+        {
+            var read = await ReadAsync(store, ct, principal: "agent");
+            Assert.Equal(("agent", "batch"), ((string?)read["events"]?[0]!["principal_name"], (string?)read["events"]?[0]!["event_type"]));
+            Assert.Equal(("agent", 1L), ((string?)read["identities"]![0]!["principal_name"], (long)read["identities"]![0]!["event_count"]!));
+        }
+
+        await FoundAsync();
+        Assert.True(await AgentIdentityStore.UnmarkAsync(store, id, 30, ct));
+        await FoundAsync();
+    });
+
+    /// <summary>One stored event, with the columns and values the collector writes.</summary>
+    private static async Task StoreAsync(NpgsqlConnection connection, CancellationToken ct, AgentActivityCollector.Row row)
+    {
+        var columns = AgentActivityCollector.Instance.PayloadColumns;
+        var writer = new RecordingRowWriter();
+        AgentActivityCollector.Instance.WritePayload(row, writer, null!);
+        await using var command = new NpgsqlCommand($@"
+INSERT INTO collect.agent_activity (collection_id, collection_time, server_id, server_name, {string.Join(", ", columns.Select(static c => c.Name))})
+VALUES (1, $1, $2, $3, {string.Join(", ", columns.Select(static (_, n) => "$" + (n + 4)))})", connection);
+        command.Parameters.AddWithValue(row.EventTime);
+        command.Parameters.AddWithValue(ServerId);
+        command.Parameters.AddWithValue(ServerName);
+        foreach (var (column, value) in columns.Zip(writer.Values))
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = PgCollectorRowWriter.DbTypeFor(column.Type), Value = value ?? DBNull.Value });
+        }
+
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    [Theory]
+    [InlineData(1, 5, true)]
+    [InlineData(1, 60, false)]
+    [InlineData(40, 50, false)]
+    public Task TheSummary_StaysInTheResponseBudget_AndSaysWhenItIsCut(int identities, int databases, bool whole) => RunAsync(async (store, connection, ct) =>
+    {
+        await AddServerAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collect.agent_activity
+    (collection_id, collection_time, server_id, server_name, identity_id, event_time, event_type, database_name, server_principal_name, statement_text)
+SELECT i * 1000 + d, $1, $2, $3, i, $1, 'batch', 'a_database_with_a_long_name_' || d, 'login_' || i, repeat('x', 4000)
+FROM generate_series(1, $4) AS i
+CROSS JOIN generate_series(1, $5) AS d", DateTime.SpecifyKind(Now.AddHours(-1), DateTimeKind.Unspecified), ServerId, ServerName, identities, databases);
+
+        var first = await ReadAsync(store, ct);
+        Assert.InRange(Encoding.UTF8.GetByteCount(first.ToJsonString()), 1, McpResponseBudget.DefaultBytes);
+        Assert.Equal(!whole, (bool?)first["summary_truncated"]);
+        Assert.Equal(databases, (int)first["identities"]![0]!["database_count"]!);
+        Assert.True(first["events"]!.AsArray().Count > 1);
+        Assert.Equal(identities, (int?)first["identity_count"]);
+
+        if ((string?)first["next_before"] is { } next)
+        {
+            var second = await ReadAsync(store, ct, before: next);
+            Assert.NotEmpty(second["events"]!.AsArray());
+            Assert.Null(second["identities"]);
+            Assert.Null(second["summary_truncated"]);
+        }
     });
 
     [Theory]

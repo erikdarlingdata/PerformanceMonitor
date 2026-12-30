@@ -122,12 +122,12 @@ public sealed class AgentActivityTests
         var text = new string('x', AttentionCollector.MaxStatementTextLength + 10);
         var row = AgentActivityCollector.Parse(Event("sql_batch_completed", "O'Agent", text, app: "agent request:42"), Logins, static t => t)!;
 
-        Assert.Equal((8L, "42", "app", "host", 5L, 1200L), (row.IdentityId, row.RequestTag, row.DatabaseName, row.ClientHostName, row.RowCount, row.DurationMicroseconds));
+        Assert.Equal((8L, "batch", "42", "app", "host", 5L, 1200L), (row.IdentityId, row.EventType, row.RequestTag, row.DatabaseName, row.ClientHostName, row.RowCount, row.DurationMicroseconds));
         Assert.Equal(new DateTime(2030, 1, 2, 3, 4, 5, 678), row.EventTime);
         Assert.Equal(AttentionCollector.MaxStatementTextLength, row.StatementText!.Length);
 
         var rpc = AgentActivityCollector.Parse(Event("rpc_completed", "agent_a", "exec dbo.p", objectName: "p"), Logins, static t => t)!;
-        Assert.Equal((7L, "p", "exec dbo.p", null), (rpc.IdentityId, rpc.ObjectName, rpc.StatementText, rpc.RequestTag));
+        Assert.Equal((7L, "rpc", "p", "exec dbo.p", null), (rpc.IdentityId, rpc.EventType, rpc.ObjectName, rpc.StatementText, rpc.RequestTag));
 
         Assert.Null(AgentActivityCollector.Parse(Event("rpc_completed", "agent_a", "exec sp_reset_connection", objectName: "sp_reset_connection"), Logins, static t => t));
         Assert.Null(AgentActivityCollector.Parse(Event("sql_batch_completed", "someone_else", "SELECT 1"), Logins, static t => t));
@@ -139,7 +139,7 @@ public sealed class AgentActivityTests
         const string xml = @"<event name=""error_reported"" package=""sqlserver"" timestamp=""2030-01-02T03:04:05.678Z""><data name=""error_number""><value>229</value></data><data name=""severity""><value>14</value></data><data name=""state""><value>5</value></data><data name=""message""><value>The SELECT permission was denied on the object 't'.</value></data><action name=""session_server_principal_name""><value>agent_a</value></action></event>";
         var row = AgentActivityCollector.Parse(xml, Logins, static t => t)!;
 
-        Assert.Equal((7L, "error_reported", "Error 229, severity 14, state 5: The SELECT permission was denied on the object 't'."), (row.IdentityId, row.EventType, row.StatementText));
+        Assert.Equal((7L, "error", "Error 229, severity 14, state 5: The SELECT permission was denied on the object 't'."), (row.IdentityId, row.EventType, row.StatementText));
         Assert.Equal((null, null), (row.RowCount, row.DurationMicroseconds));
     }
 
@@ -227,7 +227,8 @@ public sealed class AgentActivityTests
         return table;
     }
 
-    private static string Event(string name, string login, string text, string app = "agent", string? objectName = null, string time = "2030-01-02T03:04:05.678Z")
+    internal static string Event(
+        string name, string login, string text, string app = "agent", string? objectName = null, string time = "2030-01-02T03:04:05.678Z", string? effectiveLogin = null)
     {
         static XElement Value(string kind, string name, object value) => new(kind, new XAttribute("name", name), new XElement("value", value));
         return new XElement("event", new XAttribute("name", name), new XAttribute("package", "sqlserver"), new XAttribute("timestamp", time),
@@ -238,7 +239,7 @@ public sealed class AgentActivityTests
             Value("action", "client_app_name", app),
             Value("action", "client_hostname", "host"),
             Value("action", "database_name", "app"),
-            Value("action", "server_principal_name", login),
+            Value("action", "server_principal_name", effectiveLogin ?? login),
             Value("action", "session_id", 60),
             Value("action", "session_server_principal_name", login)).ToString(SaveOptions.DisableFormatting);
     }
