@@ -386,10 +386,10 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         async Task<JsonNode> ReadAsync(int hours, int limit = 100, long? only = null) => JsonNode.Parse(await DarlingMcpAgentPermissionTools.GetAgentPermissionChanges(
             store, ServerName, only, hours, start.AddDays(2).ToString("o"), limit, cancellationToken: ct))!;
 
-        await CaptureAsync(connection, identity, start, ct, Login);
+        await CaptureAsync(connection, identity, start, ct, Login, new AgentGrant(AgentGrant.NoDatabaseUser, "app"));
         Assert.Equal("empty", (string?)(await ReadAsync(48))["status"]);
         await CaptureAsync(connection, identity, start.AddDays(1), ct, Login, Reader);
-        await CaptureAsync(connection, identity, start.AddDays(2), ct, Login);
+        await CaptureAsync(connection, identity, start.AddDays(2), ct, Login, new AgentGrant(AgentGrant.NoDatabaseUser, "app"));
 
         var all = await ReadAsync(48);
         Assert.Equal(["vanished", "appeared"], all["changes"]!.AsArray().Select(static c => (string?)c!["change"]));
