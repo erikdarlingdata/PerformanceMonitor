@@ -150,8 +150,46 @@ public sealed class ViewerFleetCardsKeptTests
         Assert.Equal(card.CardBorderBrush.Color, ((SolidColorBrush)border.BorderBrush).Color);
     });
 
-    /// <summary>Runs one refresh of the Overview with these cards, as far as <paramref name="totals"/> lets it go.</summary>
-    private static void Load(MainWindow shell, ServerSummaryItem[] cards, Task<FleetTotals> totals)
+    /// <summary>#14156: two servers with one display name show their addresses on the cards and in the Needs attention rows, also after a refresh,
+    /// while a search hides one of them, and when the other one's card could not be read.</summary>
+    [Fact]
+    public void ServersWithOneName_ShowTheirAddresses_OnTheCardsAndInNeedsAttention() => WithShell((shell, list) =>
+    {
+        List<DarlingServer> fleet = [new(1, "host-a", "db", true, 16), new(2, "host-b", "db", true, 16), new(3, "host-c", "solo", true, 16)];
+        ServerSummaryItem[] Read() => fleet.Select(s =>
+        {
+            var card = Card(s.ServerId, s.DisplayName, 11, online: false);
+            card.ServerName = s.ServerName;
+            return card;
+        }).ToArray();
+        void AssertNames(params string[] names)
+        {
+            var worst = (ItemsControl)shell.FindName("FleetWorstServersList");
+            LayOut(list);
+            LayOut(worst);
+            string[] known = ["db", "db (host-a)", "db (host-b)", "solo"];
+            Assert.Equal(names, Texts(list).Where(t => known.Contains(t)).Order(StringComparer.Ordinal));
+            Assert.Equal(names, Texts(worst).Where(t => known.Contains(t)).Order(StringComparer.Ordinal));
+        }
+
+        var totals = Task.FromResult(new FleetTotals());
+        Load(shell, Read(), totals, fleet);
+        AssertNames("db (host-a)", "db (host-b)", "solo");
+        Load(shell, Read(), totals, fleet);
+        AssertNames("db (host-a)", "db (host-b)", "solo");
+
+        var search = (TextBox)shell.FindName("OverviewSearchBox");
+        search.Text = "host-b";
+        AssertNames("db (host-b)");
+        search.Text = "";
+
+        Load(shell, Read()[1..], totals, fleet);
+        AssertNames("db (host-b)", "solo");
+    });
+
+    /// <summary>Runs one refresh of the Overview with these cards, as far as <paramref name="totals"/> lets it go. A server of
+    /// <paramref name="fleet"/> without a card is one whose read failed.</summary>
+    private static void Load(MainWindow shell, ServerSummaryItem[] cards, Task<FleetTotals> totals, List<DarlingServer>? fleet = null)
     {
         var reads = new FleetOverviewLoad.Reads(
             () => Task.FromResult(DeadlockRateThresholds.Default),
@@ -160,7 +198,7 @@ public sealed class ViewerFleetCardsKeptTests
             [],
             (server, _, _) => Task.FromResult(cards.Single(c => c.ServerId == server.ServerId)),
             () => totals);
-        var servers = cards.Select(c => new DarlingServer(c.ServerId, c.ServerName, c.DisplayName, true, 16)).ToList();
+        var servers = fleet ?? cards.Select(c => new DarlingServer(c.ServerId, c.ServerName, c.DisplayName, true, 16)).ToList();
         _ = FleetOverviewLoad.RunAsync(servers, reads, false, null, shell.ShowOverviewCards, t => shell.ShowOverviewTotals(t, servers.Count));
         StaTestThread.WaitForIdle(Dispatcher.CurrentDispatcher, StaTestThread.IdleLimit);
     }
