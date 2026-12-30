@@ -99,6 +99,8 @@ public sealed class AdminScopePickerTests
         var note = result.GetProperty("note").EnumerateArray().Select(o => o.GetString()!).ToArray();
         Assert.Contains(note, o => o.StartsWith("3|", StringComparison.Ordinal) && o.Contains("sql-a", StringComparison.Ordinal));
         Assert.Contains(note, o => o.StartsWith("7|", StringComparison.Ordinal) && o.Contains("sql-b", StringComparison.Ordinal));
+        /* #14148: the note form marks the disabled one as the scope lists do. */
+        Assert.Equal(new[] { "7" }, note.Where(o => o.EndsWith("(disabled)", StringComparison.Ordinal)).Select(o => o.Split('|')[0]));
     }
 
     [Fact]
