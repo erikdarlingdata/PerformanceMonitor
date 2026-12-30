@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
 using PerformanceMonitor.Alerting;
+using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Services;
 
@@ -89,36 +90,31 @@ ORDER BY n.database_name, n.query_id, n.plan_id";
     /// </summary>
     internal Action<string>? ArchiveReadStepForTests { get; set; }
 
-    /// <summary>The same text over the hot table alone, for a window the Parquet archive holds nothing from (#7256).</summary>
-    private static readonly string ForcePlanFailuresHotOnlySql = ForcePlanFailuresSql.Replace("v_query_store_stats", PerformanceMonitorLite.Database.LiteTextDimensions.HotSource("query_store_stats"), StringComparison.Ordinal);
-
     /// <summary>Runs <see cref="ForcePlanFailuresSql"/> for one server. It scans Parquet, so it takes an
     /// <see cref="ArchiveReadLimiter"/> slot FIRST and the read lock after it
     /// (<see cref="OpenConnectionAsync(ReadPhaseTimer?, CancellationToken, string?, string?)"/>), then gives the lock back first
     /// (#5377). A cancelled wait takes and releases nothing.
-    /// <para>The archive is usually older than the window, so <see cref="ReadWindowSkippingEmptyArchiveAsync{T}"/> then reads the
-    /// hot table alone, with no slot and no Parquet file (#7256).</para>
+    /// <para><see cref="ReadWindowOverArchiveFilesAsync{T}"/> picks what it reads: the hot table alone, with no slot and no Parquet
+    /// file, when the archive ends before the window (#7256), else only the files that can hold a row of the window (#14192).</para>
     /// </summary>
     public async Task<List<ForcePlanFailureInfo>> GetForcePlanFailuresAsync(int serverId, CancellationToken cancellationToken = default)
     {
         using var _q = TimeQuery("GetForcePlanFailuresAsync", "v_query_store_stats forced plan failures");
         var windowStart = DateTime.UtcNow - ForcePlanFailureWindow;
-        return await ReadWindowSkippingEmptyArchiveAsync("query_store_stats", "collection_time", windowStart,
-            view => view != "v_query_store_stats"
-                ? ReadForcePlanFailuresAsync(ForcePlanFailuresHotOnlySql, serverId, windowStart, takeArchiveSlot: false, cancellationToken)
-                : ReadForcePlanFailuresAsync(ForcePlanFailuresSql, serverId, windowStart, takeArchiveSlot: true, cancellationToken),
-            cancellationToken);
+        return await ReadWindowOverArchiveFilesAsync("query_store_stats", "collection_time", windowStart,
+            relation => ReadForcePlanFailuresAsync(relation, serverId, windowStart, cancellationToken), cancellationToken);
     }
 
     private async Task<List<ForcePlanFailureInfo>> ReadForcePlanFailuresAsync(
-        string sql, int serverId, DateTime windowStart, bool takeArchiveSlot, CancellationToken cancellationToken)
+        string relation, int serverId, DateTime windowStart, CancellationToken cancellationToken)
     {
+        var takeArchiveSlot = relation != LiteTextDimensions.HotSource("query_store_stats");
         using var slot = takeArchiveSlot ? await WaitForArchiveSlotAsync(Helpers.QueryExecutionContext.CurrentPhases, cancellationToken) : null;
         if (takeArchiveSlot) ArchiveReadStepForTests?.Invoke("limiter");
         using var connection = await OpenConnectionAsync(timer: null, cancellationToken, holderMember: nameof(GetForcePlanFailuresAsync));
         if (takeArchiveSlot) ArchiveReadStepForTests?.Invoke("readlock");
         using var command = connection.CreateCommand();
-        command.CommandText = sql;
+        command.CommandText = ForcePlanFailuresSql.Replace("v_query_store_stats", relation, StringComparison.Ordinal);
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = windowStart });
 
