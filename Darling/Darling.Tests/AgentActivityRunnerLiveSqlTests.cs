@@ -72,8 +72,13 @@ public sealed class AgentActivityRunnerLiveSqlTests
         await using var live = await Live.StartAsync(ct);
         await live.MarkAsync(Lower, live.Login);
         await live.RunAsync(Lower);
-        await live.AgentBatchAsync(live.Login, "once");
+        /* A read that resumes from a stored bookmark has nothing else that tells it an event is stored. */
+        await live.AgentBatchAsync(live.Login, "before");
         await live.MarkAsync(Lower, "no_such_agent_" + live.Suffix);
+        await live.RunAsync(Lower);
+        Assert.Equal(1L, await live.StoredAsync("before"));
+        await live.AgentBatchAsync(live.Login, "once");
+        await live.MarkAsync(Lower, "no_such_agent_too_" + live.Suffix);
         await live.StoreAsync($@"
 CREATE FUNCTION collect.refuse_bookmark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
 CREATE TRIGGER refuse_bookmark BEFORE INSERT OR UPDATE ON collect.collector_state FOR EACH ROW
@@ -184,7 +189,7 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
         {
             var connectionString = AgentActivityLiveSqlTests.ConnectionString();
             var pg = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-            Assert.SkipWhen(connectionString is null || string.IsNullOrEmpty(pg), "DARLING_TEST_SQL and DARLING_TEST_PG are both needed");
+            Assert.SkipWhen(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DARLING_TEST_SQL")) || connectionString is null || string.IsNullOrEmpty(pg), "DARLING_TEST_SQL and DARLING_TEST_PG are both needed");
             var admin = new SqlConnection(AgentActivityLiveSqlTests.ConnectionString(admin: true));
             await admin.OpenAsync(ct);
             var live = new Live(connectionString!, await ScratchPostgres.CreateAsync(pg!, ct), admin, ct);
