@@ -183,7 +183,6 @@ public sealed class AgentActivityRunnerLiveSqlTests
         await live.RegisterAsync(listener, null, isReadOnlyIntent: true);
         await live.RegisterAsync(direct, null);
         await live.MarkAsync(listener, live.Login);
-        await live.MarkAsync(direct, live.Login);
         var other = new OtherReplica();
         async Task RunListenerAsync(bool onOther)
         {
@@ -192,6 +191,12 @@ public sealed class AgentActivityRunnerLiveSqlTests
             live.Runner.TargetProviderOverrideForTests = null;
         }
 
+        /* The listener stores this one while it has the only mark, and is gone when the direct registration first reads the file. */
+        await RunListenerAsync(onOther: false);
+        await live.AgentBatchAsync(live.Login, "before_mark");
+        await RunListenerAsync(onOther: false);
+        await RunListenerAsync(onOther: true);
+        await live.MarkAsync(direct, live.Login);
         await live.RunAsync(direct);
         await RunListenerAsync(onOther: false);
         await live.RunAsync(direct);
@@ -215,7 +220,7 @@ public sealed class AgentActivityRunnerLiveSqlTests
             await RunListenerAsync(onOther: false);
         }
 
-        foreach (var marker in onDirect.Concat(onOtherReplica))
+        foreach (var marker in onDirect.Concat(onOtherReplica).Append("before_mark"))
         {
             Assert.True(await live.StoredAsync(marker) == 1, $"{marker} is stored {await live.StoredAsync(marker)} times.");
         }
@@ -505,7 +510,7 @@ WHEN (NEW.state_key = '{AgentActivityCollector.BookmarkStateKey}') EXECUTE FUNCT
                     rows.Columns.Add("server_start_time", typeof(DateTime));
                     rows.Rows.Add("OTHER_REPLICA", new DateTime(2030, 1, 1));
                 }
-                else if (_parameters.Parameters.Contains("@file_pattern"))
+                else if (CommandText.Contains("fn_xe_file_target_read_file", StringComparison.Ordinal))
                 {
                     rows.Columns.Add("file_name", typeof(string));
                     rows.Columns.Add("file_offset", typeof(long));
