@@ -89,7 +89,7 @@ public sealed class DarlingMcpAgentPermissionTools
         "A first capture is a baseline and gives no rows, and so does the first read of a database that is new or could not be read before. A database that stops being readable gives no rows either: get_agent_permissions lists it as unread. " +
         "Rows are kept for 365 days, also after the identity is unmarked. count is the rows returned. truncated true means older rows of the window exist: call again with before set to next_before, as_of set to window_end and the rest unchanged. " +
         "starts_before_retention true means the window starts before retained_from, so its oldest changes may be deleted. " +
-        "Status words: empty (captures exist and nothing changed in the window, or nothing is marked for the scope), unavailable (marked and no capture is stored, or no row is left of a window that starts before retained_from), not_collected (the server's engine has no such capture).")]
+        "Status words: empty (captures exist and nothing changed in the window, or nothing is marked for the scope), unavailable (marked and no capture is stored, the window ends before the first capture, or no row is left of a window that starts before retained_from), not_collected (the server's engine has no such capture).")]
     public static async Task<string> GetAgentPermissionChanges(
         NpgsqlDataSource postgres,
         [Description("Server name or display name. Omit it for every server.")] string? server_name = null,
@@ -140,13 +140,23 @@ public sealed class DarlingMcpAgentPermissionTools
                     ? $" Changes are kept for 365 days, so a change from before {McpHelpers.FormatUtcInstant(retainedFrom)} may be deleted."
                     : null;
                 var coverage = await DarlingAgentPermissionReader.ReadCoverageAsync(postgres, server?.Id, identity_id, McpCommandDeadlines.ReadSeconds, cancellationToken);
-                if (!coverage.Captured)
+                if (coverage.FirstCaptureUtc is not { } first)
                 {
                     return await NothingCapturedAsync(postgres, coverage.MarkCount, server, identity_id, cancellationToken, deleted);
                 }
 
+                if (coverage.WatchedFromUtc > windowEnd)
+                {
+                    return McpHelpers.Status("unavailable",
+                        $"No capture of agent permissions{On(server)}{ForIdentity(identity_id)} is known from before the window ended at {McpHelpers.FormatUtcInstant(windowEnd)}. "
+                        + $"The first known capture is from {McpHelpers.FormatUtcInstant(first)}, so a change before it is unknown.{deleted}");
+                }
+
+                var purged = first > windowEnd
+                    ? $" The first known capture is from {McpHelpers.FormatUtcInstant(first)}. The identity was marked before the window ended, so earlier captures may be deleted."
+                    : null;
                 var none = $"No agent grant change{(cursor is null ? "" : " older than before")} is stored{On(server)}{ForIdentity(identity_id)} in the {hours_back} hours ending {McpHelpers.FormatUtcInstant(windowEnd)}.";
-                return McpHelpers.Status(deleted is null ? "empty" : "unavailable", none + deleted);
+                return McpHelpers.Status(deleted is null ? "empty" : "unavailable", none + purged + deleted);
             }
 
             var page = rows.Take(limit).ToList();
