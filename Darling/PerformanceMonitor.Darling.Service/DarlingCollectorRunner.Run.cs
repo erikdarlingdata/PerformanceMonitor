@@ -506,7 +506,7 @@ public sealed partial class DarlingCollectorRunner
             /* A store that goes down with the service is no fault of its own (#9794). */
             _logger?.Log(
                 StoreStopNotice.IsStoreUnavailable(ex) ? LogLevel.Information : LogLevel.Warning,
-                "{Collector} on '{Server}' ended early and the databases it had stored could not be removed, so its newest snapshot may miss databases until the next run: {Message}",
+                "{Collector} on '{Server}' ended early and any databases it had stored could not be removed, so its newest snapshot may miss databases until the next run: {Message}",
                 definition.Name, server.Config.DisplayName, ex.Message);
         }
     }

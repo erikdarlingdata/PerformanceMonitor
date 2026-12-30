@@ -17,7 +17,7 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// #14066: the daily and at-connect snapshots that are stored database by database and read as the server's newest stamp. A run that
+/// #14066: the snapshots that are stored database by database and read as the server's newest stamp. A run that
 /// ends early takes back what it stored, so a part is never read as the whole server.
 /// </summary>
 public static class WholeServerSnapshot
@@ -29,12 +29,17 @@ public static class WholeServerSnapshot
         PgExtensionAvailabilityCollector.Instance.Name,
         PgIndexGapsCollector.Instance.Name,
         PgSequenceCapacityCollector.Instance.Name,
+        PgWraparoundTablesCollector.Instance.Name,
+        QueryStoreHealthCollector.Instance.Name,
     };
 
     /// <summary>The whole removal's limit, connection and lock wait included. It runs inside the service's 15 second stop drain.</summary>
     public const int RemoveSeconds = 5;
 
-    /// <summary>The chain tick's claim, held to the commit, so no tick folds the rows while they go.</summary>
+    /// <summary>
+    /// The chain tick's claim, held to the commit. It is taken after the raw delete, so a run that stored nothing does not wait for a tick:
+    /// a tick that still sees the raw rows has committed its step once the claim is held.
+    /// </summary>
     internal const string ChainLockSql = "SELECT pg_advisory_xact_lock(hashtextextended('object_usage_chain_tick', 0))";
 
     /// <summary>
@@ -95,16 +100,14 @@ public static class WholeServerSnapshot
         await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.ForCollector(definition.Name), limit.Token);
         await using var transaction = await connection.BeginTransactionAsync(limit.Token);
 
-        var feedsChain = string.Equals(definition.Name, ObjectUsageChain.SourceCollector, StringComparison.Ordinal);
-        if (feedsChain)
-        {
-            await using var claim = new NpgsqlCommand(ChainLockSql, connection, transaction) { CommandTimeout = RemoveSeconds };
-            await claim.ExecuteNonQueryAsync(limit.Token);
-        }
-
         var removed = await ExecuteAsync(DeleteSql(definition));
-        if (feedsChain && removed > 0)
+        if (removed > 0 && string.Equals(definition.Name, ObjectUsageChain.SourceCollector, StringComparison.Ordinal))
         {
+            await using (var claim = new NpgsqlCommand(ChainLockSql, connection, transaction) { CommandTimeout = RemoveSeconds })
+            {
+                await claim.ExecuteNonQueryAsync(limit.Token);
+            }
+
             foreach (var statement in ChainUndoSql)
             {
                 await ExecuteAsync(statement);
