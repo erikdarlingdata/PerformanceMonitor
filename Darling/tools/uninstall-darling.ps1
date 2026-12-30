@@ -413,7 +413,7 @@ if ($PurgeData) {
         Remove-DarlingOperatorGroup $operatorGroupName
         if (-not $MsiUninstall) {
             Write-Host ''
-            Write-Host "Left in place: this program folder and its darling.json, which holds the encrypted passwords of your servers. Delete the folder yourself if you no longer need it."
+            Write-Host "Left in place: this program folder and its darling.json. Any password or token written in darling.json is still there. Delete the folder yourself if you no longer need it."
         }
     }
 }
