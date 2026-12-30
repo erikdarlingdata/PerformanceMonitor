@@ -879,10 +879,8 @@ public static class DataWindowFloor
 FROM {PgSchemaGenerator.CollectSchema}.servers AS s"
         + scope switch
         {
-            Scope.ServerNames => "
-WHERE s.server_name = ANY($2)",
-            Scope.ServerId => "
-WHERE s.server_id = $2",
+            Scope.ServerNames => "\nWHERE s.server_name = ANY($2)",
+            Scope.ServerId => "\nWHERE s.server_id = $2",
             _ => string.Empty,
         };
 
