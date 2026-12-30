@@ -203,6 +203,13 @@ public partial class AlertsHistoryTab : UserControl
             }
         }
 
+        var (servers, labels) = ServerChoices(alerts);
+        var labelById = servers.Zip(labels).ToDictionary(p => p.First.ServerId, p => p.Second);
+        foreach (var row in alerts)
+        {
+            row.ServerLabel = labelById.GetValueOrDefault(row.ServerId, row.ServerName);
+        }
+
         if (_filterManager != null)
         {
             _filterManager.UpdateData(alerts);
@@ -277,6 +284,22 @@ public partial class AlertsHistoryTab : UserControl
         }
     }
 
+    /// <summary>The servers already on offer in the Server filter plus those in the read, and what each is shown as.</summary>
+    private (List<JobHistoryFilterChoices.ServerChoice> Servers, IReadOnlyList<string> Labels) ServerChoices(List<ViewerAlertRow> alerts)
+    {
+        /* The item keeps the plain name in DataContext, because the next read merges by it. */
+        var offered = ServerFilterComboBox.Items
+            .OfType<ComboBoxItem>()
+            .Skip(1)
+            .Where(i => int.TryParse(i.Tag?.ToString(), out _))
+            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!), (i.DataContext ?? i.Content)?.ToString() ?? string.Empty));
+        var servers = JobHistoryFilterChoices.MergeServers(
+            offered,
+            [],
+            alerts.Select(a => new JobHistoryFilterChoices.ServerChoice(a.ServerId, a.ServerName ?? string.Empty)));
+        return (servers, JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke()));
+    }
+
     /// <summary>
     /// Brings the Server filter combo up to date after a read (#7211): "All Servers" first, then every server already on offer
     /// plus those in the read. The list only grows (<see cref="JobHistoryFilterChoices.MergeServers"/>, #5703), so a read
@@ -285,26 +308,13 @@ public partial class AlertsHistoryTab : UserControl
     /// </summary>
     internal void PopulateServerFilter(List<ViewerAlertRow> alerts)
     {
-        var offered = ServerFilterComboBox.Items
-            .OfType<ComboBoxItem>()
-            .Skip(1)
-            .Where(i => int.TryParse(i.Tag?.ToString(), out _))
-            .Select(i => new JobHistoryFilterChoices.ServerChoice(int.Parse(i.Tag!.ToString()!), (i.DataContext ?? i.Content)?.ToString() ?? string.Empty))
-            .ToList();
-
         var currentSelection = ServerFilterComboBox.SelectedIndex > 0
             ? (ServerFilterComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString()
             : null;
 
-        var servers = JobHistoryFilterChoices.MergeServers(
-            offered,
-            [],
-            alerts.Select(a => new JobHistoryFilterChoices.ServerChoice(a.ServerId, a.ServerName ?? string.Empty)));
-
-        /* The item keeps the plain name in DataContext, because the next read merges by it. */
-        var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
+        var (servers, labels) = ServerChoices(alerts);
         var newIds = servers.Select(s => s.ServerId.ToString()).ToList();
-        var existingIds = offered.Select(o => o.ServerId.ToString()).ToList();
+        var existingIds = ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Tag?.ToString()).ToList();
         if (newIds.SequenceEqual(existingIds) && ServerFilterComboBox.SelectedIndex >= 0
             && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content)))
         {
@@ -401,7 +411,7 @@ public partial class AlertsHistoryTab : UserControl
         _filterPopup.IsOpen = true;
     }
 
-    private void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
+    internal void FilterPopup_FilterApplied(object? sender, FilterAppliedEventArgs e)
     {
         if (_filterPopup != null)
         {

@@ -189,7 +189,7 @@ public partial class JobHistoryTab : UserControl
     /// Puts one load's rows on the grid. Synchronous on purpose: <see cref="JobHistoryLoadSteps.BindWhenCurrentAsync{T}"/> runs it
     /// straight after the last supersede check, with nothing awaited between (#5703).
     /// </summary>
-    private void BindRows(List<ViewerJobHistoryRow> all)
+    internal void BindRows(List<ViewerJobHistoryRow> all)
     {
         /* The Server / Category combos grow and never shrink: they hold what is already on offer, every monitored server the collector
            runs on and every category with a run in the window (read beside the grid, #5703, and added by ApplyKnownChoicesAsync when
@@ -556,7 +556,16 @@ public partial class JobHistoryTab : UserControl
             _knownCategories = categories;
         }
 
-        PopulateServerFilter(rows);
+        /* The rows can be on the grid before the server list arrives: show, sort and filter them again by their new labels. */
+        if (PopulateServerFilter(rows) && _filterManager is { } manager && ReferenceEquals(manager.UnfilteredRows, rows))
+        {
+            manager.UpdateData(rows);
+            if (manager.AnyFilterActive && _lastRefreshed is not null)
+            {
+                JobCountIndicator.Text = CountTextFor(JobHistoryDataGrid.Items.Count);
+            }
+        }
+
         PopulateCategoryFilter(rows);
 
         /* #6391: the empty-grid sentence follows the picked server, and the engine list may have arrived after the grid bound. */
@@ -614,7 +623,8 @@ public partial class JobHistoryTab : UserControl
     /// <summary>The web Job History's sentence for an Azure SQL Database (job-history.js AZURE_NO_AGENT_LINE).</summary>
     internal const string AzureNoAgentLine = "Azure SQL Database has no SQL Agent, so it has no job history.";
 
-    private void PopulateServerFilter(List<ViewerJobHistoryRow> rows)
+    /// <summary>Redraws the Server drop-down and gives each row the label of its server there. True when a row's label changed.</summary>
+    private bool PopulateServerFilter(List<ViewerJobHistoryRow> rows)
     {
         /* #5703: the choices only grow (JobHistoryFilterChoices.MergeServers): those already on offer, every monitored server (a read that
            Status or Category narrowed, or that a busier server's newest runs filled, holds only some of them), and the rows just read. */
@@ -640,10 +650,19 @@ public partial class JobHistoryTab : UserControl
 
         /* The item keeps the plain name in DataContext, because the next read merges by it. */
         var labels = JobHistoryFilterChoices.ServerLabels(servers, ServerAddresses?.Invoke());
+        var labelById = servers.Zip(labels).ToDictionary(p => p.First.ServerId, p => p.Second);
+        var relabelled = false;
+        foreach (var row in rows)
+        {
+            var label = labelById.GetValueOrDefault(row.ServerId, row.ServerName);
+            relabelled |= label != row.ServerLabel;
+            row.ServerLabel = label;
+        }
+
         var newIds = servers.Select(s => s.ServerId.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
         if (newIds.SequenceEqual(existingIds) && labels.SequenceEqual(ServerFilterComboBox.Items.OfType<ComboBoxItem>().Skip(1).Select(i => i.Content)))
         {
-            return;
+            return relabelled;
         }
 
         ServerFilterComboBox.SelectionChanged -= Filter_SelectionChanged;
@@ -671,6 +690,7 @@ public partial class JobHistoryTab : UserControl
         }
 
         ServerFilterComboBox.SelectionChanged += Filter_SelectionChanged;
+        return relabelled;
     }
 
     /// <summary>
