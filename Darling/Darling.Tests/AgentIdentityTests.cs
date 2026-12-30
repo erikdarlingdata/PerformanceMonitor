@@ -376,8 +376,8 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start, ct, "app");
         await InsertSampleAsync(connection, "unknown_user", "mssql-mcp-server", Start, ct, "app");
 
-        /* Until a capture finds the user, no database is known to hold it. */
-        Assert.Equal(["agent_user", "unknown_user"], await SuggestedAsync());
+        /* Before any capture, no evidence says the name is another user's. */
+        Assert.Equal(["unknown_user"], await SuggestedAsync());
 
         var name = new AgentGrant(AgentGrant.DatabaseUser, "app", ClassDesc: "SQL_USER", ObjectName: "agent_user");
         await CaptureAsync(connection, user, Start.AddHours(1), ct, name, Reader);
@@ -390,6 +390,33 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         /* A sample under the marked name after the rename is another user. */
         await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddHours(3), ct, "app");
         Assert.Equal(["agent_user", "unknown_user"], await SuggestedAsync());
+    });
+
+    /// <summary>Azure SQL Database has samples but no captures, so nothing there says the marked name is another user's.</summary>
+    [Fact]
+    public Task AMarkedContainedUser_IsNotSuggestedOrAnnounced_OnAServerWithNoCapture() => RunAsync(async (store, connection, ct) =>
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.agent_alert_marks (server_id, mark_key, alerted_at) VALUES ($1, 'baseline', $2)", ServerId, DateTime.SpecifyKind(Start.AddDays(-2), DateTimeKind.Unspecified));
+        await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start, ct, "app");
+
+        Assert.Empty(await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct));
+        var harness = new DarlingSelfAlertTests.Harness { Now = Start };
+        Assert.Empty(await PassAsync(harness, harness.Build(), store, Start.AddMinutes(1), ct));
+    });
+
+    /// <summary>A database the monitoring login cannot enter gives no evidence. One read without the user does, for older samples too.</summary>
+    [Fact]
+    public Task AMarkedContainedUser_IsNotSuggested_InADatabaseThatCannotBeRead() => RunAsync(async (store, connection, ct) =>
+    {
+        var user = await MarkAsync(store, "agent_user", AgentIdentity.ContainedUser, [1, 2], ct);
+        await CaptureAsync(connection, user, Start, ct, new AgentGrant(AgentGrant.Unread, "app"), new AgentGrant(AgentGrant.NoDatabaseUser, "other_db"));
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(-10), ct, "app");
+        Assert.Empty(await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct));
+
+        await InsertSampleAsync(connection, "agent_user", "mssql-mcp-server", Start.AddMinutes(-5), ct, "other_db");
+        Assert.Equal("other_db", Assert.Single(await AgentIdentityStore.SuggestAsync(store, ServerId, Start.AddHours(-1), 30, ct)).DatabaseName);
     });
 
     /// <summary>Contained users of one name in two databases are two users, so a mark on one says nothing about the other.</summary>
