@@ -174,6 +174,34 @@ public sealed class ObjectReferencesLiveTests
         Assert.DoesNotContain(read.References, r => r.ObjectName == "vorders");
     }
 
+    [Fact]
+    public async Task ADayRebuiltAfterItsQueryIdWasReused_KeepsTheOldStatementsNames_AndTakesNoneOfTheNewOnes()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = new DateTime(2026, 11, 14, 12, 0, 0);
+        var day = new DateOnly(2026, 11, 10);
+        await PlantStatementAsync(connection, day, Db, 1, 40, "SELECT a FROM dbo.vBefore", now.AddDays(-4), ct);
+        await ExecuteAsync(connection, "UPDATE collect.query_store_top_daily SET query_hash = '0x01'", ct);
+        await ExecuteAsync(connection, "UPDATE collect.query_store_text SET query_hash = '0x01'", ct);
+        await PlantBuiltAsync(connection, day, now.AddDays(-3), ct);
+        Assert.Equal(1, (await ObjectReferencesDaily.RunTickAsync(dataSource, now, NullLogger.Instance, ct)).Built);
+
+        await ExecuteAsync(connection, "UPDATE collect.query_store_text SET query_hash = '0x02', query_sql_text = 'SELECT a FROM dbo.vAfter'", ct);
+        await PlantBuiltAsync(connection, day, now.AddDays(-1), ct);
+        Assert.Equal(1, (await ObjectReferencesDaily.RunTickAsync(dataSource, now.AddHours(1), NullLogger.Instance, ct)).Built);
+
+        var read = await DarlingObjectUsageReader.ReadReferencesAsync(dataSource, ServerId, Db, now.AddDays(-90), ct);
+        Assert.Equal([("vBefore", 40L)], read.References.Select(r => (r.ObjectName, r.Executions)));
+    }
+
     // ── The reads and the tool ──────────────────────────────────────────────────────────────
 
     [Fact]

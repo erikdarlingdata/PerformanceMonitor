@@ -47,14 +47,16 @@ public partial class LocalDataService
     }
 
     /// <summary>
-    /// The statement texts one server collected in one slice of the window, one per (database, query), newest first (#9885).
+    /// The statement texts one server collected in one slice of the window, one per (database, query, text), newest first (#9885):
+    /// <see cref="ObjectUsageStatementsSql"/> reads every text of a reused query id (#14155).
     /// $1 server_id, $2 the window start, $3 the slice's first <c>collection_time</c>, $4 its end, not included. All naive UTC.
     /// </summary>
     internal const string ObjectUsageWarmTextsSql = @"
 SELECT
     database_name,
     query_id,
-    MAX(query_text)
+    query_text,
+    hash(query_text)
 FROM v_query_store_stats
 WHERE server_id = $1
 AND   database_name IS NOT NULL
@@ -64,14 +66,15 @@ AND   collection_time >= $3
 AND   collection_time < $4
 GROUP BY
     database_name,
-    query_id
+    query_id,
+    query_text
 ORDER BY
     MAX(last_execution_time) DESC NULLS LAST";
 
     /// <summary>
     /// Parses one server's Query Store statement texts into the object usage parse cache before the first <c>get_object_usage</c>
     /// needs them (#9885). It reads slices of <c>collection_time</c>, newest first, and parses each slice's texts after its read lock
-    /// is released, so a waiting writer gets in between two slices (#14146). A query found in a newer slice is skipped in an
+    /// is released, so a waiting writer gets in between two slices (#14146). A query's text found in a newer slice is skipped in an
     /// older one. <paramref name="budget"/> and <see cref="ObjectUsageWarmMaxChars"/> end the reading too, and what is parsed is kept.
     /// <see cref="QueryTextScanCache"/> is thread-safe, so a concurrent reader at worst parses a text twice. Tests pass
     /// <paramref name="scanCache"/> to count parses.
@@ -82,7 +85,7 @@ ORDER BY
         var cache = scanCache ?? ObjectUsageScanCache;
         var started = Stopwatch.GetTimestamp();
         long parsed = 0;
-        var seen = new HashSet<(string Database, long? QueryId)>();
+        var seen = new HashSet<(string Database, long? QueryId, ulong TextHash)>();
         long chars = 0;
         var charCap = false;
         var budgetEnded = false;
@@ -123,7 +126,7 @@ ORDER BY
                 using var reader = await command.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
-                    (string, long?) query = (reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetInt64(1));
+                    (string, long?, ulong) query = (reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.GetFieldValue<ulong>(3));
                     if (seen.Contains(query))
                     {
                         continue;
