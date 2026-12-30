@@ -516,10 +516,10 @@ public sealed class FindQueriesByTextAllServersSpansLiveTests
         Assert.Equal(1, matches);
     }
 
-    /// <summary>#14120: one match runs on at a time, so a second pattern's search that stops says its own does not, and a search that finishes
-    /// without its match cancels it.</summary>
+    /// <summary>#14120: one match runs on at a time, so a second pattern's search that stops says its own does not, a search that finishes
+    /// without its match cancels it, and a service stop ends the one that runs on.</summary>
     [Fact]
-    public async Task WhileOneMatchRunsOn_AnotherPatternsMatchDoesNot_AndAFinishedSearchCancelsItsOwn()
+    public async Task WhileOneMatchRunsOn_AnotherPatternsMatchDoesNot_AndAStopEndsIt()
     {
         var ct = TestContext.Current.CancellationToken;
         var (scratch, _) = await OpenScratchAsync(ct);
@@ -544,14 +544,50 @@ public sealed class FindQueriesByTextAllServersSpansLiveTests
         var kept = await SearchAsync("dbo.Ledger", stops: true);
         var other = await SearchAsync("dbo.Other", stops: true);
         var finished = await SearchAsync("COUNT(*)", stops: false);
-        hold.SetResult();
-        await QueryTextMatchReads.WhenIdleAsync(data);
+        var whileItRuns = tokens.Select(t => t.IsCancellationRequested).ToArray();
+        await QueryTextMatchReads.StopAsync(data);
 
         Assert.True(kept.GetProperty("text_match_running").GetBoolean());
         Assert.Equal("stopped", other.GetProperty("status").GetString());
         Assert.False(other.GetProperty("text_match_running").GetBoolean());
         Assert.True(finished.GetProperty("searched").GetProperty("complete").GetBoolean());
-        Assert.Equal([false, true, true], tokens.Select(t => t.IsCancellationRequested));
+        Assert.Equal([false, true, true], whileItRuns);
+        Assert.All(tokens, t => Assert.True(t.IsCancellationRequested));
+    }
+
+    /// <summary>#14120: a match that fails, or that reaches its time limit, is no answer that nothing matches. The search says it stopped, and
+    /// the next one still finds the rows. Only the match that reached the limit is not started again at once.</summary>
+    [Theory]
+    [InlineData("57014", 1)]
+    [InlineData("57P01", 2)]
+    public async Task AMatchThatEndsWithoutItsTexts_IsNeverReadAsNoTexts(string sqlState, int matchesStarted)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, _) = await OpenScratchAsync(ct);
+        await using var _s = scratch;
+        await using var data = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var matches = 0;
+        var statements = 0;
+        var budget = new DarlingMcpFindQueriesByTextTools.SourceBudget(DarlingMcpFindQueriesByTextTools.BudgetMilliseconds)
+        {
+            SpanRows = SmallSpanRows,
+            AllServersMatchMilliseconds = 60_000,
+            MatchHeld = _ => { matches++; throw new PostgresException("ended by the test", "ERROR", "ERROR", sqlState); },
+        };
+        var first = await PlanCacheAsync(data, "dbo.Ledger", budget with
+        {
+            BeforeStatement = (_, _, _) => { statements++; return Task.CompletedTask; },
+            ElapsedClock = () => statements >= 1 ? TimeSpan.FromMilliseconds(DarlingMcpFindQueriesByTextTools.BudgetMilliseconds - 2100 + (statements * 1100)) : TimeSpan.Zero,
+        }, 20, ct);
+        Assert.Equal("stopped", first.GetProperty("status").GetString());
+        Assert.False(first.GetProperty("text_match_running").GetBoolean());
+
+        var second = await PlanCacheAsync(data, "dbo.Ledger", budget, 20, ct);
+        Assert.Equal("ok", second.GetProperty("status").GetString());
+        Assert.Equal("lookup", second.GetProperty("sample_read").GetString());
+        Assert.Equal(await JoinKeysAsync(scratch.ConnectionString, "dbo.Ledger", 20, ct), Keys(second));
+        Assert.Equal(matchesStarted, matches);
     }
 
     /// <summary>Two samples a span, and a match read that waits for <paramref name="hold"/>, which the search gives a second.</summary>

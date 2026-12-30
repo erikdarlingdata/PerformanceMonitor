@@ -35,6 +35,9 @@ internal static class QueryTextMatchReads
     /// <summary>The most kept matches a store holds. The oldest goes first.</summary>
     internal const int KeepPatterns = 20;
 
+    /// <summary>The longest a stop waits for the cancelled matches, in seconds.</summary>
+    private const int StopSeconds = 2;
+
     /// <summary>The route a match is recorded under in the slow-read record.</summary>
     internal const string Route = "find_queries_by_text.text_match";
 
@@ -114,6 +117,26 @@ internal static class QueryTextMatchReads
         }
 
         match.Cancel.Cancel();
+    }
+
+    /// <summary>Cancels every running match of this store and waits up to <see cref="StopSeconds"/> for them. The host calls it before it
+    /// drops the data source: a statement whose client is gone runs on in PostgreSQL to its timeout.</summary>
+    internal static async Task StopAsync(NpgsqlDataSource postgres)
+    {
+        if (!s_stores.TryGetValue(postgres, out var matches)) return;
+        Match[] running;
+        lock (matches)
+        {
+            running = matches.Values.Where(m => m.EndedUtc is null).ToArray();
+            matches.Clear();
+        }
+
+        foreach (var match in running)
+        {
+            await match.Cancel.CancelAsync();
+        }
+
+        await Task.WhenAny(Task.WhenAll(running.Select(m => m.Task)), Task.Delay(TimeSpan.FromSeconds(StopSeconds)));
     }
 
     /// <summary>Completes when no match of this store is running. For tests, which drop their store afterwards.</summary>
