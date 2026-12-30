@@ -264,7 +264,7 @@ const scenarios = {
       api: { getSession: async () => ({ can_edit: true }) },
       mount: (node, kids) => { node.children = [kids].flat().filter(Boolean); },
       loadingStrip: (text) => context.el("div", { text }), localTime: String,
-      readTool: async () => ({ kind: "data", data: { mute_rules: [rule(1, "Sales Reporting"), rule(3, "Billing"), rule(null, "Sales Reporting")] } }),
+      readTool: async () => ({ kind: "data", data: { mute_rules: [rule(1, "Sales Reporting"), rule(3, "Billing"), rule(null, "Sales Reporting"), rule(3, "Sales Reporting"), rule(9, "Sales Reporting")] } }),
       serverNamesForRows: async () => sharedNames(fleet),
     });
     const main = context.el("main");

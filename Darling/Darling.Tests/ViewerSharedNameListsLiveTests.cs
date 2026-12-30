@@ -73,6 +73,8 @@ public sealed class ViewerSharedNameListsLiveTests
         await viewer.GetManagedServersAsync(ct);
         await viewer.InsertMuteRuleAsync(Rule("only-b", 8, "Sales Reporting"), ct);
         await viewer.InsertMuteRuleAsync(Rule("both", null, "Sales Reporting"), ct);
+        await viewer.InsertMuteRuleAsync(Rule("renamed", 9, "Sales Reporting"), ct);
+        await viewer.InsertMuteRuleAsync(Rule("gone", 99, "Sales Reporting"), ct);
         var nightly = Rule("billing", 9, "Billing");
         (nightly.RecurStartTime, nightly.RecurEndTime, nightly.RecurTimeZone) = (new TimeOnly(22, 0), new TimeOnly(2, 0), "UTC");
         await viewer.InsertMuteRuleAsync(nightly, ct);
@@ -84,14 +86,17 @@ public sealed class ViewerSharedNameListsLiveTests
             {
                 StaTestThread.ShowOffScreen(window);
                 var grid = (DataGrid)window.FindName("RulesGrid");
-                await TestWait.UntilAsync(() => grid.Items.Count == 3, "the rules to load", TimeSpan.FromSeconds(30), ct);
+                await TestWait.UntilAsync(() => grid.Items.Count == 5, "the rules to load", TimeSpan.FromSeconds(30), ct);
                 grid.UpdateLayout();
 
                 string Cell(object row, string header) =>
                     ((TextBlock)grid.Columns.Single(c => (string)c.Header == header).GetCellContent(row)).Text;
                 var shown = grid.Items.Cast<object>().ToDictionary(row => Cell(row, "Reason"), row => Cell(row, "Server"));
                 Assert.Equal(
-                    new Dictionary<string, string> { ["only-b"] = SalesB, ["both"] = "Sales Reporting", ["billing"] = "Billing" }, shown);
+                    new Dictionary<string, string>
+                    {
+                        ["only-b"] = SalesB, ["both"] = "Sales Reporting", ["billing"] = "Billing", ["renamed"] = "Billing", ["gone"] = "Sales Reporting",
+                    }, shown);
                 var matches = grid.Items.Cast<object>().ToDictionary(row => Cell(row, "Reason"), row => Cell(row, "Matches"));
                 Assert.Contains(SalesB, matches["only-b"], StringComparison.Ordinal);
                 Assert.DoesNotContain("#", matches["only-b"], StringComparison.Ordinal);
