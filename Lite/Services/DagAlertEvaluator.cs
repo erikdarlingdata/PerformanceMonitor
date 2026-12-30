@@ -90,7 +90,7 @@ public sealed class DagAlertEvaluator
                             "CONNECTED",
                             DagAlertPolicy.DisconnectDetail(link, DagAlertPolicy.DisconnectOpening(link, still, minutes)),
                             IsResolution: false,
-                            Context: Context(link.DagName, link.MemberAgName),
+                            Context: Context(serverId, DagAlertPolicy.LinkDisconnectedMetric, link.DagName, link.MemberAgName),
                             RefireStampKey: key,
                             RetryKey: retryKey)
                         { MarkedActive = markedActive });
@@ -105,7 +105,7 @@ public sealed class DagAlertEvaluator
                         alerts.Add(new AgAlert(
                             DagAlertPolicy.LinkReconnectedMetric, link.ConnectedStateDesc!, "CONNECTED",
                             DagAlertPolicy.ReconnectedDetail(link.DagName, link.MemberAgName), IsResolution: true,
-                            Context: Context(link.DagName, link.MemberAgName)));
+                            Context: Context(serverId, DagAlertPolicy.LinkReconnectedMetric, link.DagName, link.MemberAgName)));
                     }
                 }
             }
@@ -124,7 +124,7 @@ public sealed class DagAlertEvaluator
                         "HEALTHY",
                         DagAlertPolicy.NotHealthyDetail(link, decision == ConnectionAlertDecision.StillDown, Minutes(stateRefire)),
                         IsResolution: false,
-                        Context: Context(link.DagName, link.MemberAgName),
+                        Context: Context(serverId, DagAlertPolicy.LinkNotHealthyMetric, link.DagName, link.MemberAgName),
                         RefireStampKey: key,
                         RetryKey: retryKey)
                     { MarkedActive = markedActive });
@@ -139,7 +139,7 @@ public sealed class DagAlertEvaluator
                     alerts.Add(new AgAlert(
                         DagAlertPolicy.LinkHealthyMetric, "HEALTHY", "HEALTHY",
                         DagAlertPolicy.HealthyAgainDetail(link.DagName, link.MemberAgName), IsResolution: true,
-                        Context: Context(link.DagName, link.MemberAgName)));
+                        Context: Context(serverId, DagAlertPolicy.LinkHealthyMetric, link.DagName, link.MemberAgName)));
                 }
             }
         }
@@ -187,7 +187,7 @@ public sealed class DagAlertEvaluator
                         "caught up",
                         DagAlertPolicy.LagDetail(reason, decision == ConnectionAlertDecision.StillDown, Minutes(stateRefire)),
                         IsResolution: false,
-                        Context: Context(first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)),
+                        Context: Context(serverId, DagAlertPolicy.LagMetric, first.DagName, first.MemberAgName, ("Database", worst.DatabaseName)),
                         RefireStampKey: key,
                         RetryKey: retryKey)
                     { MarkedActive = markedActive });
@@ -202,7 +202,7 @@ public sealed class DagAlertEvaluator
                     alerts.Add(new AgAlert(
                         DagAlertPolicy.LagRecoveredMetric, "caught up", "caught up",
                         DagAlertPolicy.LagRecoveredDetail(first.DagName, first.MemberAgName) + ".", IsResolution: true,
-                        Context: Context(first.DagName, first.MemberAgName)));
+                        Context: Context(serverId, DagAlertPolicy.LagRecoveredMetric, first.DagName, first.MemberAgName)));
                 }
             }
         }
@@ -377,7 +377,8 @@ public sealed class DagAlertEvaluator
 
     private static string RetryKey(string metric, string key) => key + DagAlertPolicy.KeySeparator + metric;
 
-    private static AlertContext Context(string dagName, string memberAgName, params (string, string)[] extras)
+    private static AlertContext Context(
+        int serverId, string metric, string dagName, string memberAgName, params (string, string)[] extras)
     {
         var fields = new List<(string, string)>
         {
@@ -387,7 +388,7 @@ public sealed class DagAlertEvaluator
         fields.AddRange(extras);
         var context = new AlertContext();
         context.Details.Add(new AlertDetailItem { Heading = dagName, Fields = fields });
-        return context;
+        return AgAlertEvaluator.Keyed(context, serverId, metric, AgAlertContexts.LinkSubject(dagName, memberAgName));
     }
 
     private static List<AgAlert> Stamp(List<AgAlert> alerts, int serverId)

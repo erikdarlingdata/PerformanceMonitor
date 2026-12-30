@@ -117,6 +117,12 @@ public partial class MainWindow : Window
             _ = EvaluateAvailabilityGroupAlertsAsync(summary.ServerId, summary.DisplayName, suppressPopups);
         }
 
+        /* #14085: off the dispatcher, because the pass reads the store. A silenced server keeps its news until the silence ends. */
+        if (badgeServer != null && !suppressPopups && _agentIdentityAlerts is { } agentAlerts)
+        {
+            _ = Task.Run(() => agentAlerts.RunAsync(summary.ServerId, summary.DisplayName));
+        }
+
         /* The failed-jobs check needs the live connection status (online + engine edition); the
            fetcher re-checks it fresh at fetch time, exactly where the old loop's gate sat. */
         var connStatus = badgeServer != null ? _serverManager.GetConnectionStatus(badgeServer.Id) : null;

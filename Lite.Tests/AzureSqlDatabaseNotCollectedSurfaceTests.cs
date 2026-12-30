@@ -72,8 +72,8 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
     private const string DarlingOnlyResourceGovernorReason =
         "Darling-only collector (IsDarlingOnly): Lite never reads the Resource Governor counters on any engine, so it has no surface that could say so.";
 
-    private const string DarlingOnlyAgentPermissionsReason =
-        "Darling-only collector (IsDarlingOnly): Lite marks no agent identities, so it has no surface that could say so.";
+    private const string AgentPermissionsReason =
+        "Lite reads the captures in its alerts only (#14085). An Azure SQL Database server has none, so there is no surface with an empty state.";
 
     private const string DarlingOnlyFixedDrivesReason =
         "Darling-only collector (IsDarlingOnly): Lite never reads the host's fixed drives on any engine, so it has no surface that could say so.";
@@ -103,7 +103,7 @@ public sealed class AzureSqlDatabaseNotCollectedSurfaceTests
         ["dag_link_states"] = Entry.Because(AvailabilityGroupsReason),
         ["dag_link_db_states"] = Entry.Because(AvailabilityGroupsReason),
         ["resource_governor_stats"] = Entry.Because(DarlingOnlyResourceGovernorReason),
-        ["agent_permission_snapshots"] = Entry.Because(DarlingOnlyAgentPermissionsReason),
+        ["agent_permission_snapshots"] = Entry.Because(AgentPermissionsReason),
         ["fixed_drive_stats"] = Entry.Because(DarlingOnlyFixedDrivesReason),
         ["ssrs_execution_log"] = Entry.Because(DarlingOnlyReportServerReason),
     };

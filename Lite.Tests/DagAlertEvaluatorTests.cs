@@ -64,6 +64,32 @@ public class DagAlertEvaluatorTests
         Assert.Equal(DagAlertPolicy.LinkDisconnectedMetric, alert.MetricName);
     }
 
+    /// <summary>#14102: two links in one sweep have a key each, for the alert and for its recovery.</summary>
+    [Fact]
+    public void TwoLinksInOneSweep_EachHaveTheirOwnKey_AndSoDoTheirRecoveries()
+    {
+        var e = new DagAlertEvaluator();
+        List<AgAlert> Sweep(string connected, string health) => Links(
+            e, PrimaryServerId,
+            new[]
+            {
+                new DagLinkReading(Dag, "ag-primary", "PRIMARY", "CONNECTED", "HEALTHY", true),
+                new DagLinkReading(Dag, "ag-two", "SECONDARY", connected, health, false),
+                new DagLinkReading(Dag, "ag-three", "SECONDARY", connected, health, false),
+            }, null, null);
+        List<AgAlert> LagOf(long seconds) => LagSweep(
+            e, PrimaryServerId,
+            new[] { new DagLagReading(Dag, "ag-two", "SalesDb", seconds, false), new DagLagReading(Dag, "ag-three", "SalesDb", seconds, false) },
+            300, null);
+
+        AgAlertEvaluatorTests.AssertTwoKeys(Sweep("DISCONNECTED", "HEALTHY"));
+        AgAlertEvaluatorTests.AssertTwoKeys(Sweep("CONNECTED", "HEALTHY"));
+        AgAlertEvaluatorTests.AssertTwoKeys(Sweep("CONNECTED", "NOT_HEALTHY"));
+        AgAlertEvaluatorTests.AssertTwoKeys(Sweep("CONNECTED", "HEALTHY"));
+        AgAlertEvaluatorTests.AssertTwoKeys(LagOf(900));
+        AgAlertEvaluatorTests.AssertTwoKeys(LagOf(0));
+    }
+
     private static AlertDelivery Failed() => AlertDelivery.FromFanout(
         new EmailFanoutResult(
             EmailOutcome: AlertChannelOutcome.NotAttempted, SendError: null,

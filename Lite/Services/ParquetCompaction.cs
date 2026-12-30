@@ -309,7 +309,7 @@ public static class ParquetCompaction
            ArchiveService tests merge tables of other names with files that have no server_id). */
         foreach (var table in new[]
         {
-            "ag_database_replica_states", "ag_replica_states", "agent_status", "attention_events",
+            "ag_database_replica_states", "ag_replica_states", "agent_permission_snapshots", "agent_status", "attention_events",
             "dag_link_db_states", "dag_link_states",
             "blocked_process_reports", "collection_log", "cpu_scheduler_stats", "cpu_utilization_stats",
             "database_size_stats", "database_states", "deadlocks", "default_trace_events",

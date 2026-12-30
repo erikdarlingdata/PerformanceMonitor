@@ -251,6 +251,20 @@ public static class DuckDbSchemaGenerator
             ["job_history.run_duration_seconds"] = "NOT NULL",
             ["job_history.retries_attempted"] = "NOT NULL",
             ["agent_status.agent_running"] = "NOT NULL",
+            ["agent_permission_snapshots.identity_id"] = "NOT NULL",
+            ["agent_permission_snapshots.principal_name"] = "NOT NULL",
+            ["agent_permission_snapshots.identity_kind"] = "NOT NULL",
+            ["agent_permission_snapshots.grant_set_hash"] = "NOT NULL",
+            ["agent_permission_snapshots.row_type"] = "NOT NULL",
+            ["agent_permission_snapshots.database_name"] = "NOT NULL",
+            ["agent_permission_snapshots.permission_name"] = "NOT NULL",
+            ["agent_permission_snapshots.permission_state"] = "NOT NULL",
+            ["agent_permission_snapshots.class_desc"] = "NOT NULL",
+            ["agent_permission_snapshots.schema_name"] = "NOT NULL",
+            ["agent_permission_snapshots.object_name"] = "NOT NULL",
+            ["agent_permission_snapshots.column_name"] = "NOT NULL",
+            ["agent_permission_snapshots.major_id"] = "NOT NULL",
+            ["agent_permission_snapshots.minor_id"] = "NOT NULL",
         };
 
     private static string? PayloadConstraint(string table, string column) =>
