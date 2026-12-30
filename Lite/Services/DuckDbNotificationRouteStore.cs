@@ -33,9 +33,11 @@ public sealed record NotificationRouteScopeInputs(
 /// <para><b>Secrets.</b> Teams, Slack and Generic URLs and the PagerDuty key never reach DuckDB. Through a <see cref="RouteSecretAccess"/>
 /// each goes to <c>NotificationRoute_&lt;routeId&gt;_&lt;Teams|Slack|Generic|PagerDuty&gt;_&lt;gen&gt;</c>.</para>
 /// <para><b>Generations (#5775).</b> Every value write goes to a new random token and only the row's one UPDATE moves the route to it,
-/// so a crash leaves row and key in agreement and a reused route id inherits no key. Order: (1) write each changed value under a new
-/// token and read it back, (2) one UPDATE (or INSERT) of scope, flags and tokens, (3) delete the old keys, leniently.
-/// <see cref="SweepOrphanedSecretsAsync"/> removes unreferenced keys at start. An unreadable channel left alone keeps its token.</para>
+/// so a crash leaves row and key in agreement and a reused route id inherits no key. Order: (1) note the names of the new and the old
+/// keys in <see cref="LeftoversTableName"/>, then write each changed value under a new token and read it back, (2) one UPDATE (or
+/// INSERT) of scope, flags and tokens, (3) delete the keys no row points at, leniently. An unreadable channel left alone keeps its token.</para>
+/// <para><b>Other databases (#14137).</b> Credential Manager belongs to the Windows user, not to one database, so this store deletes
+/// only keys whose names its own database holds. <see cref="SweepOrphanedSecretsAsync"/> finishes them at start.</para>
 /// <para>A flag saying "saved" with no readable credential turns that channel OFF for the route
 /// (<see cref="NotificationRoute.OffChannels"/>,
 /// #5366), because falling through to the app-wide URL would send the alert where it was not configured to go.</para>
@@ -47,6 +49,9 @@ public sealed record NotificationRouteScopeInputs(
 public sealed class DuckDbNotificationRouteStore
 {
     internal const string TableName = "notification_routes";
+
+    /// <summary>The names, never the values, of keys this database wrote that may be left over (#14137).</summary>
+    internal const string LeftoversTableName = "notification_route_key_leftovers";
 
     /// <summary>Every Credential Manager key this store writes starts with this.</summary>
     internal const string KeyPrefix = "NotificationRoute_";
@@ -102,8 +107,8 @@ public sealed class DuckDbNotificationRouteStore
     /// <summary>A fresh generation token. Random, so a reused route id can never collide with a leftover key.</summary>
     private static string NewGeneration() => Guid.NewGuid().ToString("N");
 
-    /// <summary>Removes every key this store wrote that no row points at (#5775): keys a crash left between writing a new
-    /// token and committing the row, and old tokens whose delete failed. Run once after the database is initialized (the
+    /// <summary>Removes the leftover keys this database wrote (#5775, #14137): keys a crash left between writing a new token and
+    /// committing the row, and old tokens whose delete failed or never ran. Run once after the database is initialized (the
     /// constructor cannot: the file is not open yet). Holds the write lock for the whole pass, does nothing when a restore
     /// of the table is pending (every key would look orphaned) or when the rows cannot be read, and logs only the count.
     /// Returns how many keys it removed.</summary>
@@ -113,50 +118,14 @@ public sealed class DuckDbNotificationRouteStore
         {
             using var writeLock = _dbInitializer.AcquireWriteLock();
             PreservedTableRestore.ThrowIfRestorePending(_dbInitializer.ArchivePath, TableName);
-
-            var keys = _secrets.ListKeys(KeyPrefix);
-            if (keys.Count == 0)
-            {
-                return 0;
-            }
-
             using var connection = _dbInitializer.CreateConnection();
             await connection.OpenAsync();
-            var pointedAt = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var row in await ReadAllRowsAsync(connection))
-            {
-                for (var i = 0; i < s_channels.Length; i++)
-                {
-                    if (row.Set[i] && row.Gens[i] is { Length: > 0 } gen)
-                    {
-                        pointedAt.Add(SecretKey(row.RouteId, s_channels[i], gen));
-                    }
-                }
-            }
 
-            var removed = 0;
-            var failed = 0;
-            foreach (var key in keys)
-            {
-                if (pointedAt.Contains(key))
-                {
-                    continue;
-                }
-
-                if (SafeDelete(key))
-                {
-                    removed++;
-                }
-                else
-                {
-                    failed++;
-                }
-            }
-
-            if (removed > 0 || failed > 0)
+            var (removed, failed) = await SettleLeftoversAsync(connection, routeId: null);
+            if (removed > 0 || failed.Count > 0)
             {
                 AppLogger.Info("NotificationRoutes", $"Removed {removed} leftover notification route credential(s) from Credential Manager"
-                    + (failed > 0 ? $"; {failed} could not be removed and are tried again at the next start." : "."));
+                    + (failed.Count > 0 ? $"; {failed.Count} could not be removed and are tried again at the next start." : "."));
             }
 
             return removed;
@@ -166,6 +135,110 @@ public sealed class DuckDbNotificationRouteStore
             /* Nothing is deleted when the rows could not be read: an unreadable table is never taken for "no routes". */
             AppLogger.Warn("NotificationRoutes", $"The leftover notification route credential check was skipped: {ex.Message}");
             return 0;
+        }
+    }
+
+    /// <summary>Commits key names to the leftovers table (#14137), before a new key is written and before an old one loses its row.
+    /// A failure throws, so no key is ever written without its name.</summary>
+    private static async Task NoteLeftoversAsync(DuckDBConnection connection, int routeId, List<string> keys)
+    {
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"INSERT OR IGNORE INTO {LeftoversTableName} (route_id, key_name) VALUES "
+            + string.Join(", ", keys.Select((_, i) => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"($1, ${i + 2})")));
+        cmd.Parameters.Add(new DuckDBParameter { Value = routeId });
+        foreach (var key in keys)
+        {
+            cmd.Parameters.Add(new DuckDBParameter { Value = key });
+        }
+
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    /// <summary>Works through the noted names of one route, or of all when <paramref name="routeId"/> is null (#14137). A key a row
+    /// points at stays, any other is deleted, and a name leaves the table once its key is in use or gone. Returns how many stored keys
+    /// went, and the channel of each that would not. Throws before any delete when the names or the rows cannot be read.</summary>
+    private async Task<(int Removed, List<string> Failed)> SettleLeftoversAsync(DuckDBConnection connection, int? routeId)
+    {
+        var failed = new List<string>();
+        var names = new List<string>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = $"SELECT key_name FROM {LeftoversTableName}";
+            if (routeId is { } id)
+            {
+                cmd.CommandText += " WHERE route_id = $1";
+                cmd.Parameters.Add(new DuckDBParameter { Value = id });
+            }
+
+            using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                names.Add(reader.GetString(0));
+            }
+        }
+
+        if (names.Count == 0)
+        {
+            return (0, failed);
+        }
+
+        var pointedAt = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in await ReadAllRowsAsync(connection))
+        {
+            for (var i = 0; i < s_channels.Length; i++)
+            {
+                if (row.Set[i] && row.Gens[i] is { Length: > 0 } gen)
+                {
+                    pointedAt.Add(SecretKey(row.RouteId, s_channels[i], gen));
+                }
+            }
+        }
+
+        var removed = 0;
+        foreach (var name in names)
+        {
+            if (!pointedAt.Contains(name))
+            {
+                /* A name can be noted for a key that was never written, and that one is not counted. */
+                var stored = SafeRead(name).Length > 0;
+                if (!SafeDelete(name))
+                {
+                    failed.Add(ChannelOfKey(name));
+                    continue;
+                }
+
+                removed += stored ? 1 : 0;
+            }
+
+            using var forget = connection.CreateCommand();
+            forget.CommandText = $"DELETE FROM {LeftoversTableName} WHERE key_name = $1";
+            forget.Parameters.Add(new DuckDBParameter { Value = name });
+            await forget.ExecuteNonQueryAsync();
+        }
+
+        return (removed, failed);
+    }
+
+    /// <summary><see cref="SettleLeftoversAsync"/> for one route after a save or a delete. Never throws, because the row's outcome is
+    /// already decided and the sweep at the next start tries again. The one warning names channels, never a value or a key.</summary>
+    private async Task SettleRouteAsync(DuckDBConnection connection, int routeId)
+    {
+        try
+        {
+            var (_, failed) = await SettleLeftoversAsync(connection, routeId);
+            if (failed.Count > 0)
+            {
+                AppLogger.Warn("NotificationRoutes", $"Notification route {routeId}: the leftover {string.Join(", ", failed.Distinct())} credential(s) could not be removed from Credential Manager. No route reads them, and they are tried again at the next start.");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("NotificationRoutes", $"Notification route {routeId}: the check for leftover credentials failed ({ex.GetType().Name}) and is tried again at the next start.");
         }
     }
 
@@ -286,7 +359,7 @@ public sealed class DuckDbNotificationRouteStore
                flag points at a destination that was not saved. A leftover key from an earlier route with this id is under a
                different token and is never read. */
             var plans = BuildPlans(null, normalized, NoChannels);
-            var written = WriteNewKeys(id, plans);
+            await WriteNewKeysAsync(connection, id, plans);
             try
             {
                 BeforeRowWriteForTests?.Invoke();
@@ -304,11 +377,13 @@ public sealed class DuckDbNotificationRouteStore
             }
             catch (Exception ex)
             {
-                if (!await RowCommittedAsync(connection, id, normalized, plans, written, ex))
+                if (!await RowCommittedAsync(connection, id, normalized, plans, ex))
                 {
                     throw;
                 }
             }
+
+            await SettleRouteAsync(connection, id);
         }
 
         NotificationRouteCache.Invalidate();
@@ -347,7 +422,7 @@ public sealed class DuckDbNotificationRouteStore
                     .Where(c => { var i = Array.IndexOf(s_channels, c); return i >= 0 && current.Set[i]; })
                     .ToHashSet(StringComparer.Ordinal);
                 var plans = BuildPlans(current, normalized, keep);
-                var written = WriteNewKeys(route.RouteId, plans);
+                await WriteNewKeysAsync(connection, route.RouteId, plans);
                 try
                 {
                     BeforeRowWriteForTests?.Invoke();
@@ -367,18 +442,14 @@ public sealed class DuckDbNotificationRouteStore
                 }
                 catch (Exception ex)
                 {
-                    if (!await RowCommittedAsync(connection, route.RouteId, normalized, plans, written, ex))
+                    if (!await RowCommittedAsync(connection, route.RouteId, normalized, plans, ex))
                     {
                         throw;
                     }
                 }
 
-                /* (3) The row points at the new generations now: the old ones are garbage. A key that will not go is logged and
-                   left; no row points at it, and the sweep at the next start tries again. */
-                DeleteKeysLeniently(
-                    route.RouteId,
-                    plans.Where(p => p.OldGen is not null && p.Gen != p.OldGen).Select(p => (p.Channel, SecretKey(route.RouteId, p.Channel, p.OldGen!))),
-                    "old");
+                /* (3) The row points at the new generations now: the old ones are garbage. */
+                await SettleRouteAsync(connection, route.RouteId);
             }
         }
 
@@ -406,10 +477,10 @@ public sealed class DuckDbNotificationRouteStore
         return found;
     }
 
-    /// <summary>Deletes a route and its credentials. Returns false when no such route exists (the credentials under that id are
-    /// still cleared, so a half-deleted route cannot leave a secret behind). The row goes first; then the keys at the
-    /// generations it pointed at and any other key under the route id, leniently: a key Credential Manager will not remove
-    /// is logged and does not undo the delete, since no row points at it (#5775) and the sweep at the next start retries it.</summary>
+    /// <summary>Deletes a route and its credentials. Returns false when no such route exists (leftover keys this database noted under
+    /// that id are still cleared). The names of the row's keys are noted first, then the row goes, then the keys, leniently: a key
+    /// Credential Manager will not remove is logged and does not undo the delete, and the sweep at the next start retries it.
+    /// Keys another database saved under the same route id are left alone (#14137).</summary>
     public async Task<bool> DeleteAsync(int routeId)
     {
         bool found;
@@ -420,43 +491,35 @@ public sealed class DuckDbNotificationRouteStore
             await connection.OpenAsync();
 
             var current = await ReadRowAsync(connection, routeId);
+            var keys = new List<string>();
+            for (var i = 0; i < s_channels.Length; i++)
+            {
+                if (current?.Gens[i] is { Length: > 0 } gen)
+                {
+                    keys.Add(SecretKey(routeId, s_channels[i], gen));
+                }
+            }
+
+            await NoteLeftoversAsync(connection, routeId, keys);
+
             using var cmd = connection.CreateCommand();
             cmd.CommandText = $"DELETE FROM {TableName} WHERE route_id = $1";
             cmd.Parameters.Add(new DuckDBParameter { Value = routeId });
             found = await cmd.ExecuteNonQueryAsync() > 0;
 
-            /* The row is gone whatever happens next. */
-            var keys = new Dictionary<string, string>(StringComparer.Ordinal);
-            for (var i = 0; i < s_channels.Length; i++)
+            await SettleRouteAsync(connection, routeId);
+
+            /* #6012: the route's signing keys go with it. Their names carry no token, so without this row's flag they may be
+               another database's (#14137). */
+            if (current is { SigningSet: true })
             {
-                if (current?.Gens[i] is { Length: > 0 } gen)
+                var currentGone = SafeDelete(LiteWebhookSigningKeys.RouteName(routeId, false));
+                var previousGone = SafeDelete(LiteWebhookSigningKeys.RouteName(routeId, true));
+                if (!currentGone || !previousGone)
                 {
-                    keys[SecretKey(routeId, s_channels[i], gen)] = s_channels[i];
+                    AppLogger.Warn("NotificationRoutes", $"Notification route {routeId}: the generic webhook signing key could not be removed from Credential Manager. No route reads it.");
                 }
             }
-
-            try
-            {
-                /* The trailing underscore keeps route 1 from matching route 12. */
-                var routePrefix = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{KeyPrefix}{routeId}_");
-                foreach (var key in _secrets.ListKeys(routePrefix))
-                {
-                    keys.TryAdd(key, ChannelOfKey(key));
-                }
-            }
-            catch (Exception)
-            {
-                /* The listing is a second net under the row's own generations; the sweep is the third. */
-            }
-
-            DeleteKeysLeniently(routeId, keys.Select(kv => (kv.Value, kv.Key)), "route");
-
-            /* #6012: the route's signing keys go with it; a key that will not go is read by no route. */
-            DeleteKeysLeniently(routeId, new[]
-            {
-                (NotificationRouter.GenericChannel, LiteWebhookSigningKeys.RouteName(routeId, false)),
-                (NotificationRouter.GenericChannel, LiteWebhookSigningKeys.RouteName(routeId, true)),
-            }, "signing");
         }
 
         NotificationRouteCache.Invalidate();
@@ -687,6 +750,12 @@ public sealed class DuckDbNotificationRouteStore
                 return "This route no longer exists.";
             }
 
+            /* Without this row's flag, a key under this name may be another database's (#14137). */
+            if (!current.SigningSet)
+            {
+                return null;
+            }
+
             var state = LiteWebhookSigningKeys.Remove(
                 _secrets, LiteWebhookSigningKeys.RouteName(routeId, false), LiteWebhookSigningKeys.RouteName(routeId, true),
                 new LiteSigningState(current.SigningSet, current.SigningUntilUtc), out error);
@@ -821,17 +890,21 @@ public sealed class DuckDbNotificationRouteStore
         return plans;
     }
 
-    /// <summary>Step 1 (#5775): writes each replaced value under its new generation and reads it back. On any failure the keys
-    /// written so far (the failing one included, since a partial write can leave an entry) are deleted leniently and a
-    /// <see cref="RouteSecretException"/> naming the channel is thrown; the row and the old keys are untouched. Returns the
-    /// keys written so a failed row write can remove them.</summary>
-    private List<(string Channel, string Key)> WriteNewKeys(int routeId, List<ChannelPlan> plans)
+    /// <summary>Step 1 (#5775): notes the names of the new keys and of the old ones the row is about to leave (#14137), then writes each
+    /// replaced value under its new generation and reads it back. On any failure the new keys (the failing one included, since a
+    /// partial write can leave an entry) are deleted leniently and a <see cref="RouteSecretException"/> naming the channel is
+    /// thrown; the row and the old keys are untouched.</summary>
+    private async Task WriteNewKeysAsync(DuckDBConnection connection, int routeId, List<ChannelPlan> plans)
     {
-        var written = new List<(string Channel, string Key)>();
+        await NoteLeftoversAsync(connection, routeId,
+        [
+            .. plans.Where(p => p.Replace).Select(p => SecretKey(routeId, p.Channel, p.Gen!)),
+            .. plans.Where(p => !string.IsNullOrEmpty(p.OldGen) && p.Gen != p.OldGen).Select(p => SecretKey(routeId, p.Channel, p.OldGen!))
+        ]);
+
         foreach (var plan in plans.Where(p => p.Replace))
         {
             var key = SecretKey(routeId, plan.Channel, plan.Gen!);
-            written.Add((plan.Channel, key));
             /* The reason is Credential Manager's own (CredentialSaveResult.Failure), which never carries the value; the two
                reasons built here do not either. */
             string? failure;
@@ -850,12 +923,10 @@ public sealed class DuckDbNotificationRouteStore
 
             if (failure is not null)
             {
-                DeleteKeysLeniently(routeId, written, "new");
+                await SettleRouteAsync(connection, routeId);
                 throw new RouteSecretException(plan.Channel, failure);
             }
         }
-
-        return written;
     }
 
     /// <summary>Step 2 failed with <paramref name="error"/> (#5775). Reads the row again to learn whether the statement
@@ -863,8 +934,7 @@ public sealed class DuckDbNotificationRouteStore
     /// returns false, and the caller rethrows. Row unreadable: returns false and deletes nothing, because neither side is
     /// known to be garbage and the sweep at next start keeps whichever keys the row points at.</summary>
     private async Task<bool> RowCommittedAsync(
-        DuckDBConnection connection, int routeId, NotificationRoute r, List<ChannelPlan> plans,
-        List<(string Channel, string Key)> written, Exception error)
+        DuckDBConnection connection, int routeId, NotificationRoute r, List<ChannelPlan> plans, Exception error)
     {
         bool? committed;
         try
@@ -885,7 +955,7 @@ public sealed class DuckDbNotificationRouteStore
 
         if (committed == false)
         {
-            DeleteKeysLeniently(routeId, written, "new");
+            await SettleRouteAsync(connection, routeId);
         }
         else
         {
@@ -939,25 +1009,6 @@ public sealed class DuckDbNotificationRouteStore
         cmd.Parameters.Add(new DuckDBParameter { Value = r.AgentMaxPerDay });
         cmd.Parameters.Add(new DuckDBParameter { Value = r.AgentLeaseMinutes });
         cmd.Parameters.Add(new DuckDBParameter { Value = r.AgentExpiryMinutes });
-    }
-
-    /// <summary>Deletes keys one by one; a key that will not go is counted, not thrown. One warning names the channels (never a
-    /// value or a key): what is left is not read by any route and is removed by the sweep at the next start.</summary>
-    private void DeleteKeysLeniently(int routeId, IEnumerable<(string Channel, string Key)> keys, string which)
-    {
-        var failed = new List<string>();
-        foreach (var (channel, key) in keys)
-        {
-            if (!SafeDelete(key))
-            {
-                failed.Add(channel);
-            }
-        }
-
-        if (failed.Count > 0)
-        {
-            AppLogger.Warn("NotificationRoutes", $"Notification route {routeId}: the {which} {string.Join(", ", failed.Distinct())} credential(s) could not be removed from Credential Manager. No route reads them, and they are removed at the next start.");
-        }
     }
 
     private static string ChannelOfKey(string key) =>

@@ -7,7 +7,6 @@
  */
 
 using System;
-using System.Collections.Generic;
 using PerformanceMonitor.Common;
 
 namespace PerformanceMonitorLite.Services;
@@ -21,12 +20,10 @@ namespace PerformanceMonitorLite.Services;
 /// <param name="Write">Stores a value (never empty). Returns null on success, otherwise a short reason fit to follow "because"
 /// (<see cref="CredentialSaveResult.Failure"/>), which never contains the value.</param>
 /// <param name="Delete">Removes a key and says whether it is gone; a key never there counts as gone.</param>
-/// <param name="ListKeys">Every key with the given prefix. Empty when none exist or the list cannot be read.</param>
 public sealed record RouteSecretAccess(
     Func<string, string> Read,
     Func<string, string, string?> Write,
-    Func<string, bool> Delete,
-    Func<string, IReadOnlyList<string>> ListKeys)
+    Func<string, bool> Delete)
 {
     /// <summary>Windows Credential Manager through <see cref="CredentialService"/>, straight (not through
     /// <c>App.SaveWebhookUrl</c>, which swallows the result), so a refused save is reported with Windows's reason (#5750). Values up
@@ -44,7 +41,6 @@ public sealed record RouteSecretAccess(
                 var saved = credentials.TrySaveCredential(key, "webhook", value);
                 return saved.Succeeded ? null : saved.Failure ?? "Windows Credential Manager refused it";
             },
-            key => credentials.DeleteCredential(key) || !credentials.CredentialExists(key),
-            credentials.ListKeys);
+            key => credentials.DeleteCredential(key) || !credentials.CredentialExists(key));
     }
 }

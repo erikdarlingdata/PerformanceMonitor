@@ -520,7 +520,7 @@ public partial class MainWindow : Window
             var storedServerNames = App.HadLiteDataAtStart ? await Task.Run(ReadStoredServerNames) : [];
             _serverManager.BindHostsOnFirstRun(App.HadLiteDataAtStart, storedServerNames);
 
-            /* #5775: remove route credentials no route points at (a crash between writing a new generation and the row, or a
+            /* #5775: remove route credentials this database left over (a crash between writing a new generation and the row, or a
                delete that failed). Off the UI thread and not awaited: the sweep takes the write lock briefly, logs only a count
                and never throws. It runs once the file is open, which the store's constructor above cannot wait for. */
             _ = Task.Run(() => NotificationRouteStore.SweepOrphanedSecretsAsync());
