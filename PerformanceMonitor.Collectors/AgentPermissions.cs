@@ -73,6 +73,9 @@ public sealed record AgentGrant(
     /// <summary>True for a row that says how a scope was read. It is not a grant.</summary>
     public bool IsScopeMarker => RowType is Unread or NoDatabaseUser;
 
+    /// <summary>True for a role or a permission. The login, its name and state, and a database user are what holds them (#14135).</summary>
+    public bool IsRoleOrPermission => RowType is ServerRole or ServerPermission or DatabaseRole or DatabasePermission;
+
     private bool IsGranted => PermissionState is "GRANT" or "GRANT_WITH_GRANT_OPTION";
 
     /// <summary>sysadmin, CONTROL SERVER or db_owner.</summary>

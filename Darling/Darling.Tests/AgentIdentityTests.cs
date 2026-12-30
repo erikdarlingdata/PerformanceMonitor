@@ -156,7 +156,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
         await CaptureAsync(connection, identity, Start.AddDays(3), ct, Login, Reader, writer, owner);
         var fired = await PassAsync(Start.AddDays(3));
         Assert.Equal(AlertSeverityLevel.Critical, Assert.Single(fired, o => o.MetricName == DarlingSelfAlertEvaluator.AgentEscalationMetric).Severity);
-        Assert.Single(fired, o => o.MetricName == DarlingSelfAlertEvaluator.AgentAdministrativeGrantMetric);
+        var standing = Assert.Single(fired, o => o.MetricName == DarlingSelfAlertEvaluator.AgentAdministrativeGrantMetric);
+        Assert.Contains("Finding: Holds database role db_owner in database app.", standing.DetailText, StringComparison.Ordinal);
         evaluator = harness.Build();
         Assert.Empty(await PassAsync(Start.AddDays(9)));
         Assert.Equal(DarlingSelfAlertEvaluator.AgentAdministrativeGrantMetric, Assert.Single(await PassAsync(Start.AddDays(10))).MetricName);
@@ -757,10 +758,10 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         await CaptureAsync(connection, fleetMark, Start.AddHours(1), ct,
             [Login, owner, select, hidden, .. Enumerable.Range(1, 5).Select(static n => new AgentGrant(AgentGrant.NoDatabaseUser, $"a{n}"))]);
 
-        /* One grant fits: the administrative one is listed and the count still says three. A database without the user is no grant. */
+        /* One grant fits: the administrative one is listed and the count still says two. The login and a database without the user are no grants. */
         var held = Assert.Single((await ReadAsync(limit: 1))["identities"]!.AsArray())!;
         Assert.Equal("2026-03-02T13:00:00", ((string?)held["capture_time"])![..19]);
-        Assert.Equal((3L, true), ((long)held["grant_count"]!, (bool)held["grants_truncated"]!));
+        Assert.Equal((2L, true), ((long)held["grant_count"]!, (bool)held["grants_truncated"]!));
         var whole = Assert.Single((await ReadAsync(limit: 3))["identities"]!.AsArray())!;
         Assert.Equal(["db_owner", "0x01", "t"], whole["grants"]!.AsArray().Select(static g => (string?)g!["object_name"]));
         Assert.False((bool)whole["grants_truncated"]!);
@@ -774,6 +775,28 @@ FROM generate_series(1, 4999) AS n", ServerId, ServerName, identity.IdentityId, 
         var both = (await ReadAsync(ServerName))["identities"]!.AsArray();
         Assert.Equal([("agent", (long?)ownId), ("other", null)],
             both.Select(static i => ((string?)i!["principal_name"], i["capture_time"] is null ? null : (long?)i["identity_id"])));
+    });
+
+    /// <summary>#14135: the login, its name and state, and its database user are listed and not counted, so a full list is not called cut.</summary>
+    [Fact]
+    public Task TheGrantCount_LeavesOutTheLoginAndUserRows() => RunAsync(async (store, connection, ct) =>
+    {
+        await RegisterAsync(connection, ct);
+        await AgentIdentityStore.MarkAsync(store, null, "agent", AgentIdentity.Login, null, "test", null, 30, ct);
+        var identity = Assert.Single(await AgentIdentityStore.ReadForServerAsync(store, ServerId, 30, ct));
+        await CaptureAsync(connection, identity, Start, ct, Login, new(AgentGrant.LoginEnabled), new(AgentGrant.LoginName, ObjectName: "agent"),
+            new(AgentGrant.DatabaseUser, "app", ObjectName: "agent"), Reader, new(AgentGrant.ServerRole, ObjectName: "dbcreator"),
+            new(AgentGrant.ServerPermission, PermissionName: "VIEW SERVER STATE", PermissionState: "GRANT"),
+            new(AgentGrant.DatabasePermission, "app", "SELECT", "GRANT", "DATABASE"));
+
+        async Task<(long, int, bool)> ReadAsync(int limit)
+        {
+            var row = Assert.Single((await DarlingAgentPermissionReader.ReadPermissionsAsync(store, ServerId, 10, limit, 30, ct)).Identities);
+            return (row.GrantCount, row.Grants.Count, row.GrantsTruncated);
+        }
+
+        Assert.Equal((4L, 8, false), await ReadAsync(100));
+        Assert.Equal((4L, 5, true), await ReadAsync(5));
     });
 
     /// <summary>#14040: the changes tool and the page body over one store: the window, the identity, the order, the limit and the alerts.</summary>

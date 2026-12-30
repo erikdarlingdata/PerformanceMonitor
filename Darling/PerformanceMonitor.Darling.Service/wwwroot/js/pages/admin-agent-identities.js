@@ -13,13 +13,16 @@
 import { VIZ } from "../panels.js";
 import { distinctLabels } from "../server-order.js";
 import { el, mount, captionStrip, loadingStrip, noticeStrip, apiGet } from "../util.js";
+import { plainText } from "../plain-text.js";
+
+const KIND_WORDS = { login: "Login", user_without_login: "User without login", contained_user: "Contained user" };
 
 export function agentIdentityRows(data) {
   return (data.identities || []).map((i) => ({
     server: i.server_name,
     identity: i.principal_name,
     identity_id: i.identity_id,
-    kind: i.kind,
+    kind: KIND_WORDS[i.kind] || i.kind,
     marked_on: i.marked_on,
     captured: i.capture_time,
     state: i.capture_time ? (i.absent ? "Not in the catalog" : "Captured") : "No capture yet",
@@ -94,9 +97,14 @@ export function agentIdentityCutText(data) {
   return cut.length === 0 ? null : "This page shows " + cut.join(", ") + ". Pick one server to see more.";
 }
 
+/** `picked` is the picked server's name, or null for all servers: a mark on another server is no part of that answer (#14135). */
+export function noMarkText(picked) {
+  return "No agent identity is marked" + (picked ? " on " + picked : "") + ".";
+}
+
 /** Why the change list has no rows. Without a capture nothing was compared, so it is not an all-clear. */
-export function agentChangesEmptyText(data) {
-  if (!data.mark_count) return "No agent identity is marked.";
+export function agentChangesEmptyText(data, picked) {
+  if (!data.mark_count) return noMarkText(picked);
   if (!data.captured) return "No capture is stored yet, so changes are unknown.";
   const none = "No grant change is recorded in the last " + data.days + " days.";
   if (identitiesCut(data)) return none + " An identity with no capture yet is not covered, and only the identities shown were checked for one.";
@@ -129,9 +137,12 @@ function activityUrl(params) {
   return "/api/agent-activity" + (query.length ? "?" + query.join("&") : "");
 }
 
-/** The answer to draw, or null when the read failed. An answer without events has the words for the empty table. */
-function activityAnswer(res) {
-  return res.kind === "data" ? res.data || {} : res.kind === "empty" ? { message: res.message } : null;
+/** The answer to draw, or null when the read failed. An answer without events has the words for the empty table. `res.message` can be
+    the note that no collector ran, and without a mark the service's own message has the reason for that (#14135). */
+function activityAnswer(res, marked) {
+  if (res.kind === "data") return res.data || {};
+  if (res.kind !== "empty") return null;
+  return { message: !marked && res.data && res.data.message ? plainText(res.data.message) : res.message };
 }
 
 /** The Activity section. A pick of another identity starts a new read, and an answer to an older read is dropped. */
@@ -159,7 +170,7 @@ function activitySection(data, generation, ctx) {
       const mine = ++read;
       const res = await apiGet(activityUrl({ server_id: serverId, identity_id: identityFilter, before: answer.next_before, as_of: answer.window_end }));
       if (mine !== read || !ctx.isCurrent(generation)) return;
-      const answered = activityAnswer(res);
+      const answered = activityAnswer(res, data.mark_count > 0);
       const bad = answered ? null : ctx.failure(res);
       if (bad) {
         more.disabled = false;
@@ -189,7 +200,7 @@ function activitySection(data, generation, ctx) {
     mount(section, [...head, loadingStrip("Loading agent activity")]);
     const res = await apiGet(activityUrl({ server_id: serverId, identity_id: identityFilter }));
     if (mine !== read || !ctx.isCurrent(generation)) return;
-    const answered = activityAnswer(res);
+    const answered = activityAnswer(res, data.mark_count > 0);
     if (!answered) return mount(section, [...head, ctx.failure(res)]);
     show(answered.events || [], answered);
   };
@@ -201,14 +212,19 @@ function activitySection(data, generation, ctx) {
   return { section, load };
 }
 
+/* plainText drops a sentence that has a tool name, so this one says what the tool does (#14135). */
 function pageCaption() {
-  return captionStrip("Logins and users marked as AI agents, and what each one holds. An operator marks one with the MCP tool mark_agent_identity.");
+  return captionStrip("Logins and users marked as AI agents, and what each one holds. An operator marks one through Darling's MCP server, with the tool that marks an agent identity.");
+}
+
+function serverLabels(servers) {
+  return distinctLabels(servers.map((s) => ({ value: s.server_id, label: s.server_name, address: s.address })));
 }
 
 /** A pick takes the last server's tables off the page, so a slow read leaves none under the new name. */
 function serverPicker(servers, body, ctx) {
   const select = el("select", { "aria-label": "Server" }, [el("option", { value: "", text: "All servers" })].concat(
-    distinctLabels(servers.map((s) => ({ value: s.server_id, label: s.server_name, address: s.address }))).map((o) => el("option", { value: String(o.value), text: o.label }))));
+    serverLabels(servers).map((o) => el("option", { value: String(o.value), text: o.label }))));
   select.value = serverId;
   const picker = el("div", { class: "row-actions" }, [el("label", {}, [el("span", { text: "Server " }), select])]);
   select.addEventListener("change", () => {
@@ -233,6 +249,7 @@ export async function buildAgentIdentities(body, generation, ctx) {
     return ctx.repaint();
   }
 
+  const picked = serverId ? serverLabels(servers).find((o) => String(o.value) === serverId).label : null;
   const cut = agentIdentityCutText(data);
   const activity = activitySection(data, generation, ctx);
   const table = (title, key, rows, columns, emptyText) => [
@@ -251,16 +268,16 @@ export async function buildAgentIdentities(body, generation, ctx) {
       server, identity, identityId, { key: "kind", label: "Kind" }, { key: "marked_on", label: "Marked on" }, { key: "state", label: "State" },
       { key: "captured", label: "Captured", format: "time" }, { key: "grants", label: "Grants" }, { ...administrative, wrap: true },
       { key: "unread", label: "Could not read", wrap: true }, { key: "note", label: "Note", wrap: true },
-    ], data.mark_count > 0 ? "No marked identity applies to a SQL Server that Darling reads." : "No agent identity is marked."),
+    ], data.mark_count > 0 ? "No marked identity applies to a SQL Server that Darling reads." : noMarkText(picked)),
     ...table("Current Grants", "grants", agentGrantRows(data), [
       server, identity, identityId, { key: "database", label: "Database" }, { key: "grant", label: "Grant", wrap: true }, administrative,
       { key: "captured", label: "Captured", format: "time" },
     ], agentGrantsEmptyText(data)),
-    ...table("Changes", "changes", agentGrantChangeRows(data), [
+    ...table("Changes in the Last " + data.days + " Days", "changes", agentGrantChangeRows(data), [
       { key: "seen", label: "Seen", format: "time" }, { key: "after", label: "Previous capture", format: "time" }, server, identity, identityId,
       { key: "change", label: "Change" }, { key: "grant", label: "Grant", wrap: true }, administrative,
-    ], agentChangesEmptyText(data)),
-    ...table("Alerts (Without Dismissed Ones)", "alerts", agentIdentityAlertRows(data), [
+    ], agentChangesEmptyText(data, picked)),
+    ...table("Alerts in the Last " + data.days + " Days, Without Dismissed Ones", "alerts", agentIdentityAlertRows(data), [
       { key: "when", label: "When", format: "time" }, server, { key: "alert", label: "Alert" }, { key: "detail", label: "Detail", wrap: true },
       { key: "delivery", label: "Delivery" },
     ], "No agent identity alert in the last " + data.days + " days, not counting dismissed ones."),

@@ -23,7 +23,11 @@ public sealed record AgentUnreadScope(string DatabaseName, bool Carried);
 public sealed record AgentIdentityPermissions(
     AgentIdentity Identity, bool EveryServer, string MarkedBy, DateTime MarkedAtUtc, string? Note,
     int ServerId, string ServerName, DateTime? CaptureTimeUtc, string? GrantSetHash, bool Absent, long GrantCount,
-    IReadOnlyList<AgentUnreadScope> Unread, IReadOnlyList<AgentGrant> Grants);
+    IReadOnlyList<AgentUnreadScope> Unread, IReadOnlyList<AgentGrant> Grants)
+{
+    /// <summary>True when the limit left out a grant. <see cref="Grants"/> also lists rows that <see cref="GrantCount"/> does not count.</summary>
+    public bool GrantsTruncated => GrantCount > Grants.Count(static g => g.IsRoleOrPermission);
+}
 
 /// <summary>The marks and captures of one server or the fleet. The totals, and <see cref="Captured"/>, also cover what the limits left out.</summary>
 public sealed record AgentPermissionsRead(long MarkCount, long IdentityCount, bool Captured, IReadOnlyList<AgentIdentityPermissions> Identities);
@@ -68,8 +72,12 @@ public static class DarlingAgentPermissionReader
     private const string CoveredServers =
         "sv.is_enabled AND (sv.engine_kind IS NULL OR sv.engine_kind = 'sqlserver') AND sv.sql_engine_edition IS DISTINCT FROM 5";
 
-    /* The rows that say how a scope was read, or that the catalog does not have the identity. They are no grants. */
-    private const string NotGrants = "'" + AgentGrant.Absent + "', '" + AgentGrant.Unread + "', '" + AgentGrant.NoDatabaseUser + "'";
+    /* The rows that say how a scope was read, or that the catalog does not have the identity. The grant list leaves them out. */
+    private const string NotListed = "'" + AgentGrant.Absent + "', '" + AgentGrant.Unread + "', '" + AgentGrant.NoDatabaseUser + "'";
+
+    /* The rows AgentGrant.IsRoleOrPermission is true for (#14135). */
+    private const string RolesAndPermissions =
+        "'" + AgentGrant.ServerRole + "', '" + AgentGrant.ServerPermission + "', '" + AgentGrant.DatabaseRole + "', '" + AgentGrant.DatabasePermission + "'";
 
     /* A mark for the server wins over a mark for every server of the same principal, as AgentIdentityStore.ReadForServerAsync picks. */
     private const string PairsCte = @"
@@ -120,7 +128,7 @@ LEFT JOIN LATERAL
 (
     SELECT max(s.grant_set_hash) AS grant_set_hash,
            bool_or(s.row_type = 'absent') AS absent,
-           count(*) FILTER (WHERE s.row_type NOT IN (" + NotGrants + @")) AS grant_count,
+           count(*) FILTER (WHERE s.row_type IN (" + RolesAndPermissions + @")) AS grant_count,
            array_agg(s.database_name ORDER BY s.database_name) FILTER (WHERE s.row_type = 'unread') AS unread_names,
            array_agg(s.permission_state ORDER BY s.database_name) FILTER (WHERE s.row_type = 'unread') AS unread_states
     FROM collect.agent_permission_snapshots AS s
@@ -186,7 +194,7 @@ JOIN collect.agent_permission_snapshots AS s
   ON  s.server_id = n.server_id
   AND s.identity_id = n.identity_id
   AND s.collection_time = n.collection_time
-WHERE s.row_type NOT IN (" + NotGrants + @")
+WHERE s.row_type NOT IN (" + NotListed + @")
 ORDER BY (s.object_name IN ('sysadmin', 'db_owner') OR s.permission_name = 'CONTROL SERVER') DESC,
          CASE s.row_type
              WHEN 'principal' THEN 0 WHEN 'login_name' THEN 0 WHEN 'login_enabled' THEN 0 WHEN 'server_role' THEN 1 WHEN 'server_permission' THEN 2

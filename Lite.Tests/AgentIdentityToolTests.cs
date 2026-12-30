@@ -234,7 +234,7 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         Assert.Equal((2, "alpha", "beta"), (answer.GetProperty("identity_count").GetInt32(), Text(rows[0], "server_name"), Text(rows[1], "server_name")));
         Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("capture_time").ValueKind);
         Assert.Equal(identity.IdentityId.ToString(CultureInfo.InvariantCulture), Text(rows[0], "identity_id"));
-        Assert.Equal((4, true), (rows[0].GetProperty("grant_count").GetInt32(), rows[0].GetProperty("grants_truncated").GetBoolean()));
+        Assert.Equal((3, true), (rows[0].GetProperty("grant_count").GetInt32(), rows[0].GetProperty("grants_truncated").GetBoolean()));
         Assert.Equal(["database_role", "principal"], rows[0].GetProperty("grants").EnumerateArray().Select(static g => Text(g, "row_type")));
         var unread = Assert.Single(rows[0].GetProperty("unread_databases").EnumerateArray());
         Assert.Equal(("secret", false), (Text(unread, "database"), unread.GetProperty("carried").GetBoolean()));
@@ -243,6 +243,25 @@ public sealed class AgentIdentityToolTests : IAsyncLifetime
         var own = await MarkAsync("agent", _alpha);
         var alpha = await _store.ReadPermissionsAsync([new AgentIdentityServer(_alpha, "alpha")], _alpha, 10, 10);
         Assert.Equal(own.IdentityId, Assert.Single(alpha.Identities).Mark.Identity.IdentityId);
+    }
+
+    /// <summary>#14135: the login, its name and state, and its database user are listed and not counted, so a full list is not called cut.</summary>
+    [Fact]
+    public async Task TheGrantCount_LeavesOutTheLoginAndUserRows()
+    {
+        var identity = await MarkAsync("agent", _alpha);
+        Capture(identity, _now.AddDays(-1), Login, new(AgentGrant.LoginEnabled), new(AgentGrant.LoginName, ObjectName: "agent"), User,
+            Reader, Select, new(AgentGrant.ServerRole, ObjectName: "dbcreator"),
+            new(AgentGrant.ServerPermission, PermissionName: "VIEW SERVER STATE", PermissionState: "GRANT"));
+
+        async Task<(int, int, bool)> ReadAsync(int limit)
+        {
+            var row = Assert.Single((await _store.ReadPermissionsAsync([new AgentIdentityServer(_alpha, "alpha")], _alpha, 10, limit)).Identities);
+            return (row.GrantCount, row.Grants.Count, row.GrantsTruncated);
+        }
+
+        Assert.Equal((4, 8, false), await ReadAsync(100));
+        Assert.Equal((4, 5, true), await ReadAsync(5));
     }
 
     [Fact]

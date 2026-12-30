@@ -216,7 +216,7 @@ internal sealed class AgentIdentityAlertEvaluator(
             }
             else if (!marks.TryGetValue(mark, out var alerted) || now - alerted >= AdministrativeRepeat)
             {
-                lines.AddRange(held.Select(g => new AlertLine(identity.PrincipalName, "Holds: " + g.Describe())));
+                lines.AddRange(held.Select(g => new AlertLine(identity.PrincipalName, $"Holds {g.Describe()}.")));
                 due.Add(mark);
             }
         }

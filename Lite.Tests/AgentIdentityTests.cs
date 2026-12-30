@@ -167,7 +167,8 @@ public sealed class AgentIdentityTests : IDisposable
         Capture(identity, Start.AddDays(3), Login, Reader, writer, owner);
         var fired = await host.PassAsync(Start.AddDays(3));
         Assert.Equal(AlertSeverityLevel.Critical, Assert.Single(fired, o => o.MetricName == AgentIdentityAlertEvaluator.EscalationMetric).Severity);
-        Assert.Single(fired, o => o.MetricName == AgentIdentityAlertEvaluator.AdministrativeGrantMetric);
+        var standing = Assert.Single(fired, o => o.MetricName == AgentIdentityAlertEvaluator.AdministrativeGrantMetric);
+        Assert.Contains("Finding: Holds database role db_owner in database app.", standing.DetailText, StringComparison.Ordinal);
         host = new Host(_store);
         Assert.Empty(await host.PassAsync(Start.AddDays(9)));
         Assert.Equal(AgentIdentityAlertEvaluator.AdministrativeGrantMetric, Assert.Single(await host.PassAsync(Start.AddDays(10))).MetricName);
