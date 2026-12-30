@@ -650,6 +650,21 @@ public class ScheduleManager
         }
     }
 
+    /// <summary>#14072: the longest interval of an enabled daily-or-longer collector in any server's schedule, at least a day.
+    /// One archive read of last runs that reaches back this far serves every server.</summary>
+    internal int GetLongestDailyIntervalMinutes()
+    {
+        lock (_lock)
+        {
+            return _serverOverrides.Values.SelectMany(over => over.Collectors)
+                .Concat(_defaultSchedule)
+                .Where(s => s.Enabled)
+                .Select(s => CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(s.FrequencyMinutes))
+                .Append(DailyIntervalMinutes)
+                .Max();
+        }
+    }
+
     /// <summary>
     /// #4938: fills in the last run of collectors from the local collection_log at start-up. The run state lives in
     /// memory, so without this every collector is "never run, due now" after a launch. A run already on record

@@ -20,7 +20,7 @@ using PerformanceMonitorLite.Models;
 namespace PerformanceMonitorLite.Services;
 
 /// <summary>
-/// #4938: the last run of every daily collector is read from collection_log once per server, and the server's clock from
+/// #4938: the last run of every daily collector is read from collection_log (and its archive) once per server, and the server's clock from
 /// its newest server_properties row. The scheduler then works from memory.
 /// </summary>
 public partial class RemoteCollectorService
@@ -61,6 +61,11 @@ public partial class RemoteCollectorService
                    its own (interval plus a day), the floor get_collection_health applies, so the two name the same next run. */
                 var lookback = ScheduleManager.LastRunFloor(daily.Values.Max());
                 var lastRuns = await ReadCollectorLastRunsAsync(storageId, daily.Keys, lookback, CancellationToken.None);
+                if (daily.Keys.Any(name => !lastRuns.ContainsKey(name)))
+                {
+                    await AddArchivedLastRunsAsync(storageId, server.DisplayName, daily.Keys, lastRuns);
+                }
+
                 var nowUtc = DateTime.UtcNow;
                 var withinFloor = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (name, ran) in lastRuns)
@@ -129,7 +134,68 @@ public partial class RemoteCollectorService
         return offset.HasValue ? ServerClock.Resolve(zoneId, offset) : null;
     }
 
-    /// <summary>The newest collection_time per collector for a server within <paramref name="lookback"/>, for the
+    /// <summary>
+    /// #14072: a size reset moves the whole log to Parquet, so a collector the hot log does not name is looked up there. The later run
+    /// wins. A failed read keeps the hot answer and is not tried again on every sweep: those collectors read as never run.
+    /// </summary>
+    private async Task AddArchivedLastRunsAsync(
+        int storageServerId, string displayName, IEnumerable<string> collectors, Dictionary<string, DateTime> lastRuns)
+    {
+        try
+        {
+            var archived = await ReadArchivedLastRunsAsync(CancellationToken.None);
+            foreach (var name in collectors)
+            {
+                if (archived.TryGetValue((storageServerId, name.ToLowerInvariant()), out var ran)
+                    && (!lastRuns.TryGetValue(name, out var hot) || hot < ran))
+                {
+                    lastRuns[name] = ran;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug("Reading the archived last runs for server '{Server}' failed: {Message}", displayName, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// The newest run that was not cancelled per server and collector in <c>v_collection_log</c>, from one read for all servers per
+    /// archive generation. The bound only moves forward, so a kept answer holds every run a later caller's own floor lets through.
+    /// The interval is in the key: a longer one needs a read that reaches further back.
+    /// </summary>
+    private async Task<Dictionary<(int ServerId, string Collector), DateTime>> ReadArchivedLastRunsAsync(CancellationToken cancellationToken)
+    {
+        var longestInterval = _scheduleManager.GetLongestDailyIntervalMinutes();
+        var map = await ReadArchiveAsync(
+            "collection_log", $"lastruns|{longestInterval}", 0,
+            async (conn, token) =>
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = $@"
+SELECT server_id, collector_name, MAX(collection_time)
+FROM v_collection_log
+WHERE collection_time >= $1
+AND   status <> '{CancelledStatus}'
+GROUP BY server_id, collector_name";
+                cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.UtcNow - ScheduleManager.LastRunFloor(longestInterval) });
+                var rows = new Dictionary<(int ServerId, string Collector), DateTime>();
+                using var reader = await cmd.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token))
+                {
+                    if (!reader.IsDBNull(0) && !reader.IsDBNull(1) && !reader.IsDBNull(2))
+                    {
+                        rows[(Convert.ToInt32(reader.GetValue(0)), reader.GetString(1).ToLowerInvariant())] =
+                            DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
+                    }
+                }
+
+                return rows;
+            }, cancellationToken);
+        return (Dictionary<(int ServerId, string Collector), DateTime>)map!;
+    }
+
+    /// <summary>The newest collection_time per collector in the hot log for a server within <paramref name="lookback"/>, for the
     /// named collectors, any status but CANCELLED. The log's naive UTC time is relabeled UTC (a relabel, not a shift).</summary>
     private async Task<Dictionary<string, DateTime>> ReadCollectorLastRunsAsync(
         int storageServerId, IEnumerable<string> collectors, TimeSpan lookback, CancellationToken cancellationToken)
