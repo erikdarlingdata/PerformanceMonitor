@@ -74,7 +74,7 @@ ORDER BY
         var budgetEnded = false;
 
         var window = DateTime.SpecifyKind(windowStartUtc, DateTimeKind.Unspecified);
-        /* A row is collected up to a day before the interval start it reports. */
+        /* The same lower bound on collection_time as the reader this fills the cache for. */
         var oldest = window.AddDays(-1);
         /* The newest slice is open at the top: a server's clock can run ahead of this machine's. */
         var until = DateTime.SpecifyKind(DateTime.MaxValue.Date, DateTimeKind.Unspecified);
