@@ -38,6 +38,7 @@ namespace Darling.Tests.FrontDoor;
 /// served by a front door tool that has the same schema plus an optional <c>store</c>, and a call reaches the store through the router and
 /// never runs the registered tool.
 /// </summary>
+[Trait("Covers", "AllMcpTools")]
 public sealed class DarlingFrontDoorToolTests
 {
     private static readonly DarlingMcpWritePolicy.Effective Operator = new(Writes: true, ServerAdmin: true);
