@@ -265,7 +265,7 @@ export async function buildAgentIdentities(body, generation, ctx) {
     serverPicker(servers, body, ctx),
     cut ? noticeStrip(cut) : null,
     ...table("Identities", "identities", agentIdentityRows(data), [
-      server, identity, identityId, { key: "kind", label: "Kind" }, { key: "marked_on", label: "Marked on" }, { key: "state", label: "State" },
+      server, identity, identityId, { key: "kind", label: "Kind" }, { key: "marked_on", label: "Scope" }, { key: "state", label: "State" },
       { key: "captured", label: "Captured", format: "time" }, { key: "grants", label: "Grants" }, { ...administrative, wrap: true },
       { key: "unread", label: "Could not read", wrap: true }, { key: "note", label: "Note", wrap: true },
     ], data.mark_count > 0 ? "No marked identity applies to a SQL Server that Darling reads." : noMarkText(picked)),
