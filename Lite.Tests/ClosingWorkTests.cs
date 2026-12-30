@@ -114,6 +114,35 @@ public sealed class ClosingWorkTests
         Assert.False(stillRunning);
     }
 
+    /// <summary>#14138: a sweep loop that never ends, with the window's X first or not. The steps behind it still run within the limit.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheEndOfAWindowsSession_FinishesTheClosingWorkWithinItsLimit(bool windowClosedFirst)
+    {
+        var (finished, stillRunning) = OfflineServerStatusTextTests.Run(w =>
+        {
+            var timer = StartStatusTimer(w);
+            HoldLastStep(w);
+            var done = false;
+
+            StaTestThread.WithDispatcherContext(() =>
+            {
+                if (windowClosedFirst)
+                {
+                    w.Close();
+                }
+
+                done = App.FinishClosingWorkForSessionEnd(w, TimeSpan.FromSeconds(1));
+            });
+
+            return (done, timer.IsEnabled);
+        });
+
+        Assert.True(finished);
+        Assert.False(stillRunning);
+    }
+
     private static DispatcherTimer StartStatusTimer(MainWindow window)
     {
         var field = typeof(MainWindow).GetField("_statusTimer", BindingFlags.Instance | BindingFlags.NonPublic);
