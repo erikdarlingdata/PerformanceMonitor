@@ -670,7 +670,7 @@ public sealed class DarlingMcpCustomAlertTools
             (RollupAvailability Rollups, RollupCoverage Coverage, int Seconds)? context = null;
             var run = await TestServersAsync(
                 def,
-                inScope.Select(s => (s.ServerName, s.DisplayName ?? s.ServerName)).ToList(),
+                inScope.Select(s => (s.ServerName, DarlingServerResolver.AnswerNameOf(servers, s))).ToList(),
                 async (storageName, ct) =>
                 {
                     if (context is null)
@@ -906,7 +906,8 @@ public sealed class DarlingMcpCustomAlertTools
                     if (targets.All(t => t.ServerId != resolved.ServerId))
                     {
                         var row = registered.FirstOrDefault(r => r.ServerId == resolved.ServerId);
-                        targets.Add(new CustomAlertBacktest.Target(resolved.ServerId, resolved.ServerName, row?.DisplayName ?? resolved.ServerName));
+                        targets.Add(new CustomAlertBacktest.Target(
+                            resolved.ServerId, resolved.ServerName, row is null ? resolved.ServerName : DarlingServerResolver.AnswerNameOf(registered, row)));
                     }
                 }
             }
@@ -922,7 +923,7 @@ public sealed class DarlingMcpCustomAlertTools
                 def = await AsSweptAsync(def, postgres, cancellationToken);
                 targets.AddRange(registered
                     .Where(s => CustomAlertEvaluator.RuleAppliesToServer(def, tagServerIds, s.ServerId, s.ServerName))
-                    .Select(s => new CustomAlertBacktest.Target(s.ServerId, s.ServerName, s.DisplayName ?? s.ServerName)));
+                    .Select(s => new CustomAlertBacktest.Target(s.ServerId, s.ServerName, DarlingServerResolver.AnswerNameOf(registered, s))));
             }
 
             if (targets.Count == 0)

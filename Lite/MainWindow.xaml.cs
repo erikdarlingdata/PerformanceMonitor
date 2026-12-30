@@ -1553,10 +1553,11 @@ public partial class MainWindow : Window
                 {
                     /* IsCardFor matches a card to its server with GetServerId, so the card is built under that same id. */
                     var serverId = RemoteCollectorService.GetServerId(server);
+                    var (serverName, shownName) = (server.ServerName, server.PickerName);
                     var summary = await Task.Run(() => _dataService.GetServerSummaryAsync(serverId, server.DisplayNameWithIntent, server.RegisteredAtUtc));
                     if (summary != null)
                     {
-                        summary.TakeNames(server);
+                        summary.TakeNames(serverName, shownName);
                         summary.Clock = await ReadOverviewClockAsync(serverId, refreshClocks);
                         summary.IsSilenced = _alertStateService.IsServerSilenced(server.Id);
                         summary.IsEnabled = server.IsEnabled;
