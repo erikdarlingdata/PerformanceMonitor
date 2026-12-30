@@ -409,7 +409,13 @@ if ($PurgeData) {
     }
     # The operator group goes with a purge that went ahead (#6953), after the grants above are removed. A purge that was not
     # confirmed leaves the store, so it leaves the group too.
-    if ($purgeDone) { Remove-DarlingOperatorGroup $operatorGroupName }
+    if ($purgeDone) {
+        Remove-DarlingOperatorGroup $operatorGroupName
+        if (-not $MsiUninstall) {
+            Write-Host ''
+            Write-Host "Left in place: this program folder and its darling.json, which holds the encrypted passwords of your servers. Delete the folder yourself if you no longer need it."
+        }
+    }
 }
 elseif ($MsiUninstall) {
     Write-Host ''
