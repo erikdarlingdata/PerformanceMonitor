@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -182,6 +183,8 @@ public sealed class RetentionPurgeRestartLiveTests
             {
                 StoreForTests = store,
             };
+            /* A process that just started reports collection pressure, and a purge then waits minutes before its first table. */
+            typeof(DarlingWorker).GetField("_collectionPressure", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(worker, null);
             await body(store, worker, log, ct);
             succeeded = true;
         }
