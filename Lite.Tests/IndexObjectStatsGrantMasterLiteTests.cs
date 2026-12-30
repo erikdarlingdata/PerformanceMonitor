@@ -90,7 +90,7 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
         return set.CreateDataReader();
     }
 
-    private async Task<(RemoteCollectorService Service, ServerConnection Server, int ServerId)> BuildAsync(Dictionary<string, string> answers)
+    private async Task<(RemoteCollectorService Service, ServerConnection Server, int ServerId)> BuildAsync(Dictionary<string, string> answers, int engineEdition = 5)
     {
         var duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
         _initializers.Add(duckDb);
@@ -100,7 +100,7 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
         var serverManager = _serverManager = new ServerManager(configDir);
         var server = new ServerConnection { ServerName = "azure-grant-test", DisplayName = "azure-grant-test" };
         serverManager.AddServer(server);
-        serverManager.GetConnectionStatus(server.Id).SqlEngineEdition = 5;
+        serverManager.GetConnectionStatus(server.Id).SqlEngineEdition = engineEdition;
 
         var service = new RemoteCollectorService(duckDb, serverManager, new ScheduleManager(configDir));
         service.AzureDatabaseListOverrideForTests = (_, _) => Task.FromResult(answers.Keys.ToList());
@@ -197,5 +197,74 @@ public sealed class IndexObjectStatsGrantMasterLiteTests : IDisposable
         var data = new LocalDataService(_initializers[0]);
         Assert.Equal(["alpha", "zeta"], (await data.GetIndexUsageAsync(serverId)).Select(r => r.DatabaseName).Order());
         Assert.Contains(collector, schedules.GetDueCollectorsForServer(server.Id, DateTime.UtcNow).Select(s => s.Name));
+    }
+
+    /// <summary>
+    /// #14124: a local write that fails in the second database ends the run as ERROR and leaves the snapshot before it as the server's
+    /// newest, with both databases. Edition 5 runs the Azure per-database loop, edition 3 the enumerated path.
+    /// </summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(3)]
+    public async Task AFailedWritePartWayThrough_LeavesThePreviousSnapshotAsTheNewest_AndTheCollectorDue(int engineEdition)
+    {
+        const string collector = "index_object_stats";
+        var (service, server, serverId) = await BuildAsync(new() { ["alpha"] = "rows", ["zeta"] = "rows" }, engineEdition);
+        service.ServerReaderOverrideForTests = EnumeratedAnswer;
+        Assert.Equal(2, await service.RunCollectorDefinitionAsync(IndexObjectStatsCollector.Instance, server, CancellationToken.None));
+
+        var writes = new List<string>();
+        var schedules = new ScheduleManager(Path.Combine(_tempDir, "config"));
+        /* A failed attempt ends the period of a daily collector (#4938), so an hourly interval shows whether the run counted. */
+        schedules.UpdateSchedule(collector, frequencyMinutes: 60);
+        var failing = new RemoteCollectorService(_initializers[0], _serverManager!, schedules)
+        {
+            AzureDatabaseListOverrideForTests = service.AzureDatabaseListOverrideForTests,
+            AzureDatabaseReaderOverrideForTests = service.AzureDatabaseReaderOverrideForTests,
+            ServerReaderOverrideForTests = EnumeratedAnswer,
+            PerDatabaseWriteFaultForTests = database =>
+            {
+                writes.Add(database);
+                if (database == "zeta")
+                {
+                    throw new InvalidOperationException("injected write failure");
+                }
+            },
+        };
+        await failing.RunCollectorAsync(server, collector, CancellationToken.None);
+
+        Assert.Equal(["alpha", "zeta"], writes);
+        var data = new LocalDataService(_initializers[0]);
+        Assert.Equal(["alpha", "zeta"], (await data.GetIndexUsageAsync(serverId)).Select(r => r.DatabaseName).Order());
+        Assert.Equal("ERROR", await RunStatusAsync(serverId, collector));
+        Assert.Contains(collector, schedules.GetDueCollectorsForServer(server.Id, DateTime.UtcNow).Select(s => s.Name));
+    }
+
+    /// <summary>The enumerated path's answers: each database's rows for its own statement, else the list of databases.</summary>
+    private static DataTableReader EnumeratedAnswer(CollectorQuery query)
+    {
+        foreach (var database in new[] { "alpha", "zeta" })
+        {
+            if (query.Text.Contains($"[{database}]", StringComparison.Ordinal))
+            {
+                return Batch("rows", database);
+            }
+        }
+
+        var listed = new DataTable();
+        listed.Columns.Add("name", typeof(string));
+        listed.Rows.Add("alpha");
+        listed.Rows.Add("zeta");
+        return listed.CreateDataReader();
+    }
+
+    /// <summary>The status of the one <c>collection_log</c> row the collector has.</summary>
+    private async Task<string?> RunStatusAsync(int serverId, string collector)
+    {
+        using var connection = _initializers[0].CreateConnection();
+        await connection.OpenAsync(TestContext.Current.CancellationToken);
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT MIN(status) FROM collection_log WHERE server_id = {serverId} AND collector_name = '{collector}' HAVING COUNT(*) = 1";
+        return await command.ExecuteScalarAsync(TestContext.Current.CancellationToken) as string;
     }
 }
