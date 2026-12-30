@@ -207,7 +207,7 @@ internal static class DarlingGatedCollectorRows
     }
 
     /// <summary>
-    /// #8361: the same judgment for a fleet in two commands whatever its size (every schedule row once, then one set-based
+    /// #8361: the same judgment for a fleet in a fixed number of commands whatever its size (every schedule row once, then the set-based
     /// read of the readable-secondary facts), because the fleet form of <c>get_collection_health</c> answers outside admission.
     /// Empty when the store cannot answer or there is no server.
     /// </summary>
