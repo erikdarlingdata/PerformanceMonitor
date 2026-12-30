@@ -70,5 +70,7 @@ public sealed class ServerBoxTooltipTests : IDisposable
             {
                 schedules.Close();
             }
+
+            return 0;
         }));
 }
