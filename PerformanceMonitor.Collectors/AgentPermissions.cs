@@ -43,6 +43,10 @@ public sealed record AgentGrant(
     /// <summary>The login itself, with its sid as the target, so a login recreated under its name shows as a change.</summary>
     public const string Principal = "principal";
     public const string LoginEnabled = "login_enabled";
+
+    /// <summary>The name the catalog has for the login now. A login marked by sid keeps its mark when it is renamed.</summary>
+    public const string LoginName = "login_name";
+
     public const string ServerRole = "server_role";
     public const string ServerPermission = "server_permission";
     public const string DatabaseUser = "database_user";
@@ -55,11 +59,17 @@ public sealed record AgentGrant(
     /// <summary>The scope could not be read. <see cref="PermissionState"/> says whether an earlier capture did read it.</summary>
     public const string Unread = "unread";
 
+    /// <summary>The database was read and has no user for the identity, so a later grant there is new and not a baseline.</summary>
+    public const string NoDatabaseUser = "no_database_user";
+
     public const string NeverRead = "NEVER_READ";
     public const string Carried = "CARRIED";
 
     public (string, string, string, string, string, string, string, string) Key =>
         (RowType, DatabaseName, PermissionName, PermissionState, ClassDesc, SchemaName, ObjectName, ColumnName);
+
+    /// <summary>True for a row that says how a scope was read. It is not a grant.</summary>
+    public bool IsScopeMarker => RowType is Unread or NoDatabaseUser;
 
     private bool IsGranted => PermissionState is "GRANT" or "GRANT_WITH_GRANT_OPTION";
 
@@ -83,10 +93,12 @@ public sealed record AgentGrant(
         {
             Principal => $"login with sid {ObjectName}",
             LoginEnabled => "login enabled",
+            LoginName => $"login name {ObjectName}",
             ServerRole => $"server role {ObjectName}",
             DatabaseRole => $"database role {ObjectName}{where}",
             DatabaseUser => $"database user {ObjectName}{where}",
             Absent => "not in the catalog",
+            NoDatabaseUser => $"no user{where}",
             Unread => DatabaseName.Length == 0 ? "server permissions could not be read" : $"permissions{where} could not be read",
             _ => $"{PermissionState} {PermissionName}{(target.Length == 0 ? "" : $" on {target}")}{where}",
         };
@@ -137,10 +149,10 @@ public static class AgentPermissionDiff
         }
 
         var result = current.Where(g => g.RowType != AgentGrant.Unread && !unread.Contains(g.DatabaseName)).ToList();
-        var neverRead = NeverReadScopes(previous);
+        var readBefore = ReadScopes(previous);
         foreach (var scope in unread)
         {
-            var carried = previous is not null && !neverRead.Contains(scope);
+            var carried = readBefore.Contains(scope);
             result.Add(new AgentGrant(AgentGrant.Unread, scope, PermissionState: carried ? AgentGrant.Carried : AgentGrant.NeverRead));
             if (carried)
             {
@@ -169,12 +181,12 @@ public static class AgentPermissionDiff
             return current.Where(static g => g.RowType == AgentGrant.Absent).Select(static g => new AgentGrantChange(true, g)).ToList();
         }
 
-        var firstRead = NeverReadScopes(previous);
-        var before = previous.Where(static g => g.RowType != AgentGrant.Unread).DistinctBy(static g => g.Key).ToDictionary(static g => g.Key);
-        var after = current.Where(static g => g.RowType != AgentGrant.Unread).DistinctBy(static g => g.Key).ToDictionary(static g => g.Key);
+        var readBefore = ReadScopes(previous);
+        var before = previous.Where(static g => !g.IsScopeMarker).DistinctBy(static g => g.Key).ToDictionary(static g => g.Key);
+        var after = current.Where(static g => !g.IsScopeMarker).DistinctBy(static g => g.Key).ToDictionary(static g => g.Key);
         return after.Where(p => !before.ContainsKey(p.Key)
-                && (p.Value.RowType == AgentGrant.Absent || !firstRead.Contains(p.Value.DatabaseName))).Select(static p => new AgentGrantChange(true, p.Value))
-            .Concat(before.Where(p => !after.ContainsKey(p.Key) && !firstRead.Contains(p.Value.DatabaseName)).Select(static p => new AgentGrantChange(false, p.Value)))
+                && (p.Value.RowType == AgentGrant.Absent || readBefore.Contains(p.Value.DatabaseName))).Select(static p => new AgentGrantChange(true, p.Value))
+            .Concat(before.Where(p => !after.ContainsKey(p.Key) && readBefore.Contains(p.Value.DatabaseName)).Select(static p => new AgentGrantChange(false, p.Value)))
             .ToList();
     }
 
@@ -192,9 +204,18 @@ public static class AgentPermissionDiff
             .ToList();
     }
 
-    private static HashSet<string> NeverReadScopes(IReadOnlyList<AgentGrant>? grants) =>
-        (grants ?? []).Where(static g => g.RowType == AgentGrant.Unread && g.PermissionState == AgentGrant.NeverRead)
-            .Select(static g => g.DatabaseName).ToHashSet(StringComparer.Ordinal);
+    /// <summary>The scopes a capture holds an answer for. A database it has no row for is one the server did not have then.</summary>
+    private static HashSet<string> ReadScopes(IReadOnlyList<AgentGrant>? capture)
+    {
+        if (capture is null)
+        {
+            return [];
+        }
+
+        var scopes = capture.Select(static g => g.DatabaseName).Append("").ToHashSet(StringComparer.Ordinal);
+        scopes.ExceptWith(capture.Where(static g => g.RowType == AgentGrant.Unread && g.PermissionState == AgentGrant.NeverRead).Select(static g => g.DatabaseName));
+        return scopes;
+    }
 }
 
 /// <summary>The program names that suggest an agent or an MCP server (#14039). A match is a hint and never marks a login.</summary>

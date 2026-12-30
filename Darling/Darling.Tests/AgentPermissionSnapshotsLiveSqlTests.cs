@@ -69,6 +69,9 @@ ALTER ROLE db_owner ADD MEMBER [outer_role]; GRANT DELETE ON dbo.orders TO [oute
             Assert.Contains(grants, g => g is { PermissionName: "DELETE", ObjectName: "orders" });
             Assert.Contains(grants, g => g is { PermissionName: "INSERT", ObjectName: "orders" });
             Assert.Contains(rows, r => r.Identity.IdentityId == 7 && r.Grant.RowType == AgentGrant.LoginEnabled);
+            Assert.Contains(rows, r => r.Identity.IdentityId == 7 && r.Grant.RowType == AgentGrant.LoginName && r.Grant.ObjectName == login);
+            Assert.Contains(rows, r => r.Identity.IdentityId == 8 && r.Grant.RowType == AgentGrant.NoDatabaseUser && r.Grant.DatabaseName == database);
+            Assert.DoesNotContain(grants, g => g.IsScopeMarker);
             Assert.Contains(rows, r => r.Identity.IdentityId == 8 && r.Grant.RowType == AgentGrant.Absent);
         }
         finally
