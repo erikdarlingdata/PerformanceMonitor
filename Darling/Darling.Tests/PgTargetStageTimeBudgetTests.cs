@@ -265,7 +265,7 @@ public sealed class PgTargetStageBudgetLiveTests
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(Limit);
-        using var waiting = new NpgsqlCommand("SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND relation = to_regclass($1)", watcher);
+        using var waiting = new NpgsqlCommand("SELECT COUNT(*) FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND NOT granted AND relation = to_regclass($1)", watcher);
         waiting.Parameters.AddWithValue(table);
         while ((long)(await waiting.ExecuteScalarAsync(limit.Token))! == 0)
             await Task.Delay(TimeSpan.FromMilliseconds(20), limit.Token);
