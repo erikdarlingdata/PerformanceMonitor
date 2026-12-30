@@ -104,6 +104,11 @@ public sealed class ViewSavedServerScopeTests
         if (!TryRun(out var r)) return;
         Assert.Equal("sql-c.example.com", r.GetProperty("twinUnique").GetProperty("value").GetString());
         Assert.Equal(JsonValueKind.Null, r.GetProperty("twinShared").ValueKind);
+        /* The view opens on both. Its own filter stays there, and gives way when the reader picks a third server. */
+        var filters = r.GetProperty("twinFilters");
+        Assert.Equal(new[] { "sql-a.example.com", "sql-b.example.com" }, Names(filters.GetProperty("opensOn")));
+        Assert.Equal(1, filters.GetProperty("onBoth").GetInt32());
+        Assert.Equal(0, filters.GetProperty("onBilling").GetInt32());
     }
 
     [Theory]

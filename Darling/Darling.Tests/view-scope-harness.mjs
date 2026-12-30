@@ -13,7 +13,7 @@ if (start < 0 || end < start) throw new Error("views.js layout changed: the seed
 const context = vm.createContext({ Map, String, Array });
 vm.runInContext(
   full.slice(start, end) +
-    "\nthis.seedState = seedState; this.panelFilterServer = panelFilterServer; this.panelUnderScope = panelUnderScope; this.panelServerNote = panelServerNote;",
+    "\nthis.seedState = seedState; this.panelFilterServer = panelFilterServer; this.panelFilterServers = panelFilterServers; this.panelUnderScope = panelUnderScope; this.panelServerNote = panelServerNote;",
   context,
 );
 
@@ -21,7 +21,7 @@ const fleet = [
   { value: "sql2025", label: "SQL2025", name: "SQL2025" },
   { value: "sql2022", label: "SQL2022", name: "SQL2022" },
 ];
-const seed = (id, variables, panelServer) => context.seedState(id, 24, variables, fleet, panelServer).server;
+const seed = (id, variables, panelServer) => context.seedState(id, 24, variables, fleet, panelServer ? [panelServer] : []).server;
 const sv = (def) => [{ name: "server", dimension: "server", default: def }];
 
 /* W4b: a view with NO server variable whose every composed panel filters to one server (custom view 3's shape). */
@@ -36,7 +36,7 @@ const twins = [
 ];
 const wholeView = [composed(eq("SQL2025")), composed(eq("SQL2025"), { dimension: "database", op: "eq", value: "d" }), composed(eq("sql2025"))];
 const viewServer = context.panelFilterServer(wholeView, fleet);
-const under = (p, server) => context.panelUnderScope(p, { server }, viewServer);
+const under = (p, server) => context.panelUnderScope(p, { server }, [viewServer]);
 
 console.log(JSON.stringify({
   panelSeed: seed("p1", [], viewServer),
@@ -44,6 +44,12 @@ console.log(JSON.stringify({
   panelSeedNone: seed("p3", [], null),
   panelServerOfWholeView: panelsServer(wholeView),
   twinShared: context.panelFilterServer([composed(eq("Sales Reporting"))], twins),
+  twinFilters: (() => {
+    const panel = composed(eq("Sales Reporting"));
+    const both = context.panelFilterServers([panel], twins);
+    const kept = (server) => context.panelUnderScope(panel, { server }, both).filters.length;
+    return { opensOn: context.seedState("t1", 24, [], twins, both).server, onBoth: kept(both.map((s) => s.value)), onBilling: kept(["sql-c.example.com"]) };
+  })(),
   twinUnique: context.panelFilterServer([composed(eq("Billing"))], twins),
   panelServerMixed: panelsServer([composed(eq("SQL2025")), composed(eq("SQL2022"))]),
   panelServerOnePanelUnfiltered: panelsServer([composed(eq("SQL2025")), composed()]),
@@ -66,10 +72,10 @@ console.log(JSON.stringify({
   panelSeedVariableUnknown: seed("p6", sv("nope"), viewServer),
   panelSeedOtherDimensionVariable: seed("p7", [{ name: "db", dimension: "database", default: "x" }], viewServer),
   pickedFlags: (() => {
-    const fresh = context.seedState("m0", 24, [], fleet, viewServer).picked;
-    const variable = context.seedState("m0b", 24, sv("sql2022"), fleet, viewServer).picked;
+    const fresh = context.seedState("m0", 24, [], fleet, [viewServer]).picked;
+    const variable = context.seedState("m0b", 24, sv("sql2022"), fleet, [viewServer]).picked;
     vm.runInContext('viewScopeMemory.set("m1", { server: "All", hours: 24, values: {}, picked: true }); viewScopeMemory.set("m2", { server: "All", hours: 12, values: {}, picked: false });', context);
-    return { fresh, variable, remembered: context.seedState("m1", 24, [], fleet, viewServer).picked, rememberedHoursOnly: context.seedState("m2", 24, [], fleet, viewServer).picked };
+    return { fresh, variable, remembered: context.seedState("m1", 24, [], fleet, [viewServer]).picked, rememberedHoursOnly: context.seedState("m2", 24, [], fleet, [viewServer]).picked };
   })(),
   panelServerEqPlusIn: panelsServer([composed(eq("SQL2025"), { dimension: "server", op: "in", value: "SQL2022" })]),
   panelServerEqPlusNeq: panelsServer([composed(eq("SQL2025"), { dimension: "server", op: "neq", value: "SQL2022" })]),
