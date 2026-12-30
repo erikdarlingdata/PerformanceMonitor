@@ -195,6 +195,7 @@ public class ServerManager
     {
         lock (_serversLock)
         {
+            ServerConnection.NameApart(_servers);
             return _servers.OrderByDescending(s => s.IsFavorite)
                           .ThenByDescending(s => s.LastConnected)
                           .ToList();

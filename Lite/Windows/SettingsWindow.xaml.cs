@@ -173,7 +173,7 @@ public partial class SettingsWindow : Window
             return new ServerScheduleRow
             {
                 ServerId = s.Id,
-                ServerName = s.DisplayName,
+                ServerName = s.PickerName,
                 Preset = summary.Preset,
                 Status = summary.Status,
                 PresetDetail = summary.PresetDetail

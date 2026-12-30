@@ -76,7 +76,7 @@ public partial class ManageQueryTagsWindow : Window
         ReadAssignments = tagId => Task.Run(() => _dataService.GetQueryTagAssignmentsAsync(tagId));
 
         _serverChoices = new List<QueryTagServerChoice> { new(null, "All servers") };
-        _serverChoices.AddRange(servers.Select(s => new QueryTagServerChoice(RemoteCollectorService.GetServerId(s), s.DisplayName)));
+        _serverChoices.AddRange(servers.Select(s => new QueryTagServerChoice(RemoteCollectorService.GetServerId(s), s.PickerName)));
         AssignServerBox.ItemsSource = _serverChoices;
         AssignServerBox.SelectedIndex = 0;
         RuleServerBox.ItemsSource = _serverChoices;

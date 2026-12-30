@@ -58,6 +58,11 @@ public static class JobHistoryFilterChoices
             .ToList();
     }
 
+    /// <summary>What the drop-down shows for each choice (#14110): its name, with the server's address from <paramref name="addresses"/> when
+    /// two choices share a name.</summary>
+    public static IReadOnlyList<string> ServerLabels(IReadOnlyList<ServerChoice> servers, IReadOnlyDictionary<int, string>? addresses) =>
+        ServerPickerLabels.Of(servers.Select(s => (s.ServerName, addresses?.GetValueOrDefault(s.ServerId) ?? string.Empty)).ToList());
+
     /// <summary>
     /// The Category choices, ordered and distinct ignoring case (the filter matches exactly, ignoring case, so two spellings are
     /// one choice). The first spelling seen wins, in the order rows, known, offered. Empty names are ignored.
