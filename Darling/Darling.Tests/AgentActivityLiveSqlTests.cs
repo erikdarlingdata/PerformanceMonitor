@@ -86,6 +86,7 @@ public sealed class AgentActivityLiveSqlTests
             {
                 ServerId = 1, ServerName = "s", CollectionTime = DateTime.UtcNow, Deltas = new CollectorDeltaCalculator(),
                 AlwaysOnSessionName = session, AgentLogins = logins, State = state,
+                AgentActivityReplicas = AgentActivityReplicas.Parse(state.GetValueOrDefault(AgentActivityCollector.ReplicasStateKey)),
             };
             await using var connection = new SqlConnection(connectionString);
             await connection.OpenAsync(ct);
@@ -147,7 +148,7 @@ public sealed class AgentActivityLiveSqlTests
             Assert.Contains("second_" + suffix, Assert.Single(await ReadAsync(marked)).StatementText, StringComparison.Ordinal);
 
             /* A bookmark whose file is gone reads the files from their start. */
-            state[AgentActivityCollector.BookmarkStateKey] = state[AgentActivityCollector.BookmarkStateKey].Replace(".xel", "9.xel", StringComparison.Ordinal);
+            state[AgentActivityCollector.ReplicasStateKey] = state[AgentActivityCollector.ReplicasStateKey].Replace(".xel", "9.xel", StringComparison.Ordinal);
             Assert.Equal(first.Count + 1, (await ReadAsync(marked)).Count);
 
             Assert.Empty(await ReadAsync());
@@ -158,8 +159,8 @@ public sealed class AgentActivityLiveSqlTests
         {
             await RunAsync(admin, AgentActivityXeSession.BuildDropIfExistsSql(session));
             await RunAsync(admin, $"IF SUSER_ID(N'{login.Replace("'", "''", StringComparison.Ordinal)}') IS NOT NULL DROP LOGIN [{login}];");
-            if (state.TryGetValue(AgentActivityCollector.BookmarkStateKey, out var bookmark)
-                && AgentActivityCollector.Bookmark.Parse(bookmark) is { } last
+            if (state.TryGetValue(AgentActivityCollector.ReplicasStateKey, out var replicas)
+                && AgentActivityCollector.Bookmark.Parse(AgentActivityReplicas.Parse(replicas).Current.Bookmark) is { } last
                 && int.Parse(admin.ServerVersion.Split('.')[0], System.Globalization.CultureInfo.InvariantCulture) >= 15)
             {
                 await RunAsync(admin, $"EXECUTE sys.xp_delete_files N'{last.File[..(last.File.IndexOf(session, StringComparison.Ordinal) + session.Length)]}*.xel';");

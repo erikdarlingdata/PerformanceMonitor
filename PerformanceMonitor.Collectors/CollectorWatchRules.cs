@@ -70,7 +70,7 @@ public static class CollectorWatchRules
 
     /// <summary>True when the collector's next run stores what happened since its last one, so a hole between runs hides nothing.</summary>
     public static bool CatchesUp(string collectorName) =>
-        CollectorCatalog.Find(collectorName) is { WatermarkColumn: not null };
+        CollectorCatalog.Find(collectorName) is { WatermarkColumn: not null } or { ResumesFromStoredPosition: true };
 
     /// <summary>How far back that run reads at most, or null for no limit. query_store clamps its watermark, and AWS keeps
     /// 14 days of RDS events, less an hour so that a read never asks for what has just aged out (#13242). The Azure and Google event reads stop there too.
