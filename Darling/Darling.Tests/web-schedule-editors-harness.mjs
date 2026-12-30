@@ -1,7 +1,7 @@
 /* Runs the shipped Admin "Database States" and "Collector Schedules" tabs (wwwroot/js/pages/admin-schedules.js) with the real util.js on
    a small fake DOM and a scripted fetch, changes one row, saves, and prints what was drawn and sent as one line of JSON.
    WebScheduleEditorsBehaviourTests starts it as
-       node web-schedule-editors-harness.mjs <path to wwwroot/js> states|pending|schedules|databases|shorter|readonly|samename|expired */
+       node web-schedule-editors-harness.mjs <path to wwwroot/js> states|pending|schedules|databases|shorter|readonly|samename|takenname|expired */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -31,6 +31,7 @@ const sent = [];
 const asked = [];
 let serverList = scenario === "samename"
   ? [{ server_name: "sql-a", display_name: "Orders" }, { server_name: "sql-b", display_name: "Orders" }]
+  : scenario === "takenname" ? [{ server_name: "sql-a", display_name: "Prod" }, { server_name: "sql-b", display_name: "sql-a" }]
   : scenario === "expired" ? [] : [{ server_name: "SRV1", display_name: "SRV1" }];
 let signedOut = false;
 globalThis.window = { confirm: (text) => { asked.push(text); return !(scenario === "shorter" && asked.length === 1); }, addEventListener: () => {} };
@@ -68,7 +69,7 @@ try {
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   const mod = await import(pathToFileURL(path.join(scratch, "pages", "admin-schedules.js")).href);
   const body = new FakeNode("div");
-  const build = ["states", "pending", "readonly", "samename", "expired"].includes(scenario) ? mod.buildDatabaseStates : mod.buildCollectorSchedules;
+  const build = ["states", "pending", "readonly", "samename", "takenname", "expired"].includes(scenario) ? mod.buildDatabaseStates : mod.buildCollectorSchedules;
   const draw = () => build(body, () => true, () => {});
   await draw();
 
@@ -99,8 +100,12 @@ try {
     serverList = [serverList[0]];
     await draw();
     out.left = options(picker("Server"));
+    /* Another server takes its name before the edit is saved. */
+    serverList = [{ server_name: "sql-c", display_name: "Orders" }];
+    await draw();
+    out.replaced = options(picker("Server"));
     out.leftStrips = body.every((n) => /\bstrip\b/.test(n.className || n.attrs.class || "")).map((n) => n.textContent);
-    serverList = [serverList[0], { server_name: "sql-b", display_name: "Orders" }];
+    serverList = [{ server_name: "sql-a", display_name: "Orders" }, { server_name: "sql-b", display_name: "Orders" }];
     const drawSchedules = () => mod.buildCollectorSchedules(body, () => true, () => {});
     await drawSchedules();
     out.schedules = options(picker("Scope"));
@@ -110,6 +115,15 @@ try {
     frequency.value = "5";
     await frequency.fire("input");
     await action("save-schedules").fire("click");
+  } else if (scenario === "takenname") {
+    const box = find((n) => n.tag === "select" && n.attrs["aria-label"] === "Server");
+    box.value = box.children.find((o) => o.textContent === "Prod").attrs.value;
+    await box.fire("change");
+    await draw();
+    const state = find((n) => n.tag === "select" && n.attrs["aria-label"] === "Expected state of Sales");
+    state.value = "RESTORING";
+    await state.fire("change");
+    await action("save-states").fire("click");
   } else if (scenario === "expired") {
     out.noServers = body.textContent;
     signedOut = true;

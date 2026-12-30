@@ -107,7 +107,13 @@ public sealed class WebScheduleEditorsBehaviourTests
         var picked = page.GetProperty("states").EnumerateArray().Single(static o => o.GetProperty("value").GetString() == "sql-b").GetProperty("text").GetString()!;
         Assert.Contains(page.GetProperty("left").EnumerateArray(), o => o.GetProperty("value").GetString() == "sql-b" && o.GetProperty("text").GetString() == picked);
         Assert.Contains(Texts(page.GetProperty("leftStrips")), s => s.Contains(picked, StringComparison.Ordinal));
+        Assert.Equal(2, page.GetProperty("replaced").EnumerateArray().Select(static o => o.GetProperty("text").GetString()).Distinct().Count());
     }
+
+    /// <summary>#14104: a write refuses a name that is one server's address and another's display name, so a save sends the name only the picked one has.</summary>
+    [Fact]
+    public void AServerWhoseAddressIsAnothersDisplayName_IsSavedUnderItsOwnDisplayName() =>
+        Assert.Equal(["Prod"], Run("takenname").GetProperty("sent").EnumerateArray().Select(static s => s.GetProperty("body").GetProperty("server_name").GetString()!));
 
     /// <summary>#14104: a server list that could not be read because the session ended is not drawn as a list with no servers.</summary>
     [Fact]
