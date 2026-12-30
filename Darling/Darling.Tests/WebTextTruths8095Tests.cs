@@ -97,20 +97,23 @@ public sealed class WebTextTruths8095Tests
     }
 
     /// <summary>#14156: a card and a "Needs attention" row whose display name another server has show the address too, a name of its own
-    /// stays plain, and each opens its own server. A filter that hides the namesake keeps the address.</summary>
+    /// stays plain, and each opens its own server, whose
+    /// page shows the reason the row gave. A filter that hides the namesake keeps the address.</summary>
     [Fact]
     public void ServersThatShareADisplayName_AreToldApart_AndOpenTheirOwnServer()
     {
         var r = RunTruths("fleet-shared-names");
 
         string[] expected = ["prod (host-a)", "prod (host-b)", "solo", "twin (host-d)", "twin (host-e)"];
-        Assert.Equal(expected, TitleParts(r, "text").Order(StringComparer.Ordinal));
-        Assert.Equal(expected, TitleParts(r, "tip").Order(StringComparer.Ordinal));
-        Assert.Equal("prod (host-a)", r.GetProperty("rowName").GetString());
-        Assert.Equal("#/server/host-a", r.GetProperty("rowOpens").GetString());
-        Assert.Equal("#/server/host-b", r.GetProperty("cardOpens").GetString());
-        Assert.Contains("2 healthy", r.GetProperty("more").GetString()!, StringComparison.Ordinal);
-        Assert.Equal(["prod (host-a)", "prod (host-b)", "twin (host-e)"], Strings(r.GetProperty("filteredTitles")).Order(StringComparer.Ordinal));
+        Assert.Multiple(
+            () => Assert.Equal(expected, TitleParts(r, "text").Order(StringComparer.Ordinal)),
+            () => Assert.Equal(expected, TitleParts(r, "tip").Order(StringComparer.Ordinal)),
+            () => Assert.Equal("prod (host-a)", r.GetProperty("rowName").GetString()),
+            () => Assert.Equal("#/server/host-a", r.GetProperty("rowOpens").GetString()),
+            () => Assert.Equal("#/server/host-b", r.GetProperty("cardOpens").GetString()),
+            () => Assert.Contains("2 healthy", r.GetProperty("more").GetString()!, StringComparison.Ordinal),
+            () => Assert.Equal(["prod (host-a)", "prod (host-b)", "twin (host-e)"], Strings(r.GetProperty("filteredTitles")).Order(StringComparer.Ordinal)),
+            () => Assert.Contains("CPU 95%", Assert.Single(Strings(r.GetProperty("reasons"))), StringComparison.Ordinal));
     }
 
     /// <summary>#14156: a front door store section does the same, also when the store's problem list carries no <c>server_name</c>.</summary>

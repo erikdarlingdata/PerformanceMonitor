@@ -175,7 +175,14 @@ try {
       toggle.checked = true;
       fire(toggle, "change");
       await settle();
-      return { titles, more, rowName, rowOpens, cardOpens, filteredTitles: titlesOf(main).map((t) => t.text) };
+      const filteredTitles = titlesOf(main).map((t) => t.text);
+      const serverPage = await load("pages/server.js");
+      const detail = new FakeNode("main");
+      location.hash = "#/server/host-a";
+      serverPage.renderServer(detail, "host-a");
+      await settle();
+      const reasons = all(detail, (n) => String(n.className).startsWith("server-reason")).map((n) => n.textContent);
+      return { titles, more, rowName, rowOpens, cardOpens, filteredTitles, reasons };
     },
     "front-door-shared-names": async () => {
       const util = await load("util.js");
