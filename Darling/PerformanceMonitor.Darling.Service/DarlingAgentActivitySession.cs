@@ -80,7 +80,7 @@ internal static class DarlingAgentActivitySession
     internal static string? FindingFor(AgentActivitySessionState? session, string targetFile, IReadOnlyList<string?> lastFilters)
     {
         string? Against(string? filter) => AgentActivityXeSession.FindingFor(session, targetFile, AgentActivityXeSession.LoginNamesIn(filter));
-        return lastFilters.Skip(1).Any(f => !string.IsNullOrEmpty(f) && Against(f) is null) ? null : Against(lastFilters.FirstOrDefault());
+        return lastFilters.Skip(1).Any(f => !string.IsNullOrEmpty(f) && Against(f) is null) ? null : Against(lastFilters.Count > 0 ? lastFilters[0] : null);
     }
 
     /// <summary>The number of the file the running session writes to, or null when it does not run.</summary>
