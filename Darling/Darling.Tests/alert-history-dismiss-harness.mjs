@@ -371,6 +371,7 @@ try {
     },
     /* One server's display name is another server's connection name, in another case, and no display name is shared. The fleet cards land after the table is drawn. */
     async nameOfAnotherServer() {
+      canEdit = false;
       const named = [[1, "sql-a.example.com", "SQL-B.example.com"], [2, "sql-b.example.com", "Orders"], [3, "sql-c.example.com", "Billing"]];
       servers = { servers: named.map(([, server_name, display_name]) => ({ server_name, display_name })) };
       fleetReply = { cards: named.map(([server_id, server_name, display_name]) => ({ server_id, server_name, display_name })) };
